@@ -10,9 +10,25 @@ import Vision
 let arguments = CommandLine.arguments
 if arguments[1] == "click" {
   let place = CGPoint(x: Double(arguments[2])!, y: Double(arguments[3])!)
-  for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
-    CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: place, mouseButton: .left)?.post(tap: .cghidEventTap)
-    usleep(150_000)
+  let times = arguments.count > 4 ? Int(arguments[4])! : 1
+  let right = arguments.count > 5
+  CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: place, mouseButton: .left)?.post(tap: .cghidEventTap)
+  usleep(200_000)
+  for time in 1...times {
+    for type in right ? [CGEventType.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp] {
+      let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: place, mouseButton: right ? .right : .left)
+      event?.setIntegerValueField(.mouseEventClickState, value: Int64(time))
+      event?.post(tap: .cghidEventTap)
+      usleep(times > 1 ? 60_000 : 150_000)
+    }
+  }
+  exit(0)
+}
+if arguments[1] == "scroll" {
+  // Down is less in the words of macOS.
+  for _ in 0..<abs(Int(arguments[2])!) {
+    CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: Int(arguments[2])! > 0 ? -3 : 3, wheel2: 0, wheel3: 0)?.post(tap: .cghidEventTap)
+    usleep(30_000)
   }
   exit(0)
 }
@@ -48,7 +64,8 @@ if !found.isEmpty {
 let screen = CGDisplayBounds(CGMainDisplayID()).size
 let words = (text.results ?? []).compactMap { line -> [String: Any]? in
   guard let read = line.topCandidates(1).first else { return nil }
-  return ["text": read.string, "x": line.boundingBox.midX * screen.width, "y": (1 - line.boundingBox.midY) * screen.height]
+  let width = line.boundingBox.width * screen.width
+  return ["text": read.string, "x": line.boundingBox.midX * screen.width, "y": (1 - line.boundingBox.midY) * screen.height, "width": width]
 }
 let answer: [String: Any] = ["codes": found.count, "words": words]
 try JSONSerialization.data(withJSONObject: answer).write(to: URL(fileURLWithPath: arguments[2]))

@@ -47,6 +47,9 @@ export function tryToLook(file, options) {
   }
 }
 
+/** The program that clicks and scrolls, for the Mac that is steered by hand. */
+export const hand = (temp, ...args) => execFileSync(helper(temp), args.map(String), { stdio: 'pipe', timeout: 30_000 });
+
 /** Clicks on words that `lookAtScreen` read, such as a button of another program, as a mouse does. */
 export function clickOn({ text, x, y }, temp) {
   const place = [x, y].map((one) => String(Math.round(one)));

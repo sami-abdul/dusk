@@ -1,83 +1,36 @@
-# Checks Dusk on a real, clean Mac of GitHub's: what it does is in scripts/mac-check/. The machines,
-# the logs and the results are public, so nothing here uses a secret, an account or a real name.
-#
-# The answer is the commit status `dusk/mac` and the page of the run. A run of only some parts has a
-# status of its own, such as `dusk/mac (tests)`. GitHub mails the owner whenever a run fails, so a run
-# ends as successful unless the repository variable FAILED_TESTS_FAIL_THE_RUN is `true`, as in tests.yml.
-#
-# It starts by hand, with `pnpm check:mac` on any branch, and when a change to what sets Dusk up on a
-# Mac reaches main.
+# A Mac of GitHub's that somebody steers from afar: scripts/mac-check/by-hand/. This file is made by a
+# script and stands on this branch only, in place of the Mac check, since GitHub starts by hand only what
+# main knows by its name. Everything is public: the machine, the log and the pictures.
 name: Mac check
+run-name: Mac by hand ${{ inputs.session }}
 
 on:
   workflow_dispatch:
     inputs:
-      parts:
-        description: The parts to run, separated by commas. Empty runs all.
+      session:
+        type: string
+        required: true
+      commit:
+        type: string
+        required: true
+      newer:
         type: string
         default: ''
+      t3:
+        type: string
+        default: one
       mac:
-        description: Another kind of Mac for all parts, such as macos-26 for Apple silicon.
         type: string
-        default: ''
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/mac.yml
-      - README.md
-      - docs/features.md
-      - docs/running.md
-      - package.json
-      - pnpm-lock.yaml
-      - pnpm-workspace.yaml
-      - scripts/*
-      - scripts/ci/try-commands.mjs
-      - scripts/lib/**
-      - scripts/mac-check/**
-      - scripts/t3-rig/**
-      - server/src/adapters/**
-      - server/src/build-info.ts
-      - server/src/config.ts
-      - server/src/restart.ts
-      - server/src/start*.ts
-      - voice/**
+        default: macos-26-intel
 
 permissions: {}
 
-# One run at a time for main. A run that has begun is let finish, so its commit gets its answer.
-concurrency:
-  group: mac-${{ github.event_name == 'push' && github.ref || github.run_id }}
-  cancel-in-progress: false
-
 jobs:
-  plan:
+  patience:
     if: github.event.repository.visibility == 'public'
     runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}
-    permissions:
-      contents: read
-    outputs:
-      machines: ${{ steps.plan.outputs.machines }}
-      parts: ${{ steps.plan.outputs.parts }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts/mac-check
-      - id: plan
-        run: node scripts/mac-check/plan.mjs "$PARTS" "$MAC"
-        env:
-          PARTS: ${{ inputs.parts }}
-          MAC: ${{ inputs.mac }}
-
-  # GitHub ends a run as failed when a Mac never comes. This cancels it before that.
-  patience:
-    needs: plan
-    if: needs.plan.outputs.machines != ''
-    runs-on: ubuntu-26.04
     timeout-minutes: 20
-    continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}
+    continue-on-error: true
     permissions:
       actions: write
       contents: read
@@ -91,64 +44,2105 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
   mac:
-    name: ${{ matrix.machine.name }} on ${{ matrix.machine.mac }}
-    needs: plan
-    if: needs.plan.outputs.machines != ''
-    strategy:
-      fail-fast: false
-      matrix:
-        machine: ${{ fromJSON(needs.plan.outputs.machines) }}
-    runs-on: ${{ matrix.machine.mac }}
-    timeout-minutes: 90
-    continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}
+    name: by hand on ${{ inputs.mac }}
+    if: github.event.repository.visibility == 'public'
+    runs-on: ${{ inputs.mac }}
+    timeout-minutes: 180
+    continue-on-error: true
     permissions:
       contents: read
+    env:
+      ORIGIN: https://github.com/${{ github.repository }}
+      SESSION: ${{ inputs.session }}
+      COMMIT: ${{ inputs.commit }}
+      NEWER: ${{ inputs.newer }}
+      T3: ${{ inputs.t3 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: About this Mac
-        run: bash scripts/mac-check/about-this-mac.sh
-      - name: Check
-        run: node scripts/mac-check/check.mjs "$PARTS" --out "$RUNNER_TEMP/mac-check"
-        env:
-          PARTS: ${{ matrix.machine.parts }}
+      - run: echo "NODE=$(node -p 'fs.realpathSync(process.execPath)')" >> "$GITHUB_ENV"
+      - name: Make it the Mac of a person who uses T3 Code
+        run: '"$NODE" scripts/mac-check/by-hand/prepare.mjs'
+        continue-on-error: true
+        timeout-minutes: 20
+      - name: Wait for the next press, 1
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ always() }}
-        with:
-          name: mac-${{ matrix.machine.name }}
-          path: ${{ runner.temp }}/mac-check
-          retention-days: 14
-          # When someone runs a job again, its new result takes the place of the old one.
-          overwrite: true
-
-  outcome:
-    needs: [plan, mac]
-    if: ${{ always() && github.event.repository.visibility == 'public' }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}
-    permissions:
-      contents: read
-      statuses: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            packages/shared/src
-            scripts
-      # What does not arrive counts as failed, so the answer goes out either way.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.OVER != 'true'
         continue-on-error: true
         with:
-          pattern: mac-*
-          path: results
-          merge-multiple: true
-      - name: Publish the outcome
-        run: node scripts/mac-check/outcome.mjs results "$PARTS"
-        env:
-          PARTS: ${{ needs.plan.outputs.parts || inputs.parts }}
-          MACS: ${{ needs.mac.result }}
-          GH_TOKEN: ${{ github.token }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 3
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 4
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 5
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 6
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 7
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 8
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 9
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 10
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 11
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 12
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 13
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 14
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 15
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 16
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 17
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 18
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 19
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 20
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 21
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 22
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 23
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 24
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 25
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 26
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 27
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 28
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 29
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 30
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 31
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 32
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 33
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 34
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 35
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 36
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 37
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 38
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 39
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 40
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 41
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 42
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 43
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 44
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 45
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 46
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 47
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 48
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 49
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 50
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 51
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 52
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 53
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 54
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 55
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 56
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 57
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 58
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 59
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 60
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 61
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 62
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 63
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 64
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 65
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 66
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 67
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 68
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 69
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 70
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 71
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 72
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 73
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 74
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 75
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 76
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 77
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 78
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 79
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 80
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 81
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 82
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 83
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 84
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 85
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 86
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 87
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 88
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 89
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 90
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 91
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 92
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 93
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 94
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 95
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 96
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 97
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 98
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 99
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 100
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 101
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 102
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 103
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 104
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 105
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 106
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 107
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 108
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 109
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 110
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 111
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 112
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 113
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 114
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 115
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 116
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 117
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 118
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 119
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 120
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 121
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 122
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 123
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 124
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 125
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 126
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 127
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 128
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 129
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 130
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 131
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 132
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 133
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 134
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 135
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 136
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 137
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 138
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 139
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 140
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 141
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 142
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 143
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 144
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 145
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 146
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 147
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 148
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 149
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 150
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 151
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 152
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 153
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 154
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 155
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 156
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 157
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 158
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 159
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Wait for the next press, 160
+        if: env.OVER != 'true'
+        continue-on-error: true
+        run: '"$NODE" scripts/mac-check/by-hand/next.mjs'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.OVER != 'true'
+        continue-on-error: true
+        with:
+          name: step-${{ env.STEP }}
+          path: ${{ runner.temp }}/by-hand/now
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
