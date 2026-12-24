@@ -1016,7 +1016,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       // The `t3` command still writes to this device when its connection may only read.
       if (refused && !(refused.status === 403 && adapter === localAdapter())) throw refused;
       try {
-        return new ThreadRead(await adapter.read(id));
+        return new ThreadRead(await adapter.read(id), aggregate.lookup(adapter.host.id, id));
       } catch (error) {
         throw error instanceof HostError && error.status === 503
           ? unreachable(adapter.host.name) : new HostError('T3 did not show this thread. Nothing was sent.', 502);

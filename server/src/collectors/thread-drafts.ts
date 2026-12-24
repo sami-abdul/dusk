@@ -164,8 +164,13 @@ export function waitingDrafts(
     // The one that was put last stands last, so the first is the oldest.
     latest.delete(place);
     latest.set(place, item);
+    if (latest.size > MAX_AT_ONCE) latest.delete(latest.keys().next().value!);
   };
-  let lookedBack = false;
+  /** Those of `farBack` that still wait and have no place yet, newest first. */
+  let unread: CommsItem[] | null = null;
+  const putUnread = (before = Infinity) => {
+    while (unread?.length && Date.parse(unread.at(-1)!.createdAt) < before) put(unread.pop()!);
+  };
   /** The drafts the agent got a note about so far, such as a change it was asked for. */
   const noted = notedBefore(notes);
   for (const [i, msg] of messages.entries()) {
@@ -179,13 +184,10 @@ export function waitingDrafts(
     const drafts = extractDraftBlocks(msg.text);
     if (!drafts.length) continue;
 
-    if (!lookedBack) {
-      for (const item of [...farBack()].sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
-        const writtenMs = Date.parse(item.createdAt);
-        if (!(latestDoneMs > writtenMs || lastHumanMs > writtenMs)) put(item);
-      }
-      lookedBack = true;
-    }
+    unread ??= farBack()
+      .filter(({ createdAt }) => !(latestDoneMs > Date.parse(createdAt) || lastHumanMs > Date.parse(createdAt)))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    putUnread(Date.parse(msg.created_at));
     const newer = newerDrafts(msg.text, drafts);
     for (const [place, older] of latest) if (takesBack(newer, older, noted)) latest.delete(place);
     const askKey = askKeyOf(msg.text, msg.created_at);
@@ -210,11 +212,8 @@ export function waitingDrafts(
         updatedAt: msg.created_at,
       });
     }
-    for (const place of latest.keys()) {
-      if (latest.size <= MAX_AT_ONCE) break;
-      latest.delete(place);
-    }
   }
+  putUnread();
   // A finished draft leaves only now, so that no older version of it counts as the newest.
   return [...latest.values()].filter((draft) => !said.finishedDraftIds.has(draft.id));
 }

@@ -5,7 +5,7 @@ import { READER_BOUNDS } from '../adapters/t3-history.js';
 import { extractDraftBlocks } from '../collectors/t3.js';
 import { asksAbout, draftNames } from '../collectors/thread-drafts.js';
 import { Store } from '../db.js';
-import { emptyEvidence, markOf } from '../t3-host/asks.js';
+import { emptyEvidence, noteMessage } from '../t3-host/asks.js';
 import { LinkedDrafts } from '../t3-host/linked-drafts.js';
 import { EnvironmentStore } from '../t3-host/store.js';
 import type { CommsItem, RuntimeConfig } from '../types.js';
@@ -617,11 +617,9 @@ describe('A thread that is hard to read', () => {
     const drafts = new LinkedDrafts({ ...contexts('er$'), t3EnvironmentId: 'this-device' } as unknown as RuntimeConfig, store, () => true);
     const evidence = emptyEvidence();
     const takenBack = new Set<string>();
+    let minute = 0;
     const says = (...all: Says[]) => {
-      for (const [role, text] of all) {
-        const minute = evidence.marks.length;
-        evidence.marks.push(markOf(said(`hard-${minute}`, role, text, minute)));
-      }
+      for (const [role, text] of all) noteMessage(evidence, said(`hard-${++minute}`, role, text, minute));
       drafts.look('studio', { row: { id: 'hard', title: 'Hard', updatedAt: at(0) }, evidence, read: true, queue: new Set(), takenBack });
     };
     /** A person takes everything back that was said so far. */
@@ -679,6 +677,16 @@ describe('A thread that is hard to read', () => {
     expect(waits().sort()).toEqual(['Hi Dana, the new header is live.', ...times(20, (i) => `Number ${i}`)].sort());
     says(['assistant', DONE]);
     expect(waits()).toEqual([]);
+  });
+
+  it('keeps a draft that is out of sight between an older one that it has and a newer one about something else', () => {
+    const { says, waits } = link();
+    says(['assistant', `Use this one instead.\n\n${draft('Dana Reyes', 'Hi Dana, about the photo.')}\n\n${ASKS('Send the photo')}`]);
+    says(['assistant', draft('Dana Reyes', 'Hi Dana, about the price.')]);
+    // Of all that came before these steps only the last question stays in sight.
+    says(...times(250, (i): Says => ['assistant', `Step ${i}`]));
+    says(['assistant', draft('Dana Reyes', 'Hi Dana, about the place.')]);
+    expect(waits().sort()).toEqual(['Hi Dana, about the photo.', 'Hi Dana, about the place.', 'Hi Dana, about the price.']);
   });
 
   it('lets a newer draft take the place of one that was taken back before the part that is read', () => {

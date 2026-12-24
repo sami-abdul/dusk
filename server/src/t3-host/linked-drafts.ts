@@ -5,7 +5,7 @@ import { asCollectedText, evaluateT3ThreadAsks, matchDispatchedReplies } from '.
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
 import type { CommsItem, RuntimeConfig } from '../types.js';
-import { time, type MessageMark, type ThreadEvidence } from './asks.js';
+import { asBegun, isTakenBack, time, type MessageMark, type ThreadEvidence } from './asks.js';
 import { scoped } from './linked-cards.js';
 import type { ShellThread } from './types.js';
 
@@ -28,7 +28,7 @@ function newestOf(marks: readonly MessageMark[]): readonly MessageMark[] {
 /** A machine's thread, as far as its drafts go. */
 export interface ThreadWithDrafts {
   row: Pick<ShellThread, 'id' | 'title' | 'updatedAt'>;
-  evidence: Pick<ThreadEvidence, 'marks'>;
+  evidence: Pick<ThreadEvidence, 'marks' | 'undone'>;
   /** T3 has sent the messages of this thread since the machine connected. */
   read: boolean;
   /** Runs that wait in T3's queue: the agent has not seen their messages yet. */
@@ -73,9 +73,8 @@ export class LinkedDrafts {
   look(environmentId: string, thread: ThreadWithDrafts): boolean {
     if (!thread.read || !this.keeps(environmentId)) return false;
     const { row, evidence } = thread;
-    const out = (m: MessageMark) => thread.takenBack.has(m.id) || (m.runId !== null && (thread.takenBack.has(m.runId) || thread.queue.has(m.runId)));
     // A person's message can have no words, such as a picture alone.
-    const counts = (m: MessageMark) => m.text !== null && !out(m);
+    const counts = (m: MessageMark) => m.text !== null && !isTakenBack(thread, m) && !thread.queue.has(m.runId ?? '');
     const marks = evidence.marks.filter(counts);
     const key = scoped(environmentId, row.id);
     const says = createHash('sha1').update(JSON.stringify([row.title, ...marks.map((m) => m.id + m.updatedAt)])).digest('base64');
@@ -90,11 +89,11 @@ export class LinkedDrafts {
     const looks = waiting.length > 0 || (recent && marks.some((m) => m.draft));
     if (looks) {
       const newest = newestOf(evidence.marks);
-      // A message that is still known, and was taken back or holds no draft any more, is not far back but gone.
+      // A message that was taken back, or is still known and holds no draft any more, is not far back but gone.
       const known = new Map(evidence.marks.map((m) => [m.id, m]));
-      const farBack = waiting.filter(({ sourceMessageId }) => {
-        const own = sourceMessageId && known.get(sourceMessageId);
-        return own ? own.draft && counts(own) && !newest.includes(own) : sourceMessageId;
+      const farBack = waiting.filter(({ sourceMessageId: id, createdAt }) => {
+        const own = id && known.get(id);
+        return own ? own.draft && counts(own) && !newest.includes(own) : id && !isTakenBack(thread, { id, runId: null, writtenAt: createdAt });
       });
       try {
         this.file({ threadId, threadLink: `t3-thread://v2/${environmentId}/${row.id}`, workspace: classifyWorkspace(this.config, row.title) },
@@ -161,10 +160,10 @@ export class LinkedDrafts {
   private file(thread: DraftThread, { row, takenBack }: ThreadWithDrafts, marks: readonly MessageMark[], stored: readonly StoredDraft[],
     farBack: readonly CommsItem[]) {
     const { threadId } = thread;
-    const messages = marks.map((m): DraftMessage => ({
+    const messages = asBegun(marks).map((m): DraftMessage => ({
       message_id: m.id, role: m.agent ? 'assistant' : 'user', created_by: m.human ? 'user' : 'agent',
       created_at: m.writtenAt, msg_updated_at: m.updatedAt, text: asCollectedText(m.text!),
-    })).sort((a, b) => (time(a.created_at) < time(b.created_at) ? -1 : time(a.created_at) > time(b.created_at) ? 1 : 0));
+    }));
     const sent = this.store.getRecentDispatchedReplies(14, threadId).get(threadId)?.filter((one) => !takenBack.has(one.messageId ?? ''));
     const notes = matchDispatchedReplies(messages, sent, true);
     const nameDraft = draftNames(threadId, () => stored);

@@ -626,13 +626,6 @@ export function inOrder({ messages, runs }: { messages: readonly Message[]; runs
   return before.length ? [...before, ...messages.filter((m) => !before.includes(m))] : messages;
 }
 
-/**
- * What went when a person took a run back in T3: the run, and the message that started it. T3 keeps what
- * was written in it, which is no part of the thread any more.
- */
-export const takenBackBy = ({ id, status, userMessageId }: Run): string[] =>
-  status === 'rolled_back' ? [id, ...(userMessageId ? [userMessageId] : [])] : [];
-
 export function emptyEvidence(): ThreadEvidence {
   return { marks: [], undone: { after: Infinity, until: -Infinity }, humanAt: -Infinity, listedAt: -Infinity };
 }
@@ -661,6 +654,12 @@ function chronological(marks: readonly MessageMark[]): MessageMark[] {
   return marks.map((mark, index) => ({ mark, index }))
     .sort((a, b) => (a.mark.at === b.mark.at ? 0 : a.mark.at < b.mark.at ? -1 : 1) || a.index - b.index)
     .map(({ mark }) => mark);
+}
+
+/** Oldest first, by when each message was begun, as the history reader lists them. */
+export function asBegun(marks: readonly MessageMark[]): MessageMark[] {
+  const begun = (mark: MessageMark) => time(mark.writtenAt);
+  return [...marks].sort((a, b) => (begun(a) === begun(b) ? 0 : begun(a) < begun(b) ? -1 : 1));
 }
 
 /**
@@ -734,7 +733,16 @@ export function noteWindow(evidence: ThreadEvidence, messages: readonly Message[
 
 /** What T3 says of a run once a person went back in the thread to before it. The agent knows nothing of it any more. */
 const UNDONE = 'rolled_back';
-const isUndone = ({ undone }: ThreadEvidence, at: string) => time(at) > undone.after && time(at) <= undone.until;
+const isUndone = ({ undone }: Pick<ThreadEvidence, 'undone'>, at: string) => time(at) > undone.after && time(at) <= undone.until;
+
+/** What goes when a person goes back to before a run: the run, and the message that started it. T3 keeps what was written in it. */
+export const takenBackBy = ({ id, status, userMessageId }: Run): string[] =>
+  status === UNDONE ? [id, ...(userMessageId ? [userMessageId] : [])] : [];
+
+/** Whether a message went like that: with a run that T3 named, or by when it was written. */
+export const isTakenBack = ({ evidence, takenBack }: { evidence: Pick<ThreadEvidence, 'undone'>; takenBack: ReadonlySet<string> },
+  { id, runId, writtenAt }: Pick<MessageMark, 'id' | 'runId' | 'writtenAt'>): boolean =>
+  takenBack.has(id) || Boolean(runId && takenBack.has(runId)) || isUndone(evidence, writtenAt);
 
 /**
  * Takes in a read of the thread, and returns its messages, oldest first. T3 deletes none when a person goes back:

@@ -295,13 +295,26 @@ for (const [where, options, threadId] of [
       t3.state.next = 'answer lost';
       await confirm();
       await inbox.close();
-      t3.state.window = 3;
-      t3.goesOn(5);
+      t3.goesOn();
       t3.otherAgent('A note from the agent of another thread.');
       const again = await page(await startInbox(t3, { ...options, dbPath: inbox.dbPath }));
       expect(await again.look()).toEqual(['sent']);
       expect(await again.confirm()).toMatchObject({ status: 200, dispatchedMessage: SENT });
       expect(t3.answers()).toEqual([SENT, 'A note from the agent of another thread.']);
+    });
+
+    it('has one note also when T3 shows nothing of the first one any more', async () => {
+      const { t3, inbox, confirm } = await written(options);
+      t3.state.next = 'answer lost';
+      await confirm();
+      await inbox.close();
+      t3.goesOn();
+      const wrote = t3.otherAgent('A note from the agent of another thread.');
+      t3.goesOn();
+      const again = await page(await startInbox(t3, { ...options, dbPath: inbox.dbPath }));
+      expect(await again.confirm()).toMatchObject({ status: 409, laterActivity: { reason: 'user', messageId: wrote } });
+      expect(await again.confirm({ sendAnyway: wrote })).toMatchObject({ status: 200, dispatchedMessage: SENT });
+      expect([t3.answers(), again.state()]).toEqual([[SENT, 'A note from the agent of another thread.'], 'approved']);
     });
 
     it('asks first when something came after it, and names the newest', async () => {
@@ -330,25 +343,71 @@ for (const [where, options, threadId] of [
       expect(t3.answers()).toEqual([]);
     });
 
-    it('is refused once T3 took it out of the thread, and asked about when it is only out of sight', async () => {
+    it.each([1, 2])('is refused once a person went back in T3 to before it, with %i runs undone', async (count) => {
       const { t3, look, confirm, state } = await written(options);
-      t3.goesOn(2);
-      t3.drops(t3.askId);
+      // Nothing has told Dusk of it.
+      t3.state.silent = true;
+      if (count > 1) t3.otherAgent('A note.');
+      t3.goesBack(count);
       expect(await look()).toEqual(['gone']);
       expect(await confirm()).toMatchObject({ status: 409, dispatchFailedBeforeDelivery: true,
         error: 'This draft was changed or removed in T3. Nothing was sent to T3. Open the thread to see the latest version.' });
-      expect([t3.answers(), state()]).toEqual([[], 'pending_review']);
-      await cleanUp();
+      expect([t3.state.commands, state()]).toEqual([[], 'pending_review']);
+    });
 
-      const long = await written(options);
-      long.t3.state.window = 3;
-      long.t3.goesOn(5);
-      expect(await long.look()).toEqual(['clear']);
-      const wrote = long.t3.person('Wait, they called me.');
-      long.t3.goesOn(5);
-      expect(await long.look()).toEqual(['later', 'user', wrote]);
-      expect(await long.confirm({ sendAnyway: wrote })).toMatchObject({ status: 200 });
-      expect(long.t3.answers()).toEqual(['Wait, they called me.', SENT]);
+    it('is refused when the thread went on after that, and asked about when Dusk was away meanwhile', async () => {
+      for (const away of [false, true]) {
+        const { t3, inbox, look } = await written(options);
+        t3.otherAgent('A note.');
+        await later();
+        if (away) await t3.stop();
+        t3.goesBack(2);
+        await later();
+        // T3 no longer names what was undone once the next run begins.
+        const wrote = t3.person('Write to Omar first.');
+        if (away) await t3.start();
+        await inbox.online();
+        await later();
+        expect([away, await look()]).toEqual([away, away ? ['later', 'user', wrote] : ['gone']]);
+        await cleanUp();
+      }
+    });
+
+    it('can be sent while T3 leaves its message out, since the agent works on for long, also after a restart', async () => {
+      const { t3, inbox, look } = await written(options);
+      t3.agent('I tidy the folder meanwhile.');
+      t3.usesTools();
+      await later();
+      expect(await look()).toEqual(['clear']);
+      await inbox.close();
+      const next = await page(await startInbox(t3, { ...options, dbPath: inbox.dbPath }));
+      await later();
+      expect([await next.look(), await next.inbox.linked()]).toEqual([['clear'], ['Send it']]);
+      expect(await next.confirm()).toMatchObject({ status: 200 });
+      expect([t3.answers(), next.words()]).toEqual([[SENT], []]);
+    });
+
+    it('is asked about when a newer one came, also while T3 leaves both out', async () => {
+      const { t3, words, look, confirm } = await written(options);
+      const newer = t3.agent(`${draft(TUESDAY)}\n\n${ASKS('Send the one about Tuesday')}`);
+      await vi.waitFor(() => expect(words().sort()).toEqual([HELLO, TUESDAY]), { timeout: 5000 });
+      t3.agent('I tidy the folder meanwhile.');
+      t3.usesTools();
+      await later();
+      expect(await look()).toEqual(['later', 'draft', newer]);
+      expect(await confirm()).toMatchObject({ status: 409, laterActivity: { reason: 'draft', messageId: newer } });
+      expect(t3.answers()).toEqual([]);
+    });
+
+    it('is asked about when a person wrote after it, however far the thread went on', async () => {
+      const { t3, look, confirm } = await written(options);
+      t3.goesOn();
+      expect(await look()).toEqual(['clear']);
+      const wrote = t3.person('Wait, they called me.');
+      t3.goesOn();
+      expect(await look()).toEqual(['later', 'user', wrote]);
+      expect(await confirm({ sendAnyway: wrote })).toMatchObject({ status: 200 });
+      expect(t3.answers()).toEqual(['Wait, they called me.', SENT]);
     });
 
     it('waits while T3 asks something itself, which would take the note for the answer', async () => {
