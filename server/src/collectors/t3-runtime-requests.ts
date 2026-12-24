@@ -30,6 +30,10 @@ interface RuntimeRow {
   request_kind: string | null;
   questions_json: string | null;
 }
+const REQUEST_COLUMNS = [
+  'thread_id', 'run_id', 'thread_title', 'turn_item_id', 'request_id', 'type', 'status', 'created_at', 'label', 'reason', 'url',
+  'placeholder', 'prompt', 'request_kind', 'questions_json',
+] as const satisfies readonly (keyof RuntimeRow)[];
 
 type RuntimeRequest = { turnItemId: string; status: RequestStatus } & (
   | { type: 'secret_request'; label: string; reason: string; url: string | null;
@@ -233,7 +237,7 @@ export async function collectT3RuntimeRequests(config: RuntimeConfig): Promise<R
         AND i.type IN ${REQUEST_TYPES}
         AND i.status IN ${ACTIVE_STATES}
       ORDER BY t.thread_id, i.turn_item_id
-      LIMIT ${PAGE_SIZE} OFFSET ${offset}`);
+      LIMIT ${PAGE_SIZE} OFFSET ${offset}`, PAGE_SIZE, REQUEST_COLUMNS);
     const lastId = result.rows.at(-1)?.turn_item_id;
     if (result.error || result.rows.length > PAGE_SIZE ||
         (result.rows.length === PAGE_SIZE && (!lastId || lastId === previousLastId))) {
