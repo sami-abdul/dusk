@@ -38,13 +38,14 @@ export function headOf(report: string): string | null {
 /** What somebody else said. */
 const QUOTE = /^[^\S\n]*>.*$/gmu;
 const IN_CODE = /`[^`\n]*`/gu;
-/** Where a link of Markdown leads, also to a place with blanks or brackets in it, or an address that stands by itself. */
-const PLACE = /\]\(\s*(?:<([^<>\n]+)>|((?:[^\s()<>]|\([^\s()]*\))+))|\bhttps?:\/\/(?:[^\s<>()[\]{}"'`*|\\]|\([^\s<>()]*\))+/giu;
+/** Where a link of Markdown leads, also to a place with blanks or brackets in it, or an address that stands by itself. No quote or dash of the sentence is a part of it. */
+const PLACE = /\]\(\s*(?:<([^<>\n]+)>|((?:[^\s()<>]|\([^\s()]*\))+))|\bhttps?:\/\/(?:[^\s<>()[\]{}"'`*|\\\u2013\u2014\u2026\u2018-\u201f\u2039\u203a«»]|\([^\s<>()]*\))+/giu;
 /** What ends the sentence and not the address. */
 const AFTER = /(?<![.,;:!?_~])[.,;:!?_~]+$/u;
 const FILE = /^(?!#|(?!file:)[a-z][a-z\d+.-]+:)[^]*[/\\.]/iu;
-/** An agent that shows where something stands links the file with its line. */
-const LINE = /:\d+(?:[-:]\d+)*$|#L\d/u;
+/** An agent that only shows where something stands links the page or the file with its line. */
+const LINE = /#L\d/u;
+const FILE_LINE = /:\d+(?:[-:]\d+)*$/u;
 /** It leads somewhere only on the computer that the agent runs on. */
 const NEAR = /^https?:\/\/(?:(?:[^/?#]*\.)?localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\])(?=[:/?#]|$)/iu;
 
@@ -54,8 +55,8 @@ const NEAR = /^https?:\/\/(?:(?:[^/?#]*\.)?localhost|127(?:\.\d+){3}|0\.0\.0\.0|
  */
 export function namedIn(report: string): { isThere: boolean; url: string | null } {
   const text = readableText(report).replace(CODE, '\n').replace(QUOTE, '').replace(IN_CODE, (code) => code.replaceAll('](', '] ('));
-  const places = [...text.matchAll(PLACE)].map(([all, inside, plain]) => inside ?? plain ?? all.replace(AFTER, ''));
+  const places = [...text.matchAll(PLACE)].map(([all, inside, plain]) => inside ?? plain ?? all.replace(AFTER, '')).filter((place) => !LINE.test(place));
   const pages = [...new Set(places.flatMap((place) => pageOf(place) ?? []))];
   const open = pages.filter((page) => !NEAR.test(page));
-  return { isThere: pages.length > 0 || places.some((place) => FILE.test(place) && !LINE.test(place)), url: open.length === 1 ? open[0] : null };
+  return { isThere: pages.length > 0 || places.some((place) => FILE.test(place) && !FILE_LINE.test(place)), url: open.length === 1 ? open[0] : null };
 }

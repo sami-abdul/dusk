@@ -54,9 +54,10 @@ export function firstLook(ending: Ending, { threadId, wroteAt, pieceAt, readTo }
       if (!run.completedAt) return 'later';
       continue;
     }
-    // An agent can need several runs, whoever began them. What came before another report belongs to that one.
-    const before = turn(said.slice(0, index).findLast(saysDone));
-    const its = runs.slice(Math.min(before + 1, at), at + 1).filter((one) => one === run || (time(one.completedAt) > wrote && time(one.startedAt) >= pieceAt));
+    // An agent can need several runs, whoever began them. What came before another report belongs to that one, and what came
+    // before the run that took the last words of the person is no answer to them, also when it ended after they were written.
+    const first = Math.max(turn(said.slice(0, index).findLast(saysDone)) + 1, lastOrder);
+    const its = runs.slice(Math.min(first, at), at + 1).filter((one) => one === run || (time(one.completedAt) > wrote && time(one.startedAt) >= pieceAt));
     const since = its[0]?.startedAt;
     const pulls = thread.pullRequests.filter(({ source, linkedAt }) => (source === 'created' || source === 'agent') && since && time(linkedAt) >= time(since));
     const looks = checkpoints.filter(({ runId }) => its.some(({ id }) => id === runId));

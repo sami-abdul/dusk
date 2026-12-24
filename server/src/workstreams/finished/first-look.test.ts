@@ -178,6 +178,17 @@ describe('an agent that went on in several runs', () => {
     expect(look({ ...more, messages: [THEIRS, second(THANKS)] }, { wroteAt: Date.parse(minute(15)) })).toBeNull();
   });
 
+  it('counts nothing of a run that was at work when the person wrote, once their words began a run of their own', () => {
+    const asked = wrote('asked', 'user', 'How do I open the menu?', 5, { runId: 'run-2' });
+    const later = { ...RUN_2, userMessageId: 'asked' };
+    const answer = second(`With the button at the top.\n\n${closing('DONE')}`);
+    const more: Ending = { messages: [ORDER, asked, report('I am at the start page.'), answer], runs: [RUN, later], pullRequests: [pull('created', 3)] };
+    expect(look({ ...more, checkpoints: [FILES, { ...NO_FILES, runId: 'run-2' }] })).toBeNull();
+    // What their own run made counts, and so does a run that they only told something more.
+    expect(look({ ...more, checkpoints: [FILES, { ...FILES, runId: 'run-2' }] })).toMatchObject({ messageId: 'report-2', url: null });
+    expect(look({ ...more, messages: [ORDER, { ...asked, runId: 'run-1' }, report('I am at the start page.'), answer], checkpoints: [FILES, { ...NO_FILES, runId: 'run-2' }] })).toMatchObject({ messageId: 'report-2', url: PULL });
+  });
+
   it('leaves to the plan what the plan has read', () => {
     const more = twoRuns(REPORT, THANKS, [FILES, { ...NO_FILES, runId: 'run-2' }]);
     expect(look(more, { readTo: 'report' })).toBeNull();
