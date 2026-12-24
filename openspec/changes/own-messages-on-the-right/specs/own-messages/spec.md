@@ -3,9 +3,9 @@
 ### Requirement: The Person's Own Messages Are Known as Theirs
 Comms SHALL show every message that the person sent on the right, whatever way it went, and the list SHALL say "You:" before it. A message of theirs SHALL never make a conversation wait for them.
 
-A message is the person's own when the tool says so, when it came from an address of an account they are signed in with, or when it is signed with a full name of theirs. Their names are those in the settings and those of the accounts they are signed in with. A full name SHALL also fit a longer one that begins with it. It SHALL fit nobody where two people in that conversation could be the person, and one word alone SHALL never fit a longer name. The comments and the mails of a shared inbox are looked at separately, because a tool can take their names from two places. A mail that the person sent SHALL stand in the conversation with the one it went to.
+A message is the person's own when the tool says so, when it came from an address of an account they are signed in with, or when it is signed with a full name of theirs. Their names are those in the settings and those of the accounts they are signed in with. A full name SHALL also fit a longer one that begins with it. It SHALL fit nobody where two people in that conversation could be the person, and one word alone SHALL never fit a longer name. The comments and the mails of a shared inbox are looked at separately, because a tool can take their names from two places. The mails with one subject in one mailbox SHALL be looked at together, also when Dusk keeps them in several conversations. A mail that the person sent SHALL stand in the conversation with the one it went to.
 
-Where the settings hold an address of the person, that address SHALL decide about mail, and a name alone SHALL not. What a machine sends in the person's name SHALL not count as theirs. Where Dusk reads a tool through the person's own sign-in, or their WhatsApp on this Mac, the tool says itself what they sent. Somebody else who has their name there SHALL stay somebody else.
+Where the settings hold an address of the person, that address SHALL decide about mail, and a name alone SHALL not. What a machine sends in the person's name SHALL not count as theirs. Where Dusk reads a tool through the person's own sign-in, or their WhatsApp on this Mac, the tool says itself what they sent. Somebody else who has their name there SHALL stay somebody else. A new sign-in SHALL count nothing that the sign-in before it said about the account.
 
 #### Scenario: A tool adds a family name
 - **WHEN** the settings say "Robin Hale" and a teammate's inbox shows comments by "Robin Hale Moreno"
@@ -28,12 +28,16 @@ Where the settings hold an address of the person, that address SHALL decide abou
 - **WHEN** Dana Reyes asks something by mail and the person answers from the address of an account they connected
 - **THEN** both mails are one conversation with Dana Reyes, and it no longer waits
 
+#### Scenario: Two could be the person, by mail
+- **WHEN** the settings hold no address, and "Robin Hale Moreno" and "Robin Hale Lopez" each wrote a mail with the same subject to the same mailbox
+- **THEN** both mails stand on the left, whether Dusk just read them or had them stored
+
 #### Scenario: Another address
 - **WHEN** the settings hold the address robin@studio.example and a mail by "Robin Hale" came from another address
 - **THEN** that mail stands on the left
 
 ### Requirement: The Person Can Say Whose a Name Is
-A press on the name of a message in Comms SHALL offer "This is me". On a message that Dusk took for the person's own because of its name, that name SHALL show, and a press on it SHALL offer "This is not me". What the person says SHALL count in every conversation, for that name alone, before everything that Dusk works out from names. Their word on a nickname SHALL take no message from another name of theirs. A word that a tool puts where it does not know who wrote, such as "Teammate", SHALL offer neither. The confirmation SHALL offer Undo, which brings back what counted before.
+A press on the name of a message in Comms SHALL offer "This is me". On a message that Dusk took for the person's own because of its name, that name SHALL show, and a press on it SHALL offer "This is not me". What the person says SHALL count in every conversation, for that name alone, before everything that Dusk works out from names. Their word on a nickname SHALL take no message from another name of theirs. A word that a tool puts where it does not know who wrote, such as "Teammate" or "Group member", SHALL offer neither. The confirmation SHALL offer Undo, which brings back what counted before.
 
 Where a conversation shows no names, because one person writes there and nobody answered, the panel about that person SHALL offer "This is me".
 
@@ -49,6 +53,7 @@ Where a conversation shows no names, because one person writes there and nobody 
 #### Scenario: A relative of the same name
 - **WHEN** Dusk took "Robin Hale Moreno" for the person and they press "This is not me"
 - **THEN** these messages stand on the left, and a question in them waits for the person again
+- **AND** a mail among them stands in the conversation with whoever wrote it again, after the next sync
 
 ### Requirement: Stored Conversations Follow
 When it becomes known better who the person is, Dusk SHALL mark all stored conversations again and judge anew whose turn it is. A conversation that the person archived, or that was settled, SHALL stay so until somebody else writes in it. The next read of the same messages SHALL count as nothing new, also when it knows better than the stored ones who wrote them.

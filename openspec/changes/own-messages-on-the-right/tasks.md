@@ -2,6 +2,7 @@
 
 - [x] 1.1 Name and address of the signed-in accounts, from the checks that are made anyway, gone when the account is disconnected
 - [x] 1.2 What the person says about a name, kept for every conversation
+- [x] 1.3 Start a new sign-in without what the one before said about the account
 
 ## 2. Whose message it is
 
@@ -11,7 +12,8 @@
 - [x] 2.4 Mark every message where it comes in: the vault, WhatsApp and the connected accounts
 - [x] 2.5 Mark the stored ones again when something of this changes, and leave alone what was put away or settled
 - [x] 2.6 Take the next read of the same messages for nothing new, also when it knows better who wrote them
-- [x] 2.7 File an answer by mail under the one it went to
+- [x] 2.7 File an answer by mail under the one it went to, and give it back to its writer when it is not theirs
+- [x] 2.8 Look at the mails with one subject in one mailbox together, also at the stored ones
 
 ## 3. The page
 
