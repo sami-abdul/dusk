@@ -49,7 +49,7 @@ describe('the plans that tidying cannot use', () => {
       (await mount(() => <NoPlans offer={offer} checks={{ checking: false, at: new Date(NOW).toISOString() }}><button type="button" /></NoPlans>)).markup();
     const none = await shown({ kind: 'none', leftOut: [chat, cursor] });
     expect(none).toMatch(/No plan to pick yet.*signed in on this computer\. Set one up in T3, under Settings, Providers\. Then press Check again\..*ChatGPT.*Cursor.*<button/s);
-    expect(none).toContain('Last checked just now. T3 has no plan that can tidy yet.');
+    expect(none).toContain('Last checked just now. No plan can tidy yet.');
     const unread = await shown({ kind: 'unread', why: null });
     expect(unread).not.toContain('plan-left');
     expect(unread).toMatch(/data-plan-checked="true">Last checked just now</);
@@ -65,7 +65,7 @@ describe('a press on "Check again"', () => {
       const checks = useChecks(reading, readAt);
       box.press = checks.press;
       box.reading = setReading;
-      return <CheckLine checking={checks.checking} at={checks.at} found="T3 has no plan that can tidy yet." />;
+      return <CheckLine checking={checks.checking} at={checks.at} found="No plan can tidy yet." />;
     });
     const status = () => findAll(screen.view(), (el) => el.type === CheckLine)[0].props;
     return {
@@ -83,7 +83,7 @@ describe('a press on "Check again"', () => {
     await tick(599);
     expect(page.says()).toBe('Checking T3…');
     await tick(1);
-    expect(page.says()).toBe('Last checked just now. T3 has no plan that can tidy yet.');
+    expect(page.says()).toBe('Last checked just now. No plan can tidy yet.');
   });
 
   it('says so for as long as the answer takes, and then no longer', async () => {

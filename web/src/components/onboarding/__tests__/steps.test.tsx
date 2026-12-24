@@ -354,7 +354,7 @@ describe('the plan for tidying', () => {
     vi.useFakeTimers({ now: Date.parse('2026-12-24T09:00:00.000Z') });
     const none = plans({ candidates: [], leftOut: [chat] });
     const { screen, read } = await mountTidying({ scan: { ...none, result: { ...none.result!, scannedAt: '2026-12-24T08:57:00.000Z' } } });
-    expect(screen.markup()).toContain('Last checked 3 min ago. T3 has no plan that can tidy yet.');
+    expect(screen.markup()).toContain('Last checked 3 min ago. No plan can tidy yet.');
     onCheckAgain.mockImplementation(() => read({ type: 'scan-start' }));
     const again = () => byAttr(screen.view(), 'data-onb-check-again', true);
     await click(again());
@@ -373,7 +373,7 @@ describe('the plan for tidying', () => {
     await act(async () => read({ type: 'scan-done', result: none.result! }));
     expect(looks()).toBe('Checking T3…');
     await act(async () => { await vi.advanceTimersByTimeAsync(600); });
-    expect(looks()).toBe('Last checked just now. T3 has no plan that can tidy yet.');
+    expect(looks()).toBe('Last checked just now. No plan can tidy yet.');
     expect(again()['aria-disabled']).toBeUndefined();
 
     // A plan that came in takes the place of that text right away.

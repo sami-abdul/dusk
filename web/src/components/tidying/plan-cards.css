@@ -134,6 +134,8 @@
 .plan-none .plan-left { margin-bottom: 6px; }
 
 .plan-check { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+/* In the place of the cards the line stands under the button, so nothing moves when its words change */
+.plan-none .plan-check { flex-direction: column; align-items: flex-start; }
 .plan-checked { font-size: 12px; line-height: 16px; color: var(--ink-secondary); text-wrap: pretty; }
 .plan-cards :focus-visible { outline: 2px solid var(--focus-ring, var(--brand)); outline-offset: 2px; }
 /* The ring goes around the whole card, not through the note and the button below its main part */

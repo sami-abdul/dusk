@@ -26,7 +26,7 @@ export function NoPlans({ offer, checks, children }: {
       {none && <LeftOutPlans plans={offer.leftOut} />}
       <div className="plan-check">
         {children}
-        <CheckLine checking={checks.checking} at={checks.at} found={none ? 'T3 has no plan that can tidy yet.' : undefined} />
+        <CheckLine checking={checks.checking} at={checks.at} found={none ? 'No plan can tidy yet.' : undefined} />
       </div>
     </div>
   );
