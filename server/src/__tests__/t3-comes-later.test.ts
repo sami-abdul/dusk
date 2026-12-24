@@ -234,6 +234,19 @@ describe('A T3 that comes after this app', () => {
     expect(await looked()).toEqual(['Give tidying a plan']);
   });
 
+  it('asks for no plan while setup is open, which has a step for it, and does at its end', async () => {
+    const d = await withoutT3();
+    const looks = vi.spyOn(AutomationService.prototype, 'choosePlan');
+    const [{ environmentId: id }] = (await d.map()).machines;
+    d.install();
+    d.open();
+    expect((await d.press(id)).statusCode).toBe(200);
+    await vi.waitFor(() => expect(d.plans()).not.toBeNull(), PATIENT);
+    expect(looks).not.toHaveBeenCalled();
+    await d.leave();
+    await vi.waitFor(() => expect(d.asked()).toEqual(['Pick a plan for tidying']), PATIENT);
+  });
+
   it.each([['turned tidying off', { enabled: false }], ['runs it by hand alone', { intervalMinutes: 0 }]])('asks for no plan of somebody who %s', async (_, how) => {
     const d = await withoutT3();
     const looks = vi.spyOn(AutomationService.prototype, 'choosePlan');

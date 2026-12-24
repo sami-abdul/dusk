@@ -185,7 +185,7 @@ describe('Automation API and schedule', () => {
   });
 
   it.each([
-    ['is on', { enabled: true }, 1], ['is off', { enabled: false }, 0], ['runs by hand alone', { intervalMinutes: 0 }, 0],
+    ['is on', { enabled: true }, 1], ['is off', { enabled: false }, 0], ['runs by hand alone', { intervalMinutes: 0 }, 0], ['has one', model, 0],
   ])('asks for the plan that is missing half a minute after a start, when tidying %s', async (_, how, times) => {
     const dbPath = file('started-again.sqlite');
     await server.app.close();
