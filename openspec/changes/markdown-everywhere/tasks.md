@@ -22,5 +22,5 @@
 ## 4. Checks
 
 - [x] 4.1 One made-up text with every kind of mark, drawn in each place by a test
-- [ ] 4.2 The same text in every place of a running copy at 1440x900, 1100x760 and on a phone, light and dark, before and after
-- [ ] 4.3 On a card of a linked machine with real T3
+- [x] 4.2 The same text in every place of a running copy at 1440x900, 1100x760 and on a phone, light and dark, before and after
+- [x] 4.3 On a card of a linked machine with real T3
