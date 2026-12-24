@@ -20,6 +20,11 @@ export function connectorName(connectorId: string): string {
   return getConnectorCatalogEntry(connectorId)?.name ?? connectorId;
 }
 
+/** The workspaces picked for a connector that are still there. */
+export function routedWorkspaces(config: Pick<RuntimeConfig, 'workspaces'>, route: WorkspaceRoute): string[] {
+  return route.mode === 'selected' ? route.workspaceIds.filter((id) => config.workspaces.some((ws) => ws.id === id)) : [];
+}
+
 /**
  * The workspace a card goes to. A connector routed to chosen workspaces uses the first of them that
  * the item's text matches, or else the first one. Otherwise the item is filed like a thread title.
@@ -27,12 +32,12 @@ export function connectorName(connectorId: string): string {
 export function linkedItemWorkspace(
   config: Pick<RuntimeConfig, 'workspaces'>,
   route: WorkspaceRoute,
-  item: LinkedItem
+  item: Pick<LinkedItem, 'title' | 'where'>
 ): string {
   const text = [item.title, item.where].filter(Boolean).join(' ');
   const guess = classifyWorkspace(config, text);
-  if (route.mode !== 'selected' || route.workspaceIds.length === 0) return guess;
-  return route.workspaceIds.includes(guess) ? guess : route.workspaceIds[0];
+  const routed = routedWorkspaces(config, route);
+  return routed.length === 0 || routed.includes(guess) ? guess : routed[0];
 }
 
 /** One Needs You card for one linked-account item. */

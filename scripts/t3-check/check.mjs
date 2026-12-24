@@ -3,7 +3,7 @@
  * Checks Dusk against two real, linked T3 servers on this computer, and says for each point whether it
  * holds. It starts a rig, fills it with made-up threads and does the parts named, one after another.
  *
- *   node scripts/t3-check/check.mjs [connect,restarts,stay] [--dusk <built folder or commit>]
+ *   node scripts/t3-check/check.mjs [connect,restarts,stay,contract] [--dusk <built folder or commit>]
  *     [--laptop <T3 version>] [--studio <T3 version>] [--reader] [--minutes 4] [--out <folder>] [--keep]
  *
  * Laptop is the computer Dusk runs on, Studio the linked machine. A version of T3 is one this computer
@@ -20,7 +20,7 @@ import { KEPT, NO_PROGRAM, ROUTES, Rig, allPrograms, duskBuild, ensureImage, lab
 import { Scene, seconds } from './lib/scene.mjs';
 
 const known = fs.readdirSync(path.join(import.meta.dirname, 'parts')).map((file) => path.basename(file, '.mjs'));
-const { values: opt, positionals: [list = 'connect,restarts,stay'] } = parseArgs({
+const { values: opt, positionals: [list = 'connect,restarts,stay,contract'] } = parseArgs({
   allowPositionals: true,
   options: {
     dusk: { type: 'string', default: '.' }, laptop: { type: 'string' }, studio: { type: 'string' },

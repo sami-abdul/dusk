@@ -3,9 +3,9 @@ import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { PhoneSheet } from '@/components/PhoneSheet';
-import { Button } from '@/components/ui/button';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { spring } from '@/lib/springs';
+import { Button } from './controls';
 
 export interface AboutLayerProps {
   open: boolean;

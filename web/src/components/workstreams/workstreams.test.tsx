@@ -11,7 +11,7 @@ import type { ContextVisibilityEntry } from '@/lib/types';
 import { fetchWorkstreams, type TrackerIssue, type TrackerPullRequest, type TrackerSnapshot, type TrackerWorkstream } from '@/lib/workstreams-api';
 import { WorkstreamsBoard, WorkstreamsView } from '../WorkstreamsView';
 import { ContextPicker } from './ContextPicker';
-import { filterWorkstreams, summarize, type WorkstreamFilters } from './filters';
+import { filterWorkstreams, summarize, withoutSources, type WorkstreamFilters } from './filters';
 import { IssueRow, WorkstreamList } from './WorkstreamRow';
 
 const pull: TrackerPullRequest = {
@@ -42,6 +42,11 @@ const sibling: TrackerWorkstream = {
 };
 const data: TrackerSnapshot = {
   configured: ['plane', 'linear'], unavailable: [], workstreams: [row, sibling], syncedAt: '2026-06-01T12:00:00Z',
+};
+/** With GitHub as the only connected tool, a repository is a row of its own. */
+const onlyGitHub: TrackerSnapshot = {
+  ...data, configured: ['github'],
+  workstreams: [{ ...row, id: 'one:github:repository:studio/core', tracker: 'github', title: 'studio/core', parent: null, issues: [], unmatchedPrs: [pull] }],
 };
 const filter = (props: Partial<WorkstreamFilters>) => filterWorkstreams(data.workstreams,
   { focus: 'active', tracker: 'all', query: '', ...props });
@@ -118,6 +123,11 @@ describe('workstream filters and summaries', () => {
     expect(filterWorkstreams([{ ...row, issues: [closed] }], { query: '', tracker: 'all', focus: 'active' })[0].issues).toEqual([closed]);
   });
 
+  it('shows GitHub’s pull requests under the issues of the other tools too, and only the issues that have one', () => {
+    expect(filter({ tracker: 'github', focus: 'all' })).toEqual([{ ...row, issues: [issue] }]);
+    expect(filter({ tracker: 'github', focus: 'blocked' })).toEqual([{ ...row, issues: [] }]);
+  });
+
   it('counts each open PR once while counting both issues', () => {
     const summary = summarize({ ...row, issues: [issue, { ...issue, id: '3' }] });
     expect(summary.states).toEqual([['In Review', { count: 2, color: '#1188cc' }]]);
@@ -126,6 +136,38 @@ describe('workstream filters and summaries', () => {
 });
 
 describe('tracker tab', () => {
+  type Action = {
+    children?: ReactNode; 'aria-label'?: string; onClick?: () => void; onToggle?: (id: string) => void;
+    onChange?: (event: { target: { value: string } }) => void;
+  };
+  function find(value: string, node: ReactNode): Action | undefined {
+    for (const child of Children.toArray(node)) {
+      if (!isValidElement<Action>(child)) continue;
+      if ([child.props.children, child.props['aria-label']].includes(value) || (value === 'list' && child.type === WorkstreamList)) return child.props;
+      if (child.props.children) {
+        const match = find(value, child.props.children);
+        if (match) return match;
+      }
+    }
+  }
+  async function open(props: Partial<ComponentProps<typeof WorkstreamsBoard>> = {}) {
+    let view: ReactNode;
+    let receive: (props: Partial<ComponentProps<typeof WorkstreamsBoard>>) => void;
+    await mount(() => {
+      const [current, setCurrent] = useState(props);
+      receive = setCurrent;
+      view = WorkstreamsBoard({ ...board, ...current });
+      return null;
+    });
+    return {
+      html: () => render(view),
+      press: (label: string) => act(async () => find(label, view)!.onClick!()),
+      pick: (label: string, value: string) => act(async () => find(label, view)!.onChange!({ target: { value } })),
+      toggle: (id: string) => act(async () => find('list', view)!.onToggle!(id)),
+      change: (next: Partial<ComponentProps<typeof WorkstreamsBoard>>) => act(async () => receive(next)),
+    };
+  }
+
   it('renders exact state, priority, assignee, timestamp and safe external links', () => {
     const html = render(<IssueRow issue={issue} />);
     expect(html).toContain('PAY-4');
@@ -143,9 +185,9 @@ describe('tracker tab', () => {
     const empty = render(<WorkstreamsBoard {...board} contexts={contextsHiding('one', 'care')} />);
     expect(empty).toContain('No matching workstreams');
     expect(empty).not.toMatch(/Payments|Tickets|Morgan|Connectors/);
-    const first = render(<WorkstreamsBoard {...board} data={{ ...data, configured: [], workstreams: [] }} />);
-    expect(first).toContain('No issue tracker set up');
-    expect(first).toContain('Connect Linear or Plane in Settings, Connectors to see your issues and pull requests here.');
+    const first = render(<WorkstreamsBoard {...board} onOpenConnectors={vi.fn()} data={{ ...data, configured: [], workstreams: [] }} />);
+    expect(first).toContain('Connect GitHub, Linear or Plane, and they show up here.');
+    expect(first).toContain('Connect a tool</');
     const partial = render(<WorkstreamsBoard {...board} data={{ ...data, unavailable: ['github'] }} />);
     expect(partial).toContain('Could not refresh GitHub');
     expect(partial).toContain('Payments');
@@ -167,40 +209,84 @@ describe('tracker tab', () => {
     expect(waits({ workstreams: [sibling] })).not.toContain('Its issues here');
     expect(waits({ unavailable: ['linear', 'github'] })).toContain('Could not refresh GitHub.');
     expect(waits({}, contextsHiding('one', 'care'))).toContain('No matching workstreams');
+    // Disconnecting it takes the line off at once, before the next read.
+    expect(waits(withoutSources({ ...data, unavailable: ['linear'], signedOut: ['linear'] }, ['linear']))).not.toMatch(/can no longer read|Payments/);
   });
 
   it('expands a single row and toggles all from the board controls', async () => {
-    let view: ReactNode;
-    function Capture() {
-      view = WorkstreamsBoard(board);
-      return null;
-    }
-    type Action = { children?: ReactNode; onClick?: () => void; onToggle?: (id: string) => void };
-    function find(value: string, node = view): Action | undefined {
-      for (const child of Children.toArray(node)) {
-        if (!isValidElement<Action>(child)) continue;
-        if (child.props.children === value || (value === 'list' && child.type === WorkstreamList)) return child.props;
-        if (child.props.children) {
-          const match = find(value, child.props.children);
-          if (match) return match;
-        }
-      }
-    }
-    await mount(Capture);
-    const collapsed = render(view);
-    expect(collapsed).toContain('Blocked on Morgan');
-    expect(collapsed).toContain('Review by you');
-    expect(collapsed).not.toContain('Add customer search');
-    await act(async () => find('list')!.onToggle!(row.id));
-    const expanded = render(view);
-    expect(expanded).toContain('PR open · Review by you');
-    expect(expanded).toContain('PR open · Code review blocked on Morgan');
-    expect(expanded).toContain('Open PRs');
-    expect(expanded).not.toContain('Fix uploads');
-    await act(async () => find('Expand all')!.onClick!());
-    expect(render(view).match(/aria-expanded="true"/g)).toHaveLength(2);
-    await act(async () => find('Collapse all')!.onClick!());
-    expect(render(view).match(/aria-expanded="false"/g)).toHaveLength(2);
+    const { html, press, toggle } = await open();
+    expect(html()).toContain('Blocked on Morgan');
+    expect(html()).toContain('Review by you');
+    expect(html()).not.toContain('Add customer search');
+    await toggle(row.id);
+    expect(html()).toContain('PR open · Review by you');
+    expect(html()).toContain('PR open · Code review blocked on Morgan');
+    expect(html()).toContain('Open PRs');
+    expect(html()).not.toContain('Fix uploads');
+    await press('Expand all');
+    expect(html().match(/aria-expanded="true"/g)).toHaveLength(2);
+    await press('Collapse all');
+    expect(html().match(/aria-expanded="false"/g)).toHaveLength(2);
+  });
+
+  it('opens a repository’s row at once when GitHub is the only connected tool', async () => {
+    const { html, press, toggle } = await open({ data: onlyGitHub, onOpenConnectors: vi.fn() });
+    expect(html()).toContain('aria-expanded="true"');
+    // The row already names the repository, and there is no second tool to choose.
+    expect(html()).toContain('>#41</span>');
+    expect(html()).not.toMatch(/Open PRs|aria-label="Tool"|Connect a tool/);
+    await toggle(onlyGitHub.workstreams[0].id);
+    expect(html()).toContain('aria-expanded="false"');
+    await press('Expand all');
+    expect(html()).toContain('aria-expanded="true"');
+    await press('Collapse all');
+    expect(html()).toContain('aria-expanded="false"');
+  });
+
+  it('leaves a row as the person left it when another tool is connected', async () => {
+    const [first] = onlyGitHub.workstreams;
+    const one = { ...onlyGitHub, workstreams: [first, { ...first, id: 'one:github:repository:studio/site', title: 'studio/site' }] };
+    const { html, toggle, press, pick, change } = await open({ data: one });
+    const rows = () => [...html().matchAll(/aria-expanded="(true|false)"/g)].map(match => match[1]);
+    await toggle(first.id);
+    expect(rows()).toEqual(['false', 'true']);
+    // A search that hides it changes nothing about it either.
+    await pick('Search workstreams', 'site');
+    await press('Collapse all');
+    await press('Expand all');
+    await pick('Search workstreams', '');
+    expect(rows()).toEqual(['false', 'true']);
+    await change({ data: { ...one, configured: ['linear', 'github'] } });
+    expect(rows()).toEqual(['false', 'true']);
+    await toggle(first.id);
+    await change({ data: one });
+    expect(rows()).toEqual(['true', 'true']);
+  });
+
+  it('says that no pull request waits when GitHub is the only connected tool', () => {
+    const empty = { ...onlyGitHub, workstreams: [] };
+    const html = render(<WorkstreamsBoard {...board} onOpenConnectors={vi.fn()} data={empty} />);
+    expect(html).toContain('No pull request waits on you');
+    expect(html).toContain('For issues, connect Linear or Plane.');
+    expect(html).not.toContain('Connect a tool');
+  });
+
+  it('offers the tools whose rows it holds', () => {
+    const tools = (snapshot: TrackerSnapshot) =>
+      [...render(<WorkstreamsBoard {...board} data={snapshot} />).matchAll(/<option value="(all|plane|linear|github)"[^>]*>(?:All tools|Plane|Linear|GitHub)</g)].map(match => match[1]);
+    expect(tools(data)).toEqual(['all', 'plane', 'linear']);
+    expect(tools({ ...data, configured: ['linear', 'github'], workstreams: [row, ...onlyGitHub.workstreams] })).toEqual(['all', 'linear', 'github']);
+  });
+
+  it('shows every row again when the tool that was picked is disconnected', async () => {
+    const all: TrackerSnapshot = { ...data, configured: ['plane', 'linear', 'github'], workstreams: [...data.workstreams, ...onlyGitHub.workstreams] };
+    const { html, pick, change } = await open({ data: all });
+    await pick('Tool', 'github');
+    expect(html()).toContain('studio/core');
+    expect(html()).not.toContain('Tickets');
+    await change({ data: withoutSources(all, ['github']) });
+    expect(html()).toContain('Payments');
+    expect(html()).toContain('Tickets');
   });
 
   it('uses authenticated API paths for read and refresh and rejects malformed snapshots', async () => {
@@ -377,6 +463,27 @@ describe('contexts in the Workstreams tab', () => {
     await act(async () => { release(); await vi.advanceTimersByTimeAsync(0); });
     expect(requests()).toEqual(Array(3).fill('GET ' + url));
     expect(shown()).toEqual(['Tickets in Care']);
+  });
+
+  it('takes what a disconnected GitHub account brought off at once', async () => {
+    const disconnect = () => act(async () => {
+      notifyWorkstreamsUpdated({ changed: [], syncedAt: null, disconnected: ['github'] });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await open();
+    saved = [row, ...onlyGitHub.workstreams];
+    await poll();
+    expect(shown()).toEqual(['Payments in Studio', 'studio/core in Studio']);
+    expect(render(view)).toContain('Blocked on Morgan');
+    await disconnect();
+    expect(shown()).toEqual(['Payments in Studio']);
+    expect(render(view)).not.toContain('Blocked on Morgan');
+
+    http.mockImplementationOnce(async () => Response.json(onlyGitHub));
+    await poll();
+    expect(shown()).toEqual(['studio/core in Studio']);
+    await disconnect();
+    expect(render(view)).toContain('Connect GitHub, Linear or Plane, and they show up here.');
   });
 
   it('takes the disconnected tracker\'s rows off at once, even when the read after it fails', async () => {

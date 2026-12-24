@@ -1,7 +1,7 @@
 import { workstreamContextUpdateSchema } from '@dusk/shared/schemas';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { ContextService } from '../contexts/service.js';
-import type { TrackerSnapshot, WorkstreamContext, WorkstreamsUpdatedEvent } from '../types.js';
+import type { TrackerSnapshot, WorkstreamContext, WorkstreamSource, WorkstreamsUpdatedEvent } from '../types.js';
 import { createTrackerWorkstreamsService, type SourceSnapshot, type TrackerDependencies } from './service.js';
 
 type Dependencies = TrackerDependencies & {
@@ -52,9 +52,9 @@ export function registerTrackerWorkstreamsRoutes(
     return { ...snapshot, workstreams: contexts.placeWorkstreams(snapshot.workstreams) };
   }
   /** Reads the trackers now and tells open windows, as after a Disconnect of `disconnected`. */
-  const refreshNow = async (disconnected?: 'linear' | 'plane'): Promise<void> => {
+  const refreshNow = async (disconnected?: WorkstreamSource): Promise<void> => {
     let syncedAt: string | null = null;
-    // Windows take the disconnected tracker's rows off now, not after a read that may wait on the other.
+    // Windows take the disconnected account's rows off now, not after a read that may wait on another.
     if (disconnected) broadcast?.({ changed: [], syncedAt: null, disconnected: [disconnected] });
     try {
       syncedAt = (await tracker.reload()).syncedAt;

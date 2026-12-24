@@ -1,3 +1,5 @@
+import type { WorkspaceRoute } from '../connectors/types.js';
+
 /**
  * Linked accounts feed the inbox. A connected account in Settings, Connectors is read on each sync,
  * and each item that needs the user becomes one Needs You card. These types are the seam: a reader
@@ -48,8 +50,20 @@ export interface LinkedHttpResponse {
 /** The one door readers use to reach a service. Tests pass a fake; nothing in a test reaches a network. */
 export type LinkedHttp = (req: LinkedHttpRequest) => Promise<LinkedHttpResponse>;
 
-/** Runs `gh api <path>` with the GitHub CLI's own sign-in until `signal` stops it. Null when `gh` is not installed. */
-export type GhApi = (path: string, signal?: AbortSignal) => Promise<LinkedHttpResponse | null>;
+/**
+ * Runs `gh api <path>` with the GitHub CLI's own sign-in until `signal` stops it, with `query` for the path
+ * `graphql`. Null when `gh` is not installed.
+ */
+export type GhApi = (path: string, signal?: AbortSignal, query?: string) => Promise<LinkedHttpResponse | null>;
+
+/** A connected GitHub account, for questions its cards do not ask. */
+export interface LinkedGitHub {
+  generation?: number;
+  /** Which workspaces the person gave the account's items to. */
+  route: WorkspaceRoute;
+  /** Asks GitHub's GraphQL API while the account is connected. Null when that needs the GitHub CLI and this computer has none. */
+  ask(query: string): Promise<LinkedHttpResponse | null>;
+}
 
 /** One thing at a service that needs the user. */
 export interface LinkedItem {

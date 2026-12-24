@@ -396,7 +396,7 @@ export function CommsView({
           nowMs={nowMs}
           syncing={syncing}
           onSync={onSync}
-          stacked={phone}
+          stacked={!twoColumns}
         />
       )}
       {nobody ? (
@@ -484,7 +484,9 @@ export function CommsView({
                 // `clip` and not `hidden`: a focus or a jump must never scroll the column itself
                 className={cn(
                   'flex min-h-0 min-w-0 flex-col overflow-clip outline-none',
-                  phone ? 'fixed inset-x-0 top-0 z-40 h-dvh bg-[var(--surface)]' : 'relative flex-1'
+                  phone
+                    ? 'fixed inset-x-0 top-0 z-40 h-dvh bg-[var(--surface)] pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] [container:comms/size]'
+                    : 'relative flex-1'
                 )}
               >
                 {lost ? (

@@ -15,6 +15,13 @@ const rec = (value: unknown): Record<string, unknown> =>
 const str = (value: unknown): string | null => (typeof value === 'string' && value.trim() ? value.trim() : null);
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
+/** What a request to GitHub carries when the account is connected with a token. */
+export const githubHeaders = (cred: LinkedCredential) => ({
+  Accept: 'application/vnd.github+json',
+  Authorization: `Bearer ${cred.token ?? ''}`,
+  'User-Agent': USER_AGENT,
+});
+
 /** GitHub answers a spent or secondary rate limit with 403, which is not a refused sign-in. */
 function rateLimited(res: LinkedHttpResponse): boolean {
   if (res.status === 429) return true;
@@ -65,11 +72,7 @@ export const readGitHub: LinkedReader = async (cred, ctx) => {
         res = await ctx.http({
           url: `https://api.github.com/${path}`,
           method: 'GET',
-          headers: {
-            Accept: 'application/vnd.github+json',
-            Authorization: `Bearer ${cred.token ?? ''}`,
-            'User-Agent': USER_AGENT,
-          },
+          headers: githubHeaders(cred),
         });
       }
       const bad = failed(res);

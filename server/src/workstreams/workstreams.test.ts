@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
+import type { LinkedGitHub } from '../linked-accounts/types.js';
 import { createApp } from '../index.js';
 import { describe, expect, it, vi } from 'vitest';
-import { attachReviews, describePr, readGitHub, type GitHubPr } from './github.js';
+import { attachReviews, describePr, MERGE_STATE_MS, readGitHub, type GitHubPr } from './github.js';
 import { registerTrackerWorkstreamsRoutes } from './routes.js';
 import { CACHE_MS, COLD_RETRY_MS, createTrackerWorkstreamsService, MAX_COLD_RETRY_MS } from './service.js';
 import {
@@ -215,6 +216,7 @@ describe('review summaries', () => {
     [{ reviewDecision: 'CHANGES_REQUESTED' }, 'PR open · Changes requested'],
     [{ reviewDecision: 'APPROVED' }, 'PR open · Approved'],
     [{ reviewDecision: 'APPROVED', statusCheckRollup: [{ state: 'ERROR' }] }, 'PR open · Checks failing'],
+    [{ reviewDecision: 'APPROVED', mergeStateStatus: 'DIRTY' }, 'PR open · Merge conflict'],
     [{ reviewDecision: 'APPROVED', mergeStateStatus: 'CLEAN' }, 'PR open · Ready to merge'],
     [{ reviewDecision: 'APPROVED', mergeStateStatus: 'CLEAN', statusCheckRollup: [{ state: 'PENDING' }] }, 'PR open · Approved'],
   ] as const)('describes %j', (extra, label) => {
@@ -356,6 +358,221 @@ describe('source isolation and caching', () => {
     attachReviews(rows, [{ ...pr, title: 'Maintenance', number: 10 }], config);
     expect(rows[0].unmatchedPrs).toMatchObject([{ number: 10 }]);
     expect((await get(true)).workstreams[0].issues[0].pullRequests).toEqual([]);
+  });
+});
+
+describe('a connected GitHub account', () => {
+  /** One pull request as GitHub's search answers it. Without more, it waits for nobody. */
+  const found = (number: number, over: Record<string, unknown> = {}, repository = 'northwind/shop') => ({
+    repository: { nameWithOwner: repository }, number, title: 'Change ' + number, url: `https://github.com/${repository}/pull/${number}`,
+    headRefName: 'private/branch', body: 'Private body', isDraft: false, reviewDecision: null, mergeStateStatus: 'BLOCKED',
+    reviewRequests: { nodes: [] }, reviews: { nodes: [] }, commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
+    ...over,
+  });
+  const answers = (asked: unknown[], own: unknown[] = []) => async () => ({
+    status: 200, body: { data: { viewer: { login: 'dana-reyes' }, asked: { nodes: asked }, own: { nodes: own } } },
+  });
+  const askedOf = (...reviewers: object[]) => ({ reviewRequests: { nodes: reviewers.map(requestedReviewer => ({ requestedReviewer })) } });
+  const starting: TrackerConfig = {
+    ...config, prReviewerRules: [],
+    workspaces: [{ id: 'work', label: 'Work', trackerSources: ['plane', 'linear'] }, { id: 'home', label: 'Home' }],
+  };
+  /** Workstreams as a person has it who connected this account in Connectors. */
+  function connected(ask: LinkedGitHub['ask'], more: Partial<Parameters<typeof createTrackerWorkstreamsService>[0]> = {}) {
+    const account = { ask, generation: 1, route: { mode: 'all', workspaceIds: [], updatedAt: null } } as LinkedGitHub;
+    const access: { linear: null; plane: null; github: LinkedGitHub | null } = { linear: null, plane: null, github: account };
+    const runGh = vi.fn(async () => noPrs());
+    const service = createTrackerWorkstreamsService({
+      config: starting, readKey: () => null, request: vi.fn(), runGh, linkedAccess: () => access, now: () => Date.parse(timestamp),
+      workspaceForAccount: (_repository, { workspaceIds }) => workspaceIds[0] ?? 'work', warn: () => undefined, ...more,
+    });
+    return { ...service, access, account, runGh };
+  }
+  const listed = (rows: { title: string; unmatchedPrs: { number: number }[] }[]) =>
+    rows.map(row => [row.title, row.unmatchedPrs.map(({ number }) => number)]);
+  const pillsOf = (row: { unmatchedPrs: { number: number; pills: { kind: string }[] }[] }) =>
+    row.unmatchedPrs.map(({ number, pills }) => [number, ...pills.map(({ kind }) => kind)]);
+  /** With issues of the other tools beside it. */
+  const besideTrackers = {
+    config, readKey, plane: quick, workspaceForAccount: () => 'b',
+    request: (url: string | URL | Request, init?: RequestInit) => (String(url).includes('linear') ? linearFetch : planeFetch)(url, init),
+  };
+
+  it('fills the tab by itself with what waits on the person, one row for each repository', async () => {
+    const { get, runGh } = connected(answers([
+      found(1, askedOf({ login: 'dana-reyes' })), null,
+      found(2, askedOf({ __typename: 'Team' }, { login: 'lee-park' })),
+      found(3, askedOf({ login: 'dana-reyes' }), 'northwind/Api'),
+      found(12, { ...askedOf({ login: 'dana-reyes' }), isDraft: true }),
+    ], [
+      found(4, { reviewDecision: 'CHANGES_REQUESTED' }), found(5, { mergeStateStatus: 'DIRTY' }),
+      found(6, { commits: { nodes: [{ commit: { statusCheckRollup: { state: 'FAILURE' } } }] } }),
+      found(7, { reviewDecision: 'APPROVED' }), found(8, { mergeStateStatus: 'CLEAN' }),
+      // It may be merged already, although one more was asked.
+      found(13, { reviewDecision: 'APPROVED', ...askedOf({ __typename: 'Team' }) }),
+      // Someone else's turn, not finished, and nothing to do.
+      found(9, askedOf({ login: 'lee-park' })), found(10, { isDraft: true, mergeStateStatus: 'DIRTY' }), found(11),
+      found(14, { mergeStateStatus: 'CLEAN', ...askedOf({ __typename: 'Team' }) }),
+    ]));
+    const snapshot = await get();
+    expect(snapshot).toMatchObject({ configured: ['github'], unavailable: [], syncedAt: timestamp });
+    expect(snapshot.workstreams).toMatchObject([
+      { id: 'work:github:repository:northwind/api', title: 'northwind/Api', tracker: 'github', workspaceId: 'work', issues: [] },
+      { id: 'work:github:repository:northwind/shop', title: 'northwind/shop', tracker: 'github', workspaceId: 'work', issues: [] },
+    ]);
+    expect(snapshot.workstreams[1].unmatchedPrs.map(({ number, pills }) => [number, ...pills.map(({ label }) => label.replace('PR open · ', ''))])).toEqual([
+      [1, 'Review by you'], [2, 'Review by you', 'Code review blocked on lee-park'], [12, 'Review by you', 'PR draft'],
+      [4, 'Changes requested'], [5, 'Merge conflict'], [6, 'Checks failing'], [7, 'Approved'], [8, 'Ready to merge'],
+      [13, 'Code review blocked on a team', 'Approved'],
+    ]);
+    expect(JSON.stringify(snapshot)).not.toMatch(/private/i);
+    expect(runGh).not.toHaveBeenCalled();
+  });
+
+  it('waits for a reviewer of the person’s own again once that one is asked again', async () => {
+    const said = (login: string, state: string) => ({ author: { login }, state });
+    const own = (number: number, reviewDecision: string | null, asked: string, ...reviews: object[]) =>
+      found(number, { reviewDecision, reviews: { nodes: reviews }, ...askedOf({ login: asked }) });
+    const { get } = connected(answers([], [
+      own(1, 'CHANGES_REQUESTED', 'lee-park', said('lee-park', 'CHANGES_REQUESTED')),
+      own(2, null, 'lee-park', said('lee-park', 'CHANGES_REQUESTED')),
+      own(3, null, 'lee-park', said('lee-park', 'CHANGES_REQUESTED'), said('mika-sol', 'APPROVED')),
+      // Somebody else's changes are still to make.
+      own(4, 'CHANGES_REQUESTED', 'lee-park', said('lee-park', 'CHANGES_REQUESTED'), said('mika-sol', 'CHANGES_REQUESTED')),
+      // An approval holds until GitHub takes it back, so these may be merged.
+      own(5, null, 'lee-park', said('mika-sol', 'APPROVED')), own(6, 'APPROVED', 'lee-park', said('lee-park', 'APPROVED')),
+    ]));
+    expect(pillsOf((await get()).workstreams[0])).toEqual([
+      [4, 'blocked_on_reviewer', 'changes_requested'], [5, 'blocked_on_reviewer', 'approved'], [6, 'blocked_on_reviewer', 'approved'],
+    ]);
+  });
+
+  it('never makes the person a reviewer of their own, also where a rule of the settings files names them', async () => {
+    const rules = { ...starting, operatorNames: ['Dana'], prReviewerRules: [{ repoPattern: '^northwind/shop$', label: 'Dana reviewer' }] };
+    const { get } = connected(answers([], [found(1, { mergeStateStatus: 'CLEAN' }), found(2, { mergeStateStatus: 'DIRTY' })]), { config: rules });
+    expect(pillsOf((await get()).workstreams[0])).toEqual([[1, 'ready_to_merge'], [2, 'conflicts']]);
+  });
+
+  it('works without the GitHub CLI, and never names a tool that is not connected', async () => {
+    const withoutKeys = { ...besideTrackers, readKey: () => null };
+    const gone = connected(answers([found(1)]), { ...withoutKeys, runGh: async () => { throw Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' }); } });
+    expect(await gone.get()).toMatchObject({ unavailable: [], workstreams: [{ title: 'northwind/shop' }] });
+    // The workspace of this repository is one for Plane, which nobody connected here.
+    const { get } = connected(answers([]), { ...withoutKeys, runGh: async () => githubPages() });
+    expect((await get()).workstreams).toMatchObject([{ title: 'Repository reviews', tracker: 'github' }]);
+  });
+
+  it('asks only for what every account may read, and not for its own to review', async () => {
+    const ask = vi.fn(answers([]));
+    await connected(ask as LinkedGitHub['ask']).get();
+    const [[query]] = ask.mock.calls as unknown as [string][];
+    expect(query).toContain('-author:@me review-requested:@me');
+    // The name of a team needs another right, and without it GitHub answers nothing at all.
+    expect(query).not.toMatch(/on \w*Team|slug/);
+  });
+
+  it('reads on where GitHub leaves gaps for what the account may not see', async () => {
+    const gaps = { reviewRequests: { nodes: [null, { requestedReviewer: null }] }, reviews: { nodes: [null] }, commits: { nodes: [null] } };
+    const { get } = connected(answers([found(1, gaps)], [found(2, { ...gaps, mergeStateStatus: 'DIRTY' })]));
+    expect(listed((await get()).workstreams)).toEqual([['northwind/shop', [1, 2]]]);
+  });
+
+  it('gives GitHub time to work out what can be merged, and keeps what it said last', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let states: (string | null)[] = [];
+      const ask = vi.fn(async () => {
+        const mergeStateStatus = states.shift();
+        if (mergeStateStatus === null) throw new Error('Private detail');
+        return answers([found(1)], [found(2, { mergeStateStatus }), found(3, { mergeStateStatus: 'UNKNOWN', isDraft: true })])();
+      });
+      const { get } = connected(ask);
+      const read = async (...answered: (string | null)[]) => {
+        states = answered;
+        const reading = get(true);
+        await vi.advanceTimersByTimeAsync(MERGE_STATE_MS);
+        const { workstreams, unavailable } = await reading;
+        expect([states, unavailable]).toEqual([[], []]);
+        return workstreams[0].unmatchedPrs.map(({ number, pills }) => [number, pills[0].kind]);
+      };
+      expect(await read('UNKNOWN', 'UNKNOWN')).toEqual([[1, 'review_by_you']]);
+      expect(await read('UNKNOWN', 'DIRTY')).toEqual([[1, 'review_by_you'], [2, 'conflicts']]);
+      // Another change on the main branch makes GitHub think again.
+      expect(await read('UNKNOWN', 'UNKNOWN')).toEqual([[1, 'review_by_you'], [2, 'conflicts']]);
+      expect(await read('UNKNOWN', null)).toEqual([[1, 'review_by_you'], [2, 'conflicts']]);
+      // One answer is enough when it says it all.
+      expect(await read('BLOCKED')).toEqual([[1, 'review_by_you']]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('puts one that names an issue under the issue, and lists each only once', async () => {
+    const { get } = connected(answers([
+      found(1, { ...askedOf({ login: 'dana-reyes' }), title: pr.title }, 'studio/core'), found(2, { title: 'List invoices (APP-31)' }), found(3), found(4, {}, 'northwind/site'),
+    ]), { ...besideTrackers, runGh: async () => githubPages() });
+    const { workstreams, configured } = await get();
+    expect(configured).toEqual(['plane', 'linear', 'github']);
+    const issues = workstreams.flatMap(row => row.issues.filter(issue => issue.pullRequests.length));
+    expect(issues.map(issue => [issue.issueKey, issue.pullRequests.map(({ number }) => number)])).toEqual([['PAY-4', [1]], ['APP-31', [2]]]);
+    // The repository of the one under the issue belongs to that issue's workstream. The other has none.
+    expect(listed(workstreams.filter(row => row.unmatchedPrs.length)).sort()).toEqual([['Invoices', [3]], ['northwind/site', [4]]]);
+  });
+
+  it('joins what the GitHub CLI read of a repository, which the settings files may write differently', async () => {
+    const [page] = JSON.parse(githubPages());
+    const { nodes } = page.data.repository.pullRequests;
+    const second = { number: 2, title: 'Mute at night', url: 'https://github.com/studio/core/pull/2' };
+    const third = { number: 3, title: 'Mute at lunch', url: 'https://github.com/studio/core/pull/3' };
+    nodes.push({ ...nodes[0], ...second, ...askedOf({ teamName: 'Design', slug: 'design' }) }, { ...nodes[0], ...third, ...askedOf({ login: 'lee-park' }) });
+    const { get } = connected(answers(
+      [found(2, { ...second, ...askedOf({ login: 'dana-reyes' }, { __typename: 'Team' }) }, 'Studio/Core')],
+      // Lee has answered since the GitHub CLI read it.
+      [found(3, { ...third, reviewDecision: 'CHANGES_REQUESTED', reviews: { nodes: [{ author: { login: 'lee-park' }, state: 'CHANGES_REQUESTED' }] } }, 'Studio/Core')],
+    ), { ...besideTrackers, runGh: async () => JSON.stringify([page]) });
+    const rows = (await get()).workstreams.filter(row => row.unmatchedPrs.length);
+    // Their row is the one whose issue the first pull request names.
+    expect(listed(rows)).toEqual([['Alerts', [2, 3]]]);
+    expect(rows[0].unmatchedPrs.map(({ pills }) => pills.map(({ label }) => label))).toEqual([
+      ['PR open · Review by you', 'PR open · Code review blocked on Design'], ['PR open · Changes requested'],
+    ]);
+  });
+
+  it('keeps its rows when GitHub cannot be read, and says so', async () => {
+    const retrySoon = vi.fn();
+    const ask = vi.fn(answers([found(1)]));
+    ask.mockResolvedValueOnce({ status: 502, body: null } as never);
+    const { get } = connected(ask, { retrySoon });
+    expect(await get(true)).toMatchObject({ configured: ['github'], unavailable: ['github'], workstreams: [], syncedAt: null });
+    ask.mockResolvedValueOnce({ status: 403, body: null, retryAfterMs: 40_000 } as never);
+    await get(true);
+    // GitHub says how long it wants to be left alone when it was asked too often.
+    expect(retrySoon.mock.calls).toEqual([[COLD_RETRY_MS], [40_000]]);
+    expect(listed((await get(true)).workstreams)).toEqual([['northwind/shop', [1]]]);
+    ask.mockRejectedValueOnce(new Error('Private detail'));
+    const stale = await get(true);
+    expect(stale.unavailable).toEqual(['github']);
+    expect(listed(stale.workstreams)).toEqual([['northwind/shop', [1]]]);
+  });
+
+  it('shows nothing, and no fault, when the account is the GitHub CLI’s and that is gone', async () => {
+    const { get } = connected(async () => null);
+    expect(await get()).toMatchObject({ configured: ['github'], unavailable: [], workstreams: [] });
+  });
+
+  it('drops what it read when the account goes during the read', async () => {
+    const { get, access } = connected(async () => {
+      access.github = null;
+      return answers([found(1)])();
+    });
+    expect(await get()).toEqual({ configured: [], unavailable: [], workstreams: [], syncedAt: null });
+  });
+
+  it('moves its rows when the person sends the account’s items to another workspace', async () => {
+    const { get, access, account } = connected(answers([found(1)]));
+    expect((await get()).workstreams[0].workspaceId).toBe('work');
+    access.github = { ...account, route: { mode: 'selected', workspaceIds: ['home'], updatedAt: timestamp } };
+    expect((await get()).workstreams[0]).toMatchObject({ id: 'home:github:repository:northwind/shop', workspaceLabel: 'Home' });
   });
 });
 

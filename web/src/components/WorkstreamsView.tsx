@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronsDownUp, ChevronsUpDown, ListChecks, RefreshCw, Search, X } from 'lucide-react';
+import { ChevronsDownUp, ChevronsUpDown, ListChecks, Plug, RefreshCw, Search, X } from 'lucide-react';
 import { BRAND } from '@dusk/shared';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/liquid-glass/glass-toast';
@@ -7,12 +7,12 @@ import { ViewSkeleton } from '@/components/LoadingSkeleton';
 import { formatRelativeTime } from '@/lib/api';
 import { useAgainWhenBack } from '@/lib/away';
 import { subscribeWorkstreamsUpdated } from '@/lib/live-events';
-import { assignContext, fetchWorkstreams, type Tracker, type TrackerSnapshot } from '@/lib/workstreams-api';
+import { assignContext, fetchWorkstreams, type TrackerSnapshot, type WorkstreamSource } from '@/lib/workstreams-api';
 import type { AssignContext } from './workstreams/ContextPicker';
 import { WorkstreamList } from './workstreams/WorkstreamRow';
-import { filterWorkstreams, toggleStream, type Focus, type WorkstreamFilters } from './workstreams/filters';
+import { filterWorkstreams, withoutSources, type Focus, type WorkstreamFilters } from './workstreams/filters';
 
-type WorkstreamsViewProps = Pick<WorkstreamFilters, 'workspaceFilter' | 'contexts'>;
+type WorkstreamsViewProps = Pick<WorkstreamFilters, 'workspaceFilter' | 'contexts'> & { onOpenConnectors?: () => void };
 
 export function WorkstreamsView(props: WorkstreamsViewProps) {
   const [data, setData] = useState<TrackerSnapshot>();
@@ -86,14 +86,12 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
     void load();
     document.addEventListener('visibilitychange', sync);
     const stop = subscribeWorkstreamsUpdated(({ changed, syncedAt: read, reload, disconnected }) => {
-      // A disconnected tracker's rows leave at once, so they never stay when the read after it fails,
-      // and an answer asked for before the Disconnect is dropped so it cannot bring them back.
+      // What a disconnected account brought leaves at once, so it never stays when the read after it
+      // fails, and an answer asked for before the Disconnect is dropped so it cannot bring it back.
       if (disconnected?.length) {
         drop();
         if (!reload) readLater();
-        setData(shown => shown && {
-          ...shown, workstreams: shown.workstreams.filter(w => !(disconnected as string[]).includes(w.tracker)),
-        });
+        setData(shown => shown && withoutSources(shown, disconnected));
       }
       if (changed.length) {
         const moved = new Map(changed.map(row => [row.id, row]));
@@ -148,22 +146,30 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
 
 const control = 'h-9 min-w-0 rounded-xl border border-hairline-strong bg-surface px-3 text-body text-ink focus-visible:border-brand';
 const sourceNames = { plane: 'Plane', linear: 'Linear', github: 'GitHub' };
+const sources = Object.keys(sourceNames) as WorkstreamSource[];
 
-export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspaceFilter, contexts }:
+export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspaceFilter, contexts, onOpenConnectors }:
   WorkstreamsViewProps & { data?: TrackerSnapshot; busy: boolean; failed: boolean; refresh: () => void; assign: AssignContext }) {
   const [query, setQuery] = useState('');
-  const [tracker, setTracker] = useState<Tracker | 'all'>('all');
+  const [tracker, setTracker] = useState<WorkstreamSource | 'all'>('all');
   const [focus, setFocus] = useState<Focus>('active');
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  /** The rows that the person opened or closed. The others are as they start. */
+  const [opened, setOpened] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const shown = sources.filter(s => data?.configured.includes(s) || data?.workstreams.some(row => row.tracker === s));
+  // One picked before its account went narrows nothing any more.
+  const tool = shown.find(source => source === tracker) ?? 'all';
   const rows = useMemo(() => filterWorkstreams(data?.workstreams ?? [], {
-    workspaceFilter, contexts, query, tracker, focus,
-  }), [data, workspaceFilter, contexts, query, tracker, focus]);
-  const allExpanded = rows.length > 0 && rows.every(row => expanded.has(row.id));
+    workspaceFilter, contexts, query, tracker: tool, focus,
+  }), [data, workspaceFilter, contexts, query, tool, focus]);
   // Refreshing does nothing for these. The person has to connect them again.
   const signedOut: string[] = data?.signedOut ?? [];
-  const unavailable = data?.unavailable.filter(s => !signedOut.includes(s)).map(s => sourceNames[s]).join(', ');
   const configured = !!data?.configured.length;
-  const filtered = !!query || tracker !== 'all' || focus !== 'active';
+  // GitHub alone holds nothing but what waits on the person, so its rows start open.
+  const onlyGitHub = configured && data.configured.every(source => source === 'github');
+  const expanded = new Set(rows.map(row => row.id).filter(id => opened.get(id) ?? onlyGitHub));
+  const allExpanded = rows.length > 0 && expanded.size === rows.length;
+  const unavailable = data?.unavailable.filter(s => !signedOut.includes(s)).map(s => sourceNames[s]).join(', ');
+  const filtered = !!query || tool !== 'all' || focus !== 'active';
   const error = failed || !!unavailable;
   const notice = 'mt-5 rounded-xl bg-[var(--u-high-soft)] px-4 py-3 text-[var(--u-high-ink)]';
   return (
@@ -202,11 +208,12 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
                   aria-label="Clear search" onClick={() => setQuery('')}><X className="size-4" aria-hidden /></button>
               )}
             </div>
-            <select aria-label="Tracker" className={control + ' cursor-pointer'} value={tracker} onChange={e => setTracker(e.target.value as Tracker | 'all')}>
-              <option value="all">All trackers</option>
-              <option value="plane">Plane</option>
-              <option value="linear">Linear</option>
-            </select>
+            {shown.length > 1 && (
+              <select aria-label="Tool" className={control + ' cursor-pointer'} value={tool} onChange={e => setTracker(e.target.value as WorkstreamSource | 'all')}>
+                <option value="all">All tools</option>
+                {shown.map(source => <option key={source} value={source}>{sourceNames[source]}</option>)}
+              </select>
+            )}
             <select aria-label="Focus" className={control + ' cursor-pointer'} value={focus} onChange={e => setFocus(e.target.value as Focus)}>
               <option value="active">All active</option>
               <option value="mine">Review by you</option>
@@ -215,23 +222,31 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
             </select>
             <Button type="button" size="compact" variant="ghost" disabled={!rows.length}
               leadingIcon={allExpanded ? ChevronsDownUp : ChevronsUpDown}
-              onClick={() => setExpanded(new Set(allExpanded ? [] : rows.map(r => r.id)))}>
+              onClick={() => setOpened(before => new Map([...before, ...rows.map(r => [r.id, !allExpanded] as const)]))}>
               {allExpanded ? 'Collapse all' : 'Expand all'}
             </Button>
           </div>
         )}
         {rows.length ? (
-          <WorkstreamList rows={rows} expanded={expanded} onToggle={id => setExpanded(ids => toggleStream(ids, id))}
+          <WorkstreamList rows={rows} expanded={expanded} onToggle={id => setOpened(rows => new Map(rows).set(id, !expanded.has(id)))}
             contexts={contexts ?? []} onAssign={assign} />
         ) : !error && (!signedOut.length || !!data?.workstreams.length) && (
           <div role="status" className="mt-6 rounded-2xl border border-hairline bg-surface-subtle px-5 py-12 text-center">
             <ListChecks className="mx-auto mb-3 size-6 text-brand" aria-hidden />
-            <h2 className="text-title font-semibold">{configured ? 'No matching workstreams' : 'No issue tracker set up'}</h2>
+            <h2 className="text-title font-semibold">
+              {!configured ? 'See what your pull requests and issues wait for'
+                : onlyGitHub && !data.workstreams.length ? 'No pull request waits on you' : 'No matching workstreams'}
+            </h2>
             <p className="mt-1 text-body text-ink-secondary">
-              {configured
-                ? filtered ? 'Try a different search or filter.' : 'No active issues here. Choose Include completed to see closed work.'
-                : 'Connect Linear or Plane in Settings, Connectors to see your issues and pull requests here.'}
+              {!configured ? 'Connect GitHub, Linear or Plane, and they show up here.'
+                : onlyGitHub && !data.workstreams.length
+                  ? 'Reviews you are asked for show up here, and your own pull requests when it is your turn. For issues, connect Linear or Plane.'
+                  : filtered ? 'Try a different search or filter.'
+                    : onlyGitHub ? 'There are pull requests in your other workspaces.' : 'No active issues here. Choose Include completed to see closed work.'}
             </p>
+            {!configured && onOpenConnectors && (
+              <Button type="button" variant="primary" leadingIcon={Plug} className="mt-4" onClick={onOpenConnectors}>Connect a tool</Button>
+            )}
             {configured && filtered && <Button type="button" size="compact" variant="tertiary" className="mt-4"
               onClick={() => { setQuery(''); setTracker('all'); setFocus('active'); }}>Clear filters</Button>}
           </div>

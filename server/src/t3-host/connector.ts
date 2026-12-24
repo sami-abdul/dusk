@@ -1,0 +1,430 @@
+import type { MachineConnection } from '@dusk/shared/types';
+import { tailscaleAddresses } from '../adapters/tailscale.js';
+import { t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
+import { t3ProfileProblem, t3ProfileState } from '../config.js';
+import type { RuntimeConfig } from '../types.js';
+import { discoverLocal, localCredentialProblem, type Linked, type T3HostAdapter } from './adapter.js';
+import { usableTargets, type Target } from './address.js';
+import { LinkAsker, LinkRefused, type Refusal } from './pair-client.js';
+import { describe, exchange } from './transport.js';
+import { AuthError, HostError, MACHINE_SCOPES, routeOrder, type AuthSession, type Descriptor, type RouteKind } from './types.js';
+
+/*
+ * One press connects a machine: this device through its own `t3` command, and a machine its T3 links
+ * to through T3's link. A press runs here and not in the request, so a reload, a second window and
+ * Connections all show how it stands, and what went wrong stays until something changes.
+ */
+
+/** What a machine's row says, and what puts it right. */
+const SAY = {
+  asleep: 'Asleep or offline. Wake it, then try again.',
+  tailscaleOff: 'Tailscale is off on this device. Turn it on, or turn on T3 Connect on that machine.',
+  readOnly: 'It can be read, but not answered.',
+  standard: 'It can be read, but not answered. In its T3, create a pairing link with Standard permissions.',
+  ended: 'Its T3 ended this connection.',
+  off: 'Turned off in Connections.',
+  history: 'Its threads show, but cannot be answered yet. Open T3, then try again.',
+  narrow: 'T3 links to it with limited access. In T3, link it again with full access, or pair it with a link.',
+  address: 'T3 has no address for it that works here. Turn on Tailscale or T3 Connect on that machine.',
+  expired: 'The link to it in T3 has ended. Link it again there, or pair it with a link.',
+  local: 'Needs T3 open on this device.',
+  code: 'T3 did not accept its own code. Try again.',
+  silent: 'It did not answer. Try again.',
+  failed: 'It could not be connected. Try again.',
+} as const;
+
+/** What no press puts right. The person makes a pairing link in T3 instead. */
+const NEEDS_LINK: ReadonlySet<string> = new Set([SAY.address, SAY.standard]);
+
+const refused = (reason: string, fix: MachineConnection['fix'] = NEEDS_LINK.has(reason) ? 'link' : 'press'): Failure =>
+  ({ state: 'refused', reason, fix });
+const REFUSED: Record<Exclude<Refusal, 'unreachable'>, Failure> = {
+  link_access: refused(SAY.narrow, 'link'),
+  version: refused('Its T3 is too old for this. Update T3 on that machine, then try again.'),
+  refused: refused('Its T3 refused. On that machine, check Settings, Sharing & access in T3, then try again.'),
+  // Nothing here puts it right, and T3 lists it again once it is linked, so setup does not wait for it.
+  unknown_link: refused('T3 on this device no longer links to it. Link it again in T3 to connect it.', null),
+  expired: refused(SAY.expired, 'link'),
+  disabled: refused('Linking machines is turned off in T3 on this device. Turn it on there, or pair with a link.', 'link'),
+  old_here: refused('T3 on this device is too old for this. Update T3 here, or pair it with a link.', 'link'),
+  failed: refused(SAY.failed),
+};
+
+/** T3 on this device is what pairs a linked machine, so none can be paired while it is closed. */
+const NEEDS_HERE: Failure = { state: 'asleep', reason: SAY.local, fix: 'press' };
+
+type Failure = Pick<MachineConnection, 'state' | 'reason' | 'fix'>;
+
+interface Attempt {
+  label: string;
+  /** When it ended, while it is one that failed. */
+  endedAt: number;
+  /** Null while the press runs. */
+  failure: Failure | null;
+  /** What T3 may say about the machine for this failure to hold. Other news makes it old. */
+  news: Set<string>;
+  /** Ends the press when the machine is disconnected or paired another way meanwhile. It then stores nothing. */
+  cut: AbortController;
+  /** The press handed that machine its code, so the T3 there may have let this app in. */
+  traded: boolean;
+  done: Promise<void>;
+}
+
+export interface ConnectorDeps {
+  config: RuntimeConfig;
+  closing: AbortSignal;
+  machine(id: string): T3HostAdapter | undefined;
+  /** The machine as this device's T3 links to it. */
+  link(id: string): Linked | undefined;
+  /** Connects this device, as setup has always done. */
+  connectHere(): Promise<unknown>;
+  /** Stores a machine that was reached at `to` and gave this app a session. */
+  store(to: Target, info: Descriptor, session: AuthSession): T3HostAdapter;
+  /** A press began or ended, or T3's links may have changed. */
+  changed(id: string, links: boolean): void;
+}
+
+/** Shortened in tests alone. */
+export const PRESS_BOUNDS = {
+  /** How long a failure is shown when nothing else about the machine changes. */
+  keepMs: 10 * 60_000,
+  /** T3 waits ten seconds for a machine that sleeps, and its command may take several to start. */
+  askMs: 45_000,
+  /** How long a T3 has to answer at an address. */
+  reachMs: 5_000,
+  /** How long an address that answers waits for a better one. */
+  betterMs: 800,
+  /** How long a press waits for a machine it paired to come online. The machine then says itself how it stands. */
+  onlineMs: 10_000,
+  /** How many presses run at a time, so a long list of machines does not ask T3 for all of them at once. */
+  atOnce: 10,
+};
+
+const connecting: MachineConnection = { state: 'connecting', route: null, reason: null, fix: null };
+const pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms).unref(); });
+
+export class Connector {
+  private attempts = new Map<string, Attempt>();
+  private running = 0;
+  /** Presses that wait for one that runs to end. */
+  private queue: (() => void)[] = [];
+  private readonly asker: LinkAsker;
+  private hereCheck?: { at: number; done: Promise<MachineConnection> };
+  /** T3 on this device did not answer when it was last asked, before this device was connected. */
+  private hereSilent = false;
+  /** The name T3 gave this device when it was last asked. */
+  hereName: string | null = null;
+
+  constructor(private readonly deps: ConnectorDeps) {
+    this.asker = new LinkAsker(deps.config, deps.closing);
+  }
+
+  /** This device keeps one key, because T3 may give it an ID only later. */
+  private key(id: string) {
+    return id === this.deps.config.t3EnvironmentId ? '' : id;
+  }
+
+  private limit(ms: number, press?: Attempt) {
+    return AbortSignal.any([this.deps.closing, AbortSignal.timeout(ms), ...press ? [press.cut.signal] : []]);
+  }
+
+  private news(id: string) {
+    const link = this.deps.link(id);
+    return link ? JSON.stringify([link.status, link.narrow, link.targets.map((to) => to.origin)]) : '';
+  }
+
+  /** Whether T3 on this device is closed, as far as this app knows. */
+  private get hereClosed(): boolean {
+    const here = this.deps.machine(this.deps.config.t3EnvironmentId);
+    return here ? here.status === 'degraded' || here.status === 'compatibility' : this.hereSilent;
+  }
+
+  /** The press on a machine that runs or failed, unless what it said is old by now. */
+  private attempt(id: string): Attempt | undefined {
+    const key = this.key(id);
+    const attempt = this.attempts.get(key);
+    if (!attempt?.failure) return attempt;
+    const news = this.news(id);
+    const old = Date.now() - attempt.endedAt > PRESS_BOUNDS.keepMs || (attempt.failure === NEEDS_HERE && !this.hereClosed);
+    if (old || !attempt.news.has(news)) {
+      this.attempts.delete(key);
+      return undefined;
+    }
+    // T3 has dropped the machine from its list, so listing it again is news.
+    if (!news) attempt.news = new Set(['']);
+    return attempt;
+  }
+
+  /**
+   * Forgets a press on a machine that was paired another way or disconnected. One that runs is cut off
+   * and stores nothing. True when the T3 there may have let this app in for it already.
+   */
+  forget(id: string): boolean {
+    const attempt = this.attempts.get(this.key(id));
+    this.attempts.delete(this.key(id));
+    if (!attempt || attempt.failure) return false;
+    attempt.cut.abort();
+    return attempt.traded;
+  }
+
+  /**
+   * Connects a machine, or puts right one that can only be read or whose connection ended. A second
+   * press while one runs joins it, and a press on a connected machine does nothing.
+   */
+  connect(id: string, label = id): Promise<void> {
+    const key = this.key(id);
+    const running = this.attempts.get(key);
+    if (running && !running.failure) return running.done;
+    const attempt: Attempt = {
+      label: this.deps.machine(id)?.host.name ?? this.deps.link(id)?.label ?? label,
+      endedAt: 0, failure: null, news: new Set(), cut: new AbortController(), traded: false, done: Promise.resolve(),
+    };
+    this.attempts.set(key, attempt);
+    attempt.done = this.inTurn(() => this.run(id, key === '', attempt)).then(() => {
+      if (this.attempts.get(key) === attempt) this.attempts.delete(key);
+    }, (error: unknown) => {
+      attempt.failure = this.explain(id, key === '', error);
+      attempt.endedAt = Date.now();
+      // T3's list still names a machine it no longer links to until it is read again.
+      attempt.news = new Set([this.news(id), ...(error instanceof LinkRefused && error.refusal === 'unknown_link' ? [''] : [])]);
+    }).finally(() => this.deps.changed(id, true));
+    this.deps.changed(id, false);
+    return attempt.done;
+  }
+
+  private async inTurn(run: () => Promise<void>) {
+    if (this.running < PRESS_BOUNDS.atOnce) this.running++;
+    else await new Promise<void>((resolve) => { this.queue.push(resolve); });
+    try {
+      await run();
+    } finally {
+      const next = this.queue.shift();
+      if (next) next();
+      else this.running--;
+    }
+  }
+
+  private async run(id: string, here: boolean, attempt: Attempt) {
+    const paired = this.deps.machine(id);
+    if (paired) {
+      if (!paired.host.enabled) throw new HostError(SAY.off, 409);
+      if (paired.status !== 'online') {
+        await paired.retry();
+        await this.online(paired, attempt);
+      }
+      if (paired.status === 'online' && paired.canReply) return;
+      // Its session works no more or may only read, so it is paired again. Else it does not answer at all.
+      if (!here && paired.status !== 'online' && paired.status !== 'sign_in') throw new LinkRefused('unreachable');
+    }
+    // Disconnected while it was looked at, so it is not paired again.
+    attempt.cut.signal.throwIfAborted();
+    const machine = here ? await this.connectHere() : await this.connectLinked(id, attempt);
+    if (!machine) return;
+    await this.online(machine, attempt);
+    if (machine.status === 'online' && !machine.canReply) throw new HostError(SAY.standard, 409);
+  }
+
+  private async connectHere() {
+    await this.deps.connectHere();
+    // T3 may have named itself on the way, so the ID is read only now.
+    return this.deps.machine(this.deps.config.t3EnvironmentId);
+  }
+
+  /** Pairs a machine through T3's link: a code made for this press alone, used once, where T3 said the machine is. */
+  private async connectLinked(id: string, attempt: Attempt) {
+    const { config } = this.deps;
+    const problem = localCredentialProblem(config);
+    if (problem) throw problem;
+    const local = await discoverLocal(config, this.limit(PRESS_BOUNDS.reachMs, attempt)).catch((error: unknown) => {
+      // Another profile's T3 says so itself. Anything else is a T3 that does not run here.
+      throw error instanceof HostError && error.status === 409 ? error : new HostError(SAY.local, 503);
+    });
+    const { credential, urls } = await this.asker.code(
+      { target: local.target, environmentId: local.info.environmentId }, id, this.limit(PRESS_BOUNDS.askMs, attempt));
+    const targets = usableTargets([...urls, ...this.deps.link(id)?.targets.map((to) => to.origin) ?? []], config.allowInsecureLan)
+      .sort((a, b) => routeOrder.indexOf(a.kind) - routeOrder.indexOf(b.kind) || Number(b.origin.startsWith('https:')) - Number(a.origin.startsWith('https:')));
+    if (!targets.length) throw new HostError(SAY.address, 409);
+    const reached = await this.reach(targets, id);
+    if (!reached.length) throw new LinkRefused('unreachable');
+    let last: unknown;
+    for (const { to, info } of reached) {
+      attempt.cut.signal.throwIfAborted();
+      try {
+        attempt.traded = true;
+        const session = await exchange(to, credential, this.limit(PRESS_BOUNDS.reachMs + 3_000, attempt), MACHINE_SCOPES);
+        attempt.cut.signal.throwIfAborted();
+        const machine = this.deps.store(to, info, session);
+        machine.offer('link', targets);
+        return machine;
+      } catch (error) {
+        // T3 answered and said no. Only a connection that broke may be tried at the next address.
+        if (error instanceof HostError) throw error;
+        last = error;
+      }
+    }
+    throw last;
+  }
+
+  /**
+   * The addresses that answer as this machine, best first. All are asked at once. One that answers
+   * waits only a moment for the better ones.
+   */
+  private async reach(targets: readonly Target[], id: string) {
+    const found: ({ to: Target; info: Descriptor } | null | undefined)[] = targets.map(() => undefined);
+    const signal = this.limit(PRESS_BOUNDS.reachMs);
+    const asked = targets.map((to, i) => describe(to, signal, id).then((info) => { found[i] = { to, info }; }, () => { found[i] = null; }));
+    await Promise.any(asked.map((done, i) => done.then(() => { if (!found[i]) throw new Error('No answer'); }))).catch(() => undefined);
+    const better = asked.slice(0, Math.max(0, found.findIndex(Boolean)));
+    if (better.length) await Promise.race([Promise.all(better), pause(PRESS_BOUNDS.betterMs)]);
+    return found.filter((f) => f !== null && f !== undefined);
+  }
+
+  private async online(machine: T3HostAdapter, press: Attempt) {
+    const over = this.limit(PRESS_BOUNDS.onlineMs, press);
+    while (this.state(machine) === 'connecting' && !over.aborted) await pause(100);
+  }
+
+  /** Why a press failed, in words the person can act on. */
+  private explain(id: string, here: boolean, error: unknown): Failure {
+    if (error instanceof LinkRefused) return error.refusal === 'unreachable' ? this.silent(id) : REFUSED[error.refusal];
+    if (here) {
+      const problem = this.hereProblem();
+      if (problem) return problem;
+      const message = error instanceof HostError ? error.message : SAY.failed;
+      return error instanceof HostError && [404, 503].includes(error.status) ? { state: 'asleep', reason: message, fix: 'press' } : refused(message);
+    }
+    if (error instanceof AuthError) return refused(SAY.code);
+    if (error instanceof HostError && error.message === SAY.local) return NEEDS_HERE;
+    if (error instanceof HostError) return refused(error.message);
+    return this.silent(id);
+  }
+
+  /** Nothing answered a press. A machine that can be read all the same does not sleep, so it is not said to. */
+  private silent(id: string): Failure {
+    return this.deps.machine(id)?.status === 'online' ? refused(SAY.silent) : this.asleep(this.kinds(id));
+  }
+
+  private kinds(id: string): ReadonlySet<RouteKind> {
+    return this.deps.machine(id)?.kinds ?? new Set(this.deps.link(id)?.targets.map((to) => to.kind));
+  }
+
+  /** A machine that nothing answers for. When only Tailscale leads there and it is off here, that is the reason. */
+  private asleep(kinds: ReadonlySet<RouteKind>): Failure {
+    const off = kinds.has('tailscale') && kinds.size === 1 && !tailscaleAddresses().size;
+    return { state: 'asleep', reason: off ? SAY.tailscaleOff : SAY.asleep, fix: 'press' };
+  }
+
+  /** Whether one press can pair this machine: this device always, another only when this device's T3 links to it. */
+  private again(id: string, here: boolean): 'press' | 'link' {
+    const link = this.deps.link(id);
+    return here || (link && !link.narrow && !localCredentialProblem(this.deps.config)) ? 'press' : 'link';
+  }
+
+  private state(machine: T3HostAdapter): MachineConnection['state'] {
+    const { status, host } = machine;
+    if (status === 'disabled') return 'off';
+    if (status === 'online') return machine.canReply ? 'connected' : 'read_only';
+    if (status === 'compatibility') return 'history';
+    if (status === 'sign_in') return 'refused';
+    // A route answers, so its connection is on its way.
+    return status === 'connecting' || host.activeRoute ? 'connecting' : 'asleep';
+  }
+
+  /** How a paired machine stands. */
+  paired(machine: T3HostAdapter): MachineConnection {
+    const { id, activeRoute: route } = machine.host;
+    const here = this.key(id) === '';
+    const state = this.state(machine);
+    if (state === 'off') return { state, route: null, reason: SAY.off, fix: null };
+    let attempt = this.attempt(id);
+    // It answers now, so a press that found it asleep says nothing about it any more.
+    if (attempt?.failure && (state === 'connected' ||
+        (state === 'read_only' && attempt.failure.state === 'asleep' && attempt.failure !== NEEDS_HERE))) {
+      this.attempts.delete(this.key(id));
+      attempt = undefined;
+    }
+    if (state === 'connected') return { state, route, reason: null, fix: null };
+    if (state === 'connecting' || (attempt && !attempt.failure)) return connecting;
+    if (state === 'read_only') {
+      const fix = attempt?.failure?.fix ?? this.again(id, here);
+      return { state, route, reason: attempt?.failure?.reason ?? (fix === 'link' ? SAY.standard : SAY.readOnly), fix };
+    }
+    if (state === 'history') {
+      const { reason, fix } = attempt?.failure ?? this.hereProblem() ?? { reason: SAY.history, fix: 'press' as const };
+      return { state, route: null, reason, fix };
+    }
+    // A pairing link still connects a machine that T3 here no longer links to.
+    if (attempt?.failure) return { route: null, ...attempt.failure, fix: attempt.failure.fix ?? (here ? null : this.again(id, here)) };
+    if (state === 'refused') return { state, route: null, reason: SAY.ended, fix: this.again(id, here) };
+    if (here) return { route: null, ...(this.hereProblem() ?? { state: 'asleep', reason: t3NotAnsweringMessage(t3InstallState(this.deps.config)), fix: 'press' }) };
+    return { route: null, ...this.asleep(machine.kinds) };
+  }
+
+  /** How a machine this device's T3 links to stands before it is connected. */
+  linked(link: Linked): MachineConnection {
+    const attempt = this.attempt(link.environmentId);
+    if (attempt) return attempt.failure ? { route: null, ...attempt.failure } : connecting;
+    if (link.narrow) return { route: null, ...REFUSED.link_access };
+    if (link.status === 'expired') return { route: null, ...REFUSED.expired };
+    if (link.unusable) return { route: null, ...refused(SAY.address, 'link') };
+    const fix = this.again(link.environmentId, false);
+    if (fix === 'press' && this.hereClosed) return { route: null, ...NEEDS_HERE };
+    if (link.status === 'unreachable') return { route: null, ...this.asleep(new Set(link.targets.map((to) => to.kind))) };
+    return { state: 'ready', route: null, reason: null, fix };
+  }
+
+  /** A machine only another machine's T3 links to, or that the scan found: it takes a link from its own T3. */
+  elsewhere(): MachineConnection {
+    return { state: 'ready', route: null, reason: null, fix: 'link' };
+  }
+
+  /** What keeps this device from being connected whatever T3 answers, or null. */
+  private hereProblem(): Failure | null {
+    const { config } = this.deps;
+    const profile = t3ProfileProblem(config);
+    if (profile) return t3ProfileState(config) === 'unreadable' ? { state: 'asleep', reason: profile, fix: 'press' } : refused(profile, null);
+    const problem = localCredentialProblem(config);
+    if (!problem) return null;
+    const install = t3InstallState(config);
+    if (install !== 'ready') return { state: 'asleep', reason: t3NotAnsweringMessage(install), fix: 'press' };
+    // Only a link reaches a T3 folder its command cannot be pointed at.
+    return refused(problem.message, problem.status === 400 ? 'link' : 'press');
+  }
+
+  /** How this device stands while it is not connected: what a press would meet. T3 is asked at most every other second. */
+  async here(): Promise<MachineConnection> {
+    const attempt = this.attempt(this.deps.config.t3EnvironmentId);
+    if (attempt && !attempt.failure) return connecting;
+    if (!this.hereCheck || Date.now() - this.hereCheck.at > 2_000) this.hereCheck = { at: Date.now(), done: this.lookHere() };
+    const now = await this.hereCheck.done;
+    this.hereSilent = now.state === 'asleep';
+    // T3 was closed when the press failed, and is open now.
+    return attempt?.failure && !(attempt.failure.state === 'asleep' && now.state === 'ready') ? { route: null, ...attempt.failure } : now;
+  }
+
+  private async lookHere(): Promise<MachineConnection> {
+    const problem = this.hereProblem();
+    if (problem) return { route: null, ...problem };
+    try {
+      this.hereName = (await discoverLocal(this.deps.config, this.limit(3_000))).info.label;
+      return { state: 'ready', route: null, reason: null, fix: 'press' };
+    } catch {
+      return { state: 'asleep', route: null, reason: t3NotAnsweringMessage(t3InstallState(this.deps.config)), fix: 'press' };
+    }
+  }
+
+  /** Presses on machines that T3 lists no longer, such as one removed there while its row was on screen. */
+  leftovers(shown: (id: string) => boolean): { environmentId: string; label: string; connection: MachineConnection }[] {
+    return [...this.attempts.keys()].flatMap((id) => {
+      const attempt = id && !shown(id) ? this.attempt(id) : undefined;
+      return attempt ? [{
+        environmentId: id, label: attempt.label, connection: attempt.failure ? { route: null, ...attempt.failure } : connecting,
+      }] : [];
+    });
+  }
+
+  /** Waits until T3 lists no session that a press made. */
+  async ended() {
+    await this.asker.ended();
+  }
+}
