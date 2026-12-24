@@ -12,6 +12,19 @@ vi.mock('node:fs/promises', async (original) => {
     real.readFile(/^\/(?:etc\/codex|Library)\//.test(file) ? path.join(dir, file) : file, encoding) };
 });
 
+/** How the next start fails, if it does: Node hands some errors on and throws the others. */
+const start = vi.hoisted(() => ({ fails: null as null | { code: string; thrown: boolean } }));
+vi.mock('node:child_process', async (original) => {
+  const real = await original<typeof import('node:child_process')>();
+  return { ...real, execFile: (...args: unknown[]) => {
+    if (!start.fails) return Reflect.apply(real.execFile, null, args);
+    const error = Object.assign(new Error('spawn'), { code: start.fails.code });
+    if (start.fails.thrown) throw error;
+    setImmediate(args.at(-1) as (error: Error, stdout: string, stderr: string) => void, error, '', '');
+    return { pid: undefined };
+  } };
+});
+
 // Stands in for Claude Code or Codex. It writes down how it was started, then answers or fails.
 const PROGRAM = `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -54,6 +67,7 @@ beforeEach(() => {
   vi.stubEnv('HOME', dir);
 });
 afterEach(() => {
+  start.fails = null;
   vi.unstubAllEnvs();
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -111,7 +125,7 @@ describe('A tidying run can only answer', () => {
     profile('claudeAgent');
     fs.writeFileSync(at('refuse'), 'You cannot use --strict-mcp-config when an enterprise MCP config is present\n');
     expect(await run()).toEqual({ ok: false,
-      error: 'A company sets the tools of this Claude Code, and tidying cannot switch them off. Pick another subscription.' });
+      error: 'A company sets the tools of this Claude Code, and tidying cannot switch them off. Pick another plan.' });
   });
 
   // Codex reads these files on every start. The last four beat the options that switch the tools off.
@@ -130,7 +144,7 @@ describe('A tidying run can only answer', () => {
     fs.rmSync(at('started.json'));
     fs.appendFileSync(at(file), line + '\n');
     expect(await run()).toEqual({ ok: false,
-      error: 'A company sets the tools of this Codex, and tidying cannot switch them off. Pick another subscription.' });
+      error: 'A company sets the tools of this Codex, and tidying cannot switch them off. Pick another plan.' });
     expect(fs.existsSync(at('started.json'))).toBe(false);
   });
 
@@ -147,13 +161,45 @@ describe('A tidying run can only answer', () => {
     profile('codex');
     fs.writeFileSync(at('refuse'), 'user\nMy printer says unknown option, can you help?\n'
       + 'It also says: You cannot use --strict-mcp-config\nERROR: network unreachable\n');
-    expect(await run()).toEqual({ ok: false, error: 'The automation provider failed or timed out.', sent: true });
+    expect(await run()).toEqual({ ok: false, error: 'The plan gave no answer in time, or its program stopped with an error.', sent: true });
   });
 
   it('says nothing went out when the program would not even start', async () => {
     profile('claudeAgent');
     fs.writeFileSync(at('program.cjs'), '#!/no/such/program\n');
-    expect(await run()).toEqual({ ok: false, error: 'The automation provider failed or timed out.' });
+    const couldNot = { ok: false, error: 'Tidying could not start this plan. Check it in T3, or pick another plan.' };
+    expect(await run()).toEqual(couldNot);
+    // Nor when the person's Codex settings or those of T3 cannot be read.
+    profile('codex');
+    fs.mkdirSync(at('profile/config.toml'));
+    expect(await run()).toEqual(couldNot);
+    fs.writeFileSync(at('settings.json'), '{');
+    expect(await run()).toEqual(couldNot);
+  });
+
+  const noRoom = { ok: false, error: 'Tidying could not start on this computer. Its disk may be full, or too many programs may be running.' };
+
+  it.each(['claudeAgent', 'codex'] as const)('names this computer and not the plan when it cannot write its own files: %s', async (driver) => {
+    profile(driver);
+    vi.stubEnv('TMPDIR', at('not-there'));
+    expect(await run()).toEqual(noRoom);
+    expect(fs.existsSync(at('started.json'))).toBe(false);
+  });
+
+  it.each([
+    ['EAGAIN', false, true], ['EMFILE', false, true], ['ENFILE', false, true], ['ENOMEM', true, true],
+    ['EACCES', false, false], ['ENOTDIR', true, false], ['ETXTBSY', true, false],
+  ])('tells a computer without room from a plan that cannot start: %s', async (code, thrown, computer) => {
+    profile('claudeAgent');
+    start.fails = { code, thrown };
+    expect(await run()).toEqual(computer ? noRoom
+      : { ok: false, error: 'Tidying could not start this plan. Check it in T3, or pick another plan.' });
+  });
+
+  it('says that the plan gave no answer when its program answers with an error', async () => {
+    profile('claudeAgent');
+    fs.writeFileSync(at('program.cjs'), '#!/usr/bin/env node\nprocess.stdin.resume().on(\'end\', () => console.log(\'{"is_error":true,"result":"limit reached"}\'));\n');
+    expect(await run()).toEqual({ ok: false, error: 'The plan gave no answer in time, or its program stopped with an error.', sent: true });
   });
 });
 
@@ -191,7 +237,7 @@ describe('The folder a program signs in from', () => {
     expect((await run('codex')).ok).toBe(true);
     expect(settings(started().args)).toContain('cli_auth_credentials_store="keyring"');
     fs.writeFileSync(at('.codex/config.toml'), 'model_provider = "office"\n');
-    expect(await run('codex')).toEqual({ ok: false, error: expect.stringContaining('Pick another subscription') });
+    expect(await run('codex')).toEqual({ ok: false, error: expect.stringContaining('Pick another plan') });
   });
 });
 
@@ -221,7 +267,7 @@ describe('What the person\'s Codex settings say about where a request goes', () 
     ['an address of another kind', 'chatgpt_base_url = "file:///tmp/x"'],
   ])('sends nothing when requests go to a place of the person\'s own: %s', async (_where, text) => {
     profile('codex', text);
-    expect(await run()).toEqual({ ok: false, error: expect.stringContaining('Pick another subscription') });
+    expect(await run()).toEqual({ ok: false, error: expect.stringContaining('Pick another plan') });
     expect(fs.existsSync(at('started.json'))).toBe(false);
   });
 
