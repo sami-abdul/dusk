@@ -1686,7 +1686,7 @@ async function main() {
         ['accept on all', 'And the defaults for 2 and 3', 'yes to both', 'both are fine'], 'the agent got each message once, and nothing else');
     });
 
-    // ── 19. A sign-in that an agent asks for in T3 is shown whole, however long its words are ──
+    // ── 20. A sign-in that an agent asks for in T3 is shown whole, however long its words are ──
     await section('a sign-in that T3 asks for: all of it in the card, by mouse and on a phone', async () => {
       const host = 'signin.a-long-name-for-one-company.region-north-2.example.com';
       const page = `https://${host}/device?state=${'9f8e7d6c'.repeat(40)}`;
