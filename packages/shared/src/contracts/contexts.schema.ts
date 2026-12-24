@@ -18,6 +18,7 @@ export const contextVisibilityStateSchema = z.object({
   contexts: z.array(contextVisibilityEntrySchema),
   hiddenContextIds: z.array(z.string()),
   hiddenWorkspaceIds: z.array(z.string()),
+  movedGroups: z.record(z.string()).optional(),
 }) satisfies z.ZodType<ContextVisibilityState>;
 
 /** `PATCH /api/settings/contexts`. */

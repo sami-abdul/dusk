@@ -208,7 +208,7 @@ describe('a thread on a linked machine', () => {
     await says(6, [first, odd]);
     await shows({ 'odd/ask-1': 'superseded_in_t3', 'odd/ask-2': 'open' }, 1);
     const { t3Coverage: _, ...base } = inbox.sync.buildSnapshot();
-    expect(inbox.sync.environmentFeed!(base, new Set([base.workstreams[0].workspace])).t3Coverage).toBeUndefined();
+    expect(inbox.sync.environmentFeed!(base, new Set([base.workstreams[0].groupId!])).t3Coverage).toBeUndefined();
     // The person writes, which T3's list alone says at first. Then the agent asks once more, and they write again.
     await says(7, [first, odd], { latestUserAuthoredMessageAt: at(7) });
     const answered = { 'odd/ask-1': 'superseded_in_t3', 'odd/ask-2': 'answered_in_t3' };
