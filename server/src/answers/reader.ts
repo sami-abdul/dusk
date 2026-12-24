@@ -180,12 +180,17 @@ export class AnswerReader {
   }
 
   /**
-   * Whether an answer to this ask is one that a plan may read. A question of T3 itself has a form of its own, a draft of a
-   * message to somebody has the button that says it went out, and a run that failed without a word to the person asks nothing.
+   * Whether an answer to this ask can be read at all. A question of T3 itself has a form of its own, a draft of a message to
+   * somebody has the button that says it went out, and a run that failed without a word to the person asks nothing.
    */
-  private isReadable(ask: OpenAsk & { metadata?: InboxCard['metadata'] }): boolean {
-    if (!ask.threadId || !ask.askMessageId || ask.kind === 'outbound_draft' || ask.metadata?.t3RuntimeRequest) return false;
-    if (ask.kind === 'failed_run' && !ask.items.length) return false;
+  private isAnswerable(ask: OpenAsk & { metadata?: InboxCard['metadata'] }): boolean {
+    return Boolean(ask.threadId && ask.askMessageId) && ask.kind !== 'outbound_draft' && !ask.metadata?.t3RuntimeRequest &&
+      (ask.kind !== 'failed_run' || ask.items.length > 0);
+  }
+
+  /** Whether a plan may read an answer to this ask now. */
+  isReadable(ask: OpenAsk & { metadata?: InboxCard['metadata'] }): boolean {
+    if (!this.isAnswerable(ask)) return false;
     // A reader of T3 asks for every open ask, one after the other.
     if (performance.now() >= this.asked.until) this.asked = { can: this.deps.canRead(), until: performance.now() + 500 };
     return this.asked.can;
@@ -254,8 +259,9 @@ export class AnswerReader {
     const read: Reading[] = [];
     const [only, ...others] = itemsOf(ask);
     for (const one of words) {
-      // A reader of T3 comes here for each old message of each open ask, on every pass.
-      if (!this.isReadable(ask) || !(Date.parse(one.at) >= this.from)) {
+      // What was read counts, also while no plan can be asked, such as right after a start.
+      const mayAsk = Date.parse(one.at) >= this.from && this.isReadable(ask);
+      if (!this.isAnswerable(ask) || !(mayAsk || this.readings.has(ask.threadId!, one.messageId))) {
         how.set(one.messageId, 'rules');
         continue;
       }
@@ -264,7 +270,7 @@ export class AnswerReader {
       // With one item the word rules had their say already, and an unsure plan does not take it back.
       const isUnsure = !others.length && reading?.state === 'read' && reading.items[only.mark]?.settled === 'unsure';
       if (reading) read.push(reading);
-      how.set(one.messageId, isUnsure ? 'rules' : 'state' in known ? 'read' : this.follow(ask, one, known.said));
+      how.set(one.messageId, isUnsure ? 'rules' : 'state' in known ? 'read' : mayAsk ? this.follow(ask, one, known.said) : 'rules');
       this.remember(ask.threadId!, one.messageId, one.text);
     }
     return { words: how, ...this.sum(ask, read) };

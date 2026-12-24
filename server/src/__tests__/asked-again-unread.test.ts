@@ -153,14 +153,17 @@ async function answers(message: string, { waits = true } = {}): Promise<Sent> {
   return sent!;
 }
 
-/** An inbox that has read a thread whose agent asks these. */
-async function start(items = FIVE, { reads = true } = {}) {
-  const { run } = await sends('Plan the Friday evening.');
-  await agent.asks(run, items);
+async function opens({ reads = true } = {}) {
   server = await createApp({
     dbPath: t3.file('dusk.sqlite'), disableTimer: true, configOverride: t3.config, uploadsDir: t3.dir, ...(reads ? { readAnswer: plan } : {}),
   });
   await sync();
+}
+/** An inbox that has read a thread whose agent asks these. */
+async function start(items = FIVE, { reads = true } = {}) {
+  const { run } = await sends('Plan the Friday evening.');
+  await agent.asks(run, items);
+  await opens({ reads });
 }
 
 beforeEach(async () => {
@@ -295,6 +298,26 @@ describe('an ask that the agent repeats before it has the answer', { timeout: 60
     await queue.begins(waiting);
     await sync();
     expect(shown()).toEqual(UNSETTLED);
+  });
+
+  it('stays settled where the agent repeats it while the inbox is off, and no plan reads after its start', async () => {
+    const { run } = await meanwhile(WAYS[1][1]);
+    await server.app.close();
+    await agent.asks(run, FIVE);
+    await opens({ reads: false });
+    expect(shown()).toEqual(SETTLED);
+  });
+
+  it('never has a plan read what another agent wrote', async () => {
+    await start();
+    await sends('accept on all', { by: 'agent', waits: true });
+    const { run } = await sends('accept on all', { by: 'agent' });
+    await sync();
+    expect(shown()).toEqual(UNSETTLED);
+    await agent.asks(run, FIVE);
+    await sync();
+    expect(shown()).toEqual(UNSETTLED);
+    expect(read).toEqual([]);
   });
 
   it('rings once for five items, however often the agent repeats them', async () => {

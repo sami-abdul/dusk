@@ -34,6 +34,9 @@ const fromRow = (row: Row): Reading => ({
 
 /** What was read of the person's own words. No message is read twice for one ask, also after a restart. */
 export class AnswerReadings {
+  /** The threads with a reading. A reader of T3 asks for each message of each thread, on every pass. */
+  private readonly threads: Set<string>;
+
   constructor(private readonly db: DatabaseSync) {
     db.exec(`CREATE TABLE IF NOT EXISTS answer_readings (
       thread_id TEXT NOT NULL,
@@ -46,6 +49,13 @@ export class AnswerReadings {
       read_at TEXT NOT NULL,
       PRIMARY KEY (thread_id, message_id, ask_message_id)
     )`);
+    this.threads = new Set((db.prepare('SELECT DISTINCT thread_id AS id FROM answer_readings').all() as { id: string }[]).map((row) => row.id));
+  }
+
+  /** Whether a message was read for any ask. */
+  has(threadId: string, messageId: string): boolean {
+    return this.threads.has(threadId) &&
+      this.db.prepare('SELECT 1 FROM answer_readings WHERE thread_id = ? AND message_id = ? LIMIT 1').get(threadId, messageId) !== undefined;
   }
 
   get(threadId: string, messageId: string, askMessageId: string): Reading | null {
@@ -67,6 +77,7 @@ export class AnswerReadings {
   }
 
   put({ threadId, messageId, askMessageId, wordsHash, items, writtenAt, state }: Reading): void {
+    this.threads.add(threadId);
     this.db.prepare(`INSERT INTO answer_readings (thread_id, message_id, ask_message_id, words_hash, items_json, written_at, state, read_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (thread_id, message_id, ask_message_id) DO UPDATE SET words_hash = excluded.words_hash,
         items_json = excluded.items_json, state = excluded.state, read_at = excluded.read_at`)
