@@ -108,6 +108,15 @@ async function main() {
     await js(`(Array.from(document.querySelectorAll('[data-comms-row]')).find((row) => row.innerText.includes(${q(name)}))?.click(), true)`);
     await cdp.waitFor(`document.querySelector('[data-conversation-header] h2')?.innerText === ${q(name)}`, `${name} open in Comms`);
   };
+  /** Puts the only chat that is answered in Comms itself, one of WhatsApp on this Mac, into the list or takes it out. */
+  const showMacChat = async (state, words = 'Line') => {
+    const chat = synthetic.store.listComms().find((item) => item.contact === 'Contact A');
+    const messages = Array.from({ length: 40 }, (_, i) => ({ ...chat.messages.at(-1), id: `mac-${i}`, text: `${words} ${i + 1}` }));
+    synthetic.store.upsertCommsItem({ ...chat, id: 'comm_e2e_mac', contact: 'Contact Mac', conversationKey: 'whatsapp-mac:900000000001@s.whatsapp.net', messages, state });
+    await browser.navigate(`${synthetic.baseUrl}/?view=comms`);
+    const rows = `Array.from(document.querySelectorAll('[data-comms-row]'))`;
+    await until(`${rows}.length > 0 && ${rows}.some((row) => row.innerText.includes('Contact Mac')) === ${state !== 'archived'}`, `the list with the chat of this Mac ${state}`);
+  };
   /** Shows other people in Comms. A tab carries its count in the label, and switches on pointer down. */
   const showPeople = async (tab) => {
     await cdp.pointerClick(`[data-comms-title] [data-tab="${tab}"]`, `Comms tab ${tab}`);
@@ -360,14 +369,7 @@ async function main() {
       await until(`Boolean(document.querySelector('[data-about-column]'))`, 'on a wide window the panel is a column again');
 
       // A WhatsApp chat of this Mac: the reply is written here, and WhatsApp sends it.
-      const showChat = async (state) => {
-        const chat = synthetic.store.listComms().find((item) => item.contact === 'Contact A');
-        const messages = Array.from({ length: 40 }, (_, i) => ({ ...chat.messages.at(-1), id: `mac-${i}`, text: `Line ${i + 1}` }));
-        synthetic.store.upsertCommsItem({ ...chat, id: 'comm_e2e_mac', contact: 'Contact Mac', conversationKey: 'whatsapp-mac:900000000001@s.whatsapp.net', messages, state });
-        await browser.navigate(`${synthetic.baseUrl}/?view=comms`);
-        await until(`document.querySelectorAll('[data-comms-row]').length === ${state === 'archived' ? 3 : 4}`, `the list with the chat of this Mac ${state}`);
-      };
-      await showChat('needs_reply');
+      await showMacChat('needs_reply');
       await openPerson('Contact Mac');
       await until(`Boolean(document.querySelector('[data-comms-dock] [data-whatsapp-reply]'))`, 'a WhatsApp chat of this Mac offers a reply in WhatsApp');
       equal(await count('[data-comms-dock] [role="slider"]'), 0, 'nothing on the page itself sends it');
@@ -380,7 +382,7 @@ async function main() {
       await cdp.press('Backspace');
       await until(`document.querySelector('[data-comms-dock] [data-composer-field]').value === ''`, 'the reply is empty again');
       await blurActive();
-      await showChat('archived');
+      await showMacChat('archived');
 
       // Drafts: only the draft that has no card in Needs you. The other one is handled there.
       await showPeople('drafts');
@@ -863,6 +865,21 @@ async function main() {
       await closeWindow();
       await cdp.waitFor(`!document.querySelector('[aria-label="Command palette"]')`, 'palette closed');
 
+      await cdp.press('k', { meta: true });
+      await cdp.waitFor(`Boolean(document.querySelector('[aria-label="Command palette"]'))`, 'palette open again');
+      await cdp.type('staging verification');
+      await until(`document.querySelector('[data-palette-result]')?.innerText.includes('Closed')`, 'search finds a closed card and says so');
+      await cdp.press('Enter');
+      await until(`(() => {
+        const row = document.querySelector('[data-queue-row][aria-current="true"]');
+        return Boolean(row?.innerText.includes('Completed staging verification')) &&
+          row.dataset.cardId === document.querySelector('[data-card-detail]')?.dataset.cardId;
+      })()`, 'Enter opens it in Closed');
+      // Until it is gone, the closing window takes the press that is meant for the tab.
+      await cdp.waitFor(`!document.querySelector('[aria-label="Command palette"]')`, 'palette closed by Enter');
+      await cdp.selectTab('Open', '[data-inbox-queue]');
+      await until(`document.querySelector('[data-card-detail]')?.dataset.cardId === ${q(CARD.draft)}`, 'back in Open the draft is open again');
+
       await cdp.click('[aria-label="Recent activity"]', 'Recent activity');
       await waitText('Synthetic E2E audit entry', 'activity entry');
       for (const entry of ['Requested revision on draft for Contact C', 'Put 5 cards back where they were']) {
@@ -899,7 +916,7 @@ async function main() {
       for (const label of ['PR open · Review by you', 'PR open · Code review blocked on Morgan', 'Open PRs', 'PR open · Approved']) {
         check(await bodyHas(label), 'expanded workstream shows ' + label);
       }
-      equal(await count('[data-workstream-id] a[href^="t3-thread:"]'), 0, 'no thread links');
+      equal(await count('[data-workstream-id] :is(a[href^="t3code:"], a[href*="/threads/"])'), 0, 'no thread links');
       equal(await count('[data-workstream-id] a[href$="PAY-42"][rel="noopener noreferrer"]'), 1, 'issue has a safe tracker link');
       equal(await count('[data-workstream-id] a[href$="pull/87"][rel="noopener noreferrer"]'), 1, 'review links to the PR');
       check(!(await bodyHas('PAY-45')), 'completed issues start hidden');
@@ -1225,6 +1242,72 @@ async function main() {
       await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
       await goTo('inbox');
       await until(QUEUE_ON_SCREEN, 'the queue is back');
+    });
+
+    // ── 15. After an update an open page takes the version that runs ──
+    await section('update: an open page takes the new version by itself, and waits for a press while a reply is half typed', async () => {
+      // Only once, because the page that comes then asks too.
+      cdp.on('Fetch.requestPaused', async ({ requestId }) => {
+        await cdp.send('Fetch.fulfillRequest', {
+          requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
+          body: Buffer.from('<script type="module" src="/assets/index-other.js"></script>').toString('base64'),
+        });
+        await cdp.send('Fetch.disable');
+      });
+      /**
+       * For a minute nobody pressed anything. Then the live connection breaks, as when the server starts
+       * again, and it gives out a page that is made of other files.
+       */
+      const update = async () => {
+        await cdp.send('Fetch.enable', { patterns: [{ urlPattern: `${synthetic.baseUrl}/`, resourceType: 'Fetch' }] });
+        await js(`((now) => { window.olderPage = true; Date.now = () => now() + 60_000; return true; })(Date.now)`);
+        synthetic.app.server.closeAllConnections();
+      };
+      const errors = browser.consoleErrors.length;
+      const comes = async (place, label) => {
+        await until(`!window.olderPage && (${place})`, label);
+        await waitText(`${BRAND.name} runs `, 'the version that runs');
+        equal(await js(`[document.querySelector('[data-away-strip]'), location.search]`), [null, ''], 'no line any more, and nothing left in the address');
+        // The browser reports the connection that broke.
+        browser.consoleErrors.splice(errors);
+      };
+
+      const field = '[data-comms-dock] [data-composer-field]';
+      const withMac = `document.querySelector('[data-conversation-header] h2')?.innerText === 'Contact Mac'`;
+      // It was archived above, and only other messages open it again.
+      await showMacChat('needs_reply', 'Later line');
+      // With room for one column the list would be in front of it.
+      await cdp.setViewport({ width: 900, height: 800, scale: 1 });
+      await openPerson('Contact Mac');
+      await until(`Boolean(document.querySelector(${q(field)}))`, 'a conversation with a reply field');
+      check(await focusOn(field), 'the reply takes the caret');
+      await cdp.type('On Friday');
+      await update();
+      await until(`document.querySelector('[data-away-strip]')?.innerText.includes('runs another version now')`, 'one line says that another version runs');
+      await cdp.clickText('Reload now', '[data-away-strip]');
+      await comes(`${withMac} && document.querySelector(${q(field)})?.value === 'On Friday'`, 'the new page shows the same conversation, with what was typed');
+      check(await focusOn(field), 'the reply takes the caret again');
+      await cdp.press('a', { ctrl: true });
+      await cdp.press('Backspace');
+      await until(`document.querySelector(${q(field)}).value === ''`, 'the reply is empty again');
+
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+      await showPeople('all');
+      await update();
+      await comes(`${withMac} && Boolean(document.querySelector('[data-comms-tab="all"]'))`, 'the new page comes by itself, with the same list and the same conversation');
+
+      await goTo('settings');
+      await cdp.pointerClick('[data-settings-tab="connectors"]', 'Connectors');
+      await update();
+      await comes(`document.querySelector('[data-settings-tab][aria-selected="true"]')?.dataset.settingsTab === 'connectors'`, 'and with the same section of Settings');
+
+      await goTo('workstreams');
+      const menu = 'select[aria-label="Focus"]';
+      await until(`Boolean(document.querySelector(${q(menu)}))`, 'a menu in Workstreams');
+      check(await focusOn(menu), 'the menu takes the focus');
+      await js(`document.querySelector(${q(menu)}).dispatchEvent(new Event('input', { bubbles: true }))`);
+      await update();
+      await comes(`Boolean(document.querySelector(${q(menu)}))`, 'what a person picked in a menu does not hold the new page back');
     });
 
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');

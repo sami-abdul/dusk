@@ -1,6 +1,7 @@
 import Fastify from 'fastify';
 import { workGroupDetailSchema, workstreamsAnswerSchema, workstreamsChangedSchema } from '@dusk/shared/schemas';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { source } from '../../__tests__/made-up-work.js';
 import { STARTING_WORKSPACES } from '../../config.js';
 import { Store } from '../../db.js';
 import { createApp } from '../../index.js';
@@ -34,7 +35,7 @@ describe('the calls for found workstreams', () => {
     app = Fastify();
     store = new Store(':memory:');
     found = new FoundWorkstreams({
-      store, config: { workspaces: STARTING_WORKSPACES }, machines: () => machines, tools: { held: () => held, read },
+      store, config: { workspaces: STARTING_WORKSPACES }, machines: () => machines, tools: { held: () => held, read }, source: source(),
       announce: (event) => told.push(event),
     });
     registerFoundWorkstreamsRoutes(app, found);
@@ -109,7 +110,7 @@ describe('the calls for found workstreams', () => {
     await send('PATCH', '/groups/personal', { name: 'Home' });
     expect(told).toHaveLength(3);
 
-    const again = new FoundWorkstreams({ store, config: { workspaces: STARTING_WORKSPACES }, machines: () => [], tools: without });
+    const again = new FoundWorkstreams({ store, config: { workspaces: STARTING_WORKSPACES }, machines: () => [], tools: without, source: source() });
     expect(again.answer().groups).toEqual([
       { id: 'work', name: 'Work', ...plain },
       { id: 'personal', name: 'Home', ...plain },
@@ -117,7 +118,7 @@ describe('the calls for found workstreams', () => {
     ]);
     // The settings file no longer has one that the person renamed. It goes, and its name comes back with it.
     const shorter = new FoundWorkstreams({
-      store, config: { workspaces: STARTING_WORKSPACES.slice(0, 1) }, machines: () => [], tools: without,
+      store, config: { workspaces: STARTING_WORKSPACES.slice(0, 1) }, machines: () => [], tools: without, source: source(),
     });
     expect(shorter.answer().groups.map(({ name }) => name)).toEqual(['Work', 'Northwind']);
   });
@@ -134,7 +135,7 @@ describe('the calls for found workstreams', () => {
     expect(await write({ context: 'Mine', contextWas: null, name: 'Shop' })).toEqual(refused);
     // Without a new text there is nothing to write over.
     expect(await write({ contextWas: null, hidden: false })).toBe('All for\nNorthwind.');
-    const again = new FoundWorkstreams({ store, config: { workspaces: STARTING_WORKSPACES }, machines: () => [], tools: without });
+    const again = new FoundWorkstreams({ store, config: { workspaces: STARTING_WORKSPACES }, machines: () => [], tools: without, source: source() });
     expect(again.answer().groups[0]).toEqual({ id: 'work', name: 'Work', ...plain, context: 'All for\nNorthwind.' });
     expect(await write({ context: 'Mine', contextWas: 'All for\nNorthwind.' })).toBe('Mine');
     expect(await write({ context: '  ', contextWas: 'Mine' })).toBeNull();

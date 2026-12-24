@@ -8,6 +8,8 @@ import {
   environmentIdSchema, environmentNameSchema, environmentPatchSchema, environmentRouteSchema, machineKindSchema,
   pairingCredentialSchema, pairRequestSchema, routeKindSchema, t3EnvironmentSchema,
 } from '@dusk/shared/schemas';
+import { shortTitle } from '../long-texts.js';
+import type { T3ProviderLimits } from './provider-limits.js';
 
 // The records the browser sees are shared contracts (`@dusk/shared`). The rest of this file models
 // T3's own protocol, which only the server speaks.
@@ -112,9 +114,14 @@ export const lineage = z.object({
   parentThreadId: z.string().nullish(), rootThreadId: z.string().nullish(),
   relationshipToParent: z.string().nullish(),
 }).nullish();
+/** A pull request of a thread, by what the card that asks to merge it rests on: which one it is, and its state. */
+const pull = z.object({
+  repository: z.string(), number: z.number(), state: z.string().nullish(), snapshot: z.object({ state: z.string().nullish() }).nullish(),
+}).transform(({ repository, number, state, snapshot }) => `${repository}#${number} ${snapshot?.state ?? state}`);
+const pulls = z.array(z.unknown()).transform((all) => all.flatMap((one) => pull.safeParse(one).data ?? []).sort());
 export const shellThread = z.object({
-  id: threadId, title: spoken, updatedAt: z.string(), status: z.string(),
-  providerInstanceId: z.string(), modelSelection: z.object({ model: z.string() }),
+  id: threadId, title: spoken.transform(shortTitle), updatedAt: z.string(), status: z.string(),
+  providerInstanceId: z.string(), modelSelection: z.object({ model: z.string(), options: z.unknown() }),
   createdBy: z.string().nullish(), parentThreadId: z.string().nullish(), lineage,
   delegatedFrom: z.unknown().optional(),
   activeRunId: threadId.nullish(), latestRunId: z.string().max(512).nullish(),
@@ -123,7 +130,7 @@ export const shellThread = z.object({
   latestUserAuthoredMessageAt: z.string().nullish(),
   itemCount: z.number().optional(), runningSubagentCount: z.number().optional(),
   archivedAt: z.string().nullish(), settledAt: z.string().nullish(), deletedAt: z.string().nullish(),
-  snoozedUntil: z.string().nullish(),
+  snoozedUntil: z.string().nullish(), pullRequests: pulls.optional().catch(undefined),
 });
 export type ShellThread = z.infer<typeof shellThread>;
 export type Message = z.infer<typeof message>;
@@ -136,6 +143,33 @@ export const provider = z.object({
   models: z.array(z.object({ slug: z.string(), name: z.string() })).default([]),
 });
 export type Provider = z.infer<typeof provider>;
+/** A plan, one of its models and the choices for it. They go back to T3 as they came. */
+export const modelSelection = z.object({ instanceId: z.string().min(1).max(200), model: z.string().min(1).max(200), options: z.unknown() });
+export type ModelSelection = z.infer<typeof modelSelection>;
+/** What T3 is set to do with a new thread. A choice that cannot be read counts as none. */
+const newThreadChoices = z.object({
+  defaultModelSelection: modelSelection.nullish().catch(undefined),
+  fallbackModelSelection: modelSelection.nullish().catch(undefined),
+  /** How much an agent may do without asking, such as `full-access`. Empty when it cannot be read: what is set for all may be more, so nothing stands in for it. */
+  defaultRuntimeMode: z.string().min(1).max(80).nullish().catch(''),
+  /** `worktree`, or `local` for the project's folder. */
+  defaultThreadEnvMode: z.string().max(80).nullish().catch(undefined),
+  newWorktreesStartFromOrigin: z.boolean().optional().catch(undefined),
+});
+export type NewThreadChoices = z.infer<typeof newThreadChoices>;
+/** The part of T3's settings that a new thread takes, with what is set for single projects, by their ID. What cannot be read for one of them may ask for less freedom, so none starts there. */
+export const newThreadSettings = newThreadChoices.extend({
+  projectSettingsOverrides: z.record(z.string(), newThreadChoices.nullish().catch({ defaultRuntimeMode: '' })).nullish(),
+  /** The projects' own rows say nothing more: T3 has moved what they said into the settings above. */
+  projectSettingsFolded: z.boolean().optional().catch(undefined),
+});
+export type NewThreadSettings = z.infer<typeof newThreadSettings>;
+/** A project of T3's list. Its folder names the person's home, so it stays on this server. */
+export const project = newThreadChoices.pick({ defaultModelSelection: true, defaultThreadEnvMode: true }).extend({
+  id: threadId, title: z.string().transform(shortTitle), archivedAt: z.string().nullish(), deletedAt: z.string().nullish(),
+  workspaceRoot: z.string().min(1).max(4096).optional().catch(undefined),
+});
+export type Project = z.infer<typeof project>;
 export const runtimeRequest = pending.extend({ status: z.string() });
 export const run = z.object({
   id: threadId, status: z.string(), startedAt: z.string().nullish(), completedAt: z.string().nullish(),
@@ -188,9 +222,14 @@ export const streamEvent = z.discriminatedUnion('type', [
   // T3's full thread list. `unread` names the threads it holds in a row that could not be read: they
   // did not leave the list, so what is known of them stays.
   z.object({ type: z.literal('snapshot'), threads: z.array(shellThread), unread: z.array(threadId).optional() }),
+  // Its projects come with that list, and are told of apart from it, since either can be read without the other.
+  z.object({ type: z.literal('projects'), projects: z.array(project) }),
+  z.object({ type: z.literal('project.updated'), project }),
+  z.object({ type: z.literal('project.removed'), projectId: threadId }),
+  z.object({ type: z.literal('settings'), settings: newThreadSettings }),
   z.object({ type: z.literal('thread.updated'), thread: shellThread, sequence }),
   z.object({ type: z.literal('thread.removed'), threadId }),
-  z.object({ type: z.literal('catalog'), providers: z.array(provider) }),
+  z.object({ type: z.literal('catalog'), providers: z.array(provider), plans: z.custom<readonly T3ProviderLimits[]>().optional() }),
   z.object({ type: z.literal('message.updated'), threadId, message }),
   z.object({ type: z.literal('runtime-request.updated'), threadId, request: runtimeRequest, sequence }),
   z.object({ type: z.literal('run.updated'), threadId, run, sequence }),
@@ -198,11 +237,17 @@ export const streamEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('projection'), threadId, projection, sequence }),
   // Something else of the thread that its conversation may show, such as that a message reached the agent.
   // Without a thread, T3 said something that cannot be read, which may be about any of them.
-  z.object({ type: z.literal('conversation.updated'), threadId: threadId.optional() }),
+  z.object({ type: z.literal('conversation.updated'), threadId: threadId.optional(), forCards: z.enum(['certain', 'perhaps']).optional() }),
 ]);
 export type StreamEvent = z.infer<typeof streamEvent>;
+/**
+ * Whether a card may come from what T3 said, or close by it. `perhaps` stands for all that nobody here can read:
+ * then what the history reader finds changed in T3's database says it.
+ */
+export type ForCards = 'certain' | 'perhaps' | null;
 export class HostError extends Error {
-  constructor(message: string, readonly status = 400) { super(message); }
+  /** `said` is what T3 itself gave as the reason. It can name folders, so it is read here and never shown. */
+  constructor(message: string, readonly status = 400, readonly said?: string) { super(message); }
 }
 /** T3 gave no part of a thread from before the ones that are known. */
 export const notGiven = () => new HostError('T3 did not give the earlier messages.', 502);
