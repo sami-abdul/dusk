@@ -24,8 +24,10 @@ export interface Outgoing {
   machine: string | null;
   /** The ask it answers, as `askOf` names it. Messages for one ask go out in their order. */
   ask: string;
-  /** When it was sent. No two have the same. */
+  /** When it was sent, and its place among the others. No two have the same. */
   at: number;
+  /** When the person pressed Send, if a clock that was set back shows less than `at`. */
+  pressedAt?: number;
   /** What the conversation shows of it. */
   text: string;
   /** The reply box as it was, for Edit. */
@@ -174,8 +176,9 @@ export function send(message: Omit<Outgoing, 'id' | 'at' | 'tries' | 'nextAt'>, 
   for (const old of [...files.keys()]) if (!find(old)) files.delete(old);
   if (attached.length > 0) files.set(id, attached);
   // It stands below all of them, those that T3 has taken too, also when the clock was set back or shows the same moment.
-  const at = Math.max(Date.now(), ...[...outgoing(), ...arrived()].map((earlier) => earlier.at + 1));
-  keep({ ...message, id, at, tries: 0, nextAt: 0 });
+  const now = Date.now();
+  const at = Math.max(now, ...[...outgoing(), ...arrived()].map((earlier) => earlier.at + 1));
+  keep({ ...message, id, at, ...(at > now && { pressedAt: now }), tries: 0, nextAt: 0 });
   return id;
 }
 
@@ -219,8 +222,12 @@ export function take(id: string, withLater = false): Outgoing[] {
   return taken.map((one) => (one.since === undefined ? one : unheard(one)));
 }
 
-/** Undo of a removal. It goes on where it was. */
-export const putBack = keep;
+/** Undo of a removal. It goes on where it was, or right below the one that took its place meanwhile. */
+export function putBack(message: Outgoing): void {
+  let { at } = message;
+  while (outgoing().some((other) => other.id !== message.id && other.at === at)) at += 1;
+  keep({ ...message, at });
+}
 
 /** What T3 has, until the conversation shows it. */
 export interface Arrived extends Pick<Outgoing, 'id' | 'cardId' | 'at' | 'text'> { messageId: string; arrivedAt: number }

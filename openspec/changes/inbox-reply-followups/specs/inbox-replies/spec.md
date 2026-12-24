@@ -31,6 +31,10 @@ Text a person typed for an Inbox card SHALL be either in that card's reply box o
 - **WHEN** T3 has taken a message that the conversation does not show yet, and the person's next one carries the same time
 - **THEN** the next one stands below it
 
+#### Scenario: A clock that was set back
+- **WHEN** the clock of the computer is set back between two messages
+- **THEN** the second one stands below the first, and Dusk says how long it has waited since the person pressed Send
+
 #### Scenario: Remove by mistake
 - **WHEN** a person removes a message that waits and presses Undo
 - **THEN** it is back in its place and goes out as before

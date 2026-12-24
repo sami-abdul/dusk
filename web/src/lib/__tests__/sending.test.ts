@@ -326,6 +326,34 @@ describe('a message from the Inbox', () => {
     expect(requests.slice(3)).toMatchObject([{ clientRequestId: id, waitedMs: 0 }]);
   });
 
+  it('says so by the press when the clock was set back after the one before, which T3 has', async () => {
+    answers = [taken, away, away];
+    const page = await openWindow();
+    write(page, 'Red');
+    await pass();
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    write(page, 'And bold');
+    await pass();
+    await pass(2_000);
+    expect(requests.map(({ message, waitedMs }) => [message, waitedMs])).toEqual([['Red', 0], ['And bold', 0], ['And bold', 2_000]]);
+  });
+
+  it('that was put back stands below the one that took its place, so only the last one closes the card', async () => {
+    answers = [away];
+    const page = await openWindow();
+    write(page, 'Red');
+    await pass();
+    vi.setSystemTime(Date.now() - 1_000);
+    const [bold] = page.take(write(page, 'And bold'));
+    write(page, 'Thursday');
+    expect(bold.at).toBe(page.outgoing()[1].at);
+    page.putBack(bold);
+    page.putBack(bold);
+    expect([waiting(page), new Set(page.outgoing().map(({ at }) => at)).size]).toEqual([['Red', 'Thursday', 'And bold'], 3]);
+    await pass(60_000);
+    expect(requests.slice(1).map(({ message, markDone }) => [message, markDone])).toEqual([['Red', false], ['Thursday', false], ['And bold', true]]);
+  });
+
   it('counts that look for one try, until T3 may have it again', async () => {
     const unsure = () => refused('Check the thread first.', 409, { mayHaveArrived: true });
     const notNow = () => refused('T3 is not running.', 503, { repeat: true });
