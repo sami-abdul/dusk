@@ -420,7 +420,7 @@ export function shortPlanName(name: string, others: string[]): string {
 const PILL_BOX = 'inline-block min-w-11 max-w-[230px] shrink-[9999] @min-[36rem]/composer:max-w-[320px]';
 
 const PILL_TRIGGER =
-  'relative inline-flex h-7 max-w-full min-w-11 items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface)] px-2.5 pointer-coarse:h-9 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1 text-[12px] leading-[16px] text-[var(--ink-secondary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
+  'relative inline-flex h-7 max-w-full min-w-11 items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface)] px-2.5 @max-[22rem]/composer:px-2 pointer-coarse:h-9 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1 text-[12px] leading-[16px] text-[var(--ink-secondary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
 
 const FIELD_TRIGGER =
   'flex h-9 w-full items-center justify-between gap-2 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-raised)] px-3 text-[12.5px] text-[var(--ink)] outline-none transition-colors hover:border-[var(--brand)]/55 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';

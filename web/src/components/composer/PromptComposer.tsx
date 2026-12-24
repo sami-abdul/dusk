@@ -35,9 +35,9 @@ import { formatElapsed } from '@/lib/voice-levels';
 import { fileKey, MAX_REPLY_CHARS, type CardReplyState } from './useCardReply';
 
 const PILL =
-  'relative inline-flex h-7 max-w-[168px] min-w-11 shrink items-center gap-1 rounded-full border border-[var(--hairline)] bg-[var(--surface)] px-2.5 pointer-coarse:ml-1 pointer-coarse:h-9 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1 text-[12px] leading-[16px] text-[var(--ink-secondary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
+  'relative inline-flex h-7 max-w-[168px] min-w-11 shrink items-center gap-1 rounded-full border border-[var(--hairline)] bg-[var(--surface)] px-2.5 @max-[22rem]/composer:px-2 pointer-coarse:ml-1 pointer-coarse:h-9 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1 text-[12px] leading-[16px] text-[var(--ink-secondary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
 
-/** Words a pill drops when the reply field is as narrow as a phone, so the controls stay on one row. */
+/** What a pill drops when the reply field is as narrow as a phone, so the controls stay on one row. */
 const WIDE_ONLY = '@max-[26rem]/composer:hidden';
 
 const HOLD_TO_TALK_MS = 220;
@@ -687,7 +687,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
                             'Lane'
                           )}
                         </span>
-                        <ChevronDown size={11} className="shrink-0 opacity-70" aria-hidden />
+                        <ChevronDown size={11} className={cn('shrink-0 opacity-70', WIDE_ONLY)} aria-hidden />
                       </button>
                     }
                   />
