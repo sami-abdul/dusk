@@ -4,7 +4,7 @@ import type { T3Health, TidyingFault } from '@dusk/shared/types';
 import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
 import { localHistoryState, readerProfileKey, t3HistoryAvailable } from './adapters/t3-history.js';
 import type { AnswerReader } from './answers/reader.js';
-import { classifyStoredCommsItem } from './collectors/comms.js';
+import { classifyStoredCommsItem, withOwnMessages } from './collectors/comms.js';
 import {
   buildVaultConnectorHealthAndAlerts,
   collectHealthAndUsage,
@@ -49,7 +49,10 @@ import {
   type RuntimeCard,
   withLiveRequest,
 } from './collectors/t3-runtime-requests.js';
+import { draftNames } from './collectors/thread-drafts.js';
 import { getTodayPkt } from './collectors/trackers.js';
+import type { WhoIsMe } from './comms/me.js';
+import { namesOf } from './comms/own-messages.js';
 import { CommsPeople } from './comms/people.js';
 import { AccountReads, type FiledAccount } from './linked-accounts/account-reads.js';
 import type { LinkedAccountsProvider, ToolReads } from './linked-accounts/index.js';
@@ -175,8 +178,12 @@ export class SyncEngine {
   environmentHealth?: () => T3Health;
   /** Reads what the person writes to their agents, and folds what their words settle. */
   answers?: AnswerReader;
+  /** Knows who the person is, for the messages in Comms. */
+  whoIsMe?: WhoIsMe;
   /** The plan picked for tidying while it cannot run. */
   tidyingFault?: (subscriptions: readonly SubscriptionStatus[]) => TidyingFault | null;
+  /** When tidying last ran or was changed. */
+  tidyingUpdatedAt?: () => string | null;
   /** Whether tidying runs now. */
   tidies?: () => boolean;
   /** WhatsApp on the Mac: the chats the user chose, as Comms conversations. */
@@ -722,7 +729,7 @@ export class SyncEngine {
         // The paired link may have filed it after this pass read the thread, and closes it itself.
         linkedSource(c) ||
         this.settledDuringSync.has(c.threadId) ||
-        this.store.isDraftHeld(c.metadata.draftId)
+        this.store.holdsDraftOf(c)
       ) {
         continue;
       }
@@ -951,6 +958,7 @@ export class SyncEngine {
         Boolean(t3Res.metadataUnavailable) ||
         t3Res.coverage.threadsOmitted > 0 ||
         t3Res.coverage.messageWindowsTruncated > 0 ||
+        Boolean(t3Res.coverage.draftsUnread) ||
         Boolean(t3Res.coverage.threadsUnread) ||
         actualAsksOmitted > 0,
     };
@@ -973,6 +981,8 @@ export class SyncEngine {
   ): Promise<Map<string, ThreadAskEvalResult>> {
     const refreshedEvalByThread = new Map<string, ThreadAskEvalResult>();
     if (t3Res.t3Error) return refreshedEvalByThread;
+    // The history reader reads, so this computer's drafts are looked after, whatever Connections says.
+    this.store.bringDraftsBack(this.config.t3EnvironmentId);
     if (t3Res.projectsOk) {
       this.store.replaceProjects(t3Res.projects);
     }
@@ -1078,6 +1088,7 @@ export class SyncEngine {
               answers: evalInput.answers,
               workspace: evalInput.workspace,
               waiting: evalInput.waiting,
+              nameDrafts: draftNames(tid, (threadId) => this.store.threadDrafts(threadId)),
             });
           } catch (error) {
             // A rule failed on a card from before what was read. The cards and drafts of this thread stay as they are,
@@ -1109,7 +1120,7 @@ export class SyncEngine {
     );
     for (const card of parked) {
       const resolvedAt = resolvedCardIds.get(card.id);
-      if (!resolvedAt || this.store.isDraftHeld(card.metadata.draftId)) continue;
+      if (!resolvedAt || this.store.holdsDraftOf(card)) continue;
       this.store.updateCardStatus(card.id, 'done', { resolutionNote: 'answered_in_t3', resolvedAt });
     }
     return refreshedEvalByThread;
@@ -1440,6 +1451,8 @@ export class SyncEngine {
         rules: this.store.listRules(),
         manualPriorityByFingerprint: this.collectManualPriorityOverrides(),
         storedOpenCardsByFingerprint: this.collectStoredOpenCardsForCap(),
+        storedDrafts: (threadId) => this.store.threadDrafts(threadId),
+        isAsked: (threadId, messageId) => this.store.getWaitingCard(threadId, messageId) !== null,
         doneRuleFrom: this.store.doneRuleFrom(),
         readUntil,
         answeredThreads: this.store.answeredThreads(),
@@ -1929,6 +1942,9 @@ export class SyncEngine {
       healthRes.preserveHealthPrefixes = healthRes.preserveHealthPrefixes?.filter((checks) => !gone.has(`health:${checks}`));
       if (gone.has('health:sub-auth:')) healthRes.preserveSubscriptions = false;
     }
+    // First, so what was stored has the same marks as what is read now, and counts as the same messages.
+    this.whoIsMe?.refresh();
+    const readFor = this.config.me;
     const vaultCommsRes = this.adapters.vault.collectComms();
     const vaultComms = vaultCommsRes.items;
     const whatsappComms = (await this.whatsapp?.collect())?.items ?? [];
@@ -2248,8 +2264,10 @@ export class SyncEngine {
     const refreshedEvalByThread = await this.reconcileT3AnsweredAndDrafts(t3Res, initialDispatchIds);
     // Upsert comms (vault inbound + T3 outbound drafts) and retire superseded hourly snapshots & drafts
     // WhatsApp was read before the waits above: keep only chats the user still allows now.
-    const allowedWhatsappComms = this.whatsapp?.keepChosen(whatsappComms) ?? [];
-    for (const c of [...vaultComms, ...allowedWhatsappComms, ...t3Res.draftComms]) {
+    const allowedWhatsappComms = (this.whatsapp?.keepChosen(whatsappComms) ?? []).map((item) => withOwnMessages(item, this.config));
+    // "This is me" can have been pressed since the files were read, and counts for them too.
+    const vaultNow = this.config.me === readFor ? vaultComms : vaultComms.map((item) => withOwnMessages(item, this.config));
+    for (const c of [...vaultNow, ...allowedWhatsappComms, ...t3Res.draftComms]) {
       this.store.upsertCommsItem(c);
     }
     if (vaultCommsRes.scannedOk) {
@@ -2257,7 +2275,7 @@ export class SyncEngine {
       // Rows the scan no longer reaches keep the state an older build gave them. Apply the same
       // attention rules to what is stored so only a waiting person keeps the Comms badge lit.
       this.store.reclassifyStoredVaultComms(new Set(vaultComms.map((c) => c.id)), (item) =>
-        classifyStoredCommsItem(item, this.config.operatorNames,
+        classifyStoredCommsItem(item, namesOf(this.config),
           this.config.workspaces.find((ws) => ws.id === item.workspace)?.teamMemberNames)
       );
     }
@@ -2397,6 +2415,7 @@ export class SyncEngine {
     if (notifyPush) this.pushOpenCards(undefined, reusedKeptReads);
 
     this.store.pruneOldResolvedCards(30);
+    this.store.pruneAwayDrafts(90);
     // The page says how old it is when T3 could not be read for some minutes.
     if (!t3Res.late) {
       this.lastSyncedAt = nowIso;
@@ -2429,6 +2448,9 @@ export class SyncEngine {
         evaluated.appliedRuleIds.join() !== card.appliedRuleIds.join()) {
         this.store.updateCardPriorityAndScore(card.id, priority, score, evaluated.appliedRuleIds, keepManual);
       }
+      // The person changed the rule, so what alerts only because of it is no news to them. What was due already still is.
+      const isDueByIt = card.status === 'open' ? card.priority === 'low' && priority !== 'low' : card.status === 'hidden' && evaluated.status === 'open';
+      if (isDueByIt) this.push.markTold?.(card);
       if (!isCapped && evaluated.status !== card.status) {
         this.store.updateCardStatus(card.id, evaluated.status, {
           resolutionNote: evaluated.status === 'hidden' ? 'suppressed_by_rule' : null,
@@ -2545,6 +2567,7 @@ export class SyncEngine {
       health,
       ...(t3 ? { t3 } : {}),
       ...(tidyingFault ? { tidyingFault } : {}),
+      tidyingUpdatedAt: this.tidyingUpdatedAt?.() ?? null,
       ...(this.tidies?.() ? { tidying: true as const } : {}),
       subscriptions,
       trackers,

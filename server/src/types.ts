@@ -1,4 +1,5 @@
 import type { QuietHoursConfig, WorkspaceDefinition } from '@dusk/shared/types';
+import type { Me } from './comms/own-messages.js';
 
 // The API contracts live in the shared package. Only host settings are defined here.
 export type * from '@dusk/shared/types';
@@ -67,6 +68,8 @@ export interface RuntimeConfig {
   planeWorkspaceSlug: string;
   operatorNames: string[];
   operatorEmail: string;
+  /** Who the person is, besides those two: `WhoIsMe` fills this in while Dusk runs. */
+  me?: Me;
   excludeThreadTitlePatterns: string[];
   metaThreadTitlePatterns: string[];
   prReviewerRules: PrReviewerRule[];

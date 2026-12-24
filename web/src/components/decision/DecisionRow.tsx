@@ -94,6 +94,8 @@ export interface DecisionRowProps {
   waiting?: boolean;
   /** Nothing is left to do for it. While it is still open, a tick in place of its number says so. */
   settled?: boolean;
+  /** Later words of the person opened it again while somebody is at the panel, so it stands folded for now, and says so. */
+  openAgain?: boolean;
   /** True when another tab updated this row's answer or the agent's proposed default changed after staging. */
   stale?: boolean;
   /** Why this row is stale (`'revision'` vs `'default_changed'`). */
@@ -105,7 +107,6 @@ export interface DecisionRowProps {
   /** The row the keyboard is on. */
   active: boolean;
   disabled: boolean;
-  sending?: boolean;
   onChoice: (choice: DecisionChoice) => void;
   onText: (text: string) => void;
   onReopen: () => void;
@@ -121,19 +122,20 @@ export interface DecisionRowProps {
  * with a tick, and a click opens it again.
  */
 export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function DecisionRow(
-  { row, draft, pending, waiting = false, settled = false, stale = false, staleReason = null, multi, roomy = false, active, disabled, sending = false, onChoice, onText, onReopen, onKeepAnswer, onReviewLatest, onActivate, registerInput },
+  { row, draft, pending, waiting = false, settled = false, openAgain = false, stale = false, staleReason = null, multi, roomy = false, active, disabled, onChoice, onText, onReopen, onKeepAnswer, onReviewLatest, onActivate, registerInput },
   ref
 ) {
   const words = row.answered && wordsOf(row.answered);
   if (!pending && row.answered) {
     const { onItsWay } = row.answered;
     return (
-      <div ref={ref} data-decision-row data-index={row.index} data-state={onItsWay ? 'on-its-way' : 'answered'} className="group/answered">
+      <div ref={ref} data-decision-row data-index={row.index} data-state={openAgain ? 'open-again' : onItsWay ? 'on-its-way' : 'answered'} className="group/answered">
         <button
           type="button"
           onClick={onReopen}
           disabled={disabled || onItsWay}
-          aria-label={`Item ${row.number} answered. ${answerSummary(row.answered)}. ${onItsWay ? 'On its way' : 'Change the answer'}`}
+          aria-label={openAgain ? `Item ${row.number} is open again. Answer it`
+            : `Item ${row.number} answered. ${answerSummary(row.answered)}. ${onItsWay ? 'On its way' : 'Change the answer'}`}
           className={cn(
             'flex w-full gap-2 rounded-lg px-2.5 text-left transition-colors hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none',
             // The tick, the number and "Change" stay on the first line when the person's words stand below it
@@ -144,8 +146,14 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
           {onItsWay ? (
             <Clock size={14} className="mx-px shrink-0 text-[var(--ink-tertiary)]" aria-hidden />
           ) : (
-            <span className={cn('flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--ok-soft)] text-[var(--ok-ink)]', words && 'mt-px')}>
-              <Check size={10} strokeWidth={3.2} aria-hidden />
+            <span
+              className={cn(
+                'flex h-4 w-4 shrink-0 items-center justify-center rounded-full',
+                openAgain ? 'border border-[var(--hairline-strong)]' : 'bg-[var(--ok-soft)] text-[var(--ok-ink)]',
+                words && 'mt-px'
+              )}
+            >
+              {!openAgain && <Check size={10} strokeWidth={3.2} aria-hidden />}
             </span>
           )}
           {multi && (
@@ -170,10 +178,10 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               onItsWay ? 'text-[var(--ink-tertiary)]' : 'text-[var(--brand-ink)]',
               roomy ? 'text-[12px]' : 'text-[11px]',
               // A finger cannot hover, so on a phone the word is always there
-              !roomy && !onItsWay && 'opacity-0 transition-opacity group-hover/answered:opacity-100 group-focus-within/answered:opacity-100'
+              !roomy && !onItsWay && !openAgain && 'opacity-0 transition-opacity group-hover/answered:opacity-100 group-focus-within/answered:opacity-100'
             )}
           >
-            {onItsWay ? 'On its way' : 'Change'}
+            {onItsWay ? 'On its way' : openAgain ? 'Open again' : 'Change'}
           </span>
         </button>
       </div>
@@ -269,8 +277,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                   aria-pressed={selected}
                   data-choice-button={choice}
                   title={choice === 'hold' ? 'Defer for now, keep ask open' : undefined}
-                  loading={sending && selected}
-                  disabled={disabled || sending}
+                  disabled={disabled}
                   onClick={() => onChoice(choice)}
                 >
                   {choiceLabel(choice, row)}

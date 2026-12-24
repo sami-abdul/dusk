@@ -11,6 +11,18 @@ export function fieldIn(view: Element): Element | null {
 export const footIn = (view: HTMLElement, row: Element): number =>
   row.getBoundingClientRect().bottom - view.getBoundingClientRect().top + view.scrollTop;
 
+/** The day stands this far into the top of the conversation. */
+const HEAD = 40;
+/** Room below a sent message for the head of the decisions, clear of the fade at the foot. */
+const BELOW = 160;
+
+/** Brings a message that the person just sent into sight, and goes no further than that. */
+export function showSent(view: HTMLElement, row: Element): void {
+  const { top, height } = row.getBoundingClientRect();
+  const at = top - view.getBoundingClientRect().top;
+  view.scrollTop += at - Math.max(HEAD, Math.min(at, view.clientHeight - height - BELOW));
+}
+
 /**
  * Keeps the field that a person types in where it stands in the view, whatever joins or grows above it:
  * the rest of the conversation, the full text of a long question, a picture.

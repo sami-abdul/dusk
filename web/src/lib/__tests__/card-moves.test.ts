@@ -511,7 +511,7 @@ describe('a card that a reply is on its way to', () => {
 });
 
 describe('a card that the words of the person closed', () => {
-  const closed = (id: string, words: string) => ({ card: card(id), now: card(id, { status: 'done', resolvedAt: '2026-12-24T05:00:00.000Z', resolutionNote: words }) });
+  const closed = (id: string, words: string, resolutionNote = words) => ({ card: card(id), now: card(id, { status: 'done', resolvedAt: '2026-12-24T05:00:00.000Z', resolutionNote }), words });
 
   it('is told with those words, and Undo opens it again', async () => {
     const one = closed('a', 'accept on all');
@@ -523,6 +523,15 @@ describe('a card that the words of the person closed', () => {
     expect(dusk.asked[0].entries).toEqual([{ id: 'a', status: 'open', snoozedUntil: null, resolvedAt: null, resolutionNote: null,
       expectedStatus: 'done', expectedSnoozedUntil: null, expectedResolutionNote: 'accept on all' }]);
     expect(opened).toHaveBeenCalledExactlyOnceWith('a');
+  });
+
+  it('is told with those words also when the card keeps something else, as one about a sign-in does, and with the first of many', () => {
+    sayAnswered([closed('a', 'I am signed in', 'operator_confirmed')], show);
+    sayAnswered([closed('b', 'ja '.repeat(80))], show);
+    expect(notices()).toEqual([
+      `Your answer closed this card | Pick a colour for b | You wrote “${'ja '.repeat(46)}j…”. | Undo`,
+      'Your answer closed this card | Pick a colour for a | You wrote “I am signed in”. | Undo',
+    ]);
   });
 
   it('says so when something that was not sent is still in it', () => {

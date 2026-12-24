@@ -6,7 +6,7 @@ import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
 import { DecisionPanel } from '../DecisionPanel';
 import { DecisionRow, type DecisionRowProps } from '../DecisionRow';
 import {
-  buildRowModels, buildSelections, emptyDraft, pendingRows, reconcileDecisionDraftAfterConflict, remainingAfter,
+  buildRowModels, buildSelections, emptyDraft, openedByWords, pendingRows, reconcileDecisionDraftAfterConflict, remainingAfter,
   rowDraftStaleReason, willResolve, type DecisionDraft, type RowDraft,
 } from '../logic';
 import type { DecisionDraftState } from '../useDecisionDraft';
@@ -60,6 +60,45 @@ describe('an item that the words of the person settled', () => {
   });
 });
 
+describe('an item that later words of the person opened again', () => {
+  const LATER = '2026-12-24T10:00:40.000Z';
+  const before = buildRowModels(card());
+  /** Without an answer, and with the time of the words that opened it, as after Defer in another window. */
+  const now = buildRowModels({ ...card({}), metadata: { answeredDecisions: { askMessageId: 'ask-1', items: {}, revisions: { 0: LATER } } } } as InboxCard);
+  /** The person pressed Change on it, and chose this. */
+  const changed = (row: Partial<RowDraft> = {}): DecisionDraft => ({ ...chosen({ baseAnsweredAt: AT, ...row }), reopened: [0] });
+
+  it.each([
+    ['a choice', { choice: 'default' as const }],
+    ['words that are being written', { choice: 'override' as const, text: 'the second one' }],
+  ])('keeps %s, which goes out without another look', (_, row) => {
+    expect(rowDraftStaleReason(now[0], changed(row).rows[0], true)).toBe('revision');
+    const draft = openedByWords(changed(row), before, now);
+    expect(draft).toMatchObject({ rows: { 0: row }, reopened: [] });
+    expect(rowDraftStaleReason(now[0], draft.rows[0], false)).toBeNull();
+    expect(buildSelections(now, draft).selections).toMatchObject([{ index: 0, choice: row.choice, expectedPriorAnsweredAt: LATER }]);
+  });
+
+  it('is open by itself, so nothing is left of a press on Change', () => {
+    expect(openedByWords(changed(), before, now)).toEqual(emptyDraft('ask-1'));
+  });
+
+  it('is told from one that another window deferred, and from another item in its place', () => {
+    const pressed = buildRowModels(card({ 0: settled() }));
+    const draft = changed({ choice: 'default' });
+    expect(openedByWords(draft, pressed, now)).toBe(draft);
+    expect(openedByWords(draft, before, now.map((row) => ({ ...row, ask: 'Which colour?' })))).toBe(draft);
+    expect(openedByWords(draft, now, now)).toBe(draft);
+  });
+
+  it('is no conflict after Undo either, which leaves nothing of the words', () => {
+    const undone = buildRowModels(card({}));
+    const draft = openedByWords(changed({ choice: 'default' }), before, undone);
+    expect(rowDraftStaleReason(undone[0], draft.rows[0], false)).toBeNull();
+    expect(buildSelections(undone, draft).selections).toMatchObject([{ index: 0, expectedPriorAnsweredAt: null }]);
+  });
+});
+
 describe('what a person sees of it', () => {
   const row = (props: Partial<DecisionRowProps> = {}, model = buildRowModels(card())[0]) => renderToStaticMarkup(
     <FluidProvider>
@@ -84,7 +123,17 @@ describe('what a person sees of it', () => {
     expect(waits.replace(chip, '').replace(' data-settled="true"', '')).toBe(open.replace(chip, ''));
   });
 
-  it('says what stands under an item that is open again', () => {
+  it('stands folded for as long as somebody is at the panel when it opens again, and says so', () => {
+    const page = row({ openAgain: true });
+    expect(page).toContain('data-state="open-again"');
+    expect(page).toContain('Item 1 is open again. Answer it');
+    expect(page).toMatch(/>Open again</);
+    expect(page).not.toContain('lucide-check');
+    // Its size is that of the row as it stood.
+    expect(page).toMatch(/data-answer-words[^>]*>“accept on all”</);
+  });
+
+  it('says what stands under an item that gets another choice', () => {
     const page = row({ pending: true, draft: { choice: 'default', text: '' } });
     expect(page).toContain('You settled this with “accept on all”. What you send here takes its place.');
     expect(page).toContain('Keep my answer');
@@ -104,7 +153,7 @@ describe('the head of the panel', () => {
     const state = { rows, draft, pending: pendingRows(rows, draft), staleRows: [], selections: [], problems: [] } as unknown as DecisionDraftState;
     return renderToStaticMarkup(
       <FluidProvider>
-        <DecisionPanel cardId="card-1" state={state} reading={reading} disabled={false} sending={false} hasNote={false} fileCount={0}
+        <DecisionPanel cardId="card-1" state={state} reading={reading} disabled={false} hasNote={false} fileCount={0}
           previewText="" onSend={vi.fn()} onSendSelections={vi.fn()} keysEnabled={false} />
       </FluidProvider>
     );

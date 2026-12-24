@@ -10,6 +10,7 @@ import { ChatMessage } from '@/components/ui/chat-message';
 import type { DecisionSelection } from '@/lib/api';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { KeyCaps } from '@/lib/key-cap';
+import { keysHere } from '@/lib/keys';
 import { claimDecisionDigits, isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
   ensureShortcutGuardInstalled,
@@ -43,9 +44,8 @@ export interface DecisionPanelProps {
   state: DecisionDraftState;
   /** The plan reads which of the open items the person's words settle. */
   reading?: boolean;
-  /** The card cannot take answers right now (a send is in flight, or the card is closed). */
+  /** The card cannot take answers right now. */
   disabled: boolean;
-  sending: boolean;
   /** The composer holds text that will ride along as a note. */
   hasNote: boolean;
   /** Files attached in the composer that will ride along. */
@@ -86,7 +86,6 @@ export function DecisionPanel({
   state,
   reading = false,
   disabled,
-  sending,
   hasNote,
   fileCount,
   previewText,
@@ -114,8 +113,14 @@ export function DecisionPanel({
   const focusRowFor = useRef<number | null>(null);
   const footerRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
-  /** The rows that the person's words settled while somebody is at the panel. */
+  /** The rows that the person's words settled or opened again while somebody is at the panel. */
   const waiting = useWaitingRows(cardId, rows, panelRef);
+  const waits = waiting.settled.size + waiting.opened.size > 0;
+  /** A row that still stands folded, as it stood. One that something is chosen for stands open. */
+  const foldedStill = ({ index }: RowModel) => {
+    const stood = waiting.opened.get(index);
+    return stood && !isPending(stood, draft) ? stood : undefined;
+  };
 
   const hasChoices = selections.length > 0 || problems.length > 0;
   const takeAll = canTakeAllDefaults(rows, draft) && !hasChoices;
@@ -126,7 +131,7 @@ export function DecisionPanel({
 
   // One of the two buttons only marks rows, and the other sends. While somebody is at the panel neither turns into the other, or goes away.
   const offered = useRef<{ button: 'all' | 'safe' | null; count: number }>({ button: null, count: 0 });
-  if (waiting.size === 0) {
+  if (!waits) {
     offered.current = { button: takeAll ? 'all' : safeUnset.length > 0 ? 'safe' : null, count: takeAll ? pending.length : safeUnset.length };
   }
   const { button, count: offeredCount } = offered.current;
@@ -168,7 +173,7 @@ export function DecisionPanel({
 
   useEffect(() => {
     ensureShortcutGuardInstalled();
-    if (!keysEnabled || disabled || sending) return;
+    if (!keysEnabled || disabled) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || !isPlainKey(event)) return;
       if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
@@ -219,7 +224,7 @@ export function DecisionPanel({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [keysEnabled, disabled, sending, pending, activeRow, safeUnset.length, selectSafe, choose, folded]);
+  }, [keysEnabled, disabled, pending, activeRow, safeUnset.length, selectSafe, choose, folded]);
 
   // The preview closes on Escape and on a click anywhere outside the footer.
   useEffect(() => {
@@ -355,7 +360,7 @@ export function DecisionPanel({
           <div data-approve-defaults className="ml-auto max-w-full shrink-0">
             <GlassActionButton
               size={phone ? 'lg' : touch ? 'md' : 'sm'}
-              disabled={disabled || sending || staleRows.length > 0 || !takeAll}
+              disabled={disabled || staleRows.length > 0 || !takeAll}
               resetKey={draft.askMessageId ?? 'none'}
               pendingLabel="Sending"
               successLabel="Sent"
@@ -371,7 +376,7 @@ export function DecisionPanel({
               type="button"
               size="compact"
               variant="tertiary"
-              disabled={disabled || sending || safeUnset.length === 0}
+              disabled={disabled || safeUnset.length === 0}
               aria-keyshortcuts={touch ? undefined : 'Shift+D'}
               data-safe-defaults
               className={cn(
@@ -383,7 +388,7 @@ export function DecisionPanel({
               <span className="inline-flex flex-wrap items-center justify-center gap-1">
                 {/* Fewer words would bring the button beside the count on a small phone, and the rows up with it. */}
                 <span className="grid justify-items-center">
-                  {waiting.size > 0 && <span className="col-start-1 row-start-1 invisible" aria-hidden>{safeWords(offeredCount)}</span>}
+                  {waits && <span className="col-start-1 row-start-1 invisible" aria-hidden>{safeWords(offeredCount)}</span>}
                   <span className="col-start-1 row-start-1">{safeWords(safeUnset.length || offeredCount)}</span>
                 </span>
                 {!touch && <KeyCaps aria-hidden keys="⇧D" className="hidden sm:inline-flex" />}
@@ -411,6 +416,7 @@ export function DecisionPanel({
             draft.rows[String(row.index)],
             draft.reopened.includes(row.index)
           );
+          const stood = foldedStill(row);
           return (
           <DecisionRow
             key={row.index}
@@ -418,10 +424,11 @@ export function DecisionPanel({
               if (el) rowRefs.current.set(row.index, el);
               else rowRefs.current.delete(row.index);
             }}
-            row={row}
+            row={stood ?? row}
+            openAgain={stood !== undefined}
             draft={draft.rows[String(row.index)] ?? EMPTY_ROW}
-            pending={waiting.has(row.index) || isPending(row, draft)}
-            waiting={waiting.has(row.index)}
+            pending={waiting.settled.has(row.index) || (!stood && isPending(row, draft))}
+            waiting={waiting.settled.has(row.index)}
             settled={!isPending(row, draft)}
             stale={staleReason !== null}
             staleReason={staleReason}
@@ -429,11 +436,11 @@ export function DecisionPanel({
             roomy={phone}
             active={activeRow?.index === row.index && pending.length > 1}
             disabled={disabled}
-            sending={sending}
             onChoice={(choice) => choose(row, choice)}
             onText={(text) => setText(row.index, text)}
             onReopen={() => {
-              reopen(row.index);
+              if (stood) waiting.open(row.index);
+              else reopen(row.index);
               setActiveIndex(row.index);
             }}
             onKeepAnswer={() => closeReopened(row.index)}
@@ -456,7 +463,6 @@ export function DecisionPanel({
             previewText={previewText}
             canPreview={selections.length > 0}
             canSend={canSend}
-            sending={sending}
             onSend={onSend}
           />
         ),
@@ -495,8 +501,7 @@ export function DecisionPanel({
                 variant="primary"
                 data-send-decisions
                 disabled={!canSend}
-                loading={sending}
-                shortcut={touch ? undefined : '⌘↵'}
+                shortcut={touch ? undefined : keysHere('⌘↵')}
                 onClick={onSend}
               >
                 {sendLabel}

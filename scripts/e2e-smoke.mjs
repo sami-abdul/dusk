@@ -593,6 +593,10 @@ async function main() {
       await until(isOpen(ids[2]), 'Open comes back with the same card');
       await browser.navigate(synthetic.baseUrl);
       await until(isOpen(ids[2]), 'a reload comes back to the same card');
+      // As when the bar for a T3 that is not connected comes in above the list.
+      await cdp.setViewport({ width: 1100, height: 370, scale: 1 });
+      await until(isOpen(ids[2]), 'its row stays in view when the list loses room');
+      await cdp.setViewport({ width: 1100, height: 420, scale: 1 });
       // A menu fades out with the focus still in it, and the very next key is for the page again.
       await cdp.press('p');
       await cdp.waitFor(`document.querySelector('[role="menu"]')?.contains(document.activeElement)`, 'the menu of P with the focus');
@@ -964,12 +968,30 @@ async function main() {
       await cdp.press('?');
       await cdp.waitFor(`Boolean(document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]'))`, 'shortcuts open');
       const guide = await text('[role="dialog"][aria-label="Keyboard shortcuts"]');
-      for (const label of ['Put the caret in the reply', 'Dictate while held', 'Next card', 'Search and commands']) {
+      for (const label of ['Write a reply', 'Dictate while held', 'Next card', 'Search, and go to any place', process.platform === 'darwin' ? '⌘K' : 'Ctrl+K']) {
         check(guide.includes(label), `the guide lists "${label}"`);
       }
       check(!guide.includes('Use every safe default'), 'the guide leaves out the keys for decisions on a draft card');
       await closeWindow();
       await cdp.waitFor(`!document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]')`, 'shortcuts closed');
+
+      // Once from another screen and once from Settings itself.
+      for (const [words, mark] of [['quiet hours', 'data-settings-alerts'], ['microphone', 'data-settings-voice']]) {
+        await cdp.press('k', { meta: true });
+        await cdp.waitFor(`Boolean(document.querySelector('[aria-label="Command palette"]'))`, 'palette open');
+        await cdp.type(words);
+        await until(`document.querySelector('[data-palette-result]')?.innerText.includes('Settings')`, `search finds the part of Settings by "${words}"`);
+        await cdp.press('Enter');
+        await until(`(() => {
+          const view = document.querySelector('[data-settings-view]')?.getBoundingClientRect();
+          const part = document.activeElement;
+          const { top } = part.getBoundingClientRect();
+          return Boolean(view) && part.hasAttribute(${q(mark)}) && top >= view.top && top < view.bottom - 60;
+        })()`, 'and Settings opens at it, with the keyboard there');
+        await cdp.waitFor(`!document.querySelector('[aria-label="Command palette"]')`, 'palette closed');
+        await js(`document.querySelector('[data-settings-view]').dataset.seen = (document.querySelector('[data-settings-view]').dataset.seen ?? '') + '+'`);
+      }
+      check((await js(`document.querySelector('[data-settings-view]').dataset.seen`)) === '++', 'Settings stays the same page, with what was begun on it');
     });
 
     // ── 11. Workstreams: found, opened, searched, and put in order ──
@@ -1671,7 +1693,11 @@ async function main() {
       await cdp.pointerClick(FIELD, 'the reply field');
       await cdp.type('both are fine');
       await cdp.click('[aria-label="Send reply"]', 'Send');
-      await until(`Boolean(document.querySelector('[data-card-detail] ${READING}'))`, 'the phone says that the answer is read');
+      await until(`(() => {
+        const view = document.querySelector('[data-card-detail] [role="region"]').getBoundingClientRect();
+        const signs = Array.from(document.querySelectorAll('[data-card-detail] ${READING}, [data-go-below]')).filter((one) => one.innerText.includes('Reading your answer'));
+        return signs.map((one) => one.getBoundingClientRect()).some(({ top, bottom }) => top >= view.top && bottom <= view.bottom);
+      })()`, 'the phone says that the answer is read, where the person sees it');
       await noOverflow('a phone while the answer is read');
       await js(`(document.querySelector(${q(row(4))}).scrollIntoView({ block: 'center' }), true)`);
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [await middleOf(`${row(4)} [data-decision-ask]`)] });
