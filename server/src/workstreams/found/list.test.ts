@@ -630,7 +630,7 @@ describe('when it looks', () => {
     found.start();
     await pass(20_000);
     expect(facts).not.toHaveBeenCalled();
-    expect(found.answer().finding).toMatchObject({ state: 'never', missing: ['Studio'] });
+    expect(found.answer().finding).toMatchObject({ state: 'reading', foundAt: null, missing: ['Studio'] });
     await pass(41_000);
     expect(facts).toHaveBeenCalledTimes(1);
     expect(found.answer().finding.state).toBe('done');
@@ -728,13 +728,21 @@ describe('when it looks', () => {
   });
 
   it('never looks by itself while there is no machine and no tool, and says what the first look does', async () => {
-    let isThere = false;
+    let [isThere, isRead] = [false, true];
     const told: string[] = [];
-    const found = start(source(busy(), { isThere: () => isThere }), { announce: ({ state }) => told.push(state) });
+    const found = start(source(busy(), { isThere: () => isThere, isRead: () => isRead }), { announce: ({ state }) => told.push(state) });
     found.start();
     await pass(120_000);
     expect(found.answer().finding.state).toBe('never');
-    isThere = true;
+    // One that is taken out again before it answered leaves nothing to wait for.
+    isRead = false;
+    for (const [there, state] of [[true, 'reading'], [false, 'never']] as const) {
+      isThere = there;
+      found.noticed();
+      await pass(1_100);
+      expect([told.at(-1), found.answer().finding.state]).toEqual([state, state]);
+    }
+    [isThere, isRead] = [true, true];
     found.noticed();
     await pass(1_100);
     expect(told.slice(-2)).toEqual(['reading', 'done']);

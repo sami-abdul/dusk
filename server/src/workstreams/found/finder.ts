@@ -73,7 +73,9 @@ export class Finder {
   private timer?: NodeJS.Timeout;
   private wroteTimer?: NodeJS.Timeout;
   private wakesAt = 0;
-  private startedAt = 0;
+  private isStarted = false;
+  /** Since when a machine or a tool is there to look at. */
+  private thereSince = 0;
   private isAsked = false;
   /** The person wrote something that the look under way may not know of. */
   private isBehind = false;
@@ -99,7 +101,7 @@ export class Finder {
 
   /** Looks by itself from now on. Until then it only does when the person asks. */
   start(): void {
-    this.startedAt = Date.now();
+    this.isStarted = true;
     // Nobody else reads the tools while no page is open.
     this.deps.read().catch(() => undefined);
     this.wake(SOON_MS);
@@ -168,13 +170,22 @@ export class Finder {
 
   /** Looks when something is new and the last look is long enough ago. */
   private check(): void {
-    if (!this.startedAt || this.isLooking || this.isStopped) return;
+    if (!this.isStarted || this.isLooking || this.isStopped) return;
     const { source } = this.deps;
     const now = Date.now();
-    const waitsUntil = this.startedAt + ARRIVAL_MS;
-    if (!source.isThere() && !this.now.rows.length) return;
+    if (!source.isThere() && !this.now.rows.length) {
+      this.thereSince = 0;
+      // The one that it waited for was taken out again.
+      if (this.finding.state === 'reading') this.tell({ state: 'never' });
+      return;
+    }
+    this.thereSince ||= now;
+    const waitsUntil = this.thereSince + ARRIVAL_MS;
     // Without a list there is nothing to go on with, and names that half of the work gave would stay.
-    if (this.finding.foundAt === null && !source.isRead() && now < waitsUntil) return this.wake(waitsUntil - now);
+    if (this.finding.foundAt === null && !source.isRead() && now < waitsUntil) {
+      if (this.finding.state === 'never') this.tell({ state: 'reading' });
+      return this.wake(waitsUntil - now);
+    }
     if (this.stampNow() === this.stamp && now < this.lookedAt + ANYWAY_MS) return this.wake(this.lookedAt + ANYWAY_MS - now);
     // The first look after a start goes by what was known before it. When all have answered, the next one follows at once.
     if (now < this.nextAt && (this.wasRead || !source.isRead())) return this.wake(this.nextAt - now);

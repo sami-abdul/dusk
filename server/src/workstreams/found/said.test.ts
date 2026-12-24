@@ -60,10 +60,11 @@ const first = new Standing(listOf(sight, { kept: [], groups: [], rows: [], away:
 const say = (name: string, more: Parameters<typeof sayOf>[2]) => ({ kept, id }: Standing) => sayOf(kept, id(name), more);
 const dismiss = (name: string, why: 'out_of_date' | 'wrong') => ({ kept, list, id, row }: Standing) => dismissed(kept, list.rows, id(name), { why, of: null, group: row(name).group });
 const merge = (name: string, into: string) => ({ kept, list, id, row }: Standing) => dismissed(kept, list.rows, id(name), { why: 'duplicate', of: id(into), group: row(name).group });
-const move = (place: string, from: string, to: string) => ({ kept, id, row }: Standing) => brought(kept, id(to), row(from).places.find((one) => one.id === place)!, id(from));
+const holdersOf = (place: string, { rows }: FoundList) => rows.filter(({ one }) => one.places.some(({ id }) => id === place)).map(({ one }) => one.id);
+const move = (place: string, from: string, to: string) => ({ kept, list, id, row }: Standing) => brought(kept, id(to), row(from).places.find((one) => one.id === place)!, holdersOf(place, list));
 const makeNew = (name: string, group: string, place: string, from: string) => ({ kept, id, row, group: groupOf }: Standing) => brought([...kept, {
   id: 'made', name, namedBy: 'rule', group: groupOf(group), threads: [], places: [], seenAt: '2026-12-24', shown: null, given: { name, group: groupOf(group), stays: true },
-}], 'made', row(from).places.find((one) => one.id === place)!, id(from));
+}], 'made', row(from).places.find((one) => one.id === place)!, [id(from)]);
 
 /** All that somebody can see of a list, whoever sorted it. */
 const seen = ({ list }: Standing) => ({
@@ -120,7 +121,7 @@ describe('the list that a plan gets', () => {
       const all = Object.entries(settled(row) ?? {}).filter(([, yes]) => yes).map(([what]) => what);
       return all.length ? [[row.name, all]] : [];
     }));
-    // Of a move, both the one that got the place and the one that it left.
+    // Of a move, both the one that got the place and each one that it left.
     expect(settledOf).toEqual({ 'Money in': ['name'], Reports: ['parts'], Shop: ['parts'], 'Website relaunch': ['parts'], 'Data cleanup': ['group'], 'Lisbon trip': ['parts'] });
     const [money] = sorted.workstreams.filter(({ name }) => name === 'Money in');
     expect([money.others, context(money), sorted.workstreams.filter((row) => context(row)).length]).toEqual([['Billing'], 'Invoices.', 1]);

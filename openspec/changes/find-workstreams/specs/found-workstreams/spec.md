@@ -1,10 +1,10 @@
 ## ADDED Requirements
 
 ### Requirement: One List Of Workstreams
-`GET /api/workstreams` SHALL answer with the groups, the workstreams in them, and how far the finding is. A workstream SHALL be one thing the person works on, and a group the area it belongs to. No workstream SHALL stand for a machine or for threads without a project. The answer SHALL count a workstream's threads and open asks and SHALL NOT list its threads. It SHALL carry hidden groups too, marked as hidden, and beside the list the workstreams that the person dismissed. Before Dusk first looked, the list SHALL be empty and SHALL say that nothing was looked for yet. A machine whose threads have not arrived since the start SHALL be named as missing. The answer SHALL say which of GitHub, Linear and Plane are connected, which could not be read, which wait for a new sign-in, and how many tasks came incomplete.
+`GET /api/workstreams` SHALL answer with the groups, the workstreams in them, and how far the finding is. A workstream SHALL be one thing the person works on, and a group the area it belongs to. No workstream SHALL stand for a machine or for threads without a project. The answer SHALL count a workstream's threads and open asks and SHALL NOT list its threads. It SHALL carry hidden groups too, marked as hidden, and beside the list the workstreams that the person dismissed. Before a machine or a tool is connected, the list SHALL be empty and SHALL say that nothing was looked for yet, and while the first of them still answer, it SHALL say that Dusk reads. A machine whose threads have not arrived since the start SHALL be named as missing. The answer SHALL say which of GitHub, Linear and Plane are connected, which could not be read, which wait for a new sign-in, and how many tasks came incomplete.
 
 #### Scenario: Before the first look
-- **WHEN** Dusk has not looked for workstreams yet
+- **WHEN** no machine and no tool is connected
 - **THEN** the answer holds the groups of the settings file, no workstream, and the state "never"
 
 #### Scenario: A linked machine is offline
@@ -149,7 +149,7 @@ Each workstream SHALL say in one sentence how it stands, name one next step, and
 - **THEN** the workstream waits on "Theo"
 
 ### Requirement: When Dusk Looks
-Dusk SHALL look by itself once a machine or a tool is connected and everything that can answer did, or a minute after the start at the latest. When it has a list from before, it SHALL look right after the start. After that it SHALL look when something that it sorts by changed, once an hour anyway, and never again within 15 seconds. A look SHALL NOT hold up other answers of the server. When the person asks for a look, the tools SHALL be read first, and the answer SHALL come at once and say how far it is. When a look fails, the list of the look before SHALL stay, and Dusk SHALL say so in words.
+Dusk SHALL look by itself once a machine or a tool is connected and everything that can answer did, or a minute after the first of them is connected at the latest. When it has a list from before, it SHALL look right after the start. After that it SHALL look when something that it sorts by changed, once an hour anyway, and never again within 15 seconds. A look SHALL NOT hold up other answers of the server. When the person asks for a look, the tools SHALL be read first, and the answer SHALL come at once and say how far it is. When a look fails, the list of the look before SHALL stay, and Dusk SHALL say so in words.
 
 #### Scenario: Nothing is new
 - **WHEN** T3 sends a thread again and nothing in it changed that the list is made from

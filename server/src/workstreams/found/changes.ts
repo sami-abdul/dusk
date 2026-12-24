@@ -50,13 +50,13 @@ export function restored(kept: Kept, id: string): Kept {
   });
 }
 
-/** Gives a place to one alone. `from` is the one that has it now. */
-export function brought(kept: Kept, id: string, { id: at, part, tasks }: PlaceShare, from: string): Kept {
+/** Gives a place to one alone. `from` has all that have it now. */
+export function brought(kept: Kept, id: string, { id: at, part, tasks }: PlaceShare, from: readonly string[]): Kept {
   const place: PlaceShare = { id: at, part, ...(tasks ? { tasks } : {}), ...(part || isTracker({ id: at }) ? {} : { main: true }) };
   const [key, picked] = [placeKey(place), new Set(part?.by === 'chosen' ? tasks : [])];
   // Moved on from there, it is still none of the first one's.
   const before = kept.flatMap(({ given }) => given?.brought ?? []).filter((one) => placeKey(one) === key && (!picked.size || one.tasks?.some((task) => picked.has(task))));
-  const others = [...new Set([from, ...before.flatMap((one) => one.from ?? [])])].filter((one) => one !== id);
+  const others = [...new Set([...from, ...before.flatMap((one) => one.from ?? [])])].filter((one) => one !== id);
   const left = (all: readonly PlaceShare[] = []) => all.flatMap((one): PlaceShare[] => {
     if (placeKey(one) !== key) return [one];
     const others = part?.by === 'chosen' ? one.tasks?.filter((task) => !picked.has(task)) ?? [] : [];

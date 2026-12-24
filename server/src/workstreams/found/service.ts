@@ -177,17 +177,19 @@ export class FoundWorkstreams {
   }
 
   move(placeId: string, to: WorkPlaceMove): WorkstreamsChanged {
-    const [its] = this.finder.now.rows.flatMap(({ one }) => one.places.filter((share) => placeIdOf(share, one) === placeId).map((place) => ({ place, from: one.id })));
-    if (!its) throw gonePlace();
+    const holders = this.finder.now.rows.flatMap(({ one }) => one.places.filter((share) => placeIdOf(share, one) === placeId).map((place) => ({ place, id: one.id })));
+    if (!holders.length) throw gonePlace();
+    // Several can share a repository. It leaves all of them.
+    const [{ place }, from] = [holders[0], holders.map(({ id }) => id)];
     return this.apply(() => {
       const { kept } = this.finder.now;
-      if ('workstreamId' in to) return { kept: brought(kept, this.require(to.workstreamId).id, its.place, its.from) };
+      if ('workstreamId' in to) return { kept: brought(kept, this.require(to.workstreamId).id, place, from) };
       const group = this.groupOf(to)!.id;
       this.checkName(to.newName, group);
       const made: KeptWorkstream = {
         id: newId(), name: to.newName, namedBy: 'rule', group, threads: [], places: [], seenAt: new Date().toISOString().slice(0, 10), shown: null, given: { name: to.newName, group, stays: true },
       };
-      return { kept: brought([...kept, made], made.id, its.place, its.from), made: made.id };
+      return { kept: brought([...kept, made], made.id, place, from), made: made.id };
     });
   }
 
