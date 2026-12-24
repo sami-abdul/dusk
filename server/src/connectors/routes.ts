@@ -23,6 +23,7 @@ import {
   ConnectorNotLinkedError,
   type OutboundSendGuard,
 } from './send-guard.js';
+import type { SignIn } from './sign-in/index.js';
 import type { ConnectorStore } from './store.js';
 import type { EncryptedTokenStore } from './token-store.js';
 import type {
@@ -53,6 +54,7 @@ export interface ConnectorRouteDeps {
   oauthManager: OAuthPkceManager;
   healthMonitor: ConnectorHealthMonitor;
   sendGuard: OutboundSendGuard;
+  signIn: SignIn;
   deliverReply?: ReturnType<typeof import('../linked-accounts/reply.js').createReplyDelivery>;
   onConnected?: (connectorId: string) => void;
   /** Called after the person chose which workspace an account's items go to. */
@@ -317,10 +319,12 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
     const parsed = connectSchema.safeParse(req.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: 'Choose how to connect.' });
     try {
-      const service = await deps.setup.connect(id, parsed.data);
+      await deps.setup.connect(id, parsed.data);
       deps.healthMonitor.clearRecoveryAlert(id, false);
       deps.onConnected?.(id);
-      return { ok: true, service } satisfies ConnectResponse;
+      // A sign-in this replaces is ended at its service, and the row says so when that did not work.
+      await deps.signIn.sessions.settled(id);
+      return { ok: true, service: deps.setup.service(id) } satisfies ConnectResponse;
     } catch (err) {
       return sendConnectorError(reply, err);
     }

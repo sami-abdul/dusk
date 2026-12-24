@@ -1338,7 +1338,7 @@ describe('PR #12 Round 1 Pass 2 — Opus & Peer QA hardening (items 1–6)', () 
     const openedSources: FakeEventSource[] = [];
     const disconnectedEvents: boolean[] = [];
     const fetchSnapshotSpy = vi.fn();
-    const appliedSnapshots: string[] = [];
+    const appliedSnapshots: unknown[] = [];
 
     expect(SSE_HEARTBEAT_WATCHDOG_MS).toBeGreaterThanOrEqual(30_000);
     expect(SSE_HEARTBEAT_WATCHDOG_MS).toBeLessThanOrEqual(40_000);
@@ -1346,14 +1346,13 @@ describe('PR #12 Round 1 Pass 2 — Opus & Peer QA hardening (items 1–6)', () 
     const { stop } = startManagedSseStream({
       url: '/api/events',
       watchdogMs: SSE_HEARTBEAT_WATCHDOG_MS,
-      closedReadyState: 2,
       createEventSource: (url) => {
         const src = new FakeEventSource(url);
         openedSources.push(src);
         return src;
       },
-      onSnapshotData: (raw) => {
-        appliedSnapshots.push(raw);
+      onState: (state) => {
+        appliedSnapshots.push(state);
         return true;
       },
       onFetchSnapshot: fetchSnapshotSpy,
@@ -1361,7 +1360,9 @@ describe('PR #12 Round 1 Pass 2 — Opus & Peer QA hardening (items 1–6)', () 
     });
 
     try {
+      await vi.advanceTimersByTimeAsync(0);
       expect(openedSources).toHaveLength(1);
+      expect(fetchSnapshotSpy).toHaveBeenCalledTimes(1);
       // Healthy 15s heartbeats keep the watchdog reset well past 35s
       vi.advanceTimersByTime(15_000);
       openedSources[0].emit('heartbeat', '{"ts":1}');
@@ -1371,16 +1372,16 @@ describe('PR #12 Round 1 Pass 2 — Opus & Peer QA hardening (items 1–6)', () 
       openedSources[0].emit('message', 'ping');
       expect(openedSources).toHaveLength(1);
       expect(openedSources[0].closed).toBe(false);
-      expect(fetchSnapshotSpy).not.toHaveBeenCalled();
+      expect(fetchSnapshotSpy).toHaveBeenCalledTimes(1);
       expect(disconnectedEvents.every((d) => d === false)).toBe(true);
 
       // Stream goes silently dark for 35s -> watchdog fires, surfaces Reconnecting,
-      // closes stalled EventSource, opens a fresh one, and fetches /api/snapshot
-      vi.advanceTimersByTime(SSE_HEARTBEAT_WATCHDOG_MS);
+      // closes stalled EventSource, fetches /api/snapshot, and opens a fresh one
+      await vi.advanceTimersByTimeAsync(SSE_HEARTBEAT_WATCHDOG_MS);
       expect(disconnectedEvents.at(-1)).toBe(true);
       expect(openedSources[0].closed).toBe(true);
       expect(openedSources).toHaveLength(2);
-      expect(fetchSnapshotSpy).toHaveBeenCalledTimes(1);
+      expect(fetchSnapshotSpy).toHaveBeenCalledTimes(2);
       // Unsent draft survives stall recovery untouched
       expect(readScopedDraft(draftKey, 'hash-v1')?.value).toBe('Unsent draft kept across SSE stall');
 

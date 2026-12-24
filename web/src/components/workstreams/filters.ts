@@ -91,6 +91,7 @@ export function withoutSources(snapshot: TrackerSnapshot, gone: readonly Workstr
     ...snapshot,
     configured: snapshot.configured.filter(stays),
     unavailable: snapshot.unavailable.filter(stays),
+    signedOut: snapshot.signedOut?.filter(stays),
     workstreams: snapshot.workstreams.filter(row => stays(row.tracker)).map(row => ({
       ...row, unmatchedPrs: kept(row.unmatchedPrs), issues: row.issues.map(issue => ({ ...issue, pullRequests: kept(issue.pullRequests) })),
     })),

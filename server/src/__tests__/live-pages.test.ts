@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { stateName, withChanges, type StateChanges } from '@dusk/shared/state-changes';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { LivePages } from '../live-pages.js';
+import { LivePages, type PageKnows } from '../live-pages.js';
 import type { DashboardSnapshot, TimelineUpdatedEvent } from '../types.js';
 
 /**
@@ -106,9 +107,9 @@ describe('open pages', () => {
     vi.useRealTimers();
   });
 
-  function open(slow = false) {
+  function open(slow = false, knows: PageKnows = {}) {
     const connection = new Connection(slow);
-    pages.open(new EventEmitter() as IncomingMessage, connection as unknown as ServerResponse);
+    pages.open(new EventEmitter() as IncomingMessage, connection as unknown as ServerResponse, knows);
     return connection;
   }
 
@@ -294,6 +295,200 @@ describe('open pages', () => {
     const page = open();
     await vi.advanceTimersByTimeAsync(10);
     expect(page.messages()[0].data.text).toBe(text);
+  });
+
+  describe('that take changes', () => {
+    interface Shown { serverBootId: string; snapshotSeq: number; cards: { id: string; title: string }[]; text: string }
+    let titles: string[];
+
+    beforeEach(() => {
+      titles = ['a', 'b', 'c'];
+      pages = new LivePages(() => ({
+        serverBootId: 'boot', snapshotSeq: ++builds, cards: titles.map((title) => ({ id: title[0], title })), text,
+      }) as unknown as DashboardSnapshot);
+    });
+
+    /** What a page shows after it read `messages`, from the state it had. */
+    function show(messages: { event: string; data: unknown }[], had: Shown | null = null): Shown {
+      let shown = had;
+      for (const { event, data } of messages) {
+        if (event === 'snapshot') shown = data as Shown;
+        if (event !== 'changes') continue;
+        expect((data as StateChanges).from).toBe(stateName(shown!));
+        shown = withChanges(shown!, data as StateChanges);
+      }
+      return shown!;
+    }
+
+    it('get the state once, and then only the card that changed', async () => {
+      text = 'long '.repeat(1_000);
+      const page = open(false, { changes: true });
+      await vi.advanceTimersByTimeAsync(0);
+      const first = page.messages();
+      expect(first).toMatchObject([{ event: 'snapshot' }]);
+      titles = ['a', 'b, changed', 'c'];
+      pages.changed();
+      await vi.advanceTimersByTimeAsync(100);
+      const second = page.messages();
+      expect(second).toEqual([{
+        event: 'changes',
+        data: {
+          from: 'boot:1', to: 'boot:2', fields: { snapshotSeq: 2 }, lists: { cards: { put: [[1, { id: 'b', title: 'b, changed' }]] } },
+        },
+      }]);
+      expect(show([...first, ...second])).toMatchObject({ snapshotSeq: 2, cards: [{ title: 'a' }, { title: 'b, changed' }, { title: 'c' }], text });
+    });
+
+    it('get the whole state when they come from before an update', async () => {
+      const [old, page] = [open(), open(false, { changes: true })];
+      await vi.advanceTimersByTimeAsync(0);
+      titles = ['a'];
+      pages.changed();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(old.messages().map(({ event }) => event)).toEqual(['snapshot', 'snapshot']);
+      expect(page.messages().map(({ event }) => event)).toEqual(['snapshot', 'changes']);
+    });
+
+    it('get what changed while they were away', async () => {
+      const page = open(false, { changes: true });
+      await vi.advanceTimersByTimeAsync(5 * 60 * 60_000);
+      const had = show(page.messages());
+      page.destroy();
+      titles = ['x', 'a', 'c'];
+      pages.changed();
+      await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+      pages.changed();
+      const back = open(false, { changes: true, since: stateName(had) });
+      await vi.advanceTimersByTimeAsync(0);
+      const missed = back.messages();
+      expect(missed).toMatchObject([{ event: 'changes', data: { from: 'boot:1' } }]);
+      expect(show(missed, had).cards.map(({ title }) => title)).toEqual(['x', 'a', 'c']);
+    });
+
+    it('get what changed since the state they have when the last one never arrived', async () => {
+      const page = open(false, { changes: true });
+      await vi.advanceTimersByTimeAsync(0);
+      const had = show(page.messages());
+      page.slow = true;
+      titles = ['a', 'b'];
+      pages.changed();
+      await vi.advanceTimersByTimeAsync(1_100);
+      page.destroy();
+      titles = ['a', 'b', 'd'];
+      const back = open(false, { changes: true, since: stateName(had) });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(show(back.messages(), had).cards.map(({ title }) => title)).toEqual(['a', 'b', 'd']);
+    });
+
+    it('get what they missed when their connection took hundreds of states they never read', async () => {
+      text = 'long '.repeat(1_000);
+      const page = open(false, { changes: true });
+      await vi.advanceTimersByTimeAsync(0);
+      const had = show(page.messages());
+      for (let i = 0; i < 300; i++) {
+        titles = ['a', `b, change ${i}`, 'c'];
+        pages.changed();
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      expect(page.messages().length).toBeGreaterThan(290);
+      page.destroy();
+      const back = open(false, { changes: true, since: stateName(had) });
+      await vi.advanceTimersByTimeAsync(0);
+      const missed = back.messages();
+      expect(missed).toMatchObject([{ event: 'changes', data: { from: 'boot:1', lists: { cards: { put: [[1, { id: 'b', title: 'b, change 299' }]] } } } }]);
+      expect(JSON.stringify(missed).length).toBeLessThan(300);
+      expect(show(missed, had)).toMatchObject({ cards: titles.map((title) => ({ title })), text });
+    });
+
+    it('are led on rightly when an answer brought a newer state before the connection took more', async () => {
+      const slow = open(true, { changes: true });
+      const fast = open(false, { changes: true });
+      await vi.advanceTimersByTimeAsync(0);
+      titles = ['a', 'b, changed', 'c'];
+      pages.changed();
+      await vi.advanceTimersByTimeAsync(1_100);
+      const had = show(fast.messages());
+      const pressed = { serverBootId: 'boot', snapshotSeq: ++builds, cards: [{ id: 'a', title: 'a, answered' }], text };
+      expect(pages.answer({ snapshot: pressed }, stateName(had))).toMatchObject({ snapshot: { from: stateName(had) } });
+      titles = ['a, answered', 'c'];
+      slow.slow = false;
+      slow.take();
+      await vi.advanceTimersByTimeAsync(0);
+      let shown = show(slow.messages());
+      expect(shown.cards.map(({ title }) => title)).toEqual(titles);
+      titles = ['a, answered'];
+      pages.changed();
+      await vi.advanceTimersByTimeAsync(1_100);
+      shown = show(slow.messages(), shown);
+      for (const now of [shown, show(fast.messages(), had)]) expect(now.cards.map(({ title }) => title)).toEqual(titles);
+    });
+
+    it.each([['nothing', undefined], ['a state of an earlier start', 'other:1'], ['a state from long ago', 'boot:1']])(
+      'get the whole state when they name %s', async (_what, since) => {
+        const page = open(false, { changes: true });
+        await vi.advanceTimersByTimeAsync(0);
+        page.destroy();
+        await vi.advanceTimersByTimeAsync(5 * 60 * 60_000);
+        pages.changed();
+        const back = open(false, { changes: true, since });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(back.messages()).toMatchObject([{ event: 'snapshot' }]);
+      }
+    );
+
+    it('miss nothing on a slow connection, whatever changes meanwhile', async () => {
+      const page = open(true, { changes: true });
+      let shown: Shown | null = null;
+      for (let i = 0; i < 60; i++) {
+        titles = [...'abcdefgh'].filter((_, at) => (i + at) % 3 > 0).map((id) => (i % 4 ? id : `${id}${i}`));
+        text = `${i}`.repeat(i % 9 === 0 ? 100_000 : 1);
+        pages.changed();
+        await vi.advanceTimersByTimeAsync(700);
+        page.take();
+        shown = show(page.wholeMessages(), shown);
+      }
+      page.slow = false;
+      page.take();
+      await vi.advanceTimersByTimeAsync(5_000);
+      shown = show(page.wholeMessages(), shown);
+      expect(shown.cards.map(({ title }) => title)).toEqual(titles);
+      expect(shown.text).toBe(text);
+    });
+
+    it('get only what changed in an answer too, and the whole state when they have none', async () => {
+      const page = open(false, { changes: true });
+      await vi.advanceTimersByTimeAsync(0);
+      const had = show(page.messages());
+      const after = { serverBootId: 'boot', snapshotSeq: 9, cards: [{ id: 'a', title: 'a' }], text };
+      expect(pages.answer({ ok: true, snapshot: after }, stateName(had))).toEqual({
+        ok: true,
+        snapshot: { from: 'boot:1', to: 'boot:9', fields: { snapshotSeq: 9 }, lists: { cards: { put: [], gone: ['b', 'c'] } } },
+      });
+      expect(pages.answer(after, stateName(had))).toMatchObject({ from: 'boot:1', to: 'boot:9' });
+      expect(pages.answer({ ok: true, snapshot: after }, 'none')).toEqual({ ok: true, snapshot: after });
+      expect(pages.answer({ ok: true }, stateName(had))).toEqual({ ok: true });
+      expect(pages.answer(null, stateName(had))).toBeNull();
+    });
+
+    it('may name the state of an answer when they connect', async () => {
+      const state = { serverBootId: 'boot', snapshotSeq: 50, cards: [{ id: 'a', title: 'a' }], text } as unknown as DashboardSnapshot;
+      builds = 50;
+      const got = JSON.parse(JSON.stringify(pages.answer(state, 'none'))) as Shown;
+      const page = open(false, { changes: true, since: 'boot:50' });
+      await vi.advanceTimersByTimeAsync(0);
+      const messages = page.messages();
+      expect(messages).toMatchObject([{ event: 'changes', data: { from: 'boot:50', to: 'boot:51' } }]);
+      expect(show(messages, got).cards.map(({ title }) => title)).toEqual(['a', 'b', 'c']);
+    });
+
+    it('leave no state behind in memory once they are gone for a while', async () => {
+      const page = open(false, { changes: true });
+      await vi.advanceTimersByTimeAsync(0);
+      page.destroy();
+      await vi.advanceTimersByTimeAsync(5 * 60 * 60_000);
+      pages.changed();
+      expect((pages as unknown as { states: { latest: unknown } }).states.latest).toBeNull();
+    });
   });
 
   it('closes without waiting for a page that stopped reading, and does nothing more', async () => {

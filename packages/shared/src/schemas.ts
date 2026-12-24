@@ -11,6 +11,7 @@ import { contextVisibilityStateSchema } from './contracts/contexts.schema.js';
 import { t3HealthSchema } from './contracts/environments.schema.js';
 import { alertRefusalSchema, alertSettingsSchema, tidyingFaultSchema } from './contracts/onboarding.schema.js';
 import { workstreamsUpdatedEventSchema } from './contracts/workstreams.schema.js';
+import type { StateChanges } from './state-changes.js';
 import {
   HOST_CAPABILITY_NAMES,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState,
@@ -298,6 +299,7 @@ export const trackerItemSchema = z.object({
   url: nullableText,
   projectName: nullableText,
   updatedAt: z.string(),
+  readOnly: z.boolean().optional(),
 }) satisfies z.ZodType<TrackerItem>;
 
 export const preferenceRuleSchema = z.object({
@@ -428,9 +430,22 @@ export const timelineUpdatedEventSchema = z.object({
   updatedAt: z.string(),
 }) satisfies z.ZodType<TimelineUpdatedEvent>;
 
+export const stateChangesSchema = z.object({
+  from: z.string(),
+  to: z.string(),
+  fields: z.record(z.string(), z.unknown()).optional(),
+  gone: z.array(z.string()).optional(),
+  lists: z.record(z.string(), z.object({
+    put: z.array(z.tuple([z.number(), z.unknown()])),
+    gone: z.array(z.string()).optional(),
+    order: z.array(z.string()).optional(),
+  })).optional(),
+}) satisfies z.ZodType<StateChanges>;
+
 /** One schema per server-sent event on `GET /api/events`. */
 export const liveEventSchemas = {
   snapshot: dashboardSnapshotSchema,
+  changes: stateChangesSchema,
   timeline_updated: timelineUpdatedEventSchema,
   workstreams_updated: workstreamsUpdatedEventSchema,
   catalog: z.object({ providers: z.array(z.unknown()) }),

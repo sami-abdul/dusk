@@ -63,6 +63,7 @@ import {
   SSE_HEARTBEAT_WATCHDOG_MS,
 } from '@/lib/live-events';
 import { FluidProvider } from '@/lib/fluid-provider';
+import { forgetState, newestState, noteState } from '@/lib/known-state';
 import {
   sectionFromLocation, viewFromLocation, withoutParams, type SettingsSectionId, type ViewId,
 } from '@/lib/location-links';
@@ -563,7 +564,6 @@ export function App() {
     let receivedValidSnapshot = hasSnapshotRef.current;
     let receivedSse = false;
     let bootStallTimer: number | null = null;
-    const snapshotController = new AbortController();
 
     setBootStalled(false);
     if (!receivedValidSnapshot) {
@@ -583,9 +583,9 @@ export function App() {
       setBootStalled(false);
     };
 
-    const loadSnapshot = (signal?: AbortSignal) =>
+    const loadSnapshot = (comes: () => void, signal: AbortSignal) =>
       api
-        .getSnapshot(signal)
+        .getSnapshot(signal, comes)
         .then((snap) => {
           if (active) {
             markSnapshotDelivered();
@@ -612,58 +612,50 @@ export function App() {
           }
         });
 
-    void loadSnapshot(snapshotController.signal);
-
     const stopSse = followDusk({
       url: '/api/events',
       watchdogMs: SSE_HEARTBEAT_WATCHDOG_MS,
-      onFetchSnapshot: () => loadSnapshot(),
+      knownState: newestState,
+      onFetchSnapshot: loadSnapshot,
       onDisconnectedChange: (disconnected) => {
         if (active) setSseDisconnected(disconnected);
       },
       onActivity: () => {
         receivedSse = true;
       },
-      onSnapshotData: (rawData) => {
-        try {
-          const parsed = JSON.parse(rawData) as unknown;
-          if (!active) return false;
-          if (!isValidDashboardSnapshot(parsed)) {
-            setSseDisconnected(true);
-            if (hasSnapshotRef.current) {
-              const now = Date.now();
-              if (now - lastBadSseNoticeMsRef.current > 8_000) {
-                lastBadSseNoticeMsRef.current = now;
-                toast.warning('Received an incomplete live update', {
-                  description: 'Kept the last valid view while reconnecting.',
-                });
-              }
+      onState: (next) => {
+        if (!active) return false;
+        if (!isValidDashboardSnapshot(next)) {
+          setSseDisconnected(true);
+          if (hasSnapshotRef.current) {
+            const now = Date.now();
+            if (now - lastBadSseNoticeMsRef.current > 8_000) {
+              lastBadSseNoticeMsRef.current = now;
+              toast.warning('Received an incomplete live update', {
+                description: 'Kept the last valid view while reconnecting.',
+              });
             }
-            return false;
           }
-          const next = parsed;
-          const firstSse = !receivedSse;
-          receivedSse = true;
-          markSnapshotDelivered();
-          takeSnapshot(next, true);
-          notifyLiveSnapshot(next);
-          setAuthRequired(false);
-          setError(null);
-          const syncedAtChanged =
-            typeof next.syncedAt === 'string' &&
-            next.syncedAt !== lastCatalogSyncedAtRef.current;
-          if (syncedAtChanged) {
-            lastCatalogSyncedAtRef.current = next.syncedAt;
-          }
-          if (!firstSse) {
-            refreshProviderCatalog(syncedAtChanged);
-          }
-          return true;
-        } catch {
-          // ignore parse glitch without dropping existing snapshot
-          if (active) setSseDisconnected(true);
           return false;
         }
+        const firstSse = !receivedSse;
+        receivedSse = true;
+        markSnapshotDelivered();
+        noteState(next, true);
+        takeSnapshot(next, true);
+        notifyLiveSnapshot(next);
+        setAuthRequired(false);
+        setError(null);
+        const syncedAtChanged =
+          typeof next.syncedAt === 'string' &&
+          next.syncedAt !== lastCatalogSyncedAtRef.current;
+        if (syncedAtChanged) {
+          lastCatalogSyncedAtRef.current = next.syncedAt;
+        }
+        if (!firstSse) {
+          refreshProviderCatalog(syncedAtChanged);
+        }
+        return true;
       },
       onTimelineUpdatedData: (rawData) => {
         try {
@@ -705,7 +697,6 @@ export function App() {
 
     return () => {
       active = false;
-      snapshotController.abort();
       if (bootStallTimer !== null) window.clearTimeout(bootStallTimer);
       stopSse();
     };
@@ -1138,6 +1129,7 @@ export function App() {
                   login={lock?.login ?? null}
                   onRetry={() => {
                     // Whoever was let in before may not be now, so the old inbox stays hidden until the answer.
+                    forgetState();
                     setSnapshotRaw(null);
                     setAuthRequired(false);
                     setAuthNonce((n) => n + 1);
