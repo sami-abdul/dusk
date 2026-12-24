@@ -292,3 +292,23 @@ export function copyFiles(from, to, files) {
     fs.renameSync(`${target}.new`, target);
   }
 }
+
+/** Deletes a folder that nothing is in any more, and says whether it is gone. */
+export function removeEmpty(folder) {
+  try {
+    if (fs.readdirSync(folder).join() === '.DS_Store') fs.rmSync(path.join(folder, '.DS_Store'));
+    // A person can keep it on another disk, with a link here.
+    if (!fs.readdirSync(folder).length && fs.lstatSync(folder).isSymbolicLink()) fs.unlinkSync(folder);
+    else fs.rmdirSync(folder);
+  } catch {
+    // Something else is in it, or it is gone already.
+  }
+  return !fs.existsSync(folder);
+}
+
+/** Deletes files, and then the folders they leave empty, the deepest ones first. */
+export function removeFiles(root, names, drop = (at) => fs.rmSync(at, { force: true })) {
+  for (const name of names) drop(path.join(root, name));
+  const folders = new Set(names.flatMap((name) => name.split('/').slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join('/'))));
+  for (const name of [...folders].sort((a, b) => b.split('/').length - a.split('/').length)) removeEmpty(path.join(root, name));
+}

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   changedInArchive, changedInCheckout, copyFiles, describe, differs, filesOfCommit, isCheckout, moveOn, nameOf, newestArchive,
-  newestOf, newsBetween, PARTS, sourceFiles, unpack, versionIn, versionOf,
+  newestOf, newsBetween, PARTS, removeFiles, sourceFiles, unpack, versionIn, versionOf,
 } from './code.mjs';
 import { keepCopy, nameCopy, putBack, removeOldCopies } from './copies.mjs';
 import { makeVersion, placeProblem } from './make.mjs';
@@ -160,7 +160,7 @@ async function tidyUp(p, { from, to, copy, gone, dropped, looked }) {
       fs.writeFileSync(p.replacing, '');
       // Also those that are the same, because the time of a file says with which version it came.
       copyFiles(next, p.root, files);
-      for (const name of gone) fs.rmSync(path.join(p.root, name), { force: true });
+      removeFiles(p.root, gone);
       // Until they are on the disk a power cut can leave them empty, and the commands here are among them.
       await run('sync', []).catch(() => {});
       fs.rmSync(p.replacing);

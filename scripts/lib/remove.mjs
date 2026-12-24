@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { changedInArchive, copyFiles, followedFiles, isCheckout, MADE, onlyHere, PARTS } from './code.mjs';
+import { changedInArchive, copyFiles, followedFiles, isCheckout, MADE, onlyHere, PARTS, removeEmpty, removeFiles } from './code.mjs';
 import { holdsInbox, isCopy, keepCopy, sizeOf, stamp } from './copies.mjs';
 import { rightsProblem, roomProblem } from './make.mjs';
 import { APP, command, ROOT, systemProblem, userProblem } from './product.mjs';
@@ -50,26 +50,6 @@ function attempt(at, work) {
 
 const drop = (at, recursive = false) => attempt(at, () => fs.rmSync(at, { recursive, force: true }));
 
-/** Deletes a folder that nothing is in any more, and says whether it is gone. */
-function removeEmpty(folder) {
-  try {
-    if (namesIn(folder).join() === '.DS_Store') fs.rmSync(path.join(folder, '.DS_Store'));
-    // A person can keep it on another disk, with a link here.
-    if (!namesIn(folder).length && fs.lstatSync(folder).isSymbolicLink()) fs.unlinkSync(folder);
-    else fs.rmdirSync(folder);
-  } catch {
-    // Something else is in it, or it is gone already.
-  }
-  return !fs.existsSync(folder);
-}
-
-/** Deletes the files, and then the folders they leave empty, the deepest ones first. */
-function removeFiles(root, names) {
-  for (const name of names) drop(path.join(root, name));
-  const folders = new Set(names.flatMap((name) => name.split('/').slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join('/'))));
-  for (const name of [...folders].sort((a, b) => b.split('/').length - a.split('/').length)) removeEmpty(path.join(root, name));
-}
-
 /** Deletes what is the product's in its folder. What it does not know stays. */
 function deleteFrom(p, code) {
   attempt(p.data, () => namesIn(p.data).filter((name) => KEPT.test(name)).forEach((name) => drop(path.join(p.data, name), true)));
@@ -77,7 +57,7 @@ function deleteFrom(p, code) {
   for (const folder of [p.data, p.backups]) removeEmpty(folder);
   for (const at of [p.versions, `${p.data}.restoring`, `${p.data}.restoring.part`, ...MADE.map((name) => path.join(p.root, name))]) drop(at, true);
   if (code.stays) return;
-  removeFiles(p.root, code.came);
+  removeFiles(p.root, code.came, drop);
   if (code.git) drop(path.join(p.root, '.git'), true);
   if (!removeEmpty(p.root) && !namesIn(p.root).length) drop(p.root, true);
 }

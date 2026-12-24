@@ -459,14 +459,16 @@ describe('What a person changed', () => {
     expect(built(folder)).toMatchObject({ changed: false });
     const first = built(folder).commit;
     expect(await product.works(folder, 'update', '--yes')).toContain('already the newest version');
-    product.release(2);
+    product.release(2, { 'docs/old/plan.md': 'A plan.\n' });
     await product.works(folder, 'update', '--yes');
     expect(product.fetched).toEqual(['main', first, 'main', first]);
+    expect(read(folder, 'docs/old/plan.md')).toBe('A plan.\n');
     // From here on they have the times of the version they came with, also those that did not change.
-    product.release(3);
+    product.release(3, { 'docs/old/plan.md': null });
     await product.works(folder, 'update', '--yes');
     expect(product.fetched.slice(4)).toEqual(['main']);
     expect(built(folder)).toMatchObject({ changed: false });
+    expect(fs.existsSync(path.join(folder, 'docs'))).toBe(false);
     fs.writeFileSync(path.join(folder, 'voice/uv.lock'), 'mine\n');
     product.release(4);
     expect((await product.run(folder, 'update', '--yes')).out).toContain('would replace them:\n  voice/uv.lock\nNothing was changed.');
