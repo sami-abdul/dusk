@@ -1,0 +1,69 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import { ChatBubble } from '@/components/chat/ChatBubble';
+import { buildCommsChat, findThread } from '@/lib/comms-people';
+import { standingOf } from '@/lib/comms-words';
+import { ago, chat, directoryOf, NOW } from '@/lib/__tests__/comms-builders';
+
+describe('WhatsApp reaction display in Comms', () => {
+  it('renders grouped own and others reaction pills under chat bubbles with accessible labels', () => {
+    const item = chat({
+      id: 'wa-group',
+      contact: 'Launch Crew',
+      conversationKey: 'whatsapp-mac:120363000000000042@g.us',
+      lines: [[10, 'them', 'The post went live.']],
+    });
+    item.messages![0]!.reactions = [
+      { emoji: '🔥', by: 'you', at: ago(5) },
+      { emoji: '🔥', by: 'other', name: 'Mira Holt', at: ago(4) },
+      { emoji: '👏', by: 'other', name: 'Dana Reyes', at: ago(2) },
+    ];
+    const [chatMsg] = buildCommsChat(item);
+    expect(chatMsg.reactions).toHaveLength(3);
+
+    const markup = renderToStaticMarkup(
+      <ChatBubble message={chatMsg} first last showSender />
+    );
+    expect(markup).toContain('data-message-reactions="true"');
+    expect(markup).toContain('data-reaction-emoji="🔥"');
+    expect(markup).toContain('data-reaction-own="true"');
+    expect(markup).toContain('aria-label="You, Mira Holt reacted with 🔥"');
+    expect(markup).toContain('>2</span>');
+    expect(markup).toContain('data-reaction-emoji="👏"');
+    expect(markup).toContain('aria-label="Dana Reyes reacted with 👏"');
+  });
+
+  it('shows "You reacted with <emoji>" with the time when present, and without a time when unknown', () => {
+    const withTime = chat({
+      id: 'wa-reacted-timed',
+      contact: 'Mira Holt',
+      state: 'waiting',
+      waitReason: 'operator_reacted',
+      lines: [[15, 'them', 'The post went live.']],
+    });
+    withTime.messages![0]!.reactions = [{ emoji: '🔥', by: 'you', at: ago(5) }];
+    const dir1 = directoryOf([withTime]);
+    const found1 = findThread(dir1.people, dir1.items, withTime.id)!;
+    expect(standingOf(found1.person, found1.thread, NOW)).toEqual({
+      turn: 'none',
+      lead: 'Nothing open',
+      detail: 'You reacted with 🔥 5 minutes ago.',
+    });
+
+    const withoutTime = chat({
+      id: 'wa-reacted-untimed',
+      contact: 'Dana Reyes',
+      state: 'waiting',
+      waitReason: 'operator_reacted',
+      lines: [[15, 'them', 'Sent the file.']],
+    });
+    withoutTime.messages![0]!.reactions = [{ emoji: '👍', by: 'you', at: null }];
+    const dir2 = directoryOf([withoutTime]);
+    const found2 = findThread(dir2.people, dir2.items, withoutTime.id)!;
+    expect(standingOf(found2.person, found2.thread, NOW)).toEqual({
+      turn: 'none',
+      lead: 'Nothing open',
+      detail: 'You reacted with 👍.',
+    });
+  });
+});

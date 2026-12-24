@@ -538,6 +538,7 @@ export function buildCommsChat(item: CommsItem): ChatMessage[] {
       text: m.text,
       variant: comment ? 'note' : undefined,
       delivery: m.isOperator && !comment ? 'read' : undefined,
+      ...(m.reactions?.length ? { reactions: m.reactions } : {}),
     };
   });
   if (isPendingDraft(item)) return [];

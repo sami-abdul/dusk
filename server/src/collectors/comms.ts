@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { labelTellsApart, mailSender } from '@dusk/shared/comms-people';
 import { hasWhatsAppMedia, isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
+import { dealtWithUpTo } from '../comms/first-look.js';
 import { markOwnMessages, namesOf, type Who } from '../comms/own-messages.js';
 import { classifyWorkspace } from '../config.js';
 import { cutText, keeping, readableText, withoutLongBlanks } from '../long-texts.js';
@@ -1396,6 +1397,26 @@ function classifyConversation(input: CommsAttentionInput): CommsAttention & { pe
   if (parsed.archiveBackfill || archiveBackfill(input.sourceFile ?? '', parsed.tailBlock)) {
     return { direction: 'inbound', state: 'waiting', waitReason: 'archive_backfill' };
   }
+  // An own reaction on somebody else's message settles everything up to that message; only what came after can wait.
+  const reactedUpTo = dealtWithUpTo(parsed.messages);
+  if (reactedUpTo >= 0) {
+    const after = parsed.messages.slice(reactedUpTo + 1);
+    if (after.length === 0) {
+      return { direction: 'inbound', state: 'waiting', waitReason: 'operator_reacted' };
+    }
+    const tail = after[after.length - 1];
+    return classifyConversation({
+      ...input,
+      parsed: {
+        ...parsed,
+        messages: after,
+        lastSender: tail.sender,
+        lastLine: tail.text,
+        isOperatorLast: tail.isOperator,
+        attentionText: undefined,
+      },
+    });
+  }
   const last = parsed.messages.at(-1);
   const newestRaw = (parsed.attentionText || last?.text || parsed.lastLine).trim();
 
@@ -2623,7 +2644,9 @@ export function withOwnMessages(item: CommsItem, config: Who & Pick<RuntimeConfi
 export function openMessages(
   item: CommsItem, operatorNames: string[] = [], teamMemberNames: string[] = []
 ): { message: CommsMessage; asks: string[] }[] {
-  const messages = messagesForAttention(item.conversationKey, item.messages ?? []);
+  const all = messagesForAttention(item.conversationKey, item.messages ?? []);
+  const reactedUpTo = dealtWithUpTo(all);
+  const messages = reactedUpTo >= 0 ? all.slice(reactedUpTo + 1) : all;
   const { pending, statements } = conversationReplies(messages, teamMemberNames, operatorNames);
   const open = new Map<number, string[]>(statements.map((index) => [index, []]));
   for (const { messageIndex, text } of pending) open.set(messageIndex, [...(open.get(messageIndex) ?? []), text]);

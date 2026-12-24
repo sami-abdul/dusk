@@ -1,4 +1,6 @@
 
+import type { CommsReaction } from '@dusk/shared/types';
+
 /** Messages from one sender this close together read as one burst and share a group. */
 export const GROUP_WINDOW_MS = 5 * 60 * 1000;
 
@@ -23,6 +25,8 @@ export interface ChatMessage {
   variant?: ChatVariant;
   /** Its bubble, when that is on the page before the message is known. Without it the id names the bubble. */
   bubble?: string;
+  /** Standing emoji reactions on this message, oldest first. */
+  reactions?: CommsReaction[];
 }
 
 export type ChatRow =
