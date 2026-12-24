@@ -110,7 +110,7 @@ describe('a plan offered under one T3 profile is never picked under another', ()
       const read = async () => (await server.app.inject({ url: '/api/automation/settings' })).json().settings;
       const send = (payload: Record<string, unknown>) => server.app.inject({ url: '/api/automation/settings', method: 'PATCH', payload });
       const chosen = () => JSON.parse(server.store.getMeta('automation_plan_chosen') ?? 'null');
-      // The person picks a plan on A and leaves Automation & Rules open.
+      // The person picks a plan on A and leaves that page open.
       expect((await send({ provider: 'first', model: 'm', profile: 'A' })).statusCode).toBe(200);
       expect(chosen()).toMatchObject({ provider: 'first', model: 'm', profile: 'A' });
       // T3 moves to B, which lists no providers, and the open page still lists A's model.

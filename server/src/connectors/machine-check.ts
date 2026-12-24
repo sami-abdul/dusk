@@ -5,6 +5,7 @@ import {
   type ToolIntake, type ToolState,
 } from '@dusk/shared/types';
 import { BRAND } from '@dusk/shared/brand';
+import { askerStillIn, SIGNED_OUT_UNSAVED } from '../access/asker.js';
 import { readAgentMcpFiles, type AgentMcpFile } from '../adapters/agent-mcp-files.js';
 import { ghAccount, ghSignIn, ghTrouble, type GhSignIn } from '../adapters/gh-cli.js';
 import {
@@ -333,7 +334,8 @@ export class ConnectorSetup {
     // Taken before anything is awaited. A Disconnect or another account connected while the check
     // runs moves it on, and then this check's account is not saved over the one there now.
     const generation = this.deps.connectorStore.getGeneration(id);
-    const assertSameAccount = () => {
+    const assertMayStillSave = () => {
+      if (!askerStillIn()) throw new ConnectorSetupError(409, SIGNED_OUT_UNSAVED);
       if (this.deps.connectorStore.getGeneration(id) !== generation) {
         throw new ConnectorSetupError(409, `${entry.name} was disconnected or connected again while this was checked, so nothing was saved. Try again.`);
       }
@@ -349,7 +351,7 @@ export class ConnectorSetup {
           : 'Run gh auth login in a terminal, then scan again. Or connect with a token.';
         throw new ConnectorSetupError(409, `${ghTrouble(gh)} ${next}`);
       }
-      assertSameAccount();
+      assertMayStillSave();
       this.saveTokenless(id, 'gh_cli', gh.login);
       return this.service(id);
     }
@@ -386,7 +388,7 @@ export class ConnectorSetup {
         ? `${entry.name} did not accept that key. Check it and try again.`
         : `${entry.name} answered with an error (HTTP ${response.status}). Check the details and try again.`);
     }
-    assertSameAccount();
+    assertMayStillSave();
     const nowIso = new Date(this.now()).toISOString();
     this.deps.connectorStore.bumpGeneration(id, nowIso);
     this.deps.tokenStore.setToken({

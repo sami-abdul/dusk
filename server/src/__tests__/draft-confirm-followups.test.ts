@@ -43,6 +43,8 @@ vi.mock('../services/push.js', () => ({
  * for each read, so only a few tests take it.
  */
 const fixtureCli = (waits = false) => `#!/usr/bin/env node
+// Node 24.0 says on stderr that its SQLite is new, and the server takes that for a fault of the reader.
+process.removeAllListeners('warning');
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');

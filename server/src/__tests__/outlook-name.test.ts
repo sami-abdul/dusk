@@ -31,9 +31,9 @@ describe('an Outlook sign-in that an older version called "Outlook / Zoho Mail"'
     await bench.connect('outlook-zoho');
     vi.setSystemTime(Date.now() + 3601_000);
     await bench.tick();
-    expect(await bench.until(() => bench.openCards().includes('Sign in to Outlook account'))).toBe(true);
+    expect(await bench.until(() => bench.openCards().includes('Connect Outlook again'))).toBe(true);
     asAnOlderVersionStoredIt();
-    expect(alert()).toMatchObject({ title: 'Sign in to Outlook / Zoho Mail account', sender: 'Outlook / Zoho Mail account' });
+    expect(alert()).toMatchObject({ title: 'Connect Outlook / Zoho Mail again', sender: 'Outlook / Zoho Mail account' });
   }
 
   it('stays done when the person was done with its card', async () => {
@@ -41,9 +41,9 @@ describe('an Outlook sign-in that an older version called "Outlook / Zoho Mail"'
     bench.store.updateCardStatus(alert().id, 'done', { resolutionNote: 'marked_done_in_inbox' });
     await bench.restart();
     // The old name is gone before anything is read again.
-    expect([alert().title, bench.health('linked:outlook-zoho')?.name]).toEqual(['Sign in to Outlook account', 'Outlook account']);
+    expect([alert().title, bench.health('linked:outlook-zoho')?.name]).toEqual(['Connect Outlook again', 'Outlook account']);
     await bench.tick();
-    expect(alert()).toMatchObject({ status: 'done', title: 'Sign in to Outlook account' });
+    expect(alert()).toMatchObject({ status: 'done', title: 'Connect Outlook again' });
     expect(bench.openCards()).toEqual([]);
     const body = (await bench.app.inject({ method: 'GET', url: '/api/connectors' })).body;
     expect(body).toContain('"name":"Outlook"');
@@ -57,6 +57,6 @@ describe('an Outlook sign-in that an older version called "Outlook / Zoho Mail"'
     });
     await bench.restart();
     await bench.tick();
-    expect(alert()).toMatchObject({ status: 'open', title: 'Sign in to Outlook account', priority: 'low' });
+    expect(alert()).toMatchObject({ status: 'open', title: 'Connect Outlook again', priority: 'low' });
   });
 });

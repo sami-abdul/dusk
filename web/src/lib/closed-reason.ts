@@ -5,6 +5,7 @@ const REASONS: Record<string, string> = {
   superseded_in_t3: 'the agent went on',
   t3_request_completed: 'no longer asked in T3',
   run_recovered: 'a later run went through',
+  recovered_automatically: 'the cause is gone',
   archived_or_deleted: 'its thread left the list in T3',
   settled_in_t3: 'its thread left the list in T3',
   machine_removed: 'its machine was taken out of Connections',

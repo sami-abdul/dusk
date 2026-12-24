@@ -19,6 +19,7 @@ const open = async (options: Parameters<typeof accountsBench>[0] = {}) => {
 afterEach(async () => {
   pulls = [];
   await bench?.close();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -59,7 +60,7 @@ async function setup(): Promise<ConnectorSetupResponse> {
 const tool = async (id: string) => (await setup()).services.find((one) => one.id === id);
 const throughTheCli = () => post('/api/connectors/github/connect', { method: 'gh_cli' });
 const shows = (text: string) => () => bench.openCards().some((title) => title.includes(text));
-const repair = () => bench.openCards().filter((title) => title === 'Repair Saved keys and sign-ins');
+const repair = () => bench.openCards().filter((title) => title === 'Dusk cannot open your saved keys and sign-ins');
 
 describe('saved keys and sign-ins that cannot be opened', () => {
   it.each(REASONS)('keep every tool on the list, and the list says why (%s)', async (reason) => {
@@ -127,6 +128,13 @@ describe('saved keys and sign-ins that cannot be opened', () => {
     expect((await post('/api/connectors/github/revoke')).statusCode).toBe(200);
     expect(await tool('github')).toMatchObject({ status: 'disconnected' });
     expect(await bench.until(() => !shows('Pull request')())).toBe(true);
+  });
+
+  it('let a GitHub that is connected with a key wait, so Workstreams keeps what it brought', async () => {
+    await open();
+    await bench.connect('github');
+    await shut('damaged');
+    expect(bench.sync.linkedAccounts!.trackerAccess().github).toEqual({ generation: expect.any(Number), route: expect.any(Object) });
   });
 
   it('are one row in Health and one card, which go once the file opens again', async () => {
@@ -288,13 +296,14 @@ describe('the way back', () => {
 
 describe('one account that cannot be asked for another reason', () => {
   it('is that account\'s own trouble, and its row does not say for ever that it is being read', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
     await open();
     bench.services.fill();
     for (const id of ['gitlab', 'slack'] as const) await bench.connect(id);
     expect(await bench.until(shows('To-do 1'))).toBe(true);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const renew = bench.sync.linkedAccounts!.refreshExpired.bind(bench.sync.linkedAccounts);
-    vi.spyOn(bench.sync.linkedAccounts!, 'refreshExpired').mockImplementation(async (only) => {
+    const fails = vi.spyOn(bench.sync.linkedAccounts!, 'refreshExpired').mockImplementation(async (only) => {
       if (only === 'gitlab') throw new Error('made up');
       return renew(only);
     });
@@ -307,7 +316,17 @@ describe('one account that cannot be asked for another reason', () => {
     expect(bench.health('linked:collection')).toBeUndefined();
     expect(shows('To-do 1')()).toBe(true);
     expect(warn.mock.calls.some(([text]) => String(text).includes('gitlab could not be read'))).toBe(true);
-    await bench.tick();
+    // It counts like one whose service does not answer: an alert when it lasts, which goes once it is read.
+    for (let round = 0; round < 2; round++) {
+      expect(shows('Nothing new from GitLab for a while')()).toBe(false);
+      vi.setSystemTime(Date.now() + 8 * 60_000);
+      await bench.tick();
+    }
     expect(bench.health('linked:slack')?.state).toBe('ok');
+    expect(shows('Nothing new from GitLab for a while')()).toBe(true);
+    fails.mockRestore();
+    await bench.tick();
+    expect(shows('Nothing new from GitLab for a while')()).toBe(false);
+    expect(shows('To-do 1')()).toBe(true);
   });
 });

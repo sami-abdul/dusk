@@ -12,7 +12,7 @@ export const companyName = (id: SignInServiceId) => (id === 'jira' ? 'Atlassian'
 /** Why a sign-in did not work. */
 export type SignInProblem =
   | 'said_no' | 'too_late' | 'no_answer' | 'busy' | 'cannot_read' | 'no_site'
-  | 'more_access' | 'not_recognised' | 'not_understood' | 'not_saved' | 'disconnected' | 'replaced';
+  | 'more_access' | 'not_recognised' | 'not_understood' | 'not_saved' | 'disconnected' | 'replaced' | 'signed_out';
 
 export function problemWords(id: SignInServiceId, problem: SignInProblem): string {
   const tool = toolName(id);
@@ -33,6 +33,7 @@ export function problemWords(id: SignInServiceId, problem: SignInProblem): strin
     case 'not_saved': return `${BRAND.name} could not save the sign-in on the computer it runs on, so nothing was connected. Restart ${BRAND.name} and try again.`;
     case 'disconnected': return `${tool} was disconnected while you signed in, so nothing was connected.`;
     case 'replaced': return `${tool} was connected another way while you signed in, so this sign-in was not used.`;
+    case 'signed_out': return `A browser was signed out of ${BRAND.name} while you signed in, so nothing was connected.`;
   }
 }
 
@@ -56,15 +57,17 @@ export const signedOutWords = (id: SignInServiceId) => `${toolName(id)} no longe
 /** A failed read, as the rest of a sentence that starts with the tool's name. */
 export function readProblemWords(id: SignInServiceId, error: ServiceError): string {
   switch (error.problem) {
-    case 'unreachable': return 'did not answer';
+    case 'unreachable':
+      if (!error.answered) return 'did not answer';
+      break;
     case 'busy': return 'asks to be read less often for a while';
     case 'forbidden':
       return id === 'gitlab' ? 'lets this sign-in read only when a group you are in allows it' : 'does not let this sign-in read';
     case 'no_site': return 'has no site this sign-in can reach';
     case 'too_many': return 'has more open issues of yours than can be read';
     case 'gone': return 'was disconnected or connected again during the read';
-    default: return 'sent an answer that could not be read';
   }
+  return 'sent an answer that could not be read';
 }
 
 /** What to do in the tool's own row when a key would do better. */
