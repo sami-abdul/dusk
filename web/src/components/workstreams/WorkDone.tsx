@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowUpRight, Check } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowUpRight } from 'lucide-react';
 import { Button } from '@/components/comms/controls';
 import { SkeletonBone } from '@/components/LoadingSkeleton';
 import { MarkdownText } from '@/components/MarkdownText';
@@ -112,26 +112,5 @@ export function WorkDone({ row, detail, failed, onRetry, nowMs, piece, onPiece }
       )}
       {failed && !read && <PanelFailed onRetry={onRetry}>What the agent wrote could not be read.</PanelFailed>}
     </>
-  );
-}
-
-export interface WorkDoneFootProps {
-  /** It was looked at, and nothing has to change. */
-  onGood: () => void;
-  busy?: boolean;
-  /** The field that writes to the agent. */
-  children: ReactNode;
-}
-
-/** The two ways on from what is finished. They stay in sight while the report scrolls above them. */
-export function WorkDoneFoot({ onGood, busy = false, children }: WorkDoneFootProps) {
-  return (
-    <div data-work-done-foot className="shrink-0 border-t border-[var(--hairline)] px-3 pt-2.5 pb-[max(12px,env(safe-area-inset-bottom))]">
-      <div className="mb-2.5 flex items-center gap-2.5">
-        <Button type="button" variant="primary" size="default" leadingIcon={Check} loading={busy} disabled={busy} data-work-good className="work-good" onClick={onGood}>Looks good</Button>
-        <p className="min-w-0 text-[12px] leading-[16px] text-[var(--ink-tertiary)]">Takes it off the list. Nothing is sent.</p>
-      </div>
-      {children}
-    </div>
   );
 }

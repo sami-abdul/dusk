@@ -1,16 +1,20 @@
 import { BRAND, WORK_NAME_MAX } from '@dusk/shared';
 import { memo, useRef, type ReactNode, type RefObject } from 'react';
 import { ChevronRight, Ellipsis, GitPullRequest, Pin } from 'lucide-react';
+import type { CardOutboxBadge } from '@/components/composer/useOutbox';
 import { useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useHold, type Point } from '@/hooks/useHold';
 import { fullMoment, shortAge } from '@/lib/comms-words';
 import { whenCut } from '@/lib/cut-text';
-import type { WorkHit } from '@/lib/workstreams-list';
-import { STANDING_WORDS, counted, doneIn, namesInShort, statusLine } from '@/lib/workstreams-words';
+import { doneIn, type WorkFound, type WorkHit } from '@/lib/workstreams-list';
+import { STANDING_WORDS, TOLD_WORDS, counted, namesInShort, statusLine } from '@/lib/workstreams-words';
 import { Fold } from './Fold';
 import { NameField } from './NameField';
 import { StandingMark, WorkFace } from './WorkMarks';
 import type { Chosen } from './useWorkDetails';
+
+/** What a search found, where nothing has a number of its own. */
+const FOUND_WORDS: Partial<Record<WorkFound['kind'], string>> = { context: 'Context', finished: 'Done' };
 
 /** Stands in the field of a name that the person emptied. */
 export const FOUND_NAME = `The name that ${BRAND.name} finds`;
@@ -41,6 +45,8 @@ export interface WorkRowProps extends LineActs {
   naming: boolean;
   /** Whether the mouse can take it to another group. */
   drags: boolean;
+  /** How far the person's words about something finished there are, as long as T3 does not have them. */
+  told?: CardOutboxBadge['status'] | null;
   nowMs: number;
   registerItem: (index: number, el: HTMLElement | null) => void;
   /** Shows in the panel what needs the person there. */
@@ -77,7 +83,7 @@ export function DotsButton({ name, held, onPress }: { name: string; held: boolea
 
 /** One workstream: how it stands, where it stands, what comes next and who it waits on. */
 export const WorkRow = memo(function WorkRow({
-  hit: { row, found }, index, chosen, open: unfolded, pulls, groupName, held, naming, drags, nowMs, registerItem, onOpen, onFold, onPulls, onNear, onMenu, onNamed, typedName, children,
+  hit: { row, found }, index, chosen, open: unfolded, pulls, groupName, held, naming, drags, told = null, nowMs, registerItem, onOpen, onFold, onPulls, onNear, onMenu, onNamed, typedName, children,
 }: WorkRowProps) {
   const open = unfolded === true;
   const one: Chosen = { kind: 'work', id: row.id };
@@ -143,8 +149,8 @@ export const WorkRow = memo(function WorkRow({
           <div className="work-lines">
             <p className="work-status" {...whenCut(status)}>{status}</p>
             {found ? (
-              <p className="work-next" data-work-found={found.kind} {...whenCut(found.text)}><span>{found.kind === 'context' ? 'Context' : found.ref ?? 'In'}</span>{found.text}</p>
-            ) : next && (
+              <p className="work-next" data-work-found={found.kind} {...whenCut(found.text)}><span>{FOUND_WORDS[found.kind] ?? found.ref ?? 'In'}</span>{found.text}</p>
+            ) : told ? <p className="work-next" data-work-told={told}>{TOLD_WORDS[told]}</p> : next && (
               <p className="work-next" {...whenCut(next)}><span>Next</span>{next}</p>
             )}
           </div>

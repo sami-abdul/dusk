@@ -1,12 +1,14 @@
 import { WORK_NAME_MAX } from '@dusk/shared';
 import { Fragment, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ChevronRight, CircleDashed, NotebookPen } from 'lucide-react';
+import { useOutboxBadges } from '@/components/composer/useOutbox';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useHold } from '@/hooks/useHold';
 import { whenCut } from '@/lib/cut-text';
 import { isNewGroup } from '@/lib/workstreams-changes';
 import type { WorkHit, WorkSection } from '@/lib/workstreams-list';
+import { finishedCardId } from '@/lib/finished-card';
 import { looseLine } from '@/lib/workstreams-words';
 import { NameField } from './NameField';
 import { DotsButton, WorkRow, type LineActs } from './WorkRow';
@@ -103,6 +105,8 @@ export function WorkList({
     onOpenGroup(id, about);
   };
   const is = (one: Chosen | null, kind: Chosen['kind'], id: string) => one?.kind === kind && one.id === id;
+  const badges = useOutboxBadges();
+  const toldOf = ({ row: { finished } }: WorkHit) => finished.map((piece) => badges.get(finishedCardId(piece))).find(Boolean);
   let index = 0;
   const row = (hit: WorkHit, pinned = false) => (
     <WorkRow
@@ -116,6 +120,7 @@ export function WorkList({
       held={is(held, 'work', hit.row.id)}
       naming={is(naming, 'work', hit.row.id)}
       drags={drags}
+      told={toldOf(hit)?.status ?? null}
       nowMs={nowMs}
       registerItem={hover.registerItem}
       onOpen={onOpen}

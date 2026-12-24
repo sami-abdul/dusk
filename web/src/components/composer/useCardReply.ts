@@ -19,10 +19,11 @@ import {
   type UploadState,
 } from '@/lib/draft-store';
 import type { Source } from '@/lib/environments-api';
+import { isFinishedCard } from '@/lib/finished-card';
 import { askOf } from '@/lib/outgoing';
 import type { InboxCard } from '@/lib/types';
 import { FILES_ONLY_MESSAGE } from './reply-matching';
-import type { AskChange } from './AskChangedLine';
+import { whatChanged, type AskChange } from './AskChangedLine';
 import type { Composed } from './useOutbox';
 
 /** What the uploads endpoint takes, in the form the composer's file picker and drop zone read. */
@@ -311,7 +312,8 @@ export function useCardReply({
   const submit = (only?: DecisionSelection[]): boolean => {
     if (!open) return false;
     if (performance.now() - onScreen.current.since < LOOK_MS) {
-      cardToast.warning('The ask changed', { ...toastLink, description: 'Nothing was sent. Look at what it asks now.' });
+      const finished = isFinishedCard(card.id);
+      cardToast.warning(whatChanged(finished), { ...toastLink, description: `Nothing was sent. Look at ${finished ? 'that first' : 'what it asks now'}.` });
       return false;
     }
     const selections = only ?? decision.selections;

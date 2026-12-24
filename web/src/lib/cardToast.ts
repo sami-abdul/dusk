@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import type { ToastOptions } from '@ui-sdk/react/toast';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { cardHeadline } from './card-kinds';
+import { isFinishedCard } from './finished-card';
 import type { InboxCard } from './types';
 
 /**
@@ -41,7 +42,8 @@ export function cardToastRef(
   const { kind, source, metadata, threadTitle } = card;
   const headline = (kind && source && metadata ? cardHeadline({ ...card, kind, source, metadata }) : card.summary)?.trim();
   const name = (headline && STATE.test(headline) && threadTitle?.trim()) || headline || card.title?.trim();
-  return { cardId: card.id, cardTitle: name || undefined };
+  // Nothing opens under the ID of the one that stands for finished work
+  return { cardId: isFinishedCard(card.id) ? '' : card.id, cardTitle: name || undefined };
 }
 
 /**

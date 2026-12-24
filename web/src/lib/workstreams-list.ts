@@ -1,6 +1,6 @@
 import { WORKSTREAM_STANDINGS } from '@dusk/shared';
 import type {
-  FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace,
+  FinishedWork, FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace,
   WorkstreamsAnswer, WorkstreamStanding, WorkstreamWait,
 } from './types';
 
@@ -11,7 +11,7 @@ export type WorkTab = (typeof WORK_TABS)[number];
 
 /** What a search found inside a workstream, when what the row shows does not hold the words. */
 export interface WorkFound {
-  kind: 'task' | 'pull_request' | 'place' | 'context';
+  kind: 'task' | 'pull_request' | 'place' | 'context' | 'finished';
   ref: string | null;
   text: string;
 }
@@ -41,6 +41,9 @@ export interface WorkSection {
 }
 
 export const PINNED = 'pinned';
+
+/** What an agent finished there, once that is what the workstream stands for. */
+export const doneIn = ({ standing, finished }: Pick<FoundWorkstream, 'standing' | 'finished'>): FinishedWork | null => (standing === 'done' ? finished[0] ?? null : null);
 
 const rank = (standing: WorkstreamStanding) => WORKSTREAM_STANDINGS.indexOf(standing);
 /** The one that needs the person first. The server's order stands among equals. */
@@ -134,15 +137,19 @@ function hitFor(row: FoundWorkstream, groupName: string, words: readonly string[
   const doing = (...more: string[]) => theirs.find(({ on, text, ref }) => holds(words.filter((word) => !begins(on, word)), [text, ref, ...more]));
   const wait = doing() ?? doing(row.name, groupName, ...row.waitsOn);
   if (wait) return { row, found: waitFound(wait) };
-  const seen = [row.name, groupName, row.status, row.next?.text, ...row.waitsOn];
+  const done = doneIn(row);
+  const seen = [row.name, groupName, done ? done.what : row.status, done?.look ?? row.next?.text, ...row.waitsOn];
   if (holds(words, seen)) return { row, found: null };
-  const behind = [row.context, row.about, ...row.places.map(({ name }) => name)];
+  const texts = ({ what, look, thread }: FinishedWork) => [what, look, thread];
+  const behind = [row.context, row.about, ...row.places.map(({ name }) => name), ...row.finished.flatMap(texts)];
   const tasks = inside?.tasks ?? [];
   const pulls = inside?.pullRequests ?? [];
   if (!holds(words, [...seen, ...behind, ...theirs.map(({ on }) => on), ...tasks.flatMap(taskTexts), ...pulls.flatMap(pullTexts)])) return null;
   // The thing that explains it best: one that holds every word the row does not show
   const missing = words.filter((word) => !holds([word], seen));
   if (row.context && holds(missing, [row.context])) return { row, found: { kind: 'context', ref: null, text: partWith(missing, row.context) } };
+  const piece = row.finished.find((one) => holds(missing, texts(one)));
+  if (piece) return { row, found: { kind: 'finished', ref: null, text: texts(piece).find((text) => holds(missing, [text])) ?? piece.what } };
   const task = tasks.find((one) => holds(missing, taskTexts(one)));
   if (task) return { row, found: taskFound(task) };
   const pull = pulls.find((one) => holds(missing, pullTexts(one)));

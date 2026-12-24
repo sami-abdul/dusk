@@ -22,6 +22,7 @@ import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { noRecordingWords, whyNoRecording } from '@/lib/dictation';
 import { appendVoiceTranscriptToStoredCardDraft } from '@/lib/draft-store';
 import type { Source } from '@/lib/environments-api';
+import { isFinishedCard } from '@/lib/finished-card';
 import { isControlTarget, isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
   ensureShortcutGuardInstalled,
@@ -124,6 +125,8 @@ export interface PromptComposerProps {
   /** False while another surface owns the keyboard (batch select, the palette). */
   keysEnabled: boolean;
   placeholder?: string;
+  /** What the field is called for somebody who cannot see it. */
+  label?: string;
   providerCatalog?: ProviderCatalogEntry[];
   onRefreshCatalog?: (force?: boolean) => void;
   onOpenHealth?: () => void;
@@ -142,6 +145,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
     onSnapshot,
     keysEnabled,
     placeholder,
+    label = 'Reply',
     providerCatalog = [],
     onRefreshCatalog,
     onOpenHealth,
@@ -482,7 +486,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         onSwitchProvider={workstream ? () => setPickerOpen(true) : undefined}
         onOpenHealth={onOpenHealth}
       />
-      {reply.askChangedLine && reply.open && <AskChangedLine mark={reply.askChangedLine} />}
+      {reply.askChangedLine && reply.open && <AskChangedLine mark={reply.askChangedLine} finished={isFinishedCard(card.id)} />}
       <AnimatePresence initial={false}>
         {(voice.recording || voice.transcribing) && (
           <VoiceBar
@@ -570,7 +574,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         filePreviewSize={64}
         history={reply.history}
         textareaProps={{
-          'aria-label': 'Reply',
+          'aria-label': label,
           onPaste,
           onSelect: (event) => {
             caret.current = { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd };
@@ -604,7 +608,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
                       ? (voice.recording ? 'Stop and use' : 'Record a voice note')
                       : snapshot.voiceStatus.available ? noRecordingWords() : 'Dictation is not set up. Settings says how.'
                   }
-                  shortcut={voiceAvailable && !voice.recording ? 'Space' : undefined}
+                  shortcut={keysEnabled && voiceAvailable && !voice.recording ? 'Space' : undefined}
                 >
                   <Button
                     type="button"

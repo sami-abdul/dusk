@@ -1,12 +1,14 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { AlarmClock, ArrowRight, CalendarClock, ChevronDown, Ellipsis, GitPullRequest, MessageSquare, Plus, type LucideIcon } from 'lucide-react';
+import { AlarmClock, ArrowRight, CalendarClock, Check, ChevronDown, Ellipsis, GitPullRequest, MessageSquare, Plus, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/comms/controls';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { SkeletonBone } from '@/components/LoadingSkeleton';
 import { SideLine, SideSection, type RegisterLine } from '@/components/side-panel';
 import { useFluidHover } from '@/hooks/use-fluid-hover';
 import { safeHttpUrl } from '@/lib/api';
-import { fullMoment } from '@/lib/comms-words';
+import { capital, fullMoment, whenWords } from '@/lib/comms-words';
+import { finishedCardId } from '@/lib/finished-card';
+import { useOpenInT3 } from '@/lib/open-in-t3';
 import type { FinishedWork, FoundWorkstream, FoundWorkstreamDetail, InboxCard, WorkstreamWait } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { placeName } from '@/lib/workstreams-changes';
@@ -16,7 +18,8 @@ import { NameField, type NameFieldProps } from './NameField';
 import { MORE_IN_PANEL, PanelFailed } from './PanelFailed';
 import { NoneLeft, PanelParts, useNeeded } from './PanelParts';
 import { WorkAsks, type AsksFromApp, type WorkAsksProps } from './WorkAsks';
-import { WorkDone, WorkDoneFoot } from './WorkDone';
+import { WorkDone } from './WorkDone';
+import { WorkDoneFoot } from './WorkDoneFoot';
 import { WorkLine } from './WorkLine';
 import { WorkPulls } from './WorkPulls';
 import { FirstFew, WorkItems } from './WorkItems';
@@ -28,6 +31,9 @@ const WAIT_ICON: Record<WorkstreamWait['kind'], LucideIcon> = { review: GitPullR
 /** How many places of one kind show before the rest has to be asked for. */
 const PLACES_EACH = 3;
 const FEW_WAITS = 5;
+const FEW_BEFORE = 3;
+/** A second press within this time was meant for the piece that stood there before. */
+const TWICE_MS = 700;
 
 export interface PanelTitleProps {
   name: string;
@@ -152,8 +158,10 @@ function AboutPart({ row, context, detail, failed, onRetry, nowMs, onPlaceMenu, 
   const hover = useFluidHover(listRef, { axis: 'y' });
   const [everyPlace, setEveryPlace] = useState(false);
   const { next, places, standing } = row;
+  const openInT3 = useOpenInT3();
   const theirs = (detail?.waits ?? []).filter(({ on }) => on !== 'you');
   const people = othersIn(detail);
+  const before = detail?.finishedBefore ?? [];
   /** Its row has no arrow, because no task is open, and the finished ones still have to be found. */
   const onlyDone = row.counts.tasks === 0 && (detail?.tasks.length ?? 0) > 0;
   const status = statusLine(row, nowMs);
@@ -188,6 +196,15 @@ function AboutPart({ row, context, detail, failed, onRetry, nowMs, onPlaceMenu, 
         <SideSection title="Next step" empty={next ? null : 'No next step is written down.'}>
           {next && <SideLine index={index++} register={hover.registerItem} icon={ArrowRight} data-work-next="" text={next.text} href={safeHttpUrl(next.url)} />}
         </SideSection>
+        {before.length > 0 && (
+          <SideSection title="Finished before" count={before.length}>
+            <FirstFew of={before} few={FEW_BEFORE} className={MORE_IN_PANEL}>
+              {(shown) => shown.map(({ id, what, at, url, link }) => (
+                <SideLine key={id} index={index++} register={hover.registerItem} icon={Check} data-work-before={id} text={what} meta={capital(whenWords(at, nowMs))} metaTitle={fullMoment(at)} href={safeHttpUrl(url) ?? openInT3(link).link?.href} />
+              ))}
+            </FirstFew>
+          </SideSection>
+        )}
         {(page || onlyDone) && (
           <div className="px-2 pt-2.5 [container-type:inline-size]">
             <WorkItems titled inside={detail} counts={row.counts} failed={failed} onRetry={onRetry} nowMs={nowMs} />
@@ -244,12 +261,10 @@ export interface WorkPanelProps {
   cards?: readonly InboxCard[];
   /** What a card takes from the app. Null where none can be answered. */
   asks?: AsksFromApp | null;
-  /** The last question was dealt with, and the person was in it. */
+  /** The last question or finished piece was dealt with, and the person was in it. */
   onLeave?: () => void;
   /** What an agent finished looks good, so it leaves the list. */
   onGood?: (piece: FinishedWork) => void;
-  /** The field that tells the agent what to change. */
-  changeField?: (piece: FinishedWork) => ReactNode;
   /** Opens the menu of one repository or project, or without one the list of those to add. Left out where nothing can be changed. */
   onPlaceMenu?: (button: HTMLElement, placeId?: string) => void;
   /** The repository or project whose menu is open. */
@@ -263,18 +278,21 @@ export interface WorkPanelProps {
 const NO_CARDS: readonly InboxCard[] = [];
 
 /** Everything about one workstream: what needs the person, its pull requests, and what it is about. */
-export function WorkPanel({ title, part, onPart, cards = NO_CARDS, asks = null, onLeave, onGood, changeField, ...about }: WorkPanelProps) {
+export function WorkPanel({ title, part, onPart, cards = NO_CARDS, asks = null, onLeave, onGood, ...about }: WorkPanelProps) {
   const { row, detail, failed, onRetry, nowMs, page = false } = about;
   // From the cards that the app holds, so one that was answered is gone at once
   const own = { ...row, asks: cards.length };
   const needs = needsIn(own, detail);
-  const needed = useNeeded(needs);
+  const needed = useNeeded(needs + row.finished.length);
   const pulls = row.counts.pullRequests;
   const parts = partsOf(own, detail);
   const shown = partShown(parts, part);
   /** The one of the finished pieces that was picked. The newest one is open until then. */
   const [picked, setPicked] = useState<string | null>(null);
   const piece = shown === 'done' ? row.finished.find(({ id }) => id === picked) ?? row.finished[0] : undefined;
+  /** Since when it stands there in place of another one. */
+  const stands = useRef({ id: piece?.id, since: -Infinity });
+  if (piece && stands.current.id !== piece.id) stands.current = { id: piece.id, since: stands.current.id ? performance.now() : -Infinity };
   return (
     <PanelParts
       of={row}
@@ -284,9 +302,20 @@ export function WorkPanel({ title, part, onPart, cards = NO_CARDS, asks = null, 
       shown={shown}
       onPart={onPart}
       fills={shown === 'needs' && cards.length > 0}
-      foot={piece && <WorkDoneFoot onGood={() => onGood?.(piece)}>{changeField?.(piece)}</WorkDoneFoot>}
+      foot={piece && asks && (
+        <WorkDoneFoot
+          key={finishedCardId(piece)}
+          {...asks}
+          piece={piece}
+          groupId={row.groupId}
+          onGood={() => {
+            if (performance.now() - stands.current.since > TWICE_MS) onGood?.(piece);
+          }}
+          onLeave={onLeave}
+        />
+      )}
     >
-      {needed && !parts.includes('needs') && part !== 'pulls' && part !== 'about' && <NoneLeft />}
+      {needed && !parts.includes('needs') && !parts.includes('done') && part !== 'pulls' && part !== 'about' && <NoneLeft />}
       {shown === 'needs' && <NeedsPart of={row.id} cards={cards} asks={asks} onLeave={onLeave} detail={detail} failed={failed} onRetry={onRetry} nowMs={nowMs} />}
       {piece && <WorkDone row={row} detail={detail} failed={failed} onRetry={onRetry} nowMs={nowMs} piece={piece} onPiece={setPicked} />}
       {shown === 'pulls' && <WorkPulls detail={detail} count={pulls} failed={failed} onRetry={onRetry} nowMs={nowMs} beside={othersIn(detail)} />}

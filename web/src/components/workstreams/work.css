@@ -264,7 +264,7 @@
   .work-say { display: contents; }
   .work-lines { grid-area: lines; }
   .work-on { grid-area: on; }
-  .work-next:not([data-work-found]) { display: none; }
+  .work-next:not([data-work-found], [data-work-told]) { display: none; }
   .work-status { color: var(--ink-secondary); }
   [data-standing="needs_you"] > .work-row .work-status, [data-standing="done"] > .work-row .work-status { color: var(--ink); }
 }
@@ -284,6 +284,8 @@
   [data-standing="needs_you"] > .work-row .work-status, [data-standing="done"] > .work-row .work-status { color: var(--ink); }
   [data-standing="done"] > .work-row .work-who { display: flex; align-items: center; gap: 8px; }
   .work-next { font-size: 13px; line-height: 19px; }
+  /* How to look at what is done is the thing to do, so it is not cut after a few words */
+  [data-standing="done"] > .work-row .work-next { display: -webkit-box; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .work-on-words { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .work-more > div > div { padding-left: 58px; }
   .work-fold { gap: 10px; padding: 0 10px; }

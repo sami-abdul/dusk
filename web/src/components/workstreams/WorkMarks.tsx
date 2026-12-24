@@ -42,8 +42,16 @@ const STATE_COLOR: Record<FoundTask['stateGroup'], string> = {
   backlog: 'var(--ink-muted)', unstarted: 'var(--ink-muted)', started: 'var(--u-high)', completed: 'var(--ink-muted)', cancelled: 'var(--ink-muted)',
 };
 
+/** Green says only "Done" here. A tracker gives it to states of its own, such as one in review. */
+export function isGreen(color: string): boolean {
+  const [r, g, b] = (/^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(color.trim()) ?? []).slice(1).map((part) => parseInt(part, 16));
+  const spread = g - Math.min(r, b);
+  // From the yellow side of green to the blue one, unless it is all but grey
+  return g > Math.max(r, b) && spread > g / 4 && Math.abs(b - r) < spread * (b > r ? 0.92 : 0.67);
+}
+
 export function TaskMark({ stateGroup, stateColor }: Pick<FoundTask, 'stateGroup' | 'stateColor'>) {
-  const color = stateColor || STATE_COLOR[stateGroup];
+  const color = stateColor && !isGreen(stateColor) ? stateColor : STATE_COLOR[stateGroup];
   return (
     <Ring color={color} dashed={stateGroup === 'backlog'}>
       {stateGroup === 'started' && <path d={HALF} fill={color} stroke="none" />}

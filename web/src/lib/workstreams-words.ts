@@ -2,10 +2,10 @@ import { BRAND } from '@dusk/shared/brand';
 import { localDayKey } from '@/components/chat/grouping';
 import { capital, sinceWords, whenWords } from './comms-words';
 import type {
-  DismissedWorkstream, FinishedWork, FoundPullRequest, FoundTask, FoundWorkstream, ReviewPill, WorkGroup, WorkPlace, WorkstreamsFinding, WorkstreamSource, WorkstreamStanding,
+  DismissedWorkstream, FoundPullRequest, FoundTask, FoundWorkstream, ReviewPill, WorkGroup, WorkPlace, WorkstreamsFinding, WorkstreamSource, WorkstreamStanding,
   WorkstreamWait,
 } from './types';
-import { isLate, pillsInOrder, reviewersOf } from './workstreams-list';
+import { doneIn, isLate, pillsInOrder, reviewersOf } from './workstreams-list';
 
 /** The sentences of the Workstreams page. One place, so the row, the panel and the phone agree. */
 
@@ -23,6 +23,9 @@ export const DISMISS_WORDS: Record<DismissedWorkstream['why'], { label: string; 
 };
 /** No question is lost with one that is dismissed. */
 export const GOES_ON = 'Its threads go on, and their questions still come to Needs you.';
+
+/** Where a workstream stands once its agent has the person's words, until the agent is at work. */
+export const AGENT_HAS_IT = 'The agent has it.';
 
 /** Why one is not in the list any more, for the line that brings it back. */
 export const dismissedWords = ({ why, of }: Pick<DismissedWorkstream, 'why' | 'of'>, nameOf: (id: string) => string | undefined) => {
@@ -42,8 +45,13 @@ export const namesInShort = (names: readonly string[]) =>
 
 export const todayKey = (nowMs: number) => localDayKey(new Date(nowMs).toISOString()) ?? '';
 
-/** What an agent finished there, once that is what the workstream stands for. */
-export const doneIn = ({ standing, finished }: Pick<FoundWorkstream, 'standing' | 'finished'>): FinishedWork | null => (standing === 'done' ? finished[0] ?? null : null);
+/** What became of the person's words about something finished, while T3 does not have them. */
+export const TOLD_WORDS: Record<'sending' | 'queued' | 'failed' | 'unconfirmed', string> = {
+  sending: 'Your words are on their way to the agent.',
+  queued: 'Your words to the agent wait. They go out by themselves.',
+  failed: 'Your words to the agent did not go out.',
+  unconfirmed: 'Your words may have reached the agent.',
+};
 
 /** Where it stands: what is finished, or the server's words, or else what is open in it. */
 export function statusLine(row: FoundWorkstream, nowMs: number): string {
