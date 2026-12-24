@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
+import { askerStillIn, SIGNED_OUT } from '../access/asker.js';
 import { isFile } from '../adapters/files.js';
 import { t3BaseDir } from '../adapters/t3-cli.js';
 import { T3_COMMAND_MISSING, configuredCommandMissing, t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
@@ -11,7 +12,7 @@ import { checkThreadExclusionStatus, getThreadTimelineMessagesWithMeta, runT3Sql
 import { isExcludedThreadTitle, isOperatorRootThread, t3ProfileProblem, t3ProfileState, type ThreadOrigin } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
 import { usableTargets } from './address.js';
-import { inOrder, markOf } from './asks.js';
+import { inOrder } from './asks.js';
 import { RouteManager } from './route-manager.js';
 import type { T3ProviderLimits } from './provider-limits.js';
 import { RpcClient, offline, type PeerLink } from './rpc-client.js';
@@ -138,13 +139,6 @@ const holdsMessage = ({ messages, runs }: Projection, id: string) =>
 /** The statuses of a run that is not over. */
 const UNDER_WAY = ['preparing', 'starting', 'running', 'waiting', 'queued'];
 
-/** The newest message of a thread, when a person sent it in these very words and the agent has written nothing to it yet. */
-export function sentAlready({ messages, runs }: Projection, text: string): string | null {
-  const last = inOrder(messages).messages.at(-1);
-  if (last?.text !== text || !markOf(last).human) return null;
-  return runs.some((run) => run.userMessageId === last.id && UNDER_WAY.includes(run.status)) ? last.id : null;
-}
-
 /** Why an answer to a machine that was paired for reading alone does not go out. */
 export const cannotAnswer = (name: string) =>
   new HostError(`${name} can be read, but not answered. Open Settings, Connections to allow replies.`, 403);
@@ -171,6 +165,8 @@ export class T3HostAdapter {
   /** When the connection was last there. A machine this inbox just took up counts from now. */
   private lastConnectedAt = Date.now();
   private lost = false;
+  /** Whether T3 has answered since the connection was lost, and took no new one. */
+  tookNone = false;
   /** When the connection was last lost, while it is. */
   private lostAt: number | null = null;
   private lastSyncedAt: string | null = null;
@@ -187,7 +183,10 @@ export class T3HostAdapter {
   private links: Linked[] = [];
   /** T3 gave addresses with its links, not names alone. */
   private linksDetailed = false;
-  private linksRead = false;
+  /** When the question was asked that these links answer. */
+  private linksReadAt = -Infinity;
+  /** T3 will not name them on this connection. */
+  private linksRefused = false;
   private linksAt = 0;
   /** Counts changes to what the server advertises, so an answer to an older question is dropped. */
   private linksGeneration = 0;
@@ -222,12 +221,14 @@ export class T3HostAdapter {
     const supported = info.capabilities?.peerLinks === true;
     if (supported === this.peerLinks) return;
     this.peerLinks = supported;
+    this.linksRefused = false;
     // A read still on its way answered the server as it was: its answer no longer counts.
     this.linksGeneration++;
     if (!supported) {
       const had = this.links.length > 0;
       this.links = [];
-      this.linksRead = this.linksDetailed = false;
+      this.linksReadAt = -Infinity;
+      this.linksDetailed = false;
       if (had) this.event();
     } else void this.refreshLinks(true);
   }
@@ -242,15 +243,20 @@ export class T3HostAdapter {
     const generation = this.linksGeneration;
     if (this.linksLoading?.generation === generation) return this.linksLoading.done;
     if (!force && Date.now() - this.linksAt < everyMs) return Promise.resolve();
-    this.linksAt = Date.now();
+    const askedAt = this.linksAt = Date.now();
+    const outdated = () => client !== this.client || this.stopped || generation !== this.linksGeneration || !this.peerLinks;
     const done: Promise<void> = client.peerLinks(() => this.peerLinks).then((links) => {
-      if (client !== this.client || this.stopped || generation !== this.linksGeneration || !this.peerLinks) return;
+      if (outdated()) return;
       this.links = links.flatMap((link) => readLinked(link, this.config.allowInsecureLan) ?? []);
       // Names alone say nothing about where the machines are, unless there are none.
       this.linksDetailed = !links.length || links.some((link) => link.status !== 'unknown');
-      this.linksRead = true;
+      this.linksReadAt = askedAt;
+      this.linksRefused = false;
       this.event();
-    }, () => undefined).finally(() => {
+    }, (error) => {
+      // A T3 that did not answer is asked again. One that refuses, or answers in a way not known here, does so again.
+      if (!outdated()) this.linksRefused = !(error instanceof HostError && error.status === 503);
+    }).finally(() => {
       if (this.linksLoading?.done === done) this.linksLoading = undefined;
     });
     this.linksLoading = { generation, done };
@@ -496,13 +502,28 @@ export class T3HostAdapter {
 
   /** Whether a reply goes over the connection: it may write, and is there or went away less than a minute ago. */
   get takesReplies() {
-    return this.paired && this.canReply && (this.connected || Date.now() - this.lastConnectedAt < RECONNECT_MS);
+    return this.paired && this.canReply && this.downMs < RECONNECT_MS;
   }
 
-  /** The machines this one links to in T3, whether T3 said where they are, and whether it answered at all. */
-  linked(): { links: readonly Linked[]; detailed: boolean; read: boolean } {
-    return this.host.enabled ? { links: this.links, detailed: this.linksDetailed, read: this.linksRead }
-      : { links: [], detailed: false, read: false };
+  /** How long this machine has had no connection. A machine this inbox just took up counts from then. */
+  get downMs() {
+    return this.connected ? 0 : Date.now() - this.lastConnectedAt;
+  }
+
+  /** The machines this one links to in T3, whether T3 said where they are, and when it was asked for that answer. */
+  linked(): { links: readonly Linked[]; detailed: boolean; at: number } {
+    return this.host.enabled ? { links: this.links, detailed: this.linksDetailed, at: this.linksReadAt }
+      : { links: [], detailed: false, at: -Infinity };
+  }
+
+  /** Since when this machine is connected, or null while it is not. */
+  get connectedSince(): number | null {
+    return this.connected ? this.lastConnectedAt : null;
+  }
+
+  /** Whether this machine's T3 can be asked now what it links to. */
+  get namesLinks(): boolean {
+    return this.connected && this.peerLinks && !this.linksRefused;
   }
 
   /** The stored environment and its status, with nothing secret. Its state and its links are added to it. */
@@ -595,6 +616,8 @@ export class T3HostAdapter {
       held: this.held,
       onChange: (connected, unauthorized) => {
         if (client !== this.client || this.stopped) return;
+        if (connected) this.tookNone = false;
+        else if (!this.connected && route.health === 'healthy') this.tookNone = true;
         this.setConnected(connected);
         this.lost = !connected;
         this.lostAt = connected ? null : Date.now();
@@ -603,6 +626,7 @@ export class T3HostAdapter {
           route.health = 'healthy';
           route.lastSuccessAt = new Date().toISOString();
           this.manager.select();
+          this.linksRefused = false;
           void this.refreshLinks(true);
           void this.readConnectAddress();
           void this.learn();
@@ -637,6 +661,11 @@ export class T3HostAdapter {
   async providerLimits(): Promise<T3ProviderLimits[] | null> {
     if (!this.client?.ready || !this.connected) return null;
     return this.client.providerLimits();
+  }
+
+  /** The same as T3 sent it last by itself, without asking. */
+  get sentLimits(): readonly T3ProviderLimits[] | null {
+    return this.client?.ready && this.connected ? this.client.sentLimits : null;
   }
 
   async timeline(id: string) {
@@ -680,6 +709,7 @@ export class T3HostAdapter {
     if (found instanceof HostError) throw found;
     if (found) return { messageId: found };
     if (live.runtimeRequests.some((r) => r.status === 'pending')) throw new HostError(T3_ASKS, 409);
+    if (!askerStillIn()) throw new HostError(SIGNED_OUT, 409);
     const busy = live.runs.some((r) => UNDER_WAY.includes(r.status));
     return client.dispatch(data, busy, messageId);
   }

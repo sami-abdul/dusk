@@ -47,6 +47,7 @@ Asked of 0.1.17 and 0.1.18-nightly.20261223, which gave the same answers. Where 
 
 - `subscribeShell` sends the whole list once. After that come `thread.updated`, `thread.removed`, `project.updated` and `project.removed`.
 - Later messages of the kind `snapshot` bring `resolvedRepositoryIdentityRoots` and **no threads**. T3 sends one to everybody when any client opens the list more than a minute after it last read the repositories. A client that takes them for the whole list loses every thread.
+- Dusk asks with `omitIdleSubagents` and `omitOlderSettled`. T3 then leaves out subagents that do nothing and settled threads beyond the 25 newest. Such a thread comes as `thread.updated` once something happens in it. A subagent that goes on while the client does not know the thread it came from brings the whole list again. T3 0.1.0 and 0.1.2 leave out nothing.
 - Archiving and deleting both arrive as `thread.removed`.
 - A row's `status` is the one of its latest turn, or `idle` when there was none. `latestRunId` names that turn, and `latestRunStartedAt` is empty only when it never started. While a message waits behind a turn that runs, the row says `queued`, and only `activeRunId` names the one that runs.
 - `latestVisibleMessage` is always `null`. A thread's own messages come from reading the thread.

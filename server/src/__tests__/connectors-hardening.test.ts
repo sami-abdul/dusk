@@ -443,6 +443,14 @@ describe('The OAuth callback on a host with an access token', () => {
         headers: { authorization: `Bearer ${TOKEN}` },
       });
       expect(withSession.statusCode).toBe(200);
+
+      // Signing a phone out of Dusk ends every sign-in under way.
+      const third = await start();
+      await app.inject({ method: 'POST', url: '/api/auth/session', payload: { typed: TOKEN } });
+      const headers = { authorization: `Bearer ${TOKEN}` };
+      const [{ id }] = ((await app.inject({ url: '/api/access', headers })).json() as { signIns: { id: string }[] }).signIns;
+      await app.inject({ method: 'DELETE', url: `/api/access/sign-ins/${id}`, headers });
+      expect((await callback(third.state, { cookie: third.cookie })).statusCode).toBe(401);
     } finally {
       await app.close();
     }

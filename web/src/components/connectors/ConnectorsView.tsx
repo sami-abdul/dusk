@@ -182,6 +182,9 @@ const Problem = ({ text }: { text?: string }) =>
     </span>
   ) : null;
 
+/** How many frames the page waits for the row of WhatsApp: about two seconds. */
+const ROW_FRAMES = 120;
+
 /**
  * Settings, Connectors: the same list of tools and the same scan as in setup. A connected tool also
  * says which workspace shows its items.
@@ -189,7 +192,8 @@ const Problem = ({ text }: { text?: string }) =>
 export function ConnectorsView({ workspaces, hiddenWorkspaceIds = [], openTool = null, toolsApi, accountsApi = connectorsApi }: ConnectorsViewProps) {
   const tools = useTools({ api: toolsApi });
   const { overview, picked, errors, choose, leftovers, removeLeftover } = useAccounts(accountsApi);
-  const whatsapp = useWhatsAppSlot(tools.places);
+  // Its row opens itself, because what to do about it stands in its panel.
+  const whatsapp = useWhatsAppSlot(tools.places, openTool === 'whatsapp' ? { initiallyOpen: true } : {});
   const place = tools.setup ? computerWords(tools.setup.computer, onDuskComputer()) : 'this computer';
   const services = tools.services ?? [];
   const connected = services.filter((s) => toolState(s) === 'connected').length + (whatsapp.connected ? 1 : 0);
@@ -200,11 +204,18 @@ export function ConnectorsView({ workspaces, hiddenWorkspaceIds = [], openTool =
     opened.current = true;
     const service = tools.services.find((s) => s.id === openTool);
     if (service && toolWords(service, place).main?.press.kind === 'open') tools.toggle(openTool);
-    requestAnimationFrame(() => {
-      const row = document.querySelector(`[data-onb-service="${openTool}"]`);
-      row?.scrollIntoView({ block: 'center' });
-      row?.querySelector<HTMLElement>('[data-onb-connect]')?.focus({ preventScroll: true });
+    const show = (framesLeft: number) => requestAnimationFrame(() => {
+      const row = document.querySelector<HTMLElement>(`[data-onb-service="${openTool}"]`);
+      if (!row) {
+        // The row of WhatsApp comes with an answer of its own, a moment after the others.
+        if (framesLeft > 0) show(framesLeft - 1);
+        return;
+      }
+      row.scrollIntoView({ block: 'center' });
+      // Where its button only comes with the answer of the company, the row takes the keyboard.
+      (row.querySelector<HTMLElement>('[data-onb-connect]') ?? row).focus({ preventScroll: true });
     });
+    show(openTool === 'whatsapp' ? ROW_FRAMES : 0);
   }, [openTool, place, tools]);
 
   const choice = workspaces.length + hiddenWorkspaceIds.length > 1;

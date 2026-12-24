@@ -133,6 +133,34 @@ describe('Connectors in Settings', () => {
     expect((await open({ openTool: 'github' })).tools().row('github').open).toBe(false);
   });
 
+  it('puts the keyboard on the button of that tool, or on its row while the row has none', async () => {
+    const button = { focus: vi.fn() };
+    const row = { scrollIntoView: vi.fn(), focus: vi.fn(), querySelector: vi.fn((): unknown => button) };
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { querySelector: (selector: string) => (selector.includes('jira') ? row : null) }));
+    vi.stubGlobal('requestAnimationFrame', (run: () => void) => run());
+    await open({ openTool: 'jira' });
+    expect([button.focus.mock.calls.length, row.focus.mock.calls.length]).toEqual([1, 0]);
+    // After a sign-in that ran out, the way back is a link that comes with the answer of the company.
+    row.querySelector.mockReturnValue(null);
+    await open({ openTool: 'jira' });
+    expect([button.focus.mock.calls.length, row.focus.mock.calls.length]).toEqual([1, 1]);
+  });
+
+  it('waits for the row of WhatsApp, which comes after the others, and opens it', async () => {
+    const row = { scrollIntoView: vi.fn(), focus: vi.fn(), querySelector: vi.fn(() => null) };
+    let there = false;
+    const frames: (() => void)[] = [];
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { querySelector: () => (there ? row : null) }));
+    vi.stubGlobal('requestAnimationFrame', (run: () => void) => frames.push(run));
+    const { slot } = await open({ openTool: 'whatsapp' });
+    expect(hasAttr(slot(), 'initiallyOpen', true)).toBe(true);
+    frames.shift()!();
+    expect(row.focus).not.toHaveBeenCalled();
+    there = true;
+    frames.shift()!();
+    expect([row.focus.mock.calls.length, frames.length]).toEqual([1, 0]);
+  });
+
   it('is what the Connectors tab of Settings shows, and opens at that tool once, not again after another tab', async () => {
     const snapshot = {
       syncedAt: '2026-12-24T10:00:00Z', hostName: 'local', tailscaleUrl: 'http://127.0.0.1:8470', workspaces: WORKSPACES,

@@ -25,7 +25,7 @@ describe('the README the Mac check types', () => {
     // The check puts the pushed commit there.
     expect(install[2]).toContain('refs/heads/main');
     expect(install.at(-1)).toBe('sh scripts/install.sh');
-    expect(text.commandsOf('Access from another machine')[1]).toEqual(['sh ~/dusk/scripts/address.sh https://laptop.example.ts.net']);
+    expect(readme(path.join(root, 'docs', 'access.md')).commandsOf('An address of your own')).toEqual([['sh ~/dusk/scripts/address.sh https://dusk.example.com']]);
     expect(text.commandsOf(`Start over, move or remove ${BRAND.name}`)).toEqual([
       ['sh ~/dusk/scripts/start-over.sh'], ['sh ~/dusk/scripts/move.sh ~/dusk-moved'], ['sh ~/dusk/scripts/remove.sh'],
     ]);

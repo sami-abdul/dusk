@@ -466,6 +466,8 @@ interface UseCardReplyArgs {
   queue?: MessageQueueState;
   /** Optional explicit keep-open override for ongoing live conversation. */
   keepOpen?: boolean;
+  /** The agents know lanes. Where they do not, a lane kept from before stays behind. */
+  lanes?: boolean;
 }
 
 /**
@@ -485,6 +487,7 @@ export function useCardReply({
   siblingAskSummaries = [],
   queue,
   keepOpen = false,
+  lanes = false,
 }: UseCardReplyArgs) {
   const askId = card.askMessageId ?? null;
   const currentQuestionsHash = getNativeUserInputQuestionsHash(card);
@@ -493,7 +496,8 @@ export function useCardReply({
   const readStaged = useCallback(() => getStagedCardAttachments(card.id, askId), [card.id, askId]);
   // Uploads can finish while another card is open or after this one has remounted.
   const staged = useSyncExternalStore(subscribeStagedCards, readStaged, readStaged);
-  const { files = [], uploads = {}, lane = null, missing = [] } = staged ?? {};
+  const { files = [], uploads = {}, missing = [] } = staged ?? {};
+  const lane = lanes ? (staged?.lane ?? null) : null;
   const [sending, setSending] = useState(false);
   /** A question the server asked before a reply on a draft card went to T3. Nothing was sent. */
   const [laterAskState, setLaterAsk] = useState<{
@@ -1321,6 +1325,7 @@ export function useCardReply({
           lane,
           attachments,
           decisions: selections.length > 0 ? selections : undefined,
+          itemNumbers: selections.length > 0 ? card.items.map((item, index) => item.itemNumber ?? index + 1) : undefined,
           remainingAfterDecide:
             selections.length > 0 ? remainingAfter(decision.rows, selections) : undefined,
           preSendMessageIds: knownMessageIdsRef.current.slice(-60),

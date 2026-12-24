@@ -9,6 +9,7 @@ import {
   Plus,
   Send,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -19,6 +20,7 @@ import type { AuditEntry } from '@/lib/types';
 
 function iconForAction(action: string) {
   if (action === 'start_workstream') return Plus;
+  if (action.startsWith('signed_')) return Smartphone;
   if (action.includes('reply') || action.includes('revision')) return Send;
   if (action.includes('default')) return Sparkles;
   if (action.includes('subscription') || action.includes('lane')) return Cpu;

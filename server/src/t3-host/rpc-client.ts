@@ -146,6 +146,8 @@ export class RpcClient {
   /** Threads whose last read failed: how many tries that makes, and the timer of the next one. */
   private failed = new Map<string, { tries: number; timer: NodeJS.Timeout }>();
   private requests = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
+  /** Each provider's health and quota as T3 sent them last. It sends them again with each change. */
+  sentLimits: readonly T3ProviderLimits[] = [];
   /** The server refused `peerLinks.list` on this socket, so only names are asked for. */
   private linkListRefused = false;
   /** When a stream last said something. An answer to a heartbeat does not count, since it says nothing of the threads. */
@@ -335,7 +337,10 @@ export class RpcClient {
     if (event.type === 'snapshot') this.configReady = true;
     const known = providers?.flatMap((p) => provider.safeParse(p).data ?? []);
     // A list of which nothing can be read says nothing, so the providers known before stay.
-    if (known && (known.length || !providers?.length)) this.options.onEvent({ type: 'catalog', providers: known });
+    if (known && (known.length || !providers?.length)) {
+      this.sentLimits = parseProviderLimits({ providers });
+      this.options.onEvent({ type: 'catalog', providers: known });
+    }
     if (directEndpoints) this.options.onDiscovery?.(directEndpoints.flatMap((e) => endpoint.safeParse(e).data ?? []));
   }
 

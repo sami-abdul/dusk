@@ -32,7 +32,7 @@ Your projects in Plane and Linear with their issues, who has them and how far th
 
 ## Health
 
-Whether your tools, your computers and your subscriptions are in order, and how much of each plan is used. Dusk checks this on its own, so an alert stays when you close the thread that caused it.
+Whether your computers, your tools and your plans work, and how much is left of each plan. What needs a look stands first and says what it means, most of it with a button that leads to the fix. The number at **Health** counts these. A computer that is only switched off is named, but not counted. Dusk checks all this by itself.
 
 ## Alerts
 

@@ -11,7 +11,6 @@ import { BRAND, brandPageTitle, findCommsPerson } from '@dusk/shared';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
-  AlertTriangle,
   History,
   Inbox,
   Keyboard,
@@ -23,10 +22,10 @@ import {
   Settings,
   Sun,
 } from 'lucide-react';
+import { SignInPage } from '@/components/access/SignInPage';
 import { AwayStrip } from '@/components/away/AwayStrip';
 import { CardGlassToaster } from '@/components/CardGlassToaster';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
-import { clearAllSentHistory } from '@/components/composer/useCardReply';
 import { DuskLogo } from '@/components/DuskLogo';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
@@ -34,24 +33,22 @@ import { InboxView } from '@/components/InboxView';
 import { recallList, rememberList } from '@/components/inbox/queue-place';
 import { AppBootSkeleton, SkeletonBone, ViewSkeleton } from '@/components/LoadingSkeleton';
 import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSettingsEntry';
-import { phoneAddress } from '@/components/onboarding/phone-address';
 import { PhoneReminder } from '@/components/onboarding/PhoneReminder';
 import { useOnboardingController } from '@/components/onboarding/useOnboardingController';
 import { useConnectorNudges } from '@/components/connectors/useConnectorNudges';
 import { AllContextsHidden } from '@/components/settings/AllContextsHidden';
-import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import { GlassCounter } from '@/components/liquid-glass/glass-counter';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
-import { NotLetIn } from '@/components/NotLetIn';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
+import { useRefusal } from '@/hooks/useRefusal';
 import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
-import { ApiError, api, isValidDashboardSnapshot, setUnauthorizedHandler } from '@/lib/api';
+import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api';
 import { useAgainWhenBack, useAway } from '@/lib/away';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { useRememberDusk } from '@/lib/dusk-about';
@@ -64,7 +61,7 @@ import {
   SSE_HEARTBEAT_WATCHDOG_MS,
 } from '@/lib/live-events';
 import { FluidProvider } from '@/lib/fluid-provider';
-import { forgetState, newestState, noteState } from '@/lib/known-state';
+import { newestState, noteState } from '@/lib/known-state';
 import {
   sectionFromLocation, viewFromLocation, withoutParams, type SettingsSectionId, type ViewId,
 } from '@/lib/location-links';
@@ -78,9 +75,9 @@ import {
 import {
   type BadgeTone,
   computeRailBadges,
-  getActionableHealthSummary,
   isSnapshotStale,
 } from '@/lib/badges';
+import { HealthStrip } from '@/components/health/HealthStrip';
 import { areAllContextsHidden } from '@/lib/contexts-api';
 import { lazyPart, loadAhead } from '@/lib/chunk-recovery';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
@@ -88,6 +85,7 @@ import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { NoAnswerError } from '@/lib/reach';
 import { laterSnapshot } from '@/lib/snapshot-order';
 import { spring } from '@/lib/springs';
+import { THEME_KEY } from '@/lib/theme';
 import type { DashboardSnapshot, TimelineUpdatedEvent, Workstream } from '@/lib/types';
 
 // Secondary views and dialogs load after the Inbox, which keeps its own bundle light
@@ -130,7 +128,6 @@ const BADGE_TONE_CLASS: Record<BadgeTone, string> = {
 
 /** The Inbox comes first. Then the rest loads, so every screen still opens when Dusk stops later. */
 const LOAD_AHEAD_MS = 2_000;
-const THEME_KEY = 'command-inbox-theme-v2';
 const THEME_COLOR = { light: BRAND.theme.light.canvas, dark: BRAND.theme.dark.canvas } as const;
 
 function useIsDesktop(): boolean {
@@ -258,10 +255,9 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [bootStalled, setBootStalled] = useState(false);
   const lastBadSseNoticeMsRef = useRef(0);
-  const [authRequired, setAuthRequired] = useState(false);
-  const [authTokenInput, setAuthTokenInput] = useState('');
-  const [authSubmitting, setAuthSubmitting] = useState(false);
-  const authLockRef = useRef(false);
+  // Any 401, also one of a background request, asks for a sign-in instead of leaving dead controls.
+  const { refused: authRequired, leaving, waits, carryOn } = useRefusal(() => hasSnapshotRef.current);
+  const lock = useLock(authRequired && !leaving);
   const [authNonce, setAuthNonce] = useState(0);
   const [view, setView] = useState<ViewId>(() => viewFromLocation(window.location.search));
   // Settings opens on Automation & Rules unless a link, such as a connector suggestion, names a section.
@@ -276,7 +272,7 @@ export function App() {
   }, []);
   // Set when a card asks Settings to open on the tidying plan picker; cleared on leaving Settings.
   const [settingsFocus, setSettingsFocus] = useState<'tidying-plan' | null>(null);
-  // The tool a suggestion in the inbox named, for Settings to open at its row.
+  // The tool that a suggestion in the inbox or Health named, for Settings to open at its row.
   const [toolToConnect, setToolToConnect] = useState<string | null>(null);
   useEffect(() => {
     if (view !== 'settings') {
@@ -285,16 +281,14 @@ export function App() {
       setToolToConnect(null);
     }
   }, [view]);
-  const openTidyingPlan = useCallback(() => {
-    setSettingsSection('general');
-    setSettingsFocus('tidying-plan');
-    setView('settings');
-  }, []);
-  const openConnectors = useCallback((toolId: string | null) => {
-    setSettingsSection('connectors');
+  const openSettingsAt = useCallback((place: SettingsSectionId | 'tidying-plan', toolId: string | null = null) => {
+    setSettingsSection(place === 'tidying-plan' ? 'general' : place);
+    setSettingsFocus(place === 'tidying-plan' ? place : null);
     setToolToConnect(toolId);
     setView('settings');
   }, []);
+  const openTidyingPlan = useCallback(() => openSettingsAt('tidying-plan'), [openSettingsAt]);
+  const openConnectors = useCallback((toolId: string | null) => openSettingsAt('connectors', toolId), [openSettingsAt]);
   const [providerCatalog, setProviderCatalog] = useState<ProviderCatalogEntry[]>([]);
   // The T3 profile the catalog was read under, so Settings can tell when its plans are out of date.
   const [providerCatalogProfile, setProviderCatalogProfile] = useState<string | null>(null);
@@ -461,50 +455,6 @@ export function App() {
     });
   }, []);
 
-  const authenticateUnlock = useCallback(async () => {
-    const token = authTokenInput.trim();
-    if (!token) {
-      throw new Error('Enter an access token');
-    }
-    if (authLockRef.current) {
-      throw new Error('Authentication already in progress');
-    }
-    authLockRef.current = true;
-    setAuthSubmitting(true);
-    setError(null);
-    try {
-      await api.authenticateSession(token);
-    } catch (err) {
-      setError((err as Error).message);
-      authLockRef.current = false;
-      setAuthSubmitting(false);
-      throw err;
-    }
-  }, [authTokenInput]);
-
-  const completeUnlock = useCallback(() => {
-    clearAllSentHistory();
-    authLockRef.current = false;
-    setAuthSubmitting(false);
-    setAuthTokenInput('');
-    setAuthRequired(false);
-    setAuthNonce((n) => n + 1);
-  }, []);
-
-  // Any 401 from a mutation or background request prompts immediate re-authentication instead of leaving dead controls.
-  useEffect(() => {
-    setUnauthorizedHandler(() => {
-      setPaletteOpen(false);
-      setActivityOpen(false);
-      setShortcutsOpen(false);
-      setNewWorkstreamOpen(false);
-      setAuthRequired(true);
-    });
-    return () => setUnauthorizedHandler(null);
-  }, []);
-
-  const lock = useLock(authRequired);
-
   // Clear any pending overlays and toasts whenever authentication lock activates.
   useEffect(() => {
     if (!authRequired) return;
@@ -594,7 +544,6 @@ export function App() {
             markSnapshotDelivered();
             setSnapshot(snap);
             notifyLiveSnapshot(snap);
-            setAuthRequired(false);
             setError(null);
           }
         })
@@ -603,7 +552,6 @@ export function App() {
           if (err instanceof DOMException && err.name === 'AbortError') return;
           if (err instanceof ApiError && err.status === 401) {
             markSnapshotDelivered();
-            setAuthRequired(true);
             setError(null);
           } else if (!receivedSse && !hasSnapshotRef.current && !(err instanceof NoAnswerError)) {
             if (bootStallTimer !== null) {
@@ -647,7 +595,6 @@ export function App() {
         noteState(next, true);
         takeSnapshot(next, true);
         notifyLiveSnapshot(next);
-        setAuthRequired(false);
         setError(null);
         const syncedAtChanged =
           typeof next.syncedAt === 'string' &&
@@ -795,15 +742,16 @@ export function App() {
     onboardingOpen,
   ]);
 
-  const handleSync = useCallback(async () => {
+  /** Reads every source again. `quiet` is for a page that shows by itself that it is new. */
+  const handleSync = useCallback(async (quiet = false) => {
     setSyncing(true);
     try {
       const snap = await api.syncNow({ everything: true });
       setSnapshot(snap);
       refreshProviderCatalog(true);
-      toast.success('Synced live state');
+      if (!quiet) toast.success('Checked everything again');
     } catch (err) {
-      toast.error('Sync failed', { description: (err as Error).message });
+      toast.error('Could not check again', { description: failureText(err) });
     } finally {
       setSyncing(false);
     }
@@ -890,10 +838,6 @@ export function App() {
     }
     document.title = brandPageTitle(railBadges.inbox.count);
   }, [authRequired, railBadges.inbox.count]);
-
-  const healthSummary = useMemo(() => getActionableHealthSummary(snapshot), [snapshot]);
-  const actionableHealthAlerts = healthSummary.criticalLabels;
-  const degradedOrUncheckedCount = healthSummary.nonOkConnectors.length;
 
   const isDesktop = useIsDesktop();
   const phone = usePhoneLayout();
@@ -1079,9 +1023,9 @@ export function App() {
             )}
 
             <div className="mt-auto pt-3">
-              {!authRequired && onboarding.showPill && (
-                <div className="px-0.5 pb-2.5">
-                  <PhoneReminder address={phoneAddress(snapshot?.tailscaleUrl)} onDismiss={onboarding.dismissPill} />
+              {!authRequired && (
+                <div className="px-0.5 pb-2.5 empty:hidden">
+                  <PhoneReminder show={onboarding.showPill} onDismiss={onboarding.dismissPill} />
                 </div>
               )}
               <div className="flex items-center justify-between gap-1 px-0.5">{utilities}</div>
@@ -1118,106 +1062,25 @@ export function App() {
         {/* The inset workspace: one rounded card the views live in */}
         <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${isDesktop ? 'py-2 pr-2' : 'px-2'}`}>
           <main className="ha-workspace" data-workspace-surface>
-            {/* Shown only for broken connectors or subscriptions that need a new sign-in */}
-            <AnimatePresence>
-              {!authRequired && actionableHealthAlerts.length > 0 && (
-                <motion.div
-                  initial={{ height: 0, opacity: 0 }}
-                  animate={{ height: 'auto', opacity: 1 }}
-                  exit={{ height: 0, opacity: 0 }}
-                  transition={spring.fast}
-                  data-health-strip
-                  inert={barsCovered || undefined}
-                  className="shrink-0 overflow-hidden border-b border-[var(--u-urgent-edge)] bg-[var(--u-urgent-soft)]"
-                >
-                  <div className="flex items-center justify-between gap-3 px-4 py-1.5 text-[12.5px] text-[var(--u-urgent-ink)]">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
-                      <span className="truncate">
-                        {actionableHealthAlerts.length} connector or auth issue
-                        {actionableHealthAlerts.length === 1 ? '' : 's'}: {actionableHealthAlerts.join(', ')}
-                        {degradedOrUncheckedCount > 0
-                          ? ` · ${degradedOrUncheckedCount} degraded or unchecked`
-                          : ''}
-                      </span>
-                    </div>
-                    <Button type="button" size="compact" variant="tertiary" onClick={() => setView('health')}>
-                      Inspect
-                    </Button>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
+            <HealthStrip
+              snapshot={snapshot}
+              hidden={authRequired || view === 'health'}
+              inert={barsCovered || undefined}
+              onOpen={() => setView('health')}
+            />
 
             <div className="min-h-0 flex-1 overflow-hidden">
             {authRequired && !lock ? (
-              // Still loading until the server has said which of the two it is, so no wrong form flashes up.
+              // Still loading until the server has said which of the two it is, so no wrong page flashes up.
               <AppBootSkeleton />
-            ) : authRequired && !lock?.asksForToken ? (
-              <div className="flex h-full items-center justify-center p-8">
-                <NotLetIn
-                  login={lock?.login ?? null}
-                  onRetry={() => {
-                    // Whoever was let in before may not be now, so the old inbox stays hidden until the answer.
-                    forgetState();
-                    setSnapshotRaw(null);
-                    setAuthRequired(false);
-                    setAuthNonce((n) => n + 1);
-                  }}
-                />
-              </div>
             ) : authRequired ? (
-              <div className="flex h-full items-center justify-center p-8">
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    if (!authTokenInput.trim() || authLockRef.current) return;
-                    try {
-                      await authenticateUnlock();
-                      completeUnlock();
-                    } catch {
-                      // error already captured in authenticateUnlock
-                    }
-                  }}
-                  className="w-full max-w-sm rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface)]/95 p-6 shadow-xl backdrop-blur-md"
-                >
-                  <DuskLogo size={28} className="mb-3" />
-                  <h2 className="font-display text-xl text-[var(--ink)]">Unlock {BRAND.name}</h2>
-                  <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
-                    This host requires an access token. Enter the configured API token to open a
-                    same-origin browser session.
-                  </p>
-                  <input
-                    type="password"
-                    value={authTokenInput}
-                    disabled={authSubmitting}
-                    onChange={(e) => setAuthTokenInput(e.target.value)}
-                    placeholder="Access token"
-                    aria-label="Access token"
-                    className="mt-4 w-full rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-3 py-2.5 text-sm text-[var(--ink)] focus:border-[var(--brand)] focus:outline-none disabled:opacity-60"
-                  />
-                  {error && <p className="mt-2 text-xs text-[var(--u-urgent-ink)]">{error}</p>}
-                  <div className="mt-4">
-                    <GlassActionButton
-                      type="button"
-                      onAction={authenticateUnlock}
-                      sweep={{
-                        from: 'center',
-                        colors: dark
-                          ? ['#1A1C1F', '#30333A', '#8FB2EA', '#6CC5D6']
-                          : ['#F7F5F0', '#EAEEF7', '#3F5F9A', '#1F7A8C'],
-                        change: completeUnlock,
-                      }}
-                      pendingLabel="Unlocking..."
-                      successLabel="Unlocked"
-                      disabled={!authTokenInput.trim()}
-                      className="w-full justify-center"
-                    >
-                      Unlock session
-                    </GlassActionButton>
-                  </div>
-                </form>
-              </div>
+              <SignInPage
+                lock={lock!}
+                waits={waits}
+                dark={dark}
+                onSignedIn={carryOn}
+                onRetry={carryOn}
+              />
             ) : error && !snapshot ? (
               <div className="flex h-full items-center justify-center p-8 text-center">
                 <div className="max-w-sm space-y-3 rounded-2xl border border-[var(--u-urgent-edge)] bg-[var(--u-urgent-soft)] p-6 text-sm text-[var(--u-urgent-ink)]">
@@ -1259,25 +1122,27 @@ export function App() {
             ) : view !== 'health' && view !== 'settings' && areAllContextsHidden(snapshot) ? (
               <AllContextsHidden onOpenSettings={() => setView('settings')} />
             ) : view === 'inbox' ? (
-              <InboxView
-                snapshot={snapshot}
-                workspaceFilter={workspaceFilter}
-                selectedCardId={selectedCardId}
-                jumpRequest={jumpRequest}
-                onJumpHandled={() => setJumpRequest(null)}
-                paletteOpen={paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen}
-                onSelectCard={setSelectedCardId}
-                onSnapshot={setSnapshot}
-                onOpenHealth={() => setView('health')}
-                onOpenTidyingPlan={openTidyingPlan}
-                onBusyChange={setInboxBusy}
-                providerCatalog={providerCatalog}
-                onRefreshCatalog={refreshProviderCatalog}
-                connectorNudges={connectorNudges}
-                onOpenComms={handleJumpToComms}
-                onOpenConnectors={openConnectors}
-                onCover={setBarsCovered}
-              />
+              <ChunkErrorBoundary key="inbox" label="Inbox" resetKey={`${selectedCardId} ${jumpRequest?.nonce}`}>
+                <InboxView
+                  snapshot={snapshot}
+                  workspaceFilter={workspaceFilter}
+                  selectedCardId={selectedCardId}
+                  jumpRequest={jumpRequest}
+                  onJumpHandled={() => setJumpRequest(null)}
+                  paletteOpen={paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen}
+                  onSelectCard={setSelectedCardId}
+                  onSnapshot={setSnapshot}
+                  onOpenHealth={() => setView('health')}
+                  onOpenTidyingPlan={openTidyingPlan}
+                  onBusyChange={setInboxBusy}
+                  providerCatalog={providerCatalog}
+                  onRefreshCatalog={refreshProviderCatalog}
+                  connectorNudges={connectorNudges}
+                  onOpenComms={handleJumpToComms}
+                  onOpenConnectors={openConnectors}
+                  onCover={setBarsCovered}
+                />
+              </ChunkErrorBoundary>
             ) : view === 'workstreams' ? (
               <ChunkErrorBoundary key="workstreams" label="Workstreams">
                 <Suspense fallback={<ViewSkeleton view="workstreams" />}>
@@ -1316,12 +1181,11 @@ export function App() {
                 <Suspense fallback={<ViewSkeleton view="health" />}>
                   <HealthView
                     snapshot={snapshot}
-                    workspaceFilter={workspaceFilter}
-                    onSnapshot={setSnapshot}
-                    onOpenSettings={() => setView('settings')}
-                    onSyncNow={() => void handleSync()}
+                    lost={sseDisconnected || away !== null}
                     syncing={syncing}
-                    onOpenActivity={() => setActivityOpen(true)}
+                    onCheckNow={() => handleSync(true)}
+                    onOpenSettings={openSettingsAt}
+                    nowMs={clockMs}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1519,7 +1383,6 @@ export function App() {
                     dark={dark}
                     onToggleTheme={toggleTheme}
                     onDone={onboarding.finish}
-                    phoneAddress={phoneAddress(snapshot?.tailscaleUrl)}
                   />
                 </Suspense>
               </ChunkErrorBoundary>

@@ -6,45 +6,31 @@ import { getT3DbChangeSignature } from '../collectors/t3.js';
 import { t3InstallState } from '../adapters/t3-install.js';
 import { hasT3Marker, isExecutableFile } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
-import { encodeQr, qrRows, qrToSvg, svgDataUri } from './qr.js';
 import type { OnboardingScanner } from './scanner.js';
 import { OnboardingConflictError, type OnboardingRecord, type OnboardingStore } from './store.js';
 import {
-  mobilePairRedeemSchema,
   onboardingCompleteSchema,
   onboardingStatePatchSchema,
   scanPreviewRequestSchema,
-  type MobilePairSession,
   type OnboardingPreferences,
   type OnboardingStateDto,
 } from './types.js';
 
-export const PAIR_CODE_TTL_SECONDS = 10 * 60;
-
 /** A choice that was saved but could not be carried out, with a message the operator can act on. */
 export class OnboardingApplyError extends Error {}
-const PAIR_CODES_PER_MINUTE = 6;
-/**
- * Redeem attempts the whole host accepts in a minute. The short code has 32^8 values and lives ten
- * minutes, so this bounds a guesser to about a hundred tries per code.
- */
-export const PAIR_REDEEMS_PER_MINUTE = 10;
 
 export type OnboardingEnvironment = OnboardingStateDto['environment'];
 
 export interface OnboardingRouteDeps {
   store: OnboardingStore;
   scanner: OnboardingScanner;
-  config: Pick<RuntimeConfig, 'tailscaleUrl' | 't3DataDir' | 't3CliBin'>;
+  config: Pick<RuntimeConfig, 't3DataDir' | 't3CliBin'>;
   /**
    * Applies committed preferences to the running inbox. A failure is reported to the client and
    * leaves the commit in place, so a retry or a restart applies it again.
    */
   onCommit?: (preferences: OnboardingPreferences) => void | Promise<void>;
   environment?: () => OnboardingEnvironment;
-  installLinks?: MobilePairSession['install'];
-  pairTtlSeconds?: number;
-  now?: () => Date;
 }
 
 /** The record as the browser sees it. The shared schema drops anything the contract does not list. */
@@ -86,35 +72,11 @@ export function detectLocalT3(config: Pick<RuntimeConfig, 't3DataDir' | 't3CliBi
   return Boolean(config.t3CliBin) && isExecutableFile(config.t3CliBin);
 }
 
-/** Store links come from the environment so a build never points at a page that does not exist. */
-export function installLinksFromEnv(env: NodeJS.ProcessEnv = process.env): MobilePairSession['install'] {
-  const link = (value: string | undefined) => {
-    if (!value) return null;
-    try {
-      const url = new URL(value);
-      return url.protocol === 'https:' ? url.toString() : null;
-    } catch {
-      return null;
-    }
-  };
-  return {
-    appStore: link(env.DUSK_MOBILE_IOS_URL),
-    testFlight: link(env.DUSK_MOBILE_TESTFLIGHT_URL),
-    android: link(env.DUSK_MOBILE_ANDROID_URL),
-  };
-}
-
-export function buildPairPayload(host: string, token: string): string {
-  return `dusk://pair?v=1&host=${encodeURIComponent(host)}&code=${encodeURIComponent(token)}`;
-}
-
 /**
- * Onboarding API. Only `PATCH /state`, `/complete`, `/reset`, `/mobile-pair-code` and
- * `/mobile-pair-redeem` write, and only to onboarding's own tables. `/scan-preview` reads T3 and the
- * inbox and writes nothing.
+ * Onboarding API. Only `PATCH /state`, `/complete` and `/reset` write, and only to onboarding's own
+ * tables. `/scan-preview` reads T3 and the inbox and writes nothing.
  */
 export function registerOnboardingRoutes(app: FastifyInstance, deps: OnboardingRouteDeps): void {
-  const now = deps.now ?? (() => new Date());
   const environment =
     deps.environment ??
     (() => ({
@@ -122,10 +84,6 @@ export function registerOnboardingRoutes(app: FastifyInstance, deps: OnboardingR
       hostLabel: os.hostname().slice(0, 64) || 'This device',
       t3: t3InstallState(deps.config),
     }));
-  const installLinks = deps.installLinks ?? installLinksFromEnv();
-  const ttl = deps.pairTtlSeconds ?? PAIR_CODE_TTL_SECONDS;
-  const pairIssuedAt: number[] = [];
-  const redeemAttemptsAt: number[] = [];
 
   const dto = (record: OnboardingRecord) => toStateDto(record, environment());
 
@@ -192,54 +150,5 @@ export function registerOnboardingRoutes(app: FastifyInstance, deps: OnboardingR
 
   app.post('/api/onboarding/reset', async () => {
     return { ok: true, state: dto(deps.store.reset()) };
-  });
-
-  app.post('/api/onboarding/mobile-pair-code', async (_req, reply) => {
-    reply.header('Cache-Control', 'private, no-store');
-    const nowMs = now().getTime();
-    while (pairIssuedAt.length && nowMs - pairIssuedAt[0] > 60_000) pairIssuedAt.shift();
-    if (pairIssuedAt.length >= PAIR_CODES_PER_MINUTE) {
-      return reply.code(429).send({ ok: false, error: 'Too many pairing codes. Wait a minute and try again.' });
-    }
-    pairIssuedAt.push(nowMs);
-    const issue = deps.store.issuePairCode(ttl);
-    const payload = buildPairPayload(deps.config.tailscaleUrl, issue.token);
-    const matrix = encodeQr(payload, { errorCorrection: 'M' });
-    const session: MobilePairSession = {
-      shortCode: issue.shortCode,
-      expiresAt: issue.expiresAt,
-      ttlSeconds: ttl,
-      payload,
-      qr: {
-        version: matrix.version,
-        size: matrix.size,
-        modules: qrRows(matrix),
-        svgDataUri: svgDataUri(qrToSvg(matrix)),
-      },
-      install: installLinks,
-    };
-    return { ok: true, session };
-  });
-
-  /**
-   * The phone app redeems the code it scanned or the operator typed. It has no session yet, so the
-   * API token gate lets this one route through: the single-use code is the credential. Every attempt
-   * counts toward the limit, and the reply never says why a code failed, so a guess learns nothing.
-   */
-  app.post('/api/onboarding/mobile-pair-redeem', async (req, reply) => {
-    reply.header('Cache-Control', 'private, no-store');
-    const nowMs = now().getTime();
-    while (redeemAttemptsAt.length && nowMs - redeemAttemptsAt[0] > 60_000) redeemAttemptsAt.shift();
-    if (redeemAttemptsAt.length >= PAIR_REDEEMS_PER_MINUTE) {
-      return reply.code(429).send({ ok: false, error: 'Too many pairing attempts. Wait a minute and try again.' });
-    }
-    redeemAttemptsAt.push(nowMs);
-    const { code } = mobilePairRedeemSchema.parse(req.body ?? {});
-    if (!deps.store.redeemPairCode(code)) {
-      return reply
-        .code(400)
-        .send({ ok: false, error: 'This pairing code does not work any more. Show a new code and try again.' });
-    }
-    return { ok: true, paired: true };
   });
 }
