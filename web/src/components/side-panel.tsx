@@ -56,7 +56,7 @@ export function SideLine({
           <span title={metaTitle} className={cn('block text-[11.5px] leading-[16px]', late ? 'text-[var(--u-urgent-ink)]' : 'text-[var(--ink-tertiary)]')}>{meta}</span>
         )}
       </span>
-      {End && <End className="mt-[2px] size-3.5 shrink-0 text-[var(--ink-muted)]" strokeWidth={1.8} aria-hidden />}
+      {End && <End data-side-end="" className="mt-[2px] size-3.5 shrink-0 text-[var(--ink-muted)]" strokeWidth={1.8} aria-hidden />}
     </span>
   );
   if (href) {

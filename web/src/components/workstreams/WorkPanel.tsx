@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { AlarmClock, ArrowRight, CalendarClock, ChevronDown, ChevronRight, Ellipsis, GitPullRequest, Inbox, MessageSquare, RefreshCw, type LucideIcon } from 'lucide-react';
+import { AlarmClock, ArrowRight, CalendarClock, ChevronDown, ChevronRight, Ellipsis, GitPullRequest, Inbox, MessageSquare, Plus, RefreshCw, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/comms/controls';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { SkeletonBone } from '@/components/LoadingSkeleton';
@@ -15,6 +15,7 @@ import { NameField, type NameFieldProps } from './NameField';
 import { FirstFew, WorkItems } from './WorkItems';
 import type { MenuPage } from './WorkMenu';
 import { PlaceMark, WorkFace } from './WorkMarks';
+import { DotsButton } from './WorkRow';
 
 export const WAIT_ICON: Record<WorkstreamWait['kind'], LucideIcon> = { review: GitPullRequest, late: AlarmClock, due: CalendarClock, answer: MessageSquare };
 /** How many places of one kind show before the rest has to be asked for. */
@@ -93,12 +94,20 @@ export interface WorkPanelProps {
   nowMs: number;
   /** Opens a question of its threads in Needs you. */
   onOpenCard?: (cardId: string) => void;
+  /** Opens the menu of one repository or project, or without one the list of those to add. Left out where nothing can be changed. */
+  onPlaceMenu?: (button: HTMLElement, placeId?: string) => void;
+  /** The repository or project whose menu is open. */
+  heldPlace?: string | null;
+  /** Whether the mouse can take a repository or project to another workstream. */
+  drags?: boolean;
   /** A page of its own on a phone: it has its own title, and the tasks stand in it, because no row unfolds there. */
   page?: boolean;
 }
 
 /** Everything about one workstream: where it stands, what waits on whom, what comes next and where it lives. */
-export function WorkPanel({ row, title, context, detail, failed, onRetry, nowMs, onOpenCard, page = false }: WorkPanelProps) {
+export function WorkPanel({
+  row, title, context, detail, failed, onRetry, nowMs, onOpenCard, onPlaceMenu, heldPlace = null, drags = false, page = false,
+}: WorkPanelProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(listRef, { axis: 'y' });
   const [everyPlace, setEveryPlace] = useState(false);
@@ -189,22 +198,29 @@ export function WorkPanel({ row, title, context, detail, failed, onRetry, nowMs,
         {places.length > 0 && (
           <SideSection title="Where it lives">
             {(everyPlace ? placesInOrder(places) : few).map((place) => (
-              <SideLine
-                key={place.id}
-                index={index++}
-                register={hover.registerItem}
-                lead={<PlaceMark kind={place.kind} />}
-                clamp={false}
-                data-work-place={place.kind}
-                text={<span className="block truncate" title={`${PLACE_TOOLS[place.kind]}: ${place.name}`}>{place.name}</span>}
-                meta={partWords(place)}
-                href={safeHttpUrl(place.url)}
-              />
+              <div key={place.id} className="work-place" data-work-place-line={place.id} data-work-held={heldPlace === place.id ? '' : undefined} draggable={drags}>
+                <SideLine
+                  index={index++}
+                  register={hover.registerItem}
+                  lead={<PlaceMark kind={place.kind} />}
+                  clamp={false}
+                  data-work-place={place.kind}
+                  text={<span className="block truncate" title={`${PLACE_TOOLS[place.kind]}: ${place.name}`}>{place.name}</span>}
+                  meta={partWords(place)}
+                  href={safeHttpUrl(place.url)}
+                />
+                {onPlaceMenu && <DotsButton name={place.name} held={heldPlace === place.id} onPress={(button) => onPlaceMenu(button, place.id)} />}
+              </div>
             ))}
             {!everyPlace && few.length < places.length && (
               <Button type="button" variant="ghost" data-show-all={places.length} className={MORE_IN_PANEL} onClick={() => setEveryPlace(true)}>{`Show all ${places.length}`}</Button>
             )}
           </SideSection>
+        )}
+        {onPlaceMenu && (
+          <div className={places.length === 0 ? 'pt-3' : undefined}>
+            <Button type="button" variant="ghost" leadingIcon={Plus} data-work-add-place aria-haspopup="menu" onClick={(event) => onPlaceMenu(event.currentTarget)}>Add a repository or project</Button>
+          </div>
         )}
       </div>
       {failed && (detail || !page) && <PanelFailed onRetry={onRetry}>{detail ? 'This is from before. It could not be read again.' : 'What waits in it could not be read.'}</PanelFailed>}

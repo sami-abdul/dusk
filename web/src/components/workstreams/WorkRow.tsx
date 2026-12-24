@@ -36,6 +36,8 @@ export interface WorkRowProps extends LineActs {
   held: boolean;
   /** Its name is being typed here. */
   naming: boolean;
+  /** Whether the mouse can take it to another group. */
+  drags: boolean;
   nowMs: number;
   registerItem: (index: number, el: HTMLElement | null) => void;
   onOpen: (id: string) => void;
@@ -67,7 +69,7 @@ export function DotsButton({ name, held, onPress }: { name: string; held: boolea
 
 /** One workstream: how it stands, where it stands, what comes next and who it waits on. */
 export const WorkRow = memo(function WorkRow({
-  hit: { row, found }, index, chosen, open: unfolded, groupName, held, naming, nowMs, registerItem, onOpen, onNear, onMenu, onNamed, children,
+  hit: { row, found }, index, chosen, open: unfolded, groupName, held, naming, drags, nowMs, registerItem, onOpen, onNear, onMenu, onNamed, children,
 }: WorkRowProps) {
   const open = unfolded === true;
   const one: Chosen = { kind: 'work', id: row.id };
@@ -106,7 +108,7 @@ export const WorkRow = memo(function WorkRow({
       aria-label={row.name}
       className="relative"
     >
-      <div ref={ref} className="work-row" {...hold} onClick={press} onMouseEnter={() => onNear(row.id)}>
+      <div ref={ref} className="work-row" draggable={drags && !naming} {...hold} onClick={press} onMouseEnter={() => onNear(row.id)}>
         <span className="work-mark">
           <StandingMark standing={row.standing} />
           <ChevronRight className="work-chevron size-[15px]" strokeWidth={1.8} aria-hidden />
