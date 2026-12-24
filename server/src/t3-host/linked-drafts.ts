@@ -47,7 +47,7 @@ export class LinkedDrafts {
     if (!thread.read || !this.keeps(environmentId)) return false;
     const { row } = thread;
     const out = (m: MessageMark) => thread.takenBack.has(m.id) || (m.runId !== null && (thread.takenBack.has(m.runId) || thread.queue.has(m.runId)));
-    const marks = thread.evidence.marks.filter((m) => m.text && !m.streaming && !out(m));
+    const marks = thread.evidence.marks.filter((m) => m.text && !out(m));
     const key = scoped(environmentId, row.id);
     const says = createHash('sha1').update(JSON.stringify([row.title, ...marks.map((m) => m.id + m.updatedAt)])).digest('base64');
     if (this.seen.get(key) === says && !this.held.delete(key)) return false;

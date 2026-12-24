@@ -10,8 +10,11 @@ The rule on `main` stays, for both ways:
 
 - Every draft block of a finished message is a row in Comms.
 - A card in the Inbox comes only with a message that asks for something. A draft whose message asks nothing stays in Comms alone. Rejected: a card for every draft, because the same thread would then fill the Inbox over the link and not through the reader.
+- Drafts for one person that ask for different things stay side by side. A newer one takes the place of an older one when it asks for the same, when the agent says to use it instead, or when the person asked for a change of the older one. The last of the three is new, for both ways: the draft that was sent back stayed next to the better one.
 
-`thread-drafts.ts` holds what was inside the reader's loop: the name of a draft, which drafts of a thread still wait, and the facts a card keeps about its draft. The reader and the link give it the same thing: the thread's messages, oldest first, and what the shared evaluator found in them. The formula of a draft's ID does not change, so stored drafts keep theirs.
+`thread-drafts.ts` holds what was inside the reader's loop: the name of a draft, which drafts of a thread still wait, the facts a card keeps about its draft, and what came after a draft. The reader and the link give it the same thing: the thread's messages, oldest first, and what the shared evaluator found in them. The formula of a draft's ID does not change, so stored drafts keep theirs.
+
+One difference stays, and it is not about drafts: a thread on a linked machine has one open question at a time, its newest, while the reader keeps older ones too (`one-kind-of-card`). When an agent writes two drafts and asks about each, the linked thread has a card for the second one, and the first waits under "Drafts" in Comms.
 
 ## Reading drafts over the link
 
@@ -21,13 +24,13 @@ The link already keeps marks of the last 200 messages of a thread, for its asks.
 
 The reader looks at threads of the last 14 days, and at older ones with something open. The link does the same, so an old thread does not fill Comms on the first connection.
 
-A thread's row is named as its card is: by T3's own ID on this computer, with the machine in front elsewhere.
+A thread's row is named as its card is: by T3's own ID on this computer, with the machine in front elsewhere. A machine can turn out to be this computer after its threads were filed under the machine's name. Those rows, and the notes sent about them, then take the name without the machine.
 
 While the history reader works, it brings this computer's drafts, and the link leaves them alone. Once the reader has failed for as long as the cards wait, the link takes over, and the reader takes them back when it reads again.
 
 ## One draft, one row
 
-The reader masks what looks like a secret, long links included, and a draft's ID is made of its words. So one draft can get two IDs. Before a draft is filed, the store is asked for a row of the same message, person and channel whose words are the same apart from masked parts. That row's ID is used. Words without a mask replace masked ones and never the other way round, so a draft read over the link can be copied with its real link. The same lookup covers a machine that turned out to be this computer after its threads were filed under the machine's name.
+The reader masks what looks like a secret, long links included, and a draft's ID is made of its words. So one draft can get two IDs. Before a draft is filed, the store is asked for a row of the same message, person and channel whose words are the same apart from masked parts. That row's ID is used. Words without a mask replace masked ones and never the other way round, so a draft read over the link can be copied with its real link.
 
 Nothing tries to get around the mask in the reader. Rejected: comparing hashes of single lines, because a short line can stand in two drafts of one message.
 
@@ -35,7 +38,7 @@ Nothing tries to get around the mask in the reader. Rejected: comparing hashes o
 
 The routes stay as they are. What they ask T3 goes one of two ways, by the thread:
 
-- The thread belongs to another machine, or to this computer while no reader works and T3's connection is there: one fresh read of the thread over the link answers all questions. It says whether T3 waits for something else, whether the note of an earlier try is there, whether the draft still stands and what came after it. The note then goes out over the same connection, under the ID of its record.
+- The thread belongs to another machine, or to this computer while no reader works and T3's connection is there: one fresh read of the thread over the link answers all questions (`thread-read.ts`). It says whether T3 waits for something else, whether the note of an earlier try is there, whether the draft still stands and what came after it. The note then goes out over the same connection, under the ID of its record. Rejected: answering from the marks in memory, because they can be older than what a person just wrote in T3.
 - Otherwise the reader answers and the note goes as before.
 
 The judgement about what came after a draft is one function with two ways to fetch the rows. When the draft's own message is older than what T3 sends of a thread, the read cannot show it. If the read reaches back past the draft, the message was removed and the answer is no. If not, everything in the read came later and is asked about.
@@ -44,7 +47,11 @@ An earlier note is found by its ID, in the messages or as the message that start
 
 The `t3` command only ever writes to this computer. A machine that cannot be reached means that nothing was sent, that the draft stays, and that Dusk says so.
 
-A note about a draft leaves the thread's question open until the agent answers, over the link as with the reader. A confirmed draft still closes its own card.
+A draft has one way to be confirmed, also from its card in the Inbox: the route for cards hands it to the one for Comms, so a press in each place is one note. The confirmation closes the draft's own card.
+
+A note about a draft leaves the thread's question open until the agent answers, over the link as with the reader. Its record names the question that waits, so a later one is not taken for it. When the agent then says that it is done with that draft, a card that holds another draft nobody answered stays, as with the reader.
+
+A machine whose sign-in allows reading but not writing still says what came after a draft. The note is refused with the words Dusk has for that.
 
 ## Machines that go
 
@@ -59,4 +66,4 @@ A linked card keeps the same four facts about its draft as a card from the reade
 ## Risks
 
 - Memory: marks keep more text. The worst case is measured and written into the tasks.
-- An answer to one of two drafts in a thread: see the tasks for how a finished note closes only its own draft.
+- T3's connection brings the newest messages of a thread, and the reader up to 500. In a long thread the link can miss an old draft that the reader has. It stays in Comms once it was filed.

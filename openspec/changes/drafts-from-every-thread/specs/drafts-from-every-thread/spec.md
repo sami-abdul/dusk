@@ -20,15 +20,19 @@ Dusk SHALL file every draft that an agent addressed to a person in a finished me
 - **THEN** nothing is filed until the message is finished
 
 ### Requirement: A draft waits as long as its thread does
-Both ways of reading SHALL decide alike which drafts still wait. A draft that the person's own message in the thread already followed SHALL NOT be filed anew, a draft SHALL leave the list once the agent says DONE after it or writes a newer one for the same person and channel, and a message of a run that was rolled back SHALL NOT count.
+Both ways of reading SHALL decide alike which drafts still wait. A draft that the person's own message in the thread already followed SHALL NOT be filed anew. A draft SHALL leave the list once the agent says DONE after it, and once a newer one for the same person and channel takes its place: one that asks for the same, one that the agent says to use instead, or the answer to a change the person asked for. Other drafts for the same person SHALL stay side by side. A message of a run that was rolled back SHALL NOT count.
 
 #### Scenario: The agent finishes
 - **WHEN** the agent writes DONE after the draft
 - **THEN** the draft leaves Comms on a linked machine as it does on this computer
 
-#### Scenario: A newer draft for the same person
-- **WHEN** the agent writes a newer draft for the same person and channel
+#### Scenario: The answer to a requested change
+- **WHEN** a person asks for a change of a draft and the agent writes a newer one for the same person and channel
 - **THEN** Comms shows the newer one alone
+
+#### Scenario: Two drafts for one person
+- **WHEN** the agent writes a draft about a photo and another about a price for the same person, and nobody asked for a change
+- **THEN** Comms shows both
 
 #### Scenario: An old thread
 - **WHEN** a linked machine is paired and one of its threads was last used a month ago
@@ -85,3 +89,7 @@ A note about a draft SHALL leave the question of its thread open until the agent
 #### Scenario: Asking for a change on a linked machine
 - **WHEN** a person asks for a change to a draft whose card is open
 - **THEN** the card stays until the agent answers, and the agent's newer draft takes its place
+
+#### Scenario: Another draft in the thread
+- **WHEN** a thread has drafts for two people, a person confirms one of them, and the agent says that it is done
+- **THEN** the other draft stays in Comms, and its card stays in the Inbox

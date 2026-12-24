@@ -92,11 +92,13 @@ for (const [where, options, threadId] of [
     });
 
     it('is changed on request, while its question stays open, until the agent writes a new one', async () => {
-      const { t3, commands, inbox, item, change, card, words, shows, waiting } = await written(options);
+      const { t3, commands, inbox, item, change, look, card, words, shows, waiting } = await written(options);
       expect(await change()).toMatchObject({ status: 200, ok: true, dispatchedMessage: CHANGE });
       expect([t3.answers(), commands()]).toEqual([[CHANGE], []]);
       await later();
       expect([card()?.status, await inbox.linked(), words()]).toEqual(['open', ['Send it'], [HELLO]]);
+      // The person can still send it as it is: nobody wrote after it but Dusk itself.
+      expect(await look()).toEqual(['clear']);
 
       t3.agent(`Here it is, ready to go out.\n\n${asks(TUESDAY, 'Send the new one')}`);
       await inbox.shows('Send the new one');

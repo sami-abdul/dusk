@@ -14,7 +14,7 @@ const SETUPS = {
 };
 export const setups = Object.keys(SETUPS);
 /** Each part has a rig of its own, so the answer comes when the longest part is done. */
-const PARTS = ['connect', 'restarts', 'stay', 'update'];
+const PARTS = ['connect', 'drafts', 'restarts', 'stay', 'update'];
 
 export const JOBS = setups.flatMap((setup) => PARTS.map((part) => ({ name: `${setup}, ${part}`, setup, args: [part, ...SETUPS[setup]].join(' ') })));
 
