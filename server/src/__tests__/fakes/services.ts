@@ -23,6 +23,8 @@ export interface FakeReply {
   body?: unknown;
   /** Sends the first half of the body only, as a dropped connection does. */
   half?: boolean;
+  /** Loses the connection after that half, so that reading the body fails. */
+  breaks?: boolean;
 }
 
 export interface FakeService {
@@ -179,7 +181,8 @@ export class FakeServices {
       const reply = (await untilAborted(service.instead?.(req), init?.signal)) ?? this.answer(req);
       init?.signal?.throwIfAborted();
       const text = JSON.stringify(reply.body ?? null);
-      return new Response(reply.half ? text.slice(0, Math.floor(text.length / 2)) : text, {
+      const half = text.slice(0, Math.floor(text.length / 2));
+      return new Response(reply.breaks ? breakingOff(half) : reply.half ? half : text, {
         status: reply.status ?? 200, headers: { 'content-type': 'application/json', ...reply.headers },
       });
     } finally {
@@ -404,6 +407,12 @@ export function serviceAt(url: URL): ServiceId | null {
   if (url.pathname.includes('/api/v4/')) return 'gitlab';
   return null;
 }
+
+/** A body whose connection is lost after `text`. */
+const breakingOff = (text: string) => new ReadableStream({
+  start: (body) => body.enqueue(new TextEncoder().encode(text)),
+  pull: (body) => body.error(new TypeError('terminated')),
+});
 
 /** Waits, and gives up like a real request when its signal is aborted. */
 function wait(ms: number, signal?: AbortSignal | null): Promise<void> {

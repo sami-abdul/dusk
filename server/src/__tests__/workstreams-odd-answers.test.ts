@@ -91,18 +91,19 @@ describe('the work items of Plane in Workstreams', () => {
   it.each([401, 403])('are not there when no project can be read, as with a key that Plane takes back with %d', async (status) => {
     await open();
     put([item(1)], [item(2)]);
-    answers('plane', inProject(1), { status });
-    bench.services.services.plane.instead = ({ url }) => (/\/projects\/project-/.test(url.pathname) ? { status } : undefined);
+    answers('plane', ({ url }) => url.pathname.includes('/projects/project-'), { status });
     expect(await page('plane')).toMatchObject({ shows: [], unavailable: ['plane'] });
     // A refused key ends the read at once. A project that refuses may be one of others.
-    expect(bench.services.services.plane.requests.filter(({ url }) => /\/work-items\//.test(url.pathname))).toHaveLength(status === 401 ? 1 : 2);
+    expect(bench.services.services.plane.requests.some(inProject(2, 'work-items'))).toBe(status === 403);
   });
 
-  it('are not asked for much longer once Plane has stopped answering', async () => {
+  it.each([['does not begin', undefined], ['breaks off in its middle', { body: { results: [] }, breaks: true }]])(
+  'are not asked for much longer once every answer of Plane %s', async (_what, reply) => {
     await open();
     put(...Array.from({ length: 9 }, (_, i) => [item(i + 1)]));
     bench.services.services.plane.instead = (req) => {
       if (inProject(1)(req) || !/\/projects\/project-/.test(req.url.pathname)) return undefined;
+      if (reply) return reply;
       throw new TypeError('fetch failed');
     };
     expect(await page('plane')).toMatchObject({ shows: [1], unavailable: ['plane'] });

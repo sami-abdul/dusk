@@ -433,7 +433,7 @@ export async function readPlane(
   let queue: Promise<unknown> = Promise.resolve();
   /** Set when the account changed under the read, or Plane stopped answering: every request still to come stops at once. */
   let halted: unknown = null;
-  function paced(url: string, route: string): Promise<Response> {
+  function paced(url: string, route: string): Promise<{ res: Response; body: unknown }> {
     const run = queue.then(async () => {
       for (let attempt = 0; ; attempt++) {
         if (halted) throw halted;
@@ -441,16 +441,20 @@ export async function readPlane(
         stopped();
         const timeout = AbortSignal.timeout(15_000);
         let res: Response;
+        let body: unknown;
         try {
           res = await request(url, {
             headers: { ...auth, Accept: 'application/json' },
             redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
           });
+          if (res.ok) body = await res.json();
         } catch (err) {
-          if (err instanceof TrackerAccessChangedError || ++unanswered >= MOST_UNANSWERED) halted = err;
+          // One that breaks off in its middle is no answer. One that is no JSON is, if a bad one.
+          const isUnanswered = !(err instanceof SyntaxError);
+          if (err instanceof TrackerAccessChangedError || (isUnanswered && ++unanswered >= MOST_UNANSWERED)) halted = err;
           throw err;
         }
-        if (res.status !== 429) return res;
+        if (res.status !== 429) return { res, body };
         await res.body?.cancel().catch(() => undefined);
         const after = retryAfterMs(res.headers.get('retry-after'), now());
         const waitMs = after ?? 1000 * 2 ** attempt;
@@ -485,7 +489,7 @@ export async function readPlane(
       url.searchParams.set('per_page', '100');
       if (next) url.searchParams.set(next[0], next[1]);
       if (options.expand) url.searchParams.set('expand', options.expand);
-      const res = await paced(url.href, route);
+      const { res, body } = await paced(url.href, route);
       if (!res.ok) {
         if (res.status === 400 && options.expand && pages === 1) return list<T>(route, { ...options, expand: undefined });
         // Without modules no workspace can claim a work item by module, so none is lost. When one
@@ -498,7 +502,7 @@ export async function readPlane(
         if (res.status === 404) throw new PlaneNotFound();
         throw new TrackerReadError('Plane unavailable', 'plane_unavailable', res.status);
       }
-      const page = await res.json() as T[] | PlanePage<T>;
+      const page = body as T[] | PlanePage<T>;
       const rows = Array.isArray(page) ? page : page?.results;
       // A page without rows is an error, so a bad reply never replaces the last good read with nothing.
       if (!Array.isArray(rows)) throw new TrackerReadError('Plane response malformed', 'plane_malformed');
