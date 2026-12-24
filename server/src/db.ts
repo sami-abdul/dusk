@@ -161,6 +161,7 @@ export interface CardStateSnapshot {
   expectedStatus?: CardStatus;
   expectedSnoozedUntil?: string | null;
   expectedResolutionNote?: string | null;
+  expectedAskMessageId?: string | null;
 }
 
 /**
@@ -1794,7 +1795,7 @@ export class Store {
 
     this.runInTransaction(() => {
       const sel = this.db.prepare(
-        'SELECT id, status, snoozed_until, resolved_at, resolution_note FROM cards WHERE id = ?'
+        'SELECT id, status, snoozed_until, resolved_at, resolution_note, ask_message_id FROM cards WHERE id = ?'
       );
       const upd = this.db.prepare(
         `UPDATE cards SET status = ?, resolved_at = ?, resolution_note = ?, snoozed_until = ?, updated_at = ? WHERE id = ?`
@@ -1807,6 +1808,7 @@ export class Store {
               snoozed_until: string | null;
               resolved_at: string | null;
               resolution_note: string | null;
+              ask_message_id: string | null;
             }
           | undefined;
         if (!existing) continue;
@@ -1819,6 +1821,8 @@ export class Store {
           expectedStatus: status,
           expectedSnoozedUntil: snoozedUntil,
           expectedResolutionNote: resolutionNote,
+          // A reopened card that gets a newer ask looks the same in all of these.
+          ...(status === 'open' && { expectedAskMessageId: existing.ask_message_id }),
         });
         upd.run(status, resolvedAt, resolutionNote, snoozedUntil, now, id);
         updatedIds.push(id);
@@ -1840,7 +1844,7 @@ export class Store {
     let restoredCount = 0;
     let skippedCount = 0;
     this.runInTransaction(() => {
-      // Lock against state-bearing columns (status, snoozed_until, resolution_note) rather than updated_at
+      // Lock against state-bearing columns (status, snoozed_until, resolution_note, the ask) rather than updated_at
       // so routine 30s background sync re-upserts do not break Undo while real status/decision changes are preserved.
       const updGuarded = this.db.prepare(
         `UPDATE cards
@@ -1848,7 +1852,8 @@ export class Store {
          WHERE id = ?
            AND (? IS NULL OR status = ?)
            AND (? = 0 OR COALESCE(snoozed_until, '') = COALESCE(?, ''))
-           AND (? = 0 OR COALESCE(resolution_note, '') = COALESCE(?, ''))`
+           AND (? = 0 OR COALESCE(resolution_note, '') = COALESCE(?, ''))
+           AND (? = 0 OR COALESCE(ask_message_id, '') = COALESCE(?, ''))`
       );
       for (const entry of deduped.values()) {
         const expStatus = entry.expectedStatus ?? null;
@@ -1856,6 +1861,7 @@ export class Store {
         const expSnooze = entry.expectedSnoozedUntil ?? null;
         const checkNote = entry.expectedResolutionNote !== undefined ? 1 : 0;
         const expNote = entry.expectedResolutionNote ?? null;
+        const checkAsk = entry.expectedAskMessageId !== undefined ? 1 : 0;
         const res = updGuarded.run(
           entry.status,
           entry.snoozedUntil ?? null,
@@ -1868,7 +1874,9 @@ export class Store {
           checkSnooze,
           expSnooze,
           checkNote,
-          expNote
+          expNote,
+          checkAsk,
+          entry.expectedAskMessageId ?? null
         );
         if (Number(res.changes) > 0) {
           restoredCount++;
