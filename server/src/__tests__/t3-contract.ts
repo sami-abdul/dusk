@@ -110,6 +110,15 @@ const threadSnapshot = z.object({
   kind: z.literal('snapshot'), snapshotSequence: count, projection: threadRead,
   historyCursor: id.nullable(), hasMoreHistory: z.boolean(), latestLocalTurnOrdinal: count.nullable(),
 });
+const isSaid = (one: { type: string }) => one.type === 'user_message' || one.type === 'assistant_message';
+/** One thing in a thread as T3's parts of it list it: something that was said, or what an agent did between that. */
+const threadThing = z.object({ item: z.object({
+  id, type: id, status: id, runId: id.nullable(), messageId: id.nullish(), createdBy: creator.nullish(), text: text.nullish(),
+  startedAt: moment.nullable(), completedAt: moment.nullable(), updatedAt: moment,
+}).refine((one) => !isSaid(one) || (one.messageId && typeof one.text === 'string' && one.startedAt), 'says which message was said, its words and when') });
+/** The newest part of a thread, and a part before it. Each names the place of the part before, or none at the beginning. */
+export const newestPart = z.object({ projection: z.object({ visibleTurnItems: z.array(threadThing) }), historyCursor: id.nullable() });
+export const partBefore = z.object({ items: z.array(threadThing), nextCursor: id.nullable() });
 /** The events this app reads, and what they carry. */
 const EVENTS: Record<string, z.ZodTypeAny> = {
   'message.updated': threadMessage, 'run.created': threadRun, 'run.updated': threadRun, 'runtime-request.updated': threadRequest,
@@ -725,6 +734,43 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
         await line.until('more after the acknowledgement', () => chunks() > held);
       }, { acknowledges: false });
     },
+  },
+  {
+    name: 'gives a conversation part by part back to its first message, each one once, and the newest ones without a gap',
+    check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
+      const { open } = t3.threads;
+      const { stream } = await follow(line, open);
+      const ids = (messages: Json[]) => messages.map((one) => one.id);
+      const before = ids((await line.value(THREAD, readOf(open))).messages);
+      const chairs = Array.from({ length: 150 }, (_, i) => `Chair ${i + 1}.`);
+      await t3.script(open, says(...chairs));
+      const sent = message(open, 'Name each of them, please.');
+      await line.value(COMMAND, sent);
+      await over(line, stream, sent.messageId);
+
+      const part = async (rest: string) => {
+        const { status, data } = await http(t3, `/api/orchestration/threads/${encodeURIComponent(open)}/${rest}`, { token: await session(t3, READ) });
+        assert.equal(status, 200, `a part of a thread is given, not ${status}: ${JSON.stringify(data).slice(0, 300)}`);
+        return data;
+      };
+      const end = fits(newestPart, await part('bounded?compactTurnItems=1&compactItemBodies=1'), 'the newest part');
+      const things = [...end.projection.visibleTurnItems];
+      let [cursor, parts] = [end.historyCursor, 1];
+      for (; cursor && parts < 50; parts++) {
+        const { items, nextCursor } = fits(partBefore, await part(`history?${new URLSearchParams({ cursor, view: 'conversation' })}`), 'a part before');
+        things.unshift(...items);
+        cursor = nextCursor;
+      }
+      assert.ok(cursor === null && parts > 1, `a long thread comes in more than one part, and has a beginning: ${parts} parts`);
+      const said = things.map(({ item }) => item).filter(isSaid);
+      assert.deepEqual(said.slice(before.length + 1).map((one) => one.text), chairs);
+      assert.deepEqual(said.map((one) => one.messageId).slice(0, before.length + 1), [...before, sent.messageId]);
+      assert.ok(said.every((one, i) => i === 0 || said[i - 1].startedAt! <= one.startedAt!), 'they stand in the order of their time');
+
+      const newest = fits(threadRead, await line.value(THREAD, { ...readOf(open), acceptPrunedOffWindowMessages: undefined }), 'the newest messages');
+      assert.ok(newest.messages.length > 1);
+      assert.deepEqual(ids(newest.messages), said.slice(-newest.messages.length).map((one) => one.messageId));
+    }),
   },
   {
     name: 'ends a stream the client interrupts, and only that one',
