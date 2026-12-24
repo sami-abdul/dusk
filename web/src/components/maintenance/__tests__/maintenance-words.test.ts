@@ -22,5 +22,5 @@ it('says why nothing can be answered now and what helps, in the words of the ser
   expect(planTrouble(plan('ready'))).toBeNull();
   expect(planTrouble(plan('none'))).toEqual({ title: 'Pick a plan first', line: 'One of your plans reads what you write here, and does it.', press: 'Pick a plan' });
   expect(planTrouble(plan('room', 'It has room again at 18:00.'))).toEqual({ title: 'Studio Max has no room now', line: 'It has room again at 18:00.', press: 'Pick another plan' });
-  expect(planTrouble(plan('away'))?.title).toBe('Studio Max cannot answer now');
+  expect(planTrouble(plan('away', 'Tidying is off.'))).toEqual({ title: 'Studio Max cannot answer now', line: 'Tidying is off.', press: 'Open Settings' });
 });

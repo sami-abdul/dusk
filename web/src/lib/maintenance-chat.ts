@@ -120,8 +120,8 @@ export const openedSince = (one: ChatState): MaintenanceAbout | null =>
 
 /** Opens the chat. What the person pressed stands in the box then, and an empty box that is opened again names what is open. */
 export function openChat(about?: MaintenanceAbout): void {
-  const { calls, text, pressed } = now();
-  set({ open: true, calls: calls + 1, news: false, pressed: about ?? (text ? pressed : null) });
+  const { open, calls, text, pressed } = now();
+  set({ open: true, calls: calls + 1, news: false, pressed: about ?? (open || text ? pressed : null) });
   toast.dismiss(NOTE);
   followChat();
 }

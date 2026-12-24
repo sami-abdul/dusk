@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The Chat Is One Press Away
-A button with a speech bubble SHALL stand in the row of "Tidy now" on every page. Where the page has no sidebar, as on a phone, it SHALL be an icon among those at the top. It SHALL give its name, "Maintenance agent", to a pointer that rests on it, to the keyboard and to a screen reader. The key A SHALL open and close the chat while no field has the focus, and Search SHALL list it. When an answer comes to words from this page while the chat is closed, the button SHALL show a dot, and a notice SHALL say in one line what came of them and lead back.
+A button with a speech bubble SHALL stand in the row of "Tidy now" on every page. Where the page has no sidebar, as on a phone, it SHALL be an icon among those at the top. It SHALL give its name, "Maintenance agent", to a pointer that rests on it, to the keyboard and to a screen reader. The key A SHALL open the chat while no field has the focus, or take the caret back into its box when it is open, and Search SHALL list it. When an answer comes to words from this page while the chat is closed, the button SHALL show a dot, and a notice SHALL say in one line what came of them and lead back.
 
 #### Scenario: Press the button
 - **WHEN** the person presses the button with the speech bubble

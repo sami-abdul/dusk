@@ -47,5 +47,8 @@ export const AGENT_STATE: Record<MaintenanceAgent['state'], { label: string; ton
 export function planTrouble({ state, name, line }: MaintenancePlan): { title: string; line: string; press: string } | null {
   if (state === 'ready') return null;
   if (state === 'none') return { title: 'Pick a plan first', line: line ?? 'One of your plans reads what you write here, and does it.', press: 'Pick a plan' };
-  return { title: state === 'room' ? `${name ?? 'Your plan'} has no room now` : `${name ?? 'Your plan'} cannot answer now`, line: line ?? 'Pick another one, or write again later.', press: 'Pick another plan' };
+  const who = name ?? 'Your plan';
+  if (state === 'room') return { title: `${who} has no room now`, line: line ?? 'Pick another one, or write again later.', press: 'Pick another plan' };
+  // It can also be that tidying is off, and then no other plan helps
+  return { title: `${who} cannot answer now`, line: line ?? 'Settings say why, and what helps.', press: 'Open Settings' };
 }

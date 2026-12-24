@@ -91,7 +91,7 @@ import { HealthStrip } from '@/components/health/HealthStrip';
 import { allGroupsLabel, areAllContextsHidden } from '@/lib/contexts-api';
 import { resolveFilter, shownGroups } from '@/lib/groups';
 import { lazyPart, loadAhead } from '@/lib/chunk-recovery';
-import { closeChat, openChat, toggleChat, useMaintenanceChat } from '@/lib/maintenance-chat';
+import { closeChat, openChat, useMaintenanceChat } from '@/lib/maintenance-chat';
 import { follow, openThread, T3State } from '@/lib/open-in-t3';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
@@ -774,7 +774,8 @@ export function App() {
       }
       if (e.key.toLowerCase() === 'a') {
         e.preventDefault();
-        if (!e.repeat) toggleChat();
+        // Open already, it takes the caret back into its box
+        if (!e.repeat) openChat();
         return;
       }
       if ((view === 'inbox' && inboxBusy) || (view === 'comms' && commsBusy)) return;

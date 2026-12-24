@@ -113,6 +113,9 @@ it('names what "Tell the maintenance agent" was pressed on, until that is sent',
 it('names what is open when it is opened again with an empty box', async () => {
   showsNow(shop);
   openChat(card);
+  // The key again while it is open only takes the caret back
+  openChat();
+  expect(aboutOf(stateForTest())).toEqual(card);
   closeChat();
   openChat();
   expect(aboutOf(stateForTest())).toEqual(shop);
