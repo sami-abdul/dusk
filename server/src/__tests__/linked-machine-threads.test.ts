@@ -1200,7 +1200,7 @@ describe('The scan in setup', () => {
 
   it.each([['unknown', 'sending'], ['healthy', 'sending'], ['offline', 'signed_out']])(
     'counts a machine whose other route is %s as %s after one route refused the pairing', (health, state) => {
-      const machines = new EnvironmentAggregator({} as RuntimeConfig, {} as EnvironmentAskStore, {} as Store);
+      const machines = new EnvironmentAggregator({} as RuntimeConfig, {} as EnvironmentAskStore, { bringDraftsBack: () => 0 } as unknown as Store);
       const routes = [{ kind: 'lan', health: 'unauthorized' }, { kind: 'tailnet', health }];
       machines.attach({ status: 'sign_in', host: { id: 'studio', name: 'Studio', enabled: true, routes } } as unknown as T3HostAdapter);
       expect(machines.threadLists()).toEqual([{ environmentId: 'studio', label: 'Studio', state, threads: [] }]);

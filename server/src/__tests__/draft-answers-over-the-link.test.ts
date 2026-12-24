@@ -168,6 +168,17 @@ for (const [where, options, threadId] of [
       await shows();
     });
 
+    it('gives way to a newer version at once when its card got an answer after a note that did not go out', async () => {
+      const { t3, inbox, confirm, card, shows } = await written(options);
+      t3.state.next = 'refused';
+      expect(await confirm()).toMatchObject({ dispatchFailedBeforeDelivery: true });
+      const said = await inbox.post(`/api/cards/${encodeURIComponent(card()!.id)}/reply`,
+        { message: 'Is Tuesday better?', markDone: false, clientRequestId: randomUUID() });
+      expect(said).toMatchObject({ status: 200, keptOpen: true });
+      t3.agent(asks(TUESDAY));
+      await shows(TUESDAY);
+    });
+
     it('closes once the time to answer about it is over, when a newer version came meanwhile', async () => {
       const { t3, inbox, item, confirm, waiting, words } = await written(options);
       t3.person('Make it Tuesday.');

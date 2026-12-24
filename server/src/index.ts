@@ -2591,6 +2591,7 @@ export async function createApp(opts?: {
           card, source, attempt, ids, earlier, words: finalMessage, leavesOpen: keptOpen, bare: finalMessage === unquotedMessage,
         });
         if (!sentAt) return reply;
+        if (draftId) store.releaseDraft(draftId);
         const shown = keptOpen ? stillShows(store.getCardById(id), card) : finish(card, unquotedMessage, sentAt);
         store.recordAudit({
           action: 't3_reply', targetType: 'card', targetId: id, summary: `Replied to ${card.threadTitle ?? card.threadId}`,
