@@ -39,7 +39,7 @@ function elsewhereText(elsewhere: FlowState['elsewhere'], offer: TidyingOffer, a
   return offer.kind === 'reading' ? picked : `${picked} Press Check again to see it here.`;
 }
 
-/** What the foot says beside the button: what tidying sends, or what happens without a pick here. */
+/** What the foot says by the button: what tidying sends, or what happens without a pick here. */
 function footText(answer: TidyingAnswer, scan: FlowState['scan']): string {
   if (answer?.kind === 'keep') return 'The plan you picked before stays.';
   if (answer?.kind !== 'later') return TIDYING_DISCLOSURE;
@@ -53,7 +53,7 @@ function footText(answer: TidyingAnswer, scan: FlowState['scan']): string {
 /**
  * Screen 4: which plan runs tidying. Every plan is listed and none is picked for the person. The
  * button stays off until one is, then names it, and pressing it is the agreement to that plan, with
- * the sentence on what tidying sends beside it. Without a plan to list, the screen says why, and the
+ * the sentence on what tidying sends above it. Without a plan to list, the screen says why, and the
  * person can go on: the inbox asks once a plan appears. A list that may be out of date says so.
  */
 export function TidyingStep({
@@ -77,6 +77,7 @@ export function TidyingStep({
   const missing = offer.kind === 'none' || offer.kind === 'unread' ? offer : null;
   const elsewhere = elsewhereText(flow.elsewhere, offer, answer);
   const label = buttonLabel(answer, reading);
+  const said = footText(answer, flow.scan);
 
   return (
     <StepLayout
@@ -130,10 +131,10 @@ export function TidyingStep({
           )}
         </div>
 
-        <div className="onb-float-foot" data-has-plan>
+        <div className="onb-float-foot" data-has-plan data-stacked={said === TIDYING_DISCLOSURE || undefined}>
           {/* What tidying sends sits by the button that agrees to it, so both are on screen when it is pressed. */}
           <p className="onb-note onb-foot-plan" data-onb-tidy-foot={answer?.kind ?? 'off'}>
-            {footText(answer, flow.scan)}
+            {said}
           </p>
           <button
             type="button"

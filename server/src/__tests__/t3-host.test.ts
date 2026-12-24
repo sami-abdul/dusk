@@ -432,7 +432,7 @@ describe('Setup preview right after pairing', () => {
       (await f.app.inject({ method: 'POST', url: '/api/onboarding/scan-preview', payload: { refresh } })).json().preview;
     const waiting = await scan(true);
     expect(waiting).toMatchObject({ source: 'live', connecting: true, totals: { userThreads: 0 } });
-    expect(waiting.notes.join(' ')).toMatch(/still sending its threads/);
+    expect(waiting.machines).toMatchObject([{ name: 'dev-laptop', threads: 0, state: 'sending' }]);
     // Nothing kept that answer: once the list arrives, a read that takes a cached answer shows the thread.
     await vi.waitFor(async () => expect(await scan(false)).toMatchObject({ source: 'live', totals: { userThreads: 1 } }), { timeout: 5000 });
     expect((await scan(false)).connecting).toBeUndefined();
@@ -450,7 +450,7 @@ describe('Setup preview right after pairing', () => {
       const preview = await scan(refresh);
       expect(preview.source, 'refresh ' + refresh).not.toBe('synthetic');
       expect(preview, 'refresh ' + refresh).toMatchObject({ t3Connected: false, clusters: [], totals: { userThreads: 0 } });
-      expect(preview.notes).toContain('dev-laptop is turned off in Connections. Turn it on to include its threads.');
+      expect(preview.machines, 'refresh ' + refresh).toMatchObject([{ name: 'dev-laptop', threads: 0, state: 'off' }]);
     }
     // The pairing stays stored.
     expect((await f.call('GET')).body.environments).toMatchObject([{ id: f.host.id, enabled: false }]);
