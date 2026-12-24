@@ -50,8 +50,11 @@ const hide = async (id = 'harbor') => {
   await press(find(view.now(), (props) => 'onAct' in props && 'menu' in props), 'onAct', { kind: 'group', id, from: 'row' }, { do: 'hide' });
   await draw();
 };
-const pressed = (event: string, more: Record<string, unknown> = { key: 'Shift' }) =>
-  act(async () => void window.dispatchEvent(Object.assign(new Event(event), more)));
+/** A press somewhere on the page, one second from now unless it says otherwise. */
+const pressed = (kind: string, more: Record<string, unknown> = { key: 'Shift' }, after = 1000) => {
+  const event = Object.defineProperty(new Event(kind), 'timeStamp', { value: performance.now() + after });
+  return act(async () => void window.dispatchEvent(Object.assign(event, more)));
+};
 /** The press in the note, which stays when the page is left. */
 const undo = async () => {
   await press({ ...vi.mocked(toast.success).mock.calls.at(-1)![1]!.action }, 'onAction');
@@ -104,13 +107,32 @@ it('goes back when the server refuses to hide the group', async () => {
   expect(filter).toBe('harbor');
 });
 
-it('goes back also when it is taken back with a key', async () => {
+it('goes back also when it is taken back with a key that is held, or with two clicks', async () => {
   await hide();
   await arrives(true);
   await pressed('keydown', { key: 'z', metaKey: true });
   expect(api.undoWorkstreams).toHaveBeenCalledWith('token');
+  await pressed('keydown', { key: 'z', metaKey: true, repeat: true });
   await arrives(false);
   expect(filter).toBe('harbor');
+
+  await hide();
+  await arrives(true);
+  await undo();
+  await pressed('pointerdown', {}, 200);
+  await arrives(false);
+  expect(filter).toBe('harbor');
+});
+
+it('goes back also when the key is pressed twice before the server has answered', async () => {
+  let answered = (_: WorkstreamsChanged) => {};
+  vi.mocked(api.changeWorkGroup).mockReturnValue(new Promise((done) => { answered = done; }));
+  await hide();
+  await pressed('keydown', { key: 'z', metaKey: true });
+  await pressed('keydown', { key: 'z', metaKey: true });
+  await act(async () => answered({ ...list, undo: 'token' }));
+  await draw();
+  expect([vi.mocked(api.undoWorkstreams).mock.calls.length, filter]).toEqual([1, 'harbor']);
 });
 
 it('stays on All when the person goes on before the server has answered', async () => {
@@ -129,6 +151,9 @@ it('stays on All when the person goes on before the server has answered', async 
   await choose('harbor');
   await hide();
   await pressed('pointerdown');
+  // Another group that is hidden and taken back meanwhile says nothing about this one
+  await hide('acme');
+  await pressed('keydown', { key: 'z', metaKey: true });
   await act(async () => refused(new Error('No answer')));
   await draw();
   expect(filter).toBe('all');

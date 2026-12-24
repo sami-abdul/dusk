@@ -143,12 +143,10 @@ export function useWorkChanges(
 
   const undo = useCallback(() => {
     const going = newest.current;
+    going?.undoing?.();
     if (going?.taken) return true;
     // One that is still on its way is taken back once it is done, and one that is refused goes away by itself
-    if (going) {
-      going.taken = true;
-      going.undoing?.();
-    }
+    if (going) going.taken = true;
     const own = going?.done ?? last.current;
     if (own) void takeBack(own);
     return own !== null;

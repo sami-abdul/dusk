@@ -5,6 +5,8 @@ import type { ContextVisibilityEntry } from '@/lib/types';
 const WAIT_MS = 10_000;
 /** What a person does. A screen reader can press a button by the click alone. */
 const PRESSES = ['pointerdown', 'keydown', 'click'];
+/** What comes this soon after a press belongs to it, such as the second click of two. */
+const SAME_PRESS_MS = 500;
 
 /**
  * Hides the group that the filter is on: the filter goes to All, and to the group again once the person takes that back or
@@ -14,7 +16,8 @@ const PRESSES = ['pointerdown', 'keydown', 'click'];
 export function useFilterBack(filter: string, contexts: readonly ContextVisibilityEntry[] = [], setFilter?: (group: string) => void) {
   /** Null once the person went to another group. */
   const hidden = useRef<string | null>(null);
-  /** The person has pressed something since they hid it, or since they took that back. */
+  /** When they hid it or took that back, and whether they have pressed anything since. */
+  const since = useRef(0);
   const pressed = useRef(false);
   const [back, setBack] = useState<string | null>(null);
   const shows = filter === 'all' && contexts.some(({ contextId, hidden: away }) => contextId === back && !away);
@@ -25,7 +28,8 @@ export function useFilterBack(filter: string, contexts: readonly ContextVisibili
   }, [filter, shows, back, setFilter]);
   // Before the page's own keys, or the one that takes it back would count as the first one after it
   useLayoutEffect(() => {
-    const press = () => {
+    const press = (event: Event) => {
+      if ((event as KeyboardEvent).repeat || event.timeStamp - since.current < SAME_PRESS_MS) return;
       pressed.current = true;
       setBack(null);
     };
@@ -39,12 +43,16 @@ export function useFilterBack(filter: string, contexts: readonly ContextVisibili
     const timer = setTimeout(() => setBack(null), WAIT_MS);
     return () => clearTimeout(timer);
   }, [back]);
+  const watch = () => {
+    [since.current, pressed.current] = [performance.now(), false];
+  };
   return {
     hide: (group: string) => {
-      [hidden.current, pressed.current] = [group, false];
+      hidden.current = group;
+      watch();
       setFilter?.('all');
     },
-    undoing: () => void (pressed.current = false),
+    undoing: watch,
     takeBack: (group: string) => {
       if (hidden.current === group && !pressed.current) setBack(group);
     },
