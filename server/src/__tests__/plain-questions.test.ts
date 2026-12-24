@@ -39,8 +39,9 @@ const tell = (t3: Machine, ...[row, messages]: [Listed, Said[]]) => { t3.hold(ro
 
 /** One run of a thread: who began it, when that was not the person, what its agent wrote in it, and how it went. */
 type Run = { by?: Partial<Said>; says?: string[]; status?: string };
+type Runs = Parameters<Machine['state']['runs']['set']>[1];
 /** A thread as T3 holds it after these runs, with a minute between all that was said. Each message names its run. */
-const ran = (id: string, title: string, ...runs: Run[]): [Listed, Said[], object[]] => {
+const ran = (id: string, title: string, ...runs: Run[]): [Listed, Said[], Runs] => {
   let minute = 0;
   const messages: Said[] = [];
   const list = runs.map(({ by = {}, says = [], status = 'completed' }, n) => {
@@ -328,7 +329,7 @@ describe('What an agent does after its question', () => {
     await open(d, 'page');
     // T3 looks at the newest steps of a thread only, and does not say what it left out.
     const [row, messages, runs] = ran('page', 'New start page', ASKED, { by: BY_ITSELF[0][1], says: ['All links work.'] });
-    const tellOf = async (now: object[], reads = t3.state.reads.length) => {
+    const tellOf = async (now: Runs, reads = t3.state.reads.length) => {
       hold(t3, [row, messages.slice(-1), now]);
       t3.send(t3.updated(row));
       await vi.waitFor(() => expect(t3.state.reads.length).toBeGreaterThan(reads));

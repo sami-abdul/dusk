@@ -275,9 +275,13 @@ export interface EnvironmentSource {
   /** The environment is unreachable, so the card may be out of date and takes no reply. */
   stale: boolean;
   linkOut: LinkOutTarget;
+  /** This computer's own T3, so the files an agent names are on this computer. */
+  thisDevice?: boolean;
   threadId?: string;
   /** The assistant message, runtime request or failed run the card answers. */
   askId?: string;
+  /** For a very long question, of which the card has only the start and the end: a hash of all its words. */
+  textHash?: string;
   /**
    * For a failed run, T3's ID of that run. Until the agent's own report on it arrives, its card has the
    * ID `<thread>/failed:<run>`, and the run's one alert may link to that.

@@ -18,6 +18,7 @@
 - [x] 2.9 A run that T3 no longer names counts as over
 - [x] 2.10 A run that fails later has its card next to the question, the same after a restart and at the first connection
 - [x] 2.11 One alert also when Dusk starts again before a machine has brought everything
+- [x] 2.12 Closes by the rules of a question with closing lines: a `DONE` only what its own run asked, an answer to another card nothing, and a card that was opened again only what the person writes then
 
 ## 3. Around it
 

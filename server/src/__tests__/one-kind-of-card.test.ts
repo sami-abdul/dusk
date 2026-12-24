@@ -1087,7 +1087,7 @@ describe('This computer, while its history reader stops and comes back', () => {
     expect((await d.board()).Open).toMatchObject({ id: card.id, status: 'open' });
   });
 
-  it('closes another machine\'s card that was opened again although its ask is closed, also when the reader just read', async () => {
+  it('keeps another machine\'s card that was opened again although its ask is closed, also when the reader just read', async () => {
     const { t3, history } = await studio(waiting('own', 'Own'));
     const attic = await anotherMachine('attic', 'Attic');
     const ask = waiting('header', 'Website header');
@@ -1103,7 +1103,9 @@ describe('This computer, while its history reader stops and comes back', () => {
     await check(d);
     await press(d, (await d.board())['Website header'], 'open');
     await d.environments.checkLocal();
-    expect((await d.board())['Website header']).toMatchObject({ status: 'done', resolutionNote: 'answered_in_t3' });
+    expect((await d.board())['Website header'].status).toBe('open');
+    expect(await d.answer('header', 'The plain one after all.')).toEqual([200, undefined]);
+    expect((await d.board())['Website header']).toMatchObject({ status: 'done', resolutionNote: 'The plain one after all.' });
   });
 
   it('keeps what the reader read of a question that T3 waits on', async () => {

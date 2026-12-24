@@ -10,6 +10,7 @@ import { buildCardChat } from '@/components/inbox/CardDetail';
 import {
   clearThreadTimelineCache,
   createThreadTimelineController,
+  LIVE_TIMELINE_POLL_MS,
   reconcileTimelinePage,
   shouldRefreshTimelineForEvent,
   type TimelineSnapshotState,
@@ -168,6 +169,32 @@ describe('Slice 2 — Web timeline SSE refresh, polling across progress updates,
     await cached.loadEarlier();
     expect(cached.getState()).toMatchObject({ messages: rows, earlier: 'none' });
     cached.dispose();
+  });
+
+  it('shows the newest messages when the ones before them did not come, and never puts them in the place of what it has', async () => {
+    const rows = ['a', 'b', 'c', 'd', 'e'].map((id) => makeMsg({ id }));
+    const fetchPage = vi.fn(async (_thread: string, limit: number, _before?: string, beforeId?: string): Promise<{ messages: ThreadMessageItem[]; more?: boolean }> => ({
+      messages: rows.filter((m) => !beforeId || m.id < beforeId).slice(-limit),
+    }));
+    const ctrl = createThreadTimelineController({ threadId: 'part', pageSize: 4, fetchPage });
+    fetchPage.mockResolvedValueOnce({ messages: rows.slice(-2), more: true });
+    await ctrl.refresh();
+    expect(ctrl.getState()).toMatchObject({ state: 'ready', error: null, earlier: 'more', messages: rows.slice(-2) });
+    await ctrl.loadEarlier();
+    expect(ctrl.getState()).toMatchObject({ earlier: 'none', messages: rows });
+
+    // After much news they come so again. What was said in between may be missing, so the person keeps what was there.
+    vi.useFakeTimers();
+    const before = [...rows];
+    rows.push(...['f', 'g', 'h'].map((id) => makeMsg({ id })));
+    for (let i = 0; i < 2; i++) fetchPage.mockResolvedValueOnce({ messages: rows.slice(-2), more: true });
+    await ctrl.refresh();
+    expect(ctrl.getState()).toMatchObject({ error: null, messages: before });
+    await vi.advanceTimersByTimeAsync(LIVE_TIMELINE_POLL_MS);
+    expect(ctrl.getState()).toMatchObject({ error: 'refresh', messages: before });
+    await vi.advanceTimersByTimeAsync(LIVE_TIMELINE_POLL_MS);
+    expect(ctrl.getState()).toMatchObject({ error: null, messages: rows });
+    ctrl.dispose();
   });
 
   it('refreshes on SSE timeline_updated / snapshot, removes deleted messages, keeps polling across multiple progress updates until run finishes, and cleans up on dispose', async () => {

@@ -79,7 +79,7 @@ const readGitLab = (signIn: SignIn) => reader('gitlab', async (generation) => {
       title, where, url, from, updatedAt,
       urgent: action === 'build_failed' || action === 'unmergeable',
     })),
-    truncated,
+    unsure: truncated,
     scope: 'gitlab.com/',
     ...(note ? { note, partial: true } : {}),
   };

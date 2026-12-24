@@ -77,7 +77,7 @@ describe('the count from what the inbox holds', () => {
 
   it('does not call a key refused because one project refused it', () => {
     const plane = (summary: string): HealthCheck => ({ ...linkedHealthCheck('plane', 'broken', summary, AT), id: 'connector:plane' });
-    expect(counted([], [], [plane('Plane partial sync failed (OPS issues HTTP 403)')])('plane')).toContain('could not read Plane');
+    expect(counted([], [], [plane('Plane sync failed (OPS issues refused)')])('plane')).toContain('could not read Plane');
     expect(counted([], [], [plane('Plane projects HTTP 401')])('plane')).toBe('refused');
   });
 
@@ -295,10 +295,10 @@ describe('a connected tool in a running app', () => {
       expect(await app.tool('linear')).toMatchObject({ status: 'connected', authMode: 'settings_file', intake: { state: 'reading' } });
       await app.sync.syncNow(false);
       expect((await app.tool('linear')).intake).toEqual({ state: 'read', line: '2 open issues are assigned to you, 1 is due' });
-      // An answer with one odd issue still brought the others.
+      // An answer with one odd issue still brought the others, and says so.
       nodes = [...nodes, { title: 'No id' }];
       await app.sync.syncNow(false);
-      expect((await app.tool('linear')).intake?.line).toBe('2 open issues are assigned to you, 1 is due');
+      expect((await app.tool('linear')).intake).toEqual({ state: 'read', line: '2 open issues are assigned to you, 1 is due. 1 open issue could not be read.' });
       status = 503;
       await app.sync.syncNow(false);
       expect((await app.tool('linear')).intake?.state).toBe('failed');

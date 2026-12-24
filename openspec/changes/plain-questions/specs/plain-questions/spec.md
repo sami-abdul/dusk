@@ -55,7 +55,9 @@ When the message says that the asked work is done and only offers more, a card f
 - **THEN** the card stands at the end of the list and no alert is sent
 
 ### Requirement: A Question Stays Until It Is Dealt With
-The newest question that an agent asked since the person last wrote in its thread SHALL stay on the list, whatever the agent does after it. A message of the person SHALL close it, a newer question of the agent SHALL take its place, and closing lines that say how the thread stands SHALL close it or take its place. `RUNNING` SHALL NOT close it. An offer SHALL NOT take the place of a question. A question that the person asks back in the Inbox SHALL NOT close it, and neither SHALL what the agent replies to that.
+The newest question that an agent asked since the person last wrote in its thread SHALL stay on the list, whatever the agent does after it. A message of the person SHALL close it, and a newer question of the agent SHALL take its place, also one with closing lines. An offer SHALL NOT take the place of a question. A question that the person asks back in the Inbox SHALL NOT close it, neither SHALL what the agent replies to that, nor an answer in the Inbox to another card of the thread.
+
+`RUNNING` SHALL NOT close it. A `DONE` SHALL close it only when the agent wrote both in one run with no message in between, as with a question that has closing lines. A `DONE` from before the machine was connected for the first time, or from before the first start with this rule, SHALL close what was asked before it.
 
 What an agent, the system or a schedule puts into the thread SHALL NOT count as a message of the person, also when T3 names the person who made the schedule as its author.
 
@@ -83,9 +85,21 @@ What an agent, the system or a schedule puts into the thread SHALL NOT count as 
 - **WHEN** the agent replies "Five euros a month. Which plan do you want, the small or the large one?"
 - **THEN** the card shows that question, and it alerts
 
-#### Scenario: Closing lines after it
-- **WHEN** the agent later ends a message with `DONE`
-- **THEN** the card closes
+#### Scenario: The agent is done with something else
+- **WHEN** a schedule or another agent starts a run in that thread, and the agent ends it with `DONE`
+- **THEN** the card stays, because nobody answered it
+
+#### Scenario: The agent is done with the run that asked
+- **WHEN** an agent asks "Monday or Tuesday? Tell me which day you want.", goes on in the same run and ends it with `DONE`
+- **THEN** there is no card
+
+#### Scenario: Closing lines that ask
+- **WHEN** the agent goes on by itself and ends a message with `NEEDS YOU` and a question
+- **THEN** that question has the card
+
+#### Scenario: Opened again
+- **WHEN** the person puts the card away and then opens it again, and the agent asks something else
+- **THEN** both cards are open, until the person answers them
 
 #### Scenario: T3 leaves the question out
 - **WHEN** the agent works so long after its question that what T3 sends of the thread does not hold the question any more
@@ -129,7 +143,11 @@ A run that fails after the question is a stop of its own. Its card SHALL stand n
 
 #### Scenario: A run fails later
 - **WHEN** an agent asks and stops, and a run that a schedule began in its thread fails
-- **THEN** the question and the failed run both have a card, also after Dusk started again, and both close when the person writes in that thread
+- **THEN** the question and the failed run both have a card, also after Dusk started again, and both close when the person writes in that thread in T3
+
+#### Scenario: Only the failed run is answered
+- **WHEN** the person answers the card of that failed run in the Inbox
+- **THEN** that card closes, and the question stays
 
 #### Scenario: T3 asks the same with its form
 - **WHEN** an agent writes a question, asks it with T3's form in the same run, and goes on once the person has answered the form
