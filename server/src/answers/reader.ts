@@ -88,6 +88,8 @@ export interface Beside {
   pressed: Readonly<Record<number, string | null>>;
   /** The words may move an item although it has an answer. So the card waits for them, and they are read for each item. */
   mayMove: boolean;
+  /** The person typed a move on one of the items itself. Its day can stand in the line below, and behind the number of the item nothing else tells that. */
+  movesOne?: boolean;
 }
 
 /** Words that Dusk sends for a card. */
@@ -134,7 +136,8 @@ const HELD: Verdict = { settled: 'again', words: '' };
 /** The words that move something, as the card says them when it stays open for them. */
 const whyKept = (text: string) => safeWords(beginning(movingWords(ownWords(text)), 300));
 /** Whether a message may move something. Below the lines of the buttons that went out with them, the words do not begin the message any more. */
-const mayMoveSome = (text: string, beside: Pick<Beside, 'mayMove'> | null | undefined) => beside?.mayMove === true || movesAway(ownWords(text));
+const mayMoveSome = (text: string, beside: Pick<Beside, 'mayMove' | 'movesOne'> | null | undefined) =>
+  beside?.mayMove === true || beside?.movesOne === true || movesAway(ownWords(text));
 /** What a message says of an item when it moves something of the ask and nobody can tell what. */
 const asKept = (text: string, verdict = UNSAID): Verdict => ({ ...verdict, words: verdict.words || whyKept(text), keeps: true });
 
@@ -176,7 +179,7 @@ interface Going {
   isForIt?: true;
   asks: Map<string, OpenAsk>;
   /** What the person pressed in the same message, by the marks of the items. */
-  beside: { toRead: ReadonlySet<string>; pressed: ReadonlyMap<string, string | null>; mayMove: boolean } | null;
+  beside: { toRead: ReadonlySet<string>; pressed: ReadonlyMap<string, string | null> } & Pick<Beside, 'mayMove' | 'movesOne'> | null;
   /** Once all of its card is answered, that is open for these words alone, and closes when they move nothing. */
   isWaitedFor: boolean;
   numbered: Numbered | null;
@@ -341,13 +344,15 @@ export class AnswerReader {
   keptBy(card: Pick<InboxCard, 'status' | 'threadId' | 'askMessageId' | 'items' | 'metadata' | 'summary' | 'recommendedDefault'>): { messageId: string; quote: string } | undefined {
     const { threadId, askMessageId } = card;
     if (card.status !== 'open' || !threadId || !askMessageId || !this.readings.hasAny(threadId) || this.readingOf(card)) return undefined;
-    const { items: answers } = extractDecisionProgress(card);
+    const { items: answers, moved } = extractDecisionProgress(card);
     const all = itemsOf(card);
     const open = all.filter(({ index }) => !answers[index]);
+    /** Whether the item got its day from these words or from later ones. */
+    const hasDay = (index: number, writtenAt: string) => Date.parse(moved?.[index]?.movedAt ?? '') >= Date.parse(writtenAt);
     const last = this.readings.ofAsk(threadId, askMessageId).filter(({ state }) => state === 'read' || state === 'going')
       .sort((a, b) => Date.parse(b.writtenAt) - Date.parse(a.writtenAt));
-    for (const { messageId, items } of last) {
-      const by = (open.length ? open : all).map(({ mark }) => items[mark])
+    for (const { messageId, items, writtenAt } of last) {
+      const by = (open.length ? open : all).filter(({ index }) => !hasDay(index, writtenAt)).map(({ mark }) => items[mark])
         .find((verdict) => verdict?.words && isPutOffBy(verdict) && !(verdict.day && card.items.length));
       if (by) return { messageId, quote: by.words };
     }
@@ -607,10 +612,13 @@ export class AnswerReader {
     // What was pressed in the same message has its time.
     const isBeside = Object.values(revisions).includes(reading.writtenAt);
     const isTypedOn = (index: number) => revisions[index] === reading.writtenAt && !held?.[index];
-    const isAnswer = only !== undefined && !others.length && reading.items[only.mark]?.settled === 'unsure' && card.kind !== 'auth_grant' &&
-      (!isBeside || isTypedOn(only.index)) && lineThatMovesIt(text) === null && !this.deps.asksBack(card, text);
+    const its = only && reading.items[only.mark];
+    // A line with the number of the item is about that one, whatever was pressed beside it. Without a plan nobody has read it.
+    const isItsLine = its?.settled === 'moved' && !its.day && !this.isReadable(card);
+    const isAnswer = only !== undefined && !others.length && (isItsLine || (its?.settled === 'unsure' && (!isBeside || isTypedOn(only.index)))) &&
+      card.kind !== 'auth_grant' && lineThatMovesIt(text) === null && !this.deps.asksBack(card, isItsLine ? its.words : text);
     const closes = !only || isAnswer;
-    const words = keptWords(text);
+    const words = isItsLine ? its.words : keptWords(text);
     this.readings.put({ ...without({ ...reading, state: 'read' }, () => true),
       ...(closes ? { items: Object.fromEntries(marksOf(card).map((mark) => [mark, isAnswer && mark === only.mark ? { settled: 'yes' as const, words } : NOTHING])) } : {}) });
     if (closes) {
@@ -926,7 +934,7 @@ export class AnswerReader {
       threadId, messageId, text, wordsHash: hashOf(text), writtenAt: at, sentAt: at, since: new Date().toISOString(), ask, after, isForIt,
       asks: new Map([ask, ...(also ? [also] : [])].map((each) => [each.askMessageId!, each])),
       beside: beside && {
-        mayMove: beside.mayMove, toRead: new Set(items.filter(({ index }) => beside.toRead.includes(index)).map(({ mark }) => mark)),
+        mayMove: beside.mayMove, movesOne: beside.movesOne, toRead: new Set(items.filter(({ index }) => beside.toRead.includes(index)).map(({ mark }) => mark)),
         pressed: new Map(items.filter(({ index }) => index in beside.pressed).map(({ index, mark }) => [mark, beside.pressed[index]])),
       },
       // Dusk can have stopped while a plan read them. What was pressed beside them is on the card then.
@@ -1236,7 +1244,8 @@ export class AnswerReader {
     const isNewer = ({ index, mark }: AskItem) => !items[index] || one.beside?.pressed.has(mark) ||
       // A press that waited for a connection counts from when they pressed, as in the question to the plan.
       Date.parse(revisions[index] ?? items[index].answeredAt) <= Date.parse(one.writtenAt);
-    const again = all.filter((item) => said[item.mark]?.settled === 'again' || (said[item.mark]?.settled === 'moved' && isNewer(item)));
+    const isTakenBack = (item: AskItem) => said[item.mark]?.settled === 'again' && (items[item.index]?.by === 'words' || isNewer(item));
+    const again = all.filter((item) => isTakenBack(item) || (said[item.mark]?.settled === 'moved' && isNewer(item)));
     if (!isByRule && card.status !== 'open' && card.status !== 'snoozed') {
       if (!again.length || !isClosedByWords(card)) return;
       this.reopen(card, again, one.writtenAt);

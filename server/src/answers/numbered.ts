@@ -121,12 +121,15 @@ export function withTypedAnswers<Payload extends DecisionRequestPayload>(card: I
   // One that the person puts on Hold, or wants to do first, can get its day from words that move something.
   const waits = movesAway(note) ? pressed.filter(({ choice, awaitOperator }) => choice === 'hold' || awaitOperator).map(({ index }) => index) : [];
   // "Move it to Tuesday" is about what was put off in the same message, or about the only item there is. "Both" can be about others too.
-  const line = isMove ? lineThatMovesIt(note) : null;
-  const movesIt = line !== null && (card.items.length === 1 || (waits.length > 0 && !MOVES_SEVERAL.test(line)));
+  const isOnlyIt = (line: string | null) => line !== null && !MOVES_SEVERAL.test(line);
+  const movesIt = isMove && lineThatMovesIt(note) !== null &&
+    (card.items.length === 1 || (waits.length > 0 && note.split(/\r?\n/).filter(movesAway).every((line) => isOnlyIt(lineThatMovesIt(line)))));
   const moved = pressed.filter((one) => movesItem(wordsOn(one)) || (movesIt && card.items.length === 1)).map(({ index }) => index);
   const isOver = new Set([...indices, ...pressed.map(({ index }) => index).filter((index) => !moved.includes(index) && !waits.includes(index))]);
   const open = card.items.map((_, index) => index).filter((index) => !isOver.has(index));
-  const mayMove = (isMove && !movesIt) || pressed.some((one) => movesAway(wordsOn(one)) && !moved.includes(one.index));
+  // A line with its number can move an item that was answered before.
+  const mayMove = (isMove && !movesIt) || pressed.some((one) => movesAway(wordsOn(one)) && !moved.includes(one.index)) ||
+    [...said?.moved.keys() ?? []].some((index) => answered[index]);
   const isRead = moved.length > 0 || mayMove || (said ? !said.isWhole : note !== '' && open.some((index) => !answered[index]));
   return {
     ...payload, typed: indices, moved, toRead: isRead ? open : [], mayMove: mayMove && (isOver.size > 0 || open.some((index) => answered[index])),

@@ -3352,12 +3352,15 @@ export async function createApp(opts?: {
         const answered = composed.nextAnsweredDecisions.items;
         words = answers.begin(card, composed.message, new Date(pressMs).toISOString(), {
           // Without a plan the button has answered the only item.
-          closes: body.mayMove && card.items.length === 1,
+          closes: body.mayMove && body.markDone !== false && card.items.length === 1,
           close: (messageId, at) => {
             store.replyLeavesOpen(card.threadId!, messageId, null);
             finish(card, note, at);
           },
-        }, { toRead: body.toRead ?? [], mayMove: body.mayMove, pressed: Object.fromEntries(body.decisions.map(({ index }) => [index, answered[index]?.text ?? null])) });
+        }, {
+          toRead: body.toRead ?? [], mayMove: body.mayMove, movesOne: (body.moved?.length ?? 0) > 0,
+          pressed: Object.fromEntries(body.decisions.map(({ index }) => [index, answered[index]?.text ?? null])),
+        });
       }
       if (source && !arrived) {
         const { words: message, bare, alike } = linkedAnswer(card, composed.message, body.decisions.map(({ index }) => index));

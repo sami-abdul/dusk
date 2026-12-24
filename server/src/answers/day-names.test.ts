@@ -15,6 +15,7 @@ it.each<[string, string, string?]>([
   ['Lo demás mañana.', '2026-12-25'], ['lo demas manana', '2026-12-25'], ['en dos días', '2026-12-26'], ['après-demain', '2026-12-26'], ['la semaine prochaine', '2026-12-28'], ['aujourd’hui à 17h', '2026-12-24', '17:00'],
   ['w sobotę', '2026-12-26'], ['i morgon', '2026-12-25'], ['pazartesi', '2026-12-28'], ['kal', '2026-12-25'],
   ['za trzy dni', '2026-12-27'], ['üç gün sonra', '2026-12-27'], ['om en uge', '2026-12-31'], ['en un mes', '2027-01-24'],
+  ['passa para sexta', '2027-01-01'], ['na terça', '2026-12-29'],
 ])('finds the day that "%s" names: %s', (words, day, time) => {
   expect(names(words, day, time)).toBe(true);
 });
@@ -27,6 +28,7 @@ it.each<[string, string, string?]>([
   ['später', '2026-12-25'], ['plus tard', '2026-12-25'], ['luego', '2026-12-25'],
   // They name another one, or no time.
   ['Move to Tuesday', '2026-12-30'], ['on Tuesday next week', '2026-12-30'], ['nächste Woche am Dienstag', '2026-12-30'], ['tomorrow', '2026-12-28'], ['tonight', '2026-12-24', '20:00'],
+  ['Move to 31 Dec.', '2026-12-30'], ['December 31st', '2026-12-30'], ['am 4. Januar', '2027-01-05'], ['a segunda parte depois', '2026-12-28'],
 ])('finds none in "%s": %s', (words, day, time) => {
   expect(names(words, day, time)).toBe(false);
 });
@@ -38,5 +40,5 @@ it('tells the number of the item from a day with the same number', () => {
 });
 
 it('leaves the day to the plan where the letters are no Latin ones', () => {
-  expect([names('завтра', '2026-12-25'), names('明天', '2026-12-25')]).toEqual([true, true]);
+  expect([names('завтра', '2026-12-25'), names('明天', '2026-12-25'), names('перенеси demo на завтра', '2026-12-25')]).toEqual([true, true, true]);
 });

@@ -15,6 +15,9 @@ const SHORT_SPAN: Partial<Record<string, string>> = {
   nl: 'over een dag', es: 'un mes|mes que', pt: 'um mes|mes que', sv: 'om en dag', da: 'om en dag|en uge', nb: 'om en dag|en uke',
   pl: 'dni', cs: 'dny|dni', sk: 'dni', sl: 'dni', hu: 'nap mulva', tr: 'gun sonra|gun icinde',
 };
+/** What stands before a weekday in Portuguese when people leave out its "-feira". By itself most of them are the number of something. */
+const BEFORE_WEEKDAY = ['na', 'nesta', 'esta', 'para', 'ate', 'proxima'];
+const withoutFeira = (weekday: string) => (weekday.endsWith('-feira') ? BEFORE_WEEKDAY.map((word) => `|${word} ${weekday.slice(0, -6)}`).join('') : '');
 /** They speak of days and name none. */
 const NO_DAY = / (?:some|one|any|an?other|other|these) days?(?= )/g;
 
@@ -50,7 +53,7 @@ function read(language: string): Names {
   const isEnglish = language === 'en';
   const short = (names: readonly string[], index: number) => (isEnglish ? `|${names[index].replaceAll(' ', '|')}` : '');
   return {
-    weekday: listOf(7, (index) => part('weekday', 0, 4 + index) + short(SHORT.weekday, index)),
+    weekday: listOf(7, (index) => part('weekday', 0, 4 + index) + withoutFeira(part('weekday', 0, 4 + index)) + short(SHORT.weekday, index)),
     month: listOf(12, (index) => part('month', index, 4) + short(SHORT.month, index)),
     // Some languages say "the coming tomorrow", and people only the last word.
     ahead: listOf(3, (index) => `${near.format(index, 'day')}|${near.format(index, 'day').split(' ').at(-1)!}${short(SHORT.ahead, index)}`),
@@ -61,19 +64,23 @@ function read(language: string): Names {
 
 /** A short name has to stand alone. Behind a longer one there can be more, and its last vowel can change: "sobota", "w sobotę". */
 const holds = (text: string, names: readonly string[], short = 4) => names.some((name) =>
-  text.includes(name.length > short ? ` ${name.length > short + 1 ? name.replace(/[aeiouy]$/, '') : name}` : ` ${name} `));
+  text.includes(name.length > short ? ` ${stemOf(name, short)}` : ` ${name} `));
+const stemOf = (name: string, short = 4) => (name.length > short + 1 ? name.replace(/[aeiouy]$/, '') : name);
 
 const lettersOf = (word: string) => word[0] + [...new Set(word)].sort().join('');
 /** "Wendesday" and "tommorow" have the letters of the right word, in another order or number. */
 const isMistyped = (text: string, names: readonly string[]) => text.split(' ').some((word) => word.length > 5 && names.some((name) => name.length > 5 && lettersOf(name) === lettersOf(word)));
 
+/** Whether the month stands beside the number of a day, as in "31 Dec". */
+const isInDate = (text: string, month: readonly string[]) => month.some((name) =>
+  new RegExp(` \\d{1,2}(?:st|nd|rd|th)? (?:(?:of|de) )?${stemOf(name)}| ${stemOf(name)}[a-z]* \\d{1,2}(?:st|nd|rd|th)? `).test(text));
+
 /**
  * Whether the words of a person name this day: its weekday, its month, its number, how far away it is, or the time when it is near.
- * A plan can give any day for "later", and one that nobody named is made up. In other letters than Latin ones the plan has the say.
- * `number` is the one of the item, which can stand before the words.
+ * A plan can give any day for "later", and one that nobody named is made up. Where other letters than Latin ones are among them, the
+ * plan has the say. `number` is the one of the item, which can stand before the words.
  */
 export function namesThisDay(words: string, { day, time }: { day: string; time: string | null }, writtenAt: string, number: number): boolean {
-  if (/\p{L}/u.test(words) && !/\p{Script=Latin}/u.test(words)) return true;
   // "5." is the number of the item, and "5th" is a day.
   const text = plain(words.replace(new RegExp(`^\\W{0,3}${number}(?:[.,):-](?!\\d)|(?=\\s|$))`), ' ')).replace(NO_DAY, ' ');
   const date = new Date(`${day}T12:00:00Z`);
@@ -85,11 +92,14 @@ export function namesThisDay(words: string, { day, time }: { day: string; time: 
     const names = namesIn(language);
     const [weekday, month] = [names.weekday[date.getUTCDay()], names.month[date.getUTCMonth()]];
     // "The day after tomorrow" has the word for tomorrow in it.
-    const near = [...month, ...names.ahead[ahead] ?? [], ...(ahead === 2 ? names.ahead[1] : [])];
-    if (holds(text, weekday, 3) || holds(text, near) || (language === 'en' && isMistyped(text, [...weekday, ...near]))) return true;
+    const near = [...names.ahead[ahead] ?? [], ...(ahead === 2 ? names.ahead[1] : [])];
+    if (holds(text, weekday, 3) || holds(text, near)) return true;
+    // Its own number is not there, so "31 Dec" is another day of the same month.
+    if (holds(text, month)) return !isInDate(text, month);
+    if (language === 'en' && isMistyped(text, [...weekday, ...near, ...month])) return true;
     // "Tuesday next week" is no Wednesday.
     if (names.weekday.some(([inFull]) => holds(text, [inFull], 3))) return false;
     if (holds(text, names.span)) return true;
   }
-  return false;
+  return /(?!\p{Script=Latin})\p{L}/u.test(words);
 }
