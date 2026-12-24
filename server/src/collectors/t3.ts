@@ -6022,8 +6022,8 @@ export async function checkLiveT3ThreadAskState(
   // and the newest 120 rows so we never miss an intervening answer, replacement, DONE, or
   // cancellation. If the intervening gap is too large to cover completely, fail closed.
   let fetchedOlderTargetAsk = false;
-  if (!chronological.some((m) => m.message_id === askMessageId) && isMessageId(askMessageId)) {
-    const escAsk = askMessageId.replace(/'/g, "''");
+  const quotedAskId = sqlId(askMessageId);
+  if (quotedAskId && !chronological.some((m) => m.message_id === askMessageId)) {
     const selectCols = `SELECT
         m.message_id,
         m.role,
@@ -6044,7 +6044,7 @@ export async function checkLiveT3ThreadAskState(
       config,
       `${selectCols}
       WHERE m.thread_id = '${esc}'
-        AND m.message_id = '${escAsk}'
+        AND m.message_id = ${quotedAskId}
       LIMIT 1`
     );
     if (targetRes.error) return { status: 'unavailable' };
@@ -6178,6 +6178,7 @@ export async function checkLiveT3ThreadAskState(
     queue_position: number | string | null;
     queue_held: number | boolean | null;
   }> = [];
+  // One part of each goes into a query together, so each has room for half of it.
   const msgChunks = idsPerQuery(msgIdsInScope, 2);
   const runChunks = idsPerQuery(runIdsInScope, 2);
   for (let chunkIdx = 0; chunkIdx < Math.max(msgChunks.length, runChunks.length); chunkIdx++) {
@@ -6213,6 +6214,22 @@ export async function checkLiveT3ThreadAskState(
     if (runsRes.error && !isMissingSchemaStderr(runsRes.stderr)) return { status: 'unavailable' };
     if (runsRes.error && isMissingSchemaStderr(runsRes.stderr)) break;
     runsRows.push(...runsRes.rows);
+  }
+
+  // Looking that far back takes several starts of the reader. What came meanwhile may have dealt with the question.
+  if (fetchedOlderTargetAsk) {
+    const { created_at, message_id } = chronological.at(-1)!;
+    const [at, id] = [sqlId(created_at), sqlId(message_id)];
+    const { rows } = await runT3Sql<{ waits: number }>(
+      config,
+      `SELECT 1 AS waits FROM orchestration_v2_projection_threads t
+      WHERE t.thread_id = '${esc}' AND t.archived_at IS NULL AND t.deleted_at IS NULL AND NOT ${SETTLED_THREAD_SQL}
+        AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_messages m WHERE m.thread_id = t.thread_id
+          AND (m.created_at > ${at} OR (m.created_at = ${at} AND m.message_id > ${id}))
+          AND (m.role = 'user' OR ${ASK_MARKERS.map((glob) => `m.payload_json GLOB '${glob}'`).join(' OR ')}))`,
+      1
+    );
+    if (rows[0]?.waits !== 1) return { status: 'unavailable' };
   }
 
   const tiByMsgId = new Map<string, (typeof tiRows)[number]>();
@@ -6302,11 +6319,8 @@ export async function checkLiveT3ThreadAskState(
     });
   }
 
-  const dispatches = matchDispatchedReplies(
-    activeMessages,
-    storedDispatches,
-    !fetchedOlderTargetAsk && activeMessages.length < 120
-  );
+  const olderLeftOut = fetchedOlderTargetAsk || msgRes.rows.length >= 120;
+  const dispatches = matchDispatchedReplies(activeMessages, storedDispatches, olderLeftOut);
   const evalRes = await evaluateT3ThreadAsksAsync({
     threadId,
     threadTitle: threadRow.title ?? threadId,

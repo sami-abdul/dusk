@@ -129,6 +129,10 @@ An answer to an open question SHALL go out also when its agent wrote up to 3,000
 - **WHEN** a person answers a question after which its agent wrote more than 120 messages, and T3's IDs hold `%3A` and run to hundreds of characters
 - **THEN** the answer reaches the agent
 
+#### Scenario: Somebody else is faster
+- **WHEN** a person answers an older question in T3, or closes its thread there, while Dusk still looks for the question
+- **THEN** no answer goes out from Dusk, and the person is told that nothing was sent
+
 ### Requirement: Limits On What Is Kept
 Rows, logs, media and backups that Dusk writes SHALL have a limit by age or number and SHALL be cleaned without a person asking. Open cards, unsent drafts, settings and what tells Dusk's own messages apart SHALL NOT be cleaned.
 

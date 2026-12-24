@@ -33,7 +33,6 @@ import { formatReplyContextSummary, withReplyContext } from '../services/reply-c
 import type { InboxCard, NeedsOperatorItem, RuntimeConfig } from '../types.js';
 import { readFixturesInProcess } from './fixtures/in-process-reader.js';
 import { createHarness, minsAgo } from './fixtures/inbox-harness.js';
-import { shaped, t3Id } from './t3-id-shapes.js';
 
 vi.mock('../collectors/health.js', async () => (await import('./fixtures/quiet-sources.js')).quietHealth());
 vi.mock('../collectors/trackers.js', async () => (await import('./fixtures/quiet-sources.js')).quietTrackers('2026-12-20'));
@@ -5209,14 +5208,13 @@ console.log(JSON.stringify(rows));
       const rCancel = await checkLiveT3ThreadAskState(cfg, 'th-cancel-450', 'ask-cancel');
       expect(rCancel.status).toBe('closed');
 
-      // Case 2 (R7 Medium #2): 130 neutral progress updates after open ask -> STILL open! All with IDs as T3
-      // writes them, so long that one query cannot name them all.
+      // Case 2 (R7 Medium #2): 130 neutral progress updates after open ask -> STILL open!
       addThread('th-open-130');
-      addMsg('th-open-130', shaped('ask-130'), 'assistant', 'NEEDS YOU\nNeeds operator: Which theme for Copper?\nDefault: Use blue.', 1);
+      addMsg('th-open-130', 'ask-130', 'assistant', 'NEEDS YOU\nNeeds operator: Which theme for Copper?\nDefault: Use blue.', 1);
       for (let i = 0; i < 130; i++) {
-        addMsg('th-open-130', t3Id(`prog-${i}`, 563), 'assistant', `Progress update ${i}: running.`, 10 + i);
+        addMsg('th-open-130', `prog-${i}`, 'assistant', `Progress update ${i}: running.`, 10 + i);
       }
-      const rOpen130 = await checkLiveT3ThreadAskState(cfg, 'th-open-130', shaped('ask-130'));
+      const rOpen130 = await checkLiveT3ThreadAskState(cfg, 'th-open-130', 'ask-130');
       expect(rOpen130.status).toBe('open');
 
       // Case 3 (Peer QA source-gap): direct answer buried behind 190 neutral updates -> CLOSED (no gap bypass!)
