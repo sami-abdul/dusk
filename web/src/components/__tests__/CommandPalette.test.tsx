@@ -2,14 +2,17 @@ import { act, Children, isValidElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommandPalette } from '@/components/CommandPalette';
-import type { DashboardSnapshot } from '@/lib/types';
+import { cardOfThread, cardText } from '@/lib/card-search';
+import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 
 const site = { id: 'p-site', title: 'Northwind site', workspace: 'work', defaultProvider: null, defaultModel: null };
 const nothing = () => {};
 
-type Props = Record<string, unknown> & { children?: ReactNode; item?: { id: string; label: string; sublabel: string } };
+type Props = Record<string, unknown> & { children?: ReactNode; item?: { id: string; group: string; label: string; sublabel: string; onSelect: () => void } };
 let root: Root;
 let tree: ReactNode;
+/** What the window does with a key. */
+let press: (key: Partial<KeyboardEvent>) => void;
 
 const inside = (node: ReactNode): Props[] =>
   Children.toArray(node).filter(isValidElement<Props>).flatMap(({ props }) => [props, ...inside(props.children)]);
@@ -19,15 +22,21 @@ const typeWords = (value: string) => act(async () => {
   (inside(tree).find((props) => props.role === 'combobox')!.onChange as (e: object) => void)({ target: { value } });
 });
 
-async function open(projects: DashboardSnapshot['projects'], threads: string[] = []) {
+const onSelectCard = vi.fn();
+const card = (id: string, status: InboxCard['status'], more: Partial<InboxCard> = {}) => ({
+  id, status, workspace: 'work', kind: 'decision', title: id, summary: id, body: '', items: [], metadata: {}, priority: 'normal', dueAt: null,
+  sender: null, threadId: null, threadTitle: null, askMessageId: null, updatedAt: '2026-12-24T09:00:00.000Z', ...more,
+}) as unknown as InboxCard;
+
+async function open(projects: DashboardSnapshot['projects'], threads: string[] = [], more: Partial<DashboardSnapshot> = {}) {
   const snapshot = {
     workspaces: [{ id: 'work', label: 'Work' }],
     workstreams: threads.map((title) => ({ id: title, title, workspace: 'work' })),
-    projects, cards: [], comms: [], health: [], trackers: [], recentAudit: [],
+    projects, cards: [], comms: [], health: [], trackers: [], recentAudit: [], ...more,
   } as unknown as DashboardSnapshot;
   function Harness() {
     tree = CommandPalette({
-      open: true, snapshot, onClose: nothing, onNavigate: nothing, onSelectCard: nothing, onSelectComms: nothing,
+      open: true, snapshot, onClose: nothing, onNavigate: nothing, onSelectCard, onSelectComms: nothing,
       onSyncNow: nothing, onOpenActivity: nothing, onNewWorkstream: nothing,
     });
     return null;
@@ -37,7 +46,9 @@ async function open(projects: DashboardSnapshot['projects'], threads: string[] =
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('window', { HTMLIFrameElement: class {}, addEventListener: nothing, removeEventListener: nothing });
+  vi.stubGlobal('window', {
+    HTMLIFrameElement: class {}, removeEventListener: nothing, addEventListener: (_: string, run: typeof press) => { press = run; },
+  });
   root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
 });
 afterEach(async () => {
@@ -121,5 +132,74 @@ describe('the command palette', () => {
     await open([]);
     await typeWords('issues');
     expect(shown().nav_workstreams.sublabel).toBe('Browse issues from your trackers and pull request reviews');
+  });
+
+  it('finds snoozed and closed cards once words are typed, says where they are, and opens them', async () => {
+    const cards = [
+      card('Round the tax up?', 'open'), card('Pay the tax bill', 'snoozed'), card('Tax rounding', 'done'), card('Old tax note', 'hidden'),
+    ];
+    await open([], [], { cards });
+    expect(Object.values(shown()).map(({ group }) => group)).toEqual(['Action', 'Action', 'Navigation', 'Needs you']);
+    await typeWords('tax');
+    expect(Object.values(shown()).map(({ label, group }) => [label, group])).toEqual([
+      ['Round the tax up?', 'Needs you'], ['Pay the tax bill', 'Later'], ['Tax rounding', 'Closed'], ['Old tax note', 'Closed'],
+    ]);
+    shown()['Tax rounding'].onSelect();
+    expect(onSelectCard).toHaveBeenLastCalledWith('Tax rounding');
+  });
+
+  it('keeps room for a closed card, a thread and a message when many open cards match, those with the word in their name first', async () => {
+    const cards = [
+      ...Array.from({ length: 30 }, (_, i) => card(`Open ${i}`, 'open', { body: 'The invoice of January' })),
+      card('Name the page', 'done', { body: 'Under the invoice' }), card('Order paper', 'done', { body: 'Under the invoice' }),
+      card('Send the invoice', 'done'),
+    ];
+    const comms = [{ id: 'mail', contact: 'Dana Reyes', preview: 'The invoice', channel: 'mail', workspace: 'work', state: 'open' }];
+    await open([], ['Invoice of March', 'Invoice of April', 'Invoice of May'], { cards, comms: comms as unknown as DashboardSnapshot['comms'] });
+    await typeWords('invoice');
+    const ids = Object.keys(shown());
+    expect(ids).toHaveLength(14);
+    expect(ids.slice(-5)).toEqual(['Invoice of March', 'Invoice of April', 'mail', 'Send the invoice', 'Name the page']);
+  });
+
+  it('says how a thread stands in words', async () => {
+    await open([], [], { workstreams: [{
+      id: 'w', title: 'Tax rounding', workspace: 'work', status: 'waiting_others', activeProvider: 'claude-studio', environmentName: 'Studio',
+      lastActivityAt: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+    }] as unknown as DashboardSnapshot['workstreams'] });
+    await typeWords('tax');
+    expect(shown().w.sublabel).toBe('Studio · Waiting on others · 2h ago');
+  });
+
+  it('opens the first hit with Enter, but not with the Enter that ends a word in an input method', async () => {
+    onSelectCard.mockClear();
+    await open([], [], { cards: [card('Tax rounding', 'done')] });
+    await typeWords('tax');
+    vi.stubGlobal('document', { activeElement: null });
+    const enter = { key: 'Enter', preventDefault: nothing };
+    press({ ...enter, isComposing: true });
+    expect(onSelectCard).not.toHaveBeenCalled();
+    press(enter);
+    expect(onSelectCard).toHaveBeenCalledWith('Tax rounding');
+  });
+});
+
+describe('what a card is found by', () => {
+  it('is what it says, who asks, its machine, and the issues it is about', () => {
+    const issue = { id: 'i1', issueKey: 'PAY-42', title: 'Retry the payment' } as DashboardSnapshot['trackers'][number];
+    const text = cardText(card('Tax rounding', 'done', {
+      body: 'Up or down?', sender: 'Dana Reyes', threadTitle: 'Checkout', items: [{ ask: 'Which way?', defaultAction: '', reversible: true, deadlinePkt: null }],
+      metadata: { environment: { environmentName: 'Studio' }, trackerItemIds: ['i1', 'gone'] },
+    }), new Map([['i1', issue]]));
+    for (const word of ['tax rounding', 'up or down', 'dana', 'checkout', 'which way', 'studio', 'pay-42 retry']) expect(text).toContain(word);
+  });
+
+  it('leads from a thread to the card that waits, then to Later, then to the one closed last', () => {
+    const of = (id: string, status: InboxCard['status'], day: number) =>
+      card(id, status, { threadId: 't', updatedAt: `2026-12-${day}T09:00:00.000Z` });
+    const cards = [of('old', 'done', 10), of('newest', 'hidden', 20), of('later', 'snoozed', 11), of('waits', 'open', 12), card('other', 'open', { threadId: 'x' })];
+    const first = (...ids: string[]) => cardOfThread(cards.filter(({ id }) => ids.includes(id)), 't')?.id;
+    expect([first('old', 'newest', 'later', 'waits', 'other'), first('old', 'newest', 'later'), first('old', 'newest'), first('other')])
+      .toEqual(['waits', 'later', 'newest', undefined]);
   });
 });

@@ -832,6 +832,15 @@ async function main() {
       await closeWindow();
       await cdp.waitFor(`!document.querySelector('[aria-label="Command palette"]')`, 'palette closed');
 
+      await cdp.press('k', { meta: true });
+      await cdp.waitFor(`Boolean(document.querySelector('[aria-label="Command palette"]'))`, 'palette open again');
+      await cdp.type('staging verification');
+      await until(`document.querySelector('[data-palette-result]')?.innerText.includes('Closed')`, 'search finds a closed card and says so');
+      await cdp.press('Enter');
+      await until(`document.querySelector('[data-card-detail]')?.innerText.includes('Completed staging verification')
+        && document.querySelector('[data-inbox-queue] [role="tab"][aria-selected="true"]')?.innerText.includes('Closed')`, 'Enter opens it in Closed');
+      await cdp.selectTab('Open', '[data-inbox-queue]');
+
       await cdp.click('[aria-label="Recent activity"]', 'Recent activity');
       await waitText('Synthetic E2E audit entry', 'activity entry');
       for (const entry of ['Requested revision on draft for Contact C', 'Restored 5 cards from batch action']) {

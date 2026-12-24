@@ -20,6 +20,7 @@ import { Button } from '@/components/ui/button';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { ApiError, api, type CardStateSnapshot, type ExpectedCardState, formatLocalTime } from '@/lib/api';
+import { cardText } from '@/lib/card-search';
 import {
   peekChunkReloadCardId,
   persistChunkReloadCardId,
@@ -560,21 +561,7 @@ export function InboxView({
       // while a person ticks others, so the card itself stays open.
       if (selectMode && onlyClosesByItself(c)) return false;
       if (threadFilter && c.threadId !== threadFilter.threadId) return false;
-      if (q) {
-        const trackerIds = Array.isArray(c.metadata?.trackerItemIds)
-          ? (c.metadata.trackerItemIds as unknown[]).map(String)
-          : [];
-        const linkedTrackers = trackerIds
-          .map((tid) => {
-            const item = trackerById.get(tid);
-            return item ? `${item.issueKey} ${item.title}` : '';
-          })
-          .join(' ');
-        const itemAsks = c.items.map((it) => it.ask).join(' ');
-        const hay = `${c.title} ${c.summary} ${c.body ?? ''} ${itemAsks} ${linkedTrackers} ${c.sender ?? ''} ${c.threadTitle ?? ''} ${(c.metadata?.environment as Source | undefined)?.environmentName ?? ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+      return !q || cardText(c, trackerById).includes(q);
     });
   }, [statusScopedCards, threadFilter, queueQuery, trackerById, selectMode]);
 

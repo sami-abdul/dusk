@@ -52,6 +52,7 @@ import { useRefusal } from '@/hooks/useRefusal';
 import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api';
 import { useAgainWhenBack, useAway } from '@/lib/away';
+import { cardOfThread } from '@/lib/card-search';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { useRememberDusk } from '@/lib/dusk-about';
 import { openThread } from '@/lib/environments-api';
@@ -781,11 +782,13 @@ export function App() {
 
   const handleJumpToThread = useCallback(
     (ws: Workstream) => {
-      const card = snapshot?.cards.find(c => c.status === 'open' && c.threadId === ws.threadId);
+      const card = cardOfThread(snapshot?.cards ?? [], ws.threadId);
       if (card) return handleJumpToCard(card.id);
       const url = safeT3Link(openThread(ws.threadLink, ws));
-      if (url) window.open(url, '_blank', 'noopener,noreferrer');
-      else toast.error('No link available for this thread');
+      if (!url) return void toast.error('This thread cannot be opened', { description: 'It has no card here and no link to T3.' });
+      window.open(url, '_blank', 'noopener,noreferrer');
+      // Without T3 on this device the browser does nothing, and does not say so either.
+      toast('Opening in T3', { description: ws.title });
     },
     [snapshot, handleJumpToCard]
   );

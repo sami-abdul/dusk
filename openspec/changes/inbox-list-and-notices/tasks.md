@@ -18,7 +18,7 @@
 - [x] 3.1 Keys work right after an answer, and two seconds after a field went away under a person's hands
 - [ ] 3.2 Snooze, the tabs, the filter, Open in T3 and Undo have a key, and every listed key works in every tab, in Select mode and with a filter
 - [ ] 3.3 A filter without a hit says so once and offers the other tabs, and Esc clears it
-- [ ] 3.4 Search finds snoozed and closed cards, and Enter always shows something
+- [x] 3.4 Search finds snoozed and closed cards, and Enter always shows something
 
 ## 4. Words on rows
 

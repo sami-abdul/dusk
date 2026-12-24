@@ -1,8 +1,11 @@
-import { isPutAway } from '@dusk/shared';
+import { isPutAway, THREAD_STATES } from '@dusk/shared';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
+  CheckCheck,
+  Clock,
+  EyeOff,
   History,
   Inbox,
   MessageSquare,
@@ -19,13 +22,38 @@ import { SignalMeter } from '@/components/SignalMeter';
 import { ToneBadge } from '@/components/ToneBadge';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+<<<<<<< HEAD
+import { formatRelativeTime } from '@/lib/api';
 import { cardHeadline, URGENCY_TONE } from '@/lib/card-kinds';
+import { cardText, issuesOf } from '@/lib/card-search';
+import type { Source } from '@/lib/environments-api';
+=======
+import { cardHeadline, URGENCY_TONE } from '@/lib/card-kinds';
+>>>>>>> origin/main
 import { spring } from '@/lib/springs';
-import type { DashboardSnapshot, Workstream } from '@/lib/types';
+import type { CardStatus, DashboardSnapshot, InboxCard, Workstream } from '@/lib/types';
 import { getUrgencyLevel, getUrgencyStyle, type UrgencyLevel } from '@/lib/urgency';
 
 const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 const wordsOf = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+/** Where a card is. It opens there. */
+const CARD_PLACE: Record<CardStatus, { group: string; icon: typeof Inbox }> = {
+  open: { group: 'Needs you', icon: Inbox },
+  snoozed: { group: 'Later', icon: Clock },
+  done: { group: 'Closed', icon: CheckCheck },
+  hidden: { group: 'Closed', icon: EyeOff },
+};
+
+/** The first lines of each group, `room` in all. Every group shows `least`, so many hits of one kind never hide another. */
+function firstOf<T>(groups: T[][], room: number, least: number): T[] {
+  let left = room - groups.reduce((sum, group) => sum + Math.min(group.length, least), 0);
+  return groups.flatMap((group) => {
+    const more = Math.max(0, Math.min(group.length - least, left));
+    left -= more;
+    return group.slice(0, least + more);
+  });
+}
 
 interface PaletteResult {
   id: string;
@@ -249,30 +277,31 @@ export function CommandPalette({
       return sublabel;
     };
 
-    const openCards = snapshot.cards.filter((x) => x.status === 'open');
-    const orderedCards = [
-      ...openCards.filter((c) => inScope(c.workspace)),
-      ...openCards.filter((c) => !inScope(c.workspace)),
-    ];
-    for (const c of orderedCards) {
-      const trackerIds = Array.isArray(c.metadata?.trackerItemIds)
-        ? (c.metadata.trackerItemIds as unknown[]).map(String)
-        : [];
-      const linkedTrackerItems = trackerIds
-        .map((tid) => trackerById.get(tid))
-        .filter((item): item is NonNullable<typeof item> => Boolean(item));
-      const linkedTrackerText = linkedTrackerItems
-        .map((item) => `${item.issueKey} ${item.title}`)
-        .join(' ');
-      const itemText = c.items.map((it) => it.ask).join(' ');
-      const hay = `${c.title} ${c.summary} ${c.body ?? ''} ${itemText} ${linkedTrackerText} ${c.sender ?? ''} ${c.threadTitle ?? ''} ${wsLabels.get(c.workspace) ?? ''}`.toLowerCase();
-      if (!q || hay.includes(q)) {
-        const matchedTracker =
-          q && !c.summary.toLowerCase().includes(q)
-            ? linkedTrackerItems.find((item) =>
-                `${item.issueKey} ${item.title}`.toLowerCase().includes(q)
-              )
+    const cardsThatAre = (...states: CardStatus[]): PaletteResult[] => {
+      // First those of the workspace on the screen, and of these the ones that have the words in their name.
+      const rank = (c: InboxCard) =>
+        (inScope(c.workspace) ? 0 : 2) + (`${cardHeadline(c)} ${c.threadTitle ?? ''}`.toLowerCase().includes(q) ? 0 : 1);
+      return snapshot.cards
+        .filter((c) => states.includes(c.status) &&
+          (!q || `${cardText(c, trackerById)} ${wsLabels.get(c.workspace) ?? ''}`.toLowerCase().includes(q)))
+        .sort((a, b) => rank(a) - rank(b))
+        .map((c) => {
+          const issue = q && !c.summary.toLowerCase().includes(q)
+            ? issuesOf(c, trackerById).find(({ issueKey, title }) => `${issueKey} ${title}`.toLowerCase().includes(q))
             : null;
+<<<<<<< HEAD
+          return {
+            id: c.id,
+            ...CARD_PLACE[c.status],
+            label: c.summary,
+            sublabel: withWsLabel(c.workspace, issue ? `${issue.issueKey} · ${issue.title}` : c.sender ?? c.threadTitle ?? c.kind),
+            urgency: c.status === 'open' ? getUrgencyLevel(c) : undefined,
+            onSelect: () => {
+              onSelectCard(c.id);
+              onClose();
+            },
+          };
+=======
         const baseSublabel = matchedTracker
           ? `${matchedTracker.issueKey} · ${matchedTracker.title}`
           : c.sender ?? c.threadTitle ?? c.kind;
@@ -287,24 +316,25 @@ export function CommandPalette({
             onSelectCard(c.id);
             onClose();
           },
+>>>>>>> origin/main
         });
-      }
-    }
+    };
 
+    const threads: PaletteResult[] = [];
     const orderedWorkstreams = [
       ...snapshot.workstreams.filter((w) => inScope(w.workspace)),
       ...snapshot.workstreams.filter((w) => !inScope(w.workspace)),
     ];
     for (const w of orderedWorkstreams) {
-      if (!q || `${w.title} ${w.activeProvider} ${w.activeModel} ${wsLabels.get(w.workspace) ?? ''}`.toLowerCase().includes(q)) {
-        out.push({
+      const machine = (w as Partial<Source>).environmentName;
+      if (!q || `${w.title} ${w.activeProvider} ${w.activeModel} ${machine ?? ''} ${wsLabels.get(w.workspace) ?? ''}`.toLowerCase().includes(q)) {
+        threads.push({
           id: w.id,
           group: 'Thread',
           label: w.title,
-          sublabel: withWsLabel(
-            w.workspace,
-            `${w.activeProvider} · ${w.blockedOnMeCount} blocked · ${w.runningWorkersCount} running`
-          ),
+          sublabel: withWsLabel(w.workspace, [
+            machine, THREAD_STATES[w.status], w.lastActivityAt && formatRelativeTime(w.lastActivityAt),
+          ].filter(Boolean).join(' · ')),
           icon: Activity,
           onSelect: () => {
             if (onSelectWorkstream) {
@@ -318,6 +348,7 @@ export function CommandPalette({
       }
     }
 
+    const messages: PaletteResult[] = [];
     // Apply query filter across ALL non-archived conversations BEFORE truncating so #21..#113 remain searchable.
     // An answered message can be put away with the last one of its chat. Only the person's entry says so, and it
     // names the newest conversations. What it leaves out may have been put away, so that is not offered.
@@ -328,11 +359,10 @@ export function CommandPalette({
       ...activeComms.filter((cm) => inScope(cm.workspace)),
       ...activeComms.filter((cm) => !inScope(cm.workspace)),
     ];
-    let commsMatched = 0;
     for (const cm of orderedComms) {
       const hay = `${cm.contact} ${cm.subject ?? ''} ${cm.preview} ${cm.channel} ${wsLabels.get(cm.workspace) ?? ''}`.toLowerCase();
       if (!q || hay.includes(q)) {
-        out.push({
+        messages.push({
           id: cm.id,
           group: cm.channel,
           label: cm.contact,
@@ -343,14 +373,14 @@ export function CommandPalette({
             onClose();
           },
         });
-        commsMatched++;
-        if (!q && commsMatched >= 20) break;
+        if (!q && messages.length >= 20) break;
       }
     }
 
+    const health: PaletteResult[] = [];
     for (const h of snapshot.health.filter((x) => x.state !== 'ok')) {
       if (!q || `${h.name} ${h.summary}`.toLowerCase().includes(q)) {
-        out.push({
+        health.push({
           id: h.id,
           group: 'Health',
           label: h.name,
@@ -364,7 +394,9 @@ export function CommandPalette({
       }
     }
 
-    return [...out.slice(0, 14 - mentioned.length), ...mentioned];
+    // What waits comes first and what is over comes last. Cards in Later and Closed show once words are typed.
+    const groups = [out, cardsThatAre('open'), q ? cardsThatAre('snoozed') : [], threads, messages, health, q ? cardsThatAre('done', 'hidden') : []];
+    return [...firstOf(groups, 14 - mentioned.length, q ? 2 : 0), ...mentioned];
   }, [query, snapshot, workspaceFilter, onNavigate, onSelectCard, onSelectWorkstream, onSelectComms, onSyncNow, onOpenActivity, onNewWorkstream, onClose]);
 
   const resolvedIndex = useMemo(() => {
@@ -396,6 +428,8 @@ export function CommandPalette({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
+      // Enter, Escape and the arrows first belong to a word that an input method is still putting together.
+      if (e.isComposing) return;
       const active = document.activeElement as HTMLElement | null;
       const focusedResult =
         active && dialogRef.current?.contains(active)
@@ -489,7 +523,7 @@ export function CommandPalette({
                   setQuery(e.target.value);
                   setSelectedId(null);
                 }}
-                placeholder="Search asks, threads, drafts, connectors..."
+                placeholder="Search cards, threads and messages"
                 className="flex-1 bg-transparent text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none"
               />
               <Kbd>Esc</Kbd>

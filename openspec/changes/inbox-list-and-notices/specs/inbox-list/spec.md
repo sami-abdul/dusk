@@ -103,9 +103,17 @@ Search SHALL find open, snoozed and closed cards, SHALL say where each one is, a
 - **WHEN** a person searches for a word in a snoozed card and presses Enter on it
 - **THEN** the Later tab shows with that card open
 
+#### Scenario: Many open cards match
+- **WHEN** a person types a word that thirty open cards and one closed card contain
+- **THEN** the closed card is in the list too
+
+#### Scenario: Thread with an answered card
+- **WHEN** a person presses Enter on a thread whose only card is closed
+- **THEN** the Closed tab shows with that card open
+
 #### Scenario: Thread without a card
 - **WHEN** a person presses Enter on a thread that has no card
-- **THEN** Dusk opens the thread in T3, or shows it under Workstreams when it has no link
+- **THEN** Dusk opens the thread in T3 and says so, or says that the thread has no link
 
 ### Requirement: A row says what sets its card apart
 A row SHALL show the thread and the machine as two things, a deadline only when the card has one, for a snoozed card when it returns, and for a closed card when and how it was closed. The open card SHALL say the same in full, and SHALL say when its thread has a newer question with a way to go to it.
