@@ -33,6 +33,7 @@ import {
   T3_KEPT_READ_MAX_AGE_MS,
   T3_MARK_TO_COME,
   T3_WATCHED_ROWS_MAX,
+  tellUnread,
   type T3WatchedRows,
   withT3KeptReads,
   type CardMark,
@@ -173,6 +174,8 @@ export class SyncEngine {
   environmentHealth?: () => T3Health;
   /** The plan picked for tidying while it cannot run. */
   tidyingFault?: (subscriptions: readonly SubscriptionStatus[]) => TidyingFault | null;
+  /** Whether tidying runs now. */
+  tidies?: () => boolean;
   /** WhatsApp on the Mac: the chats the user chose, as Comms conversations. */
   whatsapp?: Pick<WhatsAppIntake, 'collect' | 'keepChosen'> & Partial<Pick<WhatsAppIntake, 'health'>>;
   /** Accounts linked in Settings, Connectors. Their items and sign-in alerts reach Needs You. */
@@ -1025,6 +1028,7 @@ export class SyncEngine {
         Boolean(t3Res.metadataUnavailable) ||
         t3Res.coverage.threadsOmitted > 0 ||
         t3Res.coverage.messageWindowsTruncated > 0 ||
+        Boolean(t3Res.coverage.threadsUnread) ||
         actualAsksOmitted > 0,
     };
     this.store.setMeta('t3_coverage', JSON.stringify(reconciledCoverage));
@@ -1133,16 +1137,28 @@ export class SyncEngine {
         let read = hasNewDispatches ? undefined : evalInput.evalResult;
         let resolved = read && resolveStoredCardsFromThreadEval(read, cards);
         if (!read || !resolved) {
-          read = await evaluateT3ThreadAsksAsync({
-            threadId: tid,
-            threadTitle: cards[0]?.threadTitle ?? tid,
-            messages: evalInput.messages,
-            dispatches: mergedDispatches,
-            storedCards: cards,
-            doneRuleFrom: evalInput.doneRuleFrom,
-            cardMarks: evalInput.cardMarks,
-            metadataUnavailable: evalInput.metadataUnavailable,
-          });
+          try {
+            read = await evaluateT3ThreadAsksAsync({
+              threadId: tid,
+              threadTitle: cards[0]?.threadTitle ?? tid,
+              messages: evalInput.messages,
+              dispatches: mergedDispatches,
+              storedCards: cards,
+              doneRuleFrom: evalInput.doneRuleFrom,
+              cardMarks: evalInput.cardMarks,
+              metadataUnavailable: evalInput.metadataUnavailable,
+            });
+          } catch (error) {
+            // A rule failed on a card from before what was read. The cards and drafts of this thread stay as they are,
+            // and the next pass reads it whole again, since what is older was not weighed.
+            tellUnread(`thread ${tid}`, error);
+            t3Res.coverage.threadsUnread = (t3Res.coverage.threadsUnread ?? 0) + 1;
+            threadEvalInputs.delete(tid);
+            t3Res.latestDoneAtByThread.delete(tid);
+            for (const id of evalInput.evalResult?.finishedDraftIds ?? []) t3Res.finishedDraftIds?.delete(id);
+            t3Res.readWhole?.delete(tid);
+            continue;
+          }
           if (hasNewDispatches) refreshedEvalByThread.set(tid, read);
           resolved = read.resolvedCardIds;
         }
@@ -2417,13 +2433,12 @@ export class SyncEngine {
         rules
       );
       const keepManual = Boolean(card.manualPriorityOverride) && evaluated.appliedRuleIds.length === 0;
-      this.store.updateCardPriorityAndScore(
-        card.id,
-        keepManual ? card.priority : evaluated.priority,
-        keepManual ? card.score : evaluated.score,
-        evaluated.appliedRuleIds,
-        keepManual
-      );
+      const { priority, score } = keepManual ? card : evaluated;
+      // A write makes a card newer than the one a page shows, so one that the rules leave as it is gets none.
+      if (priority !== card.priority || score !== card.score || keepManual !== Boolean(card.manualPriorityOverride) ||
+        evaluated.appliedRuleIds.join() !== card.appliedRuleIds.join()) {
+        this.store.updateCardPriorityAndScore(card.id, priority, score, evaluated.appliedRuleIds, keepManual);
+      }
       if (!isCapped && evaluated.status !== card.status) {
         this.store.updateCardStatus(card.id, evaluated.status, {
           resolutionNote: evaluated.status === 'hidden' ? 'suppressed_by_rule' : null,
@@ -2484,7 +2499,10 @@ export class SyncEngine {
     const subscriptions = this.store.listSubscriptions();
     const tidyingFault = this.tidyingFault?.(subscriptions);
     const trackers = outsideHidden(allTrackers, hidden);
-    const rules = outsideHidden(allRules, hidden);
+    const groupOf = this.threadGroups();
+    // A rule about a thread names it, so it stands where the thread does, or else where it stood last.
+    const rules = hidden.size === 0 ? allRules : allRules.filter(({ matchField, matchValue, groupId }) =>
+      !isHidden({ groupId: (matchField === 'thread_id' ? groupOf(matchValue) : null) ?? groupId }, hidden));
     const recentAudit = this.store.listRecentAudit(30, hiddenIds);
 
     const openCards = cards.filter((c) => c.status === 'open');
@@ -2500,7 +2518,6 @@ export class SyncEngine {
 
     const coverage = this.store.getMeta('t3_coverage');
     // A hidden group's runs stay out too: their thread and run IDs would name its work.
-    const groupOf = this.threadGroups();
     const activeRunsByThread = Object.fromEntries(
       [...this.activeRunsByThread].filter(([threadId]) => !hidden.size || !isHidden({ groupId: groupOf(threadId) }, hidden))
     );
@@ -2535,6 +2552,7 @@ export class SyncEngine {
       health,
       ...(t3 ? { t3 } : {}),
       ...(tidyingFault ? { tidyingFault } : {}),
+      ...(this.tidies?.() ? { tidying: true as const } : {}),
       subscriptions,
       trackers,
       rules,

@@ -211,8 +211,8 @@ export function openInPassing(evidence: ThreadEvidence): Record<'open' | 'behind
 /** Why such a question that waits in the inbox is closed, and how, or null while nothing shows that it was dealt with. */
 export function closureInPassing(ask: Closable, evidence: ThreadEvidence): Closed | null {
   const own = evidence.marks.find((mark) => mark.id === ask.askId);
-  // The message itself says something else now.
-  if (own && !own.streaming && !own.passing && !ask.reopenedAt) return REPLACED;
+  // The message itself says something else now. One that cannot be read does not show that.
+  if (own && !own.streaming && !own.unread && !own.passing && !ask.reopenedAt) return REPLACED;
   const how = follow(evidence, ask).closed.get(ask.askId);
   if (how) return how;
   const wentBack = isUndone(evidence, ask.content?.writtenAt ?? ask.askAt) && !(evidence.undone.until <= time(ask.reopenedAt));

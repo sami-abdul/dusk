@@ -1,4 +1,4 @@
-import { BRAND, TIDYING_ASK, TIDYING_DISCLOSURE, type ScanMachineState } from '@dusk/shared';
+import { BRAND, TIDYING_ASK, TIDYING_DISCLOSURE } from '@dusk/shared';
 import { act, useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectorSetupResponse, ConnectorSetupService } from '@dusk/shared';
@@ -13,8 +13,6 @@ import { WhatsAppSetupRow } from '../../whatsapp/WhatsAppSetupRow';
 import { BrowserAlertsRow } from '../BrowserAlertsRow';
 import { ConnectorsStep, PREVIEW_TEXT } from '../ConnectorsStep';
 import { flowReducer, initialFlowState, type FlowAction, type FlowState } from '../flow-state';
-import { ImportPreviewStep } from '../ImportPreviewStep';
-import { idleScan, type ScanState } from '../import-plan';
 import {
   defaultOnboardingPreferences,
   mergePreferences,
@@ -23,6 +21,7 @@ import {
   type OnboardingPreferencesPatch,
 } from '../onboarding-types';
 import { PhoneDialog, PhoneReminder } from '../PhoneReminder';
+import { idleScan, type ScanState } from '../plan-scan';
 import { QuietHoursMobileStep } from '../QuietHoursMobileStep';
 import { StepLayout } from '../StepLayout';
 import { TidyingStep } from '../TidyingStep';
@@ -38,7 +37,6 @@ import {
   key,
   mount,
   press,
-  reply,
   settle,
   stubWindow,
   type,
@@ -90,172 +88,10 @@ it('opens a screen at its top, also after one that was read to its end', async (
   expect(scrollTo).toHaveBeenCalledWith(0, 0);
 });
 
-describe('the screen that shows what came in', () => {
-  const laptop = { id: 'env-A', name: 'Laptop', thisDevice: true, threads: 12, state: 'read' } as const;
-  const studio = { id: 'env-B', name: 'Studio', thisDevice: false, threads: 3, state: 'read' } as const;
-  const { totals } = scanResult();
-  const nothing = { userThreads: 0, buriedAsks: null, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } };
-  const scanned = (patch: Parameters<typeof scanResult>[0] = {}): ScanState => ({ status: 'ready', result: scanResult(patch), error: null });
-  const onRescan = vi.fn();
-  const onContinue = vi.fn();
-
-  const mountImport = (scan: ScanState = scanned(), live = true) => mount(() => ImportPreviewStep({ live, scan, onRescan, touch: false, onContinue, onBack: vi.fn() }));
-  const markup = async (scan?: ScanState) => (await mountImport(scan)).markup();
-  const text = (html: string, start: RegExp) => html.match(start)?.[1].replace(/<[^>]*>/g, ' ').replaceAll('&#x27;', "'").replace(/\s+/g, ' ').trim();
-  /** What the screen says: its title, its text, and its button without the key beside it. */
-  const words = (html: string) => [
-    text(html, /data-onb-title="true">(.*?)<\/h1>/), text(html, /class="onb-copy">(.*?)<\/p>/), text(html, /data-onb-continue="true"[^>]*>(.*?)<\/button>/)?.replace(' ↵', ''),
-  ];
-  const tiles = (html: string) => [...html.matchAll(/class="onb-led-label">(.*?)<\/div><div class="onb-led-num">(.*?)<\/div><div class="onb-led-sub">(.*?)</g)].map((m) => m.slice(1));
-  const lines = (html: string) => [...html.matchAll(/data-onb-origin="[^"]*".*?<\/li>/g)].map((m) => m[0].replace(/<[^>]*>/g, ' ').replace(/^.*?>/, '').replace(/\s+/g, ' ').trim());
-
-  it('shows how many threads were found and what is easy to miss, and says what to do on this screen', async () => {
-    const html = await markup();
-    expect(words(html)).toEqual([
-      "Here's what we'll import",
-      `4 asks are easy to miss, because newer messages came after them. ${BRAND.name} brings them back to you. Press Import to go on.`,
-      'Import',
-    ]);
-    expect(tiles(html)).toEqual([['Threads', '15', 'You opened'], ['Asks', '4', 'Easy to miss']]);
-    expect(html).toContain('Nothing in T3 is changed.');
-    expect(words(await markup(scanned({ totals: { ...totals, buriedAsks: 1 } })))[1])
-      .toBe(`1 ask is easy to miss, because newer messages came after it. ${BRAND.name} brings it back to you. Press Import to go on.`);
-  });
-
-  it.each([['nobody could count them', null], ['there are none', 0]])('says nothing about asks that are easy to miss when %s', async (_label, buriedAsks) => {
-    const html = await markup(scanned({ totals: { ...totals, buriedAsks } }));
-    expect(tiles(html)).toEqual([['Threads', '15', 'You opened']]);
-    expect(words(html)[1]).toBe(`${BRAND.name} looks through these threads for asks that need you. Press Import to go on.`);
-  });
-
-  // Setup never used a workspace that was renamed, merged or split here.
-  it('asks for no choice about the threads', async () => {
-    const screen = await mountImport(scanned({ machines: [laptop, studio] }));
-    expect(screen.markup()).not.toMatch(/workspace|rename|merge|split/i);
-    const buttons = findAll(screen.view(), (el) => el.type === 'button').map((el) => Object.keys(el.props).find((name) => name.startsWith('data-onb-')) ?? 'back');
-    expect(buttons.sort()).toEqual(['back', 'data-onb-continue', 'data-onb-rescan']);
-    expect(findAll(screen.view(), (el) => el.type === 'input')).toEqual([]);
-  });
-
-  it('says in one line what the number leaves out, and nothing when it leaves out nothing', async () => {
-    const leftOut = async (excluded: typeof totals.excluded) => text(await markup(scanned({ totals: { ...totals, excluded } })), /data-onb-left-out="true">(.*?)<\/p>/);
-    expect(await leftOut(totals.excluded)).toBe(`Left out: 38 that agents started, 5 settled, 2 archived, 1 that ${BRAND.name} skips.`);
-    expect(await leftOut({ ...nothing.excluded, settled: 5, total: 5 })).toBe('Left out: 5 settled.');
-    expect(await leftOut(nothing.excluded)).toBeUndefined();
-  });
-
-  it('says nothing about tidying or plans, which have a screen of their own', async () => {
-    const states: ScanState[] = [scanned(), idleScan, { status: 'error', result: null, error: 'down' }, scanned({ totals: nothing })];
-    for (const scan of states) {
-      expect(await markup(scan)).not.toMatch(/tidy|subscription|\bplans?\b|Codex|Claude|% left/i);
-    }
-  });
-
-  describe('with the machines the threads came from', () => {
-    it('names each one with its threads, also when it is the only one, and one that sent none with the reason', async () => {
-      expect(lines(await markup(scanned({ machines: [laptop] })))).toEqual(['Laptop This device 12 threads']);
-      const screen = await mountImport(scanned({ machines: [laptop, studio, { ...studio, id: 'env-C', name: 'Attic', threads: 0, state: 'sending' }] }));
-      const html = screen.markup();
-      expect(lines(html)).toEqual(['Laptop This device 12 threads', 'Studio 3 threads', 'Attic Still sending its threads']);
-      // The threads that are here are not held back for the one that is on its way.
-      expect(tiles(html)[0]).toEqual(['Threads', '15', 'You opened']);
-      expect(byAttr(screen.view(), 'data-onb-import')['aria-busy']).toBe(false);
-      const away = await markup(scanned({ machines: [laptop, { ...studio, threads: 0, state: 'off' }] }));
-      expect(lines(away)).toEqual(['Laptop This device 12 threads', 'Studio Turned off']);
-      expect(away).toContain('Turn on Studio in Settings, Connections, to bring in its threads.');
-    });
-
-    it('shows the line of the only machine while its threads are on their way, in place of numbers', async () => {
-      const html = await markup(scanned({ connecting: true, totals: nothing, machines: [{ ...laptop, threads: 0, state: 'sending' }] }));
-      expect(lines(html)).toEqual(['Laptop This device Still sending its threads']);
-      expect(html).toContain('onb-skeleton');
-      expect(tiles(html)).toEqual([]);
-      expect(words(html)).toEqual(["Here's what we'll import", 'Reading your T3 threads. Nothing is changed.', 'Import']);
-    });
-
-    it('still says why when no thread came within a minute, and lists none after a read that failed', async () => {
-      const machines = [{ ...laptop, threads: 0, state: 'sending' as const }, { ...studio, threads: 0, state: 'offline' as const }];
-      const over: ScanState = { status: 'error', result: scanResult({ connecting: true, totals: nothing, machines }), error: 'late', waited: true };
-      const html = await markup(over);
-      expect(html).toContain('late');
-      expect(lines(html)).toEqual(['Laptop This device Threads not here yet', 'Studio Offline']);
-      expect(html).toContain('You can go on. The threads of Laptop come in by themselves.');
-      expect(html).toContain('The threads of Studio come in once it is back online.');
-      expect(html).not.toContain('onb-skeleton');
-      expect(lines(await markup({ ...over, waited: undefined, stale: true }))).toEqual([]);
-    });
-  });
-
-  it('says that there is nothing to import yet, and why, while no thread is there', async () => {
-    const machines = (...states: ScanMachineState[]) => states.map((state, i) => ({ ...laptop, id: `env-${i}`, threads: 0, state }));
-    // Also true when there are open threads, and the settings skip them all.
-    for (const totals of [nothing, { ...nothing, excluded: { ...nothing.excluded, filtered: 3, total: 3 } }]) {
-      const html = await markup(scanned({ totals, machines: machines('read', 'read') }));
-      expect(words(html)).toEqual(['Nothing to import yet', `T3 has no open threads to import. ${BRAND.name} picks up new ones by itself.`, 'Continue']);
-      expect(html).not.toMatch(/no open threads(?! to import)/i);
-    }
-    for (const state of ['off', 'signed_out', 'offline'] as const) {
-      expect(words(await markup(scanned({ totals: nothing, machines: machines('read', state) }))), state)
-        .toEqual(['Nothing to import yet', 'No threads came in. The card says why.', 'Continue']);
-    }
-    // One is still sending, until setup stops waiting for it.
-    const sending = scanned({ totals: nothing, machines: machines('read', 'sending') });
-    expect(words(await markup(sending))[1]).toBe('No threads are here yet. The card says which machine is still sending them.');
-    expect(words(await markup({ ...sending, waited: true }))[1]).toBe('No threads came in. The card says why.');
-    const waited = scanned({ connecting: true, totals: nothing, machines: machines('sending') });
-    expect(words(await markup({ ...waited, status: 'error', error: 'late', waited: true }))).toEqual(['Nothing to import yet', 'No threads were read. Nothing is changed.', 'Continue']);
-  });
-
-  it('says after a read that failed that the threads could not be read, not that there are none', async () => {
-    for (const result of [null, scanResult({ totals })]) {
-      expect(words(await markup({ status: 'error', result, error: 'down', stale: true })))
-        .toEqual(['Your threads could not be read', 'Press Scan again, or Continue to go on without them for now.', 'Continue']);
-    }
-  });
-
-  it('marks the sample as one and says where to connect T3', async () => {
-    const sample = scanned({ source: 'synthetic', t3Connected: false, machines: [], totals: { ...totals, excluded: nothing.excluded } });
-    const html = await markup(sample);
-    expect(html).toContain('data-onb-sample');
-    expect(words(html)).toEqual([
-      'Nothing to import yet',
-      `T3 is not connected. The card shows a sample of what ${BRAND.name} would find. Connect T3 on step 2 to see your own threads.`,
-      'Continue',
-    ]);
-    expect(tiles(html)).toEqual([['Threads', '15', 'You opened'], ['Asks', '4', 'Easy to miss']]);
-    expect(lines(html)).toEqual([]);
-    expect(html).not.toContain('Left out');
-    // Step 2 of a replay connects nothing.
-    expect(words((await mountImport(sample, false)).markup())[1]).toContain('Connect T3 in Settings, Connections, to see your own threads.');
-  });
-
-  it('keeps Scan again in its place while the scan it started runs', async () => {
-    const screen = await mountImport({ ...scanned(), status: 'loading' });
-    const again = byAttr(screen.view(), 'data-onb-rescan', true);
-    expect(again['aria-disabled']).toBe(true);
-    onRescan.mockClear();
-    await click(again);
-    expect(onRescan).not.toHaveBeenCalled();
-  });
-
-  it('shows loading, and a failed scan with retry', async () => {
-    const loading = await markup({ ...idleScan, status: 'loading' });
-    expect(loading).toContain('onb-skeleton');
-    expect(words(loading)).toEqual(["Here's what we'll import", 'Reading your T3 threads. Nothing is changed.', 'Import']);
-
-    const failed = await mountImport({ status: 'error', result: null, error: 'T3 did not answer' });
-    expect(failed.markup()).toContain('T3 did not answer');
-    await click(byAttr(failed.view(), 'data-onb-retry', true));
-    expect(onRescan).toHaveBeenCalled();
-    await click(byAttr(failed.view(), 'data-onb-continue', true));
-    expect(onContinue).toHaveBeenCalled();
-  });
-});
-
 describe('the plan for tidying', () => {
   const onCheckAgain = vi.fn();
   const onContinue = vi.fn();
-  const scanned = (patch: Parameters<typeof scanResult>[0] = {}): ScanState => ({ status: 'ready', result: scanResult(patch), error: null });
+  const scanned = (patch: Parameters<typeof scanResult>[0] = {}): ScanState => ({ status: 'ready', result: scanResult(patch) });
   const plans = (patch: Partial<ReturnType<typeof scanResult>['maintenance']> = {}) => scanned({ maintenance: { ...scanResult().maintenance, ...patch } });
 
   /** The step with the flow's own state behind it. */
@@ -417,7 +253,7 @@ describe('the plan for tidying', () => {
   });
 
   it('says why the plans could not be read, in the server\'s words when it gave some', async () => {
-    const { screen } = await mountTidying({ scan: { status: 'error', result: null, error: 'down' } });
+    const { screen } = await mountTidying({ scan: { status: 'error', result: null } });
     expect(screen.markup()).toContain('Your plans could not be read');
     expect(screen.markup()).toContain('The list did not arrive. Press Check again in a moment.');
     expect(screen.markup()).toContain('Pick a plan later');
@@ -430,7 +266,7 @@ describe('the plan for tidying', () => {
 
   it('keeps a plan agreed to before while the list cannot be read', async () => {
     const prefs = { ...defaultOnboardingPreferences(), maintenanceModel: codexPick, maintenanceConsent: { plan: codexPick, profile: 'env-A' } };
-    const { screen } = await mountTidying({ prefs, pick: codexPick, scan: { status: 'error', result: null, error: 'down' } });
+    const { screen } = await mountTidying({ prefs, pick: codexPick, scan: { status: 'error', result: null } });
     expect(foot(screen)).toBe('keep');
     expect(screen.markup()).toContain('The plan you picked before stays.');
     expect(screen.markup()).toMatch(/data-onb-continue[^>]*><span class="onb-btn-label">Continue</);
@@ -456,7 +292,7 @@ describe('the plan for tidying', () => {
     const unknown = await mountTidying(flow);
     expect(unknown.screen.markup()).toContain('You picked another plan in another window. Press Check again to see it here.');
     expect(button(unknown.screen).disabled).toBe(true);
-    const unread = await mountTidying({ ...flow, scan: { status: 'error', result: null, error: 'down' } });
+    const unread = await mountTidying({ ...flow, scan: { status: 'error', result: null } });
     expect(unread.screen.markup()).toContain('You picked another plan in another window. Continue keeps it.');
     expect(foot(unread.screen)).toBe('keep');
     const stuck = await mountTidying({ ...flow, scan: plans({ leftOut: [{ ...chat, providerInstanceId: 'new-plan' }] }) });

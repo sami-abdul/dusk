@@ -7,6 +7,7 @@
  * Needs a build (`pnpm build`) and a local Chrome. Without a name it replaces docs/inbox.webp.
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { bootSyntheticApp, FIXTURE, openBrowser, REPO_ROOT, sleep } from './lib/synthetic-app.mjs';
 
@@ -84,6 +85,11 @@ const conversation = [
 
 Object.assign(FIXTURE.workspaces[0], { label: 'Work' });
 Object.assign(FIXTURE.workspaces[1], { label: 'Personal' });
+// A newcomer has T3's app. On Linux it leaves this file, and the open card then has the button that opens its thread there.
+const share = fs.mkdtempSync(path.join(os.tmpdir(), 'readme-picture-'));
+fs.mkdirSync(path.join(share, 'applications'));
+fs.writeFileSync(path.join(share, 'applications', 'com.t3tools.T3Code.desktop'), `Exec="${process.execPath}" %U\n`);
+process.env.XDG_DATA_HOME = share;
 const { store, tmpRoot, baseUrl, stop } = await bootSyntheticApp();
 // A newcomer's agents know no lanes, so the reply field offers none.
 fs.rmSync(path.join(tmpRoot, 'wattson'), { recursive: true });
@@ -121,4 +127,5 @@ try {
 } finally {
   await browser.close();
   await stop();
+  fs.rmSync(share, { recursive: true });
 }
