@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -10,7 +11,7 @@ const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../.
 const load = (file: string) => import(new URL(`../../../scripts/${file}`, import.meta.url).href);
 const { Scene } = await load('t3-check/lib/scene.mjs');
 const { Watch } = await load('t3-check/lib/watch.mjs');
-const { JOBS, lines, setupOf, setups, verdict } = await load('t3-check/lib/jobs.mjs');
+const { JOBS, lines, setupOf, setups, STATUS, verdict } = await load('t3-check/lib/jobs.mjs');
 const { question } = await load('lib/github.mjs');
 
 /** A rig with one thread, "Paint the door" on Studio, that Dusk shows as `shown` says. */
@@ -195,6 +196,10 @@ describe('a run at GitHub', () => {
     results.get(there[1])!.finished = false;
     expect([...lines(results).keys()]).toEqual([`"${here[0]}" ran to its end`, 'It connects', `"${there[1]}" ran to its end`]);
     expect(verdict(results)).toBe('2 of 3 points failed');
+    // Nobody saw them fail when the whole run was stopped.
+    expect(new Map(lines(results, true)).get(`"${here[0]}" ran to its end`)).toEqual({ [setups[0]]: 'not reached' });
+    expect(verdict(results, true)).toBe(`Stopped before its end, with 1 points ok and none failed. No answer for 2 of ${JOBS.length} jobs`);
+    expect(verdict(run(), true)).toBe('All 1 points are ok');
   });
 
   it('is asked how it goes at no cost while nothing changes', () => {
@@ -233,6 +238,14 @@ describe('a run at GitHub', () => {
     const plan = (COMMIT: string) => spawnSync(process.execPath, [path.join(scripts, 't3-check/plan.mjs')], { encoding: 'utf8', env: { COMMIT } });
     expect(plan('main; rm -rf .')).toMatchObject({ status: 2, stderr: expect.stringContaining('full 40 characters') });
     expect(plan('a'.repeat(40))).toMatchObject({ status: 0, stdout: expect.stringContaining(`${JOBS.length} jobs`) });
+  });
+
+  it.each([['success', 'was checked before'], ['failure', 'was checked before'], ['pending', `${JOBS.length} jobs`]])('is planned at night as an earlier answer of "%s" asks for', (state, said) => {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 't3-check-'));
+    fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\necho '${JSON.stringify({ statuses: [{ context: 'other', state: 'success' }, { context: STATUS, state }] })}'\n`, { mode: 0o755 });
+    const { stdout } = spawnSync(process.execPath, [path.join(scripts, 't3-check/plan.mjs')], { encoding: 'utf8', env: { COMMIT: 'a'.repeat(40), GITHUB_EVENT_NAME: 'schedule', PATH: `${bin}:/usr/bin:/bin` } });
+    fs.rmSync(bin, { recursive: true });
+    expect(stdout).toContain(said);
   });
 });
 

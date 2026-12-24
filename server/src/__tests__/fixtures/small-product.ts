@@ -91,6 +91,9 @@ export interface Outcome {
   out: string;
 }
 
+/** A command of the copy in a folder of a test, as the product prints it for any terminal. */
+export const line = (folder: string, words: string): string => words.replace(/^\S+/, (name) => `sh "${folder}/scripts/${name}"`);
+
 export class SmallProduct {
   readonly dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'small-product-')));
   readonly home = path.join(this.dir, 'home');
@@ -180,6 +183,15 @@ export class SmallProduct {
     const folder = fs.mkdtempSync(path.join(this.dir, 'unpacked-'));
     execFileSync('tar', ['-xzf', '-', '-C', folder], { input: this.git('archive', '--format=tar.gz', 'main') });
     return folder;
+  }
+
+  /** The newest version, sent as small.tar.gz, where Safari saves it: without the .gz, and under another name while that one is taken. */
+  receive(): string {
+    const [first, second] = ['small.tar', 'small-2.tar'].map((name) => path.join(this.home, 'Downloads', name));
+    fs.mkdirSync(path.dirname(first!), { recursive: true });
+    const file = fs.existsSync(first!) ? second! : first!;
+    fs.writeFileSync(file, this.git('archive', '--format=tar', 'main'));
+    return file;
   }
 
   get env(): NodeJS.ProcessEnv {

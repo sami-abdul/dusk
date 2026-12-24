@@ -87,13 +87,20 @@ export interface PhoneCode {
 export const PHONE_ADDRESS_PROBLEMS = ['tailscale', 'connection', 'forward', 'private'] as const;
 export type PhoneAddressProblem = (typeof PHONE_ADDRESS_PROBLEMS)[number];
 
-/** `POST /api/access/code`: a code for a phone, or what is missing before one can work. */
+/**
+ * `POST /api/access/code`: a code for a phone, or what is missing before one can work.
+ * `POST /api/access/address` answers the same, after it had Tailscale lead an address to this copy.
+ */
 export interface PhoneCodeResponse {
   code: PhoneCode | null;
   missing: {
     problem: PhoneAddressProblem;
     /** What to type on the computer this copy runs on. */
     command: string | null;
+    /** The page of Tailscale's where somebody has to allow https first. */
+    allowAt?: string;
+    /** Why Tailscale did not lead an address here at the last press, in its own words. Empty when it gave none. */
+    refused?: string;
   } | null;
 }
 

@@ -8,7 +8,7 @@ When the settings name a Tailscale address, an answer from Tailscale counts more
 
 Nothing about the found address is stored. Dusk asks Tailscale each time the screen with the code opens, and when a request comes for a `.ts.net` name or from a port of one that it does not know, at most once in five seconds. So the phone still gets in after a restart, and a machine that got a new name is found by it. The found address joins the hosts and origins the server answers to, and the one before it leaves them. The name has to be the one the machine has now: Tailscale keeps old names in its serve settings.
 
-Funnel puts an address on the open internet. Such an address is never let in by itself, and never offered to a phone, also when the settings name it. The command that the screen shows then sets the same port up again without Funnel. When the port carries another program too, at another path, it only takes Dusk off it, and the next check goes on from there.
+Funnel puts an address on the open internet. Such an address is never let in by itself, and never offered to a phone, also when the settings name it. The command that the screen shows then sets the same port up again without Funnel. When the port carries another program too, or leads here at some path only, it takes no more than Dusk's own place off it, and the next check goes on from there. A private address beside an open one waits until then: both have the same name, so answering to it would answer to the internet.
 
 An alert leads to a path without a host. The address in the settings can be one that only this computer opens, while the phone came in at the one Tailscale carries.
 
@@ -62,7 +62,7 @@ A wrong token in the `Authorization` header counts per visitor too. Otherwise th
 
 The row goes. `LivePages` ends every open page that the rule would not let in now, alerts stop because the same rule is asked before each one, and the next request gets 401.
 
-Dusk asks the rule again right before a request acts: once the whole request is here, before it makes a code, before anything goes to an agent or a tracker, and before it stores something that it had to wait for, such as a file, a key or a machine. The question travels with the answer to the request (`access/asker.ts`), and the few places that send or store something ask it there. So a new route that sends something cannot forget it. One that stores something after a wait has to ask by itself. What Dusk does by itself has nobody to ask about and goes on, and so does what is left running once a request has its answer, such as a press that connects a machine. A request has five minutes to arrive.
+Dusk asks the rule again right before a request acts: once the whole request is here, before it makes a code or has Tailscale lead an address here, before anything goes to an agent or a tracker, and before it stores something that it had to wait for, such as a file, a key or a machine. The question travels with the answer to the request (`access/asker.ts`), and the few places that send or store something ask it there. So a new route that sends something cannot forget it. One that stores something after a wait has to ask by itself. What Dusk does by itself has nobody to ask about and goes on, and so does what is left running once a request has its answer, such as a press that connects a machine. A request has five minutes to arrive.
 
 The pages that sign Dusk in to a tool ask for no sign-in to Dusk, because a phone may open them in another browser than its Home Screen. Their link is a secret that a signed-in page was given. So signing somebody out ends all of these that are under way, also one that just came back, as it does with a code nobody used yet. Nothing is stored for it, and whoever wants to go on presses again.
 
@@ -89,7 +89,15 @@ A phone that is off or away from the network learns of its sign-out only when it
 
 ## One press for Tailscale
 
-When Tailscale is there and carries nothing for Dusk, the screen offers a button that runs the command shown under it. It takes the first https port that serves nothing yet, never changes an address that is in use, and never opens one to the internet. When Tailscale answers with a link to allow https first, the screen shows that link. This is the second pull request of this change.
+When Tailscale is there and carries nothing for Dusk, the screen offers a button that runs the command shown under it, `tailscale serve --bg`. It takes the first https port that serves nothing yet, never changes an address that is in use, and never opens one to the internet.
+
+- What Tailscale serves is in its own settings. A web server that listens on the computer without Tailscale is not, and `tailscale serve` would take its place at the Tailscale address. So Dusk asks at the port first, only at an address of the computer itself. Where Tailscale runs without a network interface, no address of it is one, and it leads what comes in to `127.0.0.1`. Dusk asks there then.
+- Dusk reads Tailscale's settings again at the press. The command is made from that answer, so an address that came up since the screen opened is used and not set up twice.
+- Where https has to be allowed for the tailnet first, the command prints a link and waits. It goes on by itself once that is done. Dusk lets it wait for ten minutes, shows the link on every screen that opens meanwhile, and looks every three seconds whether the address is there. One command runs at a time, and it ends with Dusk. Without a link it gets 15 seconds. `tailscale` can be a script that starts the real program, so everything it started ends with it. Where the command prints the link and does not wait, the link stays and the button comes back under it.
+- On Linux only an administrator may change what Tailscale serves, unless somebody allowed a user to. The command then says so, with the words that allow it, and the screen shows them. It can say so long after the press was answered, once https is allowed. So the server keeps the last refusal, and every screen shows it until the next press, or until an address leads here.
+- An address that is open to the internet gets no button. What to do about it may concern more than Dusk, so a person runs that command.
+
+This is the second pull request of this change.
 
 ## What stays open
 
