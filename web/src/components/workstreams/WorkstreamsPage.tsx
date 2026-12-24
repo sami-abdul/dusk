@@ -12,7 +12,8 @@ import { WorkRowBones } from '@/components/LoadingSkeleton';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import type { Point } from '@/hooks/useHold';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
-import { isTypingTarget } from '@/lib/key-scope';
+import { lastMoveAt } from '@/lib/card-moves';
+import { cardKeysClaimed, claimCardKeys, isTypingTarget } from '@/lib/key-scope';
 import { spring } from '@/lib/springs';
 import type { ContextVisibilityEntry, DismissedWorkstream, FoundWorkstream, WorkGroup, WorkPlace, WorkstreamsAnswer } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -24,9 +25,11 @@ import {
 } from '@/lib/workstreams-list';
 import { counted, lookingWords, todayKey } from '@/lib/workstreams-words';
 import { DismissedList, HiddenGroups } from './AwayList';
+import { waitingIn, waitingOf } from './asks';
 import { ContextField } from './ContextField';
 import { GroupPanel } from './GroupPanel';
 import { PanelEdge, usePanelWidth } from './PanelEdge';
+import type { AsksFromApp } from './WorkAsks';
 import { WorkItems } from './WorkItems';
 import { WorkList } from './WorkList';
 import { WorkMenu, type OpenMenu, type WorkAct } from './WorkMenu';
@@ -53,7 +56,7 @@ const SLIDE = {
   away: (instant: boolean) => ({ x: '100%', transition: instant ? { duration: 0 } : spring.moderate.exit }),
 };
 
-/** The part of the panel that was asked for, and of which workstream. Another one begins with its own first part. */
+/** The part of the panel that was asked for, and of which workstream or group. Another one begins with its own first part. */
 interface AskedPart {
   of: string;
   part: PanelPart;
@@ -109,7 +112,8 @@ export interface WorkstreamsPageProps extends WorkJump {
   nowMs: number;
   /** The server does not answer, so nothing can be asked of it. */
   offline?: boolean;
-  onOpenCard?: (cardId: string) => void;
+  /** What a card of Needs you takes from the app, so that it can be answered here. */
+  asks?: AsksFromApp;
   onOpenConnectors?: (toolId: string | null) => void;
   onOpenPlan?: () => void;
   onWorkspaceFilter?: (filter: string) => void;
@@ -119,7 +123,7 @@ export interface WorkstreamsPageProps extends WorkJump {
 
 /** Everything the person works on, by group, the one that needs them first. */
 export function WorkstreamsPage({
-  work, commit, workspaceFilter, contexts, nowMs, offline = false, onOpenCard, onOpenConnectors, onOpenPlan, onWorkspaceFilter, onCover, jump, onJumped,
+  work, commit, workspaceFilter, contexts, nowMs, offline = false, asks, onOpenConnectors, onOpenPlan, onWorkspaceFilter, onCover, jump, onJumped,
 }: WorkstreamsPageProps) {
   const { round } = work;
   const changes = useWorkChanges(work, commit);
@@ -186,8 +190,14 @@ export function WorkstreamsPage({
     left = { ...left, tab, chosen: current, part: asked, open, quiet };
   }, [tab, current, asked, open, quiet]);
   const panelRow = row ?? shown.rows.find(({ id }) => id === first);
-  const part = asked && asked.of === panelRow?.id ? asked.part : null;
-  const parts = panelRow ? partsOf(panelRow, details.work(panelRow.id)) : [];
+  const part = asked && asked.of === (group ?? panelRow)?.id ? asked.part : null;
+  /** The questions that wait where the panel is, from the cards that the app holds. One that was answered is gone at once. */
+  const held = asks?.snapshot.cards;
+  const waiting = useMemo(() => {
+    if (!held) return [];
+    return group ? waitingIn(group, answer.workstreams, held) : panelRow ? waitingOf(panelRow.askCards, held) : [];
+  }, [held, group, panelRow, answer.workstreams]);
+  const parts = panelRow ? partsOf({ ...panelRow, asks: waiting.length }, details.work(panelRow.id)) : [];
   /** Its pull requests are what the panel shows just now. */
   const pullsShown = !phone && (wide || side) && panelRow !== undefined && partShown(parts, part) === 'pulls';
   const latest = useRef({ wide, current, parts, pullsShown });
@@ -330,9 +340,10 @@ export function WorkstreamsPage({
   /** What the search found in the group that was pressed there. */
   const [sought, setSought] = useState<{ id: string; words: string } | null>(null);
   useEffect(() => setSought(null), [query]);
-  const openGroup = (id: string, words?: string) => {
+  const openGroup = (id: string, about?: { words?: string }) => {
     setChosen({ kind: 'group', id });
-    setSought(words ? { id, words } : null);
+    setAsked(about ? { of: id, part: 'about' } : null);
+    setSought(about?.words ? { id, words: about.words } : null);
     if (!wide) showSide();
   };
   const resting = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -412,7 +423,27 @@ export function WorkstreamsPage({
     line.scrollIntoView({ block: 'nearest' });
   });
 
+  // Undo has brought a question back, so the panel goes to where it waits
+  const wanted = asks?.wanted ?? null;
+  useEffect(() => {
+    if (!wanted) return;
+    const there = waiting.some(({ id }) => id === wanted) ? current : null;
+    const holder = there ? undefined : shown.rows.find(({ askCards }) => askCards.includes(wanted));
+    if (!there && !holder) return;
+    if (holder) setChosen({ kind: 'work', id: holder.id });
+    setAsked(null);
+  }, [wanted, waiting, current, shown]);
+
   // ---- By keyboard ----
+  /** Leaves a question for the line that it belongs to. */
+  const backToLine = useCallback(() => {
+    claimCardKeys(false);
+    const { current: one } = latest.current;
+    const line = one && lineOf(listRef.current, one);
+    if (!one || !line) return (document.activeElement as HTMLElement | null)?.blur();
+    focusLine(listRef.current, one);
+    (line.querySelector('.work-row') ?? line).scrollIntoView({ block: 'nearest' });
+  }, []);
   /** The one with the focus, or else the one that is chosen. */
   const aimed = () => focusedLine() ?? current;
   const goTo = (id: string) => {
@@ -567,7 +598,7 @@ export function WorkstreamsPage({
     const own = kind === 'work' ? workOf(id) : undefined;
     if (!own) return;
     if (what.do === 'about') {
-      openGroup(own.groupId);
+      openGroup(own.groupId, {});
       // The menu can hang from a panel that is another one now
       requestAnimationFrame(() => panelDots()?.focus({ preventScroll: true }));
     } else if (what.do === 'pin') void changes.make(pinWork(own, groupName(own.groupId)));
@@ -590,11 +621,23 @@ export function WorkstreamsPage({
       if (into) bring(what.place, into);
     } else if (what.do === 'alone') apart(own, what.place);
   };
+  /** Goes into the question that is open there. False when none waits. */
+  const answerIn = (one: Chosen, own: FoundWorkstream | undefined): boolean => {
+    if (!held || (own ? waitingOf(own.askCards, held) : waitingIn(one, answer.workstreams, held)).length === 0) return false;
+    flushSync(() => {
+      setChosen(one);
+      setAsked(null);
+      if (!wide) showSide();
+    });
+    document.querySelector<HTMLElement>('[data-work-ask-card]')?.focus({ preventScroll: true });
+    return true;
+  };
   /** A letter for the chosen one. The menus that it opens hang from its line. */
   const letter = (what: WorkLetter): boolean => {
     const one = aimed();
     const own = one?.kind === 'work' ? workOf(one.id) : undefined;
     if (!one || (one.kind === 'work' && !own)) return false;
+    if (what === 'answer') return answerIn(one, own);
     if (what === 'rename') startNaming(one, 'row');
     else if (what === 'context') write(one);
     else if (!own) return false;
@@ -624,13 +667,14 @@ export function WorkstreamsPage({
     },
     escape: () => {
       if (sideShown) closeSide();
+      else if (cardKeysClaimed()) backToLine();
       else if (open && !phone && order.some(({ id }) => id === open)) steady({ kind: 'work', id: open }, () => setOpen(null));
       else if (query) setQuery('');
       else return false;
       return true;
     },
     change: letter,
-    undo: changes.undo,
+    undo: () => changes.undo(lastMoveAt()),
   });
   const drags = !useFingers();
   const placeOf = (id: string) => panelRow?.places.find((place) => place.id === id);
@@ -669,20 +713,23 @@ export function WorkstreamsPage({
   const contextFor = (one: Chosen, { name, context }: WorkGroup | FoundWorkstream, about?: string | null) => (
     <ContextField {...one} name={name} value={context} about={about} asked={same(writing, one)} onAsked={() => setWriting(null)} onSave={(text, was) => changes.make(describeWork(one.kind, one.id, text, was))} />
   );
+  const questions = { cards: waiting, asks, onLeave: backToLine };
   const panel = current?.kind === 'group' && group ? (
-    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-3 pb-[max(32px,env(safe-area-inset-bottom))] max-md:px-2.5 max-md:pt-1">
-      <GroupPanel
-        key={`group:${group.id}`}
-        group={group}
-        title={!phone && title}
-        context={contextFor(current, group)}
-        detail={details.group(group.id)}
-        failed={details.failed(current)}
-        onRetry={retry}
-        nowMs={nowMs}
-        sought={sought?.id === group.id ? sought : null}
-      />
-    </div>
+    <GroupPanel
+      key={`group:${group.id}`}
+      group={group}
+      title={!phone && title}
+      context={contextFor(current, group)}
+      detail={details.group(group.id)}
+      failed={details.failed(current)}
+      onRetry={retry}
+      nowMs={nowMs}
+      part={part}
+      onPart={(next) => setAsked({ of: group.id, part: next })}
+      {...questions}
+      nameOf={(card) => answer.workstreams.find(({ askCards }) => askCards.includes(card.id))?.name ?? null}
+      sought={sought?.id === group.id ? sought : null}
+    />
   ) : panelRow && (
     <WorkPanel
       key={`work:${panelRow.id}`}
@@ -695,7 +742,7 @@ export function WorkstreamsPage({
       nowMs={nowMs}
       part={part}
       onPart={(next) => setAsked({ of: panelRow.id, part: next })}
-      onOpenCard={onOpenCard}
+      {...questions}
       onPlaceMenu={(button, place) => openMenu({ kind: 'work', id: panelRow.id }, button, { from: 'panel', place, page: place ? 'place' : 'add', end: place !== undefined })}
       heldPlace={menu?.from === 'panel' ? menu.place : null}
       drags={drags}

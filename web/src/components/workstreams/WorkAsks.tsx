@@ -6,7 +6,6 @@ import { openCardFor, type ListPlace } from '@/components/inbox/queue-place';
 import { findReplacementCard, handleInboxQueueNavigationKey } from '@/components/InboxView';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
-import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { cardHeadline } from '@/lib/card-kinds';
 import { fullMoment, sinceWords } from '@/lib/comms-words';
 import { cardKeysClaimed, claimCardKeys, isOverlayTarget, isTypingTarget, onCardKeys } from '@/lib/key-scope';
@@ -67,12 +66,13 @@ function AskLine({ card, open, index, register, name, nowMs, onOpen }: {
       )}
     >
       <span className="grid h-[18px] place-items-center"><MessageCircleQuestion className="size-3.5 text-[var(--ink-tertiary)]" strokeWidth={1.8} aria-hidden /></span>
-      <span className="truncate text-[13px] leading-[18px] text-[var(--ink)] max-md:line-clamp-2 max-md:whitespace-normal" style={{ fontVariationSettings: open ? '"wght" 560' : undefined }}>
-        <InlineMarkdown plainLinks text={words} />
+      <span className="min-w-0">
+        <span className="block truncate text-[13px] leading-[18px] text-[var(--ink)] max-md:line-clamp-2 max-md:whitespace-normal" style={{ fontVariationSettings: open ? '"wght" 560' : undefined }}>
+          <InlineMarkdown plainLinks text={words} />
+        </span>
+        {name && <span className="block truncate text-[12px] leading-[17px] text-[var(--ink-tertiary)]">{name}</span>}
       </span>
-      <span title={fullMoment(card.askCreatedAt)} className="ml-1.5 text-[12px] leading-[18px] whitespace-nowrap text-[var(--ink-tertiary)] max-md:col-start-2 max-md:ml-0">
-        {[name, sinceWords(card.askCreatedAt, nowMs)].filter(Boolean).join(', ')}
-      </span>
+      <span title={fullMoment(card.askCreatedAt)} className="ml-1.5 text-[12px] leading-[18px] whitespace-nowrap text-[var(--ink-tertiary)]">{sinceWords(card.askCreatedAt, nowMs)}</span>
     </button>
   );
 }
@@ -85,7 +85,6 @@ function AskLine({ card, open, index, register, name, nowMs, onOpen }: {
  */
 export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted = null, onWanted, keysEnabled, ...app }: WorkAsksProps) {
   const { snapshot } = app;
-  const phone = usePhoneLayout();
   const asks = useMemo(() => asksInOrder(cards, nowMs), [cards, nowMs]);
   const isHere = (id: string | null) => id !== null && asks.some((card) => card.id === id);
   const [picked, setPicked] = useState<string | null>(null);
@@ -131,7 +130,10 @@ export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted =
   useIsoLayoutEffect(() => () => {
     if (!cardKeysClaimed()) return;
     claimCardKeys(false);
-    leave.current?.();
+    // Once the field is gone, because a focus on something else would let the rest of a sentence through as keys
+    queueMicrotask(() => {
+      if (!isShortcutSuppressedAfterInvoluntaryBlur()) leave.current?.();
+    });
   }, []);
 
   /** The next key is for the card, unless the letters are still the rest of a sentence whose field went away. */
@@ -207,8 +209,8 @@ export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted =
           threadCount={1}
           threadFilterActive={false}
           onToggleThreadFilter={() => {}}
-          keysEnabled={keysEnabled && here && !phone}
-          onOpenCard={isHere(open.id) ? pick : undefined}
+          keysEnabled={keysEnabled && here}
+          onOpenCard={pick}
         />
       </div>
     </div>
