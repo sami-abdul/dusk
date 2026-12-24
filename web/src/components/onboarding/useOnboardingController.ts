@@ -97,8 +97,9 @@ export function useOnboardingController({ enabled }: { enabled: boolean }): Onbo
       window.history.replaceState(window.history.state, '', href);
       return true;
     };
-    // The screens of setup have entries of their own. The one the page goes back to carries the flag as well.
-    if (clean()) window.addEventListener('popstate', clean, { once: true });
+    // The screens of setup have entries of their own. Each one under them, such as an open card's and the
+    // inbox's, carries the flag as well and loses it when the page comes back to it.
+    if (clean()) window.addEventListener('popstate', clean);
   }, []);
 
   const skip = useCallback(() => {

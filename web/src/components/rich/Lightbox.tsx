@@ -4,7 +4,6 @@ import { motion } from 'motion/react';
 import { ChevronLeft, ChevronRight, ExternalLink, ImageOff, Maximize, Minus, Plus, RotateCw, X } from 'lucide-react';
 import { InlineMediaSkeleton, LoadingSpinner } from '@/components/LoadingSkeleton';
 import { Button } from '@/components/ui/button';
-import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useAgainWhenBack } from '@/lib/away';
 import { spring } from '@/lib/springs';
 import { cn } from '@/lib/utils';
@@ -159,7 +158,6 @@ export default function Lightbox({
     setRetryCount((n) => n + 1);
   };
   useAgainWhenBack(failed && image ? [image.src] : false, retry);
-  useBackLayer(BACK.picture, true, onClose);
 
   // A different image starts fitted.
   useEffect(() => {

@@ -498,8 +498,11 @@ export function InboxView({
     setMobileDetailOpen(false);
   });
   useBackLayer(BACK.detail, selectMode, () => {
+    // The ticks stay until the cards are saved: what could not be saved is tried again from them.
+    if (batchBusy) return false;
     setSelectMode(false);
     setSelectedIds(new Set());
+    return true;
   });
   const cardRef = useRef<HTMLElement>(null);
   useEffect(() => onCover?.(covering), [covering, onCover]);
