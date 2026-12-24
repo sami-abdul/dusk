@@ -4,7 +4,7 @@ The plan that runs tidying is picked at the bottom of the import screen, under t
 
 ## What Changes
 
-- Setup has six steps. The new fourth step, right after import, only asks for the plan that runs tidying: one sentence, one large card per plan, and nothing picked in advance. The main button stays off and says what is missing until a plan is picked, then it names the plan.
+- Setup has six steps. The new one only asks for the plan that runs tidying: one sentence, one large card per plan, and nothing picked in advance. The main button stays off and says what is missing until a plan is picked, then it names the plan.
 - A plan that cannot run now is listed with its reason. Its card does not react to a click or the arrow keys. Its own "Pick it anyway" button picks it.
 - When T3 has no plan to list, is not connected, or does not answer, the step says which it is and what to do, and offers "Pick a plan later". Needs You asks once a plan appears.
 - The Codex and Claude plans that T3 has by itself, without any settings, are listed and can run tidying. Before, Dusk knew only plans that T3's settings file names, and a T3 nobody changed has no such file.
