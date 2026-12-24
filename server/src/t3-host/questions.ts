@@ -1,55 +1,97 @@
-import type { DatabaseSync } from 'node:sqlite';
-import { z } from 'zod';
-import { answersMark, questionsMark, readQuestions, toldAnswers, type CardQuestion, type T3Answers, type T3Draft, type T3Drafts,
-  type T3Question, type ToldAnswer } from '@dusk/shared/t3-asks';
-import { hide } from './hide.js';
+import { answersMark, questionsMark, toldAnswers, type CardQuestion, type T3Drafts, type T3Question, type ToldAnswer } from '@dusk/shared/t3-asks';
+import { NOT_PENDING } from './asks.js';
+import type { TriedAnswer } from './tried-answers.js';
+import { hide, type QuestionItem } from './types.js';
 
 /**
  * The questions an agent asks with T3's own form. T3 keeps the words in one entry of the thread, and in another record
- * whether they still wait for an answer.
+ * whether an answer to them is still awaited.
  */
 
 /** A question as its card keeps it. `itemId` names the entry with its words. */
 export type KeptQuestion = CardQuestion & { itemId: string };
 
-/** That entry, as T3 has it. */
-export interface QuestionItem {
-  id: string;
-  requestId: string;
-  /** Null when a card cannot show every question whole. */
-  questions: T3Question[] | null;
-  status: string | null;
-  /** What was answered, once it was. */
-  answers: Record<string, unknown> | null;
-}
+const maybe = (text: string | null) => (text === null ? null : hide(text));
 
-const name = z.string().min(1).max(512);
-const item = z.object({
-  id: name, type: z.literal('user_input_request'), requestId: name, questions: z.unknown(), status: z.string().nullish().catch(null),
-  questionAnswer: z.object({ answers: z.record(z.string(), z.unknown()) }).nullish().catch(null),
-});
-
-/** Reads an entry of a thread. Null for any entry that asks nothing. */
-export function readItem(entry: unknown): QuestionItem | null {
-  const read = item.safeParse(entry).data;
-  return read ? { id: read.id, requestId: read.requestId, questions: readQuestions(read.questions), status: read.status ?? null,
-    answers: read.questionAnswer?.answers ?? null } : null;
-}
-
-/** The same question with every token in its words hidden, and the mark of what the agent really asked. */
-export function kept(requestId: string, itemId: string, questions: readonly T3Question[]): KeptQuestion {
-  const maybe = (text: string | null) => (text === null ? null : hide(text));
+/** What a card shows of a question: every token in its words is hidden, and the mark names what the agent really asked. */
+export function keep(requestId: string, itemId: string, questions: readonly T3Question[]): KeptQuestion {
   return {
     requestId, itemId, mark: questionsMark(requestId, questions),
     questions: questions.map((q) => ({
       ...q, header: hide(q.header), question: hide(q.question), initialAnswer: maybe(q.initialAnswer),
-      options: q.options.map((one) => ({ label: hide(one.label), description: hide(one.description), value: maybe(one.value), preview: maybe(one.preview) })),
+      options: q.options.map(({ label, description, value, preview }) => ({
+        label: hide(label), description: hide(description), value: maybe(value), preview: maybe(preview),
+      })),
     })),
   };
 }
 
-/** The question of a card, or null when it shows none. */
+/** What a card says while the words of a question are not known, or are more than it can show. */
+export const UNREAD_QUESTION = 'The agent asks something in T3';
+/** The line that a list, a title and an alert have for a question. */
+export const headline = ([first]: readonly T3Question[]): string => first.question.replace(/\s+/g, ' ').trim();
+
+/** The question that a card shows, or null for any other card. */
 export function questionOf(card: { metadata: Record<string, unknown> }): KeptQuestion | null {
   const question = card.metadata.t3Question as KeptQuestion | null | undefined;
-  return question && typeof question === 'object' && Array.isArray(question.questions) ? question : null;
+  return question && Array.isArray(question.questions) ? question : null;
+}
+
+/** What was answered, as the card tells it. Tokens are hidden there too. */
+export const told = (questions: readonly T3Question[], answers: Readonly<Record<string, unknown>>): ToldAnswer[] =>
+  toldAnswers(questions, answers).map(({ question, answer }) => ({ question: hide(question), answer: answer.map(hide) }));
+
+/** A token that a reader hid. */
+const HIDDEN = /\[masked:[a-z-]+\]/;
+
+/** Whether a text is the one that a reader shows, with something else only where the reader hid a token. */
+function shownAs(shown: string, text: string): boolean {
+  const [first, ...parts] = shown.split(HIDDEN);
+  const last = parts.pop();
+  if (last === undefined) return shown === text;
+  if (!text.startsWith(first)) return false;
+  let at = first.length;
+  for (const part of parts) {
+    const found = text.indexOf(part, at + 1);
+    if (found < 0) return false;
+    at = found + part.length;
+  }
+  return text.length - last.length > at && text.endsWith(last);
+}
+
+/**
+ * Whether the agent still asks what a card shows. The history reader of this computer hides tokens in its own way, so
+ * its cards have no mark of the very words. There each text is compared, but for what is hidden.
+ */
+export function asksTheSame({ requestId, mark, questions }: CardQuestion, now: readonly T3Question[], byReader: boolean): boolean {
+  if (questionsMark(requestId, now) === mark) return true;
+  const texts = (all: readonly T3Question[]) => all.flatMap((q) => [q.header, q.question, q.initialAnswer ?? '',
+    ...q.options.flatMap((one) => [one.label, one.description, one.value ?? '', one.preview ?? ''])]);
+  const rules = (all: readonly T3Question[]) => JSON.stringify(all.map((q) => [q.multiSelect, q.minSelections, q.allowCustomAnswer, q.required,
+    q.initialAnswer === null, q.options.map((one) => [one.value === null, one.preview === null])]));
+  if (!byReader || rules(questions) !== rules(now)) return false;
+  const [shown, asked] = [texts(questions), texts(now)];
+  return shown.every((text, i) => shownAs(text, asked[i]));
+}
+
+/**
+ * What a person chose, by T3's own names of the questions. The card may show a hidden token as a name, or as the text
+ * that an answer starts with. A start that nobody touched goes back as the agent wrote it.
+ */
+export function choicesFor(shown: readonly T3Question[], now: readonly T3Question[], chosen: T3Drafts): T3Drafts {
+  return Object.fromEntries(now.flatMap((q, i) => {
+    const { id, initialAnswer } = shown[i];
+    const draft = Object.hasOwn(chosen, id) ? chosen[id] : null;
+    return draft ? [[q.id, { ...draft, own: draft.own !== null && draft.own === initialAnswer ? q.initialAnswer : draft.own }] as const] : [];
+  }));
+}
+
+/** How T3 ended a question or an approval without an answer. */
+export const REQUEST_ENDS = { expired: 't3_request_expired', cancelled: 't3_request_cancelled' } as const;
+
+/** How a request ended, by the note that its card closes with. `tried`: the answer that set out from here. */
+export function howItEnded({ status, answers }: Pick<QuestionItem, 'answers'> & { status: string | null }, tried: Pick<TriedAnswer, 'answers'> | null): string {
+  if (status === 'expired' || status === 'cancelled') return REQUEST_ENDS[status];
+  if (!answers) return NOT_PENDING;
+  return tried?.answers === answersMark(answers) ? 'answered_in_dusk' : 'answered_in_t3';
 }

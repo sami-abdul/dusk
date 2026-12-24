@@ -2,6 +2,7 @@ import os from 'node:os';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { BRAND } from '@dusk/shared/brand';
+import type { T3Drafts, ToldAnswer } from '@dusk/shared/t3-asks';
 import { askerStillIn, SIGNED_OUT_UNSAVED } from '../access/asker.js';
 import type {
   EnvironmentDisconnected, EnvironmentPaired, EnvironmentView, LinkedEnvironment, MachineKind, ReplyFailure, SetupMap,
@@ -14,16 +15,18 @@ import { checkLocalHistory, t3WrittenAt } from '../collectors/t3.js';
 import { readEnvironmentId, t3ProfileProblem, t3ProfileState } from '../config.js';
 import type { Store } from '../db.js';
 import type { SyncEngine } from '../sync.js';
-import type { RuntimeConfig } from '../types.js';
+import type { InboxCard, RuntimeConfig } from '../types.js';
+import { answerQuestion } from './answer-question.js';
 import { T3HostAdapter, cannotAnswer, discoverLocal, localCredential, localCredentialProblem, readLinked, type Linked } from './adapter.js';
 import { EnvironmentAggregator, listState } from './aggregator.js';
 import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
 import { Connector } from './connector.js';
 import type { Conversation } from './conversation.js';
 import { scoped, shownAsk, whyClosed } from './linked-cards.js';
-import type { LinkedSource } from './linked-source.js';
+import { linkedSource, type LinkedSource } from './linked-source.js';
 import { t3Health } from './machine-health.js';
 import { PlanChecks } from './plan-checks.js';
+import type { KeptQuestion } from './questions.js';
 import type { ReplyIds } from './reply-ids.js';
 import { MOST_LINKS, readPeerLinks } from './rpc-client.js';
 import { EnvironmentStore } from './store.js';
@@ -138,6 +141,12 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   });
   aggregate.onOpened = (card) => sync.notifyCards([card]);
   aggregate.onChanged = () => publish(config.t3EnvironmentId);
+  // T3 said no more than that a question is over, as its list does after a reconnect. One look says how.
+  aggregate.onUnclear = (id, threadId, requestId, itemId) => {
+    void hosts.get(id)?.question(threadId, requestId, itemId).then((now) => {
+      if (now && now.status !== 'pending') publish(id, { type: 'runtime-request.updated', threadId, request: now });
+    }, () => undefined);
+  };
 
   let flush: NodeJS.Timeout | undefined;
   const changed = new Set<string>();
@@ -1017,8 +1026,27 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         throw error.status === 503 ? unreachable(name) : error;
       }
     },
-    /** An answer to the ask of a linked card is through, so its thread waits on it no longer. */
-    answered: (source: LinkedSource) => aggregate.answered(shownAsk(source)),
+    /**
+     * Sends what a person chose on the card of a question over the link to its machine, and returns what the agent got. It
+     * fails with an `UnknownOutcome` when that may have arrived. After any other error nothing went out.
+     */
+    async answerQuestion(card: InboxCard, question: KeptQuestion, chosen: T3Drafts): Promise<ToldAnswer[]> {
+      const source = linkedSource(card);
+      const { environmentId, threadId } = source ?? { environmentId: config.t3EnvironmentId, threadId: card.threadId! };
+      const adapter = hosts.get(environmentId);
+      const machine = adapter?.host.name ?? source?.environmentName ?? 'This device';
+      if (!adapter) throw unreachable(machine);
+      try {
+        return await answerQuestion({ adapter, machine, threadId, cardThreadId: card.threadId!, question, tried: store.answers,
+          byReader: Boolean(card.metadata.t3RuntimeRequest), news: (event) => publish(environmentId, event) }, chosen);
+      } catch (error) {
+        if (error instanceof UnknownOutcome) throw error;
+        if (!(error instanceof HostError)) throw new HostError(`Could not send to ${machine}.`, 502);
+        throw error.status === 503 ? unreachable(machine) : error;
+      }
+    },
+    /** An answer to the ask of a card is through, so its thread waits on it no longer. */
+    answered: (source: Pick<LinkedSource, 'environmentId' | 'threadId' | 'askId'>) => aggregate.answered(shownAsk(source)),
     /**
      * Whether this device's T3 runs but does not answer. It takes later what it was sent before, and the
      * `t3` command would only wait for it.

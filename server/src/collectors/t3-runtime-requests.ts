@@ -2,6 +2,8 @@ import { computeQuestionsHash, normalizeRuntimeQuestions, type RuntimeQuestion }
 import { isValidThreadId } from '../actions/t3-dispatch.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
+import { readQuestions } from '@dusk/shared/t3-asks';
+import { headline, howItEnded, keep, questionOf, told, UNREAD_QUESTION, type KeptQuestion } from '../t3-host/questions.js';
 import type { InboxCard, NeedsOperatorItem, RuntimeConfig } from '../types.js';
 import { buildSqlExclusionClauses, cardDeadline, itemDeadline, runT3Sql, SETTLED_THREAD_SQL, withT3KeptReads } from './t3.js';
 import { eligibleThread, restoreThreadLinks, safeRequestUrl } from './t3-sign-in-links.js';
@@ -44,7 +46,7 @@ type RuntimeRequest = { turnItemId: string; status: RequestStatus } & (
 
 export type RuntimeCard = CardInput & {
   threadId: string;
-  metadata: { t3RuntimeRequest: RuntimeRequest };
+  metadata: { t3RuntimeRequest: RuntimeRequest; t3Question?: KeptQuestion };
 };
 
 export interface RuntimeCollection {
@@ -56,6 +58,8 @@ export interface RuntimeCollection {
 const PAGE_SIZE = 200;
 const REQUEST_TYPES = "('secret_request', 'user_input_request', 'approval_request')";
 const ACTIVE_STATES = "('waiting', 'pending', 'in_progress')";
+/** Where T3 keeps what was answered to a question. */
+const ANSWERS_SQL = "json_extract(i.payload_json, '$.questionAnswer.answers')";
 
 function text(value: unknown, limit = 4000): string {
   return typeof value === 'string' ? value.trim().slice(0, limit) : '';
@@ -135,6 +139,7 @@ function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
   let summary: string;
   let body: string;
   let items: NeedsOperatorItem[] = [];
+  let question: KeptQuestion | null = null;
   if (type === 'secret_request') {
     const label = text(row.label, 300) || 'Sign-in requested';
     const url = safeRequestUrl(row.url);
@@ -147,8 +152,9 @@ function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
     const requestId = validItemId(row.request_id) ? row.request_id : turnItemId;
     const questionsHash = computeQuestionsHash(questions);
     request = { turnItemId, requestId, type, questions, questionsHash, status };
-    items = questions.map((question, index) => toItem(question, index, row.created_at));
-    summary = items[0]?.ask ?? 'Input requested in T3';
+    items = questions.map((one, index) => toItem(one, index, row.created_at));
+    question = readQuestion(row.questions_json, requestId, turnItemId);
+    summary = question ? headline(question.questions) : items[0]?.ask ?? UNREAD_QUESTION;
     body = items.map((item) => [item.ask, item.context].filter(Boolean).join('\n')).join('\n\n') || summary;
   } else {
     const prompt = text(row.prompt, 8000);
@@ -175,8 +181,25 @@ function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
     sourceRef: `t3:${threadId}:request:${turnItemId}`, sender: threadTitle, channel: 'T3 Thread',
     buriedTurns: 0, askCreatedAt: row.created_at, snoozedUntil: null,
     resolvedAt: null, resolutionNote: null, appliedRuleIds: [],
-    metadata: { t3RuntimeRequest: request },
+    metadata: { t3RuntimeRequest: request, ...(question ? { t3Question: question } : {}) },
   };
+}
+
+/** The words of a question for its card, or null when the history reader does not have all of them. */
+function readQuestion(json: string | null, requestId: string, turnItemId: string): KeptQuestion | null {
+  const raw = parsed(json);
+  // The reader can take T3's name of a question for a token. An answer finds its question by the place in the list.
+  const questions = readQuestions(Array.isArray(raw) ? raw.map((one, index) => (
+    text(record(one).id).includes('[masked:') ? { ...record(one), id: `question-${index + 1}` } : one)) : raw);
+  return questions && keep(requestId, turnItemId, questions);
+}
+
+function parsed(json: string | null): unknown {
+  try {
+    return json === null ? null : JSON.parse(json);
+  } catch {
+    return null;
+  }
 }
 
 export function activeRuntimeRequestIds(cards: readonly RuntimeCard[]): Set<string> {
@@ -280,6 +303,8 @@ export interface LiveRuntimeRequestLookup {
   terminal?: boolean;
   questions?: RuntimeQuestion[];
   questionsHash?: string;
+  /** What was answered, once it was. */
+  answers?: Record<string, unknown> | null;
   error?: string;
 }
 
@@ -300,6 +325,7 @@ export async function lookupT3RuntimeRequest(
     type: string;
     status: string;
     questions_json: string | null;
+    answers_json: string | null;
     active_input_count: number;
     archived: number;
   }>(
@@ -310,6 +336,7 @@ export async function lookupT3RuntimeRequest(
         i.type,
         i.status,
         json_extract(i.payload_json, '$.questions') AS questions_json,
+        ${ANSWERS_SQL} AS answers_json,
         (SELECT COUNT(*) FROM orchestration_v2_projection_turn_items p
           WHERE p.thread_id = i.thread_id AND p.type = 'user_input_request'
             AND p.status IN ${ACTIVE_STATES}) AS active_input_count,
@@ -343,6 +370,7 @@ export async function lookupT3RuntimeRequest(
       terminal,
       questions,
       questionsHash: computeQuestionsHash(questions),
+      answers: readAnswers(row.answers_json),
     };
   }
   return {
@@ -353,6 +381,11 @@ export async function lookupT3RuntimeRequest(
     status: row.archived ? 'archived' : row.status,
     terminal,
   };
+}
+
+function readAnswers(json: string | null | undefined): Record<string, unknown> | null {
+  const answers = record(parsed(json ?? null));
+  return Object.keys(answers).length ? answers : null;
 }
 
 /** Only a fresh copy of the exact question we answered may be closed. */
@@ -455,8 +488,8 @@ export async function resolveFinishedRuntimeRequests(
     const quoted = batch.map((id) => `'${id.replaceAll("'", "''")}'`);
     // Read past kept answers: each miss must come from its own read of T3.
     const result = await withT3KeptReads(null, () => runT3Sql<{
-      turn_item_id: string; thread_id: string; status: string; archived: number;
-    }>(config, `SELECT i.turn_item_id, i.thread_id, i.status,
+      turn_item_id: string; thread_id: string; status: string; archived: number; answers_json: string | null;
+    }>(config, `SELECT i.turn_item_id, i.thread_id, i.status, ${ANSWERS_SQL} AS answers_json,
         (t.archived_at IS NOT NULL OR t.deleted_at IS NOT NULL) AS archived
       FROM orchestration_v2_projection_turn_items i
       LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = i.thread_id
@@ -493,11 +526,16 @@ export async function resolveFinishedRuntimeRequests(
           record(fresh.metadata.t3RuntimeRequest).turnItemId !== id) continue;
       // T3 may list the same request again, and the card then returns to the state it had.
       const before = { status: fresh.status, snoozedUntil: fresh.snoozedUntil, note: fresh.resolutionNote };
+      const question = questionOf(fresh);
+      const answers = question && status === 'completed' ? readAnswers(row?.answers_json) : null;
+      const note = question && answers
+        ? howItEnded({ status: 'resolved', answers }, store.answers.get(card.threadId!, question.requestId)) : `t3_request_${status}`;
       store.updateCardMetadata(card.id, {
         ...fresh.metadata,
+        ...(question && answers ? { t3Question: { ...question, told: told(question.questions, answers) } } : {}),
         t3RuntimeRequest: { ...record(fresh.metadata.t3RuntimeRequest), status, ...(status === 'removed' ? { before } : {}) },
       });
-      store.updateCardStatus(card.id, 'done', { resolutionNote: `t3_request_${status}` });
+      store.updateCardStatus(card.id, 'done', { resolutionNote: note });
     }
   }
   return readAgain;

@@ -23,9 +23,10 @@ import { WorkList } from './work-list.js';
 import { BRAND } from '@dusk/shared/brand';
 import type { EnvironmentView, LinkedEnvironmentStatus } from '@dusk/shared/types';
 import { environmentNameSchema } from '@dusk/shared/schemas';
+import type { T3Answers } from '@dusk/shared/t3-asks';
 import { BASE_SCOPES, HostError, dispatchPayload, environmentId, pairingCredential, routeOrder,
-  type AuthSession, type Descriptor, type Dispatch, type Environment, type HostStatus, type Patch, type Projection, type Route,
-  type RouteKind, type ShellThread, type StreamEvent } from './types.js';
+  type AuthSession, type Descriptor, type Dispatch, type Environment, type HostStatus, type Patch, type Projection, type QuestionItem,
+  type Route, type RouteKind, type RuntimeRequest, type ShellThread, type StreamEvent } from './types.js';
 
 /** How long a reply waits for a connection that went away before it may go another way. */
 const RECONNECT_MS = 60_000;
@@ -139,6 +140,9 @@ export const T3_ASKS = 'T3 waits for an answer to a question or an approval firs
 /** A read of a thread holds its newest messages only, and names the message that started each run. */
 const holdsMessage = ({ messages, runs }: Projection, id: string) =>
   messages.some((m) => m.id === id) || runs.some((r) => r.userMessageId === id);
+
+/** A question as T3 has it now. `item` holds its words, when T3 still has them. */
+export type QuestionNow = RuntimeRequest & { item: QuestionItem | null };
 
 /** The statuses of a run that is not over. */
 const UNDER_WAY = ['preparing', 'starting', 'running', 'waiting', 'queued'];
@@ -739,17 +743,11 @@ export class T3HostAdapter {
    */
   async dispatch(input: Dispatch, messageId: string, look?: (live: Projection) => HostError | string | null, settled = false) {
     const data = dispatchPayload.parse(input);
-    if (!this.host.enabled || data.environmentId !== this.host.id) throw new HostError('Check the machine.', 409);
-    const client = this.client;
-    if (!client?.ready || !this.connected) throw offline();
-    if (!this.canReply) throw cannotAnswer(this.host.name);
+    if (data.environmentId !== this.host.id) throw new HostError('Check the machine.', 409);
+    const client = this.answering();
     const live = await client.timeline(data.threadId);
     if (holdsMessage(live, messageId)) return { messageId };
-    if (live.thread && (live.thread.id !== data.threadId || isExcludedThreadTitle(this.config, live.thread.title)
-        || live.thread.archivedAt || (live.thread.settledAt && !settled) || live.thread.deletedAt)) throw new HostError('Thread unavailable.', 403);
-    if (live.thread && !replyEligible(this.config, live.thread)) {
-      throw new HostError('The thread changed. Review the latest message in T3.', 409);
-    }
+    this.checkThread(live, data.threadId, settled);
     const found = look?.(live);
     if (found instanceof HostError) throw found;
     if (found) return { messageId: found };
@@ -757,6 +755,44 @@ export class T3HostAdapter {
     if (!askerStillIn()) throw new HostError(SIGNED_OUT, 409);
     const busy = live.runs.some((r) => UNDER_WAY.includes(r.status));
     return client.dispatch(data, busy, messageId);
+  }
+
+  /** The connection that takes an answer now. */
+  private answering(): RpcClient {
+    if (!this.host.enabled) throw new HostError('Check the machine.', 409);
+    if (!this.client?.ready || !this.connected) throw offline();
+    if (!this.canReply) throw cannotAnswer(this.host.name);
+    return this.client;
+  }
+
+  /** Fails when a thread takes no answer from here, by what T3 says of it just now. */
+  private checkThread({ thread }: Projection, id: string, settled = false) {
+    if (!thread) return;
+    if (thread.id !== id || isExcludedThreadTitle(this.config, thread.title) || thread.archivedAt || (thread.settledAt && !settled) ||
+        thread.deletedAt) throw new HostError('Thread unavailable.', 403);
+    if (!replyEligible(this.config, thread)) throw new HostError('The thread changed. Review the latest message in T3.', 409);
+  }
+
+  /**
+   * What T3 says of a question just now: how it stands, its words and, once it is over, its answers. Null when T3 no
+   * longer has it.
+   */
+  async question(threadId: string, requestId: string, itemId: string): Promise<QuestionNow | null> {
+    if (!this.client?.ready || !this.connected) throw offline();
+    const { live, item } = await this.client.question(threadId, itemId);
+    this.checkThread(live, threadId);
+    const request = live.runtimeRequests.find(({ id }) => id === requestId);
+    return request ? { ...request, answers: request.answers ?? item?.answers, item: item?.requestId === requestId ? item : null } : null;
+  }
+
+  /** Sends the answers that `decide` makes of what T3 says of a question just now. It sends nothing when that gives none, or fails. */
+  async respond(threadId: string, requestId: string, itemId: string,
+    decide: (now: QuestionNow | null) => { commandId: string; answers: T3Answers } | null): Promise<void> {
+    this.answering();
+    const command = decide(await this.question(threadId, requestId, itemId));
+    if (!command) return;
+    if (!askerStillIn()) throw new HostError(SIGNED_OUT, 409);
+    await this.answering().respond(threadId, requestId, command.commandId, command.answers);
   }
 
   stop() {

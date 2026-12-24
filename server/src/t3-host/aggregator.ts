@@ -8,6 +8,7 @@ import type { T3HostAdapter } from './adapter.js';
 import { alertInfo, isHostAlert, type AlertInfo } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import { planMachine } from '@dusk/shared/sorting';
+import { questionsText } from '@dusk/shared/t3-asks';
 import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shared/types';
 import {
   anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, isPlaceholder, latestClosing, laterHuman, markOf, newestOf,
@@ -19,7 +20,8 @@ import {
 import { LinkedCards, scoped, shownAsk } from './linked-cards.js';
 import { linkedSource, type LinkedSource } from './linked-source.js';
 import type { MachinePlans } from './plan-checks.js';
-import { says, type Projection, type Provider, type Run, type ShellThread, type StreamEvent } from './types.js';
+import { headline, howItEnded, keep, told, UNREAD_QUESTION, type KeptQuestion } from './questions.js';
+import { says, type Projection, type Provider, type QuestionItem, type Run, type RuntimeRequest, type ShellThread, type StreamEvent } from './types.js';
 import type { MachineWork } from './work-list.js';
 
 type Pending = NonNullable<ShellThread['pendingRuntimeRequest']>;
@@ -31,6 +33,10 @@ type Thread = {
   requestsKnown: boolean;
   /** Requests T3 reported as no longer pending. */
   finished: Set<string>;
+  /** What T3 said of how requests ended, until their asks have it. */
+  ends: Map<string, RuntimeRequest>;
+  /** The words of its questions, by the ID of the request. */
+  questions: Map<string, KeptQuestion>;
   queue: Set<string>;
   evidence: ThreadEvidence;
   /** When each run T3 has listed started, by run ID. */
@@ -179,12 +185,26 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   const latestVisibleMessage = row.latestVisibleMessage ?? existing?.row.latestVisibleMessage;
   const state: Thread = {
     row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
-    queue: existing?.queue ?? new Set<string>(), evidence, runStarts: existing?.runStarts ?? new Map(),
+    ends: existing?.ends ?? new Map(), questions: existing?.questions ?? new Map(), queue: existing?.queue ?? new Set<string>(), evidence, runStarts: existing?.runStarts ?? new Map(),
     runStates: existing?.runStates ?? new Map(), said,
     news: existing && sequence < Infinity && sameConversation(existing.row, row) ? existing.news : ++lastNews,
   };
   noteRuns(state, [{ id: row.latestRunId, startedAt: row.latestRunStartedAt, status: row.status }]);
   return state;
+}
+
+/** Takes in the words of a question. Once it is over, nobody needs them any more. */
+function hear(state: Thread, { id, requestId, questions }: QuestionItem) {
+  if (questions && !state.finished.has(requestId)) state.questions.set(requestId, keep(requestId, id, questions));
+  else state.questions.delete(requestId);
+}
+
+/** Takes in that a question or an approval no longer waits, and how it ended. */
+function end(state: Thread, request: RuntimeRequest) {
+  state.requests.delete(request.id);
+  state.questions.delete(request.id);
+  state.finished.add(request.id);
+  state.ends.set(request.id, request);
 }
 
 /**
@@ -241,13 +261,10 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
       }
     }
     for (const request of projection.runtimeRequests) {
-      if (request.status !== 'pending') {
-        state.requests.delete(request.id);
-        state.finished.add(request.id);
-      } else if (!state.finished.has(request.id)) {
-        state.requests.set(request.id, request);
-      }
+      if (request.status !== 'pending') end(state, request);
+      else if (!state.finished.has(request.id)) state.requests.set(request.id, request);
     }
+    for (const item of projection.turnItems ?? []) hear(state, item);
     // When a run started does not change, so even a late read says it.
     noteRuns(state, projection.runs, late || (event.sequence ?? Infinity) < said.run);
     const messages = noteRead(state.evidence, projection);
@@ -257,10 +274,9 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
   } else if (event.type === 'runtime-request.updated') {
     said.requests = event.sequence ?? said.requests;
     if (event.request.status === 'pending') state.requests.set(event.request.id, event.request);
-    else {
-      state.requests.delete(event.request.id);
-      state.finished.add(event.request.id);
-    }
+    else end(state, event.request);
+  } else if (event.type === 'question.updated') {
+    hear(state, event.item);
   } else if (event.type === 'message.updated') {
     noteMessage(state.evidence, event.message);
     if (event.message.updatedAt >= (row.latestVisibleMessage?.updatedAt ?? '')) {
@@ -320,10 +336,13 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
     content: { ...content, title: row.title, threadTitle: row.title },
   });
   const asks: AskInput[] = [...state.requests.values()].map((request) => {
-    const summary = request.kind === 'user_input' ? 'Input requested in T3' : 'Review ' + request.kind.replaceAll('_', ' ') + ' in T3';
-    return make('request', request.id, request.createdAt, {
-      cardKind: 'decision', summary, body: summary, items: [], priority: 'high',
-    });
+    if (request.kind !== 'user_input') {
+      const summary = 'Review ' + request.kind.replaceAll('_', ' ') + ' in T3';
+      return make('request', request.id, request.createdAt, { cardKind: 'decision', summary, body: summary, items: [], priority: 'high' });
+    }
+    const question = state.questions.get(request.id) ?? null;
+    return make('request', request.id, request.createdAt, { cardKind: 'decision', items: [], priority: 'high', question,
+      summary: question ? headline(question.questions) : UNREAD_QUESTION, body: question ? questionsText(question.questions) : UNREAD_QUESTION });
   });
   if (asks.length) return asks;
   const closing = openClosingAsk(state.evidence);
@@ -426,6 +445,8 @@ export class EnvironmentAggregator {
   onOpened?: (card: InboxCard) => void;
   /** Called when cards changed with no news from a machine, so the inbox is sent again. */
   onChanged?: () => void;
+  /** Called when T3 no longer waits for an answer to a question and did not say how that ended. */
+  onUnclear?: (environmentId: string, threadId: string, requestId: string, itemId: string) => void;
   /** Files again the asks that wait for the history reader. */
   private later?: NodeJS.Timeout;
 
@@ -563,6 +584,7 @@ export class EnvironmentAggregator {
       const asides = this.asides(environmentId, threadId);
       const state = asides.length ? { ...held, evidence: withAsides(held.evidence, asides) } : held;
       const window = read && notAnswers(read, asides);
+      this.closeRequests(environmentId, threadId, state.ends);
       const stored = this.asks.standing(environmentId, threadId);
       const runs = runList(state);
       const stillFailed = state.row.status === 'failed';
@@ -664,6 +686,9 @@ export class EnvironmentAggregator {
       }
       const live = found.filter((ask) => !answers.has(ask));
       for (const ask of live) {
+        // After a start T3 names a question before it sends the words, which are known from before.
+        const before = ask.content.question === null ? stored.find(({ id }) => id === ask.id)?.content : undefined;
+        if (before?.question) ask.content = { ...ask.content, summary: before.summary, body: before.body, question: before.question };
         // A full read may open again an ask that an inference closed: a closing block, or the
         // agent's own report on a failed run that is still the thread's latest word. A run's
         // placeholder, once its report replaced it, never opens again. An ask a person answered opens
@@ -681,7 +706,8 @@ export class EnvironmentAggregator {
         if (current.has(ask.id)) continue;
         if (ask.kind === 'request') {
           if (state.finished.has(ask.askId) || (state.requestsKnown && !state.requests.has(ask.askId))) {
-            this.asks.resolve(ask.id, NOT_PENDING);
+            const item = ask.content.question?.itemId;
+            if (this.asks.over(ask.id, NOT_PENDING) && item) this.onUnclear?.(environmentId, threadId, ask.askId, item);
           }
           continue;
         }
@@ -721,6 +747,23 @@ export class EnvironmentAggregator {
     }
   }
 
+  /** Closes the questions and approvals of which T3 said how they ended, also one that closed before T3 said so. */
+  private closeRequests(environmentId: string, threadId: string, ends: Thread['ends']) {
+    if (!ends.size) return;
+    for (const ask of this.asks.unclear(environmentId, threadId)) {
+      const end = ends.get(ask.askId);
+      if (!end) continue;
+      const tried = this.store.answers.get(this.keyOf(environmentId, threadId), ask.askId);
+      this.asks.over(ask.id, howItEnded(end, tried), told(ask.content.question?.questions ?? [], end.answers ?? {}));
+    }
+    ends.clear();
+  }
+
+  /** The thread as this inbox keeps it: by T3's own ID on this computer, and with the machine elsewhere. */
+  private keyOf(environmentId: string, threadId: string): string {
+    return environmentId === this.config.t3EnvironmentId ? threadId : scoped(environmentId, threadId);
+  }
+
   /** Whether an ask waits for the history reader: to file its card, or to close it. */
   get isWaitingForReader(): boolean {
     return this.later !== undefined;
@@ -734,8 +777,7 @@ export class EnvironmentAggregator {
   /** Our own messages on a thread that left their ask open. When T3 wrote one is kept as soon as T3 shows it. */
   private asides(environmentId: string, threadId: string): (Aside & { askId: string })[] {
     const { marks } = this.lookup(environmentId, threadId)?.evidence ?? { marks: [] };
-    const key = environmentId === this.config.t3EnvironmentId ? threadId : scoped(environmentId, threadId);
-    return this.store.repliesLeavingAskOpen(key).map(({ id, askId, writtenAt }) => {
+    return this.store.repliesLeavingAskOpen(this.keyOf(environmentId, threadId)).map(({ id, askId, writtenAt }) => {
       const shown = writtenAt ?? marks.find((mark) => mark.id === id)?.writtenAt;
       if (shown && !writtenAt) this.store.noteReplyWritten(id, shown);
       return { id, askId, at: shown ? time(shown) : null };
