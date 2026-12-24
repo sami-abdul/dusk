@@ -86,6 +86,14 @@ describe('how T3 stands', () => {
     });
   });
 
+  it('calls a machine that answers again on its way, however long it was away', () => {
+    const connection = { state: 'connecting' } as const;
+    const back = (thisDevice: boolean) => health([machine('Zebra', 'degraded', { thisDevice, connection, downMs: SILENT_MS * 5 })]);
+    for (const thisDevice of [true, false]) {
+      expect(back(thisDevice)).toMatchObject({ state: 'connecting', machines: [{ state: 'connecting', silent: false }] });
+    }
+  });
+
   it('is offline when every machine is asleep, to be connected again or turned off', () => {
     for (const status of ['degraded', 'sign_in', 'disabled'] as const) {
       expect(health([machine('Studio', status)]).state, status).toBe('offline');

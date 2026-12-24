@@ -181,7 +181,7 @@ export interface MachineHealth extends Pick<MachineConnection, 'state' | 'route'
   kind: MachineKind;
   /** The computer the server runs on. */
   thisDevice: boolean;
-  /** It has had no connection for a minute or more, so this is more than a short break. */
+  /** It has had no connection for a minute or more and none is on its way, so this is more than a short break. */
   silent: boolean;
   /** When it last answered, for a machine that does not answer now. */
   lastSuccessAt: string | null;
