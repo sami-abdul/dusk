@@ -17,8 +17,6 @@ export interface Settled {
   group?: boolean;
   /** They put it together. */
   parts?: boolean;
-  /** They hid it. It does not go out at all. */
-  hidden?: boolean;
 }
 export const isChanged = ({ name, group, parts }: Settled) => Boolean(name || group || parts);
 
@@ -76,7 +74,7 @@ export function* numbering(work: Work, { sorted, settled, still, hidden }: Asked
   for (const stream of sorted.workstreams) {
     yield;
     const its = settled(stream) ?? {};
-    if (its.hidden || !shown.has(stream.group)) continue;
+    if (!shown.has(stream.group)) continue;
     const row: AskedRow = { id: `W${rows.size + 1}`, stream, settled: its, still: still?.has(stream) ?? false };
     rows.set(row.id, row);
     if (isChanged(its)) continue;
@@ -163,12 +161,12 @@ class Asking {
     this.holders = Map.groupBy(asked.sorted.workstreams.flatMap((row) => row.places.map(({ id, main = false }) => ({ id, row, main }))), ({ id }) => id);
   }
 
-  /** Whether a place is somebody else's whom the person hid. No other row speaks of it, although its agents were there too. */
+  /** Whether a place is one of a group that the person hid. No row speaks of it then, although its agents were there too. */
   private isAway(id: string, row: SortedWorkstream): boolean {
-    const { sorted, settled, hidden } = this.asked;
+    const { sorted, hidden } = this.asked;
     const all = this.holders.get(id) ?? [];
     const others = (all.some(({ main }) => main) ? all.filter(({ main }) => main) : all).filter((one) => one.row !== row);
-    return hidden.has(sorted.homes.get(id) ?? '') || (others.length > 0 && others.every((one) => hidden.has(one.row.group) || settled(one.row)?.hidden));
+    return hidden.has(sorted.homes.get(id) ?? '') || (others.length > 0 && others.every((one) => hidden.has(one.row.group)));
   }
 
   /**

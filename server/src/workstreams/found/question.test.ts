@@ -72,21 +72,21 @@ describe('what a plan is asked', () => {
   });
 });
 
-describe('what the person hid', () => {
-  // Both work in one repository, and "Reports" has an agent in the one of "Exports".
+describe('a group that the person hid', () => {
+  // An agent of "Reports" did something in the repository of the other client.
   const given = facts({
-    machines: [machine('Studio', [project('p', 'platform', 'northwind/platform'), project('e', 'export-tool', 'northwind/export-tool'), project('home', 'Personal')], [
-      thread('p', 'Northwind: Reports', { id: 'reports', made: 20 }), thread('e', 'Northwind: Exports', { id: 'exports', made: 20 }),
-      thread('e', 'Read the export', { by: 'agent', from: 'Studio:reports', pulls: [['northwind/export-tool', 8, 'Read the secret export']] }), thread('home', 'Lisbon trip', { made: 6 }),
+    machines: [machine('Studio', [project('p', 'platform', 'northwind/platform'), project('s', 'shop-web', 'contoso/shop-web')], [
+      thread('p', 'Northwind: Reports', { id: 'reports', made: 20 }), thread('p', 'Northwind: Billing', { made: 20 }), thread('s', 'Contoso: Shop', { made: 20 }), thread('s', 'Contoso: Newsletter', { made: 20 }),
+      thread('s', 'Read the orders', { by: 'agent', from: 'Studio:reports', pulls: [['contoso/shop-web', 8, 'Read the orders of the shop']] }),
     ])],
   });
 
-  it('goes out in no row that did something there too', () => {
-    expect(ask(given).row('Reports')).toMatchObject({ workedIn: ['export-tool'], pulls: ['Read the secret export'] });
-    const { text, row } = ask(given, { settled: ({ name }) => (name === 'Exports' ? { hidden: true } : undefined) });
-    expect(row('Reports')).toMatchObject({ threads: { T1: 'Northwind: Reports' }, open: { pulls: 1, agents: 1 } });
-    expect(dataOf(text).list.map(({ name }) => name)).toEqual(['Reports', 'Lisbon trip']);
-    expect(text.slice(text.lastIndexOf('\n'))).not.toMatch(/export/i);
+  it('goes out in no row of another group whose agents were there too', () => {
+    expect(ask(given).row('Reports')).toMatchObject({ workedIn: ['platform', 'shop-web'], pulls: ['Read the orders of the shop'] });
+    const { text, sent, row } = ask(given, { hidden: new Set(['found:contoso']) });
+    expect(row('Reports')).toMatchObject({ threads: { T1: 'Northwind: Reports' }, workedIn: ['platform'], open: { pulls: 1, agents: 1 } });
+    expect(sent.list.map(({ name }) => name)).toEqual(['Reports', 'Billing']);
+    expect(text.slice(text.lastIndexOf('\n'))).not.toMatch(/shop|contoso|newsletter/i);
   });
 });
 

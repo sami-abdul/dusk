@@ -75,7 +75,7 @@ class Matching {
  */
 export function* layOver(facts: WorkFacts, work: Work, { sorted, settled }: Pick<Asked, 'sorted' | 'settled'>, last: LastList): Slices<Pick<Asked, 'sorted' | 'settled' | 'still'>> {
   const matching = new Matching(work, last);
-  const asked = yield* numbering(work, { sorted, settled: (row) => ({ ...settled(row), hidden: false }), hidden: new Set() });
+  const asked = yield* numbering(work, { sorted, settled, hidden: new Set() });
   const has = new Map<LastRow, string[]>();
   const give = (row: LastRow, id: string) => has.set(row, [...(has.get(row) ?? []), id]);
   const was = new Map<AskedRow, LastRow>();
@@ -114,8 +114,8 @@ export function* layOver(facts: WorkFacts, work: Work, { sorted, settled }: Pick
   const stood = new Map(last.groups.map(({ key }) => [idOf(key), key]));
   const { sorted: laid, from } = yield* new Answering(facts, work, sorted, asked, answer, { groups: last.groups, stood }).result();
   const changed = new Map([...from].map(([row, rows]) => [row, rows.reduce<Settled>((all, one) => {
-    const { name, group, parts, hidden } = settled(one) ?? {};
-    return { name: all.name || name, group: all.group || group, parts: all.parts || parts, hidden: all.hidden || hidden };
+    const { name, group, parts } = settled(one) ?? {};
+    return { name: all.name || name, group: all.group || group, parts: all.parts || parts };
   }, {})]));
   const isOwnNow = owning(laid.workstreams);
   const still = new Set(laid.workstreams.filter((row) => {

@@ -233,12 +233,6 @@ describe('what the person changed', () => {
     expect(JSON.parse(question.slice(question.lastIndexOf('\n'))).list.find(({ name }: { name: string }) => name === 'Billing')).toMatchObject({ settled: true, threads: ['Northwind: Billing'] });
     expect(list.Northwind).toHaveLength(BY_RULES.Northwind.length);
   });
-
-  it('sends nothing of a row that they hid', async () => {
-    const { question, list } = await askPlan(busy(), (ids) => ids.same(), changed('Taxes 2026', { hidden: true }));
-    expect(question).not.toContain('Taxes');
-    expect(list).toEqual(BY_RULES);
-  });
 });
 
 describe('whatever a plan says', () => {
