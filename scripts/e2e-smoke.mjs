@@ -1410,6 +1410,8 @@ async function main() {
       await cdp.click('[aria-label="Back to Needs you"]', 'back');
       await js(`(window.letConversationIn(), true)`);
       await until(`document.querySelectorAll('[data-card-detail] [data-chat-row]').length > 10`, 'the conversation behind the list');
+      // Longer than a card that has just opened goes on finding its place.
+      await sleep(1600);
       await openCard(card.id);
       await until(`document.querySelector(${q(FORM)}).getBoundingClientRect().top < 400`, 'the question in sight');
 
