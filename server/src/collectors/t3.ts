@@ -3402,6 +3402,9 @@ export function isValidMessageId(id: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9:._-]{0,199}$/.test(id);
 }
 
+/** Whether a message can be looked up by this ID. T3's own ones carry `%3A` and run long, so no shape is asked for. */
+export const isMessageId = (id: string): boolean => id.length <= 1400 && sqlId(id) !== null;
+
 const T3_DB_CANDIDATES = [
   'statev2.sqlite',
   'statev2.sqlite-wal',
@@ -3728,7 +3731,7 @@ export async function getThreadTimelineMessagesWithMeta(
   beforeIso?: string,
   beforeId?: string
 ): Promise<ThreadTimelineResult | null> {
-  if (!isValidThreadId(threadId) || (beforeId !== undefined && !isValidMessageId(beforeId))) return null;
+  if (!isValidThreadId(threadId) || (beforeId !== undefined && !isMessageId(beforeId))) return null;
   const safeLimit = Math.max(1, Math.min(40, Math.floor(limit)));
   const messages: ThreadMessageItem[] = [];
   let activeRun: ActiveRunInfo | null | undefined;
@@ -4052,7 +4055,7 @@ export async function getThreadSingleMessage(
   threadId: string,
   messageId: string
 ): Promise<ThreadMessageItem | null> {
-  if (!isValidThreadId(threadId) || !isValidMessageId(messageId)) return null;
+  if (!isValidThreadId(threadId) || !isMessageId(messageId)) return null;
   const escThread = threadId.replace(/'/g, "''");
   const escMsg = messageId.replace(/'/g, "''");
   const res = await runT3Sql<RawTimelineMsgRow>(

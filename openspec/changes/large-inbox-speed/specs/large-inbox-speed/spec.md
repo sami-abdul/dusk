@@ -107,6 +107,21 @@ With 5,000 threads and hundreds of open cards, the first screen SHALL be usable 
 - **WHEN** the inbox holds hundreds of cards
 - **THEN** the page draws the rows on the screen and a few around them, and the keyboard, search and a screen reader reach every row
 
+### Requirement: An Open Conversation Goes On
+A page SHALL show every new message of an open conversation, however long the conversation and whatever the IDs T3 gave its messages. When a read of it fails, the page SHALL keep what it shows and read again by itself, a moment later and then at longer distances of 30 seconds at most. It SHALL say so only when the second try fails too, or when the server refuses the conversation, and SHALL take that back once a read works.
+
+#### Scenario: A long conversation
+- **WHEN** an agent writes in an open conversation of many messages, and T3's IDs hold `%3A` and run to hundreds of characters
+- **THEN** the new message shows, and older ones load when the person asks for them
+
+#### Scenario: A computer that slept
+- **WHEN** a read fails because the computer slept meanwhile, and the next one works
+- **THEN** the page shows what is new and says nothing of the failure
+
+#### Scenario: A person does not want to wait
+- **WHEN** the page says that a conversation could not be read, and the person presses "Retry"
+- **THEN** the button shows at once that it reads, and the line goes or stays as that read ends
+
 ### Requirement: Limits On What Is Kept
 Rows, logs, media and backups that Dusk writes SHALL have a limit by age or number and SHALL be cleaned without a person asking. Open cards, unsent drafts, settings and what tells Dusk's own messages apart SHALL NOT be cleaned.
 

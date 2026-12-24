@@ -69,7 +69,7 @@ import {
   isAuthFollowUp,
   isExplicitAuthCompletion,
   isGeneralFollowUp,
-  isValidMessageId,
+  isMessageId,
   latestAssistantAt,
   lookupActiveT3Project,
   markOperatorMessages,
@@ -3855,7 +3855,7 @@ export async function createApp(opts?: {
     const beforeIso = !Number.isFinite(beforeMs) ? undefined
       : beforeId === undefined ? new Date(beforeMs).toISOString() : query?.before;
     const badCursor = beforeId !== undefined &&
-      (!beforeIso || typeof beforeId !== 'string' || !isValidMessageId(beforeId));
+      (!beforeIso || typeof beforeId !== 'string' || !isMessageId(beforeId));
     const receipts = store.getRecentDispatchedReplies(null, threadId).get(threadId) ?? [];
     const which = JSON.stringify([limit, beforeIso, beforeId, receipts]);
     const conversation = await sync.conversations.get(threadId, which, async (missing) => {
@@ -3890,7 +3890,7 @@ export async function createApp(opts?: {
 
   app.get('/api/threads/:threadId/messages/:messageId', async (req, reply) => {
     const { threadId, messageId } = req.params as { threadId: string; messageId: string };
-    if (!isValidThreadId(threadId) || !isValidMessageId(messageId)) {
+    if (!isValidThreadId(threadId) || !isMessageId(messageId)) {
       return reply.code(400).send({ error: 'Invalid thread or message identifier' });
     }
     const singleExclusion = await checkThreadExclusionStatus(config, threadId);

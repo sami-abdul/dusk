@@ -137,7 +137,7 @@ describe('Slice 2 — Web timeline SSE refresh, polling across progress updates,
     ctrl.dispose();
   });
 
-  it('retries first and older pages and keeps the full cached window on a failed refresh', async () => {
+  it('reads first and older pages again and keeps the full cached window when a read fails', async () => {
     const rows = ['a', 'b', 'c', 'd', 'e'].map((id) => makeMsg({ id }));
     const fetchPage = vi.fn(async (_thread: string, limit: number, _before?: string, beforeId?: string) => ({
       messages: rows.filter((m) => !beforeId || m.id < beforeId).slice(-limit),
@@ -146,7 +146,7 @@ describe('Slice 2 — Web timeline SSE refresh, polling across progress updates,
     const ctrl = createThreadTimelineController(opts);
     fetchPage.mockRejectedValueOnce(new Error('First page unavailable'));
     await ctrl.refresh();
-    expect(ctrl.getState()).toMatchObject({ state: 'error', error: 'initial', messages: [] });
+    expect(ctrl.getState()).toMatchObject({ state: 'loading', failing: true, messages: [] });
     await ctrl.refresh();
     expect(ctrl.getState()).toMatchObject({ state: 'ready', error: null, messages: rows.slice(-2) });
     fetchPage.mockRejectedValueOnce(new Error('Earlier page unavailable'));
@@ -158,12 +158,13 @@ describe('Slice 2 — Web timeline SSE refresh, polling across progress updates,
 
     const cached = createThreadTimelineController(opts);
     const previous = rows.slice(-4);
-    rows.push(makeMsg({ id: 'f' }));
-    fetchPage.mockResolvedValueOnce({ messages: rows.slice(-4) }).mockRejectedValueOnce(new Error('Lost connection'));
+    // So many are new that one page does not reach back to those the page has, and the second page fails.
+    rows.push(...['f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n'].map((id) => makeMsg({ id })));
+    fetchPage.mockResolvedValueOnce({ messages: rows.slice(-12) }).mockRejectedValueOnce(new Error('Lost connection'));
     await cached.refresh();
-    expect(cached.getState()).toMatchObject({ state: 'ready', error: 'refresh', messages: previous });
+    expect(cached.getState()).toMatchObject({ state: 'ready', failing: true, messages: previous });
     await cached.refresh();
-    expect(cached.getState()).toMatchObject({ error: null, messages: rows.slice(1), earlier: 'more' });
+    expect(cached.getState()).toMatchObject({ failing: false, messages: rows.slice(1), earlier: 'more' });
     await cached.loadEarlier();
     expect(cached.getState()).toMatchObject({ messages: rows, earlier: 'none' });
     cached.dispose();
