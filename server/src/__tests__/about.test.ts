@@ -1,6 +1,9 @@
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { folderOf, quote, readVersion } from '../build-info.js';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { folderOf, isBeingUpdated, quote, readVersion } from '../build-info.js';
 
 const code = await import(path.resolve(import.meta.dirname, '../../../scripts/lib/code.mjs'));
 
@@ -16,5 +19,27 @@ describe('What "About" says of the copy that runs', () => {
   it('names the folder a person knows, ready for a terminal', () => {
     expect(quote(folderOf("/Users/me/Dana's apps/inbox/.versions/2026-12-23-0123456"))).toBe("'/Users/me/Dana'\\''s apps/inbox'");
     expect(quote(folderOf('/home/me/inbox'))).toBe('/home/me/inbox');
+  });
+});
+
+describe('Whether the server stops for an update', () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'being-updated-'));
+  const { state, lock, versions } = { versions: path.join(folder, '.versions'), state: path.join(folder, '.versions/state.json'), lock: path.join(folder, '.versions/lock') };
+  const change = { from: '2026-12-23-0123456', to: '2026-12-24-89abcde' };
+  const gone = spawnSync(process.execPath, ['-e', '']).pid;
+
+  it.each<[string, { pending: object | null } | null, number | null, boolean]>([
+    ['the command changes over', { pending: change }, process.pid, true],
+    ['the command only builds the new version', { pending: null }, process.pid, false],
+    ['the new version runs, and the files in the folder are next', { pending: { ...change, onlyFiles: true } }, process.pid, false],
+    ['a power cut ended the command', { pending: change }, gone, false],
+    ['no command runs', { pending: change }, null, false],
+    ['no command ever ran', null, null, false],
+  ])('knows it when %s', (_, says, pid, expected) => {
+    onTestFinished(() => fs.rmSync(folder, { recursive: true, force: true }));
+    fs.mkdirSync(versions, { recursive: true });
+    if (says) fs.writeFileSync(state, JSON.stringify({ previous: null, ...says }));
+    if (pid) fs.writeFileSync(lock, String(pid));
+    expect(isBeingUpdated(folder)).toBe(expected);
   });
 });

@@ -21,9 +21,9 @@ import { TidyingPlanSection } from '@/components/settings/TidyingPlanSection';
 import { useWhatsApp, type WhatsAppControl } from '@/components/whatsapp/useWhatsApp';
 import { WorkstreamsView } from '@/components/WorkstreamsView';
 import { ASK_EVERY_MS, awayNow, doubtDusk, lastAlive, OLD_MS, QUIET_MS, useAgainWhenBack, watchDusk, type DuskWatch } from '@/lib/away';
-import { awayWords, OPENING, START_WITH, type Away } from '@/lib/away-words';
+import { awayWords, OPENING, START_WITH, UPDATE_LIMIT_MS, type Away } from '@/lib/away-words';
 import { createRetryableLazy, installChunkPreloadRecovery, lazyPart, loadAhead, registerUnsentWorkGuard, tryGuardedChunkReload } from '@/lib/chunk-recovery';
-import { ABOUT_KEY } from '@/lib/dusk-about';
+import { ABOUT_KEY, duskAbout } from '@/lib/dusk-about';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { followDusk, startManagedSseStream, type EventSourceLike } from '@/lib/live-events';
 import { canReach, NoAnswerError, reach, unreachable } from '@/lib/reach';
@@ -113,6 +113,40 @@ describe('whether Dusk answers', () => {
     open(THERE).broken();
     await pass(6_000);
     expect(awayNow()).toBe(expected);
+  });
+
+  it.each<[string, string, () => Promise<Response>, Away]>([
+    ['on its own computer', HERE, nothing, 'stopped'],
+    ['on another device, where Tailscale answers', THERE, status(502), 'stopped'],
+    ['on another device, where nothing answers', THERE, nothing, 'silent'],
+  ])('says %s that it is being updated when Dusk said so, for three minutes', async (_, hostname, answer, found) => {
+    const live = open(hostname);
+    live.updating();
+    http.mockImplementation(answer);
+    live.broken();
+    expect(unreachable()).toBe(`${BRAND.name} is being updated.`);
+    await pass(6_000);
+    expect(awayNow()).toBe('updating');
+    await pass(UPDATE_LIMIT_MS);
+    expect(awayNow()).toBe(found);
+  });
+
+  it('calls the stop after an update a stop again, and a phone without a network offline', async () => {
+    const live = open(THERE);
+    live.updating();
+    live.broken();
+    live.alive();
+    http.mockImplementation(status(502));
+    live.broken();
+    await pass(6_000);
+    expect(awayNow()).toBe('stopped');
+    live.alive();
+    live.updating();
+    vi.stubGlobal('navigator', { onLine: false });
+    http.mockImplementation(nothing);
+    live.broken();
+    await pass(6_000);
+    expect(awayNow()).toBe('offline');
   });
 
   it('does not mind that the wifi is off on the computer Dusk runs on', async () => {
@@ -293,6 +327,19 @@ describe('the live connection', () => {
     http.mockImplementation(status(200));
     await pass(7_000);
     expect([awayNow(), load.mock.calls.length, sources.length]).toEqual([null, times, 0]);
+    stop();
+  });
+
+  it('brings the last word of a Dusk that stops for an update, and a page that is reloaded meanwhile knows it too', async () => {
+    const stop = followDusk(stream);
+    await pass(0);
+    brings();
+    last().dispatchEvent(new Event('updating'));
+    http.mockImplementation(nothing);
+    breaks();
+    await pass(6_000);
+    expect(awayNow()).toBe('updating');
+    expect(duskAbout().updateEnds).toBe(Date.now() - 6_000 + UPDATE_LIMIT_MS);
     stop();
   });
 
@@ -639,8 +686,9 @@ describe('a screen that opens while Dusk is stopped', () => {
 });
 
 describe('the line on top', () => {
-  const line = (hasState = true) =>
-    renderToStaticMarkup(<FluidProvider><AwayStrip hasState={hasState} /></FluidProvider>).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  const line = (hasState = true, takeNewest?: () => void) =>
+    renderToStaticMarkup(<FluidProvider><AwayStrip hasState={hasState} takeNewest={takeNewest} /></FluidProvider>)
+      .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
   const goAway = async (hostname: string, answer: () => Promise<Response>) => {
     http.mockImplementation(answer);
     open(hostname).broken();
@@ -660,6 +708,26 @@ describe('the line on top', () => {
       `${BRAND.name} is not running. ${START_WITH} ${COMMAND.replaceAll('&', '&amp;')} Copy What you see is from 14:32. This page carries on by itself.`
     );
     expect(line(false)).not.toContain('What you see');
+  });
+
+  it('gives no command while Dusk is updated', async () => {
+    vi.setSystemTime(new Date(2026, 11, 24, 14, 32));
+    store.set(ABOUT_KEY, JSON.stringify({ name: 'Studio', command: COMMAND }));
+    open(HERE).updating();
+    http.mockImplementation(nothing);
+    watch!.broken();
+    await pass(6_000);
+    expect(line()).toBe(`${BRAND.name} is being updated. It is back in a moment. What you see is from 14:32. This page carries on by itself.`);
+  });
+
+  it('has a button while the page is from another version, but not while Dusk is away', async () => {
+    open(HERE);
+    expect(line(true, () => {})).toBe(
+      `${BRAND.name} runs another version now. This page reloads by itself once nothing is typed or open. Reload now Text in a reply is kept.`
+    );
+    await goAway(HERE, nothing);
+    expect(line(true, () => {})).toContain('is not running');
+    expect(line(true, () => {})).not.toContain('Reload now');
   });
 
   const running = { bootId: 'first', canRestart: true, problem: null, runs: 'terminal', command: COMMAND };
@@ -784,7 +852,7 @@ describe('opening Dusk while it is stopped', () => {
         getElementById: (id: string) => parts.get(id) ?? parts.set(id, { textContent: '', hidden: true }).get(id),
       },
       window: win, localStorage, location: { hostname, reload }, navigator: { onLine: online }, fetch: http,
-      setInterval, setTimeout, AbortSignal, TypeError,
+      setInterval, setTimeout, AbortSignal, TypeError, Date,
     });
     const text = (id: string) => (parts.get(id)?.hidden === false || id !== 'start' ? parts.get(id)?.textContent ?? '' : '');
     return { title: () => text('title'), hint: () => text('hint'), command: () => text('command'), reload };
@@ -801,6 +869,17 @@ describe('opening Dusk while it is stopped', () => {
     store.clear();
     expect(visit(THERE).title()).toBe(awayWords('silent', '').title);
     expect(visit(THERE, { online: false }).title()).toBe(awayWords('offline', '').title);
+  });
+
+  it('says that Dusk is being updated, without a command, when the open page heard that', async () => {
+    http.mockImplementation(nothing);
+    for (const [hostname, name] of [[HERE, null], [THERE, 'Studio']] as const) {
+      store.set(ABOUT_KEY, JSON.stringify({ name: 'Studio', command: COMMAND, updateEnds: Date.now() + UPDATE_LIMIT_MS }));
+      const seen = visit(hostname);
+      expect([seen.title(), seen.hint(), seen.command()]).toEqual([...Object.values(awayWords('updating', name)), '']);
+      await pass(UPDATE_LIMIT_MS + 2_000);
+      expect(seen.title()).toBe(awayWords(name ? 'silent' : 'stopped', name).title);
+    }
   });
 
   it('gives Dusk its time to open before it tries once more', async () => {

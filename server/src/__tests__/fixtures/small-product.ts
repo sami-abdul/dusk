@@ -51,8 +51,16 @@ const FILES: Record<string, string> = {
         fs.writeFileSync(note, JSON.stringify({ pid: process.pid, url: localUrl(config), build: id, parent }));
         console.log('version', store.version, 'is up');
       });
-      process.on('SIGTERM', () => { store.db.close(); fs.rmSync(note, { force: true }); process.exit(0); });
-      process.on('SIGINT', () => { store.db.close(); fs.rmSync(note, { force: true }); process.exit(0); });
+      const { repository } = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+      const stop = async () => {
+        store.db.close();
+        fs.rmSync(note, { force: true });
+        // The test hears of it while the program still runs, as an open page does. An agent of its own goes past a proxy.
+        await new Promise((done) => http.get(new URL('/stops', repository), { agent: new http.Agent() }, done).on('error', done));
+        process.exit(0);
+      };
+      process.on('SIGTERM', stop);
+      process.on('SIGINT', stop);
     }
   `,
   // Each version adds a line to the inbox when it opens it, so a test can read which ones used it.
@@ -105,6 +113,8 @@ export class SmallProduct {
   readonly terminal: NodeJS.ProcessEnv = {};
   /** The archives that were fetched, by the branch or the commit they were asked for with. */
   readonly fetched: string[] = [];
+  /** Called each time a version of the program is asked to stop, before it ends. */
+  onStop = (): void => {};
   port = 0;
   /** When the newest version was made, in seconds. Real ones are apart too. */
   private time = Math.floor(Date.now() / 1000) - 3600;
@@ -129,6 +139,10 @@ export class SmallProduct {
     this.port = await freePort();
     fs.writeFileSync(path.join(this.home, '.config', 'command-inbox', 'workspaces.json'), JSON.stringify({ port: this.port }));
     this.web = http.createServer((request, response) => {
+      if (request.url === '/stops') {
+        this.onStop();
+        return response.end();
+      }
       const name = /^\/small\/archive\/(?:refs\/heads\/)?(\w+)\.tar\.gz$/.exec(request.url ?? '')?.[1];
       try {
         this.fetched.push(name!);
