@@ -9,9 +9,6 @@
  *
  * Browsers do not reliably fire `blur` when a focused element is removed, so the guard remembers the
  * field and looks whether it is still there.
- *
- * A field can also lose the focus to the button of a menu. A menu gives it back to that button once it
- * has faded out, also when the person has gone on to the reply by then. Here it leaves it there.
  */
 
 /** A person who has pressed no key for this long is not in the middle of a sentence. */
@@ -64,20 +61,7 @@ function fieldGone(): void {
   typedIn = null;
 }
 
-/** The event with which Radix asks a menu that is gone where the focus goes. */
-const MENU_GONE = 'focusScope.autoFocusOnUnmount';
-
-function keepFocus(event: Event): void {
-  const menu = event.currentTarget as Element;
-  const { activeElement, body } = menu.ownerDocument;
-  if (!activeElement || activeElement === body || menu.contains(activeElement)) return;
-  event.preventDefault();
-  event.stopImmediatePropagation();
-}
-
 function handleFocusIn(event: Event): void {
-  // Added once for each menu, however often the focus comes to it, and before the menu's own.
-  (event.target as Partial<Element> | null)?.closest?.('[role="menu"]')?.addEventListener(MENU_GONE, keepFocus);
   const field = isEditableTarget(event.target);
   // The same field gets the focus again when the person comes back from another window.
   const sent = field !== null && field === typedIn?.field && typedIn.sent;
