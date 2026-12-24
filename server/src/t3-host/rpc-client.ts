@@ -397,7 +397,7 @@ export class RpcClient {
         if (!thread) {
           this.follow(id, true);
           // It may ask for something, or have another name now.
-          this.options.onEvent({ type: 'conversation.updated', threadId: id, forCards: true });
+          this.options.onEvent({ type: 'conversation.updated', threadId: id, forCards: 'perhaps' });
           return;
         }
         this.options.onEvent({ type: 'thread.updated', thread, sequence: item.sequence });
@@ -555,7 +555,7 @@ export class RpcClient {
       const { projection, event, sequence, snapshotSequence } = detail.safeParse(raw).data ?? {};
       if (projection) this.options.onEvent({ type: 'projection', threadId: id, projection, sequence: snapshotSequence });
       const news: StreamEvent | null = event ? this.newsIn(id, event.type, event.payload, sequence)
-        : projection ? null : { type: 'conversation.updated', threadId: id, forCards: true };
+        : projection ? null : { type: 'conversation.updated', threadId: id, forCards: 'perhaps' };
       if (news) this.options.onEvent(news);
     });
     this.watching.set(id, request);
@@ -581,9 +581,9 @@ export class RpcClient {
       if (update?.type === 'user_message' || (update?.type === 'assistant_message' && update.status !== 'running')) {
         return { type: 'conversation.updated', threadId: id };
       }
-      if (update && !REQUEST_STEPS.has(update.type)) return null;
+      if (update) return REQUEST_STEPS.has(update.type) ? { type: 'conversation.updated', threadId: id, forCards: 'certain' } : null;
     }
-    return BEHIND_THE_SCENES.has(type) ? null : { type: 'conversation.updated', threadId: id, forCards: true };
+    return BEHIND_THE_SCENES.has(type) ? null : { type: 'conversation.updated', threadId: id, forCards: 'perhaps' };
   }
 
   async check() {

@@ -150,7 +150,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   function publish(id: string, event?: StreamEvent) {
     const threadId = threadOf(event);
     const before = threadId && aggregate.lookup(id, threadId)?.news;
-    if (event && aggregate.update(id, event) && id === config.t3EnvironmentId) sync.environmentChanged();
+    const forCards = event ? aggregate.update(id, event) : null;
+    if (forCards && id === config.t3EnvironmentId) sync.environmentChanged(forCards === 'certain');
     if (deps.listening && !deps.listening()) return;
     const unnamed = event?.type === 'snapshot' || (event?.type === 'conversation.updated' && !threadId);
     if (unnamed || (id === config.t3EnvironmentId && threadId && aggregate.lookup(id, threadId)?.news !== before)) {

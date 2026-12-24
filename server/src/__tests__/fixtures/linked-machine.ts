@@ -372,7 +372,7 @@ export function ownHistory(id = 'studio') {
     /** Adds or changes a thread as T3 stores it. */
     hold(row: Listed, messages: readonly Said[]) {
       db.prepare(`INSERT OR REPLACE INTO orchestration_v2_projection_threads VALUES (?, 'project-1', ?, 'claudeAgent', 'claude', ?, ?, NULL, NULL)`)
-        .run(row.id, row.title, String(row.updatedAt), JSON.stringify({ createdBy: 'user', settledAt: row.settledAt }));
+        .run(row.id, row.title, String(row.updatedAt), JSON.stringify({ createdBy: 'user', settledAt: row.settledAt, pullRequests: row.pullRequests }));
       db.prepare('DELETE FROM orchestration_v2_projection_messages WHERE thread_id = ?').run(row.id);
       for (const m of messages) {
         db.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, NULL, ?, 0, ?, ?, ?)')
@@ -384,6 +384,8 @@ export function ownHistory(id = 'studio') {
     /** The reader stops reading, or only queries that hold these words, or reads again. */
     breaks: (words = '') => writeFileSync(path.join(dir, 'broken'), words),
     works: () => rmSync(path.join(dir, 'broken'), { force: true }),
+    /** The kit installs another version of the reader. */
+    replaces: () => writeFileSync(path.join(dir, 't3-history'), READER + '// Another version.\n'),
     /** How often the reader was started. */
     starts: () => statSync(path.join(dir, 'starts'), { throwIfNoEntry: false })?.size ?? 0,
     /** T3 writes something that no card or conversation shows, now or so many milliseconds from now. */

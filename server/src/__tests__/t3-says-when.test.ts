@@ -5,7 +5,7 @@ import { Store } from '../db.js';
 import type { T3HostAdapter } from '../t3-host/adapter.js';
 import { EnvironmentAggregator } from '../t3-host/aggregator.js';
 import { EnvironmentAskStore } from '../t3-host/asks.js';
-import type { StreamEvent } from '../t3-host/types.js';
+import { streamEvent, type ForCards } from '../t3-host/types.js';
 import type { RuntimeConfig } from '../types.js';
 import { at, cleanUp, DONE, FAILED, later, listed, NEEDS, said, type Listed, type Machine } from './fixtures/linked-machine.js';
 import { atWork, here } from './fixtures/this-computer.js';
@@ -15,7 +15,8 @@ afterEach(cleanUp);
 describe('What T3 says of a thread at work', () => {
   const RUN = 'run:pages:1';
   const pages = listed('pages', 'pages', { status: 'running', activeRunId: RUN, latestRunCompletedAt: null });
-  const row = (extra: object = {}) => ({ type: 'thread.updated', thread: { ...pages, updatedAt: at(9), itemCount: 9, ...extra } });
+  const row = (extra: object = {}) => ({ type: 'thread.updated', thread: {
+    ...pages, updatedAt: at(9), itemCount: 9, pullRequests: [pull(7, 'open'), pull(6, 'merged')], ...extra } });
   const run = (status: string) => ({ type: 'run.updated', threadId: 'pages', run: { id: RUN, status, startedAt: at(0) } });
   const writes = (text: string, extra: object = {}) =>
     ({ type: 'message.updated', threadId: 'pages', message: { ...said('pages-2', 'assistant', text, 2), runId: RUN, ...extra } });
@@ -25,9 +26,10 @@ describe('What T3 says of a thread at work', () => {
 
   const read = (...messages: object[]) =>
     ({ type: 'projection', threadId: 'pages', projection: { runtimeRequests: [], runs: [run('running').run], messages } });
+  const pull = (number: number, state: string, extra: object = {}) => ({ repository: 'northwind/shop', number, snapshot: { state, ...extra } });
 
   /** Whether each of these words may open or close a card, once T3 has sent its list and the thread's first messages. */
-  function told(words: object[], cardOpen = false): boolean[] {
+  function told(words: object[], cardOpen = false): ForCards[] {
     const store = new Store(':memory:');
     if (cardOpen) {
       store.upsertCard({ fingerprint: 'ask', kind: 'decision', workspace: 'work', priority: 'high', basePriority: 'high', score: 50,
@@ -39,8 +41,8 @@ describe('What T3 says of a thread at work', () => {
       { t3EnvironmentId: 'studio', workspaces: [] } as unknown as RuntimeConfig, new EnvironmentAskStore(store.db), store);
     aggregate.attach({ host: { id: 'studio', name: 'Studio', kind: 'desktop', activeRoute: 'local', linkOut: null, enabled: true, addedAt: at(0) },
       status: 'online' } as unknown as T3HostAdapter);
-    const update = (word: object) => aggregate.update('studio', word as StreamEvent);
-    update({ type: 'snapshot', threads: [pages] });
+    const update = (word: object) => aggregate.update('studio', streamEvent.parse(word));
+    update({ type: 'snapshot', threads: [{ ...pages, pullRequests: [pull(7, 'open'), pull(6, 'merged'), { odd: true }] }] });
     update(read({ ...said('pages-start', 'user', 'Please begin.', 0), runId: RUN }, { ...said('pages-1', 'assistant', 'I read the pages.', 1), runId: RUN }));
     return words.map(update);
   }
@@ -52,17 +54,19 @@ describe('What T3 says of a thread at work', () => {
     ['its list row counts another step', [row(), row({ latestRunCompletedAt: null })]],
     ['its runs and messages come once more', [
       read(said('pages-start', 'user', 'Please begin.', 0), said('pages-1', 'assistant', 'I read the pages.', 1))]],
+    ['a check of its pull request is over', [row({ pullRequests: [pull(6, 'merged'), pull(7, 'open', { checks: 'passed' })] })]],
     ['a plan has other models', [{ type: 'catalog', providers: [] }]],
     ['T3 drops a thread that was never here', [{ type: 'thread.removed', threadId: 'a-helper' }]],
   ])('is nothing for the cards when %s', (_what, words) => {
-    expect(told(words)).toEqual(words.map(() => false));
+    expect(told(words)).toEqual(words.map(() => null));
   });
 
   it.each<[string, object[]]>([
     ['its agent needs somebody', [writes(NEEDS('Sign in')), step, run('completed')]],
     ['its agent is done', [writes(DONE)]],
     ['its agent failed', [writes(FAILED('Look at it'))]],
-    ['its agent drafts a message', [writes('**Draft for Dana Reyes, Slack**\n\nThe pages are ready.')]],
+    ['its agent drafts a message, which goes on a card once it is sent', [
+      writes('**Draft for Dana Reyes, Slack**\n\nThe pages are ready.'), step, run('completed')]],
     ['its agent answers one ask of several', [writes('[Re: 2] I take the blue one.')]],
     ['a person writes', [{ ...writes(''), message: { ...said('pages-3', 'user', 'Stop here.', 3), runId: null } }]],
     ['another agent writes', [{ ...writes(''), message: { ...said('pages-3', 'user', 'The build is ready.', 3), createdBy: 'agent' } }]],
@@ -76,14 +80,22 @@ describe('What T3 says of a thread at work', () => {
     ['a person takes a run before that back', [{ ...run(''), run: { id: 'run:pages:0', status: 'rolled_back', startedAt: at(-1) } }]],
     ['it failed, as the list says', [row({ status: 'failed', activeRunId: null })]],
     ['it has another name', [row({ title: 'The pages' })]],
+    ['its pull request is merged', [row({ pullRequests: [pull(7, 'merged'), pull(6, 'merged')] })]],
     ['it is put to sleep, and wakes', [row({ snoozedUntil: at(90) }), row()]],
     ['it is closed', [{ type: 'thread.removed', threadId: 'pages' }]],
     ['another thread is here', [{ type: 'thread.updated', thread: listed('form', 'form') }]],
     ['the whole list comes', [{ type: 'snapshot', threads: [pages] }]],
-    ['nobody can read what T3 says, of it or of any thread', [{ ...step, forCards: true }, { type: 'conversation.updated' }]],
-    ['T3 speaks of a thread that is not known here', [{ type: 'conversation.updated', threadId: 'form' }]],
+    ['its agent waits for a sign-in', [{ ...step, forCards: 'certain' }]],
   ])('may be about a card when %s', (_what, words) => {
-    expect(told(words)).toEqual(words.map(() => true));
+    expect(told(words)).toEqual(words.map(() => 'certain'));
+  });
+
+  it.each<[string, object]>([
+    ['nobody can read what T3 says of it', { ...step, forCards: 'perhaps' }],
+    ['nobody can read of which thread T3 speaks', { type: 'conversation.updated' }],
+    ['T3 speaks of a thread that is not known here', { type: 'conversation.updated', threadId: 'form' }],
+  ])('leaves it to the history reader whether it is about a card when %s', (_what, word) => {
+    expect(told([word])).toEqual(['perhaps']);
   });
 
   // The agent can take back in plain words what it asked, and then goes on or ends.
@@ -93,12 +105,12 @@ describe('What T3 says of a thread at work', () => {
     ['T3 looked up what its agent said', [read(said('pages-2', 'assistant', 'Please ignore my last question.', 2))]],
     ['its run ends well, and another begins', [run('completed'), { ...run(''), run: { id: 'run:pages:2', status: 'running', startedAt: at(3) } }]],
   ])('may be about an open card, and only about one, when %s', (_what, words) => {
-    expect(told(words, true)).toEqual(words.map(() => true));
-    expect(told(words)).toEqual(words.map(() => false));
+    expect(told(words, true)).toEqual(words.map(() => 'certain'));
+    expect(told(words)).toEqual(words.map(() => null));
   });
 
   it('is nothing for an open card while its agent still writes or uses a tool', () => {
-    expect(told([writes('Please ign', { streaming: true }), row(), run('running')], true)).toEqual([false, false, false]);
+    expect(told([writes('Please ign', { streaming: true }), row(), run('running')], true)).toEqual([null, null, null]);
   });
 });
 
@@ -172,9 +184,9 @@ describe('The history reader', () => {
     const looks = vi.spyOn(d.sync, 'syncT3Fast');
     const { environmentChanged } = d.sync;
     const told: number[] = [];
-    vi.spyOn(d.sync, 'environmentChanged').mockImplementation(() => {
+    vi.spyOn(d.sync, 'environmentChanged').mockImplementation((certain) => {
       told.push(performance.now());
-      environmentChanged.call(d.sync);
+      environmentChanged.call(d.sync, certain);
     });
     expect(await startsOf(async () => {
       writes('pages', NEEDS('Sign in'));
@@ -223,6 +235,9 @@ describe('The history reader', () => {
     expect(await sync()).toBe(1);
     t3.live('pages', 'thread.flagged', {});
     await later();
+    expect(await sync()).toBe(1);
+    t3.live('pages', 'message.updated', said('pages-9', 'assistant', DONE, 9));
+    await later();
     expect(await sync()).toBeGreaterThan(1);
     expect(await sync()).toBe(1);
   });
@@ -231,26 +246,49 @@ describe('The history reader', () => {
     const { t3, d, startsOf } = await justLooked();
     passes(5_000);
     const sync = () => startsOf(() => d.sync.syncNow(true, { cached: true }));
-    expect(await sync()).toBe(1);
-    t3.live('pages', 'thread.flagged', {});
+    // By now T3 has written nothing for a while, so what is read here holds until it writes again.
+    await sync();
+    t3.live('pages', 'message.updated', said('pages-9', 'assistant', DONE, 9));
     await later();
     expect(await sync()).toBe(0);
   });
 
-  it.each<[string, (t3: Machine) => unknown]>([
-    ['lists a new thread in a way that cannot be read here', (t3) => t3.send(t3.updated({ id: 'new', title: 7 } as unknown as Listed))],
-    ['lists one it knows in such a way', (t3) => t3.send(t3.updated({ ...t3.rows.get('pages')!, title: 7 } as unknown as Listed))],
-    ['says that an agent waits for a sign-in', (t3) => t3.live('pages', 'turn-item.updated', { type: 'secret_request', status: 'waiting' })],
-    ['sends a message that cannot be read here', (t3) => t3.live('pages', 'message.updated', { id: 'pages-9', text: 7 })],
-    ['says something of a thread that Dusk has no word for', (t3) => t3.live('pages', 'thread.flagged', {})],
-    ['says it in a way that cannot be read here at all', (t3) => t3.live('pages', 7 as unknown as string, {})],
-  ])('looks at once when T3 %s', async (_what, says) => {
-    const { t3, d } = await justLooked();
+  it.each<[string, 'reads everything' | 'asks only what changed', (t3: Machine) => unknown]>([
+    ['says that an agent waits for a sign-in', 'reads everything',
+      (t3) => t3.live('pages', 'turn-item.updated', { type: 'secret_request', status: 'waiting' })],
+    ['lists a new thread in a way that cannot be read here', 'asks only what changed',
+      (t3) => t3.send(t3.updated({ id: 'new', title: 7 } as unknown as Listed))],
+    ['lists one it knows in such a way', 'asks only what changed',
+      (t3) => t3.send(t3.updated({ ...t3.rows.get('pages')!, title: 7 } as unknown as Listed))],
+    ['sends a message that cannot be read here', 'asks only what changed', (t3) => t3.live('pages', 'message.updated', { id: 'pages-9', text: 7 })],
+    ['sends a step that cannot be read here', 'asks only what changed', (t3) => t3.live('pages', 'turn-item.updated', { type: 7 })],
+    ['says something of a thread that has no meaning here', 'asks only what changed', (t3) => t3.live('pages', 'thread.flagged', {})],
+    ['says it in a way that cannot be read here at all', 'asks only what changed', (t3) => t3.live('pages', 7 as unknown as string, {})],
+  ])('looks at once when T3 %s, and %s', async (_what, does, says) => {
+    const { t3, history, d } = await justLooked();
     passes(5_000);
     const looks = vi.spyOn(d.sync, 'syncT3Fast');
+    history.stores();
     says(t3);
     await vi.waitFor(() => expect(looks).toHaveBeenCalled(), { timeout: 2000 });
-    await looks.mock.results[0].value;
+    expect(await looks.mock.results[0].value).toMatchObject({ dbChanged: true, ran: does === 'reads everything' });
+  });
+
+  it('closes a card that asks to merge a pull request as soon as T3 says that it is merged', async () => {
+    const { t3, history, d, writes, asks } = await justLooked();
+    passes(5_000);
+    d.sync.lookEveryMs = 250;
+    const lists = (state: string) => {
+      const row = { ...t3.rows.get('pages')!, pullRequests: [{ repository: 'northwind/shop', number: 7, snapshot: { state } }] };
+      t3.hold(row);
+      history.hold(row, t3.messages.get('pages')!);
+      t3.send(t3.updated(row));
+    };
+    lists('open');
+    writes('pages', NEEDS('Merge northwind/shop#7'));
+    await asks('pages');
+    lists('merged');
+    await vi.waitFor(async () => expect((await d.board()).pages.status).toBe('done'), { timeout: 2000 });
   });
 
   it('looks at once when an agent with an open card says anything, for it may take back what it asked', async () => {
@@ -354,6 +392,7 @@ describe('The history reader', () => {
       expect(await look()).toBeGreaterThan(0);
       history.works();
     }],
+    ['the reader was replaced', ({ history }) => history.replaces()],
     ['the link is away', async ({ leaves, history }) => { await leaves(); history.stores(); }],
     ['T3 writes and says nothing', ({ history }) => history.stores(5_000)],
     ['T3 writes and speaks only of its settings', async ({ t3, history }) => {

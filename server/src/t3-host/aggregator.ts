@@ -19,7 +19,7 @@ import {
 import { LinkedCards, scoped, shownAsk } from './linked-cards.js';
 import { linkedSource, type LinkedSource } from './linked-source.js';
 import type { MachinePlans } from './plan-checks.js';
-import { says, type Projection, type Provider, type Run, type ShellThread, type StreamEvent } from './types.js';
+import { says, type ForCards, type Projection, type Provider, type Run, type ShellThread, type StreamEvent } from './types.js';
 import type { MachineWork } from './work-list.js';
 
 type Pending = NonNullable<ShellThread['pendingRuntimeRequest']>;
@@ -164,7 +164,8 @@ function restsOn(state: Thread | undefined): string | null {
   const { row, requests, evidence } = state;
   const last = evidence.marks.findLast((mark) => mark.forCards);
   return JSON.stringify([
-    row.title, row.snoozedUntil, row.latestUserAuthoredMessageAt, [...requests.keys()], well.has(row.status) || [row.status, row.latestRunId],
+    row.title, row.snoozedUntil, row.latestUserAuthoredMessageAt, row.pullRequests ?? [], [...requests.keys()],
+    well.has(row.status) || [row.status, row.latestRunId],
     // An agent can ask before its run ends, and then the end says that nothing more follows.
     last && [last.id, last.updatedAt, last.agent && last.runId === (row.activeRunId ?? null)],
   ]);
@@ -180,14 +181,15 @@ function gotTo(state: Thread | undefined): string {
 }
 
 /** Whether what T3 said may open or close a card of this computer, by what the thread's cards rested on `before`. */
-function mayChangeCards(event: StreamEvent, before: string | null, state: Thread | undefined): boolean {
-  if (event.type === 'snapshot' || event.type === 'runtime-request.updated') return true;
-  if (event.type === 'thread.removed') return before !== null;
-  if (event.type === 'run.updated' && !well.has(event.run.status)) return true;
+function mayChangeCards(event: StreamEvent, before: string | null, state: Thread | undefined): ForCards {
+  const certain = (is: unknown) => (is ? 'certain' : null);
+  if (event.type === 'snapshot' || event.type === 'runtime-request.updated') return 'certain';
+  if (event.type === 'thread.removed') return certain(before !== null);
+  if (event.type === 'run.updated' && !well.has(event.run.status)) return 'certain';
   // Something else than a message. Right after one, it can be the step by which the history reader takes that message
   // for sent. About a thread that nobody here knows, it can be anything.
-  if (event.type === 'conversation.updated') return Boolean(event.forCards || !state || state.evidence.marks.at(-1)?.forCards);
-  return restsOn(state) !== before;
+  if (event.type === 'conversation.updated') return event.forCards ?? (state ? certain(state.evidence.marks.at(-1)?.forCards) : 'perhaps');
+  return certain(restsOn(state) !== before);
 }
 
 /**
@@ -500,9 +502,9 @@ export class EnvironmentAggregator {
   }
 
   /** Takes what T3 said. Returns whether it may open or close a card, and does not only tell how an agent gets on. */
-  update(id: string, event: StreamEvent): boolean {
+  update(id: string, event: StreamEvent): ForCards {
     const host = this.hosts.get(id);
-    if (!host) return false;
+    if (!host) return null;
     host.heardAt = Date.now();
     host.listed ||= event.type === 'snapshot';
     const threadId = threadOf(event);
@@ -515,7 +517,7 @@ export class EnvironmentAggregator {
     const state = host.threads.get(threadId ?? '');
     // A step right after an agent's message is the one by which the history reader takes it for sent.
     const wentOn = event.type === 'conversation.updated' ? state?.evidence.marks.at(-1)?.agent : gotTo(state) !== gotSoFar;
-    const forCards = mayChangeCards(event, before, state) || Boolean(threadId && wentOn && this.store.hasOtherOpenAsk(threadId, ''));
+    const forCards = mayChangeCards(event, before, state) ?? (threadId && wentOn && this.store.hasOtherOpenAsk(threadId, '') ? 'certain' : null);
     if (event.type === 'conversation.updated') return forCards;
     this.settle(host, ids, listed, fresh, window ?? null);
     this.file();
