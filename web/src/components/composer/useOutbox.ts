@@ -74,7 +74,7 @@ export function withAnswersOnTheirWay(card: InboxCard, messages: readonly Outgoi
     const answer = (choice: StoredAnswer['choice'], text = ''): StoredAnswer => ({ choice, text, answeredAt: '', onItsWay: true });
     if (request.to === 'decide') {
       for (const one of request.options.decisions) {
-        const read = card.items[one.index];
+        const read = one.reading === card.askReading?.id ? card.items[one.index] : undefined;
         items[one.index] = answer(one.choice, (read && offeredWords(read, one)) ?? one.overrideText);
       }
     } else if (request.options.markDone) {

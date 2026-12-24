@@ -2,6 +2,7 @@ import type { DecisionChoice, DecisionSelection } from '@/lib/api';
 import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
 import { formatDueChip, type DueChipInfo } from '@/lib/urgency';
 import {
+  askedWords,
   isImplicitReferenceApproval,
   itemPrefix,
   offeredWords,
@@ -736,6 +737,8 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
 
   // 2. Include any still-unanswered items from the rejected payload (covers Take all defaults too).
   for (const sel of submittedDecisions) {
+    // It belongs to a reading that the card may have no more, so it is chosen anew.
+    if (sel.choice === 'offered') continue;
     if (!Number.isInteger(sel.index) || sel.index < 0 || sel.index >= refreshedCard.items.length) continue;
     if (latestAnswered[sel.index] || revisionChanged(sel.index) || askChanged(sel.index) || defaultChanged(sel.index, sel.choice)) continue;
     const key = String(sel.index);
@@ -795,14 +798,15 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
  * reopened overrides always reference the item being answered, never an unselected card summary.
  */
 export function selectedDecisionAsk(
-  rows: Pick<RowModel, 'index' | 'ask'>[],
+  rows: Pick<RowModel, 'index' | 'ask' | 'reading'>[],
   selections: Pick<DecisionSelection, 'index'>[]
 ): string | null {
   if (selections.length === 0) return null;
   const byIndex = new Map(rows.map((row) => [row.index, row]));
   const ordered = selections.slice().sort((a, b) => a.index - b.index);
   for (const selection of ordered) {
-    const ask = byIndex.get(selection.index)?.ask?.trim();
+    const row = byIndex.get(selection.index);
+    const ask = row && askedWords(row).trim();
     if (ask) return ask;
   }
   return null;

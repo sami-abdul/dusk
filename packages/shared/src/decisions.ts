@@ -6,7 +6,7 @@
  * answers look stale, so treat each input format as a storage format.
  */
 
-import type { AnswerEffect, AskItem, EnvironmentSource, InboxCard, NeedsOperatorItem, OfferedAnswer } from './types.js';
+import type { AskItem, EnvironmentSource, InboxCard, NeedsOperatorItem, OfferedAnswer } from './types.js';
 
 // Available in Node and in every browser. Declared here because shared code loads neither set of types.
 declare const TextEncoder: new () => { encode(input: string): Uint8Array };
@@ -249,12 +249,8 @@ export function legacyHashDecisionItem(
 // ---- Answers that the picked plan read in the message ----
 
 
-/**
- * Whether a press asks once more. `sensitive`: the rules say that its item reaches a person or an access. A "No" to such
- * an item sets nothing off.
- */
-export const asksOnceMore = (effect: AnswerEffect, sensitive: boolean): boolean =>
-  effect === 'none' ? false : effect !== 'here' || sensitive;
+/** The question of an item as the agent knows it: in its own words, never in the sentence that a plan made of them. */
+export const askedWords = ({ ask, reading }: { ask: string; reading?: AskItem }): string => reading?.quote ?? ask;
 
 /** The press that `offered` names. Null when this item has none of that name. */
 export function offeredPress(

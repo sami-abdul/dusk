@@ -1,5 +1,5 @@
+import { PLAIN_ANSWERS } from '@dusk/shared/types';
 import {
-  asksOnceMore,
   hashDecisionItem,
   itemPrefix,
   legacyHashDecisionItem,
@@ -130,6 +130,29 @@ export function isDecisionItemSensitive(
     false
   );
   return classified.kind === 'auth_grant' || classified.kind === 'outbound_draft';
+}
+
+/** Code writes these, so it knows that they hold the agent back or tell it what is over. */
+const SETS_NOTHING_OFF: readonly string[] = [PLAIN_ANSWERS.no, PLAIN_ANSWERS.noToAll, PLAIN_ANSWERS.done];
+
+/**
+ * Whether an answer that was read asks for one more press. The plan can say so by what the answer sets off, and the rules
+ * by the agent's own words: a message to somebody, an access, or a default that cannot be taken back. What the plan says
+ * never takes away what the rules know. `sensitiveCard`: the whole card is a draft or an access.
+ */
+export function asksOnceMore(
+  { ask, context, reading }: Pick<NeedsOperatorItem, 'ask' | 'context' | 'reading'>,
+  offered: DecisionSelectionInput['offered'],
+  sensitiveCard = false
+): boolean {
+  const press = offeredPress(reading, offered);
+  if (!reading || !press || offered === 'missing') return false;
+  if (press.confirm || (press.effect !== 'none' && press.effect !== 'here')) return true;
+  const quiet = typeof offered === 'number' ? reading.answers[offered].sent || SETS_NOTHING_OFF.includes(press.says) : reading.default!.waits;
+  if (quiet) return false;
+  const asked = `${ask}\n${reading.quote}`;
+  return sensitiveCard || isDecisionItemSensitive({ ask: asked, context, defaultAction: press.says }) ||
+    (offered === 'default' && !classifyDefaultAction(reading.default!.does, asked).reversible);
 }
 
 // Keep the original item indices for subsequent decisions and stale-ask checks.
@@ -290,7 +313,7 @@ export function validateAndComposeDecisions(
 
     const sensitiveCard = card.kind === 'outbound_draft' || card.kind === 'auth_grant';
     const requiresOperator = sensitiveItem || (sensitiveCard && !card.items.some(isDecisionItemSensitive));
-    if (press && !d.confirmed && (press.confirm || asksOnceMore(press.effect, requiresOperator))) {
+    if (press && !d.confirmed && asksOnceMore(item, d.offered, requiresOperator && !sensitiveItem)) {
       return { ok: false, status: 400, error: `Item ${itemNum} reaches somebody else or cannot be taken back, so confirm it once more.` };
     }
     if (d.awaitOperator) {
