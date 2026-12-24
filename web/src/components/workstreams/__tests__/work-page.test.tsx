@@ -23,7 +23,7 @@ const panelOf = (props: Partial<ComponentProps<typeof WorkPanel>> & Pick<Compone
 const groups = [group('north', 'Northwind', { loose: { tasks: 120, pullRequests: 125 } }), group('harbor', 'Harbor Studio'), group('old', 'Old projects', { hidden: true })];
 const shop = row('shop', 'north', {
   name: 'Online shop', standing: 'needs_you', status: 'Two reviews wait for you.', next: { text: 'Review the checkout', url: 'https://example.com/pull/214' },
-  waitsOn: ['Theo', 'Tamara'], asks: 2, askCards: ['card-1', 'card-2'], movedAt: ago(3),
+  asks: 2, askCards: ['card-1', 'card-2'], movedAt: ago(3),
 });
 const some = answer(groups, [
   shop, row('stores', 'north', { name: 'Store finder', standing: 'quiet' }), row('prices', 'north', { name: 'Price list', standing: 'quiet' }),
@@ -34,14 +34,16 @@ const some = answer(groups, [
 beforeEach(() => forgetWorkPageForTest());
 
 describe('the list', () => {
-  it('says how a workstream stands, what comes next, and both people it waits on in full', () => {
+  it('says how a workstream stands, what comes next, and both people who hold one up in full', () => {
     const html = rowOf(page(some), 'shop');
     expect(html).toContain('|Online shop|');
     expect(html).toContain('|Needs you|');
     expect(html).toContain('|Two reviews wait for you.|Next|Review the checkout|');
-    // Theo and Tamara start with the same letter
-    expect(html).toContain('|Th|Ta|Waits on Theo and Tamara|');
+    expect(html).not.toContain('Waits on');
     expect(html).toContain('|3h|');
+    const halted = row('menu', 'north', { name: 'Menu', standing: 'waiting', status: 'Everything waits for two reviews.', waitsOn: ['Theo', 'Tamara'] });
+    // Theo and Tamara start with the same letter
+    expect(rowOf(page(answer(groups, [halted])), 'menu')).toContain('|Waiting|Everything waits for two reviews.|Th|Ta|Waits on Theo and Tamara|');
   });
 
   it('has an arrow for the tasks and a button for the pull requests, each only where there are some', () => {
@@ -207,6 +209,7 @@ describe('the panel', () => {
     { on: 'you', kind: 'review', text: 'Checkout in one step', ref: '#214', since: ago(2), url: 'https://example.com/pull/214', about: 'pull:https://example.com/pull/214' },
     { on: 'Theo', kind: 'review', text: 'Checkout in one step', ref: '#214', since: ago(2), url: 'https://example.com/pull/214', about: 'pull:https://example.com/pull/214' },
     { on: 'you', kind: 'late', text: 'Return policy page', ref: 'NW-131', since: '2026-12-22', url: null, about: 'task:nw-131' },
+    { on: 'Thomas', kind: 'answer', text: 'Pictures', ref: 'NW-133', since: ago(2), url: null, about: 'task:nw-133' },
   ] as const;
 
   const busy = { ...shop, counts: { threads: 1, tasks: 2, pullRequests: 6 } };
@@ -222,7 +225,7 @@ describe('the panel', () => {
     expect(text(html)).toContain('|2 questions in Needs you|Answer them there|Checkout in one step|#214|Your review, moved 2 hours ago|Return policy page|NW-131|Was due on Tuesday|');
     expect(text(html)).not.toContain('Theo');
     const about = text(panelOf({ row: busy, detail, part: 'about' }));
-    expect(about).toContain("|You wait for|1|Th|Checkout in one step|#214|Waiting on Theo's review, last moved 2 hours ago|");
+    expect(about).toContain("|You wait for|2|Te|Checkout in one step|#214|Waiting on Theo's review, last moved 2 hours ago|To|Pictures|NW-133|Waiting on Thomas, last moved 2 hours ago|");
     expect(about).toContain('|Next step|Review the checkout|');
   });
 

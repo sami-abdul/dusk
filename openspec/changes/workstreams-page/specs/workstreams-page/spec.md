@@ -24,7 +24,7 @@ The Workstreams page SHALL list the found workstreams under the name of their gr
 - **THEN** it stands on top under "Pinned" with "Lumen" beside its standing, and not under its group
 
 ### Requirement: A Row Says How It Stands
-Each row SHALL say the workstream's name, its standing in a word and a mark, where it stands in one line, the next step when there is one, whom it waits on, and when it last moved. A row without a line from the server SHALL say how many tasks and pull requests are open, or that nothing is open. When a review waits on the person and on somebody else, the row SHALL say "Review by you" and name the other one behind it. Two names SHALL be written in full, and where it stands SHALL give way to them. Two people beside each other SHALL NOT have the same letters.
+Each row SHALL say the workstream's name, its standing in a word and a mark, where it stands in one line, the next step when there is one, whom it waits on while it stands still for them, and when it last moved. A row without a line from the server SHALL say how many tasks and pull requests are open, or that nothing is open. Two names SHALL be written in full, and where it stands SHALL give way to them. Two people beside each other SHALL NOT have the same letters.
 
 #### Scenario: It waits on a person
 - **WHEN** a workstream waits on Theo Marchetti
@@ -36,7 +36,7 @@ Each row SHALL say the workstream's name, its standing in a word and a mark, whe
 
 #### Scenario: The person and somebody else
 - **WHEN** a workstream has a pull request that asks the person for a review and another one that waits on Mira
-- **THEN** its row says "Review by you" and then that it waits on Mira
+- **THEN** its row says that it needs the person and names nobody, and its panel has Mira under "You wait for"
 
 #### Scenario: Nothing is known but when it moved
 - **WHEN** a workstream has no place, no task and no pull request
