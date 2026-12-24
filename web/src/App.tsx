@@ -45,6 +45,7 @@ import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
+import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useElementHeight } from '@/hooks/useElementHeight';
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
@@ -337,6 +338,7 @@ export function App() {
   const [sseDisconnected, setSseDisconnected] = useState(false);
   // On a phone an open card or conversation lies over the top bar and the tab bar
   const [barsCovered, setBarsCovered] = useState(false);
+  const [cardShown, setCardShown] = useState(false);
   // Whether Dusk answers at all. When it does again, everything is loaded anew.
   const away = useAway();
   useRememberDusk(snapshot?.hostName, snapshot?.serverBootId);
@@ -464,15 +466,22 @@ export function App() {
     });
   }, []);
 
-  // Clear any pending overlays and toasts whenever authentication lock activates.
-  useEffect(() => {
-    if (!authRequired) return;
+  const closeWindows = useCallback(() => {
     setPaletteOpen(false);
     setActivityOpen(false);
     setShortcutsOpen(false);
     setNewWorkstreamOpen(false);
+  }, []);
+  // The back gesture, and the browser's back button, close what is open, then go to the inbox, and leave only from there.
+  useBackLayer(BACK.window, paletteOpen || activityOpen || shortcutsOpen || newWorkstreamOpen, closeWindows);
+  useBackLayer(BACK.view, view !== 'inbox' && !authRequired, () => setView('inbox'));
+
+  // Clear any pending overlays and toasts whenever authentication lock activates.
+  useEffect(() => {
+    if (!authRequired) return;
+    closeWindows();
     toast.dismiss();
-  }, [authRequired]);
+  }, [authRequired, closeWindows]);
 
   // Fetch dynamic T3 provider + model + effort catalog and refresh on SSE updates, sync, or picker open.
   const catalogReqSeqRef = useRef(0);
@@ -864,7 +873,7 @@ export function App() {
     icon: typeof Inbox;
     badge?: keyof typeof railBadges;
   }[] = [
-    { id: 'inbox', label: 'Needs you', shortLabel: 'Inbox', icon: Inbox, badge: 'inbox' },
+    { id: 'inbox', label: 'Needs you', shortLabel: 'Needs you', icon: Inbox, badge: 'inbox' },
     { id: 'workstreams', label: 'Workstreams', shortLabel: 'Streams', icon: Activity },
     { id: 'comms', label: 'Comms', shortLabel: 'Comms', icon: MessageSquare, badge: 'comms' },
     { id: 'health', label: 'Health', shortLabel: 'Health', icon: Server, badge: 'health' },
@@ -958,6 +967,7 @@ export function App() {
             maxVisible={phone ? undefined : Math.min(3, Math.max(1, noticesThatFit))}
             frontRef={notice}
             onJumpToCard={handleJumpToCard}
+            openCardId={view === 'inbox' && cardShown ? selectedCardId : null}
           />
         )}
 
@@ -1171,6 +1181,7 @@ export function App() {
                   onOpenComms={handleJumpToComms}
                   onOpenConnectors={openConnectors}
                   onCover={setBarsCovered}
+                  onCardShown={setCardShown}
                 />
               </ChunkErrorBoundary>
             ) : view === 'workstreams' ? (
@@ -1186,7 +1197,6 @@ export function App() {
                     onOpenPlan={openTidyingPlan}
                     onWorkspaceFilter={setWorkspaceFilter}
                     onCover={setBarsCovered}
-                    onLeave={() => setView('inbox')}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1416,6 +1426,7 @@ export function App() {
                 <Suspense fallback={<div className="onb onb-overlay" aria-hidden="true" />}>
                   <OnboardingFlow
                     mode={onboarding.mode}
+                    fromSettings={onboarding.fromSettings}
                     state={onboarding.state}
                     dark={dark}
                     onToggleTheme={toggleTheme}

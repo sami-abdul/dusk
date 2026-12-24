@@ -9,7 +9,7 @@ import { CenterState } from '@/components/center-state';
 import { Button } from '@/components/comms/controls';
 import { useCommsLayout } from '@/components/comms/useCommsLayout';
 import { SkeletonBone } from '@/components/LoadingSkeleton';
-import { useBackLayer } from '@/hooks/useBackLayer';
+import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import type { Point } from '@/hooks/useHold';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { spring } from '@/lib/springs';
@@ -91,12 +91,11 @@ export interface WorkstreamsPageProps {
   onWorkspaceFilter?: (filter: string) => void;
   /** On a phone an open workstream covers the app's own bars. */
   onCover?: (covered: boolean) => void;
-  onLeave?: () => void;
 }
 
 /** Everything the person works on, by group, the one that needs them first. */
 export function WorkstreamsPage({
-  work, commit, workspaceFilter, contexts, nowMs, offline = false, onOpenCard, onOpenConnectors, onOpenPlan, onWorkspaceFilter, onCover, onLeave,
+  work, commit, workspaceFilter, contexts, nowMs, offline = false, onOpenCard, onOpenConnectors, onOpenPlan, onWorkspaceFilter, onCover,
 }: WorkstreamsPageProps) {
   const { round } = work;
   const changes = useWorkChanges(work, commit);
@@ -306,8 +305,7 @@ export function WorkstreamsPage({
     setSlid(instant);
     setSide(false);
   }, []);
-  useBackLayer(0, phone && Boolean(onLeave), () => onLeave?.());
-  useBackLayer(1, sideShown, closeSide);
+  useBackLayer(BACK.detail, sideShown, closeSide);
   const covered = phone && sideShown;
   useEffect(() => onCover?.(covered), [covered, onCover]);
   useEffect(() => () => onCover?.(false), [onCover]);
