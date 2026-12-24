@@ -347,6 +347,42 @@ describe('An answer to a question whose fate is not known', () => {
     expect(new Set(t3.state.responds.map(({ commandId }: Respond) => commandId)).size).toBe(2);
   });
 
+  it.each([
+    ['and has it', 'after', { status: 200, error: undefined, mayHaveArrived: undefined }],
+    ['and still waits', 'before', { status: 409, mayHaveArrived: undefined,
+      error: 'T3 on Studio did not take this answer. Open the thread in T3 and answer there.' }],
+  ] as const)('goes by what T3 says of the question when T3 breaks off without a reason %s', async (_how, breaksOff, outcome) => {
+    const t3 = await anotherMachine();
+    asks(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    t3.state.breaksOff = breaksOff;
+    expect(await press(d, found, { colour: picks(1) })).toEqual(outcome);
+    t3.state.breaksOff = null;
+    if (breaksOff === 'after') return expect(await closed(d)).toEqual({ note: 'Green', told: [{ question: COLOUR.question, answer: ['Green'] }] });
+    expect(questionOf(await card(d))!.tried).toBeUndefined();
+    expect(await press(d, found, { colour: picks(0) })).toMatchObject({ status: 200 });
+    expect((await closed(d)).told).toEqual([{ question: COLOUR.question, answer: ['Blue'] }]);
+  });
+
+  it('is in doubt when T3 breaks off without a reason and cannot be asked again, until T3 says what it has', async () => {
+    const t3 = await anotherMachine();
+    asks(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    t3.state.breaksOff = 'before';
+    t3.state.afterRead = () => { t3.state.failReads = 1; };
+    expect(await press(d, found, { colour: picks(1) })).toEqual({ status: 503, mayHaveArrived: true,
+      error: 'T3 did not answer, so it is not known whether your answer arrived.' });
+    expect(questionOf(await card(d))!.tried).toEqual({ colour: picks(1) });
+    Object.assign(t3.state, { breaksOff: null, afterRead: () => {}, failReads: 0 });
+    expect(await press(d, found, { colour: picks(0) })).toMatchObject({ status: 409,
+      error: 'Another answer to this may have arrived already. Only that one can be sent again.' });
+    expect(await press(d, found, { colour: picks(1) })).toMatchObject({ status: 200 });
+    const [first, again] = t3.state.responds;
+    expect([t3.state.responds.length, again.commandId, again.answers]).toEqual([2, first.commandId, { colour: 'Green' }]);
+  });
+
   it('is told from an answer that somebody gave in T3 meanwhile', async () => {
     const t3 = await anotherMachine();
     const { d, found } = await lost(t3, false);

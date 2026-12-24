@@ -158,6 +158,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     loses: false,
     /** Why T3 takes no answer to what still waited when Dusk read it. A function runs right before T3 would take it. */
     refuses: null as string | (() => string | null) | null,
+    /** T3 stops while it takes an answer to a question or an approval, before that or right after it, and breaks off without a reason. */
+    breaksOff: null as 'before' | 'after' | null,
     /** What T3 says in place of taking what it was given for a sign-in, made of that: a frame without the ID of the request. */
     quotes: null as ((given: string) => object) | null,
   };
@@ -400,7 +402,9 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
       if (payload.type === 'runtime-request.respond') {
         if (state.loses) return client.terminate();
         state.responds.push(payload);
-        const refusal = respond(payload);
+        const { breaksOff } = state;
+        const refusal = breaksOff === 'before' ? null : respond(payload);
+        if (breaksOff) return exit({ _tag: 'Failure', cause: [{ _tag: 'Interrupt' }] });
         if (!state.says) return client.terminate();
         return void state.says.then(refusal === null ? taken : () => exit({ _tag: 'Failure', cause: [{ _tag: 'Fail',
           error: { _tag: 'OrchestrationV2DispatchCommandError', message: refusal } }] }));

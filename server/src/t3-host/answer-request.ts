@@ -59,9 +59,9 @@ async function answerRequest<Got>(way: AnswerWay, kind: Kind<Got>): Promise<Got>
   let isNew = false;
   let isOut = false;
 
-  /** The request is over: with the answer that set out from here before, or else in a way that keeps this one back. */
-  const over = (now: RequestNow | null): { got: Got } => {
-    const end = now ? kind.over(now, earlier) : { note: NOT_PENDING };
+  /** The request is over: with an answer that set out from here, or else in a way that keeps this one back. */
+  const over = (now: RequestNow | null, ours = earlier): { got: Got } => {
+    const end = now ? kind.over(now, ours) : { note: NOT_PENDING };
     if ('got' in end) return end;
     // It is news for the card too, which the person looks at next.
     if (now) news({ type: 'runtime-request.updated', threadId, request: now });
@@ -97,13 +97,20 @@ async function answerRequest<Got>(way: AnswerWay, kind: Kind<Got>): Promise<Got>
     }
   } catch (error) {
     if (error instanceof UnknownOutcome) throw error;
-    // T3 takes an ID once, so when it refuses this one, no earlier try with it arrived either.
-    const isRefused = isOut && error instanceof HostError && error.status === 502;
-    if (isNew || isRefused) tried.forget(cardThreadId, requestId);
-    if (!isRefused) throw error;
+    if (!isOut || !(error instanceof HostError) || error.status !== 502) {
+      if (isNew) tried.forget(cardThreadId, requestId);
+      throw error;
+    }
     const now = await adapter.request(threadId, requestId, itemId).catch(() => undefined);
+    // A T3 that stops breaks off what it was doing without a reason, and may have taken the answer before that.
+    const isBrokenOff = error.said === undefined && now?.status !== 'pending';
+    if (isBrokenOff && now === undefined) throw new UnknownOutcome(NO_WORD, 503);
+    const ours = isBrokenOff ? tried.get(cardThreadId, requestId) : earlier;
+    if (isBrokenOff) tried.settle(cardThreadId, requestId);
+    // T3 takes an ID once, so when it refuses this one, no earlier try with it arrived either.
+    else tried.forget(cardThreadId, requestId);
     if (now === undefined || now?.status === 'pending') throw new HostError(notTaken(machine), 409);
-    sent = over(now);
+    sent = over(now, ours);
   }
   return sent!.got;
 }

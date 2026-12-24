@@ -248,7 +248,7 @@ describe('An approval that T3 waits on, over the link', () => {
     const d = await dusk(t3);
     const found = await shown(d);
     const now = await read(d, found);
-    expect(now.approval).toMatchObject({ words: COMMAND, choices: [], takesReason: false });
+    expect(now).toMatchObject({ approval: { words: COMMAND, choices: [], takesReason: false }, kept: 'gone' });
     expect(await press(d, found, { decision: 'accept' }, now.approval!.mark))
       .toMatchObject({ status: 409, error: 'The agent\'s session has ended, so it takes no answer any more.' });
     expect(t3.state.responds).toEqual([]);
@@ -411,6 +411,46 @@ describe('What was said to an approval while nobody knows whether it arrived', (
     expect(await press(d, found, { decision: 'decline' }, mark)).toMatchObject({ status: 200 });
     expect(await closed(d)).toBe('declined_in_dusk');
   }, 20_000);
+});
+
+describe('What was said to an approval when T3 breaks off without a reason', () => {
+  const broken = async (breaksOff: 'before' | 'after') => {
+    const t3 = await anotherMachine();
+    wants(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    const { mark } = (await read(d, found)).approval!;
+    t3.state.breaksOff = breaksOff;
+    return { t3, d, found, mark };
+  };
+
+  it('counts as given when T3 has it', async () => {
+    const { d, found, mark } = await broken('after');
+    expect(await press(d, found, NO, mark)).toEqual({ status: 200, error: undefined, mayHaveArrived: undefined });
+    expect(await closed(d)).toBe('declined_in_dusk');
+  });
+
+  it('does not count when T3 still waits, so another answer can go out', async () => {
+    const { t3, d, found, mark } = await broken('before');
+    expect(await press(d, found, { decision: 'accept' }, mark)).toMatchObject({ status: 409,
+      error: 'T3 on Studio did not take this answer. Open the thread in T3 and answer there.' });
+    t3.state.breaksOff = null;
+    expect(await press(d, found, { decision: 'decline' }, mark)).toMatchObject({ status: 200 });
+    expect(await closed(d)).toBe('declined_in_dusk');
+  });
+
+  it('is in doubt when T3 cannot be asked again, and only the same goes out then', async () => {
+    const { t3, d, found, mark } = await broken('before');
+    t3.state.afterRead = () => { t3.state.failReads = 1; };
+    expect(await press(d, found, { decision: 'accept' }, mark)).toMatchObject({ status: 503, mayHaveArrived: true });
+    Object.assign(t3.state, { breaksOff: null, afterRead: () => {}, failReads: 0 });
+    expect(approvalOf(await card(d))).toMatchObject({ isUnsure: true });
+    expect(await press(d, found, { decision: 'decline' }, mark)).toMatchObject({ status: 409,
+      error: 'Another answer to this may have arrived already. Only that one can be sent again.' });
+    expect(await press(d, found, { decision: 'accept' }, mark)).toMatchObject({ status: 200 });
+    const [first, again] = t3.state.responds;
+    expect([t3.state.responds.length, again.commandId, again.decision]).toEqual([2, first.commandId, 'accept']);
+  });
 });
 
 // One of the agents asks for leave step by step, and T3 keeps all steps under one ID.
@@ -662,6 +702,25 @@ describe('An approval on this computer', () => {
     expect(await card(d)).toMatchObject({ id: found.id, status: 'open' });
     await vi.waitFor(() => expect(d.alerts).toEqual([found.id, found.id]));
   });
+
+  it.each([
+    ['', undefined, 'away', { status: 503, error: 'Studio cannot be reached right now.' }],
+    [', and may only read there', ['orchestration:read'], 'read_only',
+      { status: 409, error: 'T3 takes no answer to this from here. Answer it in T3, or allow answers in Connections.' }],
+  ] as const)('shows what the history says while its own T3 is away, and that nothing can be answered until then%s', async (_how, scopes, kept, refusal) => {
+    const { t3, d, found } = await connected(scopes && [...scopes]);
+    const { mark } = (await read(d, found)).approval!;
+    t3.state.away = true;
+    t3.drop();
+    await vi.waitFor(async () => expect((await d.feed()).environments[0].status).not.toBe('online'), { timeout: 8000 });
+    expect(await read(d, found)).toMatchObject({ approval: { words: COMMAND, choices: [] }, kept, tried: null });
+    // Dusk waits a minute for it to come back. After that it still does not say that this computer is not connected.
+    const real = Date.now;
+    vi.spyOn(Date, 'now').mockImplementation(() => real() + 90_000);
+    expect(await press(d, found, { decision: 'accept' }, mark)).toMatchObject(refusal);
+    vi.mocked(Date.now).mockRestore();
+    expect(t3.state.responds).toEqual([]);
+  }, 20_000);
 
   it('says what is left to do when it is connected only to read', async () => {
     const { t3, d, found } = await connected(['orchestration:read']);

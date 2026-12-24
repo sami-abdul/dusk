@@ -4870,7 +4870,8 @@ export async function createApp(opts?: {
     return answerT3<KeptApproval>(req, reply, {
       asked: approvalOf,
       refuse: (approval, machine) => (approval.requestId === requestId ? null : { status: 409, error: whyClosed(REWORDED, machine) }),
-      send: async (card, approval, isLinked) => (isLinked ? { note: await environments.answerApproval(card, approval, mark, answer) }
+      send: async (card, approval) => (linkedSource(card) || environments.mayAnswer()
+        ? { note: await environments.answerApproval(card, approval, mark, answer) }
         : { status: 409, payload: { error: onlyInT3(environments.onlyReads()), dispatchFailedBeforeDelivery: true } }),
       isSame: (card, approval) => !changedWords(approvalOf(card), approval),
       action: 't3_approval_answered',
