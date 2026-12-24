@@ -78,20 +78,28 @@ export class SentText {
     }
   }
 
-  /** Where each line of the message stands that says something. */
-  get lines(): Span[] {
-    let at = 0;
-    return this.text.split('\n').flatMap((line) => {
-      const start = at;
-      at += line.length + 1;
-      return line.trim() ? [{ start: this.from[start], end: this.to[start + line.length - 1] }] : [];
-    });
+  /** Where each sentence of the message stands. A line of a quotation or of code stays whole. */
+  get sentences(): Span[] {
+    return this.lines.flat().map(({ start, end }) => ({ start: this.from[start], end: this.to[end - 1] }));
   }
 
-  /** The text with a number before each of those lines, so that a plan can name a passage instead of copying it. */
+  /** The text with one sentence on each line, behind its number, so that a plan names a sentence instead of copying it. */
   numbered(first: number): string {
     let number = first;
-    return this.text.split('\n').map((line) => (line.trim() ? `${number++}| ${line}` : '')).join('\n');
+    return this.lines.map((parts) => parts.map(({ start, end }) => `${number++}| ${this.text.slice(start, end)}`).join('\n')).join('\n');
+  }
+
+  /** The sentences of each line, by their place in the text that goes out. */
+  private get lines(): Span[][] {
+    const cited = citedParts(this.text);
+    let at = 0;
+    return this.text.split('\n').map((line) => {
+      const start = at;
+      at += line.length + 1;
+      const whole = { start, end: start + line.length };
+      if (!line.trim()) return [];
+      return cited.some((part) => touches(part, whole)) ? [whole] : sentencesOf(line).map((one) => ({ start: start + one.start, end: start + one.end }));
+    });
   }
 
   /** Every place where these words stand in the message. */
@@ -164,6 +172,22 @@ export function citedParts(text: string): Span[] {
 }
 
 export const touches = (one: Span, other: Span): boolean => one.start < other.end && other.start < one.end;
+
+/** Behind the mark that ends a sentence and what closes with it. The languages that write no blank there have marks of their own. */
+const SENTENCE_END = /(?<=[.!?\u2026\u061f\u0964]["'\u201d\u2019\u00bb)\]*_`]*)\s+(?=\P{Ll})|(?<=[\u3002\uff01\uff1f][\u300d\u300f\uff09]?)(?=[^\s\u300d\u300f\uff09])/gu;
+/** The number of a point in a list ends no sentence. */
+const ONLY_NUMBER = /^[\s>*_#-]*\(?\d{1,3}[.)][*_]*$/;
+
+function sentencesOf(line: string): Span[] {
+  const found: Span[] = [];
+  let start = 0;
+  for (const { index, 0: gap } of line.matchAll(SENTENCE_END)) {
+    if (ONLY_NUMBER.test(line.slice(start, index))) continue;
+    found.push({ start, end: index });
+    start = index + gap.length;
+  }
+  return [...found, { start, end: line.length }].filter((one) => line.slice(one.start, one.end).trim());
+}
 
 const letterAt = (text: string, index: number) => /[\p{L}\p{N}]/u.test(text[index] ?? '');
 /** Whether these words begin and end with whole words. */

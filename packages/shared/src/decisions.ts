@@ -286,7 +286,7 @@ export function itemPrefix(
 ): string {
   if (!several && !reading?.oneOfSeveral) return '';
   const number = reading ? reading.number : itemNumber ?? index + 1;
-  return number === null ? `On “${startOf(reading!.quote)}”: ` : `${number}. `;
+  return number === null ? `On “${startOf(reading!.quote)}”${reading!.nth ? ` (${reading!.nth})` : ''}: ` : `${number}. `;
 }
 
 /** What an `offered` answer says to the agent, without the name of its item. Null when the item has no such answer. */

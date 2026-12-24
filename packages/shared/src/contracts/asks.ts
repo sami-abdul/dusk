@@ -16,6 +16,8 @@ import type { Priority } from '../types.js';
  */
 export const ANSWER_EFFECTS = ['none', 'here', 'outside', 'final', 'unsure'] as const;
 export type AnswerEffect = (typeof ANSWER_EFFECTS)[number];
+/** Whether the press for it asks once more. Where a plan has read the ask, its word on what an answer sets off counts. */
+export const asksTwice = (effect: AnswerEffect): boolean => effect !== 'none' && effect !== 'here';
 
 /** What goes to the agent for an answer that needs no words of its own. */
 export const PLAIN_ANSWERS = { yes: 'Yes.', no: 'No.', yesToAll: 'Yes to all.', noToAll: 'No to all.', done: 'Done.' } as const;
@@ -31,9 +33,9 @@ export interface OfferedAnswer {
   says: string;
   effect: AnswerEffect;
   /**
-   * The press asks once more, because the plan or the rules say that this goes outside or cannot be taken back. Code
-   * sets it, never the plan. That press shows the agent's own words (`quote`) and what goes out (`says`), never the
-   * plan's sentence, which a text in the message can bend. The server refuses the answer without `confirmed`.
+   * The press asks once more, because of what it sets off, see `asksTwice`. That press shows the agent's own words
+   * (`quote`) and what goes out (`says`), never the plan's sentence, which a text in the message can bend. The server
+   * refuses the answer without `confirmed`.
    */
   confirm: boolean;
   /** It says that the person sent the message in `brings`. Only with this one can the text be changed first. */
@@ -99,8 +101,10 @@ export interface AskItem {
   oneOfSeveral: boolean;
   /** What it is about, in one or two sentences that stand alone, or ''. */
   about: string;
-  /** The words of the message it was read from. No two items of a card have the same `itemPrefix`. */
+  /** The words of the message it was read from. */
   quote: string;
+  /** Which one it is of those with the same words, from 1 on, so that no two items of a card have the same `itemPrefix`. */
+  nth?: number;
   /** It wants words or a value, which no button can give. */
   open: boolean;
   /** Up to four, in the order of the message. */
@@ -126,4 +130,4 @@ export interface AskReading {
 }
 
 /** How long the buttons of a card wait for its reading. After that they show what the rules know. */
-export const ASK_READ_WAIT_MS = 8000;
+export const ASK_READ_WAIT_MS = 20_000;
