@@ -36,11 +36,15 @@ vi.mock('../services/push.js', () => ({
 }));
 
 /** Dusk as it was when it showed a list below "Needs operator:" as one question. */
-const older = vi.hoisted(() => ({ is: false }));
+const older = vi.hoisted(() => ({ is: false, stops: false }));
 vi.mock('../collectors/closing-lines.js', async (original) => {
   const now = await original<typeof import('../collectors/closing-lines.js')>();
-  const { asBefore } = await import('./fixtures/older-lists.js');
-  return { ...now, readClosingPairs: (...args: Parameters<typeof now.readClosingPairs>) => (older.is ? asBefore(now) : now.readClosingPairs)(...args) };
+  const { asBefore, untilTheGap } = await import('./fixtures/older-lists.js');
+  return {
+    ...now,
+    readClosingPairs: (...args: Parameters<typeof now.readClosingPairs>) =>
+      (older.stops ? untilTheGap(now) : older.is ? asBefore(now) : now.readClosingPairs)(...args),
+  };
 });
 
 const PARTS = 'Reply "accept A, B and C", or "no" to any one of them.';
@@ -1368,4 +1372,84 @@ describe('an ask that was one question before an update and is a list since', { 
     }
     await opens({ reads: false });
   });
+});
+
+describe('an ask of which the version before an update left a question out', { timeout: 60_000 }, () => {
+  const [PRICE, HEADLINE] = ['Approve the new price', 'Say which headline you like'];
+  const textOf = (first: string) => `Here is where it stands.\n\nNEEDS YOU\nNeeds operator: ${first}\nDefault: the old one\n\nNeeds operator: ${HEADLINE}\nDefault: the first one`;
+  /** That version stopped at the blank line, so its card shows the first question alone. */
+  async function updated(meanwhile: () => Promise<unknown>, { first = PRICE, reads = false } = {}) {
+    older.stops = true;
+    await agent.ends((await sends('Plan the Friday evening.')).run, textOf(first));
+    await opens({ reads });
+    expect(shown()).toEqual([{ open: [first], settled: {} }]);
+    await meanwhile();
+    await sync();
+    const left = shown();
+    await server.app.close();
+    older.stops = false;
+    await opens({ reads: false });
+    return left;
+  }
+  afterEach(() => { older.stops = false; });
+
+  const YES = 'Yes, take it.';
+  it.each<[string, () => Promise<unknown>, string, boolean]>([
+    ['with a press', () => presses(PRICE, 'take it'), 'take it', false],
+    ['in T3, where a plan can read it', () => sends(YES), YES, true],
+  ])('asks the other one once the first had its answer %s, which stands', async (_where, write, words, reads) => {
+    settles = new Map([[YES, [PRICE]]]);
+    expect(await updated(write, { reads })).toEqual([]);
+    expect(shown()).toEqual([{ open: [HEADLINE], settled: { [PRICE]: words } }]);
+    await sync();
+    expect([shown(), all()]).toEqual([[{ open: [HEADLINE], settled: { [PRICE]: words } }], [expect.objectContaining({ status: 'open' })]]);
+  });
+
+  it.each([true, false])('asks both when an answer had closed its card as a whole, where a plan can read: %s', async (reads) => {
+    expect(await updated(() => answers(YES), { reads })).toEqual([]);
+    expect(shown()).toEqual([{ open: [PRICE, HEADLINE], settled: {} }]);
+  });
+
+  it('asks the other one when its card had closed by itself', async () => {
+    const first = 'Merge example/shop#7';
+    await updated(async () => { server.store.updateCardStatus(open()[0].id, 'done', { resolutionNote: 'pr_merged' }); }, { first });
+    expect(shown().map((card) => card.open)).toEqual([[first, HEADLINE]]);
+  });
+
+  it('stays away when the person had dismissed it', async () => {
+    await updated(() => sets(open()[0], 'hidden'));
+    expect([shown(), all().map((card) => card.status)]).toEqual([[], ['hidden']]);
+  });
+
+  const TUESDAY = personToday(new Date(Date.now() + 5 * 86_400_000));
+  it.each<[string, () => Promise<Sent>]>([['on its card', () => answers('1. Move to Tuesday next week.')], ['in T3', () => sends('Move it to Tuesday, please.')]])(
+    'leaves the day that the person gave the first one %s with that one', async (_where, write) => {
+      moves = { [PRICE]: { words: 'Move', day: TUESDAY } };
+      expect(await updated(write, { reads: true })).toEqual([{ open: [PRICE], settled: {} }]);
+      expect(open().map((card) => card.items.map((item) => [item.ask, item.needed?.day]))).toEqual([[[PRICE, TUESDAY], [HEADLINE, undefined]]]);
+    });
+});
+
+describe('an ask that an update words like an older one', { timeout: 60_000 }, () => {
+  const LIST = ['Call the bank about the new card', 'Sign the lease of the hall'];
+  afterEach(() => { older.is = false; });
+
+  it.each([['hidden', {}], ['snoozed', { snoozedUntil: new Date(Date.now() + 20 * 3_600_000).toISOString() }], ['done', {}]] as const)(
+    'keeps its card when the person had put the older one to %s', async (status, more) => {
+      older.is = true;
+      await agent.asks((await sends('Plan the Friday evening.')).run, LIST);
+      await opens({ reads: false });
+      expect(shown()).toEqual([{ open: LIST, settled: {} }]);
+      const [first] = open();
+      server.store.updateCardStatus(first.id, status, more);
+      await agent.ends((await sends('And now?')).run, `Here is where it stands.\n\nNEEDS YOU\nNeeds operator: Two things:\n${LIST.map((ask) => `- ${ask}`).join('\n')}\nDefault: wait`);
+      await sync();
+      const [second] = open();
+      expect([open().length, second.id === first.id]).toEqual([1, false]);
+      await server.app.close();
+      older.is = false;
+      await opens({ reads: false });
+      await sync();
+      expect([shown(), open().map(({ id }) => id), server.store.getCardById(first.id)?.status]).toEqual([[{ open: LIST, settled: {} }], [second.id], status]);
+    });
 });
