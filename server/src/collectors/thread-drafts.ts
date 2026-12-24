@@ -8,7 +8,7 @@ import type { CommsItem } from '../types.js';
 import { maskCount, sameStart, sameWords } from './masked-words.js';
 import {
   extractDraftBlocks, parseClosingBlock,
-  type DispatchedReplyRecord, type DraftBlock, type ThreadAskEvalResult, type ThreadEvalMessage, type ThreadReadingRules,
+  type DispatchedReplyRecord, type DraftBlock, type EvaluatedThreadAsk, type ThreadAskEvalResult, type ThreadEvalMessage, type ThreadReadingRules,
 } from './t3.js';
 
 /**
@@ -226,7 +226,7 @@ export function waitingDrafts(
   thread: DraftThread,
   messages: readonly DraftMessage[],
   notes: ReadonlyMap<number, Pick<DispatchedReplyRecord, 'draftId'>>,
-  said: Pick<ThreadAskEvalResult, 'lastHumanIdx' | 'latestDoneAt' | 'finishedDraftIds'> & { unresolvedAsks: readonly { msgIdx: number }[] },
+  said: Pick<ThreadAskEvalResult, 'lastHumanIdx' | 'latestDoneAt' | 'finishedDraftIds'> & { unresolvedAsks: readonly Pick<EvaluatedThreadAsk, 'msgIdx' | 'read'>[] },
   { nameDrafts: name = draftNames(thread.threadId), doneRuleFrom = Infinity }: Pick<ThreadReadingRules, 'nameDrafts' | 'doneRuleFrom'>,
   stored: StoredOfThread
 ): CommsItem[] {
@@ -279,7 +279,7 @@ export function waitingDrafts(
     const at = Date.parse(msg.created_at);
     // The operator's message answers what was there to read, not what the agent was still writing.
     const isOver = latestDoneMs > at || (i < lastHumanIdx && !(Date.parse(msg.msg_updated_at ?? '') > lastHumanMs));
-    if (isOver && !(at >= doneRuleFrom && said.unresolvedAsks.some((ask) => ask.msgIdx === i))) continue;
+    if (isOver && !(at >= doneRuleFrom && said.unresolvedAsks.some((ask) => ask.msgIdx === i && !ask.read?.closed))) continue;
     const drafts = msg.drafts ?? extractDraftBlocks(msg.text);
     const isInPart = Boolean(msg.drafts_length && !msg.drafts);
     if (!drafts.length && !isInPart) continue;

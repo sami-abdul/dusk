@@ -322,7 +322,7 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
       expectedAskMessageId: 'ask',
       decisions: [{ index: 0, choice, expectedDefaultAction: '', overrideText: 'Blue' }],
     }, '');
-    expect(compose('approve')).toMatchObject({ ok: false, status: 400, error: expect.stringMatching(/explicit answer.*override.*defer/i) });
+    expect(compose('approve')).toMatchObject({ ok: false, status: 400, error: expect.stringMatching(/needs an answer in words/) });
     expect(compose('override')).toMatchObject({ ok: true, allResolved: true, message: 'Blue' });
     expect(compose('hold')).toMatchObject({ ok: true, allResolved: false });
   });
@@ -2564,7 +2564,7 @@ title: "Contact A on WhatsApp, 18 December 2026"
         expect(partialJson.allResolved).toBe(false);
         expect(partialJson.dispatchedMessage).toContain('max lane');
         expect(partialJson.dispatchedMessage).toContain('1. Default: Rebase onto main before CI');
-        expect(partialJson.dispatchedMessage).toContain('2. Defer for now. Do not act on this yet.');
+        expect(partialJson.dispatchedMessage).toContain('2. Not now. Do not act on this yet.');
         expect(store.getCardById(multiCard.id)?.status).toBe('open');
 
         // Upload a PNG via POST /api/uploads and finish item 1 via override -> resolves card to done
@@ -2596,7 +2596,7 @@ title: "Contact A on WhatsApp, 18 December 2026"
           });
           expect(finish.statusCode).toBe(200);
           expect(finish.json().allResolved).toBe(true);
-          expect(finish.json().dispatchedMessage).toContain('2. Override: Use eu-central-1');
+          expect(finish.json().dispatchedMessage).toContain('2. Answer: Use eu-central-1');
           expect(finish.json().dispatchedMessage).toContain(`- ${uploadedPath}`);
           expect(store.getCardById(multiCard.id)?.status).toBe('done');
         } finally {
