@@ -56,6 +56,8 @@ function thread({ named = true, ruleFrom = 0 } = {}) {
       return turn('user', `[Re: ${ask}]\n\n${words}`);
     },
     types: (words: string, id?: string) => turn('user', words, id),
+    /** The person answers a question that T3 itself waits on. T3 writes that down as their message, in the run that asked. */
+    answersT3: (words: string, kind = 'async-answer') => say('user', 'user', words, run, `${kind}:request-${messages.length}`),
     otherAgent: (words = 'The export is ready.') => turn('agent', words),
     done: (runId = run, words = 'All set.') => { say('assistant', 'agent', `${words}\n\n${block('DONE')}`, runId); },
     says: (words: string, state = 'RUNNING') => { say('assistant', 'agent', `${words}\n\n${block(state)}`, run); },
@@ -301,6 +303,42 @@ describe('words typed in T3', () => {
     const t = thread();
     t.asks(VENUE); t.types('Check the numbers.', 'scheduled-task-message:daily:1'); t.done();
     expect(t.open()).toEqual([VENUE]);
+  });
+
+  describe.each(['async-answer', 'approval-feedback'])('to a request of T3 itself, which T3 writes down as %s', (kind) => {
+    const beside = () => {
+      const t = thread();
+      t.asks(VENUE); t.otherAgent(); t.answersT3('Pick the menu for the dinner\nFish', kind);
+      return t;
+    };
+
+    it('answer no question of a run before', () => {
+      const t = beside();
+      expect(t.open()).toEqual([VENUE]);
+      expect(t.read().latestHumanReplyAt).toBeNull();
+      t.done();
+      expect(t.open()).toEqual([VENUE]);
+      t.types('The mill.');
+      expect(t.open()).toEqual([]);
+    });
+
+    it('answer what the agent asked in the same run', () => {
+      const t = thread();
+      t.asks(VENUE); t.answersT3('Pick the venue for Friday\nThe mill', kind);
+      expect(t.open()).toEqual([]);
+    });
+
+    it('leave a question whose default was due to the DONE after them, as without them', () => {
+      const t = thread();
+      t.asks(VENUE, { byDefault: 'take the mill at 11:03 PKT' }); t.otherAgent(); t.answersT3('Pick the menu for the dinner\nFish', kind);
+      expect(t.open()).toEqual([VENUE]);
+      t.done();
+      expect(t.open()).toEqual([]);
+    });
+
+    it('answered whatever was open before this rule', () => {
+      expect(beside().open(Infinity)).toEqual([]);
+    });
   });
 });
 

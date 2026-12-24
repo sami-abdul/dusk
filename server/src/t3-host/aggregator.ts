@@ -13,9 +13,9 @@ import { approvalLine, isApprovalKind } from '@dusk/shared/t3-approvals';
 import { questionsText } from '@dusk/shared/t3-asks';
 import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shared/types';
 import {
-  anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, finishedInTurn, isHeld, isPlaceholder, latestClosing, laterHuman, markOf, newestOf,
+  anchorOf, closedIn, closureOf, copiesIn, emptyEvidence, failedRunOf, finishedInTurn, isHeld, isPlaceholder, latestClosing, laterHuman, markOf, newestOf,
   notAnswers, noteHuman, noteMessage, noteRead, onRun, openClosingAsk, replyCovers, resolveRun, runMovedOn, sameFailure,
-  sameMomentBefore, stands, tellsOfFailure, time, withAsides, LEFT_LIST, NOT_PENDING, RECOVERED,
+  sameMomentBefore, stands, tellsOfFailure, time, withAsides, withoutCopies, LEFT_LIST, NOT_PENDING, RECOVERED,
   type AskContent, type AskInput, type Aside, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
   type StoredAsk, type ThreadEvidence,
 } from './asks.js';
@@ -712,9 +712,12 @@ export class EnvironmentAggregator {
       // What a person sent from this inbox without answering, such as a question back, closes nothing.
       this.noteShown(environmentId, threadId);
       const asides = this.asides(environmentId, threadId);
-      const state = { ...held, evidence: { ...withAsides(held.evidence, asides), doneRuleFrom } };
-      const window = read && notAnswers(read, asides);
-      this.closeRequests(environmentId, threadId, state);
+      this.closeRequests(environmentId, threadId, held);
+      // Nor does what they said to a request of T3's own, which T3 writes down as a message of theirs.
+      const copiedAt = this.asks.copiedAt(environmentId, threadId, held.requests);
+      const state = { ...held, evidence: withoutCopies({ ...withAsides(held.evidence, asides), doneRuleFrom }, copiedAt) };
+      const copies = copiesIn(read ?? [], doneRuleFrom);
+      const window = read && notAnswers(read.filter(({ id }) => !copies.has(id)), asides);
       const stored = this.asks.standing(environmentId, threadId);
       const runs = runList(state);
       const stillFailed = state.row.status === 'failed';
@@ -928,6 +931,9 @@ export class EnvironmentAggregator {
   /** Closes the questions and approvals of which T3 said how they ended, also one that closed before T3 said so. */
   private closeRequests(environmentId: string, threadId: string, { ends, approvals }: Pick<Thread, 'ends' | 'approvals'>) {
     if (!ends.size) return;
+    for (const [askId, { resolvedAt, answers, feedback }] of ends) {
+      if (resolvedAt && (feedback || Object.keys(answers ?? {}).length)) this.asks.said(shownAsk({ environmentId, threadId, askId }), resolvedAt);
+    }
     for (const ask of this.asks.unclear(environmentId, threadId)) {
       const end = ends.get(ask.askId);
       if (!end) continue;
@@ -1021,8 +1027,9 @@ export class EnvironmentAggregator {
       if (!now || now.closure?.answered) return now?.resolutionNote ?? 'superseded_in_t3';
       if (ask.kind === 'failed' && !ask.reopenedAt && runMovedOn(runs, failedRunOf(ask))) return RECOVERED;
       const asides = [...this.asides(environmentId, threadId), ...this.notFor(ask)].filter((aside) => aside.id !== messageId);
-      const known = this.lookup(environmentId, threadId)?.evidence ?? emptyEvidence();
-      return closedIn(ask, messages, runs, { ...known, doneRuleFrom: this.store.doneRuleFrom() }, asides, bare);
+      const { evidence, requests } = this.lookup(environmentId, threadId) ?? { evidence: emptyEvidence(), requests: new Map() };
+      const known = withoutCopies({ ...evidence, doneRuleFrom: this.store.doneRuleFrom() }, this.asks.copiedAt(environmentId, threadId, requests));
+      return closedIn(ask, messages, runs, known, asides, bare);
     };
   }
 

@@ -46,12 +46,17 @@ type Run = Record<string, unknown> & { id: string; status?: unknown; startedAt?:
 /** The states of a run that is not over. T3 gives all messages of these with the newest ones. */
 const LIVE = new Set<unknown>(['queued', 'preparing', 'starting', 'running', 'waiting']);
 
+/** What was said to a question or an approval. */
+type Answer = { answers?: Record<string, unknown>; decision?: string; feedback?: string };
 /** A question or an approval as T3 keeps it: that an answer is awaited, and with an answer, which. */
-export type Pending = Record<string, unknown> & { id: string; status: string; answers?: object };
-/** The entry of a thread with the words of a question. */
-type Asked = Record<string, unknown> & { id: string; requestId: string; questions: object[]; status: string };
-/** An answer to a question, as Dusk sends it. */
-export type Respond = { type: string; commandId: string; threadId: string; requestId: string; answers: Record<string, unknown> };
+export type Pending = Record<string, unknown> & Answer & { id: string; status: string; responseCapability?: { type: string; providerSessionId?: string; supportsFeedback?: boolean } };
+/** The entry of a thread with the words of a question or an approval. */
+type Asked = Record<string, unknown> & { id: string; type: string; requestId: string; status: string; questions?: object[] };
+/** An answer to a question or an approval, as Dusk sends it. */
+export type Respond = Answer & { type: string; commandId: string; threadId: string; requestId: string };
+/** What an agent asks leave for, as T3's entry has it for an agent of Claude. */
+export const WISH = { requestKind: 'command', prompt: 'pnpm build', options: [
+  { decision: 'decline', label: 'Decline' }, { decision: 'acceptForSession', label: 'Always allow this session' }, { decision: 'accept', label: 'Approve' }] };
 
 /** Long enough for all that T3 has sent, and what Dusk makes of it, to be through. */
 export const later = () => new Promise((resolve) => setTimeout(resolve, 150));
@@ -124,8 +129,10 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     behindMs: 0,
     /** The answers T3 was given, in order, and the same as commands with the IDs Dusk gave them. */
     answers: [] as string[], commands: [] as { threadId: string; messageId: string; text: string }[],
-    /** The answers to questions T3 was given, in order. */
+    /** The answers to questions and approvals T3 was given, in order. */
     responds: [] as Respond[],
+    /** The agents' sessions, each with the folder it works in. */
+    sessions: [{ id: 'session-1', driver: 'claude', status: 'running', cwd: '/work/website' }] as object[],
     /** T3 says that it took an answer once this is over. `null`: the connection breaks before it says so. */
     says: Promise.resolve() as Promise<void> | null,
     /** The connection breaks before an answer to a question gets to T3. */
@@ -220,41 +227,49 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
       thread: { ...rows.get(threadId), latestUserMessageAt: undefined, latestUserAuthoredMessageAt: undefined },
       messages: (messages.get(threadId) ?? []).filter((m) => live.has(String(m.runId)) || !older.includes('turn-item:message:' + m.id))
         .sort((a, b) => (whole ? 0 : place(a) - place(b) || Date.parse(a.createdAt) - Date.parse(b.createdAt))),
-      runtimeRequests: requests.get(threadId) ?? [], runs: runs(threadId),
+      runtimeRequests: requests.get(threadId) ?? [], runs: runs(threadId), providerSessions: state.sessions,
     };
   };
-  /** A question is over. T3 says so of the request, then in the entry with the words, and then on its list. */
-  const close = (threadId: string, requestId: string, how: { status: 'resolved' | 'expired' | 'cancelled'; answers?: object }) => {
+  const event = (threadId: string, type: string, payload: object) =>
+    chunk(threadId, { kind: 'event', sequence: ++state.sequence, event: { type, payload } });
+  /** A question or an approval is over. T3 says so of the request, then in the entry with the words, and then on its list. */
+  const close = (threadId: string, requestId: string, how: Answer & { status: 'resolved' | 'expired' | 'cancelled' }) => {
     const request = { ...(requests.get(threadId) as Pending[]).find((one) => one.id === requestId)!, ...how, resolvedAt: new Date().toISOString() };
     requests.set(threadId, requests.get(threadId)!.map((one) => ((one as Pending).id === requestId ? request : one)));
     const entry = asked.get(threadId)?.find((one) => one.requestId === requestId);
     if (entry) {
-      entry.status = how.status === 'resolved' ? 'completed' : how.status;
+      // An approval that got a no has the same word there as one that nobody answered.
+      entry.status = how.decision === 'decline' || how.decision === 'cancel' ? 'cancelled' : how.status === 'resolved' ? 'completed' : how.status;
       if (how.answers) entry.questionAnswer = { requestId, answers: how.answers };
     }
-    const row = { ...rows.get(threadId)!, status: 'running', pendingRuntimeRequest: null, updatedAt: new Date().toISOString() };
+    // T3 writes what a person said down as a message of theirs too, in the run that asked.
+    const [id, text] = how.feedback ? [`approval-feedback:${requestId}`, how.feedback]
+      : [`async-answer:${requestId}`, (entry?.questions as { id: string; question: string }[] | undefined)?.map((one) => `${one.question}\n${how.answers?.[one.id]}`).join('\n\n')];
+    const isSaid = Boolean(how.answers || how.feedback);
+    const row: Listed = { ...rows.get(threadId)!, status: 'running', pendingRuntimeRequest: null, updatedAt: request.resolvedAt,
+      ...(isSaid ? { latestUserMessageAt: request.resolvedAt, latestUserAuthoredMessageAt: request.resolvedAt } : {}) };
     rows.set(threadId, row);
-    const event = (type: string, payload: object) => chunk(threadId, { kind: 'event', sequence: ++state.sequence, event: { type, payload } });
-    if (entry && how.answers) {
-      // T3 writes the answer down as a message of the person too.
-      const text = (entry.questions as { id: string; question: string }[]).map((one) => `${one.question}\n${(how.answers as Record<string, unknown>)[one.id]}`).join('\n\n');
-      const message = { ...said(`async-answer:${requestId}`, 'user', text, 0), createdAt: request.resolvedAt, updatedAt: request.resolvedAt };
+    if (isSaid) {
+      const message = { ...said(id, 'user', text ?? '', 0), createdAt: request.resolvedAt, updatedAt: request.resolvedAt, runId: String(row.activeRunId) };
       messages.set(threadId, [...(messages.get(threadId) ?? []), message]);
-      event('message.updated', message);
+      event(threadId, 'message.updated', message);
     }
-    event('runtime-request.updated', request);
-    if (entry) event('turn-item.updated', entry);
+    event(threadId, 'runtime-request.updated', request);
+    if (entry) event(threadId, 'turn-item.updated', entry);
     chunk('list', { kind: 'thread.updated', sequence: ++state.sequence, location: 'active', thread: row });
   };
-  /** Takes an answer to a question as T3 does. Returns why not, or null. */
-  const respond = ({ commandId, threadId, requestId, answers }: Respond): string | null => {
+  /** Takes an answer to a question or an approval as T3 does. Returns why not, or null. */
+  const respond = ({ commandId, threadId, requestId, answers, decision, feedback }: Respond): string | null => {
     if (receipts.has(commandId)) return receipts.get(commandId)!;
     const request = (requests.get(threadId) as Pending[] | undefined)?.find((one) => one.id === requestId);
+    const { type, supportsFeedback } = request?.responseCapability ?? {};
     const refusal = !request ? `Runtime request ${requestId} was not found.`
       : request.status !== 'pending' ? `Runtime request ${requestId} is ${request.status}.`
+      : feedback !== undefined && !(type === 'live' && supportsFeedback && decision === 'decline' && feedback.trim())
+        ? 'Feedback requires a live approval that supports it and a decline decision.'
       : typeof state.refuses === 'function' ? state.refuses() : state.refuses;
     receipts.set(commandId, refusal);
-    if (!refusal) close(threadId, requestId, { status: 'resolved', answers });
+    if (!refusal) close(threadId, requestId, { status: 'resolved', ...(answers && { answers }), ...(decision && { decision }), ...(feedback && { feedback }) });
     return refusal;
   };
   sockets.on('connection', (client) => {
@@ -325,6 +340,14 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
       void state.says.then(taken);
     });
   });
+  /** A thread's agent waits for an answer. T3 keeps that apart from the words. */
+  const wait = (row: Listed, words: { type: string } & Record<string, unknown>, request: Partial<Pending>, said: Said[]) => {
+    const pending = { id: `request-${row.id}`, status: 'pending', createdAt: row.updatedAt as string, ...request };
+    rows.set(row.id, { ...row, status: 'waiting', activeRunId: `run:${row.id}:1`, pendingRuntimeRequest: pending });
+    messages.set(row.id, said);
+    requests.set(row.id, [pending]);
+    asked.set(row.id, [{ id: `item-${pending.id}`, threadId: row.id, requestId: pending.id, status: 'waiting', ...words }]);
+  };
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
   cleanup.push(async () => {
@@ -346,15 +369,30 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
      * the words. Nothing is sent.
      */
     asks(row: Listed, questions: object[], request: Partial<Pending> = {}, said: Said[] = messages.get(row.id) ?? []) {
-      const pending = { id: `request-${row.id}`, kind: 'user_input', status: 'pending', createdAt: row.updatedAt as string,
-        responseCapability: { type: 'live', providerSessionId: 'session-1' }, ...request };
-      rows.set(row.id, { ...row, status: 'waiting', activeRunId: `run:${row.id}:1`, pendingRuntimeRequest: pending });
-      messages.set(row.id, said);
-      requests.set(row.id, [pending]);
-      asked.set(row.id, [{ id: `item-${pending.id}`, threadId: row.id, type: 'user_input_request', requestId: pending.id, questions, status: 'waiting' }]);
+      wait(row, { type: 'user_input_request', questions }, { kind: 'user_input', responseCapability: { type: 'live', providerSessionId: 'session-1' }, ...request }, said);
+    },
+    /** Holds a thread whose agent asks leave for something, in the same way. */
+    wants(row: Listed, wish: { requestKind: string } & Record<string, unknown> = WISH, request: Partial<Pending> = {}, said: Said[] = messages.get(row.id) ?? []) {
+      wait(row, { type: 'approval_request', ...wish }, { kind: wish.requestKind,
+        responseCapability: { type: 'live', providerSessionId: 'session-1', supportsFeedback: true }, ...request }, said);
     },
     /** The words of a question change, as when T3 asks again under the same ID. Nothing is sent. */
     rewords: (threadId: string, questions: object[]) => { asked.get(threadId)![0].questions = questions; },
+    /**
+     * An agent goes on to the next step of an approval, or T3 has other words for the one that waits: the request waits
+     * under the same ID, and T3 says so.
+     */
+    wantsNext(threadId: string, wish: object) {
+      const [entry] = asked.get(threadId)!;
+      const pending = { ...requests.get(threadId)![0], status: 'pending', resolvedAt: null, decision: undefined, feedback: undefined, createdAt: new Date().toISOString() } as unknown as Pending;
+      Object.assign(entry, wish, { status: 'waiting' });
+      requests.set(threadId, [pending]);
+      const row = { ...rows.get(threadId)!, status: 'waiting', pendingRuntimeRequest: pending, updatedAt: new Date().toISOString() };
+      rows.set(threadId, row);
+      event(threadId, 'runtime-request.updated', pending);
+      event(threadId, 'turn-item.updated', entry);
+      chunk('list', { kind: 'thread.updated', sequence: ++state.sequence, location: 'active', thread: row });
+    },
     /** A question or an approval is over, and T3 says so. */
     closes: close,
     /** Sends messages on the thread list stream, in one frame. */
@@ -438,6 +476,11 @@ export function ownHistory(id = 'studio') {
     CREATE TABLE orchestration_v2_projection_subagents (thread_id TEXT, subagent_id TEXT, payload_json TEXT, status TEXT, updated_at TEXT);
     CREATE TABLE projection_projects (project_id TEXT, title TEXT, default_model_selection_json TEXT, deleted_at TEXT, archived_at TEXT);
     INSERT INTO projection_projects VALUES ('project-1', 'website', NULL, NULL, NULL);
+    CREATE TABLE orchestration_v2_projection_runtime_requests (runtime_request_id TEXT PRIMARY KEY, thread_id TEXT, node_id TEXT,
+      provider_turn_id TEXT, kind TEXT, status TEXT, created_at TEXT, resolved_at TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_provider_sessions (provider_session_id TEXT PRIMARY KEY, thread_id TEXT, provider TEXT,
+      status TEXT, model TEXT, updated_at TEXT, payload_json TEXT);
+    INSERT INTO orchestration_v2_projection_provider_sessions VALUES ('session-1', NULL, 'claude', 'running', NULL, NULL, '{"cwd":"/work/website"}');
   `);
   return {
     config: { t3EnvironmentId: id, t3DataDir: dir, t3HistoryBin: path.join(dir, 't3-history') } satisfies Partial<RuntimeConfig>,
@@ -455,6 +498,20 @@ export function ownHistory(id = 'studio') {
       db.prepare(`UPDATE orchestration_v2_projection_turn_items SET status = 'completed',
         payload_json = json_set(payload_json, '$.questionAnswer', json(?)) WHERE turn_item_id = ?`)
         .run(JSON.stringify({ requestId, answers }), `item-${requestId}`);
+    },
+    /** Adds what an agent asks leave for, or its next step under the same ID, as T3 stores both, at this minute. */
+    wants(threadId: string, requestId: string, wish: { requestKind: string } & Record<string, unknown> = WISH, minute = 1) {
+      db.prepare(`INSERT OR REPLACE INTO orchestration_v2_projection_turn_items VALUES (?, ?, NULL, 1, 'approval_request', 'waiting', ?, ?)`)
+        .run(`item-${requestId}`, threadId, at(minute), JSON.stringify({ type: 'approval_request', requestId, ...wish }));
+      db.prepare(`INSERT OR REPLACE INTO orchestration_v2_projection_runtime_requests VALUES (?, ?, NULL, NULL, ?, 'pending', ?, NULL, ?)`)
+        .run(requestId, threadId, wish.requestKind, at(minute), JSON.stringify({ responseCapability: { type: 'live', providerSessionId: 'session-1', supportsFeedback: true } }));
+    },
+    /** An approval is over, by what a person said or without that. */
+    decided(requestId: string, { status = 'resolved', ...said }: { status?: string; decision?: string; feedback?: string }) {
+      const isNo = !said.decision || said.decision === 'decline' || said.decision === 'cancel';
+      db.prepare('UPDATE orchestration_v2_projection_turn_items SET status = ? WHERE turn_item_id = ?').run(status === 'expired' ? status : isNo ? 'cancelled' : 'completed', `item-${requestId}`);
+      db.prepare('UPDATE orchestration_v2_projection_runtime_requests SET status = ?, payload_json = json_patch(payload_json, ?) WHERE runtime_request_id = ?')
+        .run(status, JSON.stringify({ status, ...said }), requestId);
     },
     /** What T3's own tool says of a question: its words, and the ones of a thread that wait. */
     questions: (requestId: string): object[] => JSON.parse((db.prepare('SELECT payload_json AS json FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ?')

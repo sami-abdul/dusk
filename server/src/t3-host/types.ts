@@ -189,6 +189,7 @@ export const runtimeRequest = pending.extend({
   answers: z.record(z.string(), z.unknown()).nullish().catch(null),
   /** What was said to an approval, and why. */
   decision: z.string().nullish().catch(null), feedback: z.string().nullish().catch(null),
+  resolvedAt: z.string().nullish().catch(null),
 });
 export type RuntimeRequest = z.infer<typeof runtimeRequest>;
 /** What T3 gets for a question, or for an approval. */

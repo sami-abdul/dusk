@@ -22,7 +22,7 @@ import { classifyWorkspace } from './config.js';
 import { KeptRows, keepStatements } from './kept-rows.js';
 import type { LetInAs } from './own-devices.js';
 import { latestTime } from './person-time.js';
-import { approvalOf, changedWords } from './t3-host/approvals.js';
+import { APPROVAL_ANSWERED, approvalOf, changedWords } from './t3-host/approvals.js';
 import { closedByThread, linkedSource } from './t3-host/linked-source.js';
 import { TriedAnswers } from './t3-host/tried-answers.js';
 import {
@@ -1539,10 +1539,13 @@ export class Store {
       const previousRequest = existing.metadata.t3RuntimeRequest as Record<string, unknown> | undefined;
       const nextRequest = input.metadata.t3RuntimeRequest as Record<string, unknown> | undefined;
       const closedRequest = existing.status === 'done' && previousRequest && nextRequest;
+      // T3 goes on to the next step of an approval under the same ID. The card has none of its words, and only names them.
+      const isNextStep = closedRequest && nextRequest.type === 'approval_request' && (changedWords(approvalOf(existing), approvalOf(input)) ||
+        // In the same words, T3 wrote down that it waits after somebody answered.
+        (APPROVAL_ANSWERED.test(existing.resolutionNote ?? '') && inputAskMs > resolvedMs));
       const requestDiffers = closedRequest && (
         previousRequest.type !== nextRequest.type || previousRequest.requestId !== nextRequest.requestId ||
-        // The card of an approval does not have the words, and only names them.
-        (nextRequest.type === 'approval_request' ? changedWords(approvalOf(existing), approvalOf(input)) :
+        (nextRequest.type === 'approval_request' ? isNextStep :
           previousRequest.questionsHash !== nextRequest.questionsHash ||
           // The line for a list is cut from the words of a question, which are compared whole below.
           (nextRequest.type !== 'user_input_request' && existing.summary !== input.summary) || existing.body !== input.body ||
@@ -1750,6 +1753,7 @@ export class Store {
         : existing.askCreatedAt;
 
       isNew = isReopenedEpisode && !restored;
+      if (isNew && isNextStep) this.forgetPushes(existing.id);
       // Keep the closed ask's ID and time together until the PR snapshot catches up.
       const heldByPr = keepStatus && existing.status === 'done' && existing.resolutionNote === 'pr_closed';
       input = {

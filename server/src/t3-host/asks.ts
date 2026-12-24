@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { isOver, isScheduledPrompt, parseClosingBlock } from '../collectors/t3.js';
+import { asksForSomething, isOver, isSaidToRequest, isScheduledPrompt, parseClosingBlock } from '../collectors/t3.js';
 import type { Store } from '../db.js';
 import { readableText } from '../long-texts.js';
 import type { NeedsOperatorItem } from '../types.js';
@@ -130,6 +130,8 @@ export const NOT_PENDING = 't3_request_completed';
  * again as soon as T3 names it once more.
  */
 const UNTIL_NAMED = new Set([LEFT_LIST, RECOVERED, NOT_PENDING]);
+/** An answer to a question from before a restart of T3 goes on as a message. T3 writes that this long after it took the answer at most. */
+const SENT_ON_MS = 5_000;
 
 function readClosure(value: unknown): Closure | null {
   if (typeof value !== 'string') return null;
@@ -235,6 +237,7 @@ export class EnvironmentAskStore {
         closure_json TEXT,
         snoozed_until TEXT,
         reopened_at TEXT,
+        said_at TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -243,7 +246,7 @@ export class EnvironmentAskStore {
       CREATE INDEX IF NOT EXISTS idx_environment_asks_ask ON environment_asks(native_thread_id, ask_id);
     `);
     const columns = db.prepare('PRAGMA table_info(environment_asks)').all() as { name: string }[];
-    for (const name of ['closure_json', 'snoozed_until', 'reopened_at']) {
+    for (const name of ['closure_json', 'snoozed_until', 'reopened_at', 'said_at']) {
       if (!columns.some((c) => c.name === name)) db.exec(`ALTER TABLE environment_asks ADD COLUMN ${name} TEXT`);
     }
     followWithCards(db, columns.some((c) => c.name === 'card_due'));
@@ -333,6 +336,22 @@ export class EnvironmentAskStore {
   unclear(environmentId: string, nativeThreadId: string): StoredAsk[] {
     return (this.db.prepare(`SELECT * FROM environment_asks WHERE environment_id = ? AND native_thread_id = ? AND kind = 'request'
       AND (status = 'open' OR resolution_note = ?)`).all(environmentId, nativeThreadId, NOT_PENDING) as Row[]).map(rowToAsk);
+  }
+
+  /** Keeps when T3 wrote down what a person said to a question or an approval. */
+  said(id: string, at: string): void {
+    this.db.prepare('UPDATE environment_asks SET said_at = ? WHERE id = ?').run(at, id);
+  }
+
+  /**
+   * When T3 had written down each thing that was said to the questions and approvals of a thread, as a message of the
+   * person. Null for one that is over while T3 has not said how. `waiting`: those that are not.
+   */
+  copiedAt(environmentId: string, nativeThreadId: string, waiting: ReadonlyMap<string, unknown>): (number | null)[] {
+    const rows = this.db.prepare(`SELECT ask_id, said_at FROM environment_asks WHERE environment_id = ? AND native_thread_id = ? AND kind = 'request'
+      AND (said_at IS NOT NULL OR status = 'open' OR resolution_note IN (?, 'answered_in_dusk'))`)
+      .all(environmentId, nativeThreadId, NOT_PENDING) as { ask_id: string; said_at: string | null }[];
+    return rows.flatMap(({ ask_id, said_at }) => (said_at ? [time(said_at) + SENT_ON_MS] : waiting.has(ask_id) ? [] : [null]));
   }
 
   /** Opens again an ask that closed only with its thread. */
@@ -633,6 +652,8 @@ export interface ThreadEvidence {
   listedAt: number;
   /** Our own messages there that answered nothing. */
   asides?: readonly Aside[];
+  /** When T3 wrote down what a person said to a request of its own, as a message of theirs. Null for one that it may have written since. */
+  copiedAt?: readonly (number | null)[];
   /** Since when a closing block that asks for nothing leaves a question open. Without it such a block closes the thread. */
   doneRuleFrom?: number;
 }
@@ -819,13 +840,33 @@ export function noteHuman(evidence: ThreadEvidence, at: string | null | undefine
 }
 
 /**
- * When a person last wrote something other than an aside, as far as T3's list says. An aside went out while
- * nobody had answered its ask, so its own time says nothing, nor does an earlier one. A later one may be that
- * of an aside T3 has not shown yet: null.
+ * When a person last wrote something that can answer an ask, as far as T3's list says. An aside went out while
+ * nobody had answered its ask, so its own time says nothing, nor does an earlier one, and the same goes for what
+ * they said to a request of T3's own. A later time may be that of one T3 has not shown yet: null.
  */
-function wroteAt({ humanAt, asides = [] }: ThreadEvidence): number | null {
-  if (asides.some(({ at }) => at !== null && humanAt <= at)) return -Infinity;
-  return asides.some(({ at }) => at === null) ? null : humanAt;
+function wroteAt({ humanAt, asides = [], copiedAt = [] }: ThreadEvidence): number | null {
+  const others = [...asides.map(({ at }) => at), ...copiedAt];
+  if (others.some((at) => at !== null && humanAt <= at)) return -Infinity;
+  return others.includes(null) ? null : humanAt;
+}
+
+const inOneRun = (a: MessageMark, b: MessageMark) => !a.runId || !b.runId || a.runId === b.runId;
+
+/**
+ * The messages that T3 wrote down itself, of what a person said to a question or an approval of its own, by their IDs.
+ * They answer what the agent asked in the same run at most, and one after such an ask is not among these. Before
+ * `doneRuleFrom` any of them closed what was open.
+ */
+export function copiesIn(marks: readonly MessageMark[], doneRuleFrom = Infinity): ReadonlySet<string> {
+  return new Set(marks.filter((copy, at) => isSaidToRequest(copy.id) && copy.at >= doneRuleFrom &&
+    !marks.slice(0, at).some((m) => !m.streaming && asksForSomething(m.closing) && inOneRun(m, copy))).map(({ id }) => id));
+}
+
+/** What a thread shows without those messages. `known`: when T3 wrote others, which are not here. */
+export function withoutCopies(evidence: ThreadEvidence, known: readonly (number | null)[] = []): ThreadEvidence {
+  const copies = copiesIn(evidence.marks, evidence.doneRuleFrom);
+  return { ...evidence, marks: evidence.marks.filter(({ id }) => !copies.has(id)),
+    copiedAt: [...evidence.marks.flatMap(({ id, at }) => (copies.has(id) ? [at] : [])), ...known] };
 }
 
 /** Messages with our own `asides` counted as no answer. */
@@ -841,13 +882,6 @@ export function withAsides(evidence: ThreadEvidence, asides: readonly Aside[]): 
 }
 
 /**
- * Whether a closing block asks a person for something, by the history reader's rule. A report that says
- * FAILED always does. One that says NEEDS YOU and then that nothing is needed does not.
- */
-const asksForSomething = (closing: MessageMark['closing']) =>
-  closing?.state === 'FAILED' || (closing?.state === 'NEEDS YOU' && !(closing.hadExplicitAskLine && !closing.items.length));
-
-/**
  * Whether a later closing block deals with an ask that nobody answered. One that asks for something takes its
  * place. One that asks for nothing says only that the agent is done with what it was sent, or at work on it. A
  * DONE settles the ask when the agent wrote both in one go, or went on by itself after the ask's default was due.
@@ -859,12 +893,11 @@ function settles({ marks, asides = [], doneRuleFrom = Infinity }: ThreadEvidence
   if (asksForSomething(later.closing) || !(later.at >= doneRuleFrom)) return true;
   if (later.closing?.state === 'RUNNING') return false;
   const index = marks.findIndex((m) => m.id === ask.askId);
-  const inOneRun = (mark: MessageMark) => !mark.runId || !later.runId || mark.runId === later.runId;
-  if (index >= 0 && inOneRun(marks[index]) && !marks.slice(index + 1, at).some((m) => !m.agent && inOneRun(m))) return true;
+  if (index >= 0 && inOneRun(marks[index], later) && !marks.slice(index + 1, at).some((m) => !m.agent && inOneRun(m, later))) return true;
   const before = marks.findLastIndex((m, i) => i < at && !m.streaming && m.closing && m.closing.state !== 'RUNNING');
   const ours = new Set(asides.map(({ id }) => id));
   const answersPerson = marks.slice(0, at).some((m, i) => (m.human || ours.has(m.id)) &&
-    (m.runId && later.runId ? inOneRun(m) : i > before));
+    (m.runId && later.runId ? inOneRun(m, later) : i > before));
   const own = marks[index]?.closing;
   const failed = own ? own.state === 'FAILED' : ask.content?.cardKind === 'failed_run';
   return !answersPerson && isOver({ kind: failed ? 'failed_run' : 'decision', items: own?.items ?? ask.content?.items }, later.at);
@@ -1159,14 +1192,15 @@ export function closedIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { co
   if (ask.kind === 'request') return NOT_PENDING;
   const evidence = { ...emptyEvidence(), doneRuleFrom: known.doneRuleFrom };
   const said = noteRead(evidence, { messages, runs }, Infinity);
-  const closed = closureOf({ ...ask, kind: ask.kind }, withAsides(evidence, asides), true, runs);
+  const copies = copiesIn(evidence.marks, evidence.doneRuleFrom);
+  const closed = closureOf({ ...ask, kind: ask.kind }, withAsides(withoutCopies(evidence), asides), true, runs);
   if (closed) return closed.note;
   const own = evidence.marks.find((m) => m.id === ask.askId);
   if (own) return ask.content?.body === undefined || own.text === ask.content.body ? null : REWORDED;
   if (ask.kind === 'failed') return null;
   if (bare) return MAYBE_ASKED_SINCE;
   // One that waits for its run stands last in the list, however old it is.
-  const last = said.filter((m) => m.role === 'user').map(markOf).sort((a, b) => time(a.writtenAt) - time(b.writtenAt)).at(-1);
+  const last = said.filter((m) => m.role === 'user' && !copies.has(m.id)).map(markOf).sort((a, b) => time(a.writtenAt) - time(b.writtenAt)).at(-1);
   if (!last) return OUT_OF_SIGHT;
   if (last.human) return null;
   if (known.listedAt < time(last.writtenAt)) return OUT_OF_SIGHT;
