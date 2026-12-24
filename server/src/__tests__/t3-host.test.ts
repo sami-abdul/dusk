@@ -1606,6 +1606,32 @@ describe('This device joins Connections on its own', () => {
     await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('compatibility'), { timeout: 5000 });
   });
 
+  it('says that a closed T3 here is read through its history only while the reader reads', async () => {
+    const stands = ({ sync }: Awaited<ReturnType<typeof boot>>) => {
+      const { state, machines } = sync.environmentHealth!();
+      return [state, ...machines.map((machine) => machine.state)];
+    };
+    for (const [script, paired, never] of [
+      [WORKING_READER, ['connected', 'history'], ['connected', 'history']], [BROKEN_READER, ['connecting', 'asleep'], ['missing']],
+    ] as const) {
+      const host = await mockServer('dev-laptop');
+      const t3 = localT3(host);
+      const dbPath = existingDatabase(t3.root);
+      const first = await boot(dbPath, t3, { t3EnvironmentId: host.id });
+      await vi.waitFor(async () => expect((await first.machines())[0]).toMatchObject({ status: 'online', localFallback: false }), { timeout: 5000 });
+      await first.close();
+      await host.close();
+      writeFileSync(t3.reader, script, { mode: 0o755 });
+      writeFileSync(path.join(t3.dir, 'statev2.sqlite'), '');
+      // One that was connected before the reader was there, and one that never was.
+      for (const [database, expected] of [[dbPath, paired], [existingDatabase(path.dirname(t3.reader)), never]] as const) {
+        const dusk = await boot(database, t3, { t3EnvironmentId: host.id });
+        await vi.waitFor(() => expect(stands(dusk)).toEqual(expected), { timeout: 5000 });
+        await dusk.close();
+      }
+    }
+  });
+
   it('files no card and sends no alert from the stream after a restart until the reader\'s first check answers', async () => {
     /** A reader whose answers wait until `gate` exists, as a slow first read after a start does. */
     const gated = (gate: string, reads: boolean) => '#!/bin/sh\n' + `while [ ! -f '${gate}' ]; do sleep 0.05; done\n` +
