@@ -50,6 +50,6 @@ uv run --project voice voice/transcribe.py --prepare
 
 It fetches a few packages and a speech model of 145 MB, and says when dictation is ready. The microphone then appears in the reply field without a restart. The plain reply field on the cards of your other computers has none yet.
 
-## Contexts
+## Workspaces
 
-A context is an area of work, such as one client or one product. You choose in Settings which ones the app shows. A hidden one keeps running in the background and is up to date when you show it again. [Settings](settings.md#contexts) says how to make your own.
+A workspace is an area of work, such as one client or one product. You choose in Settings which ones you see. A hidden one sends no alerts, and is up to date when you show it again. [Settings](settings.md#workspaces) says how to make your own.

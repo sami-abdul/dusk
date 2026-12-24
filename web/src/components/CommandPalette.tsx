@@ -215,8 +215,8 @@ export function CommandPalette({
       command('activity history audit log', {
         id: 'act_history',
         group: 'Action',
-        label: 'Open recent activity log',
-        sublabel: `${snapshot.recentAudit.length} recent dispatches, switches, and triage actions`,
+        label: 'Open recent activity',
+        sublabel: 'What you sent, changed and closed',
         icon: History,
         onSelect: () => {
           onOpenActivity();
@@ -225,11 +225,12 @@ export function CommandPalette({
       });
     }
 
-    command('settings automation cleanup reconcile schedule tidying plan', {
+    // The second half is what earlier versions called these.
+    command('settings general alerts quiet hours workspaces tidying plan schedule contexts automation cleanup maintenance rules', {
       id: 'act_settings',
       group: 'Navigation',
-      label: 'Automation & cleanup settings',
-      sublabel: 'Pick the plan that tidies your inbox, and how often it runs',
+      label: 'Settings',
+      sublabel: 'Alerts, workspaces, and the plan that tidies your inbox',
       icon: Settings,
       onSelect: () => {
         onNavigate('settings');

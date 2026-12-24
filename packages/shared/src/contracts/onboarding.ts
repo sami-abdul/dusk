@@ -320,7 +320,7 @@ export const T3_SETUP_GUIDANCE: Readonly<Record<Exclude<T3InstallState, 'ready'>
 // ---- Rules both sides apply ----
 
 /** The Settings tab that holds the tidying plan picker, as the tab shows it and as cards name it. */
-export const SETTINGS_AUTOMATION_TAB = 'Automation & Rules';
+export const SETTINGS_AUTOMATION_TAB = 'General';
 
 /** What tidying does and what to pick, in the same words in setup and in Settings. */
 export const TIDYING_ASK = `${BRAND.name} clears asks that no longer need you. Pick the plan that runs this.`;

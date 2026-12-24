@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Eye, RefreshCw } from 'lucide-react';
 import { toast } from '@/components/liquid-glass/glass-toast';
-import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { api, ApiError } from '@/lib/api';
 import { contextsApi, isVisibilityApplied } from '@/lib/contexts-api';
@@ -26,7 +25,10 @@ function facts({ workspaceIds, activeItemCount }: ContextVisibilityEntry): strin
     .join(' · ');
 }
 
-/** Shows or hides each configured context. The server filters, so one save updates every open tab. */
+/**
+ * Shows or hides each workspace, those that name the same `context` in workspaces.json together. The
+ * screen says workspace for both. The server filters, so one save updates every open tab.
+ */
 export function ContextsSection({
   visibility,
   onSnapshot,
@@ -93,11 +95,10 @@ export function ContextsSection({
             className="text-[14px] leading-[20px] text-[var(--ink)]"
             style={{ fontVariationSettings: '"wght" 600' }}
           >
-            Contexts
+            Workspaces
           </h2>
           <p className="mt-0.5 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
-            Choose which work contexts appear in the app. Hidden contexts keep syncing and running in the
-            background.
+            Choose which ones you see. A hidden one sends no alerts, and is up to date when you show it again.
           </p>
         </div>
         {contexts.some((context) => context.hidden) && (
@@ -108,9 +109,9 @@ export function ContextsSection({
             leadingIcon={Eye}
             data-show-all-contexts
             className="shrink-0"
-            onClick={() => void save({ change: { hiddenContextIds: [] }, action: 'show all contexts' })}
+            onClick={() => void save({ change: { hiddenContextIds: [] }, action: 'show all workspaces' })}
           >
-            Show all contexts
+            Show all workspaces
           </Button>
         )}
       </div>
@@ -146,15 +147,12 @@ export function ContextsSection({
             className="flex items-center justify-between gap-4 px-5 py-3.5"
           >
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <h3
-                  className="text-[13.5px] leading-[20px] text-[var(--ink)] [overflow-wrap:anywhere]"
-                  style={{ fontVariationSettings: '"wght" 560' }}
-                >
-                  {context.label}
-                </h3>
-                {context.hidden && <ToneBadge data-context-hidden>Hidden · syncing in background</ToneBadge>}
-              </div>
+              <h3
+                className="text-[13.5px] leading-[20px] text-[var(--ink)] [overflow-wrap:anywhere]"
+                style={{ fontVariationSettings: '"wght" 560' }}
+              >
+                {context.label}
+              </h3>
               {context.description && (
                 <p className="mt-0.5 text-[12.5px] leading-[18px] text-[var(--ink-secondary)] [overflow-wrap:anywhere]">
                   {context.description}
@@ -167,8 +165,12 @@ export function ContextsSection({
               )}
             </div>
             <div className="flex shrink-0 items-center gap-2.5">
-              <span aria-hidden className="text-[12px] leading-[18px] text-[var(--ink-secondary)]">
-                {context.hidden ? 'Hidden' : 'Visible'}
+              <span
+                aria-hidden
+                data-context-hidden={context.hidden || undefined}
+                className="text-[12px] leading-[18px] text-[var(--ink-secondary)]"
+              >
+                {context.hidden ? 'Hidden' : 'Shown'}
               </span>
               <button
                 type="button"

@@ -4631,8 +4631,8 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
     expect(html).toContain('id="palette-option-2" role="option" aria-selected="false"');
     // Options expose their visible label, sublabel, urgency badge, and group directly without a mismatched aria-label
     expect(html).not.toContain('aria-label="Task 1,');
-    expect(html).toContain('Automation &amp; cleanup settings');
-    expect(html).toContain('Pick the plan that tidies your inbox');
+    expect(html).toContain('>Settings<');
+    expect(html).toContain('Alerts, workspaces, and the plan that tidies your inbox');
     expect(html).toContain('>Source 1<');
     expect(html).toContain('>Normal<');
     expect(html).toContain('>Needs you<');

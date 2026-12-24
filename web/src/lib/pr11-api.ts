@@ -218,24 +218,6 @@ function normalizeRunStatus(raw: unknown): AutomationRunStatus {
   return 'idle';
 }
 
-const DEFAULT_TASK_METADATA: Record<string, { label: string; description: string }> = {
-  reconcile_cards: {
-    label: 'Reconcile open cards',
-    description:
-      'Cross-check open inbox cards against live T3 threads and auto-close already answered asks.',
-  },
-  reconcile_comms: {
-    label: 'Reconcile comms waiting list',
-    description:
-      'Re-evaluate inbound conversations and retire threads that were already answered or acknowledged.',
-  },
-  triage_degraded_health: {
-    label: 'Triage degraded health checks',
-    description:
-      'Inspect degraded or unchecked connectors, attempt safe diagnostics, and summarize next steps.',
-  },
-};
-
 function humanizeTaskId(id: string): string {
   return id.replace(/[_-]+/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
@@ -259,7 +241,6 @@ export function normalizeAutomationSettings(raw: unknown): AutomationSettingsSta
       const t = item as Record<string, unknown>;
       const id = typeof t.id === 'string' && t.id.trim() ? t.id.trim() : null;
       if (!id) continue;
-      const fallback = DEFAULT_TASK_METADATA[id];
       tasks.push({
         id,
         label:
@@ -267,11 +248,8 @@ export function normalizeAutomationSettings(raw: unknown): AutomationSettingsSta
             ? t.label.trim()
             : typeof t.name === 'string' && t.name.trim()
               ? t.name.trim()
-              : (fallback?.label ?? humanizeTaskId(id)),
-        description:
-          typeof t.description === 'string' && t.description.trim()
-            ? t.description.trim()
-            : (fallback?.description ?? 'Automated background maintenance task.'),
+              : humanizeTaskId(id),
+        description: typeof t.description === 'string' ? t.description.trim() : '',
         enabled: t.enabled !== false,
         lastRunAt: typeof t.lastRunAt === 'string' ? t.lastRunAt : null,
         lastStatus: normalizeRunStatus(t.lastStatus ?? t.status),
@@ -282,12 +260,11 @@ export function normalizeAutomationSettings(raw: unknown): AutomationSettingsSta
     }
   } else if (src.tasks && typeof src.tasks === 'object') {
     for (const [id, val] of Object.entries(src.tasks as Record<string, unknown>)) {
-      const fallback = DEFAULT_TASK_METADATA[id];
       if (typeof val === 'boolean') {
         tasks.push({
           id,
-          label: fallback?.label ?? humanizeTaskId(id),
-          description: fallback?.description ?? 'Automated background maintenance task.',
+          label: humanizeTaskId(id),
+          description: '',
           enabled: val,
           lastRunAt: null,
           lastStatus: 'idle',
@@ -299,14 +276,8 @@ export function normalizeAutomationSettings(raw: unknown): AutomationSettingsSta
         const t = val as Record<string, unknown>;
         tasks.push({
           id,
-          label:
-            typeof t.label === 'string' && t.label.trim()
-              ? t.label.trim()
-              : (fallback?.label ?? humanizeTaskId(id)),
-          description:
-            typeof t.description === 'string' && t.description.trim()
-              ? t.description.trim()
-              : (fallback?.description ?? 'Automated background maintenance task.'),
+          label: typeof t.label === 'string' && t.label.trim() ? t.label.trim() : humanizeTaskId(id),
+          description: typeof t.description === 'string' ? t.description.trim() : '',
           enabled: t.enabled !== false,
           lastRunAt: typeof t.lastRunAt === 'string' ? t.lastRunAt : null,
           lastStatus: normalizeRunStatus(t.lastStatus ?? t.status),
@@ -341,9 +312,7 @@ export function normalizeAutomationSettings(raw: unknown): AutomationSettingsSta
       taskLabel:
         typeof rec.taskLabel === 'string'
           ? rec.taskLabel
-          : (tasks.find((t) => t.id === taskId)?.label ??
-            DEFAULT_TASK_METADATA[taskId]?.label ??
-            humanizeTaskId(taskId)),
+          : (tasks.find((t) => t.id === taskId)?.label ?? humanizeTaskId(taskId)),
       trigger:
         rec.trigger === 'manual' || rec.trigger === 'scheduled' || rec.trigger === 'run_all'
           ? rec.trigger

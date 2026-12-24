@@ -126,7 +126,7 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
       });
       if (props.contexts?.some(context => context.hidden && context.contextId === saved.contextId)) {
         toast.info(`${row.title} moved to ${saved.contextLabel}`, {
-          description: 'That context is hidden. Show it in Settings to see this workstream again.',
+          description: 'That workspace is hidden. Show it in Settings to see this again.',
         });
       }
     } catch (err) {

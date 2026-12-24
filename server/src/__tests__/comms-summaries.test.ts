@@ -132,6 +132,30 @@ const about = ({ id }: { id: string }): CommsAbout => commsAboutSchema.strict().
 /** What is listed as waiting for the operator, with a summary or without one. */
 const onYou = (item: { id: string }) => (about(item).summary ?? about(item)).waitingOnYou.map(({ text }) => text);
 
+describe('what a run says', () => {
+  it('asks for no plan while tidying is off', async () => {
+    agree();
+    const asked = plan();
+    chat('Dana Reyes', PRICE);
+    tidying.update({ enabled: false });
+    expect((await summarize()).run).toMatchObject({ status: 'ok', summary: 'Tidying is off, so no summary was written.' });
+    expect(asked).toEqual([]);
+  });
+
+  it('is that it runs already, and not that it failed, when it is started twice', async () => {
+    agree();
+    chat('Dana Reyes', PRICE);
+    let answer!: (value: llm.LlmResult<unknown>) => void;
+    const asked = vi.spyOn(llm, 'runStructuredLlm').mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }) as never);
+    const first = summarize();
+    await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+    const second = await summarize();
+    expect(second).toMatchObject({ ok: true, summary: '“Summarize who waits” is running already.', run: { status: 'skipped' } });
+    answer({ ok: false, error: 'No answer.', sent: true });
+    expect((await first).ok).toBe(false);
+  });
+});
+
 describe('what goes to a plan', () => {
   it('is nothing until the person picked one, and the panel still says what is open', async () => {
     const asked = plan();
@@ -218,7 +242,7 @@ describe('what goes to a plan', () => {
     chat('Max Vogel', answered, { workspace: 'northwind' });
     vi.mocked(llm.runStructuredLlm).mockClear();
     // It passes over them and does not stop there.
-    expect((await tidying.run('reconcile_comms')).run.summary).toBe('Cleared 0 conversations from the reply queue.');
+    expect((await tidying.run('reconcile_comms')).run.summary).toBe('No answered conversations to clear.');
     expect(llm.runStructuredLlm).not.toHaveBeenCalled();
     hidden = [];
     await tidying.run('reconcile_comms');
@@ -267,7 +291,7 @@ describe('what goes to a plan', () => {
     }
     const asked = vi.spyOn(llm, 'runStructuredLlm').mockResolvedValue({ ok: true, data: { duplicates: [] } });
     hidden = ['northwind'];
-    expect((await tidying.run('reconcile_cards')).run.summary).toBe('Closed 0 superseded or resolved cards.');
+    expect((await tidying.run('reconcile_cards')).run.summary).toBe('No old asks to clear.');
     expect(asked).not.toHaveBeenCalled();
     hidden = [];
     const both = config.workspaces;

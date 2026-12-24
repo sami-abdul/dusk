@@ -19,7 +19,7 @@ const context = (contextId: string, extra: Partial<ContextVisibilityEntry>): Con
   backgroundSyncActive: true, activeItemCount: 0, updatedAt: null, ...extra,
 });
 const contexts = [
-  context('alpha', { label: 'Context Alpha', description: 'Client delivery', activeItemCount: 2 }),
+  context('alpha', { label: 'Alpha', description: 'Client delivery', activeItemCount: 2 }),
   context('Studio', { description: 'Studio: Services, Studio: Launch', workspaceIds: ['services', 'launch'] }),
 ];
 const workspace = (id: string) => ({ id, label: id, threadTitlePatterns: [], commsFilePatterns: [], trackerSources: [] });
@@ -127,20 +127,21 @@ function holdResponse() {
   return async (res: Response) => act(async () => release(res));
 }
 
-describe('Contexts in Settings', () => {
-  it('lists every context with what it holds', async () => {
+describe('Workspaces in Settings', () => {
+  it('lists each one with what it holds, and names no context', async () => {
     await mount(snapshotWith('Studio'));
     const html = markup();
     for (const text of [
-      '>Contexts</h2>',
-      'Choose which work contexts appear in the app. Hidden contexts keep syncing and running in the background.',
-      'Context Alpha', 'Client delivery', '2 waiting', 'Studio: Services, Studio: Launch', '2 workspaces',
+      '>Workspaces</h2>',
+      'Choose which ones you see. A hidden one sends no alerts, and is up to date when you show it again.',
+      'Alpha', 'Client delivery', '2 waiting', 'Studio: Services, Studio: Launch', '2 workspaces',
     ]) expect(html).toContain(text);
     expect(html).not.toContain('1 workspace');
     expect(html).not.toContain('0 waiting');
-    expect(html.match(/Hidden · syncing in background/g)).toHaveLength(1);
+    expect([html.match(/>Hidden</g), html.match(/>Shown</g)]).toMatchObject([{ length: 1 }, { length: 1 }]);
+    expect(html).not.toMatch(/>[^<]*context/i);
     expect(control('data-context-toggle', 'alpha')).toMatchObject({
-      role: 'switch', 'aria-checked': true, 'aria-label': 'Show Context Alpha',
+      role: 'switch', 'aria-checked': true, 'aria-label': 'Show Alpha',
     });
     expect(isVisible('Studio')).toBe(false);
   });
@@ -150,9 +151,9 @@ describe('Contexts in Settings', () => {
       markup(<AutomationSettingsView snapshot={snapshot} onSnapshot={() => {}} />);
     const html = settings(snapshotWith());
     expect(html).toContain('data-context="alpha"');
-    expect(html.indexOf('>Contexts</h2>')).toBeLessThan(html.indexOf('ci-skeleton'));
-    // A server from before this setting sends no contexts.
-    expect(settings({ ...snapshotWith(), contextVisibility: undefined })).not.toContain('>Contexts</h2>');
+    expect(html.indexOf('>Workspaces</h2>')).toBeLessThan(html.indexOf('ci-skeleton'));
+    // A server from before this setting sends none.
+    expect(settings({ ...snapshotWith(), contextVisibility: undefined })).not.toContain('>Workspaces</h2>');
   });
 
   it('shows a choice at once and keeps it when the save succeeds', async () => {
@@ -160,7 +161,7 @@ describe('Contexts in Settings', () => {
     const release = holdResponse();
     await toggle('Studio');
     expect(isVisible('Studio')).toBe(false);
-    expect(markup()).toContain('Hidden · syncing in background');
+    expect(markup()).toContain('>Hidden<');
     expect(control('data-context-toggle', 'Studio')?.['aria-busy']).toBe(true);
     // A live update sent before the save must not flip the switch back.
     await act(async () => receive(snapshotWith()));
@@ -174,7 +175,7 @@ describe('Contexts in Settings', () => {
     http.mockResolvedValueOnce(saved());
     await toggle('Studio');
     expect(isVisible('Studio')).toBe(true);
-    expect(markup()).not.toContain('syncing in background<');
+    expect(markup()).not.toContain('>Hidden<');
   });
 
   it('rolls back a rejected choice, says why and can retry it', async () => {
@@ -182,10 +183,10 @@ describe('Contexts in Settings', () => {
     const release = holdResponse();
     await toggle('Studio');
     expect(isVisible('Studio')).toBe(false);
-    await release(Response.json({ error: 'Unknown context: Studio' }, { status: 400 }));
+    await release(Response.json({ error: 'It is gone.' }, { status: 400 }));
     expect(isVisible('Studio')).toBe(true);
     expect(markup()).toContain('role="alert"');
-    expect(markup()).toContain('Could not hide Studio. Unknown context: Studio');
+    expect(markup()).toContain('Could not hide Studio. It is gone.');
     expect(requests()).toHaveLength(1);
 
     http.mockResolvedValueOnce(saved('Studio'));
@@ -224,7 +225,7 @@ describe('Contexts in Settings', () => {
     http.mockRejectedValue(new TypeError('Failed to fetch'));
     await toggle('alpha');
     expect(isVisible('alpha')).toBe(true);
-    expect(markup()).toContain(`Could not hide Context Alpha. ${BRAND.name} does not answer.`);
+    expect(markup()).toContain(`Could not hide Alpha. ${BRAND.name} does not answer.`);
   });
 
   it('reports a failure that arrives after leaving Settings', async () => {
@@ -233,7 +234,7 @@ describe('Contexts in Settings', () => {
     await toggle('alpha');
     await unmount();
     await release(Response.json({ error: 'Storage is full' }, { status: 400 }));
-    expect(toast.error).toHaveBeenCalledWith('Could not hide Context Alpha. Storage is full');
+    expect(toast.error).toHaveBeenCalledWith('Could not hide Alpha. Storage is full');
   });
 
   it('saves each context on its own and ignores a second press while one is saving', async () => {
@@ -254,18 +255,18 @@ describe('Contexts in Settings', () => {
     expect([isVisible('Studio'), isVisible('alpha')]).toEqual([true, false]);
   });
 
-  it('shows all contexts with one press', async () => {
+  it('shows all of them with one press', async () => {
     await mount();
     expect(control('data-show-all-contexts', true)).toBeUndefined();
     await act(async () => receive(snapshotWith('alpha', 'Studio')));
-    expect(control('data-show-all-contexts', true)?.children).toBe('Show all contexts');
+    expect(control('data-show-all-contexts', true)?.children).toBe('Show all workspaces');
     const release = holdResponse();
     await press('data-show-all-contexts');
     expect([isVisible('Studio'), isVisible('alpha')]).toEqual([true, true]);
     expect(control('data-show-all-contexts', true)).toBeUndefined();
     await release(Response.json({ error: 'Rejected' }, { status: 400 }));
     expect([isVisible('Studio'), isVisible('alpha')]).toEqual([false, false]);
-    expect(markup()).toContain('Could not show all contexts. Rejected');
+    expect(markup()).toContain('Could not show all workspaces. Rejected');
 
     http.mockResolvedValueOnce(saved());
     await press('data-show-all-contexts');
@@ -301,7 +302,7 @@ describe('the rest of the app', () => {
     expect(areAllContextsHidden({ ...snapshotWith(), contextVisibility: undefined })).toBe(false);
     const openSettings = vi.fn();
     const empty = AllContextsHidden({ onOpenSettings: openSettings });
-    expect(markup(empty)).toContain('All contexts are hidden');
+    expect(markup(empty)).toContain('All workspaces are hidden');
     control('onClick', openSettings, empty)!.onClick!();
     expect(openSettings).toHaveBeenCalledOnce();
   });

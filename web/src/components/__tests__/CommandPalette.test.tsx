@@ -73,6 +73,11 @@ describe('the command palette', () => {
     ['refresh now', 'act_sync'],
     ['automation cleanup', 'act_settings'],
     ['automation & cleanup', 'act_settings'],
+    ['settings', 'act_settings'],
+    ['alerts', 'act_settings'],
+    ['quiet hours', 'act_settings'],
+    ['workspaces', 'act_settings'],
+    ['tidying plan', 'act_settings'],
     ['issues', 'nav_workstreams'],
     ['connectors', 'act_sync'],
   ])('finds a command by "%s"', async (words, id) => {
@@ -97,6 +102,12 @@ describe('the command palette', () => {
     await open([site]);
     await typeWords(words);
     expect(shown()).toEqual({});
+  });
+
+  it('names what is behind a command in plain words', async () => {
+    await open([]);
+    expect(shown().act_settings).toMatchObject({ label: 'Settings', sublabel: 'Alerts, workspaces, and the plan that tidies your inbox' });
+    expect(shown().act_history).toMatchObject({ label: 'Open recent activity', sublabel: 'What you sent, changed and closed' });
   });
 
   it('describes a sync and Workstreams without a tool that only some computers have', async () => {
