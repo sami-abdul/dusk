@@ -112,7 +112,8 @@ export const pending = z.object({
   id: threadId, kind: z.string().max(100), createdAt: z.string(), userOnly: z.boolean().optional(),
 });
 export const message = z.object({
-  id: threadId, text: z.string(), role: z.enum(['user', 'assistant', 'system']), updatedAt: z.string(),
+  // A newer T3 may name others who write. What they say asks nothing and answers nothing, and the rest of the thread is read.
+  id: threadId, text: z.string(), role: z.enum(['user', 'assistant', 'system']).catch('system'), updatedAt: z.string(),
   createdAt: z.string().optional(), createdBy: z.string().optional(), runId: z.string().nullish(),
   streaming: z.boolean().optional(),
   /** The scheduled task that wrote it. T3 says that a person did, when a person made the task. */

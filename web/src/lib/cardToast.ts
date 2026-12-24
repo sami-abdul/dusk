@@ -12,6 +12,14 @@ import type { InboxCard } from './types';
 export interface CardToastLinkData {
   cardId: string;
   cardTitle?: string;
+  offer?: ToastOffer;
+}
+
+/** What a person may want to do next, as a button of its own beside Undo. */
+export interface ToastOffer {
+  label: string;
+  /** The button waits for what this returns. */
+  onPress: () => unknown;
 }
 
 export type CardToastOptions = Omit<ToastOptions<ReactNode>, 'data'> & {
@@ -72,7 +80,7 @@ export function extractCardToastData(data: unknown): CardToastLinkData | null {
     typeof record.cardTitle === 'string' && record.cardTitle.trim()
       ? record.cardTitle.trim()
       : undefined;
-  return { cardId, cardTitle };
+  return { cardId, cardTitle, offer: record.offer as ToastOffer | undefined };
 }
 
 type CardToastFn = ((message: ReactNode, options: CardToastOptions) => string) & {

@@ -1,5 +1,6 @@
 import { BRAND } from '@dusk/shared/brand';
-import { workstreamsAnswerSchema } from '@dusk/shared/schemas';
+import { foundWorkstreamDetailSchema, workstreamsAnswerSchema } from '@dusk/shared/schemas';
+import { NO_BUILDS } from '@dusk/shared/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { away, busy, machine, many, project, pull, reviews, row, scattered, source, thread } from '../../__tests__/made-up-work.js';
 import { STARTING_WORKSPACES } from '../../config.js';
@@ -132,6 +133,22 @@ describe('the list', () => {
     const once = start(source(life));
     await look(once);
     expect(once.answer()).toMatchObject({ groups, workstreams });
+  });
+
+  it('takes the rows that an earlier version stored, which knew no progress and no builds', async () => {
+    const first = start(source(busy()));
+    const { workstreams } = await look(first);
+    const opened = workstreams.map(({ id }) => foundWorkstreamDetailSchema.strict().parse(first.detail(id)));
+    expect(opened.flatMap(({ tasks }) => tasks)).not.toEqual([]);
+    first.stop();
+    const { list } = store.db.prepare('SELECT list FROM work_list').get() as { list: string };
+    const earlier = JSON.stringify(JSON.parse(list, (key, value) => (['progress', 'stages'].includes(key) ? undefined : value)));
+    expect(earlier.length).toBeLessThan(list.length);
+    store.db.prepare('UPDATE work_list SET list = ?').run(earlier);
+    const again = start(source({}, { isRead: () => false }));
+    expect(workstreamsAnswerSchema.parse(again.answer()).workstreams).toEqual(workstreams);
+    expect(again.answer().workstreams[0]).toMatchObject({ progress: null, stages: NO_BUILDS });
+    for (const { id } of workstreams) foundWorkstreamDetailSchema.strict().parse(again.detail(id));
   });
 
   it.each([['a busy life', busy], ['a scattered one', scattered]] as const)('of %s is the same after a restart, whichever machine or tool is away', async (_name, make) => {
