@@ -21,6 +21,8 @@ interface Options {
   /** The threads the inbox holds, each with its last row, to keep up with one whose new row cannot be read. */
   held?(): ReadonlyMap<string, { row: ShellThread }>;
   onDiscovery?(hints: { kind: 'lan' | 'tailnet'; httpBaseUrl: string }[]): void;
+  /** Takes each message of T3's thread list as it came, before the inbox takes what it needs. */
+  onList?(raw: unknown): void;
   heartbeatMs?: number;
   /** The waits before a failed read of an idle thread is tried again, one for each further try. */
   readAgainMs?: readonly number[];
@@ -226,7 +228,10 @@ export class RpcClient {
           this.pong = false;
           this.send({ _tag: 'Ping' });
         }, heartbeatMs).unref();
-        this.subscribe('orchestration.subscribeShell', SHORT_LIST, (data) => this.shell(data));
+        this.subscribe('orchestration.subscribeShell', SHORT_LIST, (data) => {
+          this.options.onList?.(data);
+          this.shell(data);
+        });
         this.subscribe('subscribeServerConfig', { omitKeybindings: true, workspaceSnapshotsOnDemand: true },
           (data) => this.catalog(data));
       });

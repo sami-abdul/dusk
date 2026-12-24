@@ -14,6 +14,7 @@ import {
 import { LinkedCards, scoped, shownAsk } from './linked-cards.js';
 import { linkedSource, type LinkedSource } from './linked-source.js';
 import type { Projection, Provider, Run, ShellThread, StreamEvent } from './types.js';
+import type { MachineWork } from './work-list.js';
 
 type Pending = NonNullable<ShellThread['pendingRuntimeRequest']>;
 type Thread = {
@@ -841,6 +842,12 @@ export class EnvironmentAggregator {
       state: listState(adapter),
       threads: adapter.host.enabled ? [...threads.values()].map(({ row }) => ({ id: row.id, title: row.title })) : [],
     }));
+  }
+
+  /** What each machine's T3 says of its projects and threads, an agent's too. One turned off in Connections says nothing. */
+  workLists(): MachineWork[] {
+    return [...this.hosts.values()].filter(({ adapter }) => adapter.host.enabled)
+      .map(({ adapter }) => ({ environmentId: adapter.host.id, label: adapter.host.name, ...adapter.work.all }));
   }
 
   /** A linked card as the page shows it: with the name and the connection its machine has now. */
