@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { createLanesAdapter } from '../adapters/lanes.js';
 import type { LanesAdapter } from '../adapters/types.js';
 import { classifyWorkspace } from '../config.js';
@@ -39,7 +40,10 @@ type Thread = {
    * requests. T3 sends a row of its list a moment later, so one with a lower number is older news of both.
    */
   said: { run: number; requests: number };
+  /** Another number each time T3 said something that the thread's conversation may show. */
+  news: number;
 };
+let lastNews = 0;
 /** How many runs' start times a thread keeps: the ones that started last, and always its latest and active runs. */
 const RUN_LIMIT = 100;
 
@@ -157,6 +161,14 @@ const runOf = ({ status, activeRunId, latestRunId, latestRunStartedAt, latestRun
   ({ status, activeRunId, latestRunId, latestRunStartedAt, latestRunCompletedAt });
 
 /**
+ * Whether a thread's conversation stays as it is when T3 sends this row in place of the last one. While
+ * an agent works, a row comes with every step of it, and the thread's own stream says what a step changed.
+ */
+const sameConversation = (before: ShellThread, now: ShellThread) =>
+  Boolean(now.activeRunId) && before.title === now.title && before.latestUserAuthoredMessageAt === now.latestUserAuthoredMessageAt &&
+  isDeepStrictEqual(runOf(before), runOf(now));
+
+/**
  * A thread as a row of T3's list leaves it. `sequence` is T3's number of a single row. A full list, which
  * starts every connection, comes without one and is the newest word on everything.
  */
@@ -181,6 +193,7 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
     row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
     queue: existing?.queue ?? new Set<string>(), evidence, runStarts: existing?.runStarts ?? new Map(),
     runStates: existing?.runStates ?? new Map(), said,
+    news: existing && sequence < Infinity && sameConversation(existing.row, row) ? existing.news : ++lastNews,
   };
   noteRuns(state, [{ id: row.latestRunId, startedAt: row.latestRunStartedAt, status: row.status }]);
   return state;
@@ -213,9 +226,15 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     host.threads.set(event.thread.id, thread(event.thread, host.threads.get(event.thread.id), event.sequence));
     return touched([event.thread.id]);
   }
+  if (!event.threadId) {
+    for (const state of host.threads.values()) state.news = ++lastNews;
+    return touched([]);
+  }
   const state = host.threads.get(event.threadId);
   if (!state) return touched([]);
   const { row, queue, said } = state;
+  state.news = ++lastNews;
+  if (event.type === 'conversation.updated') return touched([]);
   if (event.type === 'projection') {
     const { projection } = event;
     said.requests = event.sequence ?? said.requests;
@@ -516,6 +535,7 @@ export class EnvironmentAggregator {
     const listed = event.type === 'snapshot' ? new Set([...event.threads.map((t) => t.id), ...(event.unread ?? [])]) : null;
     if (listed) for (const [threadId, state] of host.threads) if (!listed.has(threadId)) this.rememberRemoved(id, state);
     const { ids, fresh, window } = reduce(host, event);
+    if (event.type === 'conversation.updated') return;
     if (event.type === 'snapshot' && this.onReturned) {
       // T3 sends each thread by itself after its list, but for those whose last message the list has.
       const left = event.threads.filter((row) => !row.latestVisibleMessage).map((row) => row.id);

@@ -387,6 +387,8 @@ export class AutomationService {
       if (provider !== undefined || model !== undefined) {
         this.state.suggestedPlan = null;
         this.closeCard(PICK_CARD_ID);
+        // It asked for this. The next run raises it again when none of the plans can tidy then either.
+        this.closeCard(PLAN_CARD_ID);
       }
     } else if (plan) {
       // Cleared, or only half a plan, which is none.
@@ -501,7 +503,7 @@ export class AutomationService {
       } else if (candidates.length) {
         this.suggest(null);
         this.closeCard(PICK_CARD_ID);
-        this.raisePlanCard(ranked);
+        this.raisePlanCard(ranked, '');
         this.note(NONE_NOTE);
       } else {
         // No plan in sight: an offer made earlier may be out of date, so none is shown.
@@ -521,7 +523,7 @@ export class AutomationService {
     if (candidates.length === 0 || (!live && !savedProvider && this.planner.mayHave(saved.provider))) return saved;
     const current = !live || savedProvider?.models.some((m) => m.id === saved.model) ? savedProvider : undefined;
     if (!best) {
-      this.raisePlanCard(ranked);
+      this.raisePlanCard(ranked, saved.provider);
       this.note(NONE_NOTE);
       return rulesOnly;
     }
@@ -531,7 +533,7 @@ export class AutomationService {
       if (this.state.providerNote?.includes(' this time.') || this.state.providerNote?.startsWith(NONE_CAN)) this.note(null);
       return saved;
     }
-    const why = current ? planProblem(current) : savedProvider ? 'no longer offers the saved model' : 'is no longer in T3';
+    const why = current ? planProblem(current, saved.provider) : savedProvider ? 'no longer offers the saved model' : 'is no longer in T3';
     this.note(`${current?.displayName ?? savedProvider?.displayName ?? 'The saved plan'} ${why}, so tidying used ${best.displayName} this time. It goes back once the saved plan can serve.`);
     const pick = candidateChoice(best);
     return { provider: pick.providerInstanceId, model: pick.model, effort: pick.effort };
@@ -548,10 +550,13 @@ export class AutomationService {
       PICK_PLAN);
   }
 
-  private raisePlanCard(ranked: readonly MaintenanceModelCandidate[]) {
-    const summary = `${NONE_CAN}: ${ranked.map((c) => `${c.displayName} ${planProblem(c)}`).join('; ')}.`;
+  private raisePlanCard(ranked: readonly MaintenanceModelCandidate[], saved: string) {
+    const summary = `${NONE_CAN}: ${ranked.map((c) => `${c.displayName} ${planProblem(c, saved)}`).join('; ')}.`;
+    // Only the picked model is full, so a pick in Settings helps at once and nobody has to wait.
+    const other = ranked.find((c) => c.providerInstanceId === saved && c.models.some((m) => m.quota?.healthy));
     this.upsertHealthCard(PLAN_CARD_ID, 'health:maintenance-plan', 'maintenance-plan', 'Give tidying a plan', summary,
-      summary + `\n\n${PUT_RIGHT} Settings shows the plan ${BRAND.name} uses.`, { text: 'See your plans', to: 'tidying-plan' });
+      summary + `\n\n${other ? `Another model of ${other.displayName} has room.` : `${PUT_RIGHT} Settings shows the plan ${BRAND.name} uses.`}`,
+      { text: other ? 'Pick another model' : 'See your plans', to: 'tidying-plan' });
   }
 
   private upsertHealthCard(
@@ -668,13 +673,13 @@ export class AutomationService {
   }
 }
 
-/** Why a plan cannot serve, to finish a sentence that starts with its name. */
-function planProblem(c: MaintenanceModelCandidate): string {
+/** Why a plan cannot serve, to finish a sentence that starts with its name. `saved` is the plan the person picked. */
+function planProblem(c: MaintenanceModelCandidate, saved: string): string {
   if (c.quota.note === 'Signed out in T3') return 'is signed out in T3';
   if (c.quota.note === 'Turned off in T3') return 'is turned off in T3';
   if (c.quota.note === 'T3 cannot find its program') return 'has no program that T3 can find';
   if (c.quota.note === 'T3 reports an error') return 'has an error in T3';
-  if (c.quota.exhausted) return 'is out of room';
+  if (c.quota.exhausted) return `is out of room${c.quota.oneModel && c.providerInstanceId === saved ? ' for the model you picked' : ''}`;
   return 'cannot serve right now';
 }
 
@@ -949,6 +954,12 @@ async function summarizeComms({ config, settings, planName, signal, permit, show
   });
 }
 
+/**
+ * A check as a question to the model has it. When it was last looked at changes with every pass, and so
+ * does a number that runs on in its words, such as the minutes since the last update.
+ */
+const asAsked = (check: HealthCheck) => JSON.stringify([check.state, check.name, check.summary.replace(/\d+/g, '0')]);
+
 async function triageHealth({ store, config, settings, signal, permit }: TaskContext): Promise<TaskResult> {
   const recovered = resolveRecoveredHealth(store);
   const alerts = new Map<string, AlertCard>();
@@ -973,10 +984,12 @@ async function triageHealth({ store, config, settings, signal, permit }: TaskCon
   const summary = () => toolCards(filed, recovered);
   const soFar = () => (filed || recovered ? summary() : '');
   if (configured(settings) && ambiguous.size) {
-    const unchanged = () => {
-      const now = new Map(store.listHealthChecks().map((c) => [c.id, c]));
-      return [...ambiguous].every(([id, check]) => JSON.stringify(now.get(id)) === JSON.stringify(check));
-    };
+    /** The checks that still are what the question to the model says of them. */
+    const still = () => new Set(store.listHealthChecks().flatMap((now) => {
+      const asked = ambiguous.get(now.id);
+      return asked && asAsked(now) === asAsked(asked) && now.state !== 'ok' && !passesByItself(now) && !alertKind(now) ? [now.id] : [];
+    }));
+    const unchanged = () => still().size === ambiguous.size;
     const allow = () => permit() ?? (unchanged() ? null : STOPPED_GONE);
     const before = allow();
     if (before) return { summary: joined(soFar(), before) };
@@ -991,10 +1004,10 @@ async function triageHealth({ store, config, settings, signal, permit }: TaskCon
       }).strict()).max(ambiguous.size) }).strict(), signal, allow);
     const stop = afterCall(result, signal, soFar());
     if (stop || !result.ok) return stop!;
-    const current = new Map(store.listHealthChecks().map((c) => [c.id, c]));
+    const current = still();
     for (const { id, kind } of result.data.alerts) {
+      if (!current.has(id)) continue;
       const check = ambiguous.get(id)!;
-      if (JSON.stringify(current.get(id)) !== JSON.stringify(check)) continue;
       if (store.upsertCard(alertCard(config, check, kind)).isNew) filed++;
     }
   }

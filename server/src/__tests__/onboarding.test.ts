@@ -1116,19 +1116,19 @@ describe('the plans tidying can run on', () => {
   const subs = [subscription('busy', 80, 40), subscription('roomy', 10, 30), subscription('empty', 20, 20, { quotaExhausted: true })];
   const canRun = (id: string) => id !== 'nobin';
   const build = (t3: T3ProviderLimits[] | null = null, subscriptions = subs) =>
-    buildMaintenanceCandidates({ providers, t3, subscriptions, canRun });
+    buildMaintenanceCandidates({ providers, t3, subscriptions, canRun, now: NOW.getTime() });
 
   it('offers every provider that can run maintenance, with the kit as the fallback for quota', () => {
     const candidates = build();
     expect(candidates.map((c) => c.providerInstanceId)).toEqual(['busy', 'roomy', 'empty', 'gone']);
     expect(candidates[0]).toMatchObject({
-      recommendedModel: 'small-haiku',
-      recommendedEffort: 'low',
+      recommendedModel: 'big-model',
+      recommendedEffort: 'medium',
       effortOptionId: 'effort',
       // Low on room still serves; it only ranks lower.
       quota: { headroomPct: 20, healthy: true, exhausted: false, source: 'kit' },
     });
-    expect(candidates[1]).toMatchObject({ recommendedModel: 'gpt-mini', quota: { headroomPct: 70, healthy: true } });
+    expect(candidates[1]).toMatchObject({ recommendedModel: 'gpt-large', quota: { headroomPct: 70, healthy: true } });
     expect(candidates[2].quota).toMatchObject({ exhausted: true, healthy: false });
     expect(candidates[3].quota).toMatchObject({ healthy: false, note: 'Signed out in T3', headroomPct: null });
   });
@@ -1170,19 +1170,21 @@ describe('the plans tidying can run on', () => {
     expect(offline[0].quota.note).toBe('No usage reading yet');
   });
 
-  it('lists the thinking levels of each model, with the lightest one recommended', () => {
+  it('lists the thinking levels a program takes for each model, and starts on medium, or else on the model\'s own', () => {
+    const levels = (defaultValue: string, ...values: string[]) => [{ id: 'effort', label: 'Effort', defaultValue, values: values.map((value) => ({ value, label: value })) }];
     const [plan] = buildMaintenanceCandidates({
-      providers: [provider('mixed', 'claudeAgent', ['big-model', 'small-haiku'], { models: [
-        { id: 'big-model', label: 'Big', options: [{ id: 'effort', label: 'Effort', defaultValue: 'high', values: [
-          { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }] }] },
-        { id: 'small-haiku', label: 'Small', options: [] },
+      providers: [provider('mixed', 'claudeAgent', [], { models: [
+        { id: 'full', label: 'Full', options: levels('high', 'low', 'medium', 'high', 'ultracode', 'ultrathink') },
+        { id: 'no-medium', label: 'No medium', options: levels('high', 'low', 'high') },
+        // Its default is a word for the prompt, which no program takes as a level.
+        { id: 'odd', label: 'Odd', options: levels('ultrathink', 'low', 'high', 'ultrathink') },
+        { id: 'plain', label: 'Plain', options: [] },
       ] })],
       t3: null, subscriptions: [], canRun: () => true,
     });
-    expect(plan).toMatchObject({ recommendedModel: 'small-haiku', recommendedEffort: null, effortChoices: [] });
-    expect(plan.models).toEqual([
-      { id: 'big-model', label: 'Big', efforts: [{ value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }], recommendedEffort: 'medium' },
-      { id: 'small-haiku', label: 'Small', efforts: [], recommendedEffort: null },
+    expect(plan).toMatchObject({ recommendedModel: 'full', recommendedEffort: 'medium', effortChoices: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }] });
+    expect(plan.models.map((m) => [m.id, m.efforts.map((e) => e.value), m.recommendedEffort])).toEqual([
+      ['full', ['low', 'medium', 'high'], 'medium'], ['no-medium', ['low', 'high'], 'high'], ['odd', ['low', 'high'], 'low'], ['plain', [], null],
     ]);
   });
 
@@ -1192,11 +1194,13 @@ describe('the plans tidying can run on', () => {
       instanceId: 'busy', driver: 'claudeAgent', enabled: true, status: 'ready', auth: 'authenticated',
       limits: { windows, needsUsageAccess: false, unavailable: null },
     }], [])[0].quota.resetsAt;
-    expect(resets(at('session', 100, '2026-08-01T10:00:00.000Z'), at('weekly', 100, '2026-08-04T10:00:00.000Z'))).toBe('2026-08-04T10:00:00.000Z');
+    expect(resets(at('session', 100, '2026-12-21T10:00:00.000Z'), at('weekly', 100, '2026-12-24T10:00:00.000Z'))).toBe('2026-12-24T10:00:00.000Z');
     // A window with room left does not hold it back, and one that does not say when leaves it unknown.
-    expect(resets(at('session', 100, '2026-08-01T10:00:00.000Z'), at('weekly', 60, '2026-08-04T10:00:00.000Z'))).toBe('2026-08-01T10:00:00.000Z');
-    expect(resets(at('session', 100, '2026-08-01T10:00:00.000Z'), at('weekly', 100, null))).toBeNull();
-    expect(resets(at('session', 40, '2026-08-01T10:00:00.000Z'))).toBeNull();
+    expect(resets(at('session', 100, '2026-12-21T10:00:00.000Z'), at('weekly', 60, '2026-12-24T10:00:00.000Z'))).toBe('2026-12-21T10:00:00.000Z');
+    expect(resets(at('session', 100, '2026-12-21T10:00:00.000Z'), at('weekly', 100, null))).toBeNull();
+    expect(resets(at('session', 40, '2026-12-21T10:00:00.000Z'))).toBeNull();
+    // One that has reset since T3 read it holds nothing back either.
+    expect(resets(at('session', 100, '2026-12-21T10:00:00.000Z'), at('weekly', 100, '2026-12-20T09:59:00.000Z'))).toBe('2026-12-21T10:00:00.000Z');
   });
 
   it('ranks known room first, then unknown room, then low room, then plans that cannot serve', () => {
