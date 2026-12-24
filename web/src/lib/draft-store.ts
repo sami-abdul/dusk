@@ -1,4 +1,5 @@
 import { computeNativeQuestionsHash } from '@dusk/shared';
+import { holdsUnstored } from './outgoing';
 import type { CommsItem, DashboardSnapshot } from './types';
 
 // The hashes have to equal the server's, so both sides use the shared ones.
@@ -344,7 +345,7 @@ function isDraftKey(key: string): boolean {
 
 /** Include cards that are no longer mounted, even after an explicit page reload. */
 export function hasUnsentComposerInput(): boolean {
-  if (memoryDrafts.size || stagedAttachmentsByCard.size || unsavedDrafts.size) return true;
+  if (memoryDrafts.size || stagedAttachmentsByCard.size || unsavedDrafts.size || holdsUnstored()) return true;
   if (typeof window === 'undefined') return false;
   try {
     const storage = window.sessionStorage;
@@ -379,7 +380,9 @@ export function appendVoiceTranscriptToStoredCardDraft(
   cardId: string,
   askMessageId: string | null,
   transcript: string,
-  questionsHash?: string | null
+  questionsHash?: string | null,
+  /** On a paired machine's card, the hash of the words it showed when they were spoken. */
+  question?: string | null
 ): void {
   const key = `ci.draft.${cardId}`;
   const clean = transcript.trim();
@@ -392,18 +395,20 @@ export function appendVoiceTranscriptToStoredCardDraft(
       note?: string;
       reopened?: number[];
       baseQuestionsHash?: string | null;
+      question?: string;
       askChanged?: string;
     } = {
       askMessageId: askMessageId ?? null,
       rows: {},
       note: '',
       reopened: [],
+      ...(question ? { question } : {}),
     };
     if (raw) {
       const existing = JSON.parse(raw) as typeof parsed;
       if (existing && typeof existing === 'object') parsed = existing;
     }
-    const otherAsk = (parsed.askMessageId ?? null) !== (askMessageId ?? null);
+    const otherAsk = (parsed.askMessageId ?? null) !== (askMessageId ?? null) || Boolean(question && parsed.question && parsed.question !== question);
     const currentNote = typeof parsed.note === 'string' ? parsed.note : '';
     const nextNote = currentNote
       ? `${currentNote}${/\s$/.test(currentNote) ? '' : ' '}${clean}`

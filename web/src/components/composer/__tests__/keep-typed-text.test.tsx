@@ -334,6 +334,11 @@ describe('the line that says the ask changed', () => {
   it('goes when the person sends the text, which goes to the newer ask as shown', async () => {
     const page = await keptText();
     const reply = vi.spyOn(page.api, 'replyCard').mockResolvedValue({ snapshot: { cards: [] }, keptOpen: false } as never);
+    // The newer ask came in the moment before the press, so that one was for the ask before it.
+    await act(page, () => page.seen.reply!.submit());
+    expect(reply).not.toHaveBeenCalled();
+    expect(page.seen.reply!.note).toBe('Blue, and make it bold.');
+    vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 1_600);
     await act(page, () => page.seen.reply!.submit());
     expect(reply).toHaveBeenCalledTimes(1);
     expect(reply.mock.calls[0][1]).toBe('Blue, and make it bold.');
@@ -345,9 +350,9 @@ describe('the line that says the ask changed', () => {
 });
 
 describe('dictated words that come after the person left the card or the agent asked again', () => {
-  const arrive = async (page: Page, askMessageId: string, words: string) => {
+  const arrive = async (page: Page, askMessageId: string, words: string, question?: string | null) => {
     const { appendVoiceTranscriptToStoredCardDraft } = await import('@/lib/draft-store');
-    await act(page, () => appendVoiceTranscriptToStoredCardDraft('card-1', askMessageId, words));
+    await act(page, () => appendVoiceTranscriptToStoredCardDraft('card-1', askMessageId, words, undefined, question));
   };
 
   it('join the text of the card that is open again, and the next letter does not write over them', async () => {
@@ -382,6 +387,28 @@ describe('dictated words that come after the person left the card or the agent a
       expect(page.seen.decision!.draft.rows['0']?.choice).toBe(typed ? 'approve' : undefined);
       await page.close();
     });
+
+  it.each([
+    ['open', ''], ['open', 'Which size?'], ['closed', ''], ['closed', 'Which size?'],
+  ])('are marked when a linked machine\'s ask has other words by then, with the card %s and %j in it', async (at, typed) => {
+    installSessionStorage();
+    const page = await loadPage();
+    const { questionOf } = await import('@/components/decision/useDecisionDraft');
+    const linked = (body: string) => ({ ...cardA(), body, metadata: { environment: { environmentName: 'Studio' } } }) as ReturnType<typeof card>;
+    const [before, now] = [linked('Red or blue?'), linked('Red, blue or green?')];
+    await page.show(before);
+    await page.show(at === 'open' ? now : other());
+    if (typed) {
+      await page.show(now);
+      await act(page, () => page.seen.reply!.setNote(typed));
+      if (at === 'closed') await page.show(other());
+    }
+    await arrive(page, askA, 'Blue.', questionOf(before));
+    if (at === 'closed') await page.show(now);
+    expect(page.seen.reply!.note).toBe([typed, 'Blue.'].filter(Boolean).join(' '));
+    expect(page.seen.reply!.askChangedLine).toBe('text');
+    await page.close();
+  });
 
   it('of another card change nothing in the open one', async () => {
     installSessionStorage();
