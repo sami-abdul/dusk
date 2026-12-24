@@ -1,5 +1,7 @@
-import { NO_BUILDS } from '@dusk/shared';
-import type { FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, WorkGroup, WorkPlace, WorkstreamsAnswer } from '@/lib/types';
+import { NO_BUILDS, pullBuild } from '@dusk/shared';
+import type {
+  FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, WorkAgent, WorkBuild, WorkGroup, WorkHold, WorkModule, WorkPlace, WorkReview, WorkstreamsAnswer,
+} from '@/lib/types';
 
 /** Made-up workstreams for the tests of the Workstreams page. */
 
@@ -33,4 +35,23 @@ export const answer = (groups: WorkGroup[], workstreams: FoundWorkstream[], more
   groups, workstreams, dismissed: [], unsorted: 0,
   finding: { state: 'done', by: 'plan', plan: 'Studio Max', reason: null, note: null, foundAt: ago(1), missing: [] },
   tools: { configured: ['github', 'linear'], syncedAt: ago(0.05), unavailable: [] }, ...more,
+});
+
+// ---- What is built in one ----
+
+const MONDAY = ago(66);
+export const hold = (kind: WorkHold['kind'], on: string | null = null, more: Partial<WorkHold> = {}): WorkHold => ({ kind, on, since: MONDAY, url: null, card: null, ...more });
+export const review = (by: string, said: WorkReview['said'], more: Partial<WorkReview> = {}): WorkReview => ({ by, agent: false, said, at: MONDAY, url: null, rounds: null, ...more });
+export const agent = (title: string, more: Partial<WorkAgent> = {}): WorkAgent => ({
+  ref: `studio:${title}`, title, link: `t3-thread://v2/studio/${title}`, machine: 'Studio Mac', model: 'Opus 5.6', running: false, ranAt: MONDAY, ...more,
+});
+export const build = (number: number, stage: WorkBuild['stage'], more: Partial<WorkBuild> = {}, repository = 'northwind/shop-web'): WorkBuild => {
+  const url = `https://example.com/${repository}/pull/${number}`;
+  return {
+    id: pullBuild(url), title: `Change ${number}`, stage, holds: [], pull: { repository, number, url, draft: false, author: null }, checks: null, reviews: [], reviewers: [],
+    agents: [], task: null, taskId: null, taskBy: null, module: null, startedAt: null, movedAt: MONDAY, landedAt: stage === 'landed' ? MONDAY : null, ...more,
+  };
+};
+export const module = (id: string, all: number, done: number, more: Partial<WorkModule> = {}): WorkModule => ({
+  id, kind: 'milestone', name: id, ref: null, url: null, progress: { all, done, review: 0, moving: 0 }, stages: NO_BUILDS, ...more,
 });

@@ -142,7 +142,7 @@ export interface ModuleLine {
   builds: WorkBuild[];
 }
 
-/** The modules with what is built in each, the one with something to do first. What is in none of them stands behind them, and at the end what names no task at all. */
+/** The modules with what is built in each, and what is in none of them, the one with something to do first. What names no task at all stands at the end. */
 export function modulesOf({ modules, builds, progress }: Pick<FoundWorkstreamDetail, 'modules' | 'builds' | 'progress'>): ModuleLine[] {
   if (modules.length === 0) return [];
   const known = new Set<string | null>(modules.map(({ id }) => id));
