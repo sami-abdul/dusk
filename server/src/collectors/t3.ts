@@ -5793,6 +5793,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
    */
   const wordsFor = (ask: EvaluatedThreadAsk): PersonsWords[] => {
     const isBeforeOpening = (ms: number) => ask.openedAtMs !== undefined && !(ms > ask.openedAtMs);
+    // What was sent from the card of another ask is for that one.
+    const isFromItsCard = (sentFor: string | null | undefined) => !sentFor || ask.mergedMessageIds.has(sentFor);
     // What a button of this version says is on the card, or comes there with the next try.
     const isMissed = (sentAtMs: number, one: PersonsWords) => sentAtMs < answers!.from && answers!.isMissed(asShown(ask), one);
     const read = (i: number) => withTheirAsk(wordsAt(i), ask, dispatches.get(i)?.askMessageId);
@@ -5801,13 +5803,15 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       if (!operatorTurn(i) || !messages[i].text?.trim() || isBeforeOpening(ms)) return false;
       // T3 may date a message by when its run began, and this inbox knows when it was sent.
       if (canResolve(ask, i, ms)) {
-        return !dispatches.has(i) || dispatches.get(i)!.createdAtMs < ask.createdAtMs || answers!.isGone(threadId, messages[i].message_id) || isMissed(dispatches.get(i)!.createdAtMs, read(i));
+        const sent = dispatches.get(i);
+        return !sent || sent.createdAtMs < ask.createdAtMs ||
+          (isFromItsCard(sent.askMessageId) && (answers!.isGone(threadId, messages[i].message_id) || isMissed(sent.createdAtMs, read(i))));
       }
       return i < ask.msgIdx && !hadRead(i, ask.msgIdx);
     });
     const held = waiting.filter(({ at }) => !isBeforeOpening(Date.parse(at)))
-      .map(({ own, sentFor, ...words }) => ({ own, words: withTheirAsk(words, ask, sentFor) }))
-      .filter(({ own, words }) => !(own && Date.parse(words.at) > ask.createdAtMs && !isMissed(Date.parse(words.at), words)));
+      .map(({ own, sentFor, ...words }) => ({ own, sentFor, words: withTheirAsk(words, ask, sentFor) }))
+      .filter(({ own, sentFor, words }) => !(own && Date.parse(words.at) > ask.createdAtMs && !(isFromItsCard(sentFor) && isMissed(Date.parse(words.at), words))));
     return [...arrived.map(read), ...held.map(({ words }) => words)].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   };
 
