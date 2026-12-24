@@ -5,7 +5,7 @@ import { REPLY_MAX_CHARS, type MachineConnection, type PairRequest, type SetupMa
 import { AddEnvironmentModal } from '@/components/environments/AddEnvironmentModal';
 import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
 import { EnvironmentsListView, MachineButton, type Controls } from '@/components/environments/EnvironmentsListView';
-import { EnvironmentsMapView } from '@/components/environments/EnvironmentsMapView';
+import { EnvironmentsMapView, placeCards } from '@/components/environments/EnvironmentsMapView';
 import { draftStorageKey } from '@/components/decision/logic';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import * as toastModule from '@/components/liquid-glass/glass-toast';
@@ -228,15 +228,14 @@ describe('Connections', () => {
     expect(html).toContain('<p>Read over Tailscale. Switches to LAN when that answers.</p>');
   });
 
-  it('gives a machine as much room in the map as its line needs', async () => {
-    const rows = async (...machines: SetupMapMachine[]) => {
-      state = { machines, list: listOf() };
-      return Number(/--rows:([\d.]+)/.exec((await open()).markup())?.[1]);
-    };
-    const says = (length: number, fix: MachineConnection['fix']) => linkedMachine('Barn', { state: 'asleep', reason: 'x'.repeat(length), fix });
-    // Beside a button there is less room for it.
-    expect([await rows(says(45, 'press')), await rows(says(46, 'press')), await rows(says(101, 'press')), await rows(says(160, 'press'))]).toEqual([1, 1.5, 2, 2.5]);
-    expect([await rows(says(70, null)), await rows(says(71, null)), await rows(says(156, null))]).toEqual([1, 1.5, 2]);
+  it('gives each card of the map the room it is drawn with, in a map that is never low', () => {
+    expect(placeCards([60])).toEqual({ height: 350, middles: [175] });
+    const heights = [60, 190, 76, 449, 92];
+    const { height, middles } = placeCards(heights);
+    const cards = heights.map((own, i) => ({ top: middles[i] - own / 2, bottom: middles[i] + own / 2 }));
+    expect(new Set(cards.slice(1).map((card, i) => card.top - cards[i].bottom))).toEqual(new Set([36]));
+    expect(cards[0].top).toBe(height - cards[4].bottom);
+    expect(cards[0].top).toBeGreaterThan(20);
   });
 
   it('says what the server says about this device, and when it does not say how the machines stand', async () => {

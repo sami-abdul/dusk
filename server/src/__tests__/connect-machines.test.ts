@@ -684,6 +684,12 @@ describe('A machine that cannot be connected says why', () => {
       expect(await dusk.stands('studio')).toEqual(ready);
       await answered(asked);
       expect(await dusk.stands('studio')).toEqual(ready);
+      // Off again before that, so there is nothing to wait for.
+      d.onTailscale.mockReturnValue(new Set());
+      expect(await dusk.stands('studio')).toEqual(once);
+      d.onTailscale.mockReturnValue(on);
+      expect(await dusk.stands('studio')).toEqual(ready);
+      await answered(asked);
       // It sleeps all the same, as T3 finds when it looks again a little later.
       later(20_000);
       await vi.waitFor(async () => expect(await dusk.stands('studio')).toEqual(says(ASLEEP)), PATIENT);

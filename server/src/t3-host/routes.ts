@@ -237,7 +237,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   /** When the command was last asked, and when it may be again. */
   let askedAt = -Infinity;
   let nextList = -Infinity;
-  /** Whether Tailscale ran on this device at the last look, and when it was seen to come on. */
+  /** Whether Tailscale ran on this device at the last look, and when it was seen to come on. Never while it is off. */
   let tailscaleOn = onTailscale();
   let cameOnAt = -Infinity;
   /** Whether Tailscale had not found its machines yet at that time, so that one did not answer then says nothing. */
@@ -273,8 +273,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     tailscaleOn = !tailscaleOn;
     nextList = -Infinity;
     void localAdapter()?.refreshLinks(true);
+    cameOnAt = tailscaleOn ? Date.now() : -Infinity;
     if (!tailscaleOn) return;
-    cameOnAt = Date.now();
     void Promise.allSettled([...hosts.values()].filter((a) => a.connectedSince === null).map((a) => a.retry()));
   }
 
