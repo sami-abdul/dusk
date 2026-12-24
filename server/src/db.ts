@@ -844,7 +844,8 @@ export class Store {
   /**
    * Deletes the cards that were closed long ago. The card of a connected account's item stays until the
    * item has been missing for as long, as the next read that lists it would file it anew. A list that
-   * comes in parts says of no message that it is missing, only that it no longer waits.
+   * comes in parts says only that a message no longer waits. Just its first read with another connection
+   * says of the others that they are missing.
    */
   pruneOldResolvedCards(retentionDays = 30): number {
     const cutoff = new Date(Date.now() - retentionDays * 24 * 3600 * 1000).toISOString();

@@ -22,7 +22,7 @@
 
 ## 4. Messages
 
-- [ ] 4.1 Slack: one ask per thread and window, a turn for channel mentions, history resumed, group direct messages
+- [ ] 4.1 Slack: one ask per thread and window, a turn for channel mentions, history resumed, group direct messages. After the same Slack or mail account is connected again, what waited there stays until its conversation was read
 - [x] 4.2 Missive and Outlook: one bad conversation or message never fails the account
 
 ## 5. Alerts and errors
