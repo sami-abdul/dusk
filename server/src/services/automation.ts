@@ -765,11 +765,10 @@ function notRun(task: AutomationTaskConfig, trigger: AutomationRunRecord['trigge
 /** What has to happen before this part can do anything, or null when it can run now. */
 function waitsFor(taskId: string, { enabled, provider, model, providerNote }: AutomationSettingsState, config: RuntimeConfig): string | null {
   if (taskId !== 'summarize_comms') return null;
-  if (withoutT3(config)) return WAITS.noT3;
-  if (providerNote?.startsWith(PAUSED)) return WAITS.pause;
-  if (!enabled) return WAITS.off;
-  if (providerNote?.startsWith(NONE_CAN)) return WAITS.room;
-  return provider && model ? null : WAITS.pick;
+  const waits = providerNote?.startsWith(PAUSED) ? WAITS.pause : !enabled ? WAITS.off
+    : providerNote?.startsWith(NONE_CAN) ? WAITS.room : provider && model ? null : WAITS.pick;
+  // Without a T3 there is no plan to pick, whatever else is set
+  return waits && withoutT3(config) ? WAITS.noT3 : waits;
 }
 
 /** Why a plan cannot serve, to finish a sentence that starts with its name. `saved` is the plan the person picked. */

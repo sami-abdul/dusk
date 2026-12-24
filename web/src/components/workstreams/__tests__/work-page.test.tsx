@@ -146,6 +146,12 @@ describe('what stands above and in place of the list', () => {
     expect(told({ by: 'rules', reason: 'off', note: 'Tidying is off.' })).toContain('|Tidying is off.|Open Settings|');
   });
 
+  it('misses no plan where there is no T3 to have one', () => {
+    const list = { ...some, finding: { ...some.finding, by: 'rules' as const, plan: null, reason: 'no_t3' as const, note: 'There is no T3 on this computer, so no plan sorts your work.' } };
+    expect(text(page(list))).toContain('|Online shop|');
+    expect(page(list, { onOpenPlan: nothing })).not.toContain('data-work-note');
+  });
+
   it('names the machines and tools whose work is missing or old', () => {
     expect(told({ missing: ['Studio Mac', 'Office'] })).toContain('|The threads of Studio Mac and Office have not arrived yet. Their work here may be old or missing.|');
     const html = told({}, { unavailable: ['linear', 'github'], signedOut: ['linear'], unreadable: { plane: 2 } });

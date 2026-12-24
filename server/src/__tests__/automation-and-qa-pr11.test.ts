@@ -146,7 +146,7 @@ describe('Automation API and schedule', () => {
     // The T3 profile is read from the folder, which names none here, not from the stored row. Whether a plan
     // may sort is kept beside it, for each profile. What a task waits for is made of all that.
     const tasks = saved.tasks.map((task: { id: string }) =>
-      (task.id === 'summarize_comms' ? { ...task, waitsFor: 'Pick a plan to get summaries.' } : task));
+      (task.id === 'summarize_comms' ? { ...task, waitsFor: 'This starts once T3 is on this computer and you pick one of its plans.' } : task));
     expect(await settings()).toEqual({ ...saved, tasks, profile: 'local', sorting: false });
   });
 

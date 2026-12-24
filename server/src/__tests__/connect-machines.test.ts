@@ -169,7 +169,7 @@ describe('One press connects a machine', () => {
     expect(first.looking).toBe(first.machines.length < 3);
     await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(3), PATIENT);
     const ready = { state: 'ready', route: null, reason: null, fix: 'press' };
-    expect(await dusk.map()).toEqual({ scannedAt: null, looking: false, tailscale: true, machines: [
+    expect(await dusk.map()).toEqual({ scannedAt: null, looking: false, tailscale: true, t3: 'ready', machines: [
       { environmentId: 'laptop', label: 'Laptop', source: 'this_device', paired: false, routes: [{ kind: 'local', origin: null }], connection: ready },
       { environmentId: 'studio', label: 'Studio', source: 'linked', paired: false, routes: [{ kind: 'tailscale', origin: TAILSCALE }], connection: ready },
       { environmentId: 'mini', label: 'Mini', source: 'linked', paired: false,

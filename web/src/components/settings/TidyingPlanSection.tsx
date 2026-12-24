@@ -39,11 +39,11 @@ function planOf(settings: AutomationSettingsState): MaintenanceModelConfig | nul
 }
 
 /**
- * What to say when no card shows the plan the person picked before, or null when one does. A list with
- * notes did not come from T3 just now, so it proves nothing against that plan, its model or its effort.
+ * What to say when no card shows the plan the person picked before, or null when one does, or when there is no T3 to
+ * have it. A list with notes did not come from T3 just now, so it proves nothing against that plan, its model or its effort.
  */
 function missingText(offer: PlanOffer, inUse: MaintenanceModelConfig | null): string | null {
-  if (!inUse) return null;
+  if (!inUse || offer.kind === 'no_t3') return null;
   const left = leftOutRow(offer, inUse.providerInstanceId);
   if (left) return `Tidying cannot use ${left.displayName}, the plan you picked. The reason is below.`;
   if (offer.kind === 'unread') return 'Tidying stays on the plan you picked before.';
@@ -122,6 +122,14 @@ export function TidyingPlanSection({
   }, [read, settings.profile]);
   useEffect(() => () => { newestRead.current += 1; }, []);
   useAgainWhenBack(failed, () => void read(false));
+  // Whoever has no T3 yet sets it up in another window, and comes back to this one.
+  const noT3 = Boolean(plans?.noT3);
+  useEffect(() => {
+    if (!noT3 || typeof window === 'undefined') return;
+    const again = () => void read(true);
+    window.addEventListener('focus', again);
+    return () => window.removeEventListener('focus', again);
+  }, [noT3, read]);
   // A plan picked in another window may be newer in T3 than this list, which then says nothing about it.
   useEffect(() => {
     const now = planOf(settings);
