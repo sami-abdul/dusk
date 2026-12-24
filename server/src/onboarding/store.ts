@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { consentFor, mergePreferences as mergeDraft } from '@dusk/shared/types';
+import { isDeepStrictEqual } from 'node:util';
+import { consentFor, mergePreferences as mergeDraft, type MaintenanceConsent } from '@dusk/shared/types';
 import type { Store } from '../db.js';
 import type { CardKind } from '../types.js';
 import { EARLIER_QUIET_ZONE, quietHoursChosen } from './quiet-hours.js';
@@ -378,8 +379,9 @@ export class OnboardingStore {
   }
 
   /**
-   * Finishes onboarding. Completing commits the draft so the inbox applies it; skipping keeps
-   * whatever was committed before and only stops onboarding from opening on load.
+   * Finishes onboarding. Completing commits the draft so the inbox applies it. Skipping keeps
+   * whatever was committed before, stops onboarding from opening on load and ends an agreement to a
+   * plan made in it, so another window that goes on with setup does not bring that one back.
    */
   complete(input: OnboardingCompleteInput): {
     record: OnboardingRecord;
@@ -399,7 +401,7 @@ export class OnboardingStore {
         status: keepsCompletion ? 'completed' : skipped ? 'skipped' : 'completed',
         currentStep: skipped ? current.currentStep : savedStep('alerts'),
         autoStart: false,
-        preferences: draft,
+        preferences: skipped && !keepsCompletion ? withoutPlan(draft) : draft,
         committedPreferences: committed,
         mobileNudgeDismissed: input.mobileNudgeDismissed ?? current.mobileNudgeDismissed,
         completedAt: keepsCompletion ? current.completedAt : this.nowIso(),
@@ -447,6 +449,23 @@ export class OnboardingStore {
         committedPreferences: committed,
       });
       return committed;
+    });
+  }
+
+  /**
+   * Settings put a plan to use, or took it away. The draft takes that too, as it takes one picked in
+   * another setup window, so the plan agreed to in setup before does not come back over it. The same plan
+   * from a page that did not say what sorting sends keeps the agreement that did, as it does in Settings.
+   */
+  planPicked(consent: MaintenanceConsent | null): void {
+    this.store.transaction(() => {
+      const current = this.read();
+      const before = current.preferences.maintenanceConsent;
+      const agreed = consent && before?.sorting && before.profile === consent.profile
+        && before.plan.providerInstanceId === consent.plan.providerInstanceId ? { ...consent, sorting: before.sorting } : consent;
+      const preferences = { ...current.preferences, maintenanceModel: agreed?.plan ?? null, maintenanceConsent: agreed };
+      // With nothing new to show, a setup window that is open can still save.
+      if (!isDeepStrictEqual(preferences, current.preferences)) this.write({ ...current, preferences });
     });
   }
 

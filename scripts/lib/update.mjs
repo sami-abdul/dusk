@@ -8,7 +8,7 @@ import {
 import { keepCopy, nameCopy, putBack, removeOldCopies } from './copies.mjs';
 import { makeVersion, placeProblem } from './make.mjs';
 import { again, APP, CODE, command, ROOT, systemProblem, typed, userProblem } from './product.mjs';
-import { answers, canStart, howItRuns, lastWords, letGo, start, stop, waitUntilItAnswers } from './running.mjs';
+import { answers, canStart, howItRuns, howToStart, lastWords, letGo, start, stop, waitUntilItAnswers } from './running.mjs';
 import { run, tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
 import { tryVersion } from './trial.mjs';
@@ -270,7 +270,7 @@ async function update(p, given) {
   const dropped = { changed: next.changed, inTheWay: next.inTheWay };
   const at = await toTheEnd(() => takeOver(p, { from, to: next.name, copy, runner, gone: next.gone, dropped, looked }, seconds));
 
-  say('', ...(at ? [`${APP} ${next.words} runs at ${at.url}`, RELOAD] : [`${APP} is now ${next.words}. Start it with: ${command(p.root, 'start.sh')}`]),
+  say('', ...(at ? [`${APP} ${next.words} runs at ${at.url}`, RELOAD] : [`${APP} is now ${next.words}. ${await howToStart(p.root)}`]),
     `Your inbox and settings from before are in ${path.join(p.backups, copy)}`);
   if (kept) say(`Your own files are in ${kept}`);
   if (fs.existsSync(path.join(p.root, 'voice', '.venv')) && differs(path.join(folder, 'voice', 'uv.lock'), path.join(folderOf(p, from), 'voice', 'uv.lock'))) {
@@ -298,7 +298,7 @@ async function returnToPrevious(p, given) {
   if (!(await agree('Go on?', given.yes))) return say('Nothing was changed.');
   const pending = { from: previous.version, to, copy: previous.copy, runner, reason: 'before-going-back' };
   const at = await toTheEnd(() => goBack(p, pending, 60));
-  say('', ...(at ? [`The version before runs again${at.url ? ` at ${at.url}` : '.'}`, RELOAD] : [`The version before is back. Start it with: ${command(p.root, 'start.sh')}`]));
+  say('', ...(at ? [`The version before runs again${at.url ? ` at ${at.url}` : '.'}`, RELOAD] : [`The version before is back. ${await howToStart(p.root)}`]));
 }
 
 await main(async () => {

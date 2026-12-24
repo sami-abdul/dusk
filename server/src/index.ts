@@ -130,7 +130,7 @@ import {
   t3SettingsUnread,
   type ProviderCatalogEntry,
 } from './services/provider-catalog.js';
-import { readEnvValue } from './collectors/tracker-credentials.js';
+import { readEnvValue, readTrackerFileKey } from './collectors/tracker-credentials.js';
 import {
   applyPersonZone,
   maintenanceToAutomationPatch,
@@ -140,6 +140,7 @@ import {
   registerOnboardingRoutes,
 } from './onboarding/index.js';
 import { inspectT3Result, pendingRequestIdentity, T3McpClient, type T3McpTransport } from './services/t3-mcp.js';
+import { sortOnceAgreed } from './services/sorting-plan.js';
 import { VoiceBusyError, VoiceService } from './services/voice.js';
 import { LivePages } from './live-pages.js';
 import {
@@ -2282,6 +2283,7 @@ export async function createApp(opts?: {
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
   sync.tidyingFault = (subscriptions) => maintenancePlanner.fault(automation, subscriptions);
+  const sortIfAgreed = sortOnceAgreed({ config, onboarding, automation }, () => foundWorkstreams.find());
   // An install with no tidying plan, such as one upgraded from the rules-only choice, is asked to pick
   // one in Needs You once this device's T3 has had time to report its quota. Nothing is saved for it,
   // and nothing goes to a model until the person picks. A new install waits for setup.
@@ -2332,14 +2334,20 @@ export async function createApp(opts?: {
 
   app.patch('/api/automation/settings', async (req, reply) => {
     // Any change to the plan names the T3 profile the page listed it under, and is saved only while
-    // that is still the profile on disk.
-    const { profile, ...patch } = automationSettingsPatch.extend({ profile: z.string().min(1).max(200).optional() }).parse(req.body);
+    // that is still the profile on disk. `sorting` says that the page named what sorting the work sends.
+    const { profile, sorting, ...patch } = automationSettingsPatch
+      .extend({ profile: z.string().min(1).max(200).optional(), sorting: z.literal(true).optional() }).parse(req.body);
     if (touchesPlan(patch) && !profile) {
       return reply.code(400).send({ ok: false, error: 'Reload Settings and pick the plan again: this request did not say which T3 profile its plans came from.' });
     }
     try {
-      const settings = automation.update(patch, { profile });
+      const settings = automation.update(patch, { profile, sorting });
+      if (touchesPlan(patch)) {
+        const plan = automation.planInUse();
+        onboarding.planPicked(plan && { plan, profile: settings.profile, ...(settings.sorting && { sorting: true }) });
+      }
       configureAutomationTimer();
+      sortIfAgreed();
       sync.announce();
       return { ok: true, settings };
     } catch (error) {
@@ -2388,7 +2396,7 @@ export async function createApp(opts?: {
       const maintenance = consent && consent.profile === t3ProfileOnDisk(config) ? maintenanceToAutomationPatch(consent.plan) : null;
       if (maintenance) {
         // Recorded under the profile just checked, not one read from disk a moment later.
-        automation.update(automationSettingsPatch.parse(maintenance), { profile: consent!.profile });
+        automation.update(automationSettingsPatch.parse(maintenance), { profile: consent!.profile, sorting: consent!.sorting });
         configureAutomationTimer();
       } else if (!automation.settings.provider) {
         // No pick: ask in Needs You once this device's first pairing try is over, so the card can
@@ -2398,6 +2406,7 @@ export async function createApp(opts?: {
       }
       sync.announce();
     },
+    onSaved: sortIfAgreed,
   });
 
   // Manual sync trigger
@@ -3630,12 +3639,14 @@ export async function createApp(opts?: {
     const checkId = String(card.metadata.checkId);
     const looked = sync.checkAgain(checkId).then(() => true);
     // A tool can take minutes to answer. The page then says that the check goes on, and hears how it ended.
-    looked.catch((err) => console.warn(`[alerts] ${checkId} could not be checked:`, err));
+    looked.catch((err) => console.warn(`[alerts] ${checkId} could not be checked:`, err instanceof HostError ? err.message : err));
     let timer: NodeJS.Timeout | undefined;
     const ended = await Promise.race([
-      looked,
+      // A machine that is not connected says so in words for the person.
+      looked.catch((err) => (err instanceof HostError ? err : Promise.reject(err))),
       new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), CHECK_WAIT_MS); }),
     ]).finally(() => clearTimeout(timer));
+    if (ended instanceof HostError) return reply.code(ended.status).send({ error: ended.message });
     const works = store.getCardById(id)?.resolutionNote === 'recovered_automatically';
     return {
       state: works ? 'works' : ended ? 'same' : 'checking',
@@ -5075,6 +5086,8 @@ export async function createApp(opts?: {
 
     const item = store.getTrackerItemById(id);
     if (!item) return reply.code(404).send({ error: 'Tracker item not found' });
+    const closed = sync.linkedAccounts?.closed();
+    if (closed?.ids.includes(item.source) && !readTrackerFileKey(config, item.source)) throw closed.error;
 
     // An item read with a linked account's key is changed with that key too.
     let linkedTrackers: ReturnType<LinkedAccountsProvider['trackerAccess']> | null = null;
@@ -5346,6 +5359,10 @@ export async function createApp(opts?: {
       toolReads.again(connectorId);
       void sync.accountChanged(connectorId);
     },
+    // Every tool in the old file now asks to be connected again, so all are looked at together.
+    onNewFile: () => {
+      if (readsAtOnce) sync.syncInBackground('after a new file for keys and sign-ins');
+    },
     setup: {
       read: (id) => toolReads.of(id),
       noSignIn: (id) => unsortable(config, id),
@@ -5461,6 +5478,8 @@ export async function createApp(opts?: {
     foundWorkstreams.stop();
     stopReaders(config);
     pages.close();
+    // A press that waits for Tailscale holds its connection open.
+    ownAddress.close();
     if (syncInterval) clearInterval(syncInterval);
     if (fastWatchInterval) {
       clearInterval(fastWatchInterval);

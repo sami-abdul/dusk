@@ -89,7 +89,7 @@ const NOT_A_NAME = words('client clients customer customers contact team group e
 // "Dr. Khan" has one name.
 const TITLES = words('dr doctor doktor prof professor mr mrs ms miss mx sir madam herr frau hr fr sr sra srta senor senora ' +
   'monsieur madame mme mlle signor signora ing dipl');
-// "Abdul Rahman", "van Dyke" and "the designer" have one name too. "an" and "my" are names, unless written small.
+// "Abdel Karim", "van Dyke" and "the designer" have one name too. "an" and "my" are names, unless written small.
 const NO_NAME_OF_ITS_OWN = words('the our your their der die das den dem el la los las le les il lo het ' +
   'van von de di da do dos du del della al abd abdul abdel abu umm bin ibn bint عبد أبو ابو أم ام بن بنت');
 const ARTICLE_RE = /^(?:an|my)\s/;

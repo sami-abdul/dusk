@@ -490,8 +490,8 @@ describe('what else a round of reads keeps right', () => {
     await bench.tick();
     await bench.tick();
     expect(warn.mock.calls.filter(([text]) => String(text).startsWith('[accounts]'))).toHaveLength(1);
-    expect(bench.health('linked:collection')).toMatchObject({ state: 'degraded' });
-    expect(bench.openCards().sort()).toEqual(cards);
+    expect(bench.health('linked:collection')).toMatchObject({ state: 'broken' });
+    expect(bench.openCards().sort()).toEqual([...cards, 'Dusk cannot open your saved keys and sign-ins'].sort());
     fs.writeFileSync(vault, good);
     await bench.tick();
     expect(bench.health('linked:collection')).toBeUndefined();
@@ -621,8 +621,8 @@ describe('how long an account has failed is known after a restart', () => {
     const good = fs.readFileSync(vault, 'utf8');
     fs.writeFileSync(vault, '{}');
     await bench.tick();
-    expect(await bench.until(() => bench.health('linked:collection')?.state === 'degraded')).toBe(true);
-    expect(bench.openCards()).toEqual(['Nothing new from Linear for a while']);
+    expect(await bench.until(() => bench.health('linked:collection') !== undefined)).toBe(true);
+    expect(bench.openCards().sort()).toEqual(['Dusk cannot open your saved keys and sign-ins', 'Nothing new from Linear for a while']);
     expect(bench.health('connector:linear')?.state).toBe('broken');
     fs.writeFileSync(vault, good);
     await bench.tick();

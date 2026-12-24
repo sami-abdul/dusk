@@ -59,7 +59,7 @@ interface Accounts {
 function standing(setup: ConnectorSetupResponse | null, whatsapp: WhatsAppStatusResponse | null): Accounts {
   const accounts: Accounts = { works: [], stuck: [], offered: [], known: setup !== null };
   const put = (name: string, state: ToolState) =>
-    accounts[state === 'connected' ? 'works' : state === 'sign_in_again' ? 'stuck' : 'offered'].push(name);
+    accounts[state === 'connected' ? 'works' : state === 'sign_in_again' || state === 'locked' ? 'stuck' : 'offered'].push(name);
   for (const tool of setup?.services ?? []) {
     if (BRINGS_MESSAGES.has(tool.id)) put(tool.name, tool.intake?.state === 'failed' ? 'sign_in_again' : toolState(tool));
   }

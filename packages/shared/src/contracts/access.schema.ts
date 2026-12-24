@@ -48,7 +48,12 @@ export const phoneCodeSchema = z.object({
 
 export const phoneCodeResponseSchema = z.object({
   code: phoneCodeSchema.nullable(),
-  missing: z.object({ problem: z.enum(PHONE_ADDRESS_PROBLEMS), command: z.string().nullable() }).nullable(),
+  missing: z.object({
+    problem: z.enum(PHONE_ADDRESS_PROBLEMS),
+    command: z.string().nullable(),
+    allowAt: z.string().optional(),
+    refused: z.string().optional(),
+  }).nullable(),
 }) satisfies z.ZodType<PhoneCodeResponse>;
 
 export const phoneCodeFateSchema = z.object({

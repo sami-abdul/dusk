@@ -67,6 +67,9 @@ async function wayOn(page) {
   return (await without.count()) > 0 && /Try again/.test(await main.innerText()) ? without : main;
 }
 
+/** The step that setup is on. In between two there is none. */
+const stepNow = (page) => page.evaluate(() => document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') ?? 'none');
+
 /** Waits until a step has come to rest and shows what it reads, such as the list of tools. */
 async function stepIsThere(page) {
   await page.waitForTimeout(1200);
@@ -117,6 +120,11 @@ export async function walkSetup(page, { shot, at = {}, steps = 12 }) {
           [step, text, MAIN_BUTTON],
           { timeout: 30_000 },
         ).then((found) => found.jsonValue());
+        if (now === step) {
+          // Its work is done. The step that connects T3 then goes on by itself, so give it the time to.
+          await stepIsThere(page);
+          now = await stepNow(page);
+        }
       } catch {
         await shot(`setup-${step}-stuck`);
         throw new Error(`Step ${step}, "${title}", did not move on after "${text.trim()}". On the screen:\n${await words()}`);
