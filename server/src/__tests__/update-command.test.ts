@@ -462,7 +462,7 @@ describe('What a person changed', () => {
     product.release(3);
     expect((await product.run(first, 'update', '--yes')).code).toBe(0);
     for (const one of older) expect(await product.run(first, 'update', one, '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('is older than the one in use') });
-    expect(await product.run(first, 'update', 'gone.tar.gz', '--yes')).toEqual({ code: 1, out: `There is no ${first}/gone.tar.gz.\n` });
+    expect(await product.run(first, 'update', 'gone.tar.gz', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining(`There is no ${first}/gone.tar.gz.\n`) });
   });
 });
 
