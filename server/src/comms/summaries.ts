@@ -116,14 +116,14 @@ const BARE_LINKS = [
   /(?<![\w.~:/%@+-])[\w.~:/%@+-]*[?&#][\w.~%-]+=\S+/g,
 ];
 /** A text as it may go out. Cut it after this: half a key does not look like one. */
-const sendable = (text: string) => BARE_LINKS.reduce((left, link) => left.replace(link, '[link]'), withoutLinksAndKeys(text));
+export const sendable = (text: string) => BARE_LINKS.reduce((left, link) => left.replace(link, '[link]'), withoutLinksAndKeys(text));
 /** A sender without a name goes by their number or address. That stays here. */
 const NO_NAME_RE = /\S@\S|(?:\d\D{0,2}){5}/;
 
 /** A site or an address. "Next.js" looks like one too. */
 const SITE_RE = /(?:[\p{L}\d._%+-]+@)?(?:[\p{L}\d-]+\.)+\p{L}{2,}/gu;
 /** A number long enough to call or to pay to, however it is written. */
-const NUMBER_RE = /\d(?:[\s()./\u2010-\u2015-]{0,3}\d){8,}/g;
+export const NUMBER_RE = /\d(?:[\s()./\u2010-\u2015-]{0,3}\d){8,}/g;
 /** With the time behind it, "18.12.2026 14:30" is as long as a number to call. */
 const DATE_RE = /(?<![\d./-])(?:\d{4}-\d\d-\d\d|(?:0?[1-9]|[12]\d|3[01])([./-])(?:0?[1-9]|[12]\d|3[01])\1(?:20)?\d\d)(?![./-]?\d)/g;
 const longNumbersIn = (text: string): string[] => text.replace(DATE_RE, '|').match(NUMBER_RE) ?? [];
