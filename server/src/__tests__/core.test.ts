@@ -34,6 +34,7 @@ import {
 import { loadConfig } from '../config.js';
 import { normalizeCommsChannel, Store } from '../db.js';
 import { createApp } from '../index.js';
+import { setPersonTimeZone } from '../person-time.js';
 import { validateAndComposeDecisions } from '../services/decisions.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { isTier1PushWorthy, isValidPushEndpoint } from '../services/push.js';
@@ -1976,6 +1977,7 @@ printf "RIFF0000WAVE" > "$out"
 
   it('extracts multi-decision body blocks and inline lists without fabricating defaults, and parses PKT deadlines', () => {
     const anchor = '2026-12-18T11:00:00.000Z'; // 16:00 PKT on Friday 18 Dec 2026
+    setPersonTimeZone('Asia/Karachi');
     const bodyDoc = `
 Here are the three items waiting on your decision:
 

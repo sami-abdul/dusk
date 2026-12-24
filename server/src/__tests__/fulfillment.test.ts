@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { extractDeadlineLabel, parseClosingBlock, parseDeadlineToIso } from '../collectors/t3.js';
+import { setPersonTimeZone } from '../person-time.js';
+
+beforeEach(() => setPersonTimeZone('Asia/Karachi'));
 
 const thursday = '2026-12-17T05:00:00.000Z';
 
