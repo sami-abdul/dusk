@@ -4,13 +4,17 @@ import { likeness } from './groups.js';
 import { keysOf, placeKey } from './kept.js';
 import { thingsOf } from './lay.js';
 import { areAlike, keyWords, nameKey, partsOf } from './names.js';
-import { isOpen, numbering, owning, type Asked, type AskedRow, type Numbered } from './question.js';
+import { Owners } from './owners.js';
+import { isOpen, numbering, overTwo, owning, type Asked, type AskedRow, type Numbered } from './question.js';
 import type { PlanAsked } from './plan.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 import type { PlaceShare } from './shares.js';
 import type { Slices } from './slices.js';
 
-type LastRow = Pick<SortedWorkstream, 'name' | 'namedBy' | 'others' | 'group' | 'threads' | 'places'>;
+interface LastRow extends Pick<SortedWorkstream, 'name' | 'namedBy' | 'others' | 'group' | 'threads' | 'places'> {
+  /** It has things of two owners in it. Something worked for both when they came together. */
+  isOver?: true;
+}
 /** What the plan made of the list the last time. */
 export interface LastList {
   groups: readonly Pick<Sorted['groups'][number], 'key' | 'name' | 'threads'>[];
@@ -47,9 +51,9 @@ class Placed {
     return keysOf({ threads: threads.filter((ref) => this.work.threads.get(ref)?.own), places: places.filter(isOwn) });
   }
 
-  /** What of these loose threads no plan has got. */
-  loose(threads: readonly string[]): string[] {
-    return threads.filter((ref) => !this.isPlaced(ref));
+  /** What of these loose threads no plan has got, or came `apart`. */
+  loose(threads: readonly string[], apart?: Pick<ReadonlySet<string>, 'has'>): string[] {
+    return threads.filter((ref) => apart?.has(ref) || !this.isPlaced(ref));
   }
 
   /**
@@ -72,8 +76,8 @@ class Placed {
     const isLeft = (row: SortedWorkstream) => !fresh || keysOf(row).some((key) => fresh.has(key));
     return [
       // A loose thread without room matters too little to be asked about again.
-      ...groups.filter(({ key }) => hidden.has(key)).flatMap(({ threads }) => this.loose(threads)),
-      ...workstreams.filter((row) => !sent.has(row) && can.has(row.group) && isLeft(row)).flatMap((row) => this.things(row, isOwn).filter((key) => !this.isPlaced(key))),
+      ...groups.filter(({ key }) => hidden.has(key)).flatMap(({ threads }) => this.loose(threads, fresh)),
+      ...workstreams.filter((row) => !sent.has(row) && can.has(row.group) && isLeft(row)).flatMap((row) => this.things(row, isOwn).filter((key) => fresh?.has(key) || !this.isPlaced(key))),
       ...before.flatMap((row) => this.things(row, wasOwn)).filter((key) => !listed.has(key) && (!fresh || fresh.has(key))),
     ];
   }
@@ -83,12 +87,15 @@ class Placed {
 export const unsentOf = (first: Unasked, work: Work, question: Pick<Numbered, 'rows' | 'groups'>, last: LastList | null): string[] => new Placed(work, last).left(first, question);
 
 /** What to keep of a list for the next look. */
-export const keeping = ({ groups, workstreams }: Sorted, work: Work, unsent: readonly string[]): LastList => ({
-  unsent, byOwner: true,
-  said: Object.fromEntries([...work.threads.values()].filter(isOpen).map((thread) => [thread.ref, sayings(thread)] as const).filter(([, said]) => said.length)),
-  groups: groups.map(({ key, name, threads }) => ({ key, name, threads })),
-  workstreams: workstreams.map(({ name, namedBy, others, group, threads, places }) => ({ name, namedBy, others, group, threads, places })),
-});
+export function keeping(facts: Pick<WorkFacts, 'me'>, work: Work, { groups, workstreams }: Sorted, unsent: readonly string[]): LastList {
+  const isOver = overTwo(new Owners(facts, work), work, workstreams);
+  return {
+    unsent, byOwner: true,
+    said: Object.fromEntries([...work.threads.values()].filter(isOpen).map((thread) => [thread.ref, sayings(thread)] as const).filter(([, said]) => said.length)),
+    groups: groups.map(({ key, name, threads }) => ({ key, name, threads })),
+    workstreams: workstreams.map((row) => { const { name, namedBy, others, group, threads, places } = row; return { name, namedBy, others, group, threads, places, ...(isOver(row) ? { isOver: true } : {}) }; }),
+  };
+}
 
 /** How much each thing says that two rows are one. */
 const THREAD = 3;
@@ -239,7 +246,7 @@ export function* layOver(facts: WorkFacts, work: Work, { sorted: found, hidden, 
   const answer: PlanAnswer = {
     groups: last.groups.map(({ key, name }) => ({ id: idOf(key), name })),
     // Of two that have one name the first keeps it, and what the person took out of the list stands last.
-    workstreams: last.workstreams.flatMap((row) => { const its = has.get(row); return its ? [{ name: nameOf(row), group: idOf(row.group), has: its }] : []; }),
+    workstreams: last.workstreams.flatMap((row) => { const its = has.get(row); return its ? [{ name: nameOf(row), group: idOf(row.group), has: its, isOver: row.isOver }] : []; }),
   };
   const stood = new Map(last.groups.map(({ key }) => [idOf(key), key]));
   const { sorted: laid, said, apart } = yield* new Answering(facts, work, sorted, asked, answer, { groups: [...last.groups, ...given], stood, hidden, given: new Set(called.keys()) }).result();
@@ -251,6 +258,6 @@ export function* layOver(facts: WorkFacts, work: Work, { sorted: found, hidden, 
   const placed = new Placed(work, last);
   // A plan that was asked without a word about owners gets what it put together wrongly once more. After that it stays apart.
   const parted = last.byOwner ? new Set<string>() : apart;
-  const fresh = new Set([...laid.groups.flatMap(({ threads }) => placed.loose(threads)), ...laid.workstreams.flatMap((row) => placed.fresh(row, said.has(row), isOwnNow, parted))]);
+  const fresh = new Set([...laid.groups.flatMap(({ threads }) => placed.loose(threads, parted)), ...laid.workstreams.flatMap((row) => placed.fresh(row, said.has(row), isOwnNow, parted))]);
   return { sorted: laid, still, fresh };
 }

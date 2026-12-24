@@ -19,6 +19,7 @@ interface SentRow {
   folders?: Named | string[];
   workedIn?: string[];
   tied?: string[];
+  both?: true;
   open: { tasks: number; pulls: number; agents: number };
   tasks?: string[];
   pulls?: string[];

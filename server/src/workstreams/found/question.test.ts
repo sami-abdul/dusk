@@ -33,11 +33,11 @@ describe('what a plan is asked', () => {
       groups: [{ id: 'G1', name: 'Work', fixed: true }, { id: 'G2', name: 'Personal', fixed: true }],
       list: [
         {
-          id: 'W1', name: 'Northwind patient app', group: 'G1', threads: { T1: 'Northwind: Patient app' }, projects: { P1: 'Patient app (Linear, Northwind)' }, repositories: { P2: 'patient-app' },
+          id: 'W1', name: 'Northwind patient app', group: 'G1', threads: { T1: 'Northwind: Patient app' }, projects: { P1: 'Patient app (Linear, in Northwind)' }, repositories: { P2: 'patient-app' },
           open: { tasks: 1, pulls: 1, agents: 1 }, tasks: ['Import records'], pulls: ['Correct the footer'],
         },
         { id: 'W2', name: 'Lisbon trip', group: 'G2', threads: { T2: 'Lisbon trip' }, folders: { P3: 'Personal' }, open: { tasks: 0, pulls: 0, agents: 0 } },
-        { id: 'W3', name: 'Billing', group: 'G1', projects: { P4: 'Billing (Linear, Northwind)' }, open: { tasks: 1, pulls: 0, agents: 0 }, tasks: ['Retry failed invoices'] },
+        { id: 'W3', name: 'Billing', group: 'G1', projects: { P4: 'Billing (Linear, in Northwind)' }, open: { tasks: 1, pulls: 0, agents: 0 }, tasks: ['Retry failed invoices'] },
       ],
     });
     expect(text).not.toMatch(/danareyes|dana reyes|studio mac|thread-|github|https?:|linear(?!, )|NW-/i);

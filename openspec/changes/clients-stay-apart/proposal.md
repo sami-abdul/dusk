@@ -4,11 +4,12 @@ Every client has a website, an API and agents. Where two of them have something 
 
 ## What Changes
 
-- The question names the account of each repository, and the tracker of each project with the account that works on its tasks, or its team.
+- The question names the account of each repository, and the tracker of each project with the account that works on its tasks. When nobody knows that account, it says the team or the initiative that the project is in, and that this is not whose it is.
 - It says that the first guess can be wrong inside an entry too, and that what two owners have is two entries.
-- It names each pair of things of two owners that one thread, branch or pull request works for. Only over such a pair can an answer make one thing of what two owners have. Whatever else an answer joins over two owners stays apart.
+- It names each pair of things of two owners that one thread, branch or pull request works for. Only over such a pair can an answer make one thing of what two owners have, and it brings no other work of the two along. Whatever else an answer joins over two owners stays apart.
+- What came together over such a pair stays together once the pull request is merged, and the next question says so.
 - What an earlier answer joined without such a pair comes apart at the first look, before any plan is asked, and the plan looks at it anew. What the person put together stays.
-- The sentence under the choice of a plan says that the account or team of a project and a repository goes along.
+- The sentence under the choice of a plan says that the account, team or initiative behind a project and a repository goes along.
 
 ## Capabilities
 

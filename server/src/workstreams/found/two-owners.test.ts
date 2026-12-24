@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { askPlan, but, dataOf, held, type Ids } from '../../__tests__/made-up-plan.js';
-import { clients, facts, machine, project, row, thread } from '../../__tests__/made-up-work.js';
+import { clients, facts, machine, many, project, row, thread, workspace } from '../../__tests__/made-up-work.js';
 import { gather, type WorkFacts } from './facts.js';
 import { layOver, type LastList } from './last.js';
 import { asking, type Asked } from './question.js';
@@ -24,9 +24,11 @@ const withThis = (got: Got, thing: string) => rowsOf(got).filter(({ has }) => ha
 /** The rows that hold something of two of these three: one client, the other one, and what the person makes themself. */
 const mixed = (got: Got) => rowsOf(got).filter(({ has }) => [/^fabrikam|^plane: /i, /^boiler|^linear: boiler/i, /^launch|^linear: (?:rocket|website)/i].filter((side) => has.some((one) => side.test(one))).length > 1);
 
-/** With an agent's thread in the one client's `agents` that has a pull request in the other one's `api`. */
-const tying = ({ machines: [one], ...rest }: WorkFacts): WorkFacts => (
-  { ...rest, machines: [{ ...one, threads: [...one.threads, thread('b-agents', 'Ask the API for the keys', { by: 'agent', moved: 1, pulls: [['fabrikam-labs/api', 9, 'Ask for the keys']] })] }] });
+/** With an agent's thread in the one client's `agents` that has a pull request in the other one's `api`, which can be merged by now. */
+const tying = ({ machines: [one], ...rest }: WorkFacts, open = true): WorkFacts => {
+  const agent = thread('b-agents', 'Ask the API for the keys', { id: 'keys', by: 'agent', moved: 1, pulls: [['fabrikam-labs/api', 9, 'Ask for the keys']] });
+  return { ...rest, machines: [{ ...one, threads: [...one.threads, { ...agent, pulls: agent.pulls.map((pull) => ({ ...pull, open })) }] }] };
+};
 
 describe('the question about two clients who call their things alike', () => {
   const ask = (given: WorkFacts, more: Partial<Asked> = {}) => {
@@ -45,13 +47,18 @@ describe('the question about two clients who call their things alike', () => {
 
   it('says the team of a project that no repository speaks for', () => {
     const { projects } = ask(facts({ board: [row('linear:linearProjects', 'Rota', 'Kitchen', [['KI-1', 'Swap two shifts']]), row('plane:planeProjects', 'Menu', null, [['MEN-1', 'Print it']])] })).sent.list.reduce((all, one) => ({ projects: { ...all.projects, ...one.projects } }), { projects: {} });
-    expect(Object.values(projects)).toEqual(['Rota (Linear, Kitchen)', 'Menu (Plane)']);
+    expect(Object.values(projects)).toEqual(['Rota (Linear, in Kitchen)', 'Menu (Plane)']);
   });
 
-  it('has no account that can be the name the person signs in with', () => {
+  it('does not say that a project is in a team of the person when that has the name they sign in with', () => {
+    const given = facts({ board: [row('linear:linearProjects', 'Rota', 'danareyes', [['KI-1', 'Swap two shifts']])] });
+    expect(ask(given).sent.list.flatMap(({ projects = {} }) => Object.values(projects))).toEqual(['Rota (Linear)']);
+  });
+
+  it.each([['GitHub was never asked', true], ['nothing says who they are at GitHub', undefined]])('has no account that can be the name the person signs in with, while %s', (_what, isUnsure) => {
     const given = clients();
-    const { data, sent } = ask({ ...given, me: { names: [], logins: [], isUnsure: true } });
-    expect(data).not.toMatch(/danareyes|fabrikam-labs|boiler-shop/i);
+    const { data, sent } = ask({ ...given, me: { names: [], logins: [], isUnsure } });
+    expect(data).not.toMatch(/danareyes\/|fabrikam-labs|boiler-shop/i);
     const owners = sent.list.flatMap(({ repositories = {} }) => Object.values(repositories)).map((name) => name.split('/')[0]);
     expect(new Set(owners).size).toBe(3);
     expect(owners.every((name) => /^account \d$/.test(name))).toBe(true);
@@ -68,6 +75,19 @@ describe('the question about two clients who call their things alike', () => {
     expect(ask(given, { hidden: new Set(['found:contoso']) }).data).not.toMatch(/contoso/i);
   });
 
+  it('names no account of a hidden group that is called otherwise, also not behind a project that they see', () => {
+    const given = facts({
+      ownWorkspaces: true, workspaces: [workspace('contoso', 'Contoso', { githubOrgs: ['ctso-labs'] }), workspace('rest', 'Rest', { threadTitlePatterns: ['^rest'], trackerSources: ['linear'], fallback: true })],
+      machines: [machine('Studio', [project('s', 'shop-web', 'ctso-labs/shop-web'), project('home', 'home', 'danareyes/home')], [
+        thread('s', 'Newsletter', { made: 20 }), thread('home', 'Rest: Rota', { made: 20, issues: ['KI-4'] }), ...['a', 'b', 'c'].map((letter, i) => thread('s', `Step ${letter}`, { by: 'agent', pulls: [['ctso-labs/shop-web', i + 1, `KI-${i + 1} Swap`]] })),
+      ])],
+      board: [row('linear:linearProjects', 'Rota', null, many(4, (letter, i) => [`KI-${i + 1}`, `Swap shift ${letter}`]), 'rest')],
+    });
+    expect(ask(given).data).toMatch(/Rota \(Linear, ctso-labs\)/);
+    expect(ask(given, { hidden: new Set(['contoso']) }).data).toMatch(/Rota \(Linear\)/);
+    expect(ask(given, { hidden: new Set(['contoso']) }).data).not.toMatch(/ctso/i);
+  });
+
   it('names what works for two owners at once, by the IDs of both entries', () => {
     expect(ask(clients()).data).not.toContain('"tied"');
     const { list } = ask(tying(clients())).sent;
@@ -76,12 +96,38 @@ describe('the question about two clients who call their things alike', () => {
   });
 });
 
-it('makes one of what two owners have where a thread works for both, and leaves it so', async () => {
+describe('where a thread works for two owners', () => {
   const life = tying(clients());
-  const got = await askPlan(life, (ids) => but(ids, [{ name: 'Door locks', group: ids.group('Fabrikam labs'), has: [ids.row('API'), ids.place('boiler-shop/agents')] }]));
-  expect(rowsOf(got).find(({ name }) => name === 'Door locks')?.has).toEqual(['boiler-shop/agents', 'fabrikam-labs/api', 'plane: API']);
-  const again = await askPlan(life, () => null, { last: got.result.last, ask: silent });
-  expect(rowsOf(again)).toEqual(rowsOf(got));
+  const LOCKS = ['boiler-shop/agents', 'fabrikam-labs/api', 'plane: API'];
+  const joining = (more: (ids: Ids) => string[] = () => []) => askPlan(life, (ids) => but(ids, [{ name: 'Door locks', group: ids.group('Fabrikam labs'), has: [ids.row('API'), ids.place('boiler-shop/agents'), ...more(ids)] }]));
+  const locks = (got: Got) => rowsOf(got).find(({ name }) => name === 'Door locks')?.has;
+
+  it('an answer makes one of both, and that stays when the pull request is merged', async () => {
+    const got = await joining();
+    expect(locks(got)).toEqual(LOCKS);
+    for (const open of [true, false]) {
+      const again = await askPlan(tying(clients(), open), () => null, { last: got.result.last, ask: silent });
+      expect(rowsOf(again)).toEqual(rowsOf(got));
+      expect(again.result.last).toEqual(got.result.last);
+    }
+  });
+
+  it('the next question says that this one came together so, and an answer that leaves it changes nothing', async () => {
+    const { result: { last }, ...got } = await joining();
+    const again = await askPlan(tying(clients(), false), (ids) => {
+      expect(ids.sent.list.filter(({ both }) => both).map(({ name }) => name)).toEqual(['Door locks']);
+      return ids.same();
+    }, { last });
+    expect(rowsOf(again)).toEqual(rowsOf(got));
+  });
+
+  it('the other work of both stays apart', async () => {
+    const got = await joining((ids) => [ids.place('boiler-shop/website'), ids.place('boiler-shop/designs')]);
+    expect(locks(got) ?? withThis(got, 'plane: API')[0]).not.toEqual(expect.arrayContaining(['boiler-shop/website']));
+    for (const name of ['website', 'designs']) expect(withThis(got, `boiler-shop/${name}`)).toEqual([expect.arrayContaining(['Boiler Shop HQ'])]);
+    const more = await joining((ids) => [ids.row('Security')]);
+    expect(locks(more)).toEqual([...LOCKS.slice(0, 2), 'fabrikam-labs/platform', 'plane: API', 'plane: Security', 'Fabrikam: Security HQ'].sort());
+  });
 });
 
 describe.each(LIVES)('an answer about two clients who call their things alike, with %s', (_, own) => {
@@ -116,7 +162,7 @@ describe.each(LIVES)('an answer about two clients who call their things alike, w
     expect(mixed(got)).toEqual([]);
   });
 
-  describe('that Dusk took before it asked whose a thing is', () => {
+  describe('from before anybody asked whose a thing is', () => {
     /** The list of that answer: the agents of both clients and the security of a third product are one row in it. */
     const before = async (): Promise<LastList> => {
       const { work, result: { last } } = await right;
@@ -142,6 +188,18 @@ describe.each(LIVES)('an answer about two clients who call their things alike, w
       const { result } = await askPlan(life, (ids) => ids.same(), { last });
       const then = lay(result.last!);
       expect([mixed(then), then.fresh.size]).toEqual([[], 0]);
+    });
+
+    it('is new to the plan until one has got it, also when its group is hidden the first time', async () => {
+      const last = await before();
+      const work = gather(life);
+      const { sorted } = lay(last);
+      const group = sorted.workstreams.find(({ places }) => places.some(({ id }) => work.places.get(id)!.name === 'Agents'))!.group;
+      const { result } = await askPlan(life, (ids) => ids.same(), { last, hidden: new Set([group]) });
+      const then = lay(result.last!);
+      expect([...then.fresh].map((key) => work.places.get(key)?.name ?? work.threads.get(key)!.title)).toContain('Agents');
+      const { result: later } = await askPlan(life, (ids) => ids.same(), { last: result.last });
+      expect(lay(later.last!).fresh.size).toBe(0);
     });
 
     it('does not come back when a plan joins it again', async () => {
