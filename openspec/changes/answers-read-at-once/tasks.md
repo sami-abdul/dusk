@@ -24,6 +24,7 @@
 - [x] 3.12 Lines with the numbers of the items settle them without a plan, and count more than a button for the same item
 - [x] 3.13 An item that the person moves to another day stays, whatever the agent does, until it asks for the same anew
 - [x] 3.14 Words count for the ask whose card or name they come with, and otherwise for what the agent asked last
+- [x] 3.15 The ID of an answer in T3 names its ask, so Dusk on another computer counts it for that ask alone. The line above the words names none
 
 ## 4. The page
 
