@@ -10,7 +10,8 @@
 - [x] 2.3 Fewer starts of the history reader
 - [ ] 2.4 Answers of T3 that did not change are not evaluated a second time
 - [x] 2.5 Questions of one moment share a start of the history reader
-- [ ] 2.6 T3 itself says when to read an open conversation again and when to look for asks
+- [x] 2.6 T3 itself says when to read an open conversation again
+- [ ] 2.7 T3 itself says when to look for asks
 
 ## 3. Small updates
 
