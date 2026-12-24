@@ -614,7 +614,7 @@ describe('an answer to the card of a paired machine', () => {
   ])('is kept when the server says that the question changed%s, and goes out for what is read then', async (_, asks) => {
     vi.spyOn(toastModule.toast, 'error').mockReturnValue('toast-1');
     const [before, after] = [asks('It is for the shop.'), asks('It is for the other shop.')];
-    const says = 'The agent changed this question. Read it again, then answer.';
+    const says = 'The agent changed what it asks. Read it again, then answer.';
     answer = () => { now = after; return refused(says, false); };
     const page = await openPage(before);
     await write(page, 'The dark one.');

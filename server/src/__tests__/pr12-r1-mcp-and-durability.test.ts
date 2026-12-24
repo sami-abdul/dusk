@@ -2595,7 +2595,7 @@ describe('a question of T3 on this computer and the ways that take no answer to 
     expect(store.getCardById(card.id)).toEqual(card);
   });
 
-  const older = 'This question has a form of its own now. Nothing was sent. Load this page again to answer it.';
+  const older = 'This has a form of its own now. Nothing was sent. Load this page again to answer it.';
   it.each([
     ['waits', {}, older],
     ['waits, and the page sent no hash of it', { expectedQuestionsHash: undefined }, older],

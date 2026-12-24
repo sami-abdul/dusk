@@ -616,8 +616,10 @@ describe('runtime requests', () => {
       ],
       metadata: { t3RuntimeRequest: { type: 'user_input_request', status: 'pending' } },
     });
-    expect(third).toMatchObject({ kind: 'auth_grant', priority: 'urgent', body: 'Allow access\n\nRead a file',
+    // What the agent wants stays in T3, and a kind that T3 did not have before says no more than that it waits.
+    expect(third).toMatchObject({ kind: 'auth_grant', priority: 'high', summary: 'Waits for your approval in T3', body: 'Waits for your approval in T3',
       metadata: { t3RuntimeRequest: { type: 'approval_request', requestKind: 'read', status: 'in_progress' } } });
+    expect(JSON.stringify(third)).not.toMatch(/Allow access|Read a file/);
   });
 
   it('paginates independently of recent workstreams and handles missing question fields', async () => {
@@ -630,7 +632,7 @@ describe('runtime requests', () => {
     // Reading 405 requests takes 4 to 7 seconds on a busy host, past the default limit.
   }, 20_000);
 
-  it('keeps the earliest input deadline and immediate approval label on native requests', async () => {
+  it('keeps the earliest deadline of a question, and gives an approval none, whatever its agent wrote', async () => {
     request('decision', 'user_input_request', 'waiting', {
       questions: ['Pick a date by 2099-01-04.', 'Pick a time by 2099-01-03 at 10:00 UTC.'],
     });
@@ -639,9 +641,7 @@ describe('runtime requests', () => {
     expect(cards.find((card) => card.kind === 'decision')).toMatchObject({
       dueAt: '2099-01-03T10:00:00.000Z', defaultDeadlinePkt: '2099-01-03 10:00 UTC',
     });
-    expect(cards.find((card) => card.kind === 'auth_grant')).toMatchObject({
-      dueAt: null, defaultDeadlinePkt: 'Now',
-    });
+    expect(cards.find((card) => card.kind === 'auth_grant')).toMatchObject({ dueAt: null, defaultDeadlinePkt: null, recommendedDefault: null });
   });
 
   it('keeps equal prompts separate, ignores generic reply inference and closes only confirmed terminal or removed requests', async () => {
