@@ -278,9 +278,10 @@ describe('The history reader', () => {
     const row = listed('quick', 'quick');
     const begin = said('quick-start', 'user', 'Please begin.', 0);
     t3.hold(row, [begin]);
+    history.hold(row, [begin]);
     t3.send(t3.updated(row));
     await vi.waitFor(() => expect(looks).toHaveBeenCalled(), { timeout: 2000 });
-    await looks.mock.results[0].value;
+    expect(await looks.mock.results[0].value).toMatchObject({ ran: true });
     history.hold(row, [begin, said('quick-1', 'assistant', NEEDS('Sign in'), 1)]);
     t3.state.readPieces = 2;
     t3.send(t3.updated({ ...row, latestRunId: 'run:quick:2', latestRunStartedAt: at(1), latestRunCompletedAt: at(2) }));
