@@ -1106,10 +1106,10 @@ describe('This computer, while its history reader stops and comes back', () => {
     const { t3, history } = await studio();
     const row = listed('header', 'Website header', { status: 'waiting' });
     const messages = [said('header-start', 'user', 'Please begin.', 0)];
-    const request = { id: 'request-1', kind: 'user_input', status: 'pending', createdAt: at(1) };
-    t3.hold({ ...row, pendingRuntimeRequest: request }, messages, [request]);
+    const questions = [{ id: 'q1', header: 'Header', question: 'Which header do you want?', options: [{ label: 'The photo' }, { label: 'The plain one' }] }];
+    t3.asks(row, questions, { id: 'request-1', createdAt: at(1) }, messages);
     history.hold(row, messages);
-    history.ask('header', 'request-1', 'Which header do you want?', ['The photo', 'The plain one']);
+    history.asks('header', 'request-1', questions);
     const dbPath = database();
     pair(dbPath, { local: t3 });
     let d = await dusk(null, dbPath, history.config);
@@ -1135,9 +1135,9 @@ describe('This computer, while its history reader stops and comes back', () => {
     const { t3, history } = await studio();
     const row = listed('header', 'Website header', { status: 'waiting' });
     const messages = [said('header-start', 'user', 'Please begin.', 0)];
-    const request = { id: 'request-1', kind: 'user_input', status: 'pending', createdAt: at(1) };
+    const questions = [{ id: 'q1', header: 'Header', question: 'Which header do you want?', options: [{ label: 'The photo' }, { label: 'The plain one' }] }];
     history.hold(row, messages);
-    history.ask('header', 'request-1', 'Which header do you want?', ['The photo', 'The plain one']);
+    history.asks('header', 'request-1', questions);
     const dbPath = database();
     pair(dbPath, { local: t3 });
     const d = await dusk(null, dbPath, history.config);
@@ -1146,10 +1146,9 @@ describe('This computer, while its history reader stops and comes back', () => {
     d.store.updateCardStatus(id, 'done', { resolutionNote: 't3_request_archived' });
     history.breaks();
     await check(d);
-    t3.hold({ ...row, pendingRuntimeRequest: request }, messages, [request]);
+    t3.asks(row, questions, { id: 'request-1', createdAt: at(1) }, messages);
     t3.drop();
-    await d.shows('Website header');
-    expect((await d.board())['Website header']).toMatchObject({ id, status: 'open' });
+    await vi.waitFor(async () => expect((await d.board())['Website header']).toMatchObject({ id, status: 'open' }), { timeout: 5000 });
     expect(stored(d)).toHaveLength(1);
   });
 

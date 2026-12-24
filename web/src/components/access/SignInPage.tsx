@@ -66,7 +66,7 @@ function WithoutCode({ login, word, onRetry }: { login: string; word: string; on
         {/* Which of the two it is, and in which folder, is nothing to tell a stranger. */}
         <p>
           Then start {BRAND.name} again there, in its folder. If it runs in a terminal, press Ctrl+C and run{' '}
-          <Command>sh scripts/start.sh</Command>. If it starts when you log in, run <Command>scripts/keep-running.sh install</Command>.
+          <Command>sh scripts/start.sh</Command>. If it starts when you log in, run <Command>sh scripts/keep-running.sh start</Command>.
         </p>
         <Button type="button" variant="secondary" leadingIcon={RefreshCw} onClick={onRetry} className="mt-1 pointer-coarse:h-11">
           Try again
