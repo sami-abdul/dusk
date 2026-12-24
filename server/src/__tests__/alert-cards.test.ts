@@ -161,8 +161,7 @@ describe('a connected tool that does not answer', () => {
       status: 'open', kind: 'connector_alert', title: 'Nothing new from GitHub for a while', summary: `You see what it sent last. ${BRAND.name} keeps trying.`,
     });
     expect(told('linked:github')).toEqual({ since: lastRead, fix: null });
-    // Each pass offers every open card, and the push log sends it once. A slow computer has more passes here.
-    expect([...new Set(bench.pushed)]).toEqual(['Nothing new from GitHub for a while']);
+    expect(bench.pushed).toEqual(['Nothing new from GitHub for a while']);
     expect(isTier1PushWorthy(card('linked:github'), new Date(), { enabled: false } as never)).toMatchObject({ shouldSend: true });
 
     // The computer sleeps. Its first read afterwards fails too, so nothing is over.
