@@ -10,6 +10,7 @@ import { ChatMessage } from '@/components/ui/chat-message';
 import type { DecisionSelection } from '@/lib/api';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { KeyCaps } from '@/lib/key-cap';
+import { keysHere } from '@/lib/keys';
 import { claimDecisionDigits, isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
   ensureShortcutGuardInstalled,
@@ -491,7 +492,7 @@ export function DecisionPanel({
                 variant="primary"
                 data-send-decisions
                 disabled={!canSend}
-                shortcut={touch ? undefined : '⌘↵'}
+                shortcut={touch ? undefined : keysHere('⌘↵')}
                 onClick={onSend}
               >
                 {sendLabel}

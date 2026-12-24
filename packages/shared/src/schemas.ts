@@ -450,6 +450,7 @@ export const dashboardSnapshotSchema = z.object({
   health: z.array(healthCheckSchema),
   t3: t3HealthSchema.optional(),
   tidyingFault: tidyingFaultSchema.optional(),
+  tidyingUpdatedAt: nullableText.optional(),
   tidying: z.literal(true).optional(),
   cardPlans: z.record(planChoiceSchema).optional(),
   readsCardWords: z.literal(true).optional(),

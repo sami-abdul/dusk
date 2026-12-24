@@ -17,6 +17,11 @@ export const TOOL_IDS = [
 ] as const;
 export type ToolId = (typeof TOOL_IDS)[number];
 
+/** The tools that Settings offers, by the names in the server's catalog. Gmail is not ready, and Outlook has no way in without a client ID. */
+export const OFFERED_TOOLS = {
+  github: 'GitHub', gitlab: 'GitLab', linear: 'Linear', plane: 'Plane', jira: 'Jira', slack: 'Slack', whatsapp: 'WhatsApp', missive: 'Missive',
+} as const satisfies Partial<Record<ToolId, string>>;
+
 export const CONNECTOR_CATEGORIES = ['code_and_trackers', 'client_and_team_comms'] as const;
 export type ConnectorCategory = (typeof CONNECTOR_CATEGORIES)[number];
 
