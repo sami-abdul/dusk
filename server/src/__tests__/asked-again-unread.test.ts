@@ -35,6 +35,17 @@ vi.mock('../services/push.js', () => ({
   },
 }));
 
+/** Dusk as it was when it showed a list below "Needs operator:" as one question. */
+const older = vi.hoisted(() => ({ is: false }));
+vi.mock('../collectors/closing-lines.js', async (original) => {
+  const now = await original<typeof import('../collectors/closing-lines.js')>();
+  const readClosingPairs = (...args: Parameters<typeof now.readClosingPairs>) => {
+    const pairs = now.readClosingPairs(...args);
+    return older.is ? pairs.map((pair) => ({ ...pair, points: pair.points.slice(0, 1).map((point) => ({ ...point, ask: pair.points.map(({ ask }) => ask).join(' ') })) })) : pairs;
+  };
+  return { ...now, readClosingPairs };
+});
+
 const PARTS = 'Reply "accept A, B and C", or "no" to any one of them.';
 const VENUE = 'Which venue for Friday, the mill or the barn?';
 const MENU = 'Which menu for the dinner, fish or pasta?';
@@ -1130,5 +1141,47 @@ describe('an ask with one item that the agent repeats before it has the answer',
     await vi.waitFor(() => expect(open()).toHaveLength(1), { timeout: 5_000 });
     await sync();
     expect(open()).toEqual([]);
+  });
+});
+
+describe('an ask that was one question before an update and is a list since', { timeout: 60_000 }, () => {
+  const LIST = ['Call the bank about the new card', 'Sign the lease of the hall'];
+  /** The version before the update shows it as one question. Then `meanwhile` happens, and the update. */
+  async function updated(meanwhile: (askId: string) => Promise<unknown> = async () => {}) {
+    older.is = true;
+    const askId = await agent.ends((await sends('Plan the Friday evening.')).run,
+      `Here is where it stands.\n\nNEEDS YOU\nNeeds operator:\n${LIST.map((ask) => `- ${ask}`).join('\n')}\nDefault: wait`);
+    await opens({ reads: false });
+    expect(shown()).toEqual([{ open: [LIST.join(' ')], settled: {} }]);
+    await meanwhile(askId);
+    await sync();
+    const left = shown();
+    await server.app.close();
+    older.is = false;
+    await opens({ reads: false });
+    return { askId, left };
+  }
+  afterEach(() => { older.is = false; });
+  const fromTheOther = (askId: string, words: string) => sends(`[Re: ${LIST.join(' ')}]\n\n${words}`, { id: fromThere(askId) });
+
+  it('is closed by the answer to that one question from the inbox on another computer', async () => {
+    const { askId } = await updated();
+    expect(shown()).toEqual([{ open: LIST, settled: {} }]);
+    await fromTheOther(askId, 'Yes, do both.');
+    await sync();
+    expect([shown(), server.store.listCards('done').map((card) => card.askMessageId)]).toEqual([[], [askId]]);
+  });
+
+  it.each<[string, (askId: string) => Promise<unknown>]>([
+    ['from another computer', (askId) => fromTheOther(askId, 'Yes, do both.')],
+    ['from another computer, with a number', (askId) => fromTheOther(askId, '1. Done.')],
+    ['on its card', () => answers('Yes, do both.')],
+    ['on its card, with a number', () => answers('1. Done.')],
+    ['in T3', () => sends('Yes, do both.')],
+  ])('stays closed when that one question had its answer before: %s', async (_where, write) => {
+    const { left } = await updated(write);
+    expect(left).toEqual([]);
+    await sync();
+    expect(shown()).toEqual([]);
   });
 });

@@ -17,6 +17,17 @@ import { anotherMachine, at, cleanup, cleanUp, database, dusk as server, listed,
 
 afterEach(cleanUp);
 
+/** Dusk as it was when it showed a list below "Needs operator:" as one question. */
+const older = vi.hoisted(() => ({ is: false }));
+vi.mock('../collectors/closing-lines.js', async (original) => {
+  const now = await original<typeof import('../collectors/closing-lines.js')>();
+  const readClosingPairs = (...args: Parameters<typeof now.readClosingPairs>) => {
+    const pairs = now.readClosingPairs(...args);
+    return older.is ? pairs.map((pair) => ({ ...pair, points: pair.points.slice(0, 1).map((point) => ({ ...point, ask: pair.points.map(({ ask }) => ask).join(' ') })) })) : pairs;
+  };
+  return { ...now, readClosingPairs };
+});
+
 type Run = { id: string; status: string; startedAt: string | null; completedAt: string | null; userMessageId?: string };
 
 /** Closing lines that ask for these, with a default for none. */
@@ -1023,5 +1034,52 @@ describe('An answer that Dusk sends to another machine', () => {
     types('typed-2', 'but call me first', 114);
     expect(await sentLate(112)).toMatchObject(over('but call me first'));
     expect(s.t3.state.commands).toEqual([]);
+  });
+});
+
+describe('An ask that was one question before an update and is a list since', () => {
+  const TASKS = ['Answer the offer of the printer', 'Sign the lease'];
+  const TEXT = `Ready for you.\n\nNEEDS YOU\nNeeds operator:\n${TASKS.map((ask) => `- ${ask}`).join('\n')}\nDefault: wait`;
+  /** The version before the update shows it as one question. `meanwhile` is what happens before the update. */
+  const updated = async (meanwhile: (t3: Thread) => void) => {
+    const store = new Store(':memory:');
+    const t3 = thread();
+    older.is = true;
+    const before = dusk(t3, { store, withPlan: false });
+    t3.ends('ask-1', TEXT, 11);
+    expect([before.list(), before.card('ask-1')?.items.map(({ ask }) => ask)]).toEqual([[['ask-1', [1]]], [TASKS.join(' ')]]);
+    meanwhile(t3);
+    await settled();
+    const left = before.list();
+    before.stop();
+    older.is = false;
+    return { t3, store, left };
+  };
+  afterEach(() => { older.is = false; });
+  /** Dusk on another computer, which still has the one question, sends this for it. */
+  const answers = (t3: Thread, words: string) => {
+    t3.says({ ...said(answerTo('ask-1', 'there'), 'user', `[Re: ${TASKS.join(' ')}]\n\n${words}`, 20), runId: 'run-2' });
+    t3.run({ id: 'run-2', status: 'running', startedAt: at(20), userMessageId: answerTo('ask-1', 'there') });
+    t3.lists();
+  };
+
+  it.each(['shows the ask', 'no longer shows the ask'])('is closed by the answer to that one question from another Dusk, while T3 %s', async (what) => {
+    const { t3, store, left } = await updated(() => {});
+    expect(left).toEqual([['ask-1', [1]]]);
+    if (what.includes('no longer')) t3.messages.splice(t3.messages.findIndex(({ id }) => id === 'ask-1'), 1);
+    const d = dusk(t3, { store, withPlan: false });
+    expect(d.list()).toEqual([['ask-1', [1, 2]]]);
+    answers(t3, 'Yes, do both.');
+    await soon(() => expect([d.list(), d.ask('ask-1')]).toEqual([[], 'answered_in_t3']));
+  });
+
+  it.each(['Yes, do both.', '1. Done.'])('stays closed when that one question had its answer before: %s', async (words) => {
+    const { t3, store, left } = await updated((there) => answers(there, words));
+    expect(left).toEqual([]);
+    const d = dusk(t3, { store, withPlan: false });
+    t3.lists();
+    t3.shows();
+    await settled();
+    expect([d.list(), d.card('ask-1')?.status]).toEqual([[], 'done']);
   });
 });
