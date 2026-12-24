@@ -836,6 +836,12 @@ export class T3HostAdapter {
     return [...inOrder(await this.client.timeline(id))];
   }
 
+  /** A thread as T3 has it now. Throws when it cannot be read. */
+  async read(id: string): Promise<Projection> {
+    if (!this.client?.ready || !this.connected) throw offline();
+    return this.client.timeline(id);
+  }
+
   /** How a thread came to its newest message, and what changed on the way, as T3 says just now. */
   async ending(id: string): Promise<Ending> {
     if (!this.client?.ready || !this.connected) throw offline();
@@ -871,8 +877,7 @@ export class T3HostAdapter {
 
   /** Whether T3 has a message that this app gave an ID. Throws when the thread cannot be read now. */
   async holds(id: string, messageId: string): Promise<boolean> {
-    if (!this.client?.ready || !this.connected) throw offline();
-    return holdsMessage(await this.client.timeline(id), messageId);
+    return holdsMessage(await this.read(id), messageId);
   }
 
   /**
