@@ -3,12 +3,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ask, date, installCommand, row, standInT3 } from './stand-in-t3.js';
+import { ask, date, inSight, installCommand, row, standInT3 } from './stand-in-t3.js';
 import { SHELL, SHORT_LIST, WATCH, contract, onLine, type T3UnderTest } from './t3-contract.js';
 
 /*
  * The other tests talk to a stand-in for T3. Here it answers the same list of checks as real T3
- * servers do in `scripts/t3-check`, so it cannot allow what they refuse.
+ * servers do every night, so it cannot allow what they refuse.
  */
 
 const cleanup: (() => void | Promise<void>)[] = [];
@@ -25,6 +25,7 @@ async function underTest(): Promise<T3UnderTest> {
     code: async (scopes) => t3.makeCode([...scopes]),
     script: async (threadId, steps) => t3.script(threadId, steps),
     answer: async (threadId, text) => t3.answer(threadId, text),
+    goBack: async (threadId, turns) => t3.goBack(threadId, turns),
     readRepositories: async () => { t3.readRepositories(); },
     oldWork: async () => {
       const settledAt = (minute: number) => new Date(Date.parse(date) + minute * 60_000).toISOString();
@@ -71,6 +72,47 @@ describe('The stand-in answers as T3 does', () => {
     });
     expect(t3.knows(given)).toBe(false);
   }, 20_000);
+});
+
+/**
+ * Each of these threads was built on a T3 0.1.17 and on a 0.1.18, and read there in both ways. The shared checks only ask
+ * for what this app needs of such a read, because a T3 that sent more would break nothing.
+ */
+describe('The stand-in leaves out of a long thread what T3 was seen to leave out', () => {
+  interface Turn { by?: 'user' | 'agent'; says: string[]; tools?: number; status?: string }
+  /** What T3 sends, each message with the number of its turn, to somebody who asks once or who begins to watch. */
+  const sends = (turns: Turn[], watched: boolean) => {
+    const tools = new Map<string, number>();
+    let minute = 0;
+    const messages = turns.flatMap(({ by = 'user', says, tools: used = 0 }, turn) => ['begins', ...says].map((text, i) => {
+      const at = new Date(Date.parse(date) + ++minute * 60_000).toISOString();
+      const message = { id: `${turn + 1}:${text}`, role: i ? 'assistant' : 'user', createdBy: i ? 'agent' : by, runId: `run-${turn + 1}`, createdAt: at, updatedAt: at };
+      if (i === says.length) tools.set(message.id, used);
+      return message;
+    }));
+    const runs = turns.map(({ status = 'completed' }, turn) => ({ id: `run-${turn + 1}`, status, userMessageId: `${turn + 1}:begins` }));
+    return inSight(messages, runs, tools, watched).messages.map(({ id }) => id).join(' ');
+  };
+  const long = { says: ['asks', 'adds'], tools: 80 };
+  const longer = { says: ['asks', 'adds'], tools: 520 };
+  const fourteen = (by: 'user' | 'agent'): Turn[] => Array.from({ length: 14 }, (_, turn) => ({ by: turn ? by : 'user', says: ['steps', 'ends'] }));
+  const whole = (from: number) => Array.from({ length: 15 - from }, (_, i) => ['begins', 'steps', 'ends'].map((text) => `${from + i}:${text}`).join(' ')).join(' ');
+
+  it.each<[string, Turn[], { once: string; watched: string }]>([
+    ['80 tools after the last word, while the turn runs', [{ ...long, status: 'running' }],
+      { once: '1:begins 1:adds', watched: '1:begins 1:asks 1:adds' }],
+    ['a message that waits for the end of that', [{ ...long, status: 'running' }, { says: [], status: 'queued' }],
+      { once: '1:begins 1:adds 2:begins', watched: '1:begins 1:asks 1:adds 2:begins' }],
+    ['the turn of that message is over too', [long, { says: ['answers'] }],
+      { once: '2:begins 2:answers 1:begins 1:adds', watched: '1:begins 1:asks 1:adds 2:begins 2:answers' }],
+    ['520 tools, while the turn runs', [{ ...longer, status: 'running' }], { once: '1:begins 1:adds', watched: '1:begins 1:asks 1:adds' }],
+    ['520 tools, once it is over', [longer], { once: '1:begins 1:adds', watched: '' }],
+    ['fourteen short turns, all but the first started by another agent', fourteen('agent'), { once: whole(1), watched: whole(1) }],
+    ['fourteen short turns that a person started', fourteen('user'),
+      { once: `${[1, 2, 3, 4].map((turn) => `${turn}:begins ${turn}:ends`).join(' ')} ${whole(5)}`, watched: whole(5) }],
+  ])('%s', (_what, turns, { once, watched }) => {
+    expect([sends(turns, false), sends(turns, true)]).toEqual([once, watched]);
+  });
 });
 
 describe('The stand-in sends nothing that T3 never sends', () => {

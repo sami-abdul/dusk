@@ -464,9 +464,7 @@ export function normalizeProviderCatalogPayload(res: unknown): ProviderCatalogEn
   return out;
 }
 
-/**
- * PR #11 API extensions. Merge into `web/src/lib/api.ts` (see INTEGRATION.md).
- */
+/** What the app asks the server about plans, T3's own questions and background tidying. */
 export const pr11Api = {
   /** Fetches and normalizes the dynamic T3 provider + model + effort option catalog. */
   getProviderCatalog: async (): Promise<ProviderCatalogEntry[]> => {
