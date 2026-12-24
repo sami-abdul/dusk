@@ -154,7 +154,7 @@ With more than one machine, the import step SHALL list each one with its name an
 A part of setup that scrolls SHALL end with the last thing a person can see in it. Text that only a screen reader reads SHALL scroll with the part it stands in, and SHALL NOT make anything around that part scroll.
 
 #### Scenario: Text for screen readers at the end of a long card
-- **WHEN** a step's card holds more than fits, with text for screen readers at its end, and the person turns the wheel over the card's title
+- **WHEN** setup shows two columns, only the middle of a step's card scrolls, text for screen readers stands at its end, and the person turns the wheel over the card's title
 - **THEN** nothing moves, and over the middle of the card the wheel scrolls up to its last line
 
 ## MODIFIED Requirements
