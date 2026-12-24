@@ -28,7 +28,7 @@ function wordsFor(scan: ScanState): Words {
   }
   if (userThreads === 0) {
     return nothing(machines.every(({ state }) => state === 'read')
-      ? `You have no open threads in T3. ${BRAND.name} picks up new ones by itself.`
+      ? `T3 has no open threads to import. ${BRAND.name} picks up new ones by itself.`
       : 'No threads came in. The card says why.');
   }
   const what = !buriedAsks

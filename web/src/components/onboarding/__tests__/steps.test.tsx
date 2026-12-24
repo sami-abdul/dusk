@@ -173,8 +173,12 @@ describe('screen 3: import preview', () => {
 
   it('says that there is nothing to import yet, and why, while no thread is there', async () => {
     const machines = (...states: ScanMachineState[]) => states.map((state, i) => ({ ...laptop, id: `env-${i}`, threads: 0, state }));
-    expect(words(await markup(scanned({ totals: nothing, machines: machines('read', 'read') }))))
-      .toEqual(['Nothing to import yet', `You have no open threads in T3. ${BRAND.name} picks up new ones by itself.`, 'Continue']);
+    // Also true when there are open threads, and the settings skip them all.
+    for (const totals of [nothing, { ...nothing, excluded: { ...nothing.excluded, filtered: 3, total: 3 } }]) {
+      const html = await markup(scanned({ totals, machines: machines('read', 'read') }));
+      expect(words(html)).toEqual(['Nothing to import yet', `T3 has no open threads to import. ${BRAND.name} picks up new ones by itself.`, 'Continue']);
+      expect(html).not.toMatch(/no open threads(?! to import)/i);
+    }
     for (const state of ['off', 'signed_out', 'offline'] as const) {
       expect(words(await markup(scanned({ totals: nothing, machines: machines('read', state) }))), state)
         .toEqual(['Nothing to import yet', 'No threads came in. The card says why.', 'Continue']);

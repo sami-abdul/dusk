@@ -273,7 +273,7 @@ export class OnboardingScanner {
         ask && assistant && assistant > ask && (!user || user < ask)).length;
     }
     const active = count('active');
-    const notes = buriedAsks !== null && rows.rows.length >= MAX_ROWS && active > MAX_ROWS
+    const notes = buriedAsks && rows.rows.length >= MAX_ROWS && active > MAX_ROWS
       ? [`Asks are counted in the ${MAX_ROWS.toLocaleString('en-US')} most recent threads.`]
       : [];
 

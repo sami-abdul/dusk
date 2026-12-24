@@ -9,7 +9,7 @@ In a first run, the connect screen's main button SHALL connect this device when 
 
 #### Scenario: Connected T3 with no threads
 - **WHEN** this device is paired and T3 has no threads
-- **THEN** the import preview says that the operator has no open threads in T3, lists this device, and shows no sample
+- **THEN** the import preview says that T3 has no open threads to import, lists this device, and shows no sample
 
 #### Scenario: Pairing fails, then T3 starts
 - **WHEN** pairing this device fails because T3 is stopped, and the operator starts T3 and presses Try again

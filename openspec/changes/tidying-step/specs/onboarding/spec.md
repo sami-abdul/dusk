@@ -160,9 +160,10 @@ The import step SHALL show how many threads the person started in T3 and SHALL a
 #### Scenario: Window left open across an update
 - **WHEN** a window that an earlier build served saves new quiet hours together with a renamed workspace
 - **THEN** the quiet hours are saved and the workspace is dropped
+- **AND** that window takes the answer, so it saves its next choice, reads the threads again and finishes setup
 
 ### Requirement: Import Says Which Asks Are Easy To Miss
-When open asks have newer messages after them, the import step SHALL say how many, that this makes them easy to miss, and that Dusk brings them back. It SHALL show no such number when there are none and when nobody could count them. Setup SHALL NOT call such an ask buried.
+When open asks have newer messages after them, the import step SHALL say how many, that this makes them easy to miss, and that Dusk brings them back. It SHALL show no such number when there are none and when nobody could count them. When the number covers only the most recent threads, one line SHALL say so, and no such line SHALL stand without the number. Setup SHALL NOT call such an ask buried.
 
 #### Scenario: Three asks
 - **WHEN** an agent went on after three asks that the person has not answered
@@ -201,8 +202,9 @@ Screen 1 SHALL explain under its title that Dusk reads the operator's T3 threads
 - **THEN** the title says there is nothing to import yet, the text says to connect T3 on step 2, the numbers are marked as a sample, and the button reads Continue
 
 #### Scenario: T3 without open threads
-- **WHEN** T3 is connected and has no threads yet, or every thread there is settled or was started by an agent
-- **THEN** the title says there is nothing to import yet, and the text says that the person has no open threads in T3 and that Dusk picks up new ones by itself
+- **WHEN** T3 is connected and has no threads yet, or every thread there is settled, was started by an agent or is one that the settings skip
+- **THEN** the title says there is nothing to import yet, and the text says that T3 has no open threads to import and that Dusk picks up new ones by itself
+- **AND** nothing on the step says that the person has no open threads, since the skipped ones may be open
 
 ### Requirement: Every Subscription With Its Logo
 The tidying step SHALL list every subscription that can run tidying, with no fold, each with its provider's own logo when Dusk has one, and SHALL NOT pick one for the person.

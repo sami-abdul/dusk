@@ -31,7 +31,7 @@ export function waitsForThreads({ status, result, waited }: ScanState, ownOnly =
  */
 export function machineText({ state, threads }: ScanMachine, waited = false): string {
   const none: Record<ScanMachineState, string> = {
-    read: 'No open threads', sending: waited ? 'Threads not here yet' : 'Still sending its threads', offline: 'Offline',
+    read: 'No threads to import', sending: waited ? 'Threads not here yet' : 'Still sending its threads', offline: 'Offline',
     signed_out: 'Needs connecting again', off: 'Turned off',
   };
   if (threads === 0) return none[state];

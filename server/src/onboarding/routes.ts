@@ -137,7 +137,12 @@ export function registerOnboardingRoutes(app: FastifyInstance, deps: OnboardingR
   const pairIssuedAt: number[] = [];
   const redeemAttemptsAt: number[] = [];
 
-  const dto = (record: OnboardingRecord) => toStateDto(record, environment());
+  // An earlier build's page takes no answer without a list of workspaces, here and in the scan below.
+  // It would then keep an old version, and every later save and the finish would be refused.
+  const dto = (record: OnboardingRecord) => {
+    const state = toStateDto(record, environment());
+    return { ...state, preferences: { ...state.preferences, workspaceOverrides: [] } };
+  };
 
   app.get('/api/onboarding/state', async (_req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
@@ -159,7 +164,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, deps: OnboardingR
   app.post('/api/onboarding/scan-preview', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const preview = await deps.scanner.preview(scanPreviewRequestSchema.parse(withoutRetired(req.body)));
-    return { ok: true, preview };
+    return { ok: true, preview: { ...preview, clusters: [] } };
   });
 
   app.post('/api/onboarding/complete', async (req, reply) => {

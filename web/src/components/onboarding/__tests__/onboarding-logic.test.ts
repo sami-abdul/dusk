@@ -39,7 +39,7 @@ describe('the machines of a scan', () => {
 
   it('says how many threads came from a machine, or why there are none', () => {
     expect(SCAN_MACHINE_STATES.map((state) => machineText(machine('Studio', state)))).toEqual([
-      'No open threads', 'Still sending its threads', 'Offline', 'Needs connecting again', 'Turned off',
+      'No threads to import', 'Still sending its threads', 'Offline', 'Needs connecting again', 'Turned off',
     ]);
     expect(SCAN_MACHINE_STATES.map((state) => machineText(machine('Studio', state, 12)))).toEqual([
       '12 threads', '12 threads so far', '12 threads, offline now', '12 threads, needs connecting again', '12 threads, turned off now',
@@ -47,7 +47,7 @@ describe('the machines of a scan', () => {
     expect(machineText(machine('Studio', 'read', 1))).toBe('1 thread');
     // Nobody looks any more, so nothing says that the threads are coming in.
     expect(SCAN_MACHINE_STATES.map((state) => machineText(machine('Studio', state), true))).toEqual([
-      'No open threads', 'Threads not here yet', 'Offline', 'Needs connecting again', 'Turned off',
+      'No threads to import', 'Threads not here yet', 'Offline', 'Needs connecting again', 'Turned off',
     ]);
     expect(machineText(machine('Studio', 'sending', 12), true)).toBe('12 threads, not all here yet');
   });

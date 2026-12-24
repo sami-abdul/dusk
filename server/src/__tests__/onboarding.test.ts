@@ -674,9 +674,10 @@ describe('onboarding scan preview', () => {
   });
 
   it.each([
-    ['says so when it counts the asks in the most recent threads only', true, ['Asks are counted in the 1,000 most recent threads.']],
-    ['says nothing of the kind when nobody could count them', false, []],
-  ] as const)('with more threads than it reads, %s', async (_label, messages, notes) => {
+    ['says that the number of asks is from the most recent threads only', 1, ['Asks are counted in the 1,000 most recent threads.']],
+    ['says nothing about counting when there is no ask to show', 0, []],
+    ['says nothing about counting when nobody could count', null, []],
+  ] as const)('with more threads than it reads, %s', async (_label, asks, notes) => {
     const scanner = new OnboardingScanner({
       config: testConfig(),
       store: emptyStore,
@@ -684,13 +685,14 @@ describe('onboarding scan preview', () => {
       now: () => NOW,
       runSql: async <T>(query: string) => {
         if (query.includes('GROUP BY bucket')) return { rows: [{ bucket: 'active', n: 1200 }] as T[], error: null };
-        if (!messages && query.includes('orchestration_v2_projection_messages')) return { rows: [] as T[], error: 'no such table' };
-        return { rows: Array.from({ length: 1000 }, (_, n) => ({ thread_id: 't' + n, title: 'Thread ' + n })) as T[], error: null };
+        if (asks === null && query.includes('orchestration_v2_projection_messages')) return { rows: [] as T[], error: 'no such table' };
+        const ask = { last_ask_at: '2026-12-19T08:00:00.000Z', last_assistant_at: '2026-12-19T09:00:00.000Z', last_user_at: null };
+        return { rows: Array.from({ length: 1000 }, (_, n) => ({ thread_id: 't' + n, title: 'Thread ' + n, ...(n < (asks ?? 0) ? ask : {}) })) as T[], error: null };
       },
     });
     const preview = await scanner.preview();
     // Every thread is in the number, also the ones that were not read one by one.
-    expect(preview.totals).toMatchObject({ userThreads: 1200, buriedAsks: messages ? 0 : null });
+    expect(preview.totals).toMatchObject({ userThreads: 1200, buriedAsks: asks });
     expect(preview.notes).toEqual(notes);
   });
 
@@ -1495,14 +1497,22 @@ describe('onboarding API', () => {
   it('saves the other choices of a window that an earlier build left open, which still sends its workspaces and tools', async () => {
     server = await start();
     const retired = { workspaceOverrides: [{ clusterId: 'ws:a', label: 'Alpha' }], connectorIntents: { oauth: ['github'] } };
-    expect((await inject('POST', '/api/onboarding/scan-preview', { ...retired, refresh: true })).statusCode).toBe(200);
+    const scan = await inject('POST', '/api/onboarding/scan-preview', { ...retired, refresh: true });
+    expect(scan.statusCode).toBe(200);
+    // That page refuses an answer without these lists, and would then save with an old version.
+    expect(scan.json().preview.clusters).toEqual([]);
     const saved = await inject('PATCH', '/api/onboarding/state', { ...retired, currentStep: 3, quietHours: { start: '23:15' }, expectedVersion: 0 });
     expect(saved.statusCode).toBe(200);
     expect(saved.json().state).toMatchObject({ currentStep: 3, preferences: { quietHours: { start: '23:15' } } });
-    expect(saved.json().state.preferences).not.toHaveProperty('workspaceOverrides');
+    expect(saved.json().state.preferences.workspaceOverrides).toEqual([]);
+    const refused = await inject('PATCH', '/api/onboarding/state', { ...retired, currentStep: 4, expectedVersion: 0 });
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json().state).toMatchObject({ version: 1, preferences: { workspaceOverrides: [] } });
     const done = await inject('POST', '/api/onboarding/complete', { preferences: { ...retired, alerts: { urgentFailures: false } }, expectedVersion: 1 });
     expect(done.statusCode).toBe(200);
-    expect(done.json().state).toMatchObject({ status: 'completed', committedPreferences: { quietHours: { start: '23:15' }, alerts: { urgentFailures: false } } });
+    expect(done.json().state).toMatchObject({
+      status: 'completed', preferences: { workspaceOverrides: [] }, committedPreferences: { quietHours: { start: '23:15' }, alerts: { urgentFailures: false } },
+    });
     // Anything else setup does not know is still refused.
     expect((await inject('PATCH', '/api/onboarding/state', { unknownField: true, expectedVersion: 2 })).statusCode).toBe(400);
   });
