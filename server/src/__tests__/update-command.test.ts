@@ -398,7 +398,8 @@ describe('Updating in a terminal', () => {
     fs.writeFileSync(path.join(folder, 'data/running.json'), JSON.stringify({ pid: process.pid, parent: process.pid, url: `http://127.0.0.1:${product.port}` }));
 
     const updated = await product.run(folder, 'update', '--yes');
-    expect(updated).toMatchObject({ code: 0, out: expect.stringContaining(`Start it with: ${line(folder, 'start.sh')}\n`) });
+    // This computer can keep no login service, so none is offered.
+    expect(updated).toMatchObject({ code: 0, out: expect.stringContaining(`Start it with: ${line(folder, 'start.sh')}\nYour inbox and settings`) });
     expect(await product.answers()).toBe(false);
     expect(product.used(folder)).toEqual([1]);
   });
