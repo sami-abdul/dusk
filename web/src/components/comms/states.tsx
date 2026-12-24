@@ -1,7 +1,8 @@
 import { BRAND, toolState, type ConnectorSetupResponse, type ToolState } from '@dusk/shared';
 import type { WhatsAppStatusResponse } from '@dusk/shared/whatsapp';
-import { useEffect, useState, type ReactNode } from 'react';
-import { AlertCircle, Archive, CheckCheck, MessagesSquare, PencilLine, Plug, RefreshCw, type LucideIcon } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { AlertCircle, Archive, CheckCheck, MessagesSquare, PencilLine, Plug, RefreshCw } from 'lucide-react';
+import { CenterState as State } from '@/components/center-state';
 import { listWords } from '@/components/connectors/tool-words';
 import { rowWords } from '@/components/whatsapp/whatsapp-words';
 import { useAgainWhenBack } from '@/lib/away';
@@ -9,34 +10,6 @@ import type { LostConversation, LostReason, PeopleTab } from '@/lib/comms-people
 import { connectorsApi } from '@/lib/connectors-api';
 import { whatsappApi } from '@/lib/whatsapp-api';
 import { Button } from './controls';
-
-const PLATE = {
-  ok: 'bg-[var(--ok-soft)] text-[var(--ok-ink)]',
-  care: 'bg-[var(--u-high-soft)] text-[var(--u-high-ink)]',
-  quiet: 'bg-[var(--surface-subtle)] text-[var(--ink-secondary)]',
-} as const;
-
-/** One state in the middle of an area: what is so, why, and what to press next. */
-function State({ icon: Icon, tone, title, line, children, ...props }: {
-  icon: LucideIcon;
-  tone: keyof typeof PLATE;
-  title: string;
-  line: string;
-  children?: ReactNode;
-} & { [key: `data-${string}`]: string | undefined }) {
-  return (
-    <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-10 text-center" {...props}>
-      <div className={`mb-4 flex size-11 shrink-0 items-center justify-center rounded-2xl ${PLATE[tone]}`}>
-        <Icon className="size-5" aria-hidden />
-      </div>
-      <h2 className="max-w-md text-[19px] leading-[26px] text-balance text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
-        {title}
-      </h2>
-      <p className="mt-1 max-w-sm text-[13px] leading-[19px] text-pretty text-[var(--ink-secondary)]">{line}</p>
-      {children && <div className="mt-5 flex flex-wrap items-center justify-center gap-2">{children}</div>}
-    </div>
-  );
-}
 
 /** The tools that bring messages, by their IDs in the list of tools. WhatsApp answers for itself. */
 const BRINGS_MESSAGES: ReadonlySet<string> = new Set(['slack', 'missive', 'outlook-zoho']);
