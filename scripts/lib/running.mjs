@@ -241,6 +241,8 @@ export async function quit(p, runner) {
   if (runner.kind === 'terminal') process.kill(runner.parent, 'SIGTERM');
   else await keepRunning(p.root, 'uninstall', runner.name);
   if (!(await until(async () => !(await inboxInUse(p)), WAIT))) throw new Error(`${APP} was told to stop, and a program still has its inbox open.`);
+  // What runs in the terminal ends a moment after the server, and until then it counts as able to start it.
+  if (runner.kind === 'terminal') await until(() => !isAlive(runner.parent), WAIT);
 }
 
 /** Starts the server the way it ran. The terminal it ran in goes on with it. */
