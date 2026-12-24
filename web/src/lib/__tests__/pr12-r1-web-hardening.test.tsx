@@ -3530,7 +3530,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
 
     // 4. A new thread through the `t3` command: the first request omits confirmNotDelivered, a further try sets it
     const start = {
-      id: 'ws-cnd-1', scope: 'all', project: 'Alpha', machine: null, running: true,
+      id: 'ws-cnd-1', scope: 'all', project: 'Alpha', machine: null, running: true, inWorktree: false,
       form: { ...EMPTY_FORM, projectId: 'proj-alpha', message: 'Audit rollout' },
     };
     expect(startRequest(start).confirmNotDelivered).toBeUndefined();
