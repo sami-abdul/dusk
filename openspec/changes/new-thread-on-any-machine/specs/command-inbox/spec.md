@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Direct New Workstream Launcher
-"Start a new thread" in the command palette SHALL open a window that asks for the machine, the project, the plan and the first message, and starts one T3 thread on that machine. The live state SHALL name the projects a thread can start in: those that T3 lists on each connected machine that takes replies, and those of the history reader for this computer while its T3 is not connected. Archived and excluded projects and those of a hidden workspace SHALL be left out, and no folder of a project SHALL reach the page. The machine SHALL be asked for only when more than one is known. A machine that cannot take a thread now SHALL be named with its reason, and not be offered.
+"Start a new thread" in the command palette SHALL open a window that asks for the machine, the project, the plan and the first message, and starts one T3 thread on that machine. The live state SHALL name the projects a thread can start in: those that T3 lists on each connected machine that takes replies, and those of the history reader for this computer while its T3 is not connected. Archived and excluded projects and those of a hidden workspace SHALL be left out, and no folder SHALL reach the page, also not in T3's own words about a start that failed. The machine SHALL be asked for only when more than one is known. A machine that cannot take a thread now SHALL be named with its reason, and not be offered.
 
 The command SHALL stand in the palette while a project is listed, while a machine is in Connections, and while the window holds a text or a start whose outcome is not known. Its second line SHALL say which of these it leads to.
 

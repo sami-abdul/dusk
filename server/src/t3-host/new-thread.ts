@@ -175,8 +175,3 @@ export function refusalOf(said: string, { worktree, branch }: Pick<NewThread, 'w
 /** Why T3 on a machine made no thread, or null when it gave no reason that is known here. Then it may have made one. */
 export const whyNotStarted = (said: string | undefined, asked: NewThread, project: string, machine: string): string | null =>
   refusalOf(said ?? '', asked, `${project} on ${machine}`);
-
-/** What the `t3` command said, without the folders it names, which hold the person's name. */
-export const withoutFolders = (said: string): string => said
-  .replace(/ ?\((?:~|[A-Za-z]:)?[\\/][^)]*\)/g, '')
-  .replace(/(^|[\s("'`=:])(?:~|[A-Za-z]:)?[\\/](?![\s/])[^\s"'`)]*[^\s"'`).,;:]/g, '$1…');

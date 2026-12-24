@@ -3,7 +3,7 @@ import { T3_ASKS } from './t3-host/adapter.js';
 import { REWORDED } from './t3-host/asks.js';
 import { scoped, whyClosed } from './t3-host/linked-cards.js';
 import { closedByThread, linkedSource, type LinkedSource } from './t3-host/linked-source.js';
-import { refusalOf, withoutFolders, type NewThread } from './t3-host/new-thread.js';
+import { refusalOf, type NewThread } from './t3-host/new-thread.js';
 import type { T3ProviderLimits } from './t3-host/provider-limits.js';
 import { replyIds, startIds, type ReplyIds } from './t3-host/reply-ids.js';
 import { HostError, textHash, UnknownOutcome } from './t3-host/types.js';
@@ -4081,8 +4081,7 @@ export async function createApp(opts?: {
       return reply
         .code(res.timedOut ? 504 : 502)
         .send({
-          // What this app says itself before a start may name the command that is missing.
-          error: refusal ?? ((res.failedBeforeDelivery ? res.stderr : withoutFolders(res.stderr)) || 'T3 did not say which thread it started.'),
+          error: refusal ?? (res.stderr || 'T3 did not say which thread it started.'),
           ...(preDelivery ? { dispatchFailedBeforeDelivery: true } : {}),
         });
     }

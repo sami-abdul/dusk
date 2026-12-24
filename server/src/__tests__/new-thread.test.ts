@@ -7,8 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SIGNED_OUT } from '../access/asker.js';
 import { SignIns } from '../access/sign-ins.js';
 import type { Asked } from '../access/where-from.js';
+import { withoutFolders } from '../actions/t3-dispatch.js';
+import { T3_COMMAND_MISSING } from '../adapters/t3-install.js';
 import { createApp } from '../index.js';
-import { freedomFor, launchOf, listedProject, planFor, setupOf, whyNotStarted, withoutFolders, type NewThread } from '../t3-host/new-thread.js';
+import { freedomFor, launchOf, listedProject, planFor, setupOf, whyNotStarted, type NewThread } from '../t3-host/new-thread.js';
 import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
 import { startIds } from '../t3-host/reply-ids.js';
 import { RpcClient } from '../t3-host/rpc-client.js';
@@ -124,12 +126,14 @@ describe('What goes to T3', () => {
     const tree: NewThread = { ...asked, worktree: 'spring', branch: 'winter' };
     const why = (said: string | undefined) => whyNotStarted(said, tree, 'Garden shop', 'Studio');
     const all = [
-      why(`Base ref "spring" does not resolve to a commit in ${where}.`),
-      why('Branch "winter" already exists in project "Garden shop".'), why('Branch "winter" cannot be created in project "Garden shop": branch "winter/sale" exists.'),
-      why(`Project ${where.slice(8)} is not a Git repository.`), why(`Git cannot use the repository of ${where}, so it cannot get a worktree.`),
-      why('Provider instance "work" is disabled for project 7bf77761-4f59-4789-94d3-76f28e391eb4.'), why('Failed to launch thread'), why(undefined),
+      `Base ref "spring" does not resolve to a commit in ${where}.`,
+      'Branch "winter" already exists in project "Garden shop".', 'Branch "winter" cannot be created in project "Garden shop": branch "winter/sale" exists.',
+      `Project ${where.slice(8)} is not a Git repository.`, `Git cannot use the repository of ${where}, so it cannot get a worktree.`,
+      'Provider instance "work" is disabled for project 7bf77761-4f59-4789-94d3-76f28e391eb4.', 'Failed to launch thread', undefined,
     ];
-    expect(all).toEqual([
+    // What the `t3` command says of the same comes without the folder.
+    for (const said of all) expect(why(said && withoutFolders(said))).toBe(why(said));
+    expect(all.map(why)).toEqual([
       'Garden shop on Studio has no branch or commit “spring”. Pick another one to start from.',
       'Garden shop on Studio already has a branch “winter”. Pick another name.',
       'Garden shop on Studio has a branch that “winter” cannot stand beside. Pick another name.',
@@ -155,9 +159,13 @@ describe('What goes to T3', () => {
   });
 
   it.each([
-    ['Could not open /home/dana/code/garden-shop.', 'Could not open ….'],
-    ['No commit in project "Garden shop" (/home/dana/my code/shop). Pass another.', 'No commit in project "Garden shop". Pass another.'],
-    ['Bad folder: C:\\Users\\dana\\shop', 'Bad folder: …'], ['See https://example.com/help or start and/or stop.', 'See https://example.com/help or start and/or stop.'],
+    // Nobody can tell where a folder with spaces ends when nothing stands around it.
+    ['Could not open /home/dana/my code/garden shop.\nTry again.', 'Could not open …\nTry again.'],
+    ['Bad folder: C:\\Users\\dana\\my shop', 'Bad folder: …'], ['cwd=~/my shop', 'cwd=…'], ['Reads file:///home/dana/my shop now.', 'Reads …'],
+    // Quotes and brackets say where it ends.
+    ['No commit in project "Garden shop" (/home/dana/my code (old)/shop). Pass another.', 'No commit in project "Garden shop". Pass another.'],
+    ['Copied "/home/dana/a b" over, but \'/home/dana/o\'brien/my shop\' stays.', 'Copied "…" over, but \'…\' stays.'],
+    ['See https://example.com/help or start and/or stop.', 'See https://example.com/help or start and/or stop.'],
   ])('leaves the folders out of what the t3 command says: %s', (said, shown) => {
     expect(withoutFolders(said)).toBe(shown);
   });
@@ -427,7 +435,7 @@ describe('A start through the t3 command of this computer', () => {
       // Nothing but a start reads what it is given.
       t3CliBin: script('t3', `[ "$1 $2" = 'thread start' ] || exit 1\ncat > /dev/null; echo started >> ${ran}\n${command}`),
     });
-    return { ...inbox, starts: () => (existsSync(ran) ? readFileSync(ran, 'utf8').trim().split('\n').length : 0),
+    return { ...inbox, cli: path.join(root, 't3'), starts: () => (existsSync(ran) ? readFileSync(ran, 'utf8').trim().split('\n').length : 0),
       send: (body: object, press: string) => inbox.start({ environmentId: undefined, ...body }, press) };
   }
 
@@ -451,6 +459,14 @@ describe('A start through the t3 command of this computer', () => {
     expect(await inbox.send({}, press)).toEqual({ status: 502, error: 'Something new went wrong.' });
     expect((await inbox.send({}, press)).status).toBe(409);
     expect(inbox.starts()).toBe(1);
+  });
+
+  it('names no folder, whether T3 cannot be reached or the command is not there', async () => {
+    const inbox = await alone(`echo 'connect ENOENT /home/dana/.t3/userdata/server.sock' >&2; exit 1`);
+    const press = randomUUID();
+    expect(await inbox.send({}, press)).toEqual({ status: 502, error: 'connect ENOENT …', dispatchFailedBeforeDelivery: true });
+    rmSync(inbox.cli);
+    expect(await inbox.send({}, press)).toEqual({ status: 502, error: T3_COMMAND_MISSING, dispatchFailedBeforeDelivery: true });
   });
 
   /** Dusk with the T3 of this computer connected, until its pairing `goes`. Then the same projects come from the history. */
