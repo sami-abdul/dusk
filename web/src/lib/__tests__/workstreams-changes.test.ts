@@ -131,6 +131,8 @@ describe('a repository or project that goes somewhere else', () => {
     expect(sent(north, ['shop web', 'Shop web 2'])).toEqual(['web', { newName: 'Shop web 3', groupId: 'north' }]);
     expect(sent({ id: NEW_GROUP, name: 'Fern & Field' }, [], part)).toEqual(['platform:shop', { newName: 'Shop', newGroup: 'Fern & Field' }]);
     expect(made.mock.calls).toEqual([['new'], ['new'], ['new']]);
+    // Only a repository has its owner in its name
+    expect(sent(north, [], place('apps', 'Web/Android app', { kind: 'linear' }))).toEqual(['apps', { newName: 'Web/Android app', groupId: 'north' }]);
   });
 });
 

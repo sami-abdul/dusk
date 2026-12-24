@@ -27,7 +27,16 @@ export function useWorkDrag(acts: WorkDragActs, under: RefObject<HTMLElement | n
   const latest = useRef(acts);
   latest.current = acts;
   const stop = useRef(() => {});
-  useEffect(() => () => stop.current(), []);
+  /** A finger that rests on a line gets a menu and drags nothing, also on a computer with a mouse. */
+  const finger = useRef(false);
+  useEffect(() => {
+    const onDown = ({ pointerType }: PointerEvent) => { finger.current = pointerType === 'touch'; };
+    document.addEventListener('pointerdown', onDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true);
+      stop.current();
+    };
+  }, []);
 
   return useCallback((event) => {
     const page = event.currentTarget;
@@ -36,6 +45,10 @@ export function useWorkDrag(acts: WorkDragActs, under: RefObject<HTMLElement | n
     // A link inside a row is dragged by itself, as anywhere else
     const line = place ?? (from?.matches('.work-row') ? from.closest<HTMLElement>('[data-work-row]') : null);
     if (!line) return;
+    if (finger.current) {
+      event.preventDefault();
+      return;
+    }
     const what: Dragged = place ? { kind: 'place', id: place.dataset.workPlaceLine! } : { kind: 'work', id: line.dataset.workRow! };
     const name = latest.current.nameOf(what);
     if (!name) return;
