@@ -36,6 +36,7 @@ export default async function run(report, { repo, out, home, temp }) {
   const shot = (name) => page.screenshot({ quality: 80, path: path.join(out, `${name}.jpg`) });
   const service = await claudeService((words) => {
     if (words.includes('resolvedIds')) return { resolvedIds: words.match(/comm_wamac_[0-9a-f]+/g) ?? [] };
+    if (words.includes('waitingOnYou')) return { summary: 'They ask about the opening hours.', waitingOnYou: [], waitingOnThem: [], needNothing: [] };
     return words.includes('older asks') ? { duplicates: [] } : { alerts: [] };
   });
   const asked = () => service.asked.filter((one) => one.words.includes(OURS));
@@ -96,20 +97,23 @@ export default async function run(report, { repo, out, home, temp }) {
     return `${settings.provider}, ${settings.model}, effort ${settings.effort}\n${step.words}`;
   }, { needs: [runs, listed] });
 
-  /** Presses "Run all now" in Settings and waits for the end. Returns what each task did. */
+  /** Presses "Run all now" in Settings and waits until every task has done its work. Returns what each did. */
   const tidy = async (name) => {
     const from = new Date().toISOString();
+    const wanted = (await api('/api/automation/settings')).settings.tasks.filter((one) => one.enabled).map((one) => one.label);
     await page.goto(`${BASE}/?view=settings`, { waitUntil: 'domcontentloaded' });
     await page.getByRole('button', { name: 'Run all now' }).click({ timeout: 20_000 });
     let done = [];
-    for (let i = 0; i < 180 && done.length < 3; i++) {
+    for (let i = 0; i < 240 && done.length < wanted.length; i++) {
       await sleep(1000);
       const { settings } = await api('/api/automation/settings');
       done = settings.recentRuns.filter((one) => one.startedAt >= from && one.finishedAt);
     }
     await page.waitForTimeout(1500);
     await shot(name);
-    return done.map((one) => `${one.taskLabel}: ${one.status}. ${one.summary}${one.error ? ` ${one.error}` : ''} (${one.provider || 'no plan'}, ${(one.durationMs / 1000).toFixed(1)} s)`).join('\n');
+    const did = done.map((one) => `${one.taskLabel}: ${one.status}. ${one.summary}${one.error ? ` ${one.error}` : ''} (${one.provider || 'no plan'}, ${(one.durationMs / 1000).toFixed(1)} s)`).join('\n');
+    check(wanted.length > 0 && done.length === wanted.length && done.every((one) => one.status === 'ok'), `It should have done these: ${wanted.join(', ')}. It did:\n${did || 'nothing'}`);
+    return did;
   };
 
   await report.point('With nothing to tidy, the plan is left alone', async () => {
@@ -141,7 +145,7 @@ export default async function run(report, { repo, out, home, temp }) {
     const did = await tidy('4-tidied');
     const now = await chats();
     const sent = asked().slice(before);
-    const about = sent.filter((one) => one.words.includes('comm_wamac_'));
+    const about = sent.filter((one) => one.words.includes('resolvedIds'));
     const story = `${did}\nIn Comms: ${JSON.stringify(now)}\n${sent.map((one) => `asked ${one.model} with "${one.signIn}": ${one.words.slice(one.words.indexOf(OURS), one.words.indexOf(OURS) + 900)}`).join('\n') || 'Claude was not asked.'}`;
     check(about.length === 1 && about[0].signIn === 'Bearer made-up-access-pro', story);
     check(!about[0].words.includes(OPEN.question), `The question that nobody answered was sent too.\n${story}`);

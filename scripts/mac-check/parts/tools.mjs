@@ -6,12 +6,13 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { APP } from '../../lib/product.mjs';
-import { api, BASE, buildApp, INSTALL, job, listener, UNINSTALL, waitFor } from '../lib/app.mjs';
+import { api, BASE, buildApp, INSTALL, job, UNINSTALL, waitFor } from '../lib/app.mjs';
 import { goToStep, installBrowsers, openPage } from '../lib/browsers.mjs';
+import { said, takeAway } from '../lib/commands.mjs';
 import { fromLaunchd } from '../lib/launchd.mjs';
 import { installApp, openApp } from '../lib/mac-apps.mjs';
 import { BREW, BREW_PROFILE, installNodeFromItsSite } from '../lib/node.mjs';
-import { check } from '../lib/report.mjs';
+import { check, Skip } from '../lib/report.mjs';
 import { lookAtScreen } from '../lib/screen.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 
@@ -28,7 +29,6 @@ export default async function run(report, { repo, out, home, temp }) {
     await terminal.run(`cd ${JSON.stringify(folder)}`);
     return terminal;
   };
-  const said = ({ status, output }) => `${output}\nended with ${status}`;
   const tidy = (text) => text.replaceAll(home, '~');
   /** What the scan in setup finds, as its page gets it: the places it looked at, and the apps that use each tool. */
   const found = async () => {
@@ -46,8 +46,7 @@ export default async function run(report, { repo, out, home, temp }) {
 
   await report.point(`A built copy of ${APP}`, async () => {
     await installNodeFromItsSite(temp);
-    const left = listener();
-    if (left) process.kill(left, 'SIGKILL');
+    await takeAway(home);
     buildApp({ repo, folder, temp });
     fs.rmSync(path.join(folder, 'data'), { recursive: true, force: true });
   });
@@ -160,6 +159,7 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: 'The GitHub CLI from Homebrew, and a new window with Homebrew in it' });
 
   await report.point('Homebrew came after the service: is the GitHub CLI found', async () => {
+    if (BREW === '/usr/local') throw new Skip("On an Intel Mac Homebrew's folder is on the PATH of every window, so nothing in it comes too late.");
     fs.rmSync(zprofile);
     const window = await openWindow('before-homebrew');
     // A Mac on which nothing puts Homebrew's folder on the PATH yet.

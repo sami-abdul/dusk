@@ -8,6 +8,7 @@ import { ADDRESS, api, BASE, buildApp, INSTALL, UNINSTALL, waitFor } from '../li
 import { answerCard, goToStep, installBrowsers, openPage, walkScreens, walkSetup } from '../lib/browsers.mjs';
 import { cardOf, cards, machine, machineIs, thisMac } from '../lib/inbox.mjs';
 import { check } from '../lib/report.mjs';
+import { lookAtScreen } from '../lib/screen.mjs';
 import { installT3App, T3OnMac } from '../lib/t3-mac.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 
@@ -16,7 +17,7 @@ export const title = `${APP} with the real T3 for Mac`;
 export default async function run(report, { repo, out, home, temp }) {
   const folder = path.join(home, 'dusk');
   const START = 'node server/dist/start.js';
-  const picture = (name) => spawnSync('screencapture', ['-x', '-t', 'jpg', path.join(out, `${name}.jpg`)]);
+  const picture = (name) => lookAtScreen(path.join(out, `${name}.jpg`), { temp });
   const tidy = (text) => text.replaceAll(home, '~');
 
   let terminal;

@@ -36,9 +36,9 @@ export class SecondT3 extends T3Server {
   prepare() {
     // `t3 environment link` connects by itself, so the command needs the authority as T3's app does.
     process.env.NODE_EXTRA_CA_CERTS = this.authority;
+    fs.mkdirSync(this.folder, { recursive: true });
     if (fs.existsSync(path.join(this.tls, 'cert.pem'))) return;
     fs.mkdirSync(this.tls, { recursive: true });
-    fs.mkdirSync(this.folder, { recursive: true });
     const openssl = (...args) => execFileSync('/usr/bin/openssl', args, { cwd: this.tls, stdio: 'pipe' });
     fs.writeFileSync(path.join(this.tls, 'ca.cnf'), '[req]\ndistinguished_name=dn\nx509_extensions=ca\nprompt=no\n[dn]\nCN=Mac check authority\n[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n');
     fs.writeFileSync(path.join(this.tls, 'host.cnf'), `[req]\ndistinguished_name=dn\nprompt=no\n[dn]\nCN=Studio\n[ext]\nsubjectAltName=${Object.values(PLACES).map(({ host }) => `DNS:${host}`).join(',')}\nextendedKeyUsage=serverAuth\n`);
@@ -106,33 +106,34 @@ export class SecondT3 extends T3Server {
   }
 }
 
-/**
- * T3 for Mac and a second T3, both open and with names of their own. `fresh` begins without what an
- * earlier part on this machine left in them.
- */
-export async function openBothT3({ home, temp, route, fresh = false }) {
+/** T3 for Mac and a second T3, both open for the first time and with names of their own. */
+export async function openBothT3({ home, temp, out, route }) {
   const there = fs.readdirSync('/Applications').find((name) => /^T3 Code.*\.app$/.test(name));
   const app = there ? path.join('/Applications', there) : (await installT3App(temp)).app;
   const laptop = new T3OnMac({ app, home, temp });
   laptop.command = path.join(home, '.t3', 'bin', 't3');
   const studio = new SecondT3({ home, temp, command: laptop.command, route });
-  if (fresh) {
-    await laptop.stop();
-    for (const folder of [laptop.base, studio.folder]) fs.rmSync(folder, { recursive: true, force: true });
+  // An earlier part on this machine may have used them.
+  await laptop.stop();
+  for (const one of [laptop, studio]) one.forget();
+  try {
+    studio.prepare();
+    // T3's app and Dusk read this when they start. A real second machine has a certificate everyone knows.
+    spawnSync('launchctl', ['setenv', 'NODE_EXTRA_CA_CERTS', studio.authority]);
+    const first = await laptop.start();
+    check(first !== null, "T3's server does not answer after two minutes.");
+    for (let i = 0; i < 100 && !fs.existsSync(laptop.command); i++) await sleep(200);
+    const second = await studio.start();
+    await laptop.run(['environment', 'name', 'Laptop']);
+    await studio.run(['environment', 'name', 'Studio']);
+    studio.id = (await studio.identity()).environmentId;
+    check(studio.id !== (await laptop.identity()).environmentId, 'Both are the same T3.');
+    return { laptop, studio, words: `This Mac's T3 answered after ${first.toFixed(1)} s, the second one after ${second.toFixed(1)} s, at ${studio.url}.` };
+  } catch (err) {
+    // The caller has neither of them yet, so nobody else would close what is open.
+    await closeBothT3({ laptop, studio, out });
+    throw err;
   }
-  studio.prepare();
-  fs.mkdirSync(studio.folder, { recursive: true });
-  // T3's app and Dusk read this when they start. A real second machine has a certificate everyone knows.
-  spawnSync('launchctl', ['setenv', 'NODE_EXTRA_CA_CERTS', studio.authority]);
-  const first = await laptop.start();
-  check(first !== null, "T3's server does not answer after two minutes.");
-  for (let i = 0; i < 100 && !fs.existsSync(laptop.command); i++) await sleep(200);
-  const second = await studio.start();
-  await laptop.run(['environment', 'name', 'Laptop']);
-  await studio.run(['environment', 'name', 'Studio']);
-  studio.id = (await studio.identity()).environmentId;
-  check(studio.id !== (await laptop.identity()).environmentId, 'Both are the same T3.');
-  return { laptop, studio, words: `This Mac's T3 answered after ${first.toFixed(1)} s, the second one after ${second.toFixed(1)} s, at ${studio.url}.` };
 }
 
 /** Links this Mac's T3 to the second one, as a person does with a code that T3 there shows. */

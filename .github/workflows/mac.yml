@@ -25,6 +25,8 @@ on:
     paths:
       - .github/workflows/mac.yml
       - README.md
+      - docs/features.md
+      - docs/running.md
       - package.json
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
@@ -38,6 +40,7 @@ on:
       - server/src/config.ts
       - server/src/restart.ts
       - server/src/start*.ts
+      - voice/**
 
 permissions: {}
 

@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { everyProcess } from './processes.mjs';
+import { everyProcess, signal } from './processes.mjs';
 import { check } from './report.mjs';
 import { T3Server } from './t3-server.mjs';
 import { sleep } from './terminal.mjs';
@@ -77,10 +77,10 @@ export class T3OnMac extends T3Server {
   /** Quits the app, as Cmd+Q does, and waits until all of it is gone. Returns how many processes stayed. */
   async stop() {
     this.disconnect();
-    for (const [id, command] of this.processes()) if (command === this.program) process.kill(id, 'SIGTERM');
+    for (const [id, command] of this.processes()) if (command === this.program) signal(id, 'SIGTERM');
     for (let i = 0; i < 100 && this.processes().length > 0; i++) await sleep(200);
     const left = this.processes();
-    for (const [id] of left) process.kill(id, 'SIGKILL');
+    for (const [id] of left) signal(id, 'SIGKILL');
     return left.length;
   }
 }
@@ -91,7 +91,7 @@ export async function openT3({ home, temp }) {
   const t3 = new T3OnMac({ app, home, temp });
   // An earlier part on this machine may have used it.
   await t3.stop();
-  fs.rmSync(path.join(home, '.t3'), { recursive: true, force: true });
+  t3.forget();
   check((await t3.start()) !== null, "T3's server does not answer after two minutes.");
   t3.command = path.join(home, '.t3', 'bin', 't3');
   for (let i = 0; i < 100 && !fs.existsSync(t3.command); i++) await sleep(200);

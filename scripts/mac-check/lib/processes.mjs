@@ -7,6 +7,15 @@ export function everyProcess() {
   return new Map([...stdout.matchAll(/^\s*(\d+)\s+(\d+)\s+(.*)$/gm)].map(([, id, parent, command]) => [Number(id), { parent: Number(parent), command }]));
 }
 
+/** Sends a signal to a process that may have ended since it was listed. */
+export function signal(id, name) {
+  try {
+    process.kill(id, name);
+  } catch (err) {
+    if (err.code !== 'ESRCH') throw err;
+  }
+}
+
 /**
  * Holds these processes still, with all they started, while the clock goes on. Returns what lets them go
  * on. A shell comes to rest before the program in it and wakes after it, or it would call that suspended.
@@ -15,9 +24,8 @@ export function holdStill(ids) {
   const all = everyProcess();
   const under = (id) => [id, ...[...all].filter(([, one]) => one.parent === id).flatMap(([child]) => under(child))];
   const held = [...new Set(ids.flatMap(under))];
-  for (const id of held) process.kill(id, 'SIGSTOP');
+  for (const id of held) signal(id, 'SIGSTOP');
   return () => {
-    for (const id of held.toReversed()) process.kill(id, 'SIGCONT');
-    return held.length;
+    for (const id of held.toReversed()) signal(id, 'SIGCONT');
   };
 }

@@ -21,6 +21,11 @@ export class T3Server {
     this.scripts = path.join(temp, `rig-agent-${name}`);
   }
 
+  /** Takes away all that an earlier part left in it. Its projects go too, or git finds nothing new to commit there. */
+  forget() {
+    for (const folder of [this.base, this.code]) fs.rmSync(folder, { recursive: true, force: true });
+  }
+
   /** What T3 wrote about its running server, or null. */
   runtime() {
     try {

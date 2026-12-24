@@ -29,7 +29,7 @@ export default async function run(report, { repo, out, home, temp }) {
 
   await report.point('T3 for Mac and a second T3 on a name of its own', async () => {
     let opened;
-    ({ laptop, studio, words: opened } = await openBothT3({ home, temp, fresh: true }));
+    ({ laptop, studio, words: opened } = await openBothT3({ home, temp, out }));
     studioId = studio.id;
     return opened;
   });

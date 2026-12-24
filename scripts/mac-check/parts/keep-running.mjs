@@ -4,8 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { APP } from '../../lib/product.mjs';
 import { ADDRESS, answers, api, BASE, buildApp, INSTALL, job, listener, SERVICE, UNINSTALL, waitFor } from '../lib/app.mjs';
+import { said, takeAway } from '../lib/commands.mjs';
 import { BREW, BREW_PROFILE, installNodeFromItsSite, NVM_VERSION } from '../lib/node.mjs';
 import { check } from '../lib/report.mjs';
+import { lookAtScreen } from '../lib/screen.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 
 export const title = `Keep ${APP} running`;
@@ -25,14 +27,14 @@ export default async function run(report, { repo, out, home, temp }) {
     await terminal.run(`cd ${JSON.stringify(where)}`);
     return terminal;
   };
-  const said = ({ status, output }) => `${output}\nended with ${status}`;
   const after = (seconds) => (seconds === null ? 'never' : `after ${seconds.toFixed(1)} s`);
   const logText = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '');
 
-  // A copy an earlier part left running would answer in place of the service.
-  const left = listener();
-  if (left) process.kill(left, 'SIGKILL');
-  await report.point(BUILT, () => buildApp({ repo, folder, temp }));
+  await report.point(BUILT, async () => {
+    // A copy that an earlier part left running would answer in place of the service.
+    await takeAway(home);
+    buildApp({ repo, folder, temp });
+  });
 
   const sources = [
     {
@@ -202,7 +204,7 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: 'Remove and install right away, ten times' });
 
   await report.point('What macOS shows about the new background item', async () => {
-    spawnSync('screencapture', ['-x', '-t', 'jpg', path.join(out, 'desktop-after-install.jpg')]);
+    lookAtScreen(path.join(out, 'desktop-after-install.jpg'), { temp });
     const { stdout } = spawnSync('sudo', ['sfltool', 'dumpbtm'], { encoding: 'utf8', timeout: 30_000 });
     fs.writeFileSync(path.join(out, 'background-items.txt'), stdout ?? '');
     const items = (stdout ?? '').split(/^\s*#\d+:/m).filter((item) => item.includes(SERVICE));

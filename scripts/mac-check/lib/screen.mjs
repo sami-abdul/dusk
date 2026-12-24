@@ -9,7 +9,7 @@ const SOURCE = fileURLToPath(new URL('./screen.swift', import.meta.url));
 /** Builds the helper once, since `swift` takes longer to start than to read. */
 function helper(temp) {
   const program = path.join(temp, 'screen');
-  if (!fs.existsSync(program)) execFileSync('swiftc', ['-O', '-o', program, SOURCE], { stdio: 'pipe' });
+  if (!fs.existsSync(program)) execFileSync('swiftc', ['-O', '-o', program, SOURCE], { stdio: 'pipe', timeout: 300_000 });
   return program;
 }
 
@@ -18,24 +18,24 @@ function helper(temp) {
  * when the words speak of a code and none was found to cover.
  */
 export function lookAtScreen(file, { temp, secret = false }) {
+  // The job publishes its folder also when it is cut off, so a picture gets there only after it was looked at.
+  const taken = path.join(temp, 'screen.jpg');
   const answer = path.join(temp, 'screen.json');
-  let read;
   try {
-    fs.rmSync(answer, { force: true });
-    execFileSync('screencapture', ['-x', '-t', 'jpg', file], { stdio: 'pipe', timeout: 30_000 });
+    for (const old of [taken, answer]) fs.rmSync(old, { force: true });
+    execFileSync('screencapture', ['-x', '-t', 'jpg', taken], { stdio: 'pipe', timeout: 30_000 });
     // It answers in a file, since macOS writes lines of its own to what a program prints.
-    execFileSync(helper(temp), [file, answer], { stdio: 'pipe', timeout: 120_000 });
-    read = JSON.parse(fs.readFileSync(answer, 'utf8'));
+    execFileSync(helper(temp), [taken, answer], { stdio: 'pipe', timeout: 120_000 });
+    const { codes, words } = JSON.parse(fs.readFileSync(answer, 'utf8'));
+    const text = words.map((one) => one.text).join('\n');
+    const kept = codes > 0 || !secret || !/\bQR\b|scan|link(ed)? (a )?device/i.test(text);
+    if (kept) fs.copyFileSync(taken, file);
+    return { codes, words, text, kept };
   } catch (err) {
-    // Nothing looked at this picture, so it may show a code.
-    fs.rmSync(file, { force: true });
     throw new Error(`The screen could not be read: ${String(err.stderr ?? '').trim() || err.message}`);
+  } finally {
+    fs.rmSync(taken, { force: true });
   }
-  const { codes, words } = read;
-  const text = words.map((one) => one.text).join('\n');
-  const kept = codes > 0 || !secret || !/\bQR\b|scan|link(ed)? (a )?device/i.test(text);
-  if (!kept) fs.rmSync(file, { force: true });
-  return { codes, words, text, kept };
 }
 
 /** Clicks on words that `lookAtScreen` read, such as a button of another program, as a mouse does. */

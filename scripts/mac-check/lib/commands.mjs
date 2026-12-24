@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { answers, api, listener, SERVICE } from './app.mjs';
+import { signal } from './processes.mjs';
 import { check } from './report.mjs';
 import { sleep } from './terminal.mjs';
 
@@ -26,8 +27,9 @@ export const build = async () => (await api('/api/health')).build ?? 'one withou
 export async function takeAway(home) {
   spawnSync('launchctl', ['bootout', `gui/${process.getuid()}/${SERVICE}`]);
   fs.rmSync(path.join(home, 'Library', 'LaunchAgents', `${SERVICE}.plist`), { force: true });
-  for (let pid = listener(); pid; pid = listener()) {
-    process.kill(pid, 'SIGKILL');
+  for (let tries = 0, pid = listener(); pid; pid = listener(), tries++) {
+    // launchctl comes back before the server has ended.
+    if (tries >= 20) signal(pid, 'SIGKILL');
     await sleep(500);
   }
 }

@@ -6,8 +6,9 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { APP } from '../../lib/product.mjs';
-import { api, BASE, buildApp, INSTALL, job, listener, UNINSTALL, waitFor } from '../lib/app.mjs';
+import { api, BASE, buildApp, INSTALL, job, UNINSTALL, waitFor } from '../lib/app.mjs';
 import { goToStep, installBrowsers, openPage } from '../lib/browsers.mjs';
+import { takeAway } from '../lib/commands.mjs';
 import { installApp, openApp } from '../lib/mac-apps.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
 import { check } from '../lib/report.mjs';
@@ -67,8 +68,7 @@ export default async function run(report, { repo, out, home, temp }) {
 
   await report.point(`${APP} runs as a login service`, async () => {
     await installNodeFromItsSite(temp);
-    const left = listener();
-    if (left) process.kill(left, 'SIGKILL');
+    await takeAway(home);
     buildApp({ repo, folder, temp });
     fs.rmSync(path.join(folder, 'data'), { recursive: true, force: true });
     terminal = await Terminal.open({ log: path.join(out, 'terminal.txt'), home });

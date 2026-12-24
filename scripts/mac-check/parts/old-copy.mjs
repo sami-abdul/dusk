@@ -76,7 +76,7 @@ export default async function run(report, { repo, out, home, temp }) {
   const t3s = "T3 for Mac, linked to a second T3 at an address like T3 Connect's";
   await report.point(t3s, async () => {
     let words;
-    ({ laptop, studio, words } = await openBothT3({ home, temp, route: 'connect', fresh: true }));
+    ({ laptop, studio, words } = await openBothT3({ home, temp, out, route: 'connect' }));
     const linked = await linkT3(laptop, studio);
     for (const one of [laptop, studio]) await one.addAgent('/usr/local/bin/node');
     mine = await laptop.content('one-ask', 'done');
@@ -239,6 +239,7 @@ export default async function run(report, { repo, out, home, temp }) {
     await oldVersion(window);
     const first = await window.start('pnpm start', ADDRESS);
     check(first.ready, `$ pnpm start\n${said(first)}`);
+    const before = await build();
     git('push', '--quiet', origin, `${head}:refs/heads/main`);
     const other = await openWindow('4-update-beside-it');
     await type(other, `cd ${JSON.stringify(place)}`);
@@ -250,8 +251,7 @@ export default async function run(report, { repo, out, home, temp }) {
     check(answer.status === 0 && start, `$ ${command()}\n${said(answer)}`);
     const again = await window.start(start, ADDRESS);
     check(again.ready, `$ ${start}\n${said(again)}`);
-    const now = await build();
-    check(now !== was, `The old version runs again.\n${said(answer)}`);
+    check((await build()) !== before, `The old version runs again.\n${said(answer)}`);
     await window.interrupt();
     return `$ pnpm start\n$ ${command()}\n${said(refused)}\nCtrl+C in the first window\n$ ${command()}\n${said(answer)}\nafter ${answer.seconds.toFixed(0)} s\n$ ${start}`;
   }, { needs: [versions, node] });
