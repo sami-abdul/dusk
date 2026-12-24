@@ -127,10 +127,13 @@ describe('the sound for a new card', () => {
     expect(made[0].suspend).toHaveBeenCalled();
   });
 
-  it('waits some seconds for a device that has to wake up first', async () => {
-    const { playSound, soundReady } = await start();
-    await soundReady();
+  it('waits some seconds for a device that has to wake up first, with the press that allows it and with a card', async () => {
+    const { allowSoundWithAPress, playSound, soundAllowed } = await start();
     wakesIn = 4_000;
+    allowSoundWithAPress();
+    press('click');
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect([soundAllowed(), made[0].state]).toEqual([true, 'suspended']);
     const played = playSound();
     await vi.advanceTimersByTimeAsync(3_900);
     expect(tones).toEqual([]);
