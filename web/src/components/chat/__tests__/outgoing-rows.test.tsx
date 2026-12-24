@@ -179,6 +179,22 @@ describe('the messages under a conversation', () => {
     expect(scrollToEnd).toHaveBeenCalledOnce();
   });
 
+  it('come into view also when the clock was set back, and none does because a newer one is gone', async () => {
+    const page = await open();
+    await call(() => write('Red'));
+    // The conversation has it at once, so nothing is left that says how late it was.
+    props = { ...props, shown: [{ id: 't3-red' }] };
+    await call(() => noteArrival(outgoing()[0], 't3-red'));
+    expect(arrived()).toEqual([]);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() - 60_000);
+    await call(() => write('And bold'));
+    await call(() => write('More'));
+    expect([rows(page).map(([text]) => text), scrollToEnd.mock.calls.length]).toEqual([['And bold', 'More'], 3]);
+    await call(() => void take(outgoing()[1].id));
+    expect([rows(page).map(([text]) => text), scrollToEnd.mock.calls.length]).toEqual([['And bold'], 3]);
+    clock.mockRestore();
+  });
+
   it('leave the conversation where it is when the card has put them in sight itself', async () => {
     const onSent = vi.fn(() => true);
     const page = await open({ onSent });

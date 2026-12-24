@@ -155,13 +155,15 @@ export function OutgoingRows({ card, shown, onSent, onEdit }: OutgoingRowsProps)
 
   // Whoever sends wants to see it go, wherever they were reading.
   const list = useRef<HTMLDivElement | null>(null);
-  const newest = mine.at(-1)?.at ?? 0;
-  const seen = useRef(newest);
+  const newest = mine.at(-1)?.id;
+  // By its ID, because the time of a new one can be earlier than that of one before it: the clock can be set back.
+  const seen = useRef(new Set(mine.map(({ id }) => id)));
   useLayoutEffect(() => {
+    const isNew = newest !== undefined && !seen.current.has(newest);
+    for (const { id } of mine) seen.current.add(id);
     const row = list.current?.lastElementChild;
-    if (newest > seen.current && !(row && onSent?.(row))) scrollToEnd();
-    seen.current = Math.max(seen.current, newest);
-  }, [newest, onSent, scrollToEnd]);
+    if (isNew && !(row && onSent?.(row))) scrollToEnd();
+  });
 
   const open = card.status === 'open';
   const stuck = mine.some(({ stopped }) => stopped);

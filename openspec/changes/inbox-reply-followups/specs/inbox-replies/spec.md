@@ -37,7 +37,7 @@ Text a person typed for an Inbox card SHALL be either in that card's reply box o
 
 #### Scenario: Remove by mistake
 - **WHEN** a person removes a message that waits and presses Undo
-- **THEN** it is back in its place and goes out as before
+- **THEN** it is back in its place, or right below one that took the same time meanwhile, and goes out as before
 
 ### Requirement: One Send Is One Message In T3
 A message SHALL get its ID when the person presses Send and SHALL keep it in T3. Sending it again, by the person, by the browser on its own, after a reload or from a second window, SHALL NOT make a second message or a second turn. A message SHALL count as sent when T3 holds its ID, and only then leave the browser. While T3 or Dusk cannot be reached or gives no answer, the browser SHALL say so at the message and SHALL send it again on its own with the same ID, and at once when the machine or Dusk is back. A message Dusk sent SHALL be recognised in T3 by its ID, and text typed by hand in T3 SHALL NOT be taken for it, whatever its words.
