@@ -16,7 +16,7 @@ export function BrowserAlertsRow({ live, pushStatus, alerts }: {
   const { state, text, busy, message, check, turnOn, sendTest } = useBrowserAlerts(pushStatus, alerts);
 
   // Escape takes the browser's question away. When the page hears it too, it must not end setup.
-  const asked = busy === 'on';
+  const asked = busy === 'asks';
   useEffect(() => {
     if (!asked || typeof window === 'undefined') return;
     const stay = (event: KeyboardEvent) => {
@@ -46,7 +46,7 @@ export function BrowserAlertsRow({ live, pushStatus, alerts }: {
             className="onb-btn"
             data-variant={state === 'off' ? 'glow' : undefined}
             data-onb-alerts-act
-            aria-disabled={busy !== null}
+            aria-disabled={busy !== null && !asked}
             onClick={() => void act?.()}
           >
             {label}

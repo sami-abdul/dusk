@@ -5,6 +5,7 @@ The first stranger left setup sure that alerts were on. They were off.
 - The last screen shows two kinds of alerts picked, quiet hours switched on and "Only real blockers reach your phone". No button asks for this browser, and the browser never asks.
 - In Chromium the switch in Settings fails with "Push subscription endpoint must be a standard HTTPS browser push service". Above it stands that alerts "stopped coming", though none ever came. Chromium of the Linux systems, Chrome Beta and Vivaldi take their alerts from `jmt17.google.com`, which Dusk does not know.
 - Runs with real browsers showed one more fault. Google answers 410, "unsubscribed or expired", for the first seconds after a sign-up, also in plain Chrome. Dusk then forgets the browser, so an alert right after the press ends alerts for good.
+- Edge asked with a crossed-out bell beside the address and nothing else, and told the page after ten seconds that nobody had answered.
 - A second alert with the tag of one that still stands replaces it in silence on a Mac and on Windows. A person who missed the first test sees nothing of the second.
 
 ## What Changes
@@ -12,6 +13,7 @@ The first stranger left setup sure that alerts were on. They were off.
 - The last screen says whether alerts are on in this browser. One press turns them on, the browser asks, and one test alert comes by itself. The words the operator chose for that screen stay.
 - Until a browser of the person's gets alerts, the screen says that the kinds of alert and the quiet hours count once alerts are on.
 - Setup, Settings and a phone use one hook and one set of words: what the browser waits for, whether the test came, what to do when nothing shows, and what to do where alerts cannot work. That covers a private window, a page over http, an iPhone that needs Dusk on its Home Screen, a browser that blocks alerts, Brave with its push service off, and a browser whose service Dusk does not know.
+- A yes counts whenever it comes. When the person allows notifications after the browser gave up asking, alerts turn on by themselves. While the browser asks, the button still works, so a question that was clicked away comes again.
 - The server's list of push services gets `jmt17.google.com`, that one name and no other of Google's. Nobody can make the server send to any address that is not on the list.
 - A push service that does not know a browser yet is asked again, and the browser is not forgotten for it.
 - An alert rings again when one with the same tag still stands.

@@ -71,8 +71,26 @@ export function alertStateText(state: BrowserAlertState): string {
 /** Alerts are off although this browser had them. */
 export const ALERTS_STOPPED = 'Alerts stopped coming to this browser. Turn them on again.';
 
-export const ASKS = ok('Your browser asks you now. Choose Allow. If you see no question, look for a bell beside the address.');
-export const NO_ANSWER = high('Your browser asked for permission and got no answer. Turn alerts on again and choose Allow.');
+/**
+ * What stands beside the address when no question does. Edge asks with it alone for many a page, Chrome
+ * for a person who often says no, and Firefox puts a question there that was clicked away.
+ */
+function signOfTheQuestion(): string | null {
+  const { device, browser } = thisDevice();
+  if (isPhone(device)) return null;
+  return browser === 'edge' || browser === 'chrome' ? 'crossed-out bell' : browser === 'firefox' ? 'speech bubble' : null;
+}
+
+export function asks(): AlertMessage {
+  const sign = signOfTheQuestion();
+  return ok(`Your browser asks you now. Choose Allow.${sign ? ` If you see no question, press the ${sign} beside the address.` : ''}`);
+}
+
+export function noAnswer(): AlertMessage {
+  const sign = signOfTheQuestion();
+  return high(`Your browser asked and got no answer. ${sign ? `If you saw no question, press the ${sign} beside the address and allow notifications there. Otherwise turn` : 'Turn'} alerts on again and choose Allow.`);
+}
+
 export const SIGNS_UP = ok('Your browser signs up for alerts. The first time can take half a minute.');
 
 /** A refusal in words, such as "Apple did not take it: 403 BadJwtToken." */

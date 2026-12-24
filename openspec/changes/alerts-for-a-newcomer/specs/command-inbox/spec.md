@@ -16,6 +16,19 @@ In setup, in Settings and on a phone, one press SHALL lead to the browser's own 
 - **WHEN** the person closes the browser's question without an answer
 - **THEN** alerts stay off, and the page says to turn them on again and choose Allow
 
+#### Scenario: A browser that asks quietly
+- **WHEN** Edge or Chrome asks with a crossed-out bell beside the address alone, and tells the page after some seconds that nobody answered
+- **THEN** the page names that bell
+- **AND** when the person allows notifications there later, alerts turn on and the test alert comes with no further press
+
+#### Scenario: The question was clicked away
+- **WHEN** the person clicks the browser's question away and presses the button again
+- **THEN** the browser asks again and signs up once
+
+#### Scenario: Switched back while the browser asks
+- **WHEN** the person switches alerts off in Settings again before they answer the browser's question
+- **THEN** an answer that comes later turns nothing on
+
 #### Scenario: The test does not come
 - **WHEN** the push service took the test and the browser does not show it within 20 seconds
 - **THEN** the page says that there is no sign of it yet and what to check, and offers another test

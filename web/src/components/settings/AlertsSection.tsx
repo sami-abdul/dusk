@@ -200,6 +200,7 @@ export function AlertsSection({
     : null;
   const saved = getConfirmation('saved');
   const on = browser.state === 'on';
+  const turningOn = browser.busy === 'asks' || browser.busy === 'on';
   // In these states the server may still count this browser, so nobody can say how many others there are.
   const uncounted = browser.stopped || ['checking', 'unknown', 'blocked'].includes(browser.state);
   const others = uncounted ? 0 : Math.max(0, pushStatus.subscriptionCount - (on ? 1 : 0));
@@ -245,8 +246,8 @@ export function AlertsSection({
               </RowButton>
             ) : (
               <ToggleSwitch
-                checked={browser.busy === 'on' || (on && browser.busy !== 'off')}
-                busy={browser.busy === 'on' || browser.busy === 'off'}
+                checked={turningOn || (on && browser.busy !== 'off')}
+                busy={turningOn || browser.busy === 'off'}
                 disabled={!on && browser.state !== 'off'}
                 label="Alerts in this browser"
                 dataAttr="browser-alerts"

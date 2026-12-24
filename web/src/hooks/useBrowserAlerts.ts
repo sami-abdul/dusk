@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { BRAND, type AlertRefusal } from '@dusk/shared';
 import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
 import {
-  ALERTS_STOPPED, alertStateText, ASKS, lastRefused, NO_ANSWER, noTest, notTurnedOff, notTurnedOn, SIGNS_UP, TEST_SENT,
+  ALERTS_STOPPED, alertStateText, asks, lastRefused, noAnswer, noTest, notTurnedOff, notTurnedOn, SIGNS_UP, TEST_SENT,
   testCame, testLate, testRefused, type AlertMessage, type BrowserAlertState,
 } from '@/lib/alert-words';
 import { alertsApi } from '@/lib/alerts-api';
@@ -75,11 +75,14 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
   // The page is giving the server this browser's sign-up again. Until then the answer would be old.
   const renewing = renewed?.renewing ?? false;
   const [alerts, setAlerts] = useState<BrowserAlerts>({ state: 'checking', stopped: false, refusal: null });
-  const [busy, setBusy] = useState<'on' | 'off' | 'test' | null>(null);
+  /** While the browser `asks`, everything can be pressed: a question that was clicked away comes again so. */
+  const [busy, setBusy] = useState<'asks' | 'on' | 'off' | 'test' | null>(null);
   const [message, setMessage] = useState<AlertMessage | null>(null);
   const reads = useRef(0);
   const presses = useRef(0);
   const working = useRef(false);
+  /** The person pressed to turn alerts on, and their browser has not said yes. */
+  const wanted = useRef(false);
 
   const check = useCallback(async () => {
     if (typeof window === 'undefined' || renewing) return;
@@ -98,7 +101,9 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
   }, [check, subscriptionCount, refusedAt]);
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const again = () => void check();
+    const again = () => {
+      if (!goOn.current()) void check();
+    };
     window.addEventListener('focus', again);
     return () => {
       window.removeEventListener('focus', again);
@@ -109,6 +114,7 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
   const run = async (what: 'on' | 'off' | 'test', work: () => Promise<Outcome | null>, failed: (err: unknown) => AlertMessage) => {
     if (working.current) return;
     working.current = true;
+    wanted.current = false;
     const press = ++presses.current;
     setBusy(what);
     setMessage(null);
@@ -122,13 +128,9 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
     if (later && press === presses.current) setMessage(later);
   };
 
-  const turnOn = () =>
+  const signUpHere = () =>
     run('on', async () => {
       if (!vapidPublicKey) throw new Error(`${BRAND.name} has no key to sign alerts with. Restart it and try again.`);
-      if (Notification.permission === 'default') setMessage(ASKS);
-      const permission = await Notification.requestPermission();
-      // The state says what to do about a no.
-      if (permission !== 'granted') return permission === 'denied' ? null : NO_ANSWER;
       setMessage(SIGNS_UP);
       const sub = await signUpAnew(vapidPublicKey);
       renewed?.settled();
@@ -137,6 +139,33 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
       setMessage(TEST_SENT);
       return testHere(sub);
     }, notTurnedOn);
+
+  /**
+   * Signs up once the browser says yes to a press, and says whether it did. Edge can ask with a bell beside
+   * the address alone. It tells the page after some seconds that nobody answered, and the person can still
+   * allow it there.
+   */
+  const goOn = useRef(() => false);
+  goOn.current = () => {
+    if (!wanted.current || Notification.permission !== 'granted') return false;
+    void signUpHere();
+    return true;
+  };
+
+  const turnOn = async () => {
+    if (working.current) return;
+    const press = ++presses.current;
+    wanted.current = true;
+    setBusy('asks');
+    setMessage(Notification.permission === 'default' ? asks() : null);
+    const answer = await Notification.requestPermission();
+    // The person may have pressed something else since.
+    if (press !== presses.current || goOn.current()) return;
+    await check();
+    // The state says what to do about a no.
+    setMessage(answer === 'default' ? noAnswer() : null);
+    setBusy(null);
+  };
 
   const turnOff = () =>
     run('off', async () => {

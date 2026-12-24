@@ -165,6 +165,12 @@ async function alertComes(tag: string): Promise<{ title: string; options: Record
   return { title, options };
 }
 const sent = (url: string) => calls.filter(([, to]) => to === url).map(([, , body]) => body);
+/** The browser's questions from now on, each answered when the test says so. */
+function askLater() {
+  const questions: ((said: string) => void)[] = [];
+  Object.assign(Notification, { requestPermission: () => new Promise((resolve) => questions.push((said) => resolve(browser.permission = said))) });
+  return questions;
+}
 
 describe('alerts in this browser', () => {
   it('turns on with one press and a test by itself, and turns off again, and tells the server each time', async () => {
@@ -207,16 +213,15 @@ describe('alerts in this browser', () => {
   });
 
   it('says what it waits for: the question, the sign-up, the test', async () => {
-    let allow!: (answer: string) => void;
     let signedUpNow!: () => void;
-    Object.assign(Notification, { requestPermission: () => new Promise((resolve) => { allow = (answer) => resolve(browser.permission = answer); }) });
+    const questions = askLater();
     const real = subscribe.getMockImplementation()!;
     subscribe.mockImplementationOnce(async (options) => { await new Promise<void>((resolve) => { signedUpNow = resolve; }); return real(options); });
     vi.useFakeTimers();
     await mount();
     await flip('browser-alerts', true);
     expect(text()).toContain('Your browser asks you now. Choose Allow.');
-    await act(async () => allow('granted'));
+    await act(async () => questions[0]('granted'));
     expect(text()).toContain('Your browser signs up for alerts. The first time can take half a minute.');
     expect(sent('/api/push/subscribe')).toEqual([]);
     await act(async () => signedUpNow());
@@ -228,12 +233,52 @@ describe('alerts in this browser', () => {
     expect(isOn('browser-alerts')).toBe(true);
   });
 
-  it('stays off when the question gets no answer, and says what to do', async () => {
+  it.each([
+    ['Edge', 'windowsEdge', 'crossed-out bell'],
+    ['Firefox', 'linuxFirefox', 'speech bubble'],
+    ['Safari', 'mac', ''],
+    ['Chrome on a phone', 'android', ''],
+  ] as const)('stays off when the question gets no answer, and says what to do in %s', async (_browser, agent, sign) => {
+    Object.assign(navigator, { userAgent: AGENTS[agent] });
+    const questions = askLater();
+    await mount();
+    await flip('browser-alerts', true);
+    expect(text()).toContain(`Your browser asks you now. Choose Allow. ${sign && `If you see no question, press the ${sign} beside the address. `}`);
+    expect(text().includes('beside the address')).toBe(sign !== '');
+    await act(async () => questions[0]('default'));
+    expect(text()).toContain('Off. Nothing appears in this browser.');
+    expect(text()).toContain(`Your browser asked and got no answer. ${sign ? `If you saw no question, press the ${sign} beside the address and allow notifications there. Otherwise turn` : 'Turn'} alerts on again and choose Allow.`);
+    expect(isOn('browser-alerts')).toBe(false);
+    expect(subscribe).not.toHaveBeenCalled();
+  });
+
+  it('goes on by itself when the person allows it after the browser gave up asking', async () => {
     browser.answer = 'default';
     await mount();
     await flip('browser-alerts', true);
-    expect(text()).toContain('Off. Nothing appears in this browser.');
-    expect(text()).toContain('Your browser asked for permission and got no answer. Turn alerts on again and choose Allow.');
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(text()).toContain('got no answer');
+    browser.permission = 'granted';
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(isOn('browser-alerts')).toBe(true);
+    expect(sent('/api/push/test')).toEqual([{ endpoint: HERE }]);
+    // Once is enough, and only a press of the person's counts.
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    await flip('browser-alerts', false);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(isOn('browser-alerts')).toBe(false);
+  });
+
+  it('takes no yes any more once the person switched back while the browser still asked', async () => {
+    const questions = askLater();
+    await mount();
+    await flip('browser-alerts', true);
+    expect(isOn('browser-alerts')).toBe(true);
+    await flip('browser-alerts', false);
+    expect([isOn('browser-alerts'), text().includes('asks you now')]).toEqual([false, false]);
+    await act(async () => questions[0]('granted'));
+    expect(isOn('browser-alerts')).toBe(false);
     expect(subscribe).not.toHaveBeenCalled();
   });
 
@@ -443,14 +488,22 @@ describe('alerts in this browser', () => {
     expect(control('dataAttr', 'browser-alerts')).toMatchObject({ checked: false, disabled: true });
   });
 
-  it('says so when the person refuses, and when the server cannot be asked', async () => {
+  it('says so when the person refuses, and goes on when they allow it after all and come back', async () => {
     browser.answer = 'denied';
     await mount();
     await flip('browser-alerts', true);
     expect(text()).toContain('Your browser blocks notifications from');
     expect(subscribe).not.toHaveBeenCalled();
 
+    browser.permission = 'granted';
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(isOn('browser-alerts')).toBe(true);
+    expect(sent('/api/push/test')).toEqual([{ endpoint: HERE }]);
+  });
+
+  it('says so when the server cannot be asked', async () => {
     browser = { ...browser, sub: signUpOf(KEY), permission: 'granted' };
+    await mount();
     answer.mockRejectedValueOnce(new TypeError('Failed to fetch'));
     await act(async () => { window.dispatchEvent(new Event('focus')); });
     expect(text()).toContain('Could not check whether alerts are on in this browser.');
@@ -555,8 +608,7 @@ describe('alerts on the last screen of setup', () => {
   });
 
   it('keeps setup open when Escape takes the question away, and only then', async () => {
-    let answerIt!: (answer: string) => void;
-    Object.assign(Notification, { requestPermission: () => new Promise((resolve) => { answerIt = resolve; }) });
+    const questions = askLater();
     await inSetup();
     const escape = () => {
       const event = Object.assign(new Event('keydown', { cancelable: true }), { key: 'Escape' });
@@ -566,9 +618,22 @@ describe('alerts on the last screen of setup', () => {
     expect(escape()).toBe(false);
     await press('Turn on alerts');
     expect(escape()).toBe(true);
-    await act(async () => answerIt('default'));
+    await act(async () => questions[0]('default'));
     expect(escape()).toBe(false);
     expect(button()!.children).toBe('Turn on alerts');
+  });
+
+  it('asks again on another press, for a question that was clicked away, and signs up once', async () => {
+    const questions = askLater();
+    await inSetup();
+    await press('Turn on alerts');
+    await press('Turn on alerts');
+    expect(questions).toHaveLength(2);
+    // A browser can answer both at once.
+    await act(async () => questions[1]('granted'));
+    await act(async () => questions[0]('granted'));
+    expect(text()).toContain('A test alert is on its way.');
+    expect(subscribe).toHaveBeenCalledTimes(1);
   });
 
   it('changes nothing in a replay, and says where alerts are turned on', async () => {
