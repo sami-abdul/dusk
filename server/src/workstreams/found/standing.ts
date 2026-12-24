@@ -1,3 +1,4 @@
+import { aboutTask, pullBuild } from '@dusk/shared/types';
 import type { FoundWorkstream, TrackerPullRequest, WorkstreamStep, WorkstreamWait } from '../../types.js';
 import { YOUR_TURN } from '../github.js';
 import { DAY, isMe, type Pull, type Task, type WorkFacts } from './facts.js';
@@ -66,7 +67,7 @@ export function waitsIn(share: Pick<Share, 'tasks' | 'pulls'>, { me, people, tod
   const waits: WorkstreamWait[] = [];
   const waiting = inReview(share, me);
   for (const { shown, review, movedAt } of share.pulls) {
-    const about = { kind: 'review' as const, text: shown.title, ref: `#${shown.number}`, since: isoOf(movedAt), url: shown.url };
+    const about = { kind: 'review' as const, text: shown.title, ref: `#${shown.number}`, since: isoOf(movedAt), url: shown.url, about: pullBuild(shown.url) };
     if (review) waits.push({ on: 'you', ...about });
     for (const on of new Set(reviewersOf(shown, me).map((name) => people.call(name)))) waits.push({ on, ...about });
   }
@@ -75,7 +76,7 @@ export function waitsIn(share: Pick<Share, 'tasks' | 'pulls'>, { me, people, tod
     // Nobody has it, so it waits on nobody.
     const [who] = issue.assigneeName?.split(', ') ?? [];
     if (!open || (mine ? waiting.has(task) : !who)) continue;
-    const about = { on: mine ? 'you' : people.call(who), text: issue.title, ref: issue.issueKey, url: issue.url };
+    const about = { on: mine ? 'you' : people.call(who), text: issue.title, ref: issue.issueKey, url: issue.url, about: aboutTask(issue) };
     if (issue.dueDate && (issue.dueDate < today || (mine && issue.dueDate === today))) waits.push({ ...about, kind: issue.dueDate < today ? 'late' : 'due', since: issue.dueDate });
     else if (!mine && HELD_UP.test(issue.stateName)) waits.push({ ...about, kind: 'answer', since: issue.updatedAt });
   }
@@ -98,8 +99,7 @@ const goesOn = ({ tasks, pulls }: Share, waiting: ReadonlySet<Pull | Task>, now:
 function heldUpBy(waits: readonly WorkstreamWait[]): string {
   return listed(([['review', 'review of', 'reviews'], ['late', 'late task', 'late tasks'], ['answer', 'blocked task', 'blocked tasks']] as const).flatMap(([kind, one, many]) => {
     const those = waits.filter((wait) => wait.kind === kind);
-    // Tasks without an address of their own all have that of their tool.
-    const [things, people] = [new Set(those.map(({ ref, url }) => `${ref} ${url}`)).size, [...new Set(those.map(({ on }) => on))]];
+    const [things, people] = [new Set(those.map(({ about }) => about)).size, [...new Set(those.map(({ on }) => on))]];
     return things ? [`${listed(people.slice(0, 3))}'s ${things === 1 ? `${one} “${cut(those[0].text, TITLE_CHARS)}”` : `${spelled(things)} ${many}`}`] : [];
   }));
 }
@@ -176,7 +176,7 @@ export function standingOf(share: Share, asks: readonly OpenAsk[], at: Now): Sta
   const holders = waitsIn({ tasks: tasks.filter((task) => !waiting.has(task)), pulls }, at).filter(({ on }) => on !== 'you');
   // One thing that waits for somebody is not enough: nothing else there may go on, with the person or without them. What waits for them is their next step.
   const isHalted = holders.length > 0 && !running && !next && !goesOn(share, waiting, at.now);
-  const isAll = tasks.every((task) => !isBegun(task) || waiting.has(task) || holders.some(({ ref, url }) => ref === task.issue.issueKey && url === task.issue.url));
+  const isAll = tasks.every((task) => !isBegun(task) || waiting.has(task) || holders.some(({ about }) => about === aboutTask(task.issue)));
   const moved = [...threads.map(({ movedAt }) => movedAt), ...pulls.map(({ movedAt }) => movedAt), ...tasks.map(({ issue }) => timeOf(issue.updatedAt))].reduce((a, b) => Math.max(a, b), 0);
   const counts = {
     // The person's own. What agents do for them is in the pull requests and in what they ask.

@@ -1028,7 +1028,7 @@ async function main() {
       await goTo('health');
       await waitText('Everything works', 'health');
       check(!(await bodyHas('Quiet hours')), 'Health leaves alerts to Settings');
-      check(!(await bodyHas('Priority & Noise Rules')), 'Health no longer renders Priority & Noise Rules');
+      check(!(await bodyHas('Rules for cards')), 'Health leaves the rules to Settings');
       equal(await navBadge('health'), 0, 'a healthy host raises no badge');
 
       // A refused key: the strip, the badge and the page say the same, and one button leads to the fix.
@@ -1045,11 +1045,15 @@ async function main() {
       await cdp.click('[data-health-fix="connectors"]', 'Connect again');
       await until(`Boolean(document.querySelector('[data-connectors-view]'))`, 'the button opens the tools');
       synthetic.store.replaceHealthChecks(healthy);
+      const rule = synthetic.store.addRule({
+        ruleType: 'boost', matchField: 'thread_id', matchValue: 'e2e-digest', matchName: 'Nightly digest', priorityOverride: 'high', reason: '', active: true,
+      });
       await browser.navigate(synthetic.baseUrl);
 
       await goTo('settings');
       await waitText('Quiet hours', 'alerts in Settings');
-      check(await bodyHas('Priority & Noise Rules'), 'Settings renders Priority & Noise Rules');
+      check(await bodyHas('Cards from the thread “Nightly digest” get high priority.'), 'Settings says what each rule does, and names its thread');
+      synthetic.store.deleteRule(rule.id);
 
       await cdp.pointerClick('[data-settings-tab="about"]', 'About tab');
       await cdp.waitFor(`(document.querySelector('[data-about-version]')?.innerText ?? '').startsWith('Version ')`, 'the version that runs');
@@ -1125,12 +1129,24 @@ async function main() {
       equal(thumbs, [], 'every action of a card is at least 44px high');
       await noOverflow('phone sheet');
       await cdp.click('[data-phone-sheet] [data-action="hide"]', 'Hide this card');
-      await cdp.waitFor(`document.querySelectorAll('[data-phone-sheet]').length === 1 && Boolean(document.querySelector('[data-phone-sheet] input[aria-label="Reason"]'))`, 'the sheet that hides the card');
-      await sleep(400);
-      const small = await js(`Array.from(document.querySelectorAll('[data-phone-sheet] button, [data-phone-sheet] input')).filter((n) => n.getBoundingClientRect().height < 43.5).length`);
-      equal(small, 0, 'its fields and buttons are at least 44px high');
-      await cdp.click('[data-phone-sheet] [aria-label="Close"]', 'close the sheet');
+      await cdp.waitFor(`document.querySelector('[data-toast-offer]')?.innerText === 'Always hide this thread'`, 'the card is hidden, and its notice offers the rule');
       await cdp.waitFor(`!document.querySelector('[data-phone-sheet]')`, 'sheet closed');
+      await sleep(400);
+      // The round X and the name of the card look smaller, and reach further for a finger, but not over a button
+      const tall = await js(`Array.from(document.querySelectorAll('[data-glass-toast][data-front] button:not([data-toast-open-card])')).filter((n) => n.innerText.trim()).map((n) => {
+        const { x, y, width, height } = n.getBoundingClientRect();
+        return [n.innerText.trim(), height >= 43.5, n.contains(document.elementFromPoint(x + width / 2, y + 2))];
+      })`);
+      equal(tall, [['Undo', true, true], ['Always hide this thread', true, true]], 'the buttons of the notice are at least 44px high, up to their top edge');
+      await noOverflow('phone notice with an offer');
+      await cdp.click('[data-toast-offer]', 'Always hide this thread');
+      await waitText('Hidden from now on', 'the rule is saved');
+      const [made, ...more] = synthetic.store.listRules();
+      equal([made?.ruleType, made?.matchValue, more.length], ['suppress', synthetic.store.getCardById(CARD.artifacts).threadId, 0], 'it hides the cards of that thread');
+      await cdp.clickText('Undo');
+      await waitText('The rule is gone.', 'Undo takes the card and the rule back');
+      equal(synthetic.store.listRules(), [], 'and no rule stays');
+      await until(`document.querySelector('[data-covers-phone] [data-card-detail]')?.getAttribute('data-card-id') === ${q(CARD.artifacts)}`, 'the card is open again');
 
       // Turning a small tablet changes the layout in the middle of a sentence
       const typing = `document.activeElement === document.querySelector('[data-prompt-composer] textarea')`;

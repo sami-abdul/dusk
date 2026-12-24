@@ -91,9 +91,8 @@ const SHARED = 1;
 const SAME_NAME = 2;
 /** So much of a row has to be in a kept one at least. */
 const ENOUGH = 2;
-/** One that the person changed does not lose its row to one that they did not, and none loses a row that is mostly its own by their word. */
+/** One that the person changed does not easily lose its row to one that they did not. */
 const CHANGED = 1.5;
-const OWN = 1_000;
 
 type Row = Pick<SortedWorkstream, 'name' | 'threads' | 'places'>;
 
@@ -112,6 +111,12 @@ export function signsOf(work: Work, { threads, places }: Things): Map<string, nu
 }
 export const sumOf = (signs: ReadonlyMap<string, number>, isCounted: (key: string) => boolean = () => true) => [...signs].reduce((sum, [key, weight]) => sum + (isCounted(key) ? weight : 0), 0);
 
+/** Those in the list that the person's words hang on: what they changed, and what they put something else into. */
+export function changedOf(kept: readonly KeptWorkstream[]): ReadonlySet<KeptWorkstream> {
+  const into = new Set(kept.map(({ given }) => given?.dismissed?.of));
+  return new Set(kept.filter(({ id, given }) => !given?.dismissed && (given || into.has(id))));
+}
+
 interface Matching<R> {
   /** The ID of the group that a row was found in. */
   groupOf: (row: R) => string | undefined;
@@ -119,12 +124,29 @@ interface Matching<R> {
   may?: (row: R, one: KeptWorkstream) => boolean;
 }
 
-/** Finds for each row the kept one that it is, one to one, the best pairs first. */
+/**
+ * Finds for each row the kept one that it is, one to one. A row that is mostly somebody's own by the person's word is that
+ * one. Then come those that the person changed, for a row that has most of them, also when more of it is another one's.
+ * After that the best pairs go first.
+ */
 export function match<R extends Row>(work: Work, rows: readonly R[], kept: readonly KeptWorkstream[], { groupOf, may = () => true }: Matching<R>): Map<R, KeptWorkstream> {
   const having = Map.groupBy(kept.flatMap((one) => {
     const own = new Set(one.given?.own ? keysOf(one.given.own) : []);
     return [...new Set([...keysOf(one), ...own])].map((key) => ({ key, one, isOwn: own.has(key) }));
   }), ({ key }) => key);
+  const changed = new Map([...changedOf(kept)].map((one) => [one, signsOf(work, one)] as const));
+  /** Whether a row has most of one that the person changed. */
+  const isThatOne = (one: KeptWorkstream, signs: ReadonlyMap<string, number>): boolean => {
+    const its = changed.get(one);
+    return its !== undefined && sumOf(its, (key) => signs.has(key)) > Math.max(sumOf(its) / 2, ENOUGH);
+  };
+  /** Whether a row in another group than the one that the person moved it to is more of something else. It takes no larger one along from there. */
+  const isMoreOfAnother = (row: R, one: KeptWorkstream, all: number, had: ReadonlyMap<KeptWorkstream, number>): boolean => {
+    const [group, to, its] = [groupOf(row), one.given?.group, had.get(one) ?? 0];
+    if (!changed.has(one) || to === undefined || to === group || (one.group === group && nameKey(one.name) === nameKey(row.name))) return false;
+    // Another one in the list that had more of the row keeps it, also once its threads are closed and weigh less.
+    return its * 2 < all || [...had].some(([other, sum]) => sum > its && other.shown !== null && !other.given?.dismissed && other.given?.group !== to);
+  };
   const named = Map.groupBy(kept.flatMap((one) => union([nameKey(one.name)], one.given?.name ? [nameKey(one.given.name)] : []).map((key) => ({ key, one }))), ({ key }) => key);
   const pairs = rows.flatMap((row) => {
     const signs = signsOf(work, row);
@@ -135,17 +157,20 @@ export function match<R extends Row>(work: Work, rows: readonly R[], kept: reado
     };
     // What a dismissed one shared with others says little: work of today there is not that one again.
     for (const [key, weight] of signs) for (const { one, isOwn } of having.get(key) ?? []) add(one, isOwn || !one.given?.dismissed ? weight : Math.min(weight, SHARED), isOwn ? weight : 0);
+    const had = new Map([...scores].map(([one, { sum }]) => [one, sum] as const));
     const group = groupOf(row);
     // A name alone finds one again whose thread is gone, but only in its own group.
     for (const { one } of named.get(nameKey(row.name)) ?? []) if (scores.has(one) || one.group === group || one.given?.group === group) add(one, SAME_NAME);
     const all = sumOf(signs);
-    return [...scores].filter(([one, { sum }]) => sum >= ENOUGH && may(row, one))
-      .map(([one, { sum, own }]) => ({ row, one, score: sum * (one.given ? CHANGED : 1) + (own > 0 && own * 2 >= all ? OWN : 0) }));
+    return [...scores].filter(([one, { sum }]) => sum >= ENOUGH && may(row, one)).map(([one, { sum, own }]) => {
+      const isOthers = isMoreOfAnother(row, one, all, had);
+      return { row, one, rank: own > 0 && own * 2 >= all ? 2 : Number(!isOthers && isThatOne(one, signs)), score: sum * (one.given && !isOthers ? CHANGED : 1), part: sum / all };
+    });
   });
   const found = new Map<R, KeptWorkstream>();
   const taken = new Set<KeptWorkstream>();
-  // One that is in the list goes before one that left it.
-  for (const { row, one } of pairs.sort((a, b) => b.score - a.score || Number(b.one.shown !== null) - Number(a.one.shown !== null))) {
+  // One that is in the list goes before one that left it, and a row that has nothing else before one that has.
+  for (const { row, one } of pairs.sort((a, b) => b.rank - a.rank || b.score - a.score || Number(b.one.shown !== null) - Number(a.one.shown !== null) || b.part - a.part)) {
     if (found.has(row) || taken.has(one)) continue;
     found.set(row, one);
     taken.add(one);

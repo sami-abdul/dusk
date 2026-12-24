@@ -84,7 +84,7 @@ describe('a search', () => {
 
   it('finds a workstream by somebody who has something to do in it, whom its row does not name', () => {
     const review = { ...pull(214, 'Checkout in one step'), reviewers: ['tlindqvist'] };
-    const waits = [{ on: 'Theo', kind: 'review' as const, text: review.title, ref: '#214', since: null, url: review.url }];
+    const waits = [{ on: 'Theo', kind: 'review' as const, text: review.title, ref: '#214', since: null, url: review.url, about: null }];
     const hits = list({ query: 'theo', inside: (id) => (id === 'shop' ? { tasks: [], pullRequests: [review], waits } : undefined) }).flatMap(({ rows: shown }) => shown);
     expect(hits.map(({ row: { id }, found: by }) => [id, by])).toEqual([['shop', { kind: 'pull_request', ref: '#214', text: 'Checkout in one step' }]]);
   });

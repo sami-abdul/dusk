@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { askPlan, but } from '../../__tests__/made-up-plan.js';
 import { apart, away, busy, machine, neighbours, NOW, pull, row, thread } from '../../__tests__/made-up-work.js';
 import type { FoundWorkstream } from '../../types.js';
 import { brought, dismissed, restored, sayOf } from './changes.js';
 import type { KeptWorkstream } from './kept.js';
+import { layOver } from './last.js';
 import { listOf, looking, type FoundList, type Listed, type Sight } from './look.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
-import { asSaid } from './said.js';
+import { asSaid, callsOf } from './said.js';
 import { shareOut, type Share } from './shares.js';
 import { atOnce } from './slices.js';
 import type { StoredGroup } from './store.js';
@@ -116,28 +118,48 @@ const ACROSS: typeof CHANGES = [
 ];
 
 describe('the list that a plan gets', () => {
-  /** A plan that changes nothing leaves everything where it was, and has read of each row what is on the screen. */
-  const stands = (now: Standing) => {
-    const { sorted, whole } = now.said;
-    const shares = shareOut(now.life.work, sorted.workstreams, sorted.homes).of;
-    const read = [...shares].map(([{ name }, share]) => [name, idsOf(share)] as const);
-    expect(Object.fromEntries(read)).toEqual(Object.fromEntries(now.list.rows.map(({ one, share }) => [one.name, idsOf(share!)])));
-    const again = now.then(undefined, { ...now.life, sorted: whole(sorted) });
-    expect(seen(again)).toEqual(seen(now));
-    expect(seen(again.then())).toEqual(seen(now));
-  };
-
-  it.each(CHANGES)('comes to the same list when it is sorted over again: %s', (_name, change) => stands(first.then(change)));
-
-  it.each(ACROSS)('does so when the person puts something across the border of a client that is kept apart: %s', (_name, change) => {
-    const now = bordered.then(change);
-    expect(seen(now)).not.toEqual(seen(bordered));
-    stands(now);
-    // It can go on from there, too.
-    stands(now.then(say('Lab orders', { group: 'globex' })));
+  it.each(CHANGES)('is the one on the page, and knows the row of the look under each: %s', (name, change) => {
+    const { said: { sorted, was }, list: { ids, rows } } = first.then(change);
+    const line = (one: Pick<SortedWorkstream, 'name' | 'group' | 'threads' | 'places'>) => [one.name, ids.get(one.group) ?? one.group, one.threads.filter((ref) => work.threads.get(ref)!.own).sort(), [...new Set(one.places.map(({ id }) => id))].sort()] as const;
+    const listed = (all: readonly Parameters<typeof line>[0][]) => all.map(line).sort(([a], [b]) => a.localeCompare(b));
+    expect(listed(sorted.workstreams)).toEqual(listed(rows.map(({ one }) => one)));
+    const isFound = (row: SortedWorkstream) => sight.sorted.workstreams.includes(was(row)!);
+    expect(sorted.workstreams.filter((row) => !isFound(row)).map((one) => one.name)).toEqual(name === 'a new one made of a project' ? ['Returns'] : []);
   });
 
-  it.each([['threads', 'repository:github.com/orbit-tools/cli', 71], ['tasks', 'linear:linearProjects:orbit-tools', 72]])('has what they opened for a client that is kept apart when the person moves a place with its %s', (_what, place, number) => {
+  /** A plan that changes nothing leaves everything where it was, and has read of each row what is on the screen. */
+  const stands = async (now: Standing) => {
+    const { life, list, said: { sorted: sent } } = now;
+    const read = [...shareOut(life.work, sent.workstreams, sent.homes).of].map(([{ name }, share]) => [name, idsOf(share)] as const);
+    expect(Object.fromEntries(read)).toEqual(Object.fromEntries(list.rows.map(({ one, share }) => [one.name, idsOf(share!)])));
+    const theirs = { hidden: new Set<string>(), called: callsOf(life, now) };
+    const { result: { last } } = await askPlan(life.facts, (ids) => ids.same(), { ...theirs, saying: (sorted) => asSaid({ ...life, sorted }, now) });
+    const later: Sight = { ...life, sorted: atOnce(layOver(life.facts, life.work, { ...theirs, sorted: life.sorted }, last!)).sorted };
+    const again = now.then(undefined, later);
+    for (const all of [again, again.then(undefined, later)]) expect(seen(all)).toEqual(seen(now));
+  };
+
+  it.each(CHANGES)('comes to the same list when a plan changes nothing: %s', (_name, change) => stands(first.then(change)));
+
+  it.each(ACROSS)('does so when the person puts something across the border of a client that is kept apart: %s', async (_name, change) => {
+    const now = bordered.then(change);
+    expect(seen(now)).not.toEqual(seen(bordered));
+    await stands(now);
+    // It can go on from there, too.
+    await stands(now.then(say('Lab orders', { group: 'globex' })));
+  });
+
+  it('keeps all of a row that the person put across such a border, and of one that a plan puts into that', async () => {
+    const { life, list, ...now } = bordered.then(say('Intake', { group: 'globex' }));
+    const { result: { sorted: { workstreams, homes } } } = await askPlan(life.facts, (ids) => but(ids, [{ name: 'Front desk', group: ids.group('Globex'), has: ids.rows('Intake', 'Invoices') }]), {
+      saying: (sorted) => asSaid({ ...life, sorted }, now),
+    });
+    const its = new Map([...shareOut(life.work, workstreams, homes).of].map(([{ name, group }, share]) => [name, [group, ...idsOf(share)]]));
+    for (const name of ['Intake', 'Invoices']) expect([name, its.get(name)]).toEqual([name, ['globex', ...idsOf(list.rows.find(({ one }) => one.name === name)!.share!)]]);
+    expect(its.has('Front desk')).toBe(false);
+  });
+
+  it.each([['threads', 'repository:github.com/orbit-tools/cli', 71], ['tasks', 'linear:linearProjects:orbit-tools', 72]])('has what they opened for a client that is kept apart when the person moves a place with its %s', async (_what, place, number) => {
     const { machines: [one], board, ...rest } = apart();
     const at = 'abc-laboratories/abc-api';
     const life = begin(atOnce(looking({
@@ -147,16 +169,16 @@ describe('the list that a plan gets', () => {
     const from = life.list.rows.find(({ one: its }) => its.places.some(({ id }) => id === place))!.one.name;
     const now = life.then(move(place, from, 'Invoices'));
     expect(now.list.rows.find(({ one: { name } }) => name === 'Invoices')!.share!.pulls.map(({ shown }) => `${shown.repository} ${shown.number}`)).toContain(`${at} ${number}`);
-    stands(now);
+    await stands(now);
   });
 
-  it('has two groups whose names differ in a number alone, when the person made one of them', () => {
+  it('has two groups whose names differ in a number alone, when the person made one of them', async () => {
     const groups: StoredGroup[] = [...first.groups, ...['Contoso 2', 'Contoso 3'].map((givenName, i) => ({ id: `made${i}`, configured: false, key: null, foundName: null, givenName, context: null }))];
     const now = first.then(say('Data cleanup', { group: 'made0' }), sight, groups).then(say('Lisbon trip', { group: 'made1' }));
     const { sorted } = now.said;
     const groupOf = (name: string) => sorted.groups.filter(({ key }) => sorted.workstreams.some((row) => row.name === name && row.group === key)).map((one) => one.name);
     expect(['Shop', 'Data cleanup', 'Lisbon trip'].map(groupOf)).toEqual([['Contoso'], ['Contoso 2'], ['Contoso 3']]);
-    stands(now);
+    await stands(now);
   });
 
   it('is the one of the rules as long as the person said nothing', () => {
@@ -185,8 +207,8 @@ describe('the list that a plan gets', () => {
     const contoso = sorted.groups.find(({ name }) => name === 'Fabrikam')!;
     expect([contoso.key, groupContext(contoso.key), groupContext('personal')]).toEqual(['found:contoso', 'All for the shop.', null]);
     expect(sorted.workstreams.filter(({ group }) => group === contoso.key).map(({ name }) => name).sort()).toEqual(['Data cleanup', 'Shop', 'Website relaunch']);
-    // The page still knows by which name the group was found.
-    expect(now.said.whole(sorted).groups.find(({ key }) => key === contoso.key)?.name).toBe('Contoso');
+    // The answer that a plan gives is kept with the names that it knows, so it has to know which ones are the person's.
+    expect([...callsOf(sight, { groups: now.groups })]).toEqual([['found:contoso', 'Fabrikam']]);
   });
 
   it('tells what the person dismissed, the newest first, and has what was wrong loose in its group', () => {
@@ -250,6 +272,23 @@ describe('a look that cuts the rows in another way', () => {
     // What nobody changed becomes one, as the look has it.
     const free = first.then(undefined, one);
     expect([free.names.length, free.row('Billing').threads.map(titleOf).sort()]).toEqual([first.names.length - 1, ['Northwind: Billing', 'Northwind: Staff portal']]);
+  });
+
+  it.each<[string, (now: Standing) => Kept]>([['changed', say('Exports', { pinned: true })], ['put something into', merge('Marathon training', 'Exports')]])('gives a row to the one that the person %s, also when more of it is another one', (_what, change) => {
+    const now = first.then(change);
+    const one = joined('Health', 'Patient app', 'Exports');
+    for (const later of [now.then(undefined, one), now.then(undefined, one).then(undefined, one)]) {
+      expect(later.names).toEqual(now.names.filter((name) => name !== 'Patient app'));
+      expect(later.row('Exports')).toMatchObject({ id: now.id('Exports'), pinned: now.row('Exports').pinned, threads: expect.arrayContaining([...now.row('Exports').threads, ...now.row('Patient app').threads]) });
+    }
+  });
+
+  it('shows a repository that the person gave to one alone in no other one, also when it makes one row of the two', () => {
+    const now = [move(PLATFORM, 'Billing', 'Reports'), say('Billing', { pinned: true })].reduce((all, step) => all.then(step), first);
+    const holders = ({ list: { rows } }: Standing) => rows.filter(({ one }) => one.places.some(({ id }) => id === PLATFORM)).map(({ one }) => one.name);
+    expect(holders(now)).toEqual(['Reports']);
+    const one = joined('Platform', 'Reports', 'Billing');
+    for (const later of [now.then(undefined, one), now.then(undefined, one).then(undefined, one)]) expect([later.names, holders(later)]).toEqual([now.names, ['Reports']]);
   });
 
   it('gives a duplicate to the one that it went into, also when both are one row now', () => {

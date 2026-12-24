@@ -24,6 +24,13 @@ const pull = (repository, number, title, ...marks) => ({
 
 const STATES = { Backlog: 'backlog', 'To do': 'unstarted', 'In progress': 'started', 'In review': 'started', Blocked: 'started', Done: 'completed' };
 
+/** What the server does not say yet of a workstream, of one that is open, and of a task. */
+const UNTOLD = {
+  row: { progress: null, stages: { running: 0, held: 0, review: 0, ready: 0, idle: 0, landed: 0 } },
+  detail: { modules: [], builds: [], older: null },
+  task: { module: null, parent: null, createdAt: null, startedAt: null, doneAt: null },
+};
+
 export function foundWork(nowMs = Date.now()) {
   const ago = (ms) => new Date(nowMs - ms).toISOString();
   /** A day on this computer's calendar. */
@@ -33,17 +40,17 @@ export function foundWork(nowMs = Date.now()) {
   };
   const task = (issueKey, title, stateName, assigneeName, moved, { mine = false, due = null, priority = 'normal' } = {}, ...pullRequests) => ({
     id: issueKey.toLowerCase(), issueKey, title, url: `${HOST}/${issueKey}`, stateName, stateGroup: STATES[stateName], stateColor: null, priority,
-    assigneeName, labels: [], updatedAt: ago(moved), dueDate: due, pullRequests, mine,
+    assigneeName, labels: [], updatedAt: ago(moved), dueDate: due, pullRequests, mine, ...UNTOLD.task,
   });
   const place = (id, kind, name, part = null, shared = Boolean(part)) => ({ id, kind, name, url: `${HOST}/${name.replaceAll(' ', '-')}`, part, shared });
-  const waits = (on, kind, text, ref, since, url) => ({ on, kind, text, ref, since, url: url ?? `${HOST}/${ref}` });
+  const waits = (on, kind, text, ref, since, url) => ({ on, kind, text, ref, since, url: url ?? `${HOST}/${ref}`, about: null });
   const stream = (id, groupId, name, about, standing, status, next, moved, rest = {}) => {
     const { tasks = [], pullRequests = [], ...more } = rest;
     const under = tasks.flatMap((one) => one.pullRequests);
     return {
       id, groupId, name, namedBy: 'plan', about, context: null, backSince: null, pinned: false, standing, status,
       next: next && { text: next[0], url: next[1] ?? null }, waitsOn: [], asks: 0, askCards: [], places: [], movedAt: ago(moved), waits: [],
-      counts: { threads: 2, tasks: tasks.length, pullRequests: under.length + pullRequests.length },
+      counts: { threads: 2, tasks: tasks.length, pullRequests: under.length + pullRequests.length }, ...UNTOLD.row, ...UNTOLD.detail,
       ...more, tasks, pullRequests: [...under, ...pullRequests],
     };
   };
@@ -207,9 +214,9 @@ const RANK = ['needs_you', 'moving', 'waiting', 'quiet'];
 /** A workstream that holds nothing yet. */
 const bare = () => ({
   namedBy: 'plan', about: null, context: null, backSince: null, pinned: false, standing: 'quiet', status: 'Nothing is open.', next: null, waitsOn: [],
-  asks: 0, askCards: [], counts: { threads: 0, tasks: 0, pullRequests: 0 }, places: [], waits: [], tasks: [], pullRequests: [],
+  asks: 0, askCards: [], counts: { threads: 0, tasks: 0, pullRequests: 0 }, places: [], waits: [], tasks: [], pullRequests: [], ...UNTOLD.row, ...UNTOLD.detail,
 });
-const shortNote = ({ waits, tasks, pullRequests, ...row }) => row;
+const shortNote = ({ waits, tasks, pullRequests, modules, builds, older, ...row }) => row;
 
 /**
  * Answers in place of the server's own finding, from the made-up work above, and changes it as the person
