@@ -227,7 +227,7 @@ export async function collectLinkedAccounts(
     }
     outcomes.set(id, { read: !res.error, words: res.error ? res.why : res.note });
     if (res.error) {
-      health.push(unreadHealthCheck(id, res.error, nowIso));
+      health.push({ ...unreadHealthCheck(id, res.error, nowIso), detail: res.why ?? null });
       continue;
     }
     if (res.afterStored) acknowledgements.set(id, res.afterStored);

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { changedInArchive, copyFiles, followedFiles, isCheckout, MADE, onlyHere, PARTS, removeAllEmpty, removeEmpty, removeFiles } from './code.mjs';
 import { holdsInbox, isCopy, keepCopy, sizeOf, stamp } from './copies.mjs';
 import { rightsProblem, roomProblem } from './make.mjs';
-import { APP, command, ROOT, systemProblem, userProblem } from './product.mjs';
+import { again, APP, command, ROOT, systemProblem, typed, userProblem } from './product.mjs';
 import { howItRuns, keepRunning, LOG, logOf, MAC, otherCopy, quit, refuseServiceByHand, servicesOf } from './running.mjs';
 import { SETTINGS, settingsFolders } from './settings.mjs';
 import { run, tail } from './shell.mjs';
@@ -81,11 +81,20 @@ function theirsIn(root) {
 
 // ---- The command ----
 
+/** Where pnpm keeps what it fetched. A setting can put that anywhere, and pnpm notes the folder in what it installs. */
+function packageStores(p) {
+  const notes = [p.root, ...namesIn(p.versions).map((name) => path.join(p.versions, name))].map((folder) => path.join(folder, 'node_modules', '.modules.yaml'));
+  const noted = notes.filter((file) => fs.existsSync(file)).map((file) => /"?storeDir"?: *"?([^"\n]+)/.exec(fs.readFileSync(file, 'utf8'))?.[1]);
+  const usual = ['.local/share/pnpm/store', 'Library/pnpm/store'].map((name) => path.join(HOME, name));
+  // Where a person put it, their own files can lie next to it, so only the folder that pnpm made is named.
+  return new Set([...usual, ...noted.filter((store) => store && !usual.includes(path.dirname(store)))]);
+}
+
 /** What other programs fetched for this one and may use elsewhere too. */
-function sharedFolders(dictation) {
+function sharedFolders(p, dictation) {
   const models = path.join(HOME, '.cache/huggingface/hub');
   return [
-    ...['.local/share/pnpm/store', 'Library/pnpm/store'].map((name) => ['The packages that pnpm keeps for every project', path.join(HOME, name)]),
+    ...[...packageStores(p)].map((folder) => ['The packages it fetched, which your own projects share if you use pnpm', folder]),
     ...(dictation ? [['The packages that uv keeps for every project', path.join(HOME, '.cache/uv')]] : []),
     ...namesIn(models).filter((name) => /faster-whisper/.test(name)).map((name) => ['The speech model of dictation', path.join(models, name)]),
   ].filter(([, folder]) => fs.existsSync(folder)).map(([what, folder]) => `  ${what}: ${folder}`);
@@ -104,6 +113,7 @@ async function remove(p, given) {
   const settings = shared ? [] : settingsFiles();
   const logs = [...new Set([...services.map(logOf), ...(shared ? [] : [LOG])])].filter((file) => file && fs.existsSync(file));
   const dictation = fs.existsSync(path.join(p.root, 'voice', '.venv'));
+  const fetched = sharedFolders(p, dictation);
   const older = namesIn(p.backups).filter(isCopy).sort();
   const inbox = fs.existsSync(p.inbox) && 'your inbox';
   const mine = [inbox, settingsFiles().length && 'your settings', code.changed.length && 'the files you changed',
@@ -111,7 +121,7 @@ async function remove(p, given) {
   const copy = !given['keep-nothing'] && mine.length ? path.join(HOME, `${APP.toLowerCase()}-copy-${stamp()}`) : null;
   const otherDisk = fs.statSync(p.root).dev !== fs.statSync(HOME).dev;
   const full = copy && roomProblem(HOME, sizeOf(p.data) + (otherDisk ? sizeOf(p.backups) : 0));
-  if (full) throw new Stop(`${full} To remove it without a copy of your inbox, run: ${command(p.root, 'remove.sh --keep-nothing')}`);
+  if (full) throw new Stop(`${full}\nTo remove it without a copy of your inbox, run:${again('--keep-nothing')}`);
 
   const here = code.stays ? `${inWords([inbox, 'what was built'].filter(Boolean))} in ${p.root}` : p.root;
   say('', `This takes ${APP} off this computer. It deletes`, ...[here, ...settings, ...services.map(({ file }) => file), ...logs].map((name) => `  ${name}`), '',
@@ -136,7 +146,7 @@ async function remove(p, given) {
     } catch (err) {
       throw new Stop(`This went wrong, and nothing of yours was deleted:\n${tail(err.output ?? err.message)}\n` +
         `${copy && fs.existsSync(copy) ? `What was copied until then is in ${copy}\n` : ''}` +
-        `Run it again when that is mended.${runner ? ` To use ${APP} again instead, run: ${command(p.root, 'install.sh')}` : ''}`);
+        `When that is mended, run this again:${again()}${runner ? `\nTo use ${APP} again instead, run:\n  ${command(p.root, 'install.sh')}` : ''}`);
     }
     await step(`Deleting ${APP}`, async () => {
       [...settings, ...logs].forEach((file) => drop(file));
@@ -154,7 +164,7 @@ async function remove(p, given) {
   } else say('', `${APP} is removed.`);
   if (copy) {
     const holder = [copy, ...older.toReversed().map((name) => path.join(copy, 'backups', name))].find(holdsInbox);
-    say(`What is yours is in ${copy}`, ...(holder ? [`To use it again, install ${APP} and run there: sh scripts/start-over.sh --with "${holder}"`] : []),
+    say(`What is yours is in ${copy}`, ...(holder ? [`To use it again, install ${APP} in the same folder and run: ${command(p.root, `start-over.sh --with ${typed(holder)}`)}`] : []),
       'It holds your access to connected accounts too. Delete it when you no longer need it.');
   }
   if (code.stays) say('', `The code is still in ${p.root}, because ${code.stays}.`);
@@ -170,7 +180,7 @@ async function remove(p, given) {
     '  At accounts such as Slack or Google: the access you gave',
     '  In your browser and on your phone: the icon, and the permission to notify you',
     ...(MAC ? ['  In System Settings, under Privacy & Security: Full Disk Access for Node.js'] : []),
-    ...sharedFolders(dictation),
+    ...fetched,
     ...(fs.existsSync(p.root) ? [] : ['', 'If this terminal is still in the folder that is gone, run: cd']));
 }
 

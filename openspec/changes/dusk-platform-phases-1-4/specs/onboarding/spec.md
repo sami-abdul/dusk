@@ -1,10 +1,10 @@
 ## Purpose
-Takes a new T3 user from opening Dusk to a working inbox in five screens, showing the value first and changing nothing until the user agrees.
+Takes a new T3 user from opening Dusk to a working inbox in six screens, showing the value first and changing nothing until the user agrees.
 
 ## ADDED Requirements
 
-### Requirement: Five-Screen First Run
-On a new install Dusk SHALL show five screens in this order: sample inbox, connect T3, import preview, connectors, then alerts and phone. The operator SHALL be able to go back, skip setup and finish later. Progress SHALL be stored on the server, so it survives a reload and a server restart and a phone sees the same state as a desktop. Choices SHALL stay a draft until the last screen commits them, and a write from a window holding an older version SHALL be refused.
+### Requirement: Six-Screen First Run
+On a new install Dusk SHALL show six screens in this order: sample inbox, connect T3, the plan for tidying, connectors, import preview, then alerts and phone. The operator SHALL be able to go back, skip setup and finish later. Progress SHALL be stored on the server, so it survives a reload and a server restart and a phone sees the same state as a desktop. Choices SHALL stay a draft until the last screen commits them, and a write from a window holding an older version SHALL be refused.
 
 #### Scenario: Interrupted setup
 - **WHEN** the operator reloads the page on the third screen

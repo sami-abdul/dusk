@@ -21,6 +21,8 @@ export interface T3UsageWindow {
 export interface T3ProviderModel {
   id: string;
   label?: string;
+  /** T3 starts a new thread on this one, unless the person picked another. */
+  isDefault?: true;
   options: { id: string; label?: string; options: { id: string; label?: string; isDefault?: boolean }[] }[];
 }
 
@@ -67,6 +69,7 @@ const usageWindow = z.object({
 const modelEntry = z.object({
   slug: z.string().min(1).max(200),
   name: z.string().max(200).optional().catch(undefined),
+  isDefault: z.boolean().optional().catch(undefined),
   isLegacy: z.boolean().optional().catch(undefined),
   capabilities: z.object({ optionDescriptors: z.array(z.unknown()).max(64).optional() }).nullish().catch(undefined),
 });
@@ -108,7 +111,7 @@ export function parseProviderLimits(raw: unknown): T3ProviderLimits[] {
       const model = modelEntry.safeParse(m);
       if (!model.success || model.data.isLegacy) return [];
       const options = (model.data.capabilities?.optionDescriptors ?? []).flatMap((o) => modelOption.safeParse(o).data ?? []);
-      return [{ id: model.data.slug, label: model.data.name, options }];
+      return [{ id: model.data.slug, label: model.data.name, ...(model.data.isDefault ? { isDefault: true as const } : {}), options }];
     });
     // Before T3 has looked, it calls every program missing and gives a warning. An error is its finding.
     const installed = parsed.data.installed === false && status !== 'error' ? undefined : parsed.data.installed;
@@ -169,17 +172,41 @@ function planGroups(driver: string, windows: readonly T3UsageWindow[]): T3UsageW
   return [whole.filter((w) => w.id !== beside)];
 }
 
+type PlanLimits = Pick<T3ProviderLimits, 'driver' | 'limits'>;
+
+/** A window that has reset since T3 read it counts as unused. */
+const windowsAt = ({ limits }: PlanLimits, now: number) =>
+  (limits?.windows ?? []).map((w) => (Date.parse(w.resetsAt ?? '') <= now ? { ...w, usedPercent: 0 } : w));
+
+const isFull = (w: T3UsageWindow) => w.usedPercent >= 100;
+
+/**
+ * The windows that limit one model of a Claude or Codex plan at `now`: those of the plan as a whole, and
+ * the week T3 counts for this model alone, which has the model in its name, such as `seven_day_fable`.
+ * `oneModel` says that only that week is full, so the plan has room for its other models.
+ */
+export function modelWindows(plan: PlanLimits, model: string, now: number): { windows: T3UsageWindow[]; oneModel: boolean } {
+  const all = windowsAt(plan, now);
+  const [whole] = planGroups(plan.driver, all);
+  const name = model.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+  const own = all.filter((w) => {
+    const of = /^seven_day_(.+)/.exec(w.id ?? '')?.[1];
+    return of !== undefined && name.includes(of);
+  });
+  return { windows: [...whole, ...own], oneModel: own.some(isFull) && !whole.some(isFull) };
+}
+
 /**
  * The windows that say how much of a plan is left at `now`, and whether some of its models have less.
  * With two kinds of models these are the windows of the kind with more room, or of the one that has
- * room again first. A window that has reset since T3 read it counts as unused.
+ * room again first.
  */
-export function planWindows({ driver, limits }: Pick<T3ProviderLimits, 'driver' | 'limits'>, now: number): { windows: T3UsageWindow[]; someLess: boolean } {
-  const all = (limits?.windows ?? []).map((w) => (Date.parse(w.resetsAt ?? '') <= now ? { ...w, usedPercent: 0 } : w));
+export function planWindows(plan: PlanLimits, now: number): { windows: T3UsageWindow[]; someLess: boolean } {
+  const all = windowsAt(plan, now);
   const used = (group: readonly T3UsageWindow[]) => Math.max(0, ...group.map((w) => w.usedPercent));
   // A full window that does not say when it resets comes last.
-  const again = (group: readonly T3UsageWindow[]) => Math.max(...group.filter((w) => w.usedPercent >= 100).map((w) => Date.parse(w.resetsAt ?? '') || Infinity));
-  const [windows] = planGroups(driver, all).sort((a, b) => used(a) - used(b) || again(a) - again(b) || 0);
+  const again = (group: readonly T3UsageWindow[]) => Math.max(...group.filter(isFull).map((w) => Date.parse(w.resetsAt ?? '') || Infinity));
+  const [windows] = planGroups(plan.driver, all).sort((a, b) => used(a) - used(b) || again(a) - again(b) || 0);
   return {
     windows,
     someLess: windows.length > 0 && all.some((w) => w.someModels && Math.round(w.usedPercent) > Math.round(used(windows))),

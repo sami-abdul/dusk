@@ -12,6 +12,7 @@ import { APP } from '../../lib/product.mjs';
 import { ADDRESS, answers, job, listener, SERVICE, UNINSTALL, waitFor } from '../lib/app.mjs';
 import { agree, build, said, takeAway } from '../lib/commands.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
+import { readme } from '../lib/readme.mjs';
 import { check } from '../lib/report.mjs';
 import { lookAtScreen } from '../lib/screen.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
@@ -82,19 +83,19 @@ export default async function run(report, { repo, out, home, temp }) {
     const source = path.join(temp, 'versions');
     execFileSync('git', ['clone', '--quiet', repo, source], { stdio: 'pipe' });
     const git = (...args) => execFileSync('git', ['-C', source, '-c', 'user.name=Dana Reyes', '-c', 'user.email=dana@example.test', ...args], { stdio: 'pipe' });
-    const pack = (name, format, prefix) => git('archive', `--format=${format}`, `--prefix=${prefix}`, '-o', path.join(files, name), 'HEAD');
+    const pack = (name, format, ...folder) => git('archive', `--format=${format}`, ...folder, '-o', path.join(files, name), 'HEAD');
     const about = path.join(source, 'package.json');
     const before = fs.readFileSync(about, 'utf8');
     const after = before.replace(/"repository": "[^"]*"/, `"repository": "${offered}"`);
     check(after !== before, 'package.json names no repository.');
     fs.writeFileSync(about, after);
     git('commit', '--quiet', '--all', '--message', 'The first version');
-    pack('dusk-main.zip', 'zip', 'dusk-main/');
-    pack('dusk.tar.gz', 'tar.gz', 'dusk-main/');
+    // The page of the repository puts a folder around the files, and whoever sends a file does not.
+    pack('dusk-main.zip', 'zip', '--prefix=dusk-main/');
+    pack('dusk.tar.gz', 'tar.gz');
     fs.appendFileSync(path.join(source, 'README.md'), '\nThe second version.\n');
     git('commit', '--quiet', '--all', '--message', 'The second version');
-    pack('dusk-new.tar.gz', 'tar.gz', 'dusk-main/');
-    fs.copyFileSync(path.join(files, 'dusk-new.tar.gz'), path.join(files, 'newest.tar.gz'));
+    pack('newest.tar.gz', 'tar.gz', '--prefix=dusk-main/');
   });
 
   // ---- The way it reaches a Mac ----
@@ -103,14 +104,18 @@ export default async function run(report, { repo, out, home, temp }) {
   for (const name of ['dusk.tar.gz', 'dusk-main.zip']) {
     await report.point(`Safari saves ${name}`, async () => {
       const before = new Set(fs.readdirSync(downloads));
+      const came = () => fs.readdirSync(downloads).filter((one) => !before.has(one) && !/\.download$|^\.DS_Store$/.test(one));
       execFileSync('open', ['-a', 'Safari', `${offered}/${name}`], { stdio: 'pipe', timeout: 60_000 });
       const seen = [];
       for (let i = 0; i < 12; i++) {
         await sleep(5000);
         const now = lookAtScreen(path.join(out, `safari-${name}-${i + 1}.jpg`), { temp });
         seen.push(now.text);
-        const came = fs.readdirSync(downloads).filter((one) => !before.has(one) && !/\.download$|^\.DS_Store$/.test(one));
-        if (came.length > 0) return `In Downloads: ${came.join(', ')}\n${listed()}`;
+        if (came().length > 0) {
+          // Safari unpacks a file after it has saved it, and what is left has another name.
+          await sleep(3000);
+          return `In Downloads: ${came().join(', ')}\n${listed()}`;
+        }
         // Safari asks once for each site whether it may save files. Return presses its blue button.
         if (/allow downloads/i.test(now.text)) spawnSync('osascript', ['-e', 'tell application "System Events" to key code 36'], { timeout: 20_000 });
       }
@@ -121,13 +126,26 @@ export default async function run(report, { repo, out, home, temp }) {
 
   // ---- What a person types ----
 
+  await report.point("The README's line for a file unpacks what Safari left", async () => {
+    const there = path.join(home, 'dusk');
+    fs.rmSync(there, { recursive: true, force: true });
+    fs.mkdirSync(there);
+    const window = await openWindow('unpack');
+    const command = readme(path.join(repo, 'README.md')).unpackFile();
+    const answer = await window.run(command);
+    await window.close();
+    check(answer.status === 0 && fs.existsSync(path.join(there, 'scripts', 'install.sh')), `$ ${command}\n${said(answer)}\n${listed()}`);
+    fs.rmSync(there, { recursive: true });
+    return `$ ${command}\n${said(answer)}`;
+  }, { needs: 'Safari saves dusk.tar.gz' });
+
   let terminal;
   let line;
   let folder;
   const refused = 'Install says why it cannot run from Downloads, and what to type';
   await report.point(refused, async () => {
     const there = path.join(downloads, 'dusk-main');
-    if (!fs.existsSync(path.join(there, 'scripts', 'install.sh'))) execFileSync('tar', ['-xzf', path.join(files, 'dusk.tar.gz'), '-C', downloads]);
+    if (!fs.existsSync(path.join(there, 'scripts', 'install.sh'))) execFileSync('unzip', ['-q', path.join(files, 'dusk-main.zip'), '-d', downloads]);
     terminal = await openWindow('install', there);
     const answer = await terminal.run('sh scripts/install.sh');
     line = answer.output.split('\n').map((one) => one.trim()).find((one) => one.startsWith('mv '));

@@ -173,7 +173,7 @@ Every model call SHALL pass one check right before its process starts, after all
 - **THEN** the pick does not count until the folder names A again
 
 #### Scenario: Plan arrives after the person left the import step
-- **WHEN** the scan finishes after the person moved on from the import step
+- **WHEN** the scan finishes after the person moved on from the step that started it
 - **THEN** the tidying step lists the plans, picks none, and records nothing until its button is pressed
 
 #### Scenario: Card picked, button not pressed

@@ -780,6 +780,27 @@ describe('Structured provider checks', () => {
     expect(invocation().prompt).not.toContain('429');
     expect(store.listCards('open').map((card) => card.id)).toEqual(['auto-health:unclear']);
   });
+
+  it('keeps what the model found when a check was only looked at again meanwhile, and drops it when the check says something else', async () => {
+    const { store } = server;
+    await patch(model);
+    const asked = health('unclear', 'unknown', 'No update for 52 minutes');
+    const later = { ...asked, summary: 'No update for 54 minutes', detail: 'Read again', lastCheckedAt: '2026-12-17T10:05:00Z' };
+    for (const [meanwhile, cards] of [
+      [{ ...later, summary: 'Back to normal' }, []], [{ ...later, state: 'ok' as const }, []],
+      // Only the details say that it is a limit now, which ends by itself, or a sign-in, which has a card of its own.
+      [{ ...later, detail: 'HTTP 429' }, []], [{ ...later, detail: 'HTTP 401 session expired' }, []],
+      [later, ['auto-health:unclear']],
+    ] as const) {
+      store.replaceHealthChecks([asked]);
+      vi.spyOn(llm, 'runStructuredLlm').mockImplementationOnce(async () => {
+        store.replaceHealthChecks([meanwhile]);
+        return { ok: true, data: { alerts: [{ id: 'unclear', kind: 'connector_alert' }] } } as never;
+      });
+      expect((await run('triage_degraded_health')).ok).toBe(true);
+      expect(store.listCards('open').map((card) => card.id)).toEqual(cards);
+    }
+  });
 });
 
 describe('Final QA hardening regressions', () => {

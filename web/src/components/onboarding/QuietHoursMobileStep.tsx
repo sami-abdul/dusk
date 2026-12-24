@@ -9,7 +9,7 @@ import type { OnboardingPreferences, OnboardingPreferencesPatch, QuietHoursConfi
 import { StepLayout } from './StepLayout';
 
 /**
- * Screen 6: what may wake the operator, when to stay quiet, and Dusk on a phone. Routine agent turns
+ * The last screen: what may wake the operator, when to stay quiet, and Dusk on a phone. Routine agent turns
  * are always muted here; only blockers and failures reach the phone. "Open Dusk" saves it all.
  */
 export function QuietHoursMobileStep({
