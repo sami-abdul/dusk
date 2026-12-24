@@ -1251,7 +1251,7 @@ export function NewWorkstreamModal({
           exit={{ opacity: 0, transition: spring.fast.exit }}
           transition={spring.fast}
           onClick={handleClose}
-          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto overscroll-contain bg-black/30 p-3 backdrop-blur-[2px] sm:p-4"
+          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto overscroll-contain bg-black/30 [--gap:12px] pt-[max(var(--gap),var(--edge-top,env(safe-area-inset-top)))] pr-[max(var(--gap),env(safe-area-inset-right))] pb-[max(var(--gap),env(safe-area-inset-bottom))] pl-[max(var(--gap),env(safe-area-inset-left))] backdrop-blur-[2px] sm:[--gap:16px]"
         >
           <motion.div
             ref={dialogRef}
@@ -1275,7 +1275,7 @@ export function NewWorkstreamModal({
                 type="button"
                 aria-label="Close modal"
                 onClick={handleClose}
-                className="rounded-lg p-1.5 text-[var(--ink-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink)]"
+                className="grid size-7 place-items-center rounded-lg text-[var(--ink-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink)]"
               >
                 <X className="size-4" />
               </button>
@@ -1395,7 +1395,7 @@ export function NewWorkstreamModal({
                     </div>
 
                     <div className="flex items-end">
-                      <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-[var(--hairline)] bg-[var(--surface-subtle)] px-3 text-xs text-[var(--ink)]">
+                      <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-[var(--hairline)] bg-[var(--surface-subtle)] px-3 text-xs text-[var(--ink)] pointer-coarse:h-11">
                         <input
                           type="checkbox"
                           checked={useWorktree}

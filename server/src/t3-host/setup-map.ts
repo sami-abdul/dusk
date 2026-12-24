@@ -119,10 +119,9 @@ export function buildSetupMap(input: {
   for (const m of input.pressed) add({ ...m, source: 'linked', paired: false, routes: [] });
   for (const m of paired.values()) addPaired(m);
   for (const m of input.machines) if (!m.thisDevice) for (const link of m.linkedEnvironments) addLinked(link, m.name);
+  // A press on a machine that is listed already uses the addresses T3 gave alone, so what the scan found is no route of it.
   for (const { environmentId, label, kind, origin } of input.found) {
-    const known = out.get(environmentId);
-    if (!known) add({ environmentId, label, source: 'tailnet', paired: false, connection: input.elsewhere, routes: [{ kind, origin }] });
-    else if (!known.routes.some((r) => r.origin === origin)) known.routes.push({ kind, origin });
+    add({ environmentId, label, source: 'tailnet', paired: false, connection: input.elsewhere, routes: [{ kind, origin }] });
   }
   const { scannedAt, looking, tailscale } = input;
   return { machines: [...out.values()], scannedAt, looking, tailscale };
