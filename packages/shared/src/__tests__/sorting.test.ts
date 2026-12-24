@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeRailBadges, getActionableHealthSummary, getNearestDueMs, getRemainingDecisionItems, getUrgencyLevel,
-  groupOpenCards, isSnapshotStale, isWaitingOnOperator, sortBlockedWorkstreams, sortOpenCards,
+  groupOpenCards, isSnapshotStale, isWaitingOnOperator, sortBlockedWorkstreams, sortOpenCards, t3Faults,
   type CommsPerson, type CommsPersonConversation, type DashboardSnapshot, type HealthCheck, type InboxCard,
-  type NeedsOperatorItem, type Workstream,
+  type MachineHealth, type NeedsOperatorItem, type T3Health, type Workstream,
 } from '../index.js';
 
 const NOW = Date.parse('2026-12-20T12:00:00.000Z');
@@ -143,6 +143,53 @@ describe('navigation badges', () => {
       criticalCount: 1, warningCount: 1, count: 2, tone: 'crimson',
     });
     expect(getActionableHealthSummary({ health: [], subscriptions: [] })).toMatchObject({ count: 0, severity: 'ok' });
+  });
+
+  describe('what is wrong with T3', () => {
+    const machine = (name: string, patch: Partial<MachineHealth> = {}): MachineHealth => ({
+      id: name.toLowerCase(), name, kind: 'desktop', thisDevice: false, state: 'connected', route: 'local', reason: null, silent: false, lastSuccessAt: null, ...patch,
+    });
+    const t3 = (machines: MachineHealth[], patch: Partial<T3Health> = {}): T3Health =>
+      ({ state: 'connected', otherProfile: false, machines, ...patch });
+    const here = (patch: Partial<MachineHealth>) => machine('Studio', { thisDevice: true, silent: true, ...patch });
+
+    it('is a T3 that is not connected, or one that runs another profile, and never both', () => {
+      expect(t3Faults(t3([], { state: 'missing' }))).toEqual([{ kind: 'missing' }]);
+      expect(t3Faults(t3([], { state: 'missing', otherProfile: true }))).toEqual([{ kind: 'other_profile' }]);
+      // The machine of this computer cannot answer then, so it is not named a second time.
+      expect(t3Faults(t3([here({ state: 'asleep' })], { state: 'offline', otherProfile: true }))).toEqual([{ kind: 'other_profile' }]);
+      expect(t3Faults(undefined)).toEqual([]);
+    });
+
+    it('is a T3 on this computer that has not answered for a minute, not a short break', () => {
+      expect(t3Faults(t3([here({ state: 'asleep' })]))).toMatchObject([{ kind: 'silent', machine: { name: 'Studio' } }]);
+      // Its threads still show from its history, and none of them can be answered.
+      expect(t3Faults(t3([here({ state: 'history' })]))).toMatchObject([{ kind: 'silent', machine: { state: 'history' } }]);
+      for (const patch of [{ state: 'asleep', silent: false }, { state: 'refused', silent: false }, { state: 'connecting', silent: false }] as const) {
+        expect(t3Faults(t3([here(patch)])), patch.state).toEqual([]);
+      }
+    });
+
+    it('is a machine that must be connected again, wherever it is, and never one that is asleep or turned off', () => {
+      const machines = [
+        here({ state: 'refused' }), machine('Laptop', { state: 'refused' }), machine('Attic', { state: 'asleep', silent: true }),
+        machine('Garage', { state: 'off' }), machine('Porch'),
+      ];
+      expect(t3Faults(t3(machines))).toMatchObject([
+        { kind: 'refused', machine: { name: 'Studio' } }, { kind: 'refused', machine: { name: 'Laptop' } },
+      ]);
+      expect(t3Faults(t3([machine('Attic', { state: 'asleep', silent: true })], { state: 'offline' }))).toEqual([]);
+    });
+
+    it('counts on the badge of Health, in red and named first', () => {
+      const health = [check({ id: 'connector:linear', name: 'Linear', state: 'broken' })];
+      const faulty = snapshot({ health, t3: t3([machine('Laptop', { state: 'refused' })]) });
+      expect(getActionableHealthSummary(faulty)).toMatchObject({
+        criticalCount: 2, count: 2, severity: 'urgent', criticalLabels: ['Laptop', 'Linear'],
+      });
+      expect(computeRailBadges(faulty, 'all', NOW).health).toMatchObject({ count: 2, tone: 'crimson' });
+      expect(getActionableHealthSummary(snapshot({ t3: t3([], { state: 'missing' }) }))).toMatchObject({ count: 1, criticalLabels: ['T3'] });
+    });
   });
 
   it('calls a snapshot stale after five minutes, or when its time is unreadable', () => {

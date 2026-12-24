@@ -79,6 +79,13 @@ export interface VaultAdapter extends HostAdapter {
   collectComms(): VaultCommsResult;
 }
 
+// ---- Lanes ----
+
+/** Whether an agent can be told a lane. There is nothing to read: the lane goes along in an answer. */
+export interface LanesAdapter extends HostAdapter {
+  readonly capability: 'lanes';
+}
+
 // ---- Local dictation ----
 
 export interface VoiceTranscript {
