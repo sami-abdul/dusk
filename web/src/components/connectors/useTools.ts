@@ -6,6 +6,8 @@ import {
 } from '@dusk/shared';
 import { useAgainWhenBack } from '@/lib/away';
 import { connectorsApi } from '@/lib/connectors-api';
+import { subscribeLiveSnapshot } from '@/lib/live-events';
+import type { DashboardSnapshot } from '@/lib/types';
 import type { ConnectValues } from './ConnectPanel';
 
 /** The calls the list of tools makes. Tests pass their own. */
@@ -19,6 +21,7 @@ export interface ToolsApi {
   /** Asks the tool whether it still takes this account. */
   probe: (id: string) => Promise<ConnectorProbeResponse>;
   startOAuth: (id: string) => Promise<OAuthStartResponse>;
+  startNewFile: () => Promise<ConnectorSetupResponse>;
 }
 
 const DEFAULT_API: ToolsApi = {
@@ -27,6 +30,7 @@ const DEFAULT_API: ToolsApi = {
   connect: connectorsApi.connect,
   revoke: connectorsApi.revoke,
   probe: connectorsApi.probe,
+  startNewFile: connectorsApi.startNewFile,
   // The company's page sends the browser back to the address this page is open on.
   startOAuth: (id) =>
     connectorsApi.startOAuth(id, { redirectUri: `${window.location.origin}/api/connectors/${encodeURIComponent(id)}/oauth/callback` }),
@@ -36,6 +40,7 @@ const DEFAULT_API: ToolsApi = {
 export const FIRST_SCAN_WAIT_MS = 1_200;
 /** The pointer or the keyboard is in the list, so no row may move under it. */
 const listInUse = () => typeof document !== 'undefined' && document.querySelector('.onb-svc-list:is(:hover, :focus-within)') !== null;
+const hidden = () => typeof document !== 'undefined' && document.hidden;
 const POLL_SOON_MS = 1_500;
 const POLL_LATER_MS = 5_000;
 const POLL_FAILED_MS = 10_000;
@@ -44,6 +49,8 @@ const SOON_FOR_MS = 30_000;
 const SIGN_IN_WAIT_MS = 10 * 60_000;
 /** Dusk did not answer this many times in a row, so the page says so. */
 const MISSES_SHOWN = 3;
+/** The notice about the saved keys and sign-ins that cannot be opened works and fails like a row. */
+export const NEW_FILE = 'new-file';
 
 export type ToolPlace = { id: string; state: ToolState };
 
@@ -83,6 +90,8 @@ export interface Tools {
   disconnect: (service: ConnectorSetupService) => Promise<void>;
   /** Asks the tool again, after its account could not be checked or read. */
   check: (service: ConnectorSetupService) => Promise<void>;
+  /** Puts a new file in the place of saved keys and sign-ins that cannot be opened. `row(NEW_FILE)` says how it goes. */
+  startNewFile: () => Promise<void>;
   /** Opens or closes the panel of a row. One panel is open at a time. */
   toggle: (id: string) => void;
   ask: (id: string | null) => void;
@@ -99,6 +108,13 @@ export function words(err: unknown): string {
 }
 const placesOf = (setup: ConnectorSetupResponse): ToolPlace[] => setup.services.map((s) => ({ id: s.id, state: toolState(s) }));
 
+/**
+ * What says that a row may be different now: how each account is, and when the server last read T3 or everything,
+ * for what no account's state tells, such as a scan on another device.
+ */
+const accountsAt = ({ syncedAt, health }: DashboardSnapshot): string =>
+  JSON.stringify([syncedAt, ...health.filter((row) => row.category === 'connector').map(({ id, state, summary }) => [id, state, summary])]);
+
 export function without<T>(record: Record<string, T>, id: string): Record<string, T> {
   if (!(id in record)) return record;
   const { [id]: _gone, ...rest } = record;
@@ -111,7 +127,7 @@ export function without<T>(record: Record<string, T>, id: string): Record<string
  * missing or old. The order is set when the first scan ends and when the person presses the button.
  * In between, and while the person is at the list, every row keeps its place. While a connected
  * tool is being read, or a sign-in page is open, the list is asked for again every moment, so a row
- * changes by itself.
+ * changes by itself. After that it is asked for again when the server has checked the accounts.
  *
  * With `preview`, as in a replay of setup, nothing is connected or disconnected: the row shows
  * that text instead.
@@ -140,6 +156,9 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
   /** The person pressed the button, and no scan came back since. The next one carries that yes. */
   const saidYes = useRef(false);
   const misses = useRef(0);
+  /** Counts the questions for the list: the last one asked, and the last one whose answer was taken. */
+  const asked = useRef(0);
+  const answered = useRef(0);
 
   const take = useCallback((next: ConnectorSetupResponse) => {
     misses.current = 0;
@@ -155,15 +174,24 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     }
   }, []);
 
-  /** Asks for the list again. An answer from before a change made here is dropped. */
+  /**
+   * Asks for the list again. An answer is dropped when a change was made here meanwhile, or when a later question was
+   * answered first. False when what the answer had is not on the page: none came, or a change was made.
+   */
   const refresh = useCallback(async () => {
     const at = changes.current;
+    const mine = ++asked.current;
     try {
       const next = await api.getSetup();
-      if (alive.current && at === changes.current) take(next);
+      if (!alive.current || at !== changes.current) return false;
+      if (mine < answered.current) return true;
+      answered.current = mine;
+      take(next);
+      return true;
     } catch {
       misses.current += 1;
       if (alive.current && misses.current >= MISSES_SHOWN) setLoadError(`${BRAND.name} does not answer right now. This page tries again by itself.`);
+      return false;
     }
   }, [api, take]);
 
@@ -188,11 +216,16 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
       saidYes.current ||= pressed;
       setScanning(true);
       setScanError(null);
+      const from = answered.current;
       try {
         const next = await latest(() => api.runMachineCheck(saidYes.current));
         saidYes.current = false;
         if (!alive.current) return;
+        // A question for the list asked meanwhile may still bring an older answer than this one, or have brought a newer one.
+        const meanwhile = asked.current > from;
+        answered.current = ++asked.current;
         take(next);
+        if (meanwhile) void refresh();
         setPlaces((prev) => (pressed || !prev || !listInUse() ? placesOf(next) : prev));
       } catch (err) {
         if (alive.current) setScanError(`Could not look for tools. ${words(err)}`);
@@ -201,7 +234,7 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
         if (alive.current) setScanning(false);
       }
     },
-    [api, latest, take]
+    [api, latest, refresh, take]
   );
 
   const start = useCallback(async () => {
@@ -241,6 +274,31 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     return () => channel.close();
   }, [refresh]);
 
+  // A sign-in ran out, or a tool was connected on another device. A hidden page asks once somebody looks at it.
+  const loaded = setup !== null;
+  useEffect(() => {
+    if (!loaded) return;
+    let known = '';
+    let due = false;
+    const ask = () => {
+      if (!due || hidden()) return;
+      due = false;
+      // What it did not bring is asked for with the next state that comes.
+      void refresh().then((heard) => { due ||= !heard; });
+    };
+    const stop = subscribeLiveSnapshot((snapshot) => {
+      const now = accountsAt(snapshot);
+      due ||= now !== known;
+      known = now;
+      ask();
+    });
+    if (typeof document !== 'undefined') document.addEventListener?.('visibilitychange', ask);
+    return () => {
+      stop();
+      if (typeof document !== 'undefined') document.removeEventListener?.('visibilitychange', ask);
+    };
+  }, [loaded, refresh]);
+
   const services = useMemo(() => {
     if (!setup || !places) return null;
     const byId = new Map(setup.services.map((s) => [s.id, s]));
@@ -251,14 +309,14 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
   const shown = services ?? [];
   const soon = shown.some((s) => s.intake?.state === 'reading') || Object.keys(signIns).length > 0;
   // The list says that Dusk does not answer until an answer comes, so it goes on asking.
-  const failed = shown.some((s) => s.status === 'error' || s.intake?.state === 'failed');
+  // So it does while the saved sign-ins cannot be opened or are gone, since the person may be putting the file back.
+  const failed = setup?.closed !== undefined || shown.some((s) => s.status === 'error' || s.gone || s.intake?.state === 'failed');
   const pace = !setup ? null : soon ? 'soon' : loadError || failed ? 'later' : null;
   useEffect(() => {
     if (!pace) return;
     const began = Date.now();
     let off = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const hidden = () => typeof document !== 'undefined' && document.hidden;
     const wait = () => {
       clearTimeout(timer);
       timer = setTimeout(() => void poll(), pace === 'later' ? POLL_FAILED_MS : Date.now() - began < SOON_FOR_MS ? POLL_SOON_MS : POLL_LATER_MS);
@@ -376,6 +434,19 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     [api, refresh, work]
   );
 
+  const startNewFile = useCallback(
+    () =>
+      work(NEW_FILE, async () => {
+        const next = await api.startNewFile();
+        if (!alive.current) return;
+        changes.current += 1;
+        take(next);
+        // The notice went away with its button, so the first tool that needs the person takes the keyboard.
+        setLanded({ id: (next.services.find((s) => s.gone) ?? next.services[0])?.id ?? NEW_FILE, at: changes.current });
+      }, true),
+    [api, take, work]
+  );
+
   const toggle = useCallback(
     (id: string) => {
       if (preview) return fail(id, preview);
@@ -411,6 +482,6 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
       signInUrl: signIns[id]?.url ?? null,
       landed: landed?.id === id ? landed.at : 0,
     }),
-    start, scan: () => look(true), connect, signIn, signedIn, disconnect, check, toggle, ask, type, replay: preview !== null,
+    start, scan: () => look(true), connect, signIn, signedIn, disconnect, check, startNewFile, toggle, ask, type, replay: preview !== null,
   };
 }

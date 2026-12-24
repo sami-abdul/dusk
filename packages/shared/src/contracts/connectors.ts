@@ -330,13 +330,17 @@ export interface ConnectorSetupService {
   intake: ToolIntake | null;
   /** What is left of an earlier sign-in at the service, and what to do about it. */
   leftover?: string;
+  /** Connected, and not read now: its key or sign-in is in the file that cannot be opened. */
+  locked?: true;
+  /** That file no longer holds its key or sign-in, as after a new file was started. Nobody turned it down. */
+  gone?: true;
 }
 
 /**
  * Where a tool stands. Every screen that lists tools takes it from `toolState`, so one tool cannot
  * say two things.
  */
-export const TOOL_STATES = ['connected', 'sign_in_again', 'found', 'not_connected'] as const;
+export const TOOL_STATES = ['connected', 'locked', 'sign_in_again', 'found', 'not_connected'] as const;
 export type ToolState = (typeof TOOL_STATES)[number];
 
 /** The sign-in on the computer that one press connects a tool with, or null when there is none. */
@@ -347,9 +351,10 @@ export function readyMethod(service: Pick<ConnectorSetupService, 'methods'>): Re
 /**
  * `error` means the last check of the account failed, such as on a timeout. The account is still
  * connected, and `intake` says whether it can be read. `expired` covers a sign-in that ran out and
- * one the service refused.
+ * one the service refused. `locked` comes before both, since nobody can look at the sign-in then.
  */
-export function toolState(service: Pick<ConnectorSetupService, 'status' | 'methods' | 'usedBy'>): ToolState {
+export function toolState(service: Pick<ConnectorSetupService, 'status' | 'methods' | 'usedBy' | 'locked'>): ToolState {
+  if (service.locked) return 'locked';
   if (service.status === 'connected' || service.status === 'error') return 'connected';
   if (service.status === 'expired') return 'sign_in_again';
   return readyMethod(service) || service.usedBy.length > 0 ? 'found' : 'not_connected';
@@ -376,10 +381,24 @@ export interface DuskComputer {
   mac: boolean;
 }
 
+/** `no_access`: the computer does not let Dusk read them. `damaged`: also when the key belongs to another file. */
+export type ClosedReason = 'key_missing' | 'damaged' | 'no_access';
+
+/** The file of saved keys and sign-ins cannot be opened, so no tool with one in it is read. */
+export interface ClosedSignIns {
+  reason: ClosedReason;
+  /** The reason as a sentence for the person. */
+  why: string;
+  /** The folder that holds the file and its key. */
+  folder: string;
+}
+
 /** `GET /api/connectors/setup`. */
 export interface ConnectorSetupResponse {
   /** Connected tools first, then found ones, then the rest. */
   services: ConnectorSetupService[];
+  /** Only while the saved keys and sign-ins cannot be opened. `POST /api/connectors/new-file` puts a new file in their place. */
+  closed?: ClosedSignIns;
   /** The last scan for tools, or null when Dusk has not looked since it started. */
   lastCheck: MachineCheckResult | null;
   /** Whether the person said yes to the scan. Until then Dusk looks at no other app, and the page asks. */
