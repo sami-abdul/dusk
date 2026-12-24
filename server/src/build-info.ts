@@ -27,5 +27,21 @@ export function readVersion({ commit, time, changed } = readStamp()): AboutRespo
 export const folderOf = (code: string) =>
   path.basename(path.dirname(code)) === '.versions' ? path.resolve(code, '..', '..') : code;
 
+/**
+ * Whether the update command stops this server now, to start another version in its place. It writes both
+ * files in `.versions`: see scripts/lib/versions.mjs. After a power cut only what it wanted to do is left.
+ */
+export function isBeingUpdated(root: string): boolean {
+  const read = (name: string) => fs.readFileSync(path.join(root, '.versions', name), 'utf8');
+  try {
+    const { pending } = JSON.parse(read('state.json')) as { pending?: { onlyFiles?: boolean } | null };
+    // Throws when the command that holds the lock is gone.
+    process.kill(Number.parseInt(read('lock'), 10), 0);
+    return Boolean(pending) && !pending?.onlyFiles;
+  } catch {
+    return false;
+  }
+}
+
 /** A word for a command that is typed in a terminal. */
 export const quote = (value: string) => (/^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`);

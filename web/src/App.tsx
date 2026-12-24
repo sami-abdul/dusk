@@ -47,7 +47,7 @@ import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useElementHeight } from '@/hooks/useElementHeight';
 import { useLock } from '@/hooks/useLock';
-import { usePhoneLayout } from '@/hooks/usePhoneLayout';
+import { PHONE_QUERY, usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useRefusal } from '@/hooks/useRefusal';
 import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api';
@@ -65,10 +65,11 @@ import {
 import { FluidProvider } from '@/lib/fluid-provider';
 import { newestState, noteState } from '@/lib/known-state';
 import {
-  sectionFromLocation, viewFromLocation, withoutParams, type SettingsSectionId, type ViewId,
+  addressOf, commsFromLocation, sectionFromLocation, viewFromLocation, withoutParams, type SettingsSectionId, type ViewId,
 } from '@/lib/location-links';
 import { KeyCaps } from '@/lib/key-cap';
 import { decisionDigitsClaimed } from '@/lib/key-scope';
+import { useNewestPage } from '@/lib/newest-page';
 import {
   ensureShortcutGuardInstalled,
   isShortcutSuppressedAfterInvoluntaryBlur,
@@ -271,10 +272,11 @@ export function App() {
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(() =>
     viewFromLocation(window.location.search) === 'settings' ? sectionFromLocation(window.location.search) ?? 'general' : 'general'
   );
-  // A link's `?view=` and `?tab=` are read once. Left in the address, they would override every later
-  // choice, such as a connector suggestion opening Settings on Connectors.
+  const [shownSection, setShownSection] = useState<SettingsSectionId>('general');
+  // A link's `?view=`, `?tab=` and `?comms=` are read once. Left in the address, they would override every
+  // later choice, such as a connector suggestion opening Settings on Connectors.
   useEffect(() => {
-    const href = withoutParams(window.location.href, ['view', 'tab']);
+    const href = withoutParams(window.location.href, ['view', 'tab', 'comms']);
     if (href !== null) window.history.replaceState(window.history.state, '', href);
   }, []);
   // Set when a card asks Settings to open on the tidying plan picker; cleared on leaving Settings.
@@ -327,9 +329,10 @@ export function App() {
     const href = withoutParams(window.location.href, ['card']);
     if (href !== null) window.history.replaceState(window.history.state, '', href);
   }, [jumpRequest]);
-  const [selectedCommsId, setSelectedCommsId] = useState<string | null>(null);
-  const [commsJumpRequest, setCommsJumpRequest] = useState<{ commsId: string; nonce: number } | null>(
-    null
+  const [selectedCommsId, setSelectedCommsId] = useState<string | null>(() => commsFromLocation(window.location.search));
+  // On a phone the list is in front of a conversation unless somebody asks for that one.
+  const [commsJumpRequest, setCommsJumpRequest] = useState<{ commsId: string; nonce: number } | null>(() =>
+    selectedCommsId && window.matchMedia(PHONE_QUERY).matches ? { commsId: selectedCommsId, nonce: 1 } : null
   );
   const [syncing, setSyncing] = useState(false);
   const [sseDisconnected, setSseDisconnected] = useState(false);
@@ -848,6 +851,9 @@ export function App() {
 
   const isDesktop = useIsDesktop();
   const phone = usePhoneLayout();
+  const takeNewest = useNewestPage(
+    inboxBusy || commsBusy, addressOf(view, shownSection, phone && !barsCovered ? null : selectedCommsId)
+  );
   const [sidebarFoot, sidebarFootHeight] = useElementHeight();
   const [notice, noticeHeight] = useElementHeight();
   // What a pile of notices takes up once a person opens it: 54 px for its two buttons, and 34 px of
@@ -1221,6 +1227,7 @@ export function App() {
                   <AutomationSettingsView
                     key={settingsSection}
                     initialSection={settingsSection}
+                    onSection={setShownSection}
                     focusTidyingPlan={settingsFocus === 'tidying-plan'}
                     openTool={toolToConnect}
                     snapshot={snapshot}
@@ -1416,7 +1423,7 @@ export function App() {
           </>
         )}
       </div>
-      <AwayStrip hasState={Boolean(snapshot) && !authRequired} />
+      <AwayStrip hasState={Boolean(snapshot) && !authRequired} takeNewest={takeNewest} />
     </FluidProvider>
   );
 }

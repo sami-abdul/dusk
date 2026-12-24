@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/lib/api';
+import { registerUnsentWorkGuard } from '@/lib/chunk-recovery';
 import { emptyLevels, pushLevel, rmsLevel } from '@/lib/voice-levels';
 
 const METER_INTERVAL_MS = 60;
@@ -45,6 +46,9 @@ export function useVoiceRecorder(
   const [error, setError] = useState<string | null>(null);
   const [levels, setLevels] = useState<number[]>(() => emptyLevels());
   const [elapsedMs, setElapsedMs] = useState(0);
+  // What was said is nowhere else yet, so the page does not reload by itself.
+  const busy = recording || transcribing;
+  useEffect(() => (busy ? registerUnsentWorkGuard(() => true) : undefined), [busy]);
 
   const activeTakeRef = useRef<ActiveTake | null>(null);
   const liveStreamsRef = useRef<Set<MediaStream>>(new Set());

@@ -441,6 +441,8 @@ export interface AutomationSettingsViewProps {
   intro?: ReactNode;
   /** The tab to open on. Without it, a `?tab=` link in the address decides, then General. */
   initialSection?: SettingsSectionId;
+  /** Hears which section is on the screen. */
+  onSection?: (section: SettingsSectionId) => void;
   /** Bring the tidying plans into view once they are read, as the pick card asks. */
   focusTidyingPlan?: boolean;
   /** The tool whose row Connectors opens at, as a suggestion in the inbox asks. */
@@ -464,6 +466,7 @@ export function AutomationSettingsView({
   onOpenHealth,
   intro,
   initialSection,
+  onSection,
   focusTidyingPlan = false,
   openTool,
 }: AutomationSettingsViewProps) {
@@ -471,6 +474,7 @@ export function AutomationSettingsView({
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(
     () => initialSection ?? linkedSection() ?? 'general'
   );
+  useEffect(() => onSection?.(activeSection), [activeSection, onSection]);
   const [settings, setSettings] = useState<AutomationSettingsState | null>(null);
   const [notice, setNotice] = useState<SettingsNotice | null>(null);
   const [slowLoad, setSlowLoad] = useState(false);

@@ -160,7 +160,7 @@ import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, WorkstreamSource,
 } from './types.js';
 import { registerAlertRoutes } from './alert-routes.js';
-import { folderOf, quote, readBuildId, readVersion } from './build-info.js';
+import { folderOf, isBeingUpdated, quote, readBuildId, readVersion } from './build-info.js';
 import { LinkedWork } from './comms/linked-work.js';
 import { registerCommsPeopleRoutes } from './comms/routes.js';
 import { CommsSummaries } from './comms/summaries.js';
@@ -5475,7 +5475,7 @@ export async function createApp(opts?: {
     sync.halt();
     foundWorkstreams.stop();
     stopReaders(config);
-    pages.close();
+    pages.close({ updating: isBeingUpdated(folderOf(REPO_ROOT)) });
     // A press that waits for Tailscale holds its connection open.
     ownAddress.close();
     if (syncInterval) clearInterval(syncInterval);
