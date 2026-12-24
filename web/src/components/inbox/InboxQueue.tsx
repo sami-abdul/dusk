@@ -1,5 +1,6 @@
 import { isHostAlert } from '@dusk/shared';
 import { plainWords } from '@dusk/shared/markdown';
+import { useMachineAway } from '@/components/environments/MachineAway';
 import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react';
 import { AnimatePresence, LayoutGroup, motion, useIsPresent } from 'motion/react';
 import { Check, CheckCheck, Clock, RotateCcw, Search, X } from 'lucide-react';
@@ -86,7 +87,9 @@ function QueueRow({
   const open = card.status === 'open';
   // An alert has no deadline, and its sender is the machine or the tool itself.
   const alert = isHostAlert(card);
-  const { environmentName, stale } = card as Partial<Source>;
+  const { environmentName } = card as Partial<Source>;
+  const away = useMachineAway(card);
+  const missed = open && away?.missed;
   // Only a card that came over a link has a source. What this computer read by itself names no machine, and neither does its own link.
   const source = card.metadata?.environment as Source | undefined;
   const machine = !alert && source && !source.thisDevice ? environmentName : undefined;
@@ -182,7 +185,6 @@ function QueueRow({
           <span className="flex min-w-0 items-baseline gap-1 text-[12px] leading-[19px] text-[var(--ink-secondary)]">
             <span className="truncate">{cardSource(card)}</span>
             {machine && <span className="max-w-[45%] shrink-0 truncate">· {machine}</span>}
-            {!alert && !closed && stale && <strong className="shrink-0 text-[var(--u-high-ink)]">· Out of date</strong>}
           </span>
           <time
             dateTime={at}
@@ -199,7 +201,7 @@ function QueueRow({
         >
           <InlineMarkdown plainLinks text={cardHeadline(card)} />
         </span>
-        {(urgentPill || due || back || how || workspaceLabel || remainingDecisions > 1 || outboxBadge) && (
+        {(urgentPill || due || back || how || workspaceLabel || remainingDecisions > 1 || missed || outboxBadge) && (
           <span className="mt-0.5 flex flex-wrap items-center gap-1">
             {outboxBadge && <OutboxMark badge={outboxBadge} />}
             {urgentPill && <ToneBadge tone="urgent">Urgent</ToneBadge>}
@@ -221,8 +223,11 @@ function QueueRow({
             )}
             {remainingDecisions > 1 && (
               <ToneBadge tone="brand" numeric>
-                {remainingDecisions} {card.kind === 'tracker_triage' ? 'due items' : 'decisions'}
+                {remainingDecisions} {card.kind === 'tracker_triage' ? 'due items' : 'questions'}
               </ToneBadge>
+            )}
+            {missed && (
+              <ToneBadge tone="neutral" data-queue-away className="max-w-full truncate">{machine ? 'Out of reach' : `${away.name} is out of reach`}</ToneBadge>
             )}
             {workspaceLabel && <ToneBadge tone="neutral">{workspaceLabel}</ToneBadge>}
           </span>
@@ -445,8 +450,8 @@ export interface InboxQueueProps {
   /** False where a finger works the list and it has the screen to itself: no card is open there. */
   marksOpenCard?: boolean;
   nowMs: number;
-  /** Called when pointer, touch or focus enters or leaves the queue, so midnight rollover never moves rows under the hand. */
-  onInteractChange?: (interacting: boolean) => void;
+  /** Hears of each sign that somebody is at work in the queue, with its moment, and of null once nobody is. No row moves under their hand. */
+  onHand?: (at: number | null) => void;
   workspaceLabelFor: ((card: InboxCard) => string | null) | null;
   selectMode: boolean;
   selectedIds: Set<string>;
@@ -477,7 +482,7 @@ export function InboxQueue({
   activeCardId,
   marksOpenCard = true,
   nowMs,
-  onInteractChange,
+  onHand,
   workspaceLabelFor,
   selectMode,
   selectedIds,
@@ -496,21 +501,12 @@ export function InboxQueue({
   const filter = `${threadFilter?.threadId ?? ''}|${query.trim().toLowerCase()}`;
   const filtered = filter !== '|';
   const listKey = `${placeKey}|${filter}`;
-  const interactingRef = useRef({ pointer: false, touch: false, focus: false, reported: false });
-  const syncInteracting = useCallback(() => {
-    const state = interactingRef.current;
-    const active = state.pointer || state.touch || state.focus;
-    if (active !== state.reported) {
-      state.reported = active;
-      onInteractChange?.(active);
-    }
-  }, [onInteractChange]);
-  useEffect(() => () => {
-    if (interactingRef.current.reported) {
-      interactingRef.current.reported = false;
-      onInteractChange?.(false);
-    }
-  }, [onInteractChange]);
+  const hand = useRef({ pointer: false, touch: false, focus: false });
+  const handIs = useCallback((part: Partial<typeof hand.current>) => {
+    const { pointer, touch, focus } = Object.assign(hand.current, part);
+    onHand?.(pointer || touch || focus ? Date.now() : null);
+  }, [onHand]);
+  useEffect(() => () => onHand?.(null), [onHand]);
 
   const nothingToday =
     statusTab === 'open' && !filtered && cards.length > 0 && sections !== null &&
@@ -539,37 +535,16 @@ export function InboxQueue({
       data-inbox-queue
       aria-label="Needs you queue"
       inert={covered || undefined}
-      onPointerEnter={(event) => {
-        if (event.pointerType !== 'touch') {
-          interactingRef.current.pointer = true;
-          syncInteracting();
-        }
-      }}
-      onPointerLeave={() => {
-        interactingRef.current.pointer = false;
-        syncInteracting();
-      }}
-      onTouchStart={() => {
-        interactingRef.current.touch = true;
-        syncInteracting();
-      }}
-      onTouchEnd={() => {
-        interactingRef.current.touch = false;
-        syncInteracting();
-      }}
-      onTouchCancel={() => {
-        interactingRef.current.touch = false;
-        syncInteracting();
-      }}
-      onFocus={() => {
-        interactingRef.current.focus = true;
-        syncInteracting();
-      }}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-          interactingRef.current.focus = false;
-          syncInteracting();
-        }
+      onPointerMove={({ pointerType }) => { if (pointerType !== 'touch') handIs({ pointer: true }); }}
+      onPointerLeave={() => handIs({ pointer: false })}
+      onWheel={() => handIs({ pointer: true })}
+      onTouchStart={() => handIs({ touch: true })}
+      onTouchEnd={() => handIs({ touch: false })}
+      onTouchCancel={() => handIs({ touch: false })}
+      onKeyDown={() => handIs({ focus: true })}
+      onFocus={() => handIs({ focus: true })}
+      onBlur={({ currentTarget, relatedTarget }) => {
+        if (!currentTarget.contains(relatedTarget as Node | null)) handIs({ focus: false });
       }}
       className={cn(
         hiddenOnMobile ? 'hidden lg:flex' : 'flex',

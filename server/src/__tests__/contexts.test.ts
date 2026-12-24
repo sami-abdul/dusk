@@ -581,7 +581,20 @@ describe('a card that counts due tasks of a shown and of a hidden group', () => 
     const later = [tracker('APP-1', 'alpha'), tracker('SHOP-1', 'alpha', { stateName: 'In Progress' }), tracker('SHOP-2', 'alpha')];
     expect(await read(...later)).toEqual([['done', '1 tracker item due (1 overdue)']]);
     await setHidden('Studio', false);
-    expect(await read(...later)).toEqual([['open', '3 tracker items due (3 overdue)']]);
+    expect(await read(...later)).toEqual([['open', '2 tracker items due (2 overdue)'], ['done', '1 tracker item due (1 overdue)']]);
+  });
+
+  it.each(['alone', 'with others'] as const)('is put off %s with the tasks that the person sees on it', async (how) => {
+    const due = async () => (await server.sync.syncNow()).cards.map(({ status, title }) => [status, title]);
+    await setHidden('Studio', true);
+    sources.trackers = [tracker('APP-1', 'alpha'), tracker('SHOP-1', 'alpha'), tracker('SHOP-2', 'alpha')];
+    await due();
+    const { url, payload } = closing[how]((await snapshot()).cards[0]!.id);
+    const later = { ...payload, status: 'snoozed', snoozedUntil: new Date(Date.now() + 3 * 86_400_000).toISOString() };
+    expect((await server.app.inject({ method: 'POST', url, payload: later })).statusCode).toBe(200);
+    expect(await due()).toEqual([['snoozed', '1 tracker item due (1 overdue)']]);
+    await setHidden('Studio', false);
+    expect(await due()).toEqual([['open', '2 tracker items due (2 overdue)'], ['snoozed', '1 tracker item due (1 overdue)']]);
   });
 });
 

@@ -16,7 +16,7 @@ The server SHALL support any number of T3 environments, each with one or more ro
 
 #### Scenario: No route works
 - **WHEN** every route of an environment is down
-- **THEN** the environment is shown as unreachable, its open cards stay in the queue marked as out of date, and no ask is closed
+- **THEN** the environment is shown as unreachable, its open cards stay in the queue and say that it is out of reach, and no ask is closed
 
 #### Scenario: Same server added twice
 - **WHEN** the operator adds a Tailscale address for a server already connected over LAN

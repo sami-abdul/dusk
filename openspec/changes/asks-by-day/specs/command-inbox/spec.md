@@ -13,14 +13,24 @@ Needs you SHALL group open cards by when the person is needed in the viewer's ow
 - **THEN** they appear under `Today`, `Tomorrow`, the formatted weekday-and-date heading (such as `Tue 29 Dec`), and the month heading (such as `January`)
 
 #### Scenario: Undated work that holds something up stands under Today, while non-blocking undated work stands under No date
-- **WHEN** undated open cards include a stopped agent waiting for an answer, a failed run, a broken connector alert, an undated pull request review, and an offer card
-- **THEN** the stopped agent, failed run, and broken connector alert appear under `Today`
-- **AND** the undated pull request review and offer card appear under `No date`
+- **WHEN** undated open cards include a stopped agent waiting for an answer, a stopped agent that asks for a review or a merge, a failed run, a broken connector alert, a pull request review that no thread asks for, and an offer card
+- **THEN** both stopped agents, the failed run, and the broken connector alert appear under `Today`
+- **AND** the pull request review and offer card appear under `No date`, and so does a review that an agent asks for while it goes on with its work
 
 #### Scenario: A multi-item card follows its earliest unanswered item
 - **WHEN** a card has two open items, one needed tomorrow and one needed next week
 - **THEN** the card appears under `Tomorrow` and each item shows its own day
 - **AND** once the first item is answered, the card moves down to next week's heading
+
+#### Scenario: An open item without a day keeps its card under Today
+- **WHEN** a card has three open items and only one of them has a day, next Tuesday, because the person moved it there or the agent named it
+- **THEN** the card appears under `Today` without a day on its row, counts at Needs you, and that item shows its own day
+- **AND** once the other two are answered, the card moves down to `Tue 29 Dec` and counts no more
+- **AND** an overdue item still puts the card under `Overdue`, and an item that only offers more work does not hold it under `Today`
+
+#### Scenario: A failed run that goes on by itself waits for nobody
+- **WHEN** a run stopped at a usage limit and T3 has its agent go on once the limit is over
+- **THEN** its card stands under `No date`, and under `Today` when the agent did not go on
 
 #### Scenario: A day without a clock time never shows a fabricated clock
 - **WHEN** an item has `needed.at === null` or a date-only deadline without a clock time
@@ -43,15 +53,19 @@ When the unfiltered open tab of Needs you has open cards but none are `Overdue` 
 - **THEN** the list shows `"Nothing needs you today."` above the `No date` heading
 
 ### Requirement: Midnight Rollover Without Moving Under The Hand
-A page left open across local midnight SHALL advance its clock at midnight (and on returning to visibility or focus) so `Tomorrow` cards move up to `Today` and the Needs you badge count updates automatically. While a pointer, touch, or keyboard focus rests inside the Needs you queue, the queue SHALL hold its current sort and grouping order steady and apply the midnight update once interaction leaves the queue.
+A page left open across local midnight SHALL advance its clock at midnight (and on returning to visibility or focus) so `Tomorrow` cards move up to `Today` and the Needs you badge count updates automatically. While somebody is at work inside the Needs you queue with a pointer, a finger or the keyboard, the queue SHALL hold its current sort and grouping order steady. It SHALL apply the midnight update once they leave the queue, or once nothing in it has moved for two minutes.
 
 #### Scenario: Midnight passes while the page is idle
 - **WHEN** a page stays open past local midnight with a card needed on the new day
 - **THEN** the card moves under `Today` and the Needs you badge count includes it without a manual reload
 
 #### Scenario: Midnight passes while hovering or focusing inside the queue
-- **WHEN** local midnight passes while the pointer or keyboard focus is inside the queue
+- **WHEN** local midnight passes while the pointer or keyboard focus is at work inside the queue
 - **THEN** rows do not jump until the pointer and focus leave the queue
+
+#### Scenario: A pointer or a focus is left on the queue over night
+- **WHEN** the person opened a card from the queue in the evening and left the page as it was
+- **THEN** the cards of the new day stand under `Today` in the morning, although the row still has the focus
 
 ## MODIFIED Requirements
 

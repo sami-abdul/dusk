@@ -6,7 +6,7 @@
  */
 
 import type { Needed } from './contracts/needed.js';
-import type { InboxCard, NeedsOperatorItem } from './types.js';
+import type { InboxCard, NeedsOperatorItem, RunFailure } from './types.js';
 
 /** Cards that offer something and report no fault: a tidying plan or a machine to connect. */
 export const OFFER_CHECK_IDS = new Set<unknown>(['pick-tidying-plan', 'maintenance-plan', 'connect-machine']);
@@ -14,6 +14,17 @@ export const OFFER_CHECK_IDS = new Set<unknown>(['pick-tidying-plan', 'maintenan
 /** Whether a card is an offer rather than a fault or blocked work. */
 export const isOfferCard = ({ metadata }: Partial<Pick<InboxCard, 'metadata'>>): boolean =>
   OFFER_CHECK_IDS.has(metadata?.checkId);
+
+/** How long T3 may take to have an agent go on once the limit that stopped it is over. */
+const GOES_ON_WITHIN_MS = 2 * 60_000;
+
+/** Whether a failed run waits for nobody, because T3 has its agent go on by itself once a limit is over. */
+export function goesOnByItself(
+  { kind, metadata }: Partial<Pick<InboxCard, 'kind' | 'metadata'>>, nowMs = Date.now()
+): boolean {
+  const { goesOn, limitEndsAt } = (metadata?.failure ?? {}) as Partial<RunFailure>;
+  return kind === 'failed_run' && Boolean(goesOn && limitEndsAt && nowMs < Date.parse(limitEndsAt) + GOES_ON_WITHIN_MS);
+}
 
 /** Day-based buckets for Needs you and Workstreams, ordered top to bottom. */
 export type WhenBucketKind = 'overdue' | 'today' | 'tomorrow' | 'day' | 'month' | 'no_date';
@@ -93,7 +104,7 @@ export interface WhenChip {
 export type ScheduleCard = Partial<
   Pick<
     InboxCard,
-    'id' | 'kind' | 'priority' | 'dueAt' | 'defaultDeadlinePkt' | 'askMessageId' | 'items' | 'metadata' | 'askReading'
+    'id' | 'kind' | 'priority' | 'threadId' | 'dueAt' | 'defaultDeadlinePkt' | 'askMessageId' | 'items' | 'metadata' | 'askReading'
   >
 >;
 
@@ -113,7 +124,9 @@ const BUCKET_RANK: Record<WhenBucketKind, number> = {
 };
 
 /** Non-blocking card kinds that stand under `No date` when undated and not urgent. */
-const NON_BLOCKING_KINDS = new Set<InboxCard['kind']>(['pr_review', 'linked_item', 'tracker_triage']);
+const NON_BLOCKING_KINDS = new Set<InboxCard['kind']>(['linked_item', 'tracker_triage']);
+/** The last word of an agent that goes on with its work or is done with it. After any other it has stopped. */
+const GOES_ON = new Set<unknown>(['RUNNING', 'DONE']);
 
 const utcWeekdayFmt = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', weekday: 'short' });
 const utcMonthShortFmt = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', month: 'short' });
@@ -562,9 +575,12 @@ function remainingItemsOf(card: Pick<ScheduleCard, 'askMessageId' | 'items' | 'm
 }
 
 /** True when an undated card holds nobody up and therefore belongs under `No date` rather than `Today`. */
-export function isNonBlockingUndatedCard(card: ScheduleCard): boolean {
+export function isNonBlockingUndatedCard(card: ScheduleCard, nowMs = Date.now()): boolean {
   if (card.priority === 'urgent') return false;
+  if (goesOnByItself(card, nowMs)) return true;
   if (card.kind && NON_BLOCKING_KINDS.has(card.kind)) return true;
+  // An agent that has stopped is held up by all it asks, also by a review or a merge.
+  if (card.kind === 'pr_review' && (!card.threadId || GOES_ON.has(card.metadata?.closingState))) return true;
   if (isOfferCard(card)) return true;
   if (card.askReading?.needsYou === false) return true;
   const remaining = remainingItemsOf(card);
@@ -578,57 +594,31 @@ export function isNonBlockingUndatedCard(card: ScheduleCard): boolean {
  * it counts in the Overdue + Today badge.
  */
 export function whenCardNeeded(card: ScheduleCard, nowMs = Date.now(), timeZone?: string): CardWhen {
-  const rawItems = Array.isArray(card.items) ? card.items : [];
-  const remaining = remainingItemsOf(card);
-  let earliest: ItemWhen | null = null;
-
-  const consider = (candidate: ItemWhen | null) => {
-    if (!candidate) return;
-    if (!earliest || compareItemWhen(candidate, earliest) < 0) earliest = candidate;
-  };
-
-  if (rawItems.length === 0) {
-    consider(resolveLegacyDeadline(card.dueAt, card.defaultDeadlinePkt, nowMs, timeZone));
-  } else {
-    for (const item of remaining) {
-      consider(whenItemNeeded(item, nowMs, timeZone));
-    }
-    // Older cards may store a clock only at card level, not on individual items.
-    const anyItemDated = rawItems.some(
-      (item) =>
-        Boolean(item && typeof item === 'object') &&
-        (Boolean(item.needed) || Boolean(item.deadlineAt) || item.deadlinePkt?.trim() === 'Now')
-    );
-    if (remaining.length > 0 && !anyItemDated) {
-      consider(resolveLegacyDeadline(card.dueAt, card.defaultDeadlinePkt, nowMs, timeZone));
-    }
+  const all = Array.isArray(card.items) ? card.items : [];
+  const open = remainingItemsOf(card);
+  const days = open.map((item) => whenItemNeeded(item, nowMs, timeZone));
+  // Older cards may store a clock only at card level, not on individual items.
+  const itemsHaveDays = all.some(
+    (item) =>
+      Boolean(item && typeof item === 'object') &&
+      (Boolean(item.needed) || Boolean(item.deadlineAt) || item.deadlinePkt?.trim() === 'Now')
+  );
+  // An open item without a day waits now, also beside one that is for a later day.
+  const holdsNobodyUp = isNonBlockingUndatedCard(card, nowMs);
+  const waitsNow =
+    itemsHaveDays && !holdsNobodyUp && open.some((item, index) => !days[index] && item.reading?.kind !== 'offer');
+  if (!itemsHaveDays && (all.length === 0 || open.length > 0)) {
+    days.push(resolveLegacyDeadline(card.dueAt, card.defaultDeadlinePkt, nowMs, timeZone));
   }
 
-  if (earliest) {
-    const resolved: ItemWhen = earliest;
-    const bucket = resolved.heading.kind;
-    return {
-      bucket,
-      heading: resolved.heading,
-      item: resolved,
-      countsToday: bucket === 'overdue' || bucket === 'today',
-    };
-  }
-
-  if (isNonBlockingUndatedCard(card)) {
-    return {
-      bucket: 'no_date',
-      heading: NO_DATE_HEADING,
-      item: null,
-      countsToday: false,
-    };
-  }
-
+  const item = days.filter((day) => day !== null).sort(compareItemWhen)[0] ?? null;
+  const placed = item && !(waitsNow && item.heading.standing === 'later') ? item : null;
+  const heading = placed?.heading ?? (holdsNobodyUp ? NO_DATE_HEADING : TODAY_HEADING);
   return {
-    bucket: 'today',
-    heading: TODAY_HEADING,
-    item: null,
-    countsToday: true,
+    bucket: heading.kind,
+    heading,
+    item: placed,
+    countsToday: heading.kind === 'overdue' || heading.kind === 'today',
   };
 }
 

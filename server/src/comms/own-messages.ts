@@ -1,4 +1,6 @@
-import { commsDisplayName, commsFullName, emailAddressIn, isRelayAddress, normalizeChannelGroup, spokenName } from '@dusk/shared/comms-people';
+import {
+  commsDisplayName, commsFullName, emailAddressIn, isRelayAddress, normalizeChannelGroup, spokenName, withoutNumbers,
+} from '@dusk/shared/comms-people';
 import type { CommsMessage, RuntimeConfig } from '../types.js';
 
 /** Who the person is, besides what their settings say. */
@@ -33,7 +35,8 @@ const RELAYED_RE = /\svia\s/i;
  * its reason has gone.
  *
  * A full name from the settings also fits a longer one that begins with it, because tools add a middle or a second
- * family name. It fits nobody where someone else who could be the person takes part. One word alone fits only itself.
+ * family name. A number tells two names apart, so with nothing more behind it the name is somebody else's. A longer name
+ * fits nobody where someone else who could be the person takes part. One word alone fits only itself.
  * A mail comes by itself, so there nobody knows who else takes part. It has an address, and a longer name says nothing.
  * A nickname of theirs and the name of their mailbox are no such others, or they would take the mark from another name.
  * With `toolKnows` the tool is signed in as the person and says itself what they sent. Whoever else has their name
@@ -48,7 +51,7 @@ export function markOwnMessages<M extends CommsMessage>(messages: readonly M[], 
   const signedIn = fullNames(who.me?.names ?? []);
   const known = [...fullNames(who.operatorNames), ...signedIn];
   const nameOf = (sender: string) => commsFullName(commsDisplayName(sender), group) ?? nameKey(sender);
-  const fits = (name: string) => known.some((own) => name === own || name.startsWith(`${own} `));
+  const fits = (name: string) => known.some((own) => name === own || (name.startsWith(`${own} `) && withoutNumbers(name.slice(own.length + 1)) !== ''));
 
   /** By their word, by an address or by exactly a name of theirs: surely theirs. `fits`: unless someone else could be the person too. */
   const judge = ({ sender, address: from, external, automatedEvidence }: M): 'said' | 'address' | 'exact' | 'fits' | null => {

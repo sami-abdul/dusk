@@ -15,6 +15,8 @@ import {
 import { groupCommsPeople, isPendingDraft, isWaitingOnOperator, normalizeChannelGroup } from '../comms';
 import { countTabs, listPeople, readDirectory } from '../comms-people';
 import { resolveFilter } from '../groups';
+import { T3State } from '../open-in-t3';
+import { t3State } from './t3-state';
 import type {
   CommsItem,
   DashboardSnapshot,
@@ -406,9 +408,9 @@ describe('live workspace and queue rendering', () => {
       from('here-read', 'This device', {})];
     const { row } = list('open', cards, '2026-12-18T10:30:00Z');
     expect(row('there')).toBe('Checkout page · Laptop 30m Summary');
-    expect(row('away')).toBe('Checkout page · Studio · Out of date 30m Summary');
+    expect(row('away')).toBe('Checkout page · Studio 30m Summary Out of reach');
     expect(row('here')).toBe('Checkout page 30m Summary');
-    expect(row('here-away')).toBe('Checkout page · Out of date 30m Summary');
+    expect(row('here-away')).toBe('Checkout page 30m Summary Desk is out of reach');
     expect(row('here-read')).toBe(row('here'));
   });
 
@@ -456,6 +458,30 @@ describe('live workspace and queue rendering', () => {
     expect(row('hidden as it came')).toBe('Checkout page 2d Summary Hidden by a rule');
     expect(row('away')).toBe('Checkout page · Studio 1h Summary');
     expect(html).toContain('title="Closed 18 Dec, 14:30"');
+  });
+
+  it('says on an open card that its machine is out of reach, once that is more than a short break', () => {
+    const nowMs = Date.parse('2026-12-18T05:00:00Z');
+    const t3 = t3State();
+    const list = (change: object, card: Partial<InboxCard> = {}) => {
+      const cards = [{ ...makeCard({ items: ['Which blue?', 'Which day?'].map((ask) => ({ ask, defaultAction: '', reversible: false, deadlinePkt: null })), ...card }),
+        environmentId: 'studio', environmentName: 'Studio', stale: true }];
+      const machines = t3.machines.map((machine) => (machine.id === 'studio' ? { ...machine, ...change } : machine));
+      const html = renderToStaticMarkup(createElement(T3State.Provider, { value: { ...t3, machines } }, createElement(InboxQueue, {
+        hiddenOnMobile: false, placeKey: 'open|all', statusTab: 'open', onStatusTab: noop, query: '', onQuery: noop,
+        threadFilter: null, onClearThreadFilter: noop, cards, sections: groupOpenCards(cards), activeCardId: null,
+        nowMs, workspaceLabelFor: null, selectMode: false, selectedIds: new Set<string>(), selectedCount: 0, batchBusy: false,
+        onToggleSelectMode: noop, onToggleSelected: noop, onSelectAll: noop, onBatch: noop, onOpenCard: noop,
+      })));
+      return html.slice(html.indexOf('data-queue-row')).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+    };
+    expect(list({ silent: true })).toContain(' 2 questions Studio is out of reach ');
+    expect(list({ silent: false })).toContain(' 2 questions ');
+    expect(list({ silent: false })).not.toContain('out of reach');
+    // Nobody waits for an answer to a closed card.
+    expect(list({ silent: true }, { status: 'done' })).not.toContain('out of reach');
+    // The card that asks to connect the machine again says so itself.
+    expect(list({ silent: true }, { metadata: { environment: { signIn: true } } })).not.toContain('out of reach');
   });
 
   it('loads Workstreams independently of the thread snapshot', () => {

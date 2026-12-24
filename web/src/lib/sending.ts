@@ -33,7 +33,7 @@ function leftOn(cardId: string, { cards }: DashboardSnapshot): string | undefine
   const card = cards.find(({ id }) => id === cardId);
   if (card?.status !== 'open') return undefined;
   const left = getRemainingDecisionItems(card).length;
-  return left === 0 ? 'This card stays open.' : `${left} ${left === 1 ? 'item is' : 'items are'} still open on this card.`;
+  return left === 0 ? 'This card stays open.' : `${left} ${left === 1 ? 'question is' : 'questions are'} still open on this card.`;
 }
 
 function sayArrived(message: Outgoing, result: CardReplyResult | CardDecideResult): void {

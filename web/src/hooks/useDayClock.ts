@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { msUntilNextMidnight } from '@dusk/shared/when-needed';
 
 /**
@@ -10,34 +10,58 @@ export function useDayClock(intervalMs = 30_000): number {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
-    let midnightTimer: number | null = null;
+    let midnight: ReturnType<typeof setTimeout> | undefined;
     const tick = () => setNowMs(Date.now());
 
     const scheduleMidnight = () => {
-      if (midnightTimer !== null) window.clearTimeout(midnightTimer);
-      midnightTimer = window.setTimeout(() => {
+      clearTimeout(midnight);
+      midnight = setTimeout(() => {
         tick();
         scheduleMidnight();
       }, msUntilNextMidnight(Date.now()));
     };
 
     const onWake = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (page?.visibilityState === 'hidden') return;
       tick();
       scheduleMidnight();
     };
 
-    const interval = window.setInterval(tick, intervalMs);
+    const page = typeof document === 'undefined' ? null : document;
+    const interval = setInterval(tick, intervalMs);
     scheduleMidnight();
-    document.addEventListener('visibilitychange', onWake);
-    window.addEventListener('focus', onWake);
+    page?.addEventListener?.('visibilitychange', onWake);
+    globalThis.addEventListener?.('focus', onWake);
     return () => {
-      window.clearInterval(interval);
-      if (midnightTimer !== null) window.clearTimeout(midnightTimer);
-      document.removeEventListener('visibilitychange', onWake);
-      window.removeEventListener('focus', onWake);
+      clearInterval(interval);
+      clearTimeout(midnight);
+      page?.removeEventListener?.('visibilitychange', onWake);
+      globalThis.removeEventListener?.('focus', onWake);
     };
   }, [intervalMs]);
 
   return nowMs;
+}
+
+/** A pointer or a focus that nobody moved for this long was left there, such as over night. */
+const HAND_RESTS_MS = 2 * 60_000;
+
+/**
+ * The clock of a list whose rows must not move under a hand. It stands still while somebody is at work in the list, and
+ * goes on once they leave it or have not moved for two minutes. The list calls the second part with the moment of each
+ * sign of a hand, and with null once there is none.
+ */
+export function useSteadyClock(nowMs: number): [number, (handAt: number | null) => void] {
+  const hand = useRef<number | null>(null);
+  const latest = useRef(nowMs);
+  const [steadyMs, setSteadyMs] = useState(nowMs);
+  useEffect(() => {
+    latest.current = nowMs;
+    if (hand.current === null || nowMs - hand.current >= HAND_RESTS_MS) setSteadyMs(nowMs);
+  }, [nowMs]);
+  const onHand = useCallback((handAt: number | null) => {
+    hand.current = handAt;
+    if (handAt === null) setSteadyMs(latest.current);
+  }, []);
+  return [steadyMs, onHand];
 }

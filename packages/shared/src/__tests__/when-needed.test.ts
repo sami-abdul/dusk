@@ -262,6 +262,11 @@ describe('when-needed schedule rules', () => {
       ['sign-in grant', { kind: 'auth_grant', items: [] }, 'today'],
       ['outbound draft', { kind: 'outbound_draft', items: [] }, 'today'],
       ['undated PR review', { kind: 'pr_review', items: [] }, 'no_date'],
+      ['review that a stopped agent asks for', { kind: 'pr_review', threadId: 't1', metadata: { closingState: 'NEEDS YOU' }, items: [item()] }, 'today'],
+      ['merge that a failed agent asks for', { kind: 'pr_review', threadId: 't1', metadata: { closingState: 'FAILED' }, items: [item()] }, 'today'],
+      ['review of a thread without a last word', { kind: 'pr_review', threadId: 't1', items: [item()] }, 'today'],
+      ['review that an agent mentions and goes on', { kind: 'pr_review', threadId: 't1', metadata: { closingState: 'RUNNING' }, items: [item()] }, 'no_date'],
+      ['review that an agent leaves when it is done', { kind: 'pr_review', threadId: 't1', metadata: { closingState: 'DONE' }, items: [item()] }, 'no_date'],
       ['undated linked item', { kind: 'linked_item', items: [] }, 'no_date'],
       ['maintenance offer', { kind: 'connector_alert', metadata: { checkId: 'maintenance-plan' }, items: [] }, 'no_date'],
       ['report with needsYou false', { kind: 'decision', askReading: { id: 'r1', title: 'Done', needsYou: false, by: 'p', at: '2026-12-24T08:00:00Z' }, items: [item()] }, 'no_date'],
@@ -290,7 +295,6 @@ describe('when-needed schedule rules', () => {
       items: [
         item({ ask: 'Confirm tomorrow slot', needed: needed({ day: '2026-12-25', at: '2026-12-25T10:00:00Z' }) }),
         item({ ask: 'Approve next week release', needed: needed({ day: '2026-12-29', at: null }) }),
-        item({ ask: 'Optional note' }),
       ],
     });
     expect(whenCardNeeded(multi, now, 'UTC').heading.id).toBe('tomorrow');
@@ -303,6 +307,44 @@ describe('when-needed schedule rules', () => {
 
     multi.metadata = { answeredDecisions: { askMessageId: 'ask-1', items: { 0: { choice: 'approve' }, 1: { choice: 'approve' } } } };
     expect(whenCardNeeded(multi, now, 'UTC').heading.id).toBe('today');
+  });
+
+  it('keeps a card under Today while one of its open items has no day, also when another was moved to a later one', () => {
+    const now = Date.parse('2026-12-24T09:00:00.000Z');
+    const moved = item({ ask: 'File the grant', needed: needed({ day: '2026-12-29' }) });
+    const three = card({ askMessageId: 'ask-1', items: [item({ ask: 'Pick a colour' }), moved, item({ ask: 'Name the folder' })] });
+    const at = (one: InboxCard) => {
+      const when = whenCardNeeded(one, now, 'UTC');
+      return [when.heading.id, when.countsToday, formatDueChip(one, now, 'UTC').label];
+    };
+    expect(at(three)).toEqual(['today', true, 'No deadline']);
+    expect(whenItemNeeded(three.items[1], now, 'UTC')?.heading.id).toBe('day:2026-12-29');
+    three.metadata = { answeredDecisions: { askMessageId: 'ask-1', items: { 0: { choice: 'default' } } } };
+    expect(at(three)[0]).toBe('today');
+    three.metadata = { answeredDecisions: { askMessageId: 'ask-1', items: { 0: { choice: 'default' }, 2: { choice: 'default' } } } };
+    expect(at(three)).toEqual(['day:2026-12-29', false, 'Due 29 Dec']);
+
+    const by30 = item({ deadlinePkt: '2026-12-30', deadlineAt: '2026-12-30T13:00:00Z' });
+    expect(at(card({ items: [by30, item()] }))[0]).toBe('today');
+    // What is overdue stays so, and a time of the card alone goes for all its items.
+    expect(at(card({ items: [item({ needed: needed({ day: '2026-12-22' }) }), item()] }))[0]).toBe('overdue');
+    expect(at(card({ dueAt: '2026-12-30T13:00:00Z', defaultDeadlinePkt: '2026-12-30', items: [item(), item()] }))[0]).toBe('day:2026-12-30');
+    // An offer beside it holds nobody up, and neither does a card that only lists something.
+    const offer = item({
+      reading: {
+        kind: 'offer', number: null, oneOfSeveral: false, about: '', quote: 'Want me to tidy?',
+        open: false, answers: [], default: null, brings: [], missing: null, priority: 'low',
+      },
+    });
+    expect(at(card({ items: [moved, offer] }))[0]).toBe('day:2026-12-29');
+    expect(at(card({ kind: 'pr_review', items: [moved, item()] }))[0]).toBe('day:2026-12-29');
+  });
+
+  it('has a failed run under No date while its agent goes on by itself, and under Today once it did not', () => {
+    const now = Date.parse('2026-12-24T09:00:00.000Z');
+    const run = card({ kind: 'failed_run', items: [], metadata: { failure: { goesOn: true, limitEndsAt: '2026-12-24T10:00:00Z' } } });
+    expect([whenCardNeeded(run, now, 'UTC').heading.id, isNeededTodayOrOverdue(run, now, 'UTC')]).toEqual(['no_date', false]);
+    expect(whenCardNeeded(run, now + 3 * 3_600_000, 'UTC').heading.id).toBe('today');
   });
 
   it('supports plain WhenPoint helpers for non-card rows such as Workstreams nextNeeded', () => {
