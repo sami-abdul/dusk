@@ -12,4 +12,4 @@
 ## 3. Checks
 
 - [x] 3.1 Tests with a set clock: nothing before the day, the named time and 09:00, once over a restart, nothing for what was answered, dismissed or moved, one alert for several, the quiet hours, a server that was off, two time zones, the first start after the update
-- [ ] 3.2 The notice and the notification seen in a real browser
+- [x] 3.2 The notice and the notification seen in a real browser

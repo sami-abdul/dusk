@@ -295,6 +295,16 @@ describe('a card whose day has come while the page is open', () => {
     expect(seen()).toEqual([['5 cards need you', 'Print shop', 'Open']]);
   });
 
+  it('says how many more there are where the card on the screen is for today as well', async () => {
+    page.openCardId = 'a';
+    await open();
+    await dayComes({ a: TUESDAY, b: TUESDAY, c: TUESDAY });
+    expect(seen()).toEqual([['2 more cards need you today', 'Pick b, Pick c', 'Open']]);
+    cards[0] = card('a', { ...neededOn(TUESDAY), status: 'done' });
+    await turn();
+    expect(seen()).toEqual([['2 cards need you today', 'Pick b, Pick c', 'Open']]);
+  });
+
   it('has no notice any more once it is moved to another day, and has one again on that day', async () => {
     await open();
     await dayComes({ a: TUESDAY });

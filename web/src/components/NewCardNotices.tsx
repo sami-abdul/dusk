@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { BRAND } from '@dusk/shared';
-import { neededWords, whenCardNeeded } from '@dusk/shared/when-needed';
+import { isNeededTodayOrOverdue, neededWords, whenCardNeeded } from '@dusk/shared/when-needed';
 import { CardGlassToaster } from '@/components/CardGlassToaster';
 import { newerInThread } from '@/components/inbox/NewerInThread';
 import { createToaster, toast } from '@/components/liquid-glass/glass-toast';
@@ -30,10 +30,11 @@ const nameOf = (card: InboxCard) => cardToastRef(card).cardTitle ?? cardSource(c
 
 /**
  * What a notice says of the cards: the one card, or how many they are and where they come from. `ofTheDay` says of one
- * that it is not new but its day has come. When that is so for all, they are named.
+ * that it is not new but its day has come. When that is so for all, they are named. `beside` one that is on the screen
+ * and for today as well, they are so many more.
  */
 export function newCardWords(
-  cards: InboxCard[], groupOf: ReturnType<typeof groupNamer>, ofTheDay: (card: InboxCard) => boolean = () => false
+  cards: InboxCard[], groupOf: ReturnType<typeof groupNamer>, ofTheDay: (card: InboxCard) => boolean = () => false, beside = false
 ): { title: string; from: string } {
   const [card, ...others] = cards;
   if (others.length > 0) {
@@ -41,7 +42,7 @@ export function newCardWords(
     const parts = [...new Set(cards.map(areOfTheDay ? nameOf : cardSource))];
     const more = parts.length - 3;
     return {
-      title: `${cards.length} ${areNew ? 'new ' : ''}cards need you${areOfTheDay ? ' today' : ''}`,
+      title: areOfTheDay ? `${cards.length} ${beside ? 'more ' : ''}cards need you today` : `${cards.length} ${areNew ? 'new ' : ''}cards need you`,
       from: more > 0 ? `${parts.slice(0, 3).join(', ')} and ${more} more` : parts.join(', '),
     };
   }
@@ -98,7 +99,8 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
         // What it asks now can be on its way to the page.
       } else if (news.ask || Date.now() - news.at > COMES_WITHIN_MS) fresh.current.delete(id);
     }
-    const words = snapshot && cards.length > 0 && !covered ? newCardWords(cards, groupNamer(snapshot), ({ id }) => Boolean(fresh.current.get(id)?.day)) : null;
+    const words = snapshot && cards.length > 0 && !covered ? newCardWords(cards, groupNamer(snapshot),
+      ({ id }) => Boolean(fresh.current.get(id)?.day), open?.status === 'open' && isNeededTodayOrOverdue(open)) : null;
     const next = words ? JSON.stringify([words, cards[0].id]) : '';
     if (next !== said.current) {
       said.current = next;
