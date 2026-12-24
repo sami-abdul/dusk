@@ -1,9 +1,8 @@
 import { BRAND } from '@dusk/shared';
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { AlertTriangle, Check, CloudOff, Mail, Reply } from 'lucide-react';
 import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-confirm';
 import { toast } from '@/components/liquid-glass/glass-toast';
-import { Button } from '@/components/ui/button';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
 import { api, ApiError } from '@/lib/api';
 import { lockReply, readReplyLock, subscribeReplyLocks, unlockReply } from '@/lib/comms-reply-lock';
@@ -13,7 +12,8 @@ import { errorWords, whenWords } from '@/lib/comms-words';
 import { connectorsApi } from '@/lib/connectors-api';
 import { sha256Hex } from '@/lib/draft-store';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
-import { COMPOSER_FIELD, ComposerFrame } from './ComposerFrame';
+import { ComposerField, ComposerFrame, ComposerWords, SLIDER_BOX } from './ComposerFrame';
+import { Button, useFingers } from './controls';
 import { useFieldMax } from './useFieldMax';
 
 /**
@@ -40,6 +40,7 @@ export interface ReplyComposerProps {
 
 /** A reply that goes out through a linked account: write, read it once more, slide. */
 export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onSnapshot, onSent, onUnsaved }: ReplyComposerProps) {
+  const fingers = useFingers();
   const target = item.linkedReply!;
   const savesDraft = target.connectorId === 'outlook-zoho';
   const most = target.connectorId === 'slack' ? 4000 : 50_000;
@@ -52,7 +53,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
   /** While a send is on its way from here, its lock is only for a page that never gets the answer. */
   const sending = useRef(false);
   const lock = useSyncExternalStore(
-    useCallback((notify) => (typeof window === 'undefined' || !window.addEventListener ? () => {} : subscribeReplyLocks(notify)), []),
+    subscribeReplyLocks,
     () => (sending.current ? null : readReplyLock(item.id)?.at ?? null),
     () => null
   );
@@ -140,6 +141,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
   };
   /** The operator looked and found the reply there: the conversation is answered. */
   const itArrived = async () => {
+    const at = lock ?? new Date().toISOString();
     setResolving(true);
     try {
       if (!savesDraft) {
@@ -147,13 +149,15 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
           expectedBodyHash: sha256Hex(item.fullText),
           expectedEventId: item.sourceMessageId ?? null,
           expectedLastInboundAt: item.lastInboundAt ?? item.lastActivityAt ?? item.createdAt ?? null,
+          // Another tab, or this browser after it was closed, has no words. They were answered all the same
+          arrivedReply: { text: body, at },
         });
         onSnapshot(res.snapshot);
       }
       writeReply(item, '');
       setBodyState('');
       unlockReply(item.id);
-      if (!savesDraft) onSent({ itemId: item.id, text: body, at: lock ?? new Date().toISOString() });
+      if (!savesDraft) onSent({ itemId: item.id, text: body, at });
     } catch (error) {
       toast.error('Could not close the conversation', { description: errorWords(error) });
     } finally {
@@ -182,17 +186,17 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
             : `${item.channel} did not answer ${whenWords(lock, nowMs)}. Look there first, so ${target.recipient} does not get it twice.`
         }
         left={
-          <Button type="button" size="compact" variant="secondary" data-reply-arrived loading={resolving} disabled={resolving || offline} onClick={() => void itArrived()}>
+          <Button type="button" variant="secondary" data-reply-arrived loading={resolving} disabled={resolving || offline} onClick={() => void itArrived()}>
             {savesDraft ? 'It is there' : 'It arrived'}
           </Button>
         }
         right={
-          <Button type="button" size="compact" variant="ghost" data-reply-not-arrived disabled={resolving} onClick={writeAgain}>
+          <Button type="button" variant="ghost" data-reply-not-arrived disabled={resolving} onClick={writeAgain}>
             {savesDraft ? 'It is not there, write it again' : 'It did not arrive'}
           </Button>
         }
       >
-        {body && <p data-locked-text className="mt-2 max-h-36 overflow-auto px-0.5 text-[14px] leading-[21px] break-words whitespace-pre-wrap text-[var(--ink-secondary)]">{body}</p>}
+        {body && <ComposerWords data-locked-text>{body}</ComposerWords>}
       </ComposerFrame>
     );
   }
@@ -212,11 +216,11 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
           ? savesDraft ? 'Open Outlook and send it there.' : 'It stands in the conversation now.'
           : offline ? `${BRAND.name} does not answer. Your reply is kept, and you can send it once it is back.` : what}
         then={savesDraft || done ? null : then}
-        left={<Button type="button" size="compact" variant="ghost" data-edit-reply disabled={busy || done} onClick={writeAgain}>Change it</Button>}
+        left={<Button type="button" variant="ghost" data-edit-reply disabled={busy || done} onClick={writeAgain}>Change it</Button>}
         right={
-          <div ref={sliderRef} className="w-[200px] max-w-full shrink-0" data-reply-slider>
+          <div ref={sliderRef} className={SLIDER_BOX} data-reply-slider>
             <GlassSlideToConfirm
-              size="sm"
+              size={fingers ? 'md' : 'sm'}
               shimmer={false}
               disabled={offline}
               onConfirm={send}
@@ -228,7 +232,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
           </div>
         }
       >
-        <p data-reply-text className="mt-2 max-h-52 overflow-auto px-0.5 text-[14px] leading-[21px] break-words whitespace-pre-wrap text-[var(--ink)]">{body}</p>
+        <ComposerWords data-reply-text className="text-[var(--ink)]">{body}</ComposerWords>
       </ComposerFrame>
     );
   }
@@ -254,7 +258,6 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
           )}
           <Button
             type="button"
-            size="compact"
             variant="primary"
             data-review-reply
             loading={busy}
@@ -269,7 +272,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
       {answering && (
         <p data-answering className="mt-2 truncate px-0.5 text-[12px] leading-[17px] text-[var(--ink-tertiary)]">Answers “{answering}”</p>
       )}
-      <textarea
+      <ComposerField
         ref={fieldRef}
         value={body}
         onChange={(event) => setBody(event.target.value)}
@@ -280,10 +283,8 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
         }}
         aria-label="Reply"
         placeholder={`Write to ${target.recipient}`}
-        data-composer-field
         rows={2}
         disabled={busy}
-        className={`mt-2 ${COMPOSER_FIELD}`}
       />
     </ComposerFrame>
   );

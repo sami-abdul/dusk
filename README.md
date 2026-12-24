@@ -10,7 +10,7 @@ Decision-first control plane and triage inbox sitting over unmodified T3 Code se
 
 - **Anti-Burial `Needs You` Inbox:** Deduplicates unresolved `NEEDS YOU` closing blocks, failed runs, connector breaks, auth/grant requests, outbound draft approvals, and due tracker batches into persistent cards that stay open even when later worker turns or heartbeats land in the same T3 thread.
 - **Direct T3 Dispatch & Account Switching:** Sends replies to a paired machine's threads over its authenticated T3 RPC session, and sends local replies, voice-transcribed decisions, lane switches (`min` / `max`), and live provider/model swaps through the official local `t3 thread send` and `t3 thread configure` CLI commands.
-- **Workstreams:** Lists your Plane and Linear projects with their issues, live states and assignees, and the GitHub pull requests that match them. A label says what each review waits on, such as `Review by you` or `Code review blocked on Casey`. The tab shows no T3 threads: the ones that wait on you are in Needs You.
+- **Workstreams:** Lists your Plane and Linear projects with their issues, live states and assignees, and the GitHub pull requests that match them. A label says what each review waits on, such as `Review by you` or `Code review blocked on Casey`. With GitHub connected, the pull requests that wait on you are listed too, also without Plane or Linear. The tab shows no T3 threads: the ones that wait on you are in Needs You.
 - **Contexts:** Choose which areas of work the app shows. A hidden one keeps syncing and running in the background.
 - **Per-Item Decisions:** A card with several asks shows each one with the exact default the agent proposes. Take the default, approve, override or hold item by item, take every safe default at once, and send the answers in one message through `POST /api/cards/:id/decide`.
 - **Always-Open Ask and Reply:** The ask is shown in full at the top of the card's conversation and the reply field is always on screen, with file and image uploads, paste, dictation, the model menu and the lane switch.
@@ -290,7 +290,9 @@ A workstream belongs to its workspace's context until you pick another one from 
 
 ### Workstreams
 
-The Workstreams tab reads Plane and Linear with the account you connect in Settings, Connectors. Until you connect one there, it uses the key in the settings file. It reads GitHub through the `gh` command's own sign-in.
+The Workstreams tab reads Plane and Linear with the account you connect in Settings, Connectors. Until you connect one there, it uses the key in the settings file. The pull requests of the repositories in `workspaces.json` come through the `gh` command's own sign-in.
+
+A GitHub account connected in Connectors adds the open pull requests that wait on you. Those are the reviews asked of you or your team, and your own once they have changes requested, failing checks or a merge conflict, or are approved or ready to merge. Of each kind it looks at the 50 that changed last. One that names a listed issue goes under that issue. The others go to the project their repository belongs to, or else get a row for the repository.
 
 | Setting | Goes in | Holds |
 |---|---|---|

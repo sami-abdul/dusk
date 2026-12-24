@@ -21,8 +21,8 @@ export function connectorName(connectorId: string): string {
 }
 
 /** The workspaces chosen for an account. One that was removed since counts no more, so nothing goes to it. */
-function chosenWorkspaces({ workspaces }: Pick<RuntimeConfig, 'workspaces'>, route: WorkspaceRoute): string[] {
-  return route.mode === 'selected' ? route.workspaceIds.filter((id) => workspaces.some((ws) => ws.id === id)) : [];
+export function routedWorkspaces(config: Pick<RuntimeConfig, 'workspaces'>, route: WorkspaceRoute): string[] {
+  return route.mode === 'selected' ? route.workspaceIds.filter((id) => config.workspaces.some((ws) => ws.id === id)) : [];
 }
 
 /**
@@ -32,12 +32,12 @@ function chosenWorkspaces({ workspaces }: Pick<RuntimeConfig, 'workspaces'>, rou
 export function linkedItemWorkspace(
   config: Pick<RuntimeConfig, 'workspaces'>,
   route: WorkspaceRoute,
-  item: LinkedItem
+  item: Pick<LinkedItem, 'title' | 'where'>
 ): string {
   const text = [item.title, item.where].filter(Boolean).join(' ');
   const guess = classifyWorkspace(config, text);
-  const chosen = chosenWorkspaces(config, route);
-  return chosen.length === 0 || chosen.includes(guess) ? guess : chosen[0];
+  const routed = routedWorkspaces(config, route);
+  return routed.length === 0 || routed.includes(guess) ? guess : routed[0];
 }
 
 /**
@@ -45,7 +45,7 @@ export function linkedItemWorkspace(
  * that takes what no other claims. What a sender wrote never decides it.
  */
 export function messageWorkspace(config: Pick<RuntimeConfig, 'workspaces'>, route: WorkspaceRoute): string {
-  return chosenWorkspaces(config, route)[0] ?? fallbackWorkspaceId(config);
+  return routedWorkspaces(config, route)[0] ?? fallbackWorkspaceId(config);
 }
 
 /** One Needs You card for one linked-account item. */

@@ -246,6 +246,21 @@ describe('the conversations of a person', () => {
     const { messages, drafts } = itemsToArchive(thread!);
     expect([messages, drafts].map((list) => list.map(({ id }) => id))).toEqual([['talk'], ['answer']]);
   });
+
+  it('names the last message of a chat that was answered from here, and the open ones', () => {
+    const mention = (id: string, minutesAgo: number, answeredAgo?: number) => chat({
+      id, contact: 'Mira Holt', channel: 'Slack', conversationKey: 'D1', lines: [[minutesAgo, 'them', id]],
+      linkedReply: { connectorId: 'slack', generation: 1, recipient: 'Mira Holt', subject: 'x', ...(answeredAgo && { answer: { text: 'Yes', at: ago(answeredAgo) } }) },
+      ...(answeredAgo && { state: 'archived' as const, updatedAt: ago(answeredAgo) }),
+    });
+    const named = (...items: ReturnType<typeof chat>[]) => {
+      const directory = directoryOf(items);
+      return itemsToArchive(buildThreads(only(directory.people), directory.items)[0]!).messages.map(({ id }) => id);
+    };
+    expect(named(mention('one', 90, 80), mention('two', 60, 50))).toEqual(['two']);
+    expect(named(mention('one', 90, 80), mention('two', 60, 50), mention('three', 5))).toEqual(['three']);
+    expect(named(mention('one', 90, 80), mention('two', 60))).toEqual(['two']);
+  });
 });
 
 describe('a reply that went out from here', () => {
@@ -275,7 +290,7 @@ describe('a reply that went out from here', () => {
   const linkedReply = { connectorId: 'slack' as const, generation: 1, recipient: 'Mira Holt', subject: 'x' };
   const slack = (id: string, minutesAgo: number, answer?: { text: string; at: string }) => chat({
     id, contact: 'Mira Holt', channel: 'Slack', conversationKey: 'D1', lines: [[minutesAgo, 'them', `Question ${id}`, { external: false }]],
-    linkedReply: { ...linkedReply, ...(answer && { answer }) }, ...(answer && { state: 'archived' as const }),
+    linkedReply: { ...linkedReply, ...(answer && { answer }) }, ...(answer && { state: 'archived' as const, updatedAt: answer.at }),
   });
   const threadOf = (...items: ReturnType<typeof chat>[]) => {
     const directory = directoryOf(items);
@@ -293,6 +308,17 @@ describe('a reply that went out from here', () => {
     // A point that names only the conversation leads to the answer
     expect(firstShown(answered)).toBe(said.at(-1)!.id);
     expect(firstShown(slack('a', HOUR))).toBe('a-m1');
+    // An answer whose words are gone draws no empty message
+    const wordless = slack('a', HOUR, { text: '', at: ago(5) });
+    expect([threadMessages(threadOf(wordless)).map(({ text }) => text), firstShown(wordless)]).toEqual([['Question a'], 'a-m1']);
+    expect(answeredFromHereAt(threadOf(wordless), [])).toBe(ago(5));
+  });
+
+  it('leaves the person on the list, and out of who waits', () => {
+    const directory = directoryOf([slack('a', HOUR, { text: 'Yes, today.', at: ago(5) })]);
+    expect(countTabs(directory)).toEqual({ waiting_on_you: 0, drafts: 0, all: 1 });
+    expect(only(directory.people)).toMatchObject({ next: 'them', lastLine: { fromYou: true, text: 'Yes, today.' } });
+    expect(lostConversation(directory, 'a')).toBeNull();
   });
 
   it('is where things stand while nothing else waits and nobody wrote since', () => {

@@ -1,17 +1,26 @@
 import { useMemo, useRef, type ReactNode, type Ref } from 'react';
-import { ChevronDown, Search, X } from 'lucide-react';
+import { ChevronDown, MessagesSquare, Search, X } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
-import { Button } from '@/components/ui/button';
-import { DropdownContent, DropdownLabel, DropdownMenu, DropdownSeparator, DropdownTrigger } from '@/components/ui/dropdown';
-import { MenuItem } from '@/components/ui/menu-item';
+import { DropdownContent, DropdownLabel, DropdownSeparator, DropdownTrigger } from '@/components/ui/dropdown';
 import { useFluidHover } from '@/hooks/use-fluid-hover';
 import type { ChannelFilter, CommsChannelGroup, PeopleSort, PersonHit } from '@/lib/comms-people';
+import type { IconComponent } from '@/lib/icon-context';
+import { cn } from '@/lib/utils';
+import { channelMark } from './channels';
+import { Button, Menu, MenuItem, useFingers } from './controls';
 import { PersonRow } from './PersonRow';
 
 const SORTS: { value: PeopleSort; label: string; hint: string }[] = [
   { value: 'newest', label: 'Newest', hint: 'Newest first' },
   { value: 'longest_wait', label: 'Longest wait', hint: 'Longest wait first' },
 ];
+
+/** A workspace has a dot in the sidebar, and the same one here. */
+const WorkspaceDot: IconComponent = ({ size = 16, className }) => (
+  <span className={cn('flex items-center justify-center', className)} style={{ width: size, height: size }}>
+    <span className="size-1.5 rounded-full bg-[var(--hairline-strong)]" />
+  </span>
+);
 
 export interface PeopleColumnProps {
   hits: readonly PersonHit[];
@@ -44,6 +53,7 @@ export function PeopleColumn({
   hits, openPersonId, nowMs, query, onQuery, sort, onSort, channel, channels, onChannel,
   workspace, workspaces, onWorkspace, inNeedsYou, onOpen, onOpenFirst, empty, panelId, tabId, listRef,
 }: PeopleColumnProps) {
+  const fingers = useFingers();
   const rowsRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(rowsRef, { axis: 'y' });
   const shownChannels = channels.filter((entry) => entry.count > 0 || entry.channel === channel);
@@ -93,25 +103,31 @@ export function PeopleColumn({
               }
             }}
             placeholder="Search people and messages"
-            className="h-8 w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface-raised)] pr-8 pl-8 text-[12.5px] text-[var(--ink)] outline-none transition-[border-color,box-shadow] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:shadow-[0_0_0_3px_var(--brand-soft)] pointer-coarse:h-10 pointer-coarse:text-[16px]"
+            className={cn(
+              'w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface-raised)] pl-8 text-[12.5px] text-ellipsis text-[var(--ink)] outline-none transition-[border-color,box-shadow] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:shadow-[0_0_0_3px_var(--brand-soft)] pointer-coarse:text-[16px]',
+              fingers ? 'h-11 pr-11' : 'h-8 pr-8'
+            )}
           />
           {query && (
             <button
               type="button"
               aria-label="Clear search"
               onClick={() => onQuery('')}
-              className="absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-[var(--ink-tertiary)] outline-none hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
+              className={cn(
+                'absolute top-1/2 flex -translate-y-1/2 items-center justify-center rounded-md text-[var(--ink-tertiary)] outline-none hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]',
+                fingers ? 'right-0 size-11' : 'right-1.5 size-6'
+              )}
             >
               <X className="size-3.5" />
             </button>
           )}
         </div>
 
-        <div className="mt-1.5 -ml-1 flex items-center justify-between gap-1">
-          <DropdownMenu size="compact">
+        <div className={cn('-ml-1 flex items-center justify-between gap-1', fingers ? '-mb-1.5' : 'mt-1.5')}>
+          <Menu>
             <DropdownTrigger
               render={
-                <Button type="button" size="compact" variant="ghost" trailingIcon={ChevronDown} data-comms-filters className="min-w-0">
+                <Button type="button" variant="ghost" trailingIcon={ChevronDown} data-comms-filters className="min-w-0">
                   <span className="truncate">{active.length > 0 ? active.join(', ') : 'Filters'}</span>
                 </Button>
               }
@@ -123,11 +139,12 @@ export function PeopleColumn({
               checkedIndices={onWorkspace && workspaces.length > 1 ? [channelIndex, workspaceStart + workspaceIndex] : [channelIndex]}
             >
               <DropdownLabel>Channel</DropdownLabel>
-              <MenuItem index={0} label="All channels" checked={channel === 'all'} onSelect={() => onChannel('all')} />
+              <MenuItem index={0} icon={MessagesSquare} label="All channels" checked={channel === 'all'} onSelect={() => onChannel('all')} />
               {shownChannels.map((entry, i) => (
                 <MenuItem
                   key={entry.channel}
                   index={i + 1}
+                  icon={channelMark(entry.channel)}
                   label={`${entry.channel} ${entry.count}`}
                   data-channel-filter={entry.channel}
                   checked={channel === entry.channel}
@@ -138,11 +155,12 @@ export function PeopleColumn({
                 <>
                   <DropdownSeparator />
                   <DropdownLabel>Workspace</DropdownLabel>
-                  <MenuItem index={workspaceStart} label="All workspaces" checked={workspace === 'all'} onSelect={() => onWorkspace('all')} />
+                  <MenuItem index={workspaceStart} icon={WorkspaceDot} label="All workspaces" checked={workspace === 'all'} onSelect={() => onWorkspace('all')} />
                   {workspaces.map((entry, i) => (
                     <MenuItem
                       key={entry.id}
                       index={workspaceStart + 1 + i}
+                      icon={WorkspaceDot}
                       label={entry.label}
                       data-workspace-filter={entry.id}
                       checked={workspace === entry.id}
@@ -152,12 +170,12 @@ export function PeopleColumn({
                 </>
               )}
             </DropdownContent>
-          </DropdownMenu>
+          </Menu>
 
-          <DropdownMenu size="compact">
+          <Menu>
             <DropdownTrigger
               render={
-                <Button type="button" size="compact" variant="ghost" trailingIcon={ChevronDown} data-comms-sort={sort}>
+                <Button type="button" variant="ghost" trailingIcon={ChevronDown} data-comms-sort={sort}>
                   {SORTS.find(({ value }) => value === sort)?.label ?? 'Newest'}
                 </Button>
               }
@@ -168,7 +186,7 @@ export function PeopleColumn({
                 <MenuItem key={value} index={i} label={hint} checked={value === sort} onSelect={() => onSort(value)} />
               ))}
             </DropdownContent>
-          </DropdownMenu>
+          </Menu>
         </div>
       </div>
 
