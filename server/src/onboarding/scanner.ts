@@ -1,6 +1,5 @@
-import crypto from 'node:crypto';
 import os from 'node:os';
-import { applyClusterOverrides, machineClusterId, type ScanMachine } from '@dusk/shared/types';
+import type { ScanMachine } from '@dusk/shared/types';
 import { checkLocalHistory, runT3Sql, SETTLED_THREAD_SQL } from '../collectors/t3.js';
 import { isExcludedThreadTitle, isMetaThreadTitle, t3ProfileOnDisk } from '../config.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
@@ -9,13 +8,7 @@ import { listTidyingPlans, MaintenancePlanner } from '../services/maintenance-pl
 import type { InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
 import type { MachineThreadList } from '../t3-host/aggregator.js';
 import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
-import type {
-  MaintenanceModelConfig,
-  ScanPreviewResult,
-  TidyingPlans,
-  WorkspaceCluster,
-  WorkspaceClusterOverride,
-} from './types.js';
+import type { MaintenanceModelConfig, ScanPreviewRequest, ScanPreviewResult, TidyingPlans } from './types.js';
 
 type SqlRunner = <T>(query: string, maxRows?: number) => Promise<{ rows: T[]; error: string | null }>;
 
@@ -36,49 +29,23 @@ export function assertReadOnlySql(query: string): void {
   }
 }
 
-/** A stable cluster id from a project name, so saved renames and merges survive a rescan. */
-export function clusterIdFor(name: string): string {
-  const normalized = name.normalize('NFKC').trim().toLowerCase();
-  const slug = normalized
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 60)
-    .replace(/-+$/g, '');
-  if (slug) return `ws:${slug}`;
-  return `ws:h-${crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 12)}`;
-}
-
-const UNSORTED_LABEL = 'Unsorted';
-
 const machineName = (machine: MachineThreadList) => machine.label.trim() || 'A paired machine';
 
 /** Changes with every machine that is paired or removed, and with the name and the state of each. */
 const keyOf = (machines: readonly MachineThreadList[]) =>
   machines.map((m) => [m.environmentId, m.state, m.label].join(' ')).sort().join('\n');
 
-// The browser applies the same rule, so it lives in @dusk/shared.
-export { applyClusterOverrides };
-
-function sortClusters(clusters: WorkspaceCluster[]): WorkspaceCluster[] {
-  return clusters.sort((a, b) => b.threadCount - a.threadCount || a.label.localeCompare(b.label));
-}
-
 // The plan rules live with the automation service's planner, so setup and runtime agree.
 export { buildMaintenanceCandidates } from '../services/maintenance-plans.js';
 
-/** A sample for a host without T3, built from generic engineering examples. */
-export function syntheticClusters(): WorkspaceCluster[] {
-  const make = (label: string, threadCount: number, buriedAskCount: number): WorkspaceCluster => ({
-    id: clusterIdFor(label),
-    label,
-    suggestedLabel: label,
-    threadCount,
-    buriedAskCount,
-    projectCount: 1,
-    mergedFrom: [],
-  });
-  return [make('Payments API', 6, 2), make('Mobile Checkout', 5, 1), make('Design System', 4, 1)];
-}
+/** What the sample shows where no T3 is connected. */
+const SAMPLE_TOTALS: ScanPreviewResult['totals'] = {
+  userThreads: 15,
+  buriedAsks: 4,
+  excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 },
+};
+
+const threadsOf = (machines: readonly ScanMachine[]) => machines.reduce((sum, machine) => sum + machine.threads, 0);
 
 interface BucketRow {
   bucket: string;
@@ -87,9 +54,7 @@ interface BucketRow {
 
 interface ThreadRow {
   thread_id: string;
-  project_id: string | null;
   title: string | null;
-  project_title: string | null;
   last_ask_at?: string | null;
   last_assistant_at?: string | null;
   last_user_at?: string | null;
@@ -100,7 +65,6 @@ interface BaseScan {
   scannedAt: string;
   t3Connected: boolean;
   totals: ScanPreviewResult['totals'];
-  clusters: WorkspaceCluster[];
   machines: ScanMachine[];
   maintenance: ScanPreviewResult['maintenance'];
   notes: string[];
@@ -184,9 +148,7 @@ export class OnboardingScanner {
     this.ttl = deps.cacheTtlMs ?? 20_000;
   }
 
-  async preview(
-    options: { overrides?: readonly WorkspaceClusterOverride[]; refresh?: boolean; freshPlans?: boolean } = {}
-  ): Promise<ScanPreviewResult> {
+  async preview(options: ScanPreviewRequest = {}): Promise<ScanPreviewResult> {
     const nowMs = this.now().getTime();
     // A scan answers only for the machines paired, with the name and the state each had. A read after a
     // pairing, a change in Connections or a list that arrived never joins or reuses one from before.
@@ -222,7 +184,6 @@ export class OnboardingScanner {
       scannedAt: scan.scannedAt,
       t3Connected: scan.t3Connected,
       totals: structuredClone(scan.totals),
-      clusters: applyClusterOverrides(scan.clusters, options.overrides ?? []),
       machines: structuredClone(scan.machines),
       maintenance: structuredClone(scan.maintenance),
       notes: [...scan.notes],
@@ -260,7 +221,6 @@ export class OnboardingScanner {
     if (buckets.error) return this.withoutReader();
 
     const count = (bucket: string) => Number(buckets.rows.find((r) => r.bucket === bucket)?.n ?? 0);
-    const notes: string[] = [];
     const since = new Date(this.now().getTime() - BURIED_WINDOW_DAYS * 86_400_000).toISOString();
     const eligible = `t.deleted_at IS NULL
         AND t.archived_at IS NULL
@@ -275,25 +235,23 @@ export class OnboardingScanner {
       `(SELECT MAX(m.created_at) FROM orchestration_v2_projection_messages m
           WHERE m.thread_id = t.thread_id AND m.role = '${role}' AND m.created_at >= '${since}'${extra})`;
     let rows = await this.runSql<ThreadRow>(
-      `SELECT t.thread_id, t.project_id, t.title, p.title AS project_title,
+      `SELECT t.thread_id, t.title,
         ${lastMessage('assistant', " AND (m.payload_json LIKE '%NEEDS YOU%' OR m.payload_json LIKE '%FAILED%')")} AS last_ask_at,
         ${lastMessage('assistant')} AS last_assistant_at,
         ${lastMessage('user')} AS last_user_at
       FROM orchestration_v2_projection_threads t
-      LEFT JOIN projection_projects p ON p.project_id = t.project_id
       WHERE ${eligible}
       ORDER BY t.updated_at DESC
       LIMIT ${MAX_ROWS}`,
       MAX_ROWS
     );
-    let estimatedBuried = true;
+    let estimated = true;
     if (rows.error) {
-      // Older T3 builds lack a column the estimate reads. Group threads without it.
-      estimatedBuried = false;
+      // Older T3 builds lack a column the estimate reads. Count the threads without it.
+      estimated = false;
       rows = await this.runSql<ThreadRow>(
-        `SELECT t.thread_id, t.project_id, t.title, p.title AS project_title
+        `SELECT t.thread_id, t.title
         FROM orchestration_v2_projection_threads t
-        LEFT JOIN projection_projects p ON p.project_id = t.project_id
         WHERE ${eligible}
         ORDER BY t.updated_at DESC
         LIMIT ${MAX_ROWS}`,
@@ -302,102 +260,52 @@ export class OnboardingScanner {
       if (rows.error) return this.withoutReader();
     }
 
-    let filtered = 0;
-    const kept: ThreadRow[] = [];
-    for (const row of rows.rows) {
-      const title = row.title ?? '';
-      if (isExcludedThreadTitle(this.deps.config, title) || isMetaThreadTitle(this.deps.config, title)) filtered++;
-      else kept.push(row);
+    const kept = rows.rows.filter(({ title }) => !this.skipsTitle(title ?? ''));
+    const skipped = rows.rows.length - kept.length;
+
+    let buriedAsks: number | null = null;
+    if (this.deps.store.getMeta('last_synced_at')) {
+      // After the first sync the inbox already knows which asks have newer messages after them.
+      const ids = new Set(kept.map((row) => row.thread_id));
+      buriedAsks = this.deps.store.listCards('open').filter((card) => card.buriedTurns > 0 && card.threadId && ids.has(card.threadId)).length;
+    } else if (estimated) {
+      buriedAsks = kept.filter(({ last_ask_at: ask, last_assistant_at: assistant, last_user_at: user }) =>
+        ask && assistant && assistant > ask && (!user || user < ask)).length;
     }
     const active = count('active');
-    if (rows.rows.length >= MAX_ROWS && active > MAX_ROWS) {
-      notes.push(`Grouped the ${MAX_ROWS.toLocaleString('en-US')} most recent threads.`);
-    }
+    const notes = buriedAsks && rows.rows.length >= MAX_ROWS && active > MAX_ROWS
+      ? [`Asks are counted in the ${MAX_ROWS.toLocaleString('en-US')} most recent threads.`]
+      : [];
 
-    // After the first sync the inbox already knows which asks sit buried under later turns.
-    const buriedByThread = new Map<string, number>();
-    const synced = Boolean(this.deps.store.getMeta('last_synced_at'));
-    if (synced) {
-      for (const card of this.deps.store.listCards('open')) {
-        if (card.threadId && card.buriedTurns > 0) {
-          buriedByThread.set(card.threadId, (buriedByThread.get(card.threadId) ?? 0) + 1);
-        }
-      }
-    } else if (estimatedBuried) {
-      for (const row of kept) {
-        const ask = row.last_ask_at;
-        if (ask && row.last_assistant_at && row.last_assistant_at > ask && (!row.last_user_at || row.last_user_at < ask)) {
-          buriedByThread.set(row.thread_id, 1);
-        }
-      }
-    }
-
-    const clusters = new Map<string, WorkspaceCluster & { projects: Set<string> }>();
-    for (const row of kept) {
-      const name = row.project_title?.trim() || UNSORTED_LABEL;
-      const id = clusterIdFor(name);
-      let cluster = clusters.get(id);
-      if (!cluster) {
-        cluster = {
-          id,
-          label: name,
-          suggestedLabel: name,
-          threadCount: 0,
-          buriedAskCount: 0,
-          projectCount: 0,
-          mergedFrom: [],
-          projects: new Set<string>(),
-        };
-        clusters.set(id, cluster);
-      }
-      cluster.threadCount++;
-      cluster.buriedAskCount += buriedByThread.get(row.thread_id) ?? 0;
-      // A thread whose project no longer exists counts toward no project.
-      if (row.project_id && row.project_title) cluster.projects.add(row.project_id);
-    }
-    // The reader reads this device. Every other paired machine adds its live list, one workspace each.
+    // The reader reads this device. Every other paired machine adds its live list.
     await this.deps.machinesSettled?.();
     const paired = this.deps.machineThreads?.() ?? [];
     const device = paired.find((m) => m.thisDevice);
     // The inbox leaves this device's threads out while it is turned off in Connections, and so does the scan.
     if (device?.state === 'off') return this.withoutReader();
-    const others = paired.filter((m) => !m.thisDevice);
-    const machineClusters = this.machineClusters(others);
-    filtered += machineClusters.filtered;
-    for (const cluster of machineClusters.clusters) {
-      // A machine named like a project on this device stays its own workspace, named so the two differ.
-      const plain = clusterIdFor(cluster.label);
-      const own = clusters.has(plain)
-        ? { ...cluster, label: `${cluster.label} machine`, suggestedLabel: `${cluster.suggestedLabel} machine` }
-        : cluster;
-      clusters.set(own.id, { ...own, projects: new Set<string>() });
-    }
-    const list = sortClusters(
-      [...clusters.values()].map(({ projects, ...cluster }) => ({ ...cluster, projectCount: projects.size }))
-    );
+    const others = this.machinesIn(paired.filter((m) => !m.thisDevice));
+    const machines: ScanMachine[] = [
+      {
+        id: device?.environmentId ?? this.deps.config.t3EnvironmentId, name: device?.label.trim() || os.hostname() || 'This device',
+        thisDevice: true, threads: Math.max(kept.length, active - skipped), state: 'read',
+      },
+      ...others.machines,
+    ];
 
     const subagents = count('agent');
     const settled = count('settled');
     const archived = count('archived');
-    const fromMachines = machineClusters.clusters.reduce((sum, c) => sum + c.threadCount, 0);
-    const ownThreads = Math.max(kept.length, active - filtered + machineClusters.filtered);
+    const filtered = skipped + others.filtered;
     return {
       source: 'live',
       found: keyOf(paired),
       t3Connected: true,
-      machines: [
-        {
-          id: device?.environmentId ?? this.deps.config.t3EnvironmentId, name: device?.label.trim() || os.hostname() || 'This device',
-          thisDevice: true, threads: ownThreads, state: 'read',
-        },
-        ...machineClusters.machines,
-      ],
+      machines,
       totals: {
-        userThreads: ownThreads + fromMachines,
-        buriedAsks: synced || estimatedBuried ? list.reduce((sum, c) => sum + c.buriedAskCount, 0) : null,
+        userThreads: threadsOf(machines),
+        buriedAsks,
         excluded: { subagents, settled, archived, filtered, total: subagents + settled + archived + filtered },
       },
-      clusters: list,
       notes,
     };
   }
@@ -410,112 +318,51 @@ export class OnboardingScanner {
   }
 
   /**
-   * The paired machines' live thread lists, when T3's database cannot be read here. The lists carry
-   * no T3 project, so each machine is one suggested workspace. They hold only threads a person
-   * started that are not archived or settled, so those counts stay at zero, and buried asks are not
-   * counted. Once any machine is paired the sample never shows. With no list yet and a machine that is
-   * connecting or offline, however long it takes, its threads are on the way: the scan says so and is
-   * read again. A list that arrived is the live result, and `machines` says which are still to send
-   * theirs, so one machine that stays offline never hides another's threads. A connected machine with
-   * no threads is a real, empty T3.
+   * The paired machines' live thread lists, when T3's database cannot be read here. They hold only
+   * threads a person started that are not archived or settled, so those counts stay at zero, and asks
+   * are not counted. Once any machine is paired the sample never shows. With no list yet and a machine
+   * that is connecting or offline, however long it takes, its threads are on the way: the scan says so
+   * and is read again. A list that arrived is the live result, and `machines` says which are still to
+   * send theirs, so one machine that stays offline never hides another's threads. A connected machine
+   * with no threads is a real, empty T3.
    */
   private pairedThreads(paired: readonly MachineThreadList[]): Omit<ThreadScan, 'found'> {
-    const { clusters, filtered, machines } = this.machineClusters(paired);
-    const none = { userThreads: 0, buriedAsks: null, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } };
+    const { filtered, machines } = this.machinesIn(paired);
+    const sent = paired.some((machine) => machine.threads.length > 0);
     // A machine that is turned off in Connections, or that no longer takes its pairing, is still paired,
     // so it never brings the sample back. Its threads wait for the person.
-    const on = paired.filter((machine) => machine.threads.length > 0 || (machine.state !== 'off' && machine.state !== 'signed_out'));
-    if (!on.length) {
-      return {
-        source: 'live',
-        t3Connected: false,
-        totals: none,
-        clusters: [],
-        machines,
-        notes: [],
-      };
-    }
-    if (on.every((machine) => machine.threads.length === 0)) {
-      if (on.some((machine) => machine.state !== 'read')) {
-        return {
-          source: 'live',
-          t3Connected: on.some((machine) => machine.state === 'read'),
-          connecting: true,
-          totals: none,
-          clusters: [],
-          machines,
-          notes: [],
-        };
-      }
-      return {
-        source: 'live',
-        t3Connected: true,
-        totals: none,
-        clusters: [],
-        machines,
-        notes: ['T3 is connected and has no threads yet. Workspaces appear here once you start threads in T3.'],
-      };
-    }
-    const list = sortClusters(clusters);
+    const on = paired.filter((machine) => machine.state !== 'off' && machine.state !== 'signed_out');
     return {
       source: 'live',
-      t3Connected: true,
+      t3Connected: sent || on.some((machine) => machine.state === 'read'),
+      ...(!sent && on.some((machine) => machine.state !== 'read') ? { connecting: true } : {}),
       totals: {
-        userThreads: list.reduce((sum, cluster) => sum + cluster.threadCount, 0),
+        userThreads: threadsOf(machines),
         buriedAsks: null,
         excluded: { subagents: 0, settled: 0, archived: 0, filtered, total: filtered },
       },
-      clusters: list,
       machines,
       notes: [],
     };
   }
 
-  /**
-   * One workspace per machine from paired machines' live lists, how many threads were filtered out, and
-   * each machine with the threads that count.
-   */
-  private machineClusters(lists: readonly MachineThreadList[]): { clusters: WorkspaceCluster[]; filtered: number; machines: ScanMachine[] } {
-    let filtered = 0;
-    const clusters = new Map<string, WorkspaceCluster>();
-    const machines: ScanMachine[] = [];
-    for (const list of lists) {
-      const threads = list.threads.filter(({ title }) =>
-        !isExcludedThreadTitle(this.deps.config, title) && !isMetaThreadTitle(this.deps.config, title)).length;
-      filtered += list.threads.length - threads;
-      machines.push({
-        id: list.environmentId, name: machineName(list), thisDevice: Boolean(list.thisDevice), threads, state: list.state,
-      });
-      // A machine without threads has no workspace, and never names the one of another machine.
-      if (!threads) continue;
-      const label = list.label.trim() || UNSORTED_LABEL;
-      // Its own ID in every scan, with or without the history reader, so a saved choice stays with it.
-      const id = machineClusterId(clusterIdFor(label));
-      const cluster = clusters.get(id) ?? {
-        id, label, suggestedLabel: label, threadCount: 0, buriedAskCount: 0, projectCount: 0, mergedFrom: [],
-      };
-      clusters.set(id, cluster);
-      cluster.threadCount += threads;
-    }
+  /** Each machine of these lists with the threads that count, this device first, and how many were skipped. */
+  private machinesIn(lists: readonly MachineThreadList[]): { machines: ScanMachine[]; filtered: number } {
+    const machines = lists.map((list): ScanMachine => ({
+      id: list.environmentId, name: machineName(list), thisDevice: Boolean(list.thisDevice),
+      threads: list.threads.filter(({ title }) => !this.skipsTitle(title)).length, state: list.state,
+    }));
     machines.sort((a, b) => Number(b.thisDevice) - Number(a.thisDevice) || a.name.localeCompare(b.name));
-    return { clusters: [...clusters.values()], filtered, machines };
+    return { machines, filtered: lists.reduce((sum, list) => sum + list.threads.length, 0) - threadsOf(machines) };
+  }
+
+  /** Whether the settings leave threads of this name out of the inbox. */
+  private skipsTitle(title: string): boolean {
+    return isExcludedThreadTitle(this.deps.config, title) || isMetaThreadTitle(this.deps.config, title);
   }
 
   private syntheticThreads(): Omit<ThreadScan, 'found'> {
-    const clusters = syntheticClusters();
-    const excluded = { subagents: 31, settled: 5, archived: 2, filtered: 0 };
-    return {
-      source: 'synthetic',
-      t3Connected: false,
-      machines: [],
-      totals: {
-        userThreads: clusters.reduce((sum, c) => sum + c.threadCount, 0),
-        buriedAsks: clusters.reduce((sum, c) => sum + c.buriedAskCount, 0),
-        excluded: { ...excluded, total: excluded.subagents + excluded.settled + excluded.archived },
-      },
-      clusters,
-      notes: [],
-    };
+    return { source: 'synthetic', t3Connected: false, machines: [], totals: SAMPLE_TOTALS, notes: [] };
   }
 
   /**

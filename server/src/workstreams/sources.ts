@@ -74,6 +74,9 @@ function category(value: string): StateGroup {
   return 'unstarted';
 }
 
+/** The day a tracker names, without the time that some put behind it. */
+const dayOf = (value: unknown) => /^\d{4}-\d{2}-\d{2}/.exec(typeof value === 'string' ? value : '')?.[0] ?? null;
+
 export async function mapLimited<T, R>(items: T[], limit: number, run: (item: T) => Promise<R>) {
   const results: R[] = [];
   let next = 0;
@@ -135,6 +138,7 @@ interface LinearIssue {
   priorityLabel?: string;
   url: string;
   updatedAt: string;
+  dueDate?: string | null;
   state: { name: string; type: string; color: string };
   assignee?: Named;
   team: Named;
@@ -146,7 +150,7 @@ const linearQuery = `
   query TrackerIssues($after: String) {
     issues(first: 50, after: $after, orderBy: updatedAt) {
       nodes {
-        id identifier title priority priorityLabel url updatedAt
+        id identifier title priority priorityLabel url updatedAt dueDate
         state { name type color }
         assignee { name }
         team { id key name }
@@ -223,7 +227,7 @@ export async function readLinear(config: TrackerConfig, key: string, request: ty
       priority: issue.priorityLabel || ['None', 'Urgent', 'High', 'Medium', 'Low'][issue.priority] || 'None',
       stateName: state.name, stateGroup: category(state.type), stateColor: state.color ?? null,
       assigneeName: issue.assignee?.name ?? null, labels: labels.map(l => l.name),
-      updatedAt: issue.updatedAt, pullRequests: [],
+      updatedAt: issue.updatedAt, dueDate: dayOf(issue.dueDate), pullRequests: [],
     }, scopes, project ? 'linearProjects' : 'linearTeams');
   }
   return groups.list();
@@ -250,7 +254,7 @@ export async function readSignedIn(
         // Plane's links are always there. An issue whose link is not Linear's own leads to Linear itself.
         url: url ?? 'https://linear.app/',
         priority: tracker === 'linear' ? priority[0].toUpperCase() + priority.slice(1) : priority,
-        stateGroup: category(stateType),
+        stateGroup: category(stateType), dueDate: issue.due,
       }, issueGroups(tracker, issue), tracker === 'plane' ? 'planeProjects' : project ? 'linearProjects' : 'linearTeams');
     }
     return { rows: groups.list(), unreadable: missing, partial: cutShort };
@@ -267,6 +271,7 @@ interface PlaneIssue extends Named {
   state?: string | PlaneState | null;
   priority?: string | null;
   updated_at: string;
+  target_date?: string | null;
   assignees?: (string | PlaneMember)[];
   labels?: (string | Named)[];
   modules?: (string | Named)[] | null;
@@ -507,7 +512,7 @@ export async function readPlane(config: TrackerConfig, key: string | Record<stri
         stateName: state.name, stateGroup: category(state.group), stateColor: state.color ?? null,
         priority: row.priority || 'none', assigneeName: names?.join(', ') || null,
         labels: (row.labels ?? []).flatMap(l => typeof l === 'string' ? labels.get(l)?.name ?? [] : l.name),
-        updatedAt: row.updated_at ?? null, pullRequests: [],
+        updatedAt: row.updated_at ?? null, dueDate: dayOf(row.target_date), pullRequests: [],
       }, scopes, scopes.length > 1 ? 'planeModules' : 'planeProjects');
     }
   });

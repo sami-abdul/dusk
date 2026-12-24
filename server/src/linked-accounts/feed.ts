@@ -1,7 +1,7 @@
 import { BRAND } from '@dusk/shared/brand';
 import type { HealthCheck } from '@dusk/shared/types';
 import { classifyStoredCommsItem } from '../collectors/comms.js';
-import { fallbackWorkspaceId } from '../config.js';
+import { alertCard } from '../services/alert-cards.js';
 import type { RuntimeConfig } from '../types.js';
 import {
   connectorName,
@@ -10,7 +10,7 @@ import {
   linkedItemCard,
   linkedItemWorkspace,
   messageWorkspace,
-  signInAlertCard,
+  unreadHealthCheck,
   type NewCard,
 } from './cards.js';
 import type {
@@ -171,14 +171,14 @@ export async function collectLinkedAccounts(
   const acknowledgements = new Map<string, () => void>();
   const legacy = new Map<string, { fingerprint: string; fingerprints?: string[]; url: string }>();
   const outcomes = new Map<string, ReadOutcome>();
-  const alertWorkspace = fallbackWorkspaceId(config);
   const ctx = { http: deps.http ?? fetchLinkedHttp, ghApi: deps.ghApi ?? runGhApi };
 
   const signIn = new Set<string>();
   const raiseSignIn = (connectorId: string, summary: string) => {
     signIn.add(connectorId);
-    health.push(linkedHealthCheck(connectorId, 'broken', summary, nowIso));
-    alertCards.push(signInAlertCard(connectorId, summary, alertWorkspace, nowIso));
+    const check = linkedHealthCheck(connectorId, 'broken', summary, nowIso);
+    health.push(check);
+    alertCards.push(alertCard(config, check));
   };
 
   const waiting = new Map(deps.signInAlerts().filter((a) => asked(a.connectorId)).map((a) => [a.connectorId, a.summary]));
@@ -221,7 +221,7 @@ export async function collectLinkedAccounts(
     }
     outcomes.set(id, { read: !res.error, words: res.error ? res.why : res.note });
     if (res.error) {
-      health.push(linkedHealthCheck(id, 'degraded', `${connectorName(id)} ${res.error}. Its cards stay as they were.`, nowIso));
+      health.push(unreadHealthCheck(id, res.error, nowIso));
       continue;
     }
     if (res.afterStored) acknowledgements.set(id, res.afterStored);
@@ -267,10 +267,10 @@ export async function collectLinkedAccounts(
       if (res.scope) settledScopes.set(id, res.scope);
     }
     const summary = count === 1 ? '1 item needs you.' : `${count} items need you.`;
-    health.push(linkedHealthCheck(
+    health.push({ ...linkedHealthCheck(
       id, res.partial ? 'degraded' : 'ok', res.note ? `${summary} ${res.note}` : summary, nowIso,
       `${BRAND.name} tries again by itself. If this stays, connect ${connectorName(id)} with a key.`
-    ));
+    ), lastSuccessAt: nowIso });
   }
 
   // Every account waiting for a new sign-in reaches Needs You, read here or by a tracker collector.

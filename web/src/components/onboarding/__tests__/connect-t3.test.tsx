@@ -411,7 +411,7 @@ describe('step 2 in setup', () => {
     await later(MACHINES_MOVING_MS);
     expect(step(flow)).toBe(3);
     // The import screen reads T3 again, so the new machine's threads are there.
-    expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }, { workspaceOverrides: [], refresh: true }]);
+    expect(scans()).toEqual([{ refresh: false }, { refresh: true }]);
   });
 
   it('stays until T3 has said which machines it links to, however long that takes', async () => {
@@ -486,7 +486,7 @@ describe('step 2 in setup', () => {
     const reads = scans().length;
     set('env-studio', joined);
     await later(MACHINES_MOVING_MS);
-    expect(scans().slice(reads)).toEqual([{ workspaceOverrides: [], refresh: true }]);
+    expect(scans().slice(reads)).toEqual([{ refresh: true }]);
     expect(byType(flow.view(), ImportPreviewStep).scan).toMatchObject({ status: 'ready' });
     expect(step(flow)).toBe(3);
   });
@@ -502,7 +502,7 @@ describe('step 2 in setup', () => {
     const reads = scans().length;
     set('env-here', { ...joined, route: 'local' });
     await later(MACHINES_MOVING_MS);
-    expect(scans().slice(reads)).toEqual([{ workspaceOverrides: [], refresh: true }]);
+    expect(scans().slice(reads)).toEqual([{ refresh: true }]);
     expect(flow.markup()).toContain('Tidy with Codex');
     expect(flow.markup()).not.toContain(UNPAIRED_NOTE);
     expect(step(flow)).toBe(4);
@@ -554,7 +554,7 @@ describe('step 2 in setup', () => {
     const { flow, set, presses } = await atConnect([withState(here, closed)]);
     expect(flow.markup()).toContain('0 of 1 connected');
     // Its threads are read, for the import screen.
-    expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }]);
+    expect(scans()).toEqual([{ refresh: false }]);
     await call(main(flow).onContinue);
     set('env-here', closed);
     await later(MACHINES_MOVING_MS * 2);
@@ -569,7 +569,7 @@ describe('step 2 in setup', () => {
     set('env-here', { ...joined, route: 'local' });
     await later(MACHINES_RECHECK_MS);
     expect(flow.markup()).not.toContain(UNPAIRED_NOTE);
-    expect(scans().slice(1)).toEqual([{ workspaceOverrides: [], refresh: true }]);
+    expect(scans().slice(1)).toEqual([{ refresh: true }]);
     set('env-here', { ...readOnly, route: 'local' });
     await later(MACHINES_RECHECK_MS);
     expect(flow.markup()).toContain(READ_ONLY_NOTE);
@@ -680,7 +680,7 @@ describe('step 2 in setup', () => {
     expect(flow.markup()).toContain('T3 is not answering on this device. Open T3, then try again.');
     await call(main(flow).onWithout);
     expect(step(flow)).toBe(3);
-    expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }]);
+    expect(scans()).toEqual([{ refresh: false }]);
     expect(flow.markup()).toContain(UNPAIRED_NOTE);
     await call(byType(flow.view(), ImportPreviewStep).onContinue);
     expect(flow.markup()).toContain(UNPAIRED_NOTE);
@@ -691,7 +691,7 @@ describe('step 2 in setup', () => {
     await later(MACHINES_MOVING_MS);
     expect(step(flow)).toBe(3);
     expect(flow.markup()).not.toContain(UNPAIRED_NOTE);
-    expect(scans().at(-1)).toEqual({ workspaceOverrides: [], refresh: true });
+    expect(scans().at(-1)).toEqual({ refresh: true });
   });
 
   it('changes nothing in a replay, and marks its examples', async () => {
