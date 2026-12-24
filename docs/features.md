@@ -10,7 +10,7 @@ Open a card and you see the whole question with the conversation it comes from. 
 
 Some agents ask with a form of T3. The card then has that form, with the agent's choices and what it says about each, and one press sends all answers. It closes once T3 is done with the question and says how that ended.
 
-An agent can also ask you to sign in somewhere, or for a key or a password. The card says what for and why, with a button that names the page it opens, the code for that page, and what T3 wants to have typed. You type it in T3. The alert on your phone names what it is for and never the link or the code, and Dusk stores neither.
+An agent can also ask you to sign in somewhere, or for a key or a password. The card says what for and why, with a button that names the page it opens, the code for that page, and a field for each thing T3 wants to have typed. Type it there and press **Save securely**, or press **Decline**. Dusk hands it to the T3 that asked and keeps nothing of it. The card says whether the agent can read it afterwards. The alert on your phone names what it is for and never the link or the code, and Dusk stores neither. When Dusk is not connected to that T3, or may only read there, the card says so and opens the thread in T3.
 
 Every other card has a field for a reply. It takes text, files and pictures, and your voice. Next to it you choose another model or plan for the thread. A thread on another computer gets these in its own T3, and your files stay on the computer they are on.
 

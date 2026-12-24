@@ -267,6 +267,57 @@ When an agent asks for a sign-in, a key or a password through T3's own card, the
 - **WHEN** T3 on a linked computer asks whether another machine may be connected
 - **THEN** the card says which one and why, that T3 has more where the agent named the access it wants, and opens the thread in T3 for the answer
 
+### Requirement: What a Person Gives for a Sign-In Goes to T3 Alone
+While T3 waits for a sign-in, a key or a password, its card SHALL take what T3 asks for, with "Save securely" and "Decline", wherever a link to that T3 may answer. What a person types SHALL go from the field over Dusk's own server to that T3 and nowhere else. It SHALL NOT be in the database, a log, an error, a draft, a list of sent answers, the browser's storage, an alert, the search or anything the server says. It SHALL leave only for the very request that the card shows, and only while T3 still waits for that one.
+
+#### Scenario: Saved
+- **WHEN** a person fills in what T3 needs and presses "Save securely", or Enter in the last field
+- **THEN** the T3 that asked gets it once, the fields are empty from that press on, and the card closes when T3 says that it has it
+
+#### Scenario: Declined
+- **WHEN** a person presses "Decline"
+- **THEN** T3 tells the agent so, and the card closes and says that it was declined here
+
+#### Scenario: Hidden field
+- **WHEN** T3 does not say of a field that its text may be seen
+- **THEN** the text is hidden, and a button beside it shows it until the next press, or until the page is out of sight
+
+#### Scenario: What was typed is looked for afterwards
+- **WHEN** an answer was saved, refused, lost on its way or never sent
+- **THEN** no file of Dusk, no line of its log, no answer of its server and no storage of the browser holds what the person typed
+
+#### Scenario: Request changed meanwhile
+- **WHEN** T3 asks for something else by now than the card showed
+- **THEN** nothing is sent, and the card shows the new request with empty fields and says that it changed
+
+#### Scenario: Request over meanwhile
+- **WHEN** it was saved or declined in T3, or T3 stopped asking, before the answer left
+- **THEN** nothing is sent, and the card closes and says how the request ended
+
+#### Scenario: T3 refuses it
+- **WHEN** T3 does not take the answer, or it never left
+- **THEN** the card stays open and says so in words that repeat nothing of it, and what the person typed is back in the fields if they are still there
+
+#### Scenario: Fate of it not known
+- **WHEN** the link breaks after the answer left
+- **THEN** the card says that nobody knows yet whether it arrived, the fields stay empty, and what T3 says of the request closes the card
+
+#### Scenario: Person goes away
+- **WHEN** the page is out of sight for five minutes, or the person opens another card
+- **THEN** what they typed is gone, and a card that is still open says so
+
+#### Scenario: Machine asleep
+- **WHEN** the machine that asks cannot be reached
+- **THEN** the card says so, and nothing can be sent or is kept for later
+
+#### Scenario: Link that may not answer
+- **WHEN** this computer is not connected to its own T3, or a link may only read
+- **THEN** the card has no field and no button for an answer, says what to connect or to allow, and opens the thread in T3
+
+#### Scenario: Card that is put off
+- **WHEN** a person snoozed the card of a sign-in or a question of T3
+- **THEN** it has no field for a message, because the agent would get what is typed there as one
+
 ### Requirement: A Failed Run Says So
 A run that failed SHALL make one card that says that the run failed and the reason T3 gives, on every machine.
 

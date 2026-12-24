@@ -103,7 +103,18 @@ T3 has another card for these. It is an entry of the thread and no request: the 
 - **T3 says how it ended.** The state of the entry is the same for one that was declined and one that nobody answered. Its own field tells them apart, so the card does too. T3 stops asking after ten minutes unless the agent gave more time, at most an hour. It also stops when somebody writes to the agent meanwhile and when the agent is stopped, and says the same of all three. So the card says only that T3 stopped asking.
 - **A link says where it leads.** An agent can be talked into asking for a sign-in at the wrong place. The button has the host of the page as its words, and each link in the reason has its host beside it. A link with a user name and a password before its host is not shown, because it can look like another host.
 
-Rejected: a read of T3 for each card that is opened, because the words come with the thread anyway and the card would be empty at first. Rejected: the words in the database behind a mark, because a copy of a link that signs somebody in then outlives the sign-in.
+What a person gives for it goes to T3 alone:
+
+- **One way out.** The page hands it to the server in one request, and the server hands it to the T3 that asked, over the link, with T3's own call for it, `secrets.answerRequest`. That call needs the same right as a reply. T3 has no command and no tool for agents that takes it. So a card without such a link has no field, and says what to connect or to allow.
+- **Asked again right before.** The card carries T3's ID of the entry and a hash over all that it shows and asks for. The server reads the entry again and sends only when T3 still waits and the hash is the same. That hash is in memory with the words, and never stored.
+- **Nobody here keeps it.** Its text is in the field alone: not in the state of the page, not in its markup, not in a draft. The route has error sentences of its own, because a fault in reading a request can quote it, and so can what T3 says of an answer it cannot read. A machine that is away gets nothing later, since that would mean keeping it.
+- **Empty from the press on.** The fields are empty from that moment on, and after five minutes out of sight. The text comes back into them only when T3 did not get it for certain and the person is still there, so that a long key need not be fetched again.
+- **Saved is what T3 says.** The card closes when T3 said yes, or when its entry says that it was saved or declined. When the link breaks after the answer left, the card says that nobody knows yet. T3 takes only the first answer, so the person can give it again.
+- **Who can read it.** T3 keeps an answer in one of two ways: in a private file that the agent can read, or so that the agent never sees it. The card says which one. An entry that names another way has no field here.
+- **Others on the network.** Over plain http somebody on the same network can read along. The card says so before anything is typed, unless the page is on this computer or comes over Tailscale.
+- **A press for the card before.** The next card opens where the answered one was. "Decline" therefore takes no press in the first moment, and "Save securely" needs text first.
+
+Rejected: a read of T3 for each card that is opened, because the words come with the thread anyway and the card would be empty at first. Rejected: the words in the database behind a mark, because a copy of a link that signs somebody in then outlives the sign-in. Rejected: hidden fields that are marked as a password, because a browser fills in the one it keeps for this address, and as a new password, because a phone then offers to make one up.
 
 ## What a link cannot do
 
