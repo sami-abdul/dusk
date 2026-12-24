@@ -134,14 +134,14 @@ import {
   type CreateConnectorRuntimeOptions,
 } from './connectors/index.js';
 import {
-  createLinkedAccountsProvider, ToolReads, type LinkedAccountsOptions, type LinkedAccountsProvider,
+  createLinkedAccountsProvider, linkedItemWorkspace, ToolReads, type LinkedAccountsOptions, type LinkedAccountsProvider,
 } from './linked-accounts/index.js';
 import { createReplyDelivery } from './linked-accounts/reply.js';
 import { DATA_DIR, forgetRunning, localUrl, noteRunning, startParent, StartProblem } from './start-checks.js';
 import { SyncEngine } from './sync.js';
 import type { AboutResponse } from '@dusk/shared';
 import type {
-  CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem,
+  CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, WorkstreamSource,
 } from './types.js';
 import { registerAlertRoutes } from './alert-routes.js';
 import { folderOf, quote, readBuildId, readVersion } from './build-info.js';
@@ -2031,6 +2031,7 @@ export async function createApp(opts?: {
 
   const trackerWorkstreams = registerTrackerWorkstreamsRoutes(app, {
     config, contexts, workspaceForRepo: repo => matchWorkspace(config, repo),
+    workspaceForAccount: (repo, route) => linkedItemWorkspace(config, route, { title: repo, where: null }),
     // Set once the connector store is up, further down. Settings files still win.
     linkedAccess: () => sync.linkedAccounts?.trackerAccess() ?? null,
     broadcast: (event) => pages.send('workstreams_updated', event),
@@ -4920,8 +4921,9 @@ export async function createApp(opts?: {
   } catch {
     // fallback to loopback host/port origin
   }
-  const refreshWorkstreams = (disconnected?: 'linear' | 'plane') => {
-    trackerWorkstreams.refreshNow(disconnected).catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker change failed'));
+  const inWorkstreams = (id: string): id is WorkstreamSource => ['linear', 'plane', 'github'].includes(id);
+  const refreshWorkstreams = (disconnected?: WorkstreamSource) => {
+    trackerWorkstreams.refreshNow(disconnected).catch((err) => app.log.warn({ err }, 'Workstreams read after an account change failed'));
   };
   const toolReads = new ToolReads({
     generation: (id) => connectorRuntime.connectorStore.getGeneration(id),
@@ -4948,14 +4950,14 @@ export async function createApp(opts?: {
     // What a disconnected account brought in leaves the inbox and Workstreams now, not at the next read.
     onDisconnected: (connectorId) => {
       void sync.accountChanged(connectorId);
-      if (connectorId === 'linear' || connectorId === 'plane') refreshWorkstreams(connectorId);
+      if (inWorkstreams(connectorId)) refreshWorkstreams(connectorId);
     },
     // What waits in a tool comes in when it is connected, not at the next timed read.
     onConnected: (connectorId) => {
       if (!(opts?.connectors?.syncOnConnect ?? !opts?.disableTimer)) return;
       void sync.accountChanged(connectorId);
       // The account may take over from another one, whose rows must not stay in open windows.
-      if (connectorId === 'linear' || connectorId === 'plane') refreshWorkstreams();
+      if (inWorkstreams(connectorId)) refreshWorkstreams();
     },
     setup: {
       read: (id) => toolReads.of(id),
