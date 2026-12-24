@@ -22,7 +22,7 @@ const panelOf = (props: Partial<ComponentProps<typeof WorkPanel>> & Pick<Compone
 const groups = [group('north', 'Northwind', { loose: { tasks: 120, pullRequests: 125 } }), group('harbor', 'Harbor Studio'), group('old', 'Old projects', { hidden: true })];
 const shop = row('shop', 'north', {
   name: 'Online shop', standing: 'needs_you', status: 'Two reviews wait for you.', next: { text: 'Review the checkout', url: 'https://example.com/pull/214' },
-  waitsOn: ['Theo', 'Tamara'], asks: 2, askCards: ['card-1', 'card-2'], movedAt: ago(3),
+  asks: 2, askCards: ['card-1', 'card-2'], movedAt: ago(3),
 });
 const some = answer(groups, [
   shop, row('stores', 'north', { name: 'Store finder', standing: 'quiet' }), row('prices', 'north', { name: 'Price list', standing: 'quiet' }),
@@ -33,14 +33,16 @@ const some = answer(groups, [
 beforeEach(() => forgetWorkPageForTest());
 
 describe('the list', () => {
-  it('says how a workstream stands, what comes next, and both people it waits on in full', () => {
+  it('says how a workstream stands, what comes next, and both people who hold one up in full', () => {
     const html = rowOf(page(some), 'shop');
     expect(html).toContain('|Online shop|');
     expect(html).toContain('|Needs you|');
     expect(html).toContain('|Two reviews wait for you.|Next|Review the checkout|');
-    // Theo and Tamara start with the same letter
-    expect(html).toContain('|Th|Ta|Waits on Theo and Tamara|');
+    expect(html).not.toContain('Waits on');
     expect(html).toContain('|3h|');
+    const halted = row('menu', 'north', { name: 'Menu', standing: 'waiting', status: 'Everything waits for two reviews.', waitsOn: ['Theo', 'Tamara'] });
+    // Theo and Tamara start with the same letter
+    expect(rowOf(page(answer(groups, [halted])), 'menu')).toContain('|Waiting|Everything waits for two reviews.|Th|Ta|Waits on Theo and Tamara|');
   });
 
   it('folds the quiet ones behind one line, and holds many loose things in another', () => {
@@ -154,6 +156,13 @@ describe('what stands above and in place of the list', () => {
     expect(html).toContain('|2 open tasks from Plane could not be read. Open Plane to see them.|');
   });
 
+  it('says when the tools were last read, and nothing of that while none is connected', () => {
+    expect(told({})).toContain('|Last checked 3 min ago|Check now|');
+    expect(told({}, { syncedAt: null })).toContain('|Not checked yet|Check now|');
+    // The threads of T3 come by themselves
+    expect(told({}, { configured: [], syncedAt: null })).not.toMatch(/checked|Check now/);
+  });
+
   it('shows the first look, and what to do when it found nothing', () => {
     const none = answer([], []);
     const first = page({ ...none, finding: { ...none.finding, state: 'reading', by: null } });
@@ -162,8 +171,10 @@ describe('what stands above and in place of the list', () => {
     expect(first).not.toContain('role="tab"');
     const empty = told({}, { configured: [] }, none);
     expect(empty).toContain('|No workstreams yet|Start a thread in T3, or connect GitHub, Linear or Plane, and your work comes up here.|');
-    expect(empty).toContain('|Connect a tool|');
+    expect(empty).toContain('|Connect a tool|Look again|');
     expect(told({}, {}, none)).not.toContain('Connect a tool');
+    // Nothing is connected, so there was nothing to look at either
+    expect(told({ state: 'never', by: null, foundAt: null }, { configured: [], syncedAt: null }, none)).toContain('|No workstreams yet|Start a thread in T3, or connect GitHub, Linear or Plane, and your work comes up here.|Connect a tool|Look now|');
   });
 });
 
@@ -182,12 +193,13 @@ describe('the panel', () => {
     { on: 'you', kind: 'review', text: 'Checkout in one step', ref: '#214', since: ago(2), url: 'https://example.com/pull/214', about: 'pull:https://example.com/pull/214' },
     { on: 'Theo', kind: 'review', text: 'Checkout in one step', ref: '#214', since: ago(2), url: 'https://example.com/pull/214', about: 'pull:https://example.com/pull/214' },
     { on: 'you', kind: 'late', text: 'Return policy page', ref: 'NW-131', since: '2026-12-22', url: null, about: 'task:nw-131' },
+    { on: 'Thomas', kind: 'answer', text: 'Pictures', ref: 'NW-133', since: ago(2), url: null, about: 'task:nw-133' },
   ] as const;
 
   it('puts the own review first and keeps the other person behind it', () => {
     const html = text(panelOf({ row: shop, detail: detailOf(shop, { waits: [...waits] }), onOpenCard: nothing }));
     expect(html).toContain('|Waits on you|4|2 questions in Needs you|Answer them there|Review: Checkout in one step|#214 · last moved 2 hours ago|Return policy page|NW-131 · was due on Tuesday|');
-    expect(html).toContain('|You wait for|1|Th|Theo reviews: Checkout in one step|');
+    expect(html).toContain('|You wait for|2|Te|Theo reviews: Checkout in one step|#214 · last moved 2 hours ago|To|Thomas: Pictures|');
     expect(html).toContain('|Next step|Review the checkout|');
   });
 
@@ -274,4 +286,9 @@ it('shows what belongs to no workstream in steps, in the order of the server, wi
   expect(text(html)).toMatch(/Tasks 120.*Pull requests 125/);
   expect(text(html)).toContain('|Waits on you|1|Review: Build tools|');
   expect(html).toContain('Search what belongs to no workstream in Northwind');
+
+  // What the page's search found goes on here, on the tab that has it
+  const sought = text(renderToStaticMarkup(<GroupPanel group={of} detail={detail} failed={false} onRetry={vi.fn()} nowMs={NOW} sought={{ words: 'change 124' }} />));
+  expect(sought).toMatch(/\|Tasks 0\|.*\|Pull requests 2\|/);
+  expect(sought).toContain('|Found|2|Change 123|');
 });

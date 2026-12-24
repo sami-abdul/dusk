@@ -24,9 +24,12 @@ export function nameCopy(p, reason) {
   return `${stamp(now)}-${reason}`;
 }
 
+/** The bytes in a folder. A link in it counts for nothing, also one that leads to a folder, which a recursive read of Node.js would follow. */
 export const sizeOf = (folder) => fs.existsSync(folder)
-  ? fs.readdirSync(folder, { recursive: true, withFileTypes: true })
-    .reduce((sum, entry) => sum + (entry.isFile() ? fs.statSync(path.join(entry.parentPath, entry.name)).size : 0), 0)
+  ? fs.readdirSync(folder, { withFileTypes: true }).reduce((sum, entry) => {
+    const at = path.join(folder, entry.name);
+    return sum + (entry.isDirectory() ? sizeOf(at) : entry.isFile() ? fs.statSync(at).size : 0);
+  }, 0)
   : 0;
 
 const settings = () => [...settingsFolders(), process.env.COMMAND_INBOX_CONFIG].filter((at) => at && fs.existsSync(at));

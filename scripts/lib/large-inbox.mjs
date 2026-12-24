@@ -52,7 +52,7 @@ export const LARGE = {
   vaultFiles: 1500,
 };
 
-/** A small random source with a fixed seed, so two runs measure the same inbox. */
+/** A small random source with a fixed seed, so two runs measure the same inbox: mulberry32, which `NOTICES.md` names. */
 function random(seed = 20261223) {
   let state = seed >>> 0;
   const next = () => {
