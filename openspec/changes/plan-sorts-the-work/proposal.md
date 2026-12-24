@@ -4,12 +4,12 @@ Rules can tie a repository to a thread by a name or an issue key. They cannot kn
 
 ## What Changes
 
-- The plan that the person let sort their work gets the rules' list as a first guess, once, and gives back which rows belong together, what each is called and which group each is in.
-- It gets names and numbers only: titles of threads, tasks and pull requests, names of projects and repositories, and how much is open in each. No message, link, address, sign-in name, folder or ID of ours goes along. A group that the person hid stays out, and a ceiling holds the size.
+- The plan that the person let sort their work gets the rules' list as a first guess, once for each look, and gives back which rows belong together, what each is called and which group each is in. No other plan stands in for it.
+- It gets names and numbers only: titles of threads, tasks and pull requests, names of groups, workstreams, projects and repositories, and how much is open in each. No message, link, address, sign-in name, folder or ID of ours goes along. A group that the person hid stays out, and a ceiling holds the size.
 - Its answer is checked like a stranger's. What is wrong in it falls back to the rules row by row, so one bad row costs one row.
-- Groups of the settings file stay, nothing crosses the border of an isolated one, and what the person changed is settled before the plan is asked.
-- Work that nothing changed keeps the name it had.
-- When no plan sorted the list, one sentence says why: none picked, no agreement, tidying off, no room, no answer, or an answer that could not be read.
+- What the settings file names itself stays in its group, nothing crosses the border of an isolated one, two clients never share a row, and what the person changed is settled before the plan is asked.
+- What the plan said the last time still holds at the next look, also when no plan can answer then. Work that nothing changed keeps its name and its group.
+- When no plan sorted the list, one sentence says why: none picked, no agreement, tidying off, no room, signed out, or no answer that could be read.
 
 ## Capabilities
 
@@ -20,6 +20,6 @@ Rules can tie a repository to a thread by a name or an issue key. They cannot kn
 
 ## Impact
 
-- `server/src/workstreams/found/plan.ts` and the files beside it: the question, the check of the answer, and the one way to ask
-- `server/src/services/automation-llm.ts`: a caller can give an answer more time
+- `server/src/workstreams/found/`: the question, the check of the answer, the last answer laid over today's list, the one way to ask, and one function for what the settings file names itself, which cards can share
+- `server/src/services/automation-llm.ts`: an answer with words around it, or one that breaks off, reaches the caller's own check. Tidying refuses such an answer as before.
 - `server/src/workstreams/found/service.ts` calls it. That is part of `find-workstreams`.
