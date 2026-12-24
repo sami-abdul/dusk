@@ -226,6 +226,27 @@ describe('Edit of a message', () => {
     expect(pane.reply.askChangedLine).toBe('again');
   });
 
+  it('brings back a changed answer, unless somebody else changed that one since', async () => {
+    const answeredAt = (at: string, choice = 'hold') => linked({ metadata: { answeredDecisions: {
+      askMessageId: 'ask-1', items: { 0: { choice, text: '', answeredAt: at } }, revisions: { 0: at },
+    } } });
+    const [first, second] = ['2026-12-20T02:00:00.000Z', '2026-12-20T03:00:00.000Z'];
+    await show(answeredAt(first));
+    await on(() => pane.decision.reopen(0));
+    await on(() => pane.decision.setChoice(0, 'default'));
+    await press();
+    await write('One more thing');
+    await press();
+    await edit(outgoing()[1]);
+    await edit(outgoing()[0]);
+    expect([box(), pane.decision.draft.reopened]).toEqual([{ note: 'One more thing', choices: [[0, 'default', '']] }, [0]]);
+    await press();
+    expect(outgoing()).toMatchObject([{ request: { options: { decisions: [{ index: 0, choice: 'default', expectedPriorAnsweredAt: first }] } } }]);
+    await show(answeredAt(second, 'approve'));
+    await edit(outgoing()[0]);
+    expect([box(), pane.decision.draft.reopened]).toEqual([{ note: 'One more thing', choices: [] }, []]);
+  });
+
   it('waits while a try is under way', async () => {
     await show(one());
     await write('Red');

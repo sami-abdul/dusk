@@ -24,19 +24,41 @@ import type { CardOutboxBadge, QueueDispatchPayload } from './useMessageQueue';
 /** The files of messages on their way, for Edit. The browser keeps the messages, and its page keeps the files. */
 const filesOf = new Map<string, File[]>();
 
+/** The card with some of its answered questions open again, as they stand in the box while the person changes them. */
+function withReopened(card: InboxCard, indices: readonly number[]): InboxCard {
+  if (indices.length === 0) return card;
+  const items = readAnswered(card);
+  const revisions = readRevisions(card);
+  for (const index of indices) {
+    revisions[index] ??= items[index].answeredAt;
+    delete items[index];
+  }
+  return { ...card, metadata: { ...card.metadata, answeredDecisions: { askMessageId: card.askMessageId ?? null, items, revisions } } };
+}
+
 /** The reply box with a message back in it, next to what stands there now. */
 export function withMessage(current: DecisionDraft, { ask, draft, request, mayHaveArrived }: Outgoing, card: InboxCard): DecisionDraft {
   const { expectedAskMessageId } = request.options;
   // A closed card has its text cut short, so there the ID alone says it.
   const sameAsk = expectedAskMessageId === (card.askMessageId ?? null) && (card.status !== 'open' || ask === askOf(card));
-  const next = reconcileDecisionDraftAfterConflict({
+  const decisions = request.to === 'decide' ? request.options.decisions : [];
+  const answered = readAnswered(card);
+  const revisions = readRevisions(card);
+  // An answer that the person changes stays open, as long as the one they saw is still the one that counts.
+  const changing = Object.keys(answered).map(Number).filter((index) => {
+    const now = revisions[index] ?? answered[index].answeredAt;
+    return (current.reopened.includes(index) && current.rows[index]?.baseAnsweredAt === now) ||
+      (sameAsk && decisions.some((one) => one.index === index && one.expectedPriorAnsweredAt === now));
+  });
+  const fitting = reconcileDecisionDraftAfterConflict({
     currentDraft: current,
     // Choices stay only for the ask they were made for, in its own words.
     previousDraft: { ...parseStoredDraft(draft, expectedAskMessageId), askMessageId: sameAsk ? expectedAskMessageId : '' },
-    submittedDecisions: request.to === 'decide' ? request.options.decisions : [],
+    submittedDecisions: decisions,
     submittedItems: questionsOf(JSON.parse(draft)),
-    refreshedCard: card,
+    refreshedCard: withReopened(card, changing),
   });
+  const next = { ...fitting, reopened: changing.filter((index) => fitting.rows[index]) };
   // The line of one that was brought back before stays, also when that holds only a choice.
   if (!mayHaveArrived) return current.askChanged === 'again' ? { ...next, askChanged: 'again' } : next;
   return sameAsk ? { ...next, askChanged: 'again' } : withNote(next, next.note, next.baseQuestionsHash, 'reply');
