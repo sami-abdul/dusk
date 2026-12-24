@@ -54,6 +54,9 @@ export const listRow = thread.extend({
   pendingRuntimeRequest: z.object({
     id, kind: requestKind, createdAt: moment, blocking: z.boolean().optional(), userOnly: z.boolean().optional(),
   }).nullable(),
+  /** Why its latest turn failed. When a limit of the plan stopped it, also when that ends, and what T3 does by itself then. */
+  lastError: text.nullable(), usageLimitResetAt: moment.nullable(),
+  limitRecovery: z.object({ runId: id, resetAt: moment, autoResume: z.boolean() }).nullable(),
   /** T3 never puts a message into its list, also not for a thread that is done. */
   latestVisibleMessage: z.null(),
   latestUserAuthoredMessageAt: moment.nullable(), itemCount: count,
@@ -95,8 +98,13 @@ export const messageStep = z.object({
 /** Whether each message of the agent names its turn. It does everywhere but in the thread of a subagent. */
 const namesTurns = (messages: { role: string; runId: string | null }[]) => messages.every((one) => one.role !== 'assistant' || one.runId !== null);
 export const threadRun = z.object({
-  id, threadId: id, ordinal: count, status: z.enum(RUN_STATES), userMessageId: id,
+  id, threadId: id, ordinal: count, status: z.enum(RUN_STATES), userMessageId: id, rootNodeId: id.nullable(),
   requestedAt: moment, startedAt: moment.nullable(), completedAt: moment.nullable(),
+});
+/** Something that went wrong in a turn. That is why the turn failed when it names the turn itself, by the node at its root. */
+export const threadFailure = z.object({
+  id, threadId: id, runId: id.nullable(), nodeId: id.nullable(), type: z.literal('error'), status: z.literal('failed'),
+  failure: z.object({ class: id, message: id, resetAt: moment.nullish() }),
 });
 /** What a person answered, by T3's ID of each question. */
 const answers = z.record(id, z.union([text, z.array(text)]));
@@ -175,6 +183,8 @@ const OTHER_EVENTS = new Set([
   'provider-thread.updated', 'provider-turn.updated', 'turn-item.updated', 'plan.updated', 'checkpoint-scope.created',
   'checkpoint.captured', 'checkpoint.rollback-requested', 'context-handoff.updated', 'context-transfer.created', 'context-transfer.updated',
 ]);
+/** Whether an event tells of something that went wrong. Of all else that an agent does this app reads only what it says. */
+export const wentWrong = ({ type, payload }: Json) => type === 'turn-item.updated' && payload.type === 'error' && payload.status === 'failed';
 const threadEvent = z.object({
   kind: z.literal('event'), sequence: count, event: z.object({ id, threadId: id, type: id, occurredAt: moment, payload: z.unknown() }),
 });
@@ -245,6 +255,7 @@ export function threadItem(value: Json) {
   if (value?.kind === 'snapshot') return fits(threadSnapshot, value, 'a watched thread');
   const { event } = fits(threadEvent, value, 'an event of a thread');
   if (EVENTS[event.type]) fits(EVENTS[event.type], event.payload, event.type);
+  else if (wentWrong(event)) fits(threadFailure, event.payload, 'what went wrong in a turn');
   else assert.ok(OTHER_EVENTS.has(event.type), `T3 has no event ${event.type}`);
   if (event.type === 'turn-item.updated' && isForm(event.payload)) fits(threadForm, event.payload, 'the words of a question');
   return value;
@@ -820,7 +831,7 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
     }),
   },
   {
-    name: 'says of a turn that it failed, in the thread and in the list, and keeps what its agent wrote',
+    name: 'says of a turn that it failed and why, in the thread and in the list, and keeps what its agent wrote',
     check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
       const { open } = t3.threads;
       const { rows, stream } = await follow(line, open);
@@ -831,10 +842,21 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       assert.equal(run.status, 'failed');
       const row = await line.until('the failed turn in the list', () => rowsOf(line, rows, open).find((one) => one.status === 'failed'));
       assert.deepEqual([row.latestRunId, row.activeRunId, row.latestRunStartedAt], [run.id, null, run.startedAt]);
+      const told = line.values(stream).flatMap(({ event }) => event ?? []);
+      const [why, end] = [told.findLastIndex(wentWrong), told.findIndex(({ type, payload }) => type === 'run.updated' && payload.status === 'failed')];
+      assert.ok(why >= 0 && why < end, 'the thread says why before it says that the turn is over');
+      const { runId, nodeId, failure } = fits(threadFailure, told[why].payload, 'why the turn failed');
+      assert.deepEqual([runId, nodeId], [run.id, run.rootNodeId], 'it names the turn itself');
+      assert.ok(failure.message.includes('The build stopped.'), failure.message);
+      assert.equal(row.lastError, failure.message, 'the list says the same, with the end of the turn');
       const { messages, runs } = fits(threadRead, await line.value(THREAD, readOf(open)), 'the thread after that');
       assert.deepEqual([runs.at(-1)!.id, runs.at(-1)!.status], [run.id, 'failed']);
       const last = messages.at(-1)!;
       assert.deepEqual([last.runId, last.text, last.streaming], [run.id, 'Half of it is built.', false]);
+      const again = line.request(WATCH, { threadId: open, acceptBoundedSnapshot: true });
+      const { projection } = await line.until('the thread for who watches it after that', () => line.values(again)[0]);
+      const lists = projection.turnItems.filter((payload: Json) => wentWrong({ type: 'turn-item.updated', payload }));
+      assert.deepEqual(fits(threadFailure, lists.at(-1), 'why it failed, for who watches it after that'), fits(threadFailure, told[why].payload, 'why it failed'));
     }),
   },
   {
