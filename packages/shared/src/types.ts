@@ -370,6 +370,8 @@ export interface AutomationTaskConfig {
   lastSummary: string | null;
   lastError: string | null;
   lastDurationMs: number | null;
+  /** Set while it can do nothing: what it waits for, in words that stand where a result would. It is not run until then. */
+  waitsFor?: string;
 }
 
 export interface AutomationRunRecord {
