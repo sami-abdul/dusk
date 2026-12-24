@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import type { FoundWorkstream } from '@/lib/types';
 
@@ -17,11 +17,14 @@ function told(): Record<string, string> {
 
 /** Says once that a dismissed one is in the list again, because the person wrote there. */
 export function useWorkBack(rows: readonly FoundWorkstream[], nowMs: number): void {
+  /** Those that this page said, also in a browser that blocks its storage. */
+  const here = useRef<Record<string, string>>({});
   useEffect(() => {
-    const before = told();
+    const before = { ...told(), ...here.current };
     const back = rows.filter(({ backSince }) => backSince !== null);
     const fresh = back.filter(({ id, backSince }) => before[id] !== backSince);
     if (fresh.length === 0) return;
+    for (const { id, backSince } of fresh) here.current[id] = backSince!;
     try {
       // One that is away for a moment, such as in a group that is hidden, was said all the same
       const still = Object.entries(before).filter(([, at]) => nowMs - Date.parse(at) < NEWS_MS);

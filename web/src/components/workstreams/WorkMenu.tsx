@@ -1,6 +1,6 @@
 import { WORK_NAME_MAX } from '@dusk/shared';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { CalendarX, ChevronLeft, CircleX, Copy, EyeOff, FolderInput, Merge, NotebookPen, Pencil, Pin, PinOff, Plus, Unlink, type LucideIcon } from 'lucide-react';
+import { CalendarX, ChevronLeft, CircleX, Copy, EyeOff, FolderInput, Info, Merge, NotebookPen, Pencil, Pin, PinOff, Plus, Unlink, type LucideIcon } from 'lucide-react';
 import { Menu, MenuItem, useFingers } from '@/components/comms/controls';
 import { MenuContent } from '@/components/Menu';
 import { DropdownEmpty, DropdownLabel, DropdownSearch, DropdownSeparator, DropdownTrigger } from '@/components/ui/dropdown';
@@ -26,6 +26,8 @@ export interface OpenMenu {
 /** What a person picks in it. */
 export type WorkAct =
   | { do: 'rename' | 'context' | 'pin' | 'hide' }
+  /** Opens the group of a workstream. Its own line is gone from the list while all in it are pinned. */
+  | { do: 'about' }
   | { do: 'move'; groupId: string }
   | { do: 'newGroup'; name: string }
   | { do: 'merge'; into: string }
@@ -151,6 +153,7 @@ export function MenuPages({ menu, groups, rows, without, onAct }: Required<Pick<
       const typed = query.replace(/\s+/g, ' ').trim();
       const { found, same } = groupsNamed(groups, typed);
       const fresh = typed !== '' && !same;
+      const own = typed ? undefined : groups.find(({ id }) => id === row.groupId);
       const pick = found[0] ? () => onAct({ do: 'move', groupId: found[0].id }) : fresh ? () => onAct({ do: 'newGroup', name: typed }) : undefined;
       return (
         <>
@@ -160,6 +163,8 @@ export function MenuPages({ menu, groups, rows, without, onAct }: Required<Pick<
             <MenuItem key={id} index={index++} label={label} checked={id === row.groupId} data-work-pick="group" shortcut={at === 0 && typed ? key('↵') : undefined} onSelect={() => onAct({ do: 'move', groupId: id })} />
           ))}
           {fresh && <MenuItem index={index++} icon={Plus} label={`New group “${typed}”`} data-work-pick="new-group" shortcut={found.length === 0 ? key('↵') : undefined} onSelect={() => onAct({ do: 'newGroup', name: typed })} />}
+          {own && <DropdownSeparator />}
+          {own && line(Info, `About ${own.name}`, { do: 'about' })}
         </>
       );
     }

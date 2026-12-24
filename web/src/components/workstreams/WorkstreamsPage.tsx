@@ -463,7 +463,11 @@ export function WorkstreamsPage({
     if (group && what.do === 'hide') hide(group, true);
     const own = kind === 'work' ? workOf(id) : undefined;
     if (!own) return;
-    if (what.do === 'pin') void changes.make(pinWork(own, groupName(own.groupId)));
+    if (what.do === 'about') {
+      openGroup(own.groupId);
+      // The menu can hang from a panel that is another one now
+      requestAnimationFrame(() => panelDots()?.focus({ preventScroll: true }));
+    } else if (what.do === 'pin') void changes.make(pinWork(own, groupName(own.groupId)));
     else if (what.do === 'newGroup') move(own, moveWorkToNewGroup(own, what.name));
     else if (what.do === 'move') {
       const to = groupOf(what.groupId);
@@ -620,7 +624,8 @@ export function WorkstreamsPage({
     <WorkNotes answer={answer} failed={work.failed} listed={!nothing} onReadAgain={work.again} onSort={work.sort} onOpenPlan={onOpenPlan} onOpenConnectors={onOpenConnectors} />
   );
   const unsorted = looking || nothing ? 0 : answer.unsorted;
-  const foot = (tab === 'all' || allAway) && !searched && (unsorted > 0 || gone.length > 0 || hiddenGroups.length > 0) && (
+  // Once nothing is listed the field of the search is gone, so what was typed in it holds nothing back
+  const foot = (tab === 'all' || allAway) && (nothing || !searched) && (unsorted > 0 || gone.length > 0 || hiddenGroups.length > 0) && (
     <div data-work-foot className="mt-6 border-t border-[var(--hairline)] pt-1.5">
       {unsorted > 0 && (
         <p data-work-unsorted={unsorted} className="px-3 text-[12.5px] leading-8 text-[var(--ink-tertiary)]">

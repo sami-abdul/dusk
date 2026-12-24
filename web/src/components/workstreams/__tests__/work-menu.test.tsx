@@ -79,7 +79,8 @@ it('opens at once at the page that a key asks for, with no way back to a menu th
 
 it('moves to a group that is there, or to a new one by the name that was typed', async () => {
   view = await mount(pages(menuFor('shop', 'move')));
-  expect(labels()).toEqual(['Northwind', 'Lumen']);
+  // The last one opens its own group, whose line the list has only while something stands in it
+  expect(labels()).toEqual(['Northwind', 'Lumen', 'About Northwind']);
   await type(' Fern  & Field ');
   expect(labels()).toEqual(['New group “Fern & Field”']);
   await enter();
@@ -88,7 +89,9 @@ it('moves to a group that is there, or to a new one by the name that was typed',
   await enter();
   await type('LUMEN');
   expect(labels()).toEqual(['Lumen']);
-  expect(onAct.mock.calls).toEqual([[{ do: 'newGroup', name: 'Fern & Field' }], [{ do: 'move', groupId: 'lumen' }]]);
+  await type('');
+  await pick('About Northwind');
+  expect(onAct.mock.calls).toEqual([[{ do: 'newGroup', name: 'Fern & Field' }], [{ do: 'move', groupId: 'lumen' }], [{ do: 'about' }]]);
 });
 
 it('merges into one that is picked, and Enter does nothing before somebody typed', async () => {
