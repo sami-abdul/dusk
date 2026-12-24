@@ -83,7 +83,7 @@ const isName = (word: string) => word !== 'The' && (word !== word.toLowerCase() 
  * channel. An agent can ask for something else in the same message, and a newer draft is no answer to that.
  */
 export function asksAbout(ask: string, { contact, channel }: { contact: string; channel: string }): boolean {
-  const words = (text: string) => text.normalize('NFKC').match(/\p{L}[\p{L}\p{M}\p{N}]+/gu) ?? [];
+  const words = (text: string): string[] => text.normalize('NFKC').match(/\p{L}[\p{L}\p{M}\p{N}]+/gu) ?? [];
   const asked = words(ask);
   const inAnyCase = asked.map((word) => word.toLowerCase());
   return /\bdrafts?\b|\bsend(?:ing)?\b(?!\s+(?:me|us)\b)/i.test(ask) ||
