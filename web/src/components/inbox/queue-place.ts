@@ -14,6 +14,22 @@ export const listPlaces = new Map<string, ListPlace>();
 /** How far each list was scrolled, and which card was open then. */
 export const listScrolls = new Map<string, { top: number; openId: string | null }>();
 
+/** What a person has seen above the cards of a list, kept as long as the page is open. */
+const seenAbove = new Set<string>();
+
+/**
+ * What came in above the cards is the first thing a person sees when the list comes back. Under their eyes the list
+ * never jumps.
+ */
+export function showAbove(list: Pick<HTMLElement, 'scrollTop'>, ids: readonly string[], { covered, wasCovered }: {
+  /** Whether something else is on the screen in place of the list, and whether it was until now. */
+  covered: boolean;
+  wasCovered: boolean;
+}): void {
+  if (wasCovered && ids.some((id) => !seenAbove.has(id))) list.scrollTop = 0;
+  if (!covered && list.scrollTop === 0) for (const id of ids) seenAbove.add(id);
+}
+
 /** The workspace the Inbox last showed. It can change while another view is on the screen. */
 export const lastShown: { workspace: string | null } = { workspace: null };
 

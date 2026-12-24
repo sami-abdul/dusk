@@ -150,7 +150,7 @@ A message SHALL carry the ask that was on the card when the person pressed Send,
 - **THEN** the message waits under the conversation, and the question still offers its choices
 
 ### Requirement: Text Of A Closed Card Is Kept
-When a card closes because the agent asked something newer in its thread, what waits on it SHALL go to the card of that newer ask: the text joins what stands in its box, with the line that the ask changed, and files, the lane and messages that stopped go with it. A card on screen SHALL be followed by that newer one, where a person who is typing goes on typing. Without such an ask, what waits on a closed card SHALL show in the Inbox under "Not sent", with the thread's title, Copy, and Delete with Undo, also when Dusk no longer has the card. A card on screen whose text has nowhere to go SHALL stay there when it closes, and say that it is closed and that the text was not sent, unless the person put the card away. Send SHALL do nothing for a second and a half on a card that came on screen because the one before it closed by itself. Done, Snooze and Hide SHALL leave a card open while a message is on its way to it, and say so.
+When a card closes because the agent asked something newer in its thread, what waits on it SHALL go to the card of that newer ask: the text joins what stands in its box, with the line that the ask changed, and files, the lane and messages that stopped go with it. A card on screen SHALL be followed by that newer one, where a person who is typing goes on typing. Without such an ask, what waits on a closed card SHALL show in the Inbox under "Not sent", with the thread's title, Copy, and Delete with Undo, also when Dusk no longer has the card. When something came in there while the list was not on screen, the list SHALL come back at its top. A card on screen whose text has nowhere to go SHALL stay there when it closes, and say that it is closed and that the text was not sent, unless the person put the card away. Send SHALL do nothing for a second and a half on a card that came on screen because the one before it closed by itself. Done, Snooze and Hide SHALL leave a card open while a message is on its way to it, and say so.
 
 #### Scenario: The ask is answered elsewhere while the person types
 - **WHEN** a person is typing on a card and the ask is answered in T3
@@ -174,7 +174,11 @@ When a card closes because the agent asked something newer in its thread, what w
 
 #### Scenario: Done with text in the box
 - **WHEN** a person typed something on a card and presses Done without sending it
-- **THEN** the next card opens, and the text stands under "Not sent" with a way to the closed card
+- **THEN** the next card opens, a notice says that the text is kept, and it stands under "Not sent" with a way to the closed card
+
+#### Scenario: Back to a list that was scrolled down
+- **WHEN** a person opened a card far down the list, typed something there, and goes back to the list after the card closed
+- **THEN** the list is at its top with "Not sent" in sight, and after that it stands again where the person leaves it
 
 #### Scenario: A card that Dusk no longer has
 - **WHEN** text waits on a closed card, and that card is deleted because it is a month old

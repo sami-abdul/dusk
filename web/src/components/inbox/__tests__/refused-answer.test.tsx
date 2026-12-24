@@ -9,6 +9,7 @@ import { PromptComposer } from '@/components/composer/PromptComposer';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import { byAttr, findAll, hasAttr } from '@/components/onboarding/__tests__/harness';
+import { toast } from '@/components/liquid-glass/glass-toast';
 import { CopyAction } from '@/components/rich/CopyAction';
 import { api, ApiError } from '@/lib/api';
 import { cardToast } from '@/lib/cardToast';
@@ -186,6 +187,16 @@ describe('a card that closed before its text was sent', () => {
     expect(bar()).toEqual(['Your files were not sent.', null]);
     await act(async () => setStagedCardAttachments('card-1', { ask: null, files: [], uploads: {}, lane: 'max' }));
     expect(bar()).toEqual([null, null]);
+  });
+});
+
+describe('Done with text in the box', () => {
+  it('says where the text is', async () => {
+    vi.spyOn(api, 'setCardStatus').mockResolvedValue({ snapshot: snapshotOf(asked('ask-a', undefined, { status: 'done', resolutionNote: 'marked_done_in_inbox' })) } as never);
+    await open(asked('ask-a'));
+    await act(async () => composer().setNote('And tell Dana.'));
+    await act(async () => (byAttr(view, 'data-action', 'done').onClick as () => void)());
+    expect(toast.toasts()[0]).toMatchObject({ title: 'Marked done', description: 'What you wrote is kept under “Not sent”.' });
   });
 });
 

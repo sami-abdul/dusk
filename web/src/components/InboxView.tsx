@@ -15,7 +15,7 @@ import {
   rememberList,
   revealQueueRow,
 } from '@/components/inbox/queue-place';
-import { unsentOn, useFollowAsks, type NotSentCard } from '@/components/inbox/unsent';
+import { leftBehind, unsentOn, useFollowAsks, type NotSentCard } from '@/components/inbox/unsent';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
 import { Button } from '@/components/ui/button';
@@ -484,6 +484,7 @@ export function InboxView({
     await moveCards(ticked, to, {
       show: onSnapshot,
       snoozedUntil,
+      also: to === 'done' || to === 'hidden' ? leftBehind(ticked) : undefined,
       // What could not be moved stays ticked for another try.
       onMoved: (ids) => {
         setSelectedIds((now) => new Set([...now].filter((id) => !ids.includes(id))));
@@ -735,6 +736,7 @@ export function InboxView({
             cards={snapshot.cards}
             openCardId={isLargeViewport || !touch ? (activeCard?.id ?? null) : null}
             shows={showsUnsent}
+            covered={cardShown && !isLargeViewport}
             onOpen={(id) => {
               setMissingJumpCardId(null);
               // It opens in this list, where it stands.

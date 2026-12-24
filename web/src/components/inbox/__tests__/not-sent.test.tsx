@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { clearAllScopedDrafts, draftStorageKey, setStagedCardAttachments } from '@/lib/draft-store';
 import type { InboxCard } from '@/lib/types';
 import { NotSent } from '../NotSent';
+import { showAbove } from '../queue-place';
 
 vi.mock('@/components/liquid-glass/glass-toast', () => ({ toast: vi.fn() }));
 
@@ -19,7 +20,7 @@ const invoice = closed('invoice', 'Invoice for May', null, { status: 'hidden', r
 type Props = Parameters<typeof NotSent>[0];
 let props: Props;
 const open = (more: Partial<Props> = {}) => {
-  props = { cards: [banner, invoice], openCardId: null, shows: () => true, onOpen: vi.fn(), ...more };
+  props = { cards: [banner, invoice], openCardId: null, shows: () => true, covered: false, onOpen: vi.fn(), ...more };
   return mount(() => NotSent(props));
 };
 type Page = Awaited<ReturnType<typeof open>>;
@@ -98,5 +99,30 @@ describe('Not sent', () => {
     write(invoice, 'It is due on Monday');
     const page = await open({ shows: (card, { text }) => card?.id === 'invoice' && text.includes('Monday') });
     expect(read(page).slice(0, 3)).toEqual(['Not sent', '1', 'Invoice for May']);
+  });
+});
+
+describe('the list that has it above its cards', () => {
+  it('comes back at its top with what is new there, once', () => {
+    const list = { scrollTop: 400 };
+    // It came in under an open card, and then the list went to the row of the next one.
+    showAbove(list, ['a'], { covered: true, wasCovered: true });
+    expect(list.scrollTop).toBe(0);
+    list.scrollTop = 300;
+    showAbove(list, ['a'], { covered: false, wasCovered: true });
+    expect(list.scrollTop).toBe(0);
+    list.scrollTop = 500;
+    showAbove(list, ['a'], { covered: true, wasCovered: false });
+    showAbove(list, ['a'], { covered: false, wasCovered: true });
+    expect(list.scrollTop).toBe(500);
+  });
+
+  it('never moves under the eyes of the person, who sees it the next time', () => {
+    const list = { scrollTop: 400 };
+    showAbove(list, ['b'], { covered: false, wasCovered: false });
+    showAbove(list, ['b'], { covered: true, wasCovered: false });
+    expect(list.scrollTop).toBe(400);
+    showAbove(list, ['b'], { covered: false, wasCovered: true });
+    expect(list.scrollTop).toBe(0);
   });
 });

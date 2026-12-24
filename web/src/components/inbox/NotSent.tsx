@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Trash2 } from 'lucide-react';
 import type { InboxCard } from '@/lib/types';
@@ -8,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { closedReason, doneLabel } from '@/lib/closed-reason';
 import { spring } from '@/lib/springs';
 import { cn } from '@/lib/utils';
+import { showAbove } from './queue-place';
 import { deleteUnsent, useNotSent, type NotSentCard } from './unsent';
 
 /** What became of the card, and whether the words may have arrived all the same. */
@@ -18,16 +20,27 @@ function whatHappened(card: InboxCard | undefined, { mayHaveArrived }: NotSentCa
 }
 
 /** Everything a person wrote for cards that closed before it was sent, above the open ones. */
-export function NotSent({ cards, openCardId, shows, onOpen }: {
+export function NotSent({ cards, openCardId, shows, covered, onOpen }: {
   cards: readonly InboxCard[];
   /** The card on the screen, when the list marks it. */
   openCardId: string | null;
   /** Whether a filter of the list lets it through. A card that Dusk no longer has comes without one. */
   shows: (card: InboxCard | undefined, unsent: NotSentCard) => boolean;
+  /** A card is on the screen in place of the list. */
+  covered: boolean;
   onOpen: (cardId: string) => void;
 }) {
   const known = new Map(cards.map((card) => [card.id, card]));
   const found = useNotSent(cards).filter((one) => shows(known.get(one.id), one));
+  const section = useRef<HTMLElement>(null);
+  const wasCovered = useRef(true);
+  const ids = found.map(({ id }) => id).join('|');
+  // Not a layout effect: the list has to put itself where the person left it first.
+  useEffect(() => {
+    const list = section.current?.closest('[role="tabpanel"]');
+    if (list) showAbove(list, found.map(({ id }) => id), { covered, wasCovered: wasCovered.current });
+    wasCovered.current = covered;
+  }, [ids, covered]);
   if (found.length === 0) return null;
 
   const remove = ({ id, title }: NotSentCard) => {
@@ -36,7 +49,7 @@ export function NotSent({ cards, openCardId, shows, onOpen }: {
   };
 
   return (
-    <section data-not-sent aria-labelledby="not-sent" className="pt-3 pb-1.5">
+    <section ref={section} data-not-sent aria-labelledby="not-sent" className="pt-3 pb-1.5">
       <div id="not-sent" className="px-2.5 pb-1.5">
         <SectionLabel as="div" tone="high" count={found.length}>Not sent</SectionLabel>
       </div>

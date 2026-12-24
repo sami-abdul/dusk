@@ -653,6 +653,36 @@ describe('a card that closes with something written for it', () => {
     expect([openCard(), queue().activeCardId, textOf('c')]).toEqual(['c', 'c', 'Blue']);
   });
 
+  it('is named in the notice when the person puts several away', async () => {
+    const save = vi.spyOn(api, 'batchSetCardStatus').mockResolvedValue({ snapshot: snapshotOf(closed('b', 'batch_done_in_inbox', closed('a', 'batch_done_in_inbox'))), previousStates: [{ id: 'a' }, { id: 'b' }] } as never);
+    await mount(five);
+    await write('b', 'Blue');
+    const move = async (to: CardStatus) => {
+      await act(async () => queue().onToggleSelectMode());
+      for (const id of ['a', 'b']) await act(async () => queue().onToggleSelected(id));
+      await act(async () => queue().onBatch(to));
+      return toast.toasts()[0].description;
+    };
+    expect(await move('done')).toBe('What you wrote is kept under “Not sent”.');
+    await receive(five);
+    // One that is put off keeps it in its box.
+    expect(await move('snoozed')).toBeUndefined();
+    save.mockRestore();
+  });
+
+  it('knows on a phone when a card is on the screen in place of the list', async () => {
+    large = false;
+    await mount(five);
+    expect(notSent()!.covered).toBe(false);
+    await press('b');
+    expect(notSent()!.covered).toBe(true);
+    // A wide window has room for both.
+    await unmount();
+    large = true;
+    await mount(five);
+    expect([openCard(), notSent()!.covered]).toEqual(['b', false]);
+  });
+
   it('is listed by the filters of the list, and not while cards are ticked or in another tab', async () => {
     const list = [...closed('c'), ...cards(['z', { workspace: WS.shop, status: 'done' }])];
     await mount(list);

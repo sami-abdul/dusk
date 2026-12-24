@@ -12,7 +12,7 @@ import {
 import { askOf, change, outgoing, send, take, type Outgoing } from '@/lib/outgoing';
 import type { InboxCard } from '@/lib/types';
 import { nextAskOf } from '../card-actions';
-import { deleteUnsent, unsentOn, useFollowAsks, useNotSent, type NotSentCard } from '../unsent';
+import { deleteUnsent, leftBehind, unsentOn, useFollowAsks, useNotSent, type NotSentCard } from '../unsent';
 
 const at = (minute: number) => `2026-12-20T02:${String(minute).padStart(2, '0')}:00.000Z`;
 const item = (ask: string) => ({ ask, defaultAction: 'Blue', hasDefault: true, reversible: true, deadlinePkt: null });
@@ -180,6 +180,14 @@ describe('what was written for a card', () => {
     await show(closed(first, 'answered_in_t3'), closed(second, 'answered_in_t3'));
     // A lane has no use on a closed card, and would hold back a new version of the page.
     expect([notSent, getStagedCardAttachments('second')]).toEqual([[], null]);
+  });
+
+  it('is named in the notice when the person puts its card away', async () => {
+    expect(leftBehind([first, second])).toBeUndefined();
+    await on(() => setStagedCardAttachments('second', { ask: null, files: [new File([''], 'plan.pdf')], uploads: {}, lane: null }));
+    await write(first, 'Blue');
+    expect([[first], [second], [first, second]].map(leftBehind)).toEqual(['What you wrote is kept under “Not sent”.',
+      'What you attached is kept under “Not sent”.', 'What you wrote is kept under “Not sent”.']);
   });
 
   it('goes with Delete, and is back with Undo unless something else stands there by then', async () => {

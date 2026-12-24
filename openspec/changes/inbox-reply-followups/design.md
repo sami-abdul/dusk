@@ -66,6 +66,7 @@ Dusk makes a new command ID for every attempt, so a second attempt is a second m
 - **It joins what stands in the next box.** Both are the person's words, so neither may go. Rejected: moving only into an empty box, because the text would then wait where nobody looks.
 - **It moves by how the cards stand, and not at the moment one closes.** Each look at the cards takes along what still waits on one that gave way. So it does not matter which window sees it first, or whether Dusk was closed then.
 - **Nothing is deleted with its card.** The box keeps the title of its card, so its text can be listed once Dusk no longer has the card. Rejected: tidying it away after some time, because only the person knows whether it still counts.
+- **The list comes back at its top when something new stands under "Not sent".** It keeps its place otherwise, and a list that was scrolled down would hide what came in above it. It never moves while the person looks at it. Rejected: a section that stays in sight while the list scrolls, because one entry takes a third of the list on a phone.
 - **A changed draft for somebody else keeps its card on screen, and is not listed.** The person sends such a draft by hand in another app, so nobody can tell whether it went out. Rejected: listing it under "Not sent", because that would often be wrong.
 - **All files go along, also when they are more than go out at once.** Send then says to take some out. Rejected: taking what fits, because the others would be gone without a word.
 

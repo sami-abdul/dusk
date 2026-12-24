@@ -20,6 +20,8 @@ export interface Move {
   snoozedUntil?: string;
   /** Is told which cards moved, also when that took a second try from the notice. */
   onMoved?: (ids: string[]) => void;
+  /** What its notice says besides, when there is no trouble to speak of. */
+  also?: string;
 }
 
 /** A move that can be taken back. */
@@ -249,7 +251,7 @@ export function moveCards(chosen: InboxCard[], to: CardStatus, move: Move, id = 
 async function carryOut(step: Step, cards: InboxCard[], to: CardStatus, move: Move): Promise<void> {
   if (cards.some((one) => ranked.has(one.id))) cards = await Promise.all(cards.map((one) => ranked.get(one.id) ?? one));
   const { id, card, staying, show } = step;
-  const { snoozedUntil, onMoved } = move;
+  const { snoozedUntil, onMoved, also } = move;
   let failed: unknown;
   let now: DashboardSnapshot | undefined;
   for (let at = 0; at < cards.length && !failed; at += AT_ONCE) {
@@ -280,7 +282,7 @@ async function carryOut(step: Step, cards: InboxCard[], to: CardStatus, move: Mo
     type: failed ? 'warning' : undefined,
     line: isConflict(failed) ? 'Some of the others have just changed. You see them as they are now.'
       : failed ? failureText(failed)
-        : staying > 0 ? 'The rest stays open until your replies are through.' : undefined,
+        : staying > 0 ? 'The rest stays open until your replies are through.' : also,
     action: undo(step),
     offer: card && now && to === 'hidden' && staying === 0 ? hideLater(step, card, now) : undefined,
   });

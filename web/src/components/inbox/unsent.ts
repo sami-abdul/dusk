@@ -56,6 +56,13 @@ export function unsentOn(cardId: string): Unsent | null {
   };
 }
 
+/** What the notice says when a person puts these cards away and something waits on them. */
+export function leftBehind(cards: readonly InboxCard[]): string | undefined {
+  const left = cards.flatMap(({ id }) => unsentOn(id) ?? []);
+  if (left.length === 0) return undefined;
+  return `What you ${left.some(({ text }) => text) ? 'wrote' : 'attached'} is kept under “Not sent”.`;
+}
+
 /** Throws that away. The function it returns brings it back. */
 export function deleteUnsent(cardId: string): () => void {
   const draft = draftOf(cardId);

@@ -27,6 +27,7 @@ import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { InTheBrowser } from '@/components/inbox/InTheBrowser';
 import { parseT3RuntimeRequest, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
 import { AnswerInT3, asksInT3, questionOf, T3Question } from '@/components/inbox/T3Question';
+import { leftBehind } from '@/components/inbox/unsent';
 import { WaitsBelow, waitsBelow } from '@/components/inbox/WaitsBelow';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
 import { TimelineSkeleton } from '@/components/LoadingSkeleton';
@@ -617,7 +618,7 @@ export function CardDetail({
   }, [phone]);
 
   const markDone = useCallback(
-    () => actions.runAction('header:done', 'done', () => moveCards([card], 'done', { show: onSnapshot })),
+    () => actions.runAction('header:done', 'done', () => moveCards([card], 'done', { show: onSnapshot, also: leftBehind([card]) })),
     [actions, card, onSnapshot]
   );
   const setPriority = (priority: Priority) => {
@@ -628,7 +629,8 @@ export function CardDetail({
   const snooze = (snoozedUntil: string) =>
     actions.runAction('header:snooze', 'snooze', () => moveCards([card], 'snoozed', { show: onSnapshot, snoozedUntil }));
 
-  const hide = () => actions.runAction('header:hide', 'hide', () => moveCards([card], 'hidden', { show: onSnapshot }));
+  const hide = () =>
+    actions.runAction('header:hide', 'hide', () => moveCards([card], 'hidden', { show: onSnapshot, also: leftBehind([card]) }));
 
   const reopen = () =>
     actions.runAction('header:reopen', 'reopen', () => moveCards([card], 'open', { show: onSnapshot }));
