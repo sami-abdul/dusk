@@ -70,7 +70,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   /** The plan that the person agreed to, by its name on screen. */
   planName: string | null;
   touch: boolean;
-  /** Filled while a name is being saved, so the step is left once that is done. */
+  /** Filled while a name is typed, so the step is left once that is saved. */
   saver?: RefObject<Saver | null>;
   onPickPlan: () => void;
   onContinue: () => void;
@@ -124,9 +124,14 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
     const { state } = answer.finding;
     if (state === 'never' || (live && (state === 'failed' || (state === 'done' && answer.unsorted > 0)))) void lookRef.current();
   }, [answer, live]);
-  useEffect(() => () => {
-    if (saver) saver.current = null;
-  }, [saver]);
+  // What is open goes with its row, or a newer list would wait for it to close for ever.
+  const open = editing ?? menu;
+  const there = !answer || open === null || [...answer.groups, ...answer.workstreams].some((one) => keyOf(one) === open);
+  useEffect(() => {
+    if (there) return;
+    setEditing(null);
+    setMenu(null);
+  }, [there]);
 
   const { shown, hidden } = answer ? arrangeWork(answer) : { shown: [], hidden: { groups: [], workstreams: [] } };
   const hiddenWords = hiddenText(hidden);
@@ -178,13 +183,9 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   };
 
   const rename = async (one: FoundWorkstream | WorkGroup, name: string, byKey: boolean): Promise<string | null> => {
-    const saving = change(one, () => ('groupId' in one ? changeWorkstream(one.id, { name }) : changeWorkGroup(one.id, { name })), {
+    const why = await change(one, () => ('groupId' in one ? changeWorkstream(one.id, { name }) : changeWorkGroup(one.id, { name })), {
       failed: 'The name was not saved.', goes: [], lights: keyOf(one),
     });
-    const waits: Saver = async () => (await saving) === null;
-    if (saver) saver.current = waits;
-    const why = await saving;
-    if (saver?.current === waits) saver.current = null;
     if (why === null) closeName(one, byKey);
     return why;
   };
@@ -238,6 +239,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
           className="work-field"
           name={one.name}
           label={'groupId' in one ? 'Name of the workstream' : 'Name of the group'}
+          saver={saver}
           onSave={(name, byKey) => rename(one, name, byKey)}
           onKeep={(byKey) => closeName(one, byKey)}
         />

@@ -421,10 +421,10 @@ export function OnboardingFlow({
 
   // What the open screen still has to save: the chats picked on the tools screen, also without a press on
   // the list's own button, or a name typed on the workstreams screen. When that does not work, the screen
-  // stays and says why.
+  // stays and says why. A dash to the open screen itself saves nothing.
   const saver = useRef<Saver | null>(null);
   const leaveSaved = useCallback(async (from: number, to = from + 1) => {
-    if (saver.current && !(await saver.current())) return;
+    if (to !== from && saver.current && !(await saver.current())) return;
     if (flowRef.current.step === from) go(to);
   }, [go]);
 
@@ -613,9 +613,9 @@ export function OnboardingFlow({
           planName={planName}
           touch={touch}
           saver={saver}
-          onPickPlan={() => void (flowRef.current.step === WORK_STEP && go(TIDYING_STEP))}
+          onPickPlan={() => void leaveSaved(WORK_STEP, TIDYING_STEP)}
           onContinue={() => void leaveSaved(WORK_STEP)}
-          onBack={() => back(WORK_STEP)}
+          onBack={() => void leaveSaved(WORK_STEP, TOOLS_STEP)}
         />
       );
       break;
@@ -673,7 +673,7 @@ export function OnboardingFlow({
                       aria-current={n === flow.step ? 'step' : undefined}
                       disabled={!canOpen(flow, n) || flow.finishing}
                       // Going on from a screen does what its main button does.
-                      onClick={() => (flow.step === 2 && n > 2 ? leaveConnect(n) : n > flow.step ? void leaveSaved(flow.step, n) : go(n))}
+                      onClick={() => (flow.step === 2 && n > 2 ? leaveConnect(n) : n > flow.step || flow.step === WORK_STEP ? void leaveSaved(flow.step, n) : go(n))}
                     >
                       <span />
                     </button>
