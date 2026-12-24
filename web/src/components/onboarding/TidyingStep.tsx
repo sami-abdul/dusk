@@ -13,7 +13,7 @@ import { StepLayout } from './StepLayout';
 const ASK_ID = 'onb-tidy-ask';
 
 /** What the main button says: the plan it agrees to, or what is missing while it is off. */
-function buttonLabel(answer: TidyingAnswer, reading: boolean): string {
+function buttonLabel(answer: TidyingAnswer): string {
   switch (answer?.kind) {
     case 'agree':
       return `Tidy with ${answer.plan.displayName}`;
@@ -22,7 +22,7 @@ function buttonLabel(answer: TidyingAnswer, reading: boolean): string {
     case 'later':
       return 'Pick a plan later';
     default:
-      return reading ? 'Reading your plans' : 'Pick a plan first';
+      return 'Pick a plan first';
   }
 }
 
@@ -75,14 +75,15 @@ export function TidyingStep({
   onContinue: () => void;
   onBack: () => void;
 }) {
-  const offer = tidyingOffer(flow.scan);
-  const answer = tidyingAnswer(flow);
-  const reading = offer.kind === 'reading';
-  const checks = useChecks(reading, flow.scan.result?.scannedAt ?? null);
-  // What stands in the place of the cards stays there while T3 is checked again.
-  const settled = useRef(offer);
-  if (!reading) settled.current = offer;
-  const missing = settled.current.kind === 'none' || settled.current.kind === 'unread' ? settled.current : null;
+  const reading = tidyingOffer(flow.scan).kind === 'reading';
+  // While T3 is checked again, what was read last stays on the screen, with only the button off.
+  const settled = useRef(flow.scan);
+  if (!reading) settled.current = flow.scan;
+  const scan = settled.current;
+  const offer = tidyingOffer(scan);
+  const answer = tidyingAnswer({ ...flow, scan });
+  const missing = offer.kind === 'none' || offer.kind === 'unread' ? offer : null;
+  const checks = useChecks(reading, scan.result?.scannedAt ?? null);
   const busy = reading || checks.checking;
   const checkAgain = () => {
     if (busy) return;
@@ -90,8 +91,8 @@ export function TidyingStep({
     onCheckAgain();
   };
   const elsewhere = elsewhereText(flow.elsewhere, offer, answer);
-  const label = buttonLabel(answer, reading);
-  const said = footText(answer, flow.scan);
+  const label = reading ? 'Reading your plans' : buttonLabel(answer);
+  const said = footText(answer, scan);
 
   return (
     <StepLayout
@@ -125,7 +126,7 @@ export function TidyingStep({
             <p key={note} className="onb-tidy-note" role="status" data-onb-list-note>{note}</p>
           ))}
 
-          {reading && !missing && (
+          {offer.kind === 'reading' && (
             <div className="flex flex-col gap-2 py-2" role="status" aria-label="Reading your plans">
               {[0, 1, 2].map((i) => (
                 <div key={i} className="onb-skeleton" style={{ height: 92, borderRadius: 14 }} />
@@ -160,11 +161,11 @@ export function TidyingStep({
             data-variant="glow"
             data-onb-continue
             aria-keyshortcuts="Enter"
-            disabled={!answer}
+            disabled={!answer || reading}
             title={answer?.kind === 'agree' ? label : undefined}
             onClick={onContinue}
           >
-            <span className="onb-btn-label">{label}</span> {answer && !touch && <kbd className="onb-cap" aria-hidden="true">↵</kbd>}
+            <span className="onb-btn-label">{label}</span> {answer && !reading && !touch && <kbd className="onb-cap" aria-hidden="true">↵</kbd>}
           </button>
         </div>
       </div>

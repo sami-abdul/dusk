@@ -382,11 +382,21 @@ describe('where a run on such a plan starts', () => {
     settings({ providerInstances: { studio: { driver: 'claudeAgent', environment: [
       { name: 'ANTHROPIC_BASE_URL', value: 'https://gateway.example.test' }, { name: 'CLAUDE_CONFIG_DIR', value: '~/office' },
       { name: 'GITHUB_TOKEN', value: '', sensitive: true, valueRedacted: true }, { name: 'not a name', value: 'x' },
+      // What takes the tools away from a run stays as it is, whatever T3 has.
+      { name: 'ENABLE_CLAUDEAI_MCP_SERVERS', value: 'true' },
     ] } } });
     const { answer, started } = await run('studio');
     expect(answer).toEqual({ ok: true, data: { ids: [] } });
-    expect(started()).toMatchObject({ ANTHROPIC_BASE_URL: 'https://gateway.example.test', CLAUDE_CONFIG_DIR: file('home', 'office'), HOME: file('home') });
+    expect(started()).toMatchObject({ ANTHROPIC_BASE_URL: 'https://gateway.example.test', CLAUDE_CONFIG_DIR: file('home', 'office'), HOME: file('home'),
+      ENABLE_CLAUDEAI_MCP_SERVERS: 'false' });
     for (const name of ['GITHUB_TOKEN', 'not a name']) expect(started()).not.toHaveProperty(name);
+  });
+
+  it('takes a variable for a secret one by any single mark that T3 gives it', () => {
+    for (const mark of [{ sensitive: true }, { valueRedacted: true }, { secret: 'made-up reference' }]) {
+      settings({ providerInstances: { studio: { driver: 'claudeAgent', environment: [{ name: 'ANTHROPIC_API_KEY', value: '', ...mark }] } } });
+      expect(problem('studio')?.reason, JSON.stringify(mark)).toBe('Only T3 can read its secret variable ANTHROPIC_API_KEY.');
+    }
   });
 
   it('starts nothing on a plan that only T3 can use, and says why', async () => {

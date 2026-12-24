@@ -360,7 +360,7 @@ describe('the plan for tidying', () => {
     await click(again());
     const looks = () => {
       const html = screen.markup();
-      expect(html).toMatch(/No plan to pick yet.*ChatGPT/s);
+      expect(html).toMatch(/No plan to pick yet.*ChatGPT.*asks you in Needs You as soon as there is a plan\./s);
       expect(html).not.toContain('onb-skeleton');
       return /data-plan-checked[^>]*>([^<]*)</.exec(html)![1];
     };
@@ -381,6 +381,24 @@ describe('the plan for tidying', () => {
     await act(async () => read({ type: 'scan-done', result: scanResult() }));
     expect(screen.markup()).toMatch(/Checking T3….*role="radiogroup"/s);
     expect(screen.markup()).not.toContain('No plan to pick yet');
+  });
+
+  it('keeps the cards, the pick and the sentence while it looks again, with only the button off', async () => {
+    const { screen, read } = await mountTidying({ pick: codexPick, scan: plans({ leftOut: [chat] }) });
+    onCheckAgain.mockImplementation(() => read({ type: 'scan-start' }));
+    await click(byAttr(screen.view(), 'data-onb-check-again', true));
+    const html = screen.markup();
+    expect(html).toMatch(/Checking T3….*role="radiogroup".*aria-checked="true".*These plans cannot tidy.*Reading your plans/s);
+    for (const gone of ['onb-skeleton', 'onb-cap', 'Tidy with']) expect(html).not.toContain(gone);
+    expect(foot(screen)).toBe('agree');
+    expect(button(screen).disabled).toBe(true);
+    // A card can be picked meanwhile, and the button goes by the new list once it is there.
+    await call(byType(screen.view(), PlanCards).onPick, claudePick);
+    expect(button(screen).disabled).toBe(true);
+    await act(async () => read({ type: 'scan-done', result: scanResult() }));
+    expect(button(screen).disabled).toBe(false);
+    expect(screen.markup()).toContain('Tidy with Claude');
+    expect(screen.markup()).not.toContain('These plans cannot tidy');
   });
 
   it('says why the plans could not be read, in the server\'s words when it gave some', async () => {

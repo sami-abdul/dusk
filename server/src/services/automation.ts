@@ -481,7 +481,7 @@ export class AutomationService {
     const { candidates, leftOut, live } = await this.planner.candidates({ inUse: () => this.planInUse() });
     // Read the saved plan after the wait: the operator may have picked one while T3 answered.
     const saved = this.currentPick() ?? rulesOnly;
-    for (const { providerInstanceId, displayName } of [...candidates, ...leftOut]) this.planNames.set(providerInstanceId, displayName);
+    for (const { providerInstanceId, displayName } of candidates) this.planNames.set(providerInstanceId, displayName);
     // Plans read under a profile the folder no longer names are not offered or acted on here.
     if (profileOnDisk(this.config) !== asked) {
       // An offer and its Needs You card from a profile the folder no longer names are withdrawn.

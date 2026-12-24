@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Check Again Shows That It Looked
-When the person presses "Check again" for the tidying plans, setup and Settings SHALL say beside it that T3 is being checked, for long enough to be seen also when the answer comes at once. Then they SHALL say when they last looked. Where no plan can be picked, what stood there SHALL stay on the screen meanwhile, and the line SHALL say what came of it. The time SHALL go on counting while the screen is open.
+When the person presses "Check again" for the tidying plans, setup and Settings SHALL say beside it that T3 is being checked, for long enough to be seen also when the answer comes at once. Then they SHALL say when they last looked. What stood on the screen SHALL stay there meanwhile, but setup SHALL take no agreement to a plan until the new list is there. Where no plan can be picked, the line SHALL also say what came of it. The time SHALL go on counting while the screen is open.
 
 #### Scenario: Nothing new
 - **WHEN** the step says "No plan to pick yet", and the person presses "Check again" and T3 answers the same at once

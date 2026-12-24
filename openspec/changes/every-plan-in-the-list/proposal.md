@@ -29,5 +29,6 @@ Two plans fail in other ways. One with variables set in T3, such as another addr
 - `server/src/services/maintenance-plans.ts`, `server/src/index.ts`, `server/src/onboarding/scanner.ts`: the plans that are left out, with the reason.
 - `server/src/services/automation.ts`: what Settings and Needs You say when the picked plan cannot tidy.
 - `packages/shared/src/contracts/onboarding.ts`: the plans that are left out.
-- `web/src/components/tidying/`, `web/src/components/onboarding/TidyingStep.tsx`, `web/src/components/onboarding/onboarding.css`, `web/src/components/settings/TidyingPlanSection.tsx`: the rows and the line beside "Check again".
+- `web/src/components/tidying/`, `web/src/components/onboarding/TidyingStep.tsx`, `web/src/components/settings/TidyingPlanSection.tsx`: the rows and the line beside "Check again".
+- `scripts/lib/synthetic-app.mjs`: the made-up plans of the browser checks have a program, because a plan is offered only when its program is there.
 - Tests beside each of these.

@@ -722,6 +722,18 @@ describe('the plan picked for tidying, on Health', () => {
   });
 });
 
+describe('a plan that cannot be checked', () => {
+  it('stands in the list with a reason, and is no card to pick', async () => {
+    const planner = new MaintenancePlanner({
+      getCatalog: async () => ({ live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku')] }),
+      t3Limits: async () => [limits('claude-main', 30)], listSubscriptions: () => [], problem: () => { throw new Error('made-up'); },
+    });
+    expect(await planner.candidates()).toMatchObject({
+      candidates: [], leftOut: [{ providerInstanceId: 'claude-main', reason: "T3's settings do not say how it starts." }],
+    });
+  });
+});
+
 describe('the room in every plan', () => {
   const rooms = (t3Limits: () => Promise<T3ProviderLimits[] | null>, extra: object = {}) => new MaintenancePlanner({
     getCatalog: async () => ({ live: false, providers: [] }), problem: () => ({ reason: 'It cannot.', advice: null }), t3Limits,
