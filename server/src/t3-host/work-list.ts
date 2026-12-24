@@ -151,6 +151,8 @@ export function readWorkThread(raw: unknown): WorkThread | null {
 
 /** One machine's work, kept up to date by what its T3 sends to everybody who has the thread list open. */
 export class WorkList {
+  /** Another number as soon as the list says something else. T3 sends a thread again for many things that nobody here asks about. */
+  revision = 0;
   private readonly projects = new Map<string, WorkProject>();
   private readonly threads = new Map<string, WorkThread>();
 
@@ -165,13 +167,26 @@ export class WorkList {
       if (read.data.resolvedRepositoryIdentityRoots === undefined || (first && snapshot.threads.length > 0)) {
         this.projects.clear();
         this.threads.clear();
+        this.revision++;
       }
       for (const one of snapshot.projects) this.keepProject(one);
       for (const one of snapshot.threads) this.keepThread(one);
     } else if (kind === 'project.updated') this.keepProject(read.data.project);
     else if (kind === 'thread.updated') this.keepThread(read.data.thread, location === 'archive');
-    else if (kind === 'project.removed' && read.data.projectId) this.projects.delete(read.data.projectId);
-    else if (kind === 'thread.removed' && read.data.threadId) this.threads.delete(read.data.threadId);
+    else if (kind === 'project.removed' && read.data.projectId) this.drop(this.projects, read.data.projectId);
+    else if (kind === 'thread.removed' && read.data.threadId) this.drop(this.threads, read.data.threadId);
+  }
+
+  /** Goes on from what an earlier connection to the same machine heard, until T3 sends its whole list again. */
+  goOnFrom(earlier: WorkList): void {
+    for (const [id, one] of earlier.projects) this.projects.set(id, one);
+    for (const [id, one] of earlier.threads) this.threads.set(id, one);
+    this.revision = earlier.revision;
+  }
+
+  /** The project that a thread is in now. */
+  projectOf(thread: string): WorkProject | null {
+    return this.projects.get(this.threads.get(thread)?.projectId ?? '') ?? null;
   }
 
   get all(): Pick<MachineWork, 'projects' | 'threads'> {
@@ -187,8 +202,18 @@ export class WorkList {
   }
 
   private keep<T extends { id: string }>(all: Map<string, T>, raw: unknown, read: T | null) {
-    if (read) return void all.set(read.id, read);
+    if (read) {
+      const known = all.get(read.id);
+      if (known && JSON.stringify(known) === JSON.stringify(read)) return;
+      all.set(read.id, read);
+      this.revision++;
+      return;
+    }
     const { id } = (raw ?? {}) as { id?: unknown };
-    if (typeof id === 'string') all.delete(id);
+    if (typeof id === 'string') this.drop(all, id);
+  }
+
+  private drop(all: Map<string, unknown>, id: string) {
+    if (all.delete(id)) this.revision++;
   }
 }

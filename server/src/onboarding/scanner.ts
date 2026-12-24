@@ -1,13 +1,13 @@
-import os from 'node:os';
 import type { ScanMachine } from '@dusk/shared/types';
 import { checkLocalHistory, OPENED_IN_T3_SQL, OWN_THREAD_SQL, runT3Sql, SETTLED_THREAD_SQL, TOP_THREAD_SQL } from '../collectors/t3.js';
 import { isExcludedThreadTitle, isMetaThreadTitle, t3ProfileOnDisk } from '../config.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
-import { resolveProviderHomePath } from '../services/provider-catalog.js';
+import { tidyingProblem } from '../services/automation-llm.js';
 import { listTidyingPlans, MaintenancePlanner } from '../services/maintenance-plans.js';
 import type { InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
 import type { MachineThreadList } from '../t3-host/aggregator.js';
 import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
+import { computerName } from '../this-computer.js';
 import type { MaintenanceModelConfig, ScanPreviewRequest, ScanPreviewResult, TidyingPlans } from './types.js';
 
 type SqlRunner = <T>(query: string, maxRows?: number) => Promise<{ rows: T[]; error: string | null }>;
@@ -102,7 +102,6 @@ export interface OnboardingScannerDeps {
    * thread list counts. Resolves early once none is connecting.
    */
   machinesSettled?: () => Promise<void>;
-  canRunMaintenance?: (providerInstanceId: string, driver: string) => boolean;
   /** This device's T3 providers with their health and quota, read over its paired session. */
   t3Limits?: () => Promise<readonly T3ProviderLimits[] | null>;
   /** The planner the automation service uses. Built from the fields above when not given. */
@@ -134,9 +133,7 @@ export class OnboardingScanner {
         getCatalog: async () => ({ providers: await deps.getCatalog(), live: true }),
         t3Limits: deps.t3Limits,
         listSubscriptions: () => deps.store.listSubscriptions(),
-        canRun:
-          deps.canRunMaintenance ??
-          ((id: string) => Boolean(resolveProviderHomePath(deps.config, id)?.binaryPath)),
+        problem: (id) => tidyingProblem(deps.config, id),
       });
     const sql: SqlRunner = deps.runSql ?? ((query, maxRows) => runT3Sql(deps.config, query, maxRows));
     this.runSql = async <T>(query: string, maxRows?: number) => {
@@ -272,7 +269,7 @@ export class OnboardingScanner {
     const others = this.machinesIn(paired.filter((m) => !m.thisDevice));
     const machines: ScanMachine[] = [
       {
-        id: device?.environmentId ?? this.deps.config.t3EnvironmentId, name: device?.label.trim() || os.hostname() || 'This device',
+        id: device?.environmentId ?? this.deps.config.t3EnvironmentId, name: device?.label.trim() || computerName() || 'This device',
         thisDevice: true, threads: Math.max(kept.length, active - skipped), state: 'read',
       },
       ...others.machines,
