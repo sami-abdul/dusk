@@ -114,6 +114,8 @@ export default async function run(report, { repo, out, home, temp }) {
       ...its.commandsOf('Build and run on either system')[0].slice(0, 2),
     ];
     for (const line of lines) await type(window, line);
+    // `git pull` would name each of 1,500 files that changed since, and the result would show nothing else.
+    execFileSync('git', ['-C', place, 'config', 'merge.stat', 'false']);
     return { its, lines };
   };
 

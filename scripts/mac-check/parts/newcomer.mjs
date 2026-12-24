@@ -401,6 +401,8 @@ export default async function run(report, { repo, out, home, temp }) {
       execFileSync('git', ['init', '--quiet', '--bare', '--initial-branch=main', origin]);
       git('push', '--quiet', origin, `${before}:refs/heads/main`);
       await type(`git clone ${JSON.stringify(origin)} ${JSON.stringify(checkout)}`);
+      // As in the old copy's part: `git pull` would name each file that changed since.
+      execFileSync('git', ['-C', checkout, 'config', 'merge.stat', 'false']);
     },
     renew: async () => {
       git('push', '--quiet', origin, 'handed-out:refs/heads/main');
