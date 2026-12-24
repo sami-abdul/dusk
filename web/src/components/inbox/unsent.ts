@@ -33,6 +33,8 @@ export interface Unsent {
 }
 
 const draftOf = (cardId: string) => readCardDraft(draftStorageKey(cardId));
+/** The cards, open or not, that somebody wrote or attached something for. */
+const holding = () => new Set([...cardsWithInput(), ...outgoing().map(({ cardId }) => cardId)]);
 
 /** The messages of a card that wait for the person. All others go out by themselves. */
 function waitingOn(cardId: string): Outgoing[] {
@@ -117,9 +119,10 @@ function follow(gaveWay: readonly { from: string; next: InboxCard }[]): boolean 
   following = true;
   let went = false;
   try {
+    const holds = holding();
     for (const { from, next } of gaveWay) {
       // While somebody speaks there, all of it waits for the words and then goes together.
-      if (awaitsWords(from)) continue;
+      if (!holds.has(from) || awaitsWords(from)) continue;
       for (const take of [takeText, takeFiles, takeMessages]) went = take(from, next) || went;
     }
   } finally {
@@ -166,7 +169,7 @@ export interface NotSentCard extends Unsent {
 export function notSentOn(cards: readonly InboxCard[]): NotSentCard[] {
   const known = new Map(cards.map((card) => [card.id, card]));
   const closedAt = ({ id }: NotSentCard) => known.get(id)?.resolvedAt ?? '';
-  return [...new Set([...cardsWithInput(), ...outgoing().map(({ cardId }) => cardId)])].flatMap((id) => {
+  return [...holding()].flatMap((id) => {
     const card = known.get(id);
     // An open card shows it in its box, and a snoozed one will. What has a newer ask goes there right now.
     if (card && (card.status === 'open' || card.status === 'snoozed' || nextAskOf(card, cards))) return [];

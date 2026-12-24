@@ -1,0 +1,204 @@
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { card, installSessionStorage } from '@/components/composer/__tests__/card-harness';
+import { emptyDraft, type DecisionDraft } from '@/components/decision/logic';
+import { changeDraft } from '@/components/decision/useDecisionDraft';
+import { noteSpeaking } from '@/lib/dictation';
+import {
+  appendVoiceTranscriptToStoredCardDraft, clearAllScopedDrafts, draftStorageKey, fileKey, getStagedCardAttachments, readCardDraft,
+  setStagedCardAttachments, updateStagedUpload,
+} from '@/lib/draft-store';
+import { askOf, change, outgoing, send, take, type Outgoing } from '@/lib/outgoing';
+import type { InboxCard } from '@/lib/types';
+import { nextAskOf } from '../card-actions';
+import { deleteUnsent, unsentOn, useFollowAsks, useNotSent, type NotSentCard } from '../unsent';
+
+const at = (minute: number) => `2026-12-20T02:${String(minute).padStart(2, '0')}:00.000Z`;
+const item = (ask: string) => ({ ask, defaultAction: 'Blue', hasDefault: true, reversible: true, deadlinePkt: null });
+/** One of the questions of a thread, which come one after the other. */
+const asks = (id: string, minute: number, more: Partial<InboxCard> = {}): InboxCard =>
+  ({ ...card(id, `ask-${id}`), threadId: 'thread', body: `Question ${id}?`, askCreatedAt: at(minute), ...more });
+const closed = (one: InboxCard, resolutionNote = 'superseded_in_t3', minute = 5): InboxCard =>
+  ({ ...one, status: 'done', resolutionNote, resolvedAt: at(minute) });
+const first = asks('first', 1);
+const second = asks('second', 4);
+
+let root: Root;
+let notSent: NotSentCard[];
+/** The part of the Inbox that looks after what was written. */
+function Inbox({ cards }: { cards: InboxCard[] }) {
+  useFollowAsks(cards);
+  notSent = useNotSent(cards);
+  return null;
+}
+const on = (what: () => unknown) => act(async () => void what());
+const show = (...cards: InboxCard[]) => on(() => root.render(<Inbox cards={cards} />));
+const write = (one: InboxCard, note: string, more: Partial<DecisionDraft> = {}) => on(() => changeDraft(one, (now) => ({ ...now, note, ...more })));
+const box = (id: string) => {
+  const { note, askChanged } = JSON.parse(readCardDraft(draftStorageKey(id)) ?? 'null') ?? {};
+  return note === undefined ? null : [note, askChanged];
+};
+const mail = (one: InboxCard, text: string, more: Partial<Outgoing> = {}) => send({
+  cardId: one.id, title: `About ${one.id}`, machine: null, ask: askOf(one), text, draft: JSON.stringify({ ...emptyDraft(one.askMessageId ?? null), note: text }),
+  request: { to: 'reply', message: text, options: { expectedAskMessageId: one.askMessageId ?? null } }, ...more,
+});
+const stop = (id: string, more: Partial<Outgoing> = {}) => on(() => change(id, (one) => ({ ...one, stopped: true, reason: 'This card is no longer open.', ...more })));
+const words = (id: string) => outgoing().filter(({ cardId }) => cardId === id).map(({ text }) => text);
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  installSessionStorage();
+  root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
+});
+afterEach(async () => {
+  await on(() => root.unmount());
+  for (const { id } of outgoing()) take(id);
+  clearAllScopedDrafts();
+  vi.unstubAllGlobals();
+});
+
+describe('the ask that took the place of a closed card', () => {
+  const later = (minute: number, more: Partial<InboxCard> = {}) => asks('later', minute, more);
+
+  it.each<[string, InboxCard, InboxCard[], string | null]>([
+    ['is the next one of its thread', closed(first), [asks('third', 5), second], 'second'],
+    ['comes with the same question again', closed(first, 'superseded_duplicate'), [second], 'second'],
+    ['can have closed as well', closed(first), [closed(second, 'superseded_in_t3', 6), asks('third', 6)], 'third'],
+    ['can be a little younger than the end of the first one, by the clock of another computer', closed(first), [later(6)], 'later'],
+    ['is not one that came long after', closed(first), [later(7)], null],
+    ['is not one that was there before', closed(second), [first], null],
+    ['is not one of another thread', closed(first), [{ ...second, threadId: 'other' }], null],
+    ['is not there when somebody answered', closed(first, 'answered_in_t3'), [second], null],
+    ['is not there when the person closed the card', closed(first, 'marked_done_in_inbox'), [second], null],
+    ['is not there while the card is open', first, [second], null],
+    ['is not there when the next one was answered', closed(first), [closed(second, 'answered_in_t3')], null],
+    ['is none that takes no words: a form of T3', closed(first), [{ ...second, metadata: { t3RuntimeRequest: { kind: 'user-input' } } } as unknown as InboxCard], null],
+    ['is none that takes no words: an alert', closed(first), [{ ...second, source: 'health', kind: 'auth_grant' } as InboxCard], null],
+  ])('%s', (_what, gone, others, next) => {
+    expect(nextAskOf(gone, [gone, ...others])?.id ?? null).toBe(next);
+  });
+});
+
+describe('what was written for a card', () => {
+  it('goes along to the ask that took its place, with the line that the ask changed', async () => {
+    const two = asks('first', 1, { items: [item('Red or blue?'), item('Which day?')] });
+    await show(two);
+    await write(two, 'And bold', { rows: { 1: { choice: 'override', text: 'Friday' } } });
+    await show(closed(two), second);
+    expect([box('first'), box('second'), notSent]).toEqual([null, ['2. Friday\nAnd bold', 'text'], []]);
+    // The agent asks once more.
+    await show(closed(two), closed(second, 'superseded_in_t3', 8), asks('third', 7));
+    expect([box('second'), box('third')]).toEqual([null, ['2. Friday\nAnd bold', 'text']]);
+  });
+
+  it('joins what stands in the next box, and only once when two windows bring it', async () => {
+    await write(first, 'Blue');
+    await write(second, 'Blue is what I thought');
+    const before = readCardDraft(draftStorageKey('first'))!;
+    await show(closed(first), second);
+    const together = ['Blue is what I thought\n\nBlue', 'text'];
+    expect([box('first'), box('second')]).toEqual([null, together]);
+    // A window that was slower still had it.
+    await on(() => window.localStorage.setItem(draftStorageKey('first'), before));
+    expect([box('first'), box('second')]).toEqual([null, together]);
+  });
+
+  it('takes files, their uploads and the lane along', async () => {
+    const [plan, list] = [new File(['plan'], 'plan.pdf'), new File(['list'], 'list.csv')];
+    const uploads = { [fileKey(plan)]: { status: 'uploading' as const } };
+    await show(first);
+    await on(() => setStagedCardAttachments('first', { ask: askOf(first), files: [plan], uploads, lane: 'max' }));
+    await on(() => setStagedCardAttachments('second', { ask: askOf(second), files: [list, plan], uploads: {}, lane: null }));
+    await show(closed(first), second);
+    expect(getStagedCardAttachments('first')).toBeNull();
+    const there = () => getStagedCardAttachments('second')!;
+    expect([there().files.map(({ name }) => name), there().lane, there().ask]).toEqual([['plan.pdf', 'list.csv'], 'max', askOf(first)]);
+    updateStagedUpload(plan, { status: 'ready', path: '/uploads/plan.pdf' });
+    expect(there().uploads[fileKey(plan)]).toMatchObject({ status: 'ready' });
+  });
+
+  it('takes along a message that stopped and those behind it, and no other', async () => {
+    await show(first);
+    const red = mail(first, 'Red');
+    mail(first, 'And bold');
+    const thursday = mail(first, 'Thursday', { ask: 'ask-other/1' });
+    await stop(red, { mayHaveArrived: true });
+    await show(closed(first), second);
+    expect([words('first'), words('second')]).toEqual([['Thursday'], ['Red', 'And bold']]);
+    expect(outgoing()[0]).toMatchObject({ ask: askOf(first), mayHaveArrived: true, title: 'Pick red or blue for the synthetic banner.' });
+    // The card is closed, so this one stops as well.
+    await stop(thursday);
+    expect([words('first'), notSent]).toEqual([[], []]);
+  });
+
+  it('waits for the words of somebody who speaks there, and goes as one', async () => {
+    await write(first, 'Blue');
+    let arrived!: () => void;
+    await on(() => { arrived = noteSpeaking('first'); });
+    await show(closed(first), second);
+    expect([box('first'), box('second'), notSent]).toEqual([['Blue', undefined], null, []]);
+    await on(() => { appendVoiceTranscriptToStoredCardDraft('first', 'ask-first', 'and bold'); arrived(); });
+    expect([box('first'), box('second')]).toEqual([null, ['Blue and bold', 'text']]);
+  });
+
+  it('is not sent while no other ask took its place, the card that closed last first', async () => {
+    const other = asks('other', 2, { threadId: 'another', sender: 'Bravo' });
+    await show(first, other);
+    await write(first, 'Blue');
+    await write(other, 'Thanks');
+    await on(() => setStagedCardAttachments('other', { ask: null, files: [new File([''], 'plan.pdf')], uploads: {}, lane: null }));
+    expect(notSent).toEqual([]);
+    await show(closed(first, 'answered_in_t3'), closed(other, 'answered_in_t3', 6), second);
+    expect(notSent).toEqual([
+      { id: 'other', title: 'Bravo', text: 'Thanks', files: ['plan.pdf'], mayHaveArrived: false },
+      { id: 'first', title: 'Alpha', text: 'Blue', files: [], mayHaveArrived: false },
+    ]);
+    // One that is put off gets its box back.
+    await show(closed(first, 'answered_in_t3'), { ...other, status: 'snoozed' });
+    expect(notSent.map(({ id }) => id)).toEqual(['first']);
+    await show(first, other);
+    expect([notSent, box('first')]).toEqual([[], ['Blue', undefined]]);
+  });
+
+  it('is not lost with the card, and says what it was for', async () => {
+    await write(first, 'Blue');
+    mail(asks('other', 2), 'Thanks');
+    await show();
+    expect(notSent.map(({ title, text }) => [title, text])).toEqual([['Alpha', 'Blue']]);
+    await stop(outgoing()[0].id, { mayHaveArrived: true });
+    expect(notSent.slice(1)).toEqual([{ id: 'other', title: 'About other', text: 'Thanks', files: [], mayHaveArrived: true }]);
+    // From before the box kept a title.
+    await on(() => window.localStorage.setItem(draftStorageKey('older'), JSON.stringify({ askMessageId: 'ask', note: 'Hello', rows: {} })));
+    expect(notSent.find(({ id }) => id === 'older')).toMatchObject({ title: 'A card that is no longer here', text: 'Hello' });
+  });
+
+  it('counts only when something was typed or attached', async () => {
+    await write(first, '', { rows: { 0: { choice: 'default', text: '' } } });
+    await on(() => setStagedCardAttachments('second', { ask: null, files: [], uploads: {}, lane: 'max' }));
+    expect([unsentOn('first'), unsentOn('second')]).toEqual([null, null]);
+    await show(closed(first, 'answered_in_t3'), closed(second, 'answered_in_t3'));
+    // A lane has no use on a closed card, and would hold back a new version of the page.
+    expect([notSent, getStagedCardAttachments('second')]).toEqual([[], null]);
+  });
+
+  it('goes with Delete, and is back with Undo unless something else stands there by then', async () => {
+    const gone = closed(first, 'answered_in_t3');
+    await write(first, 'Blue');
+    await on(() => setStagedCardAttachments('first', { ask: null, files: [new File([''], 'plan.pdf')], uploads: {}, lane: null }));
+    const red = mail(first, 'Red');
+    await stop(red);
+    await show(gone);
+    const before = notSent;
+    expect(before).toEqual([{ id: 'first', title: 'Alpha', text: 'Blue\n\nRed', files: ['plan.pdf'], mayHaveArrived: false }]);
+    let undo!: () => void;
+    await on(() => { undo = deleteUnsent('first'); });
+    expect([notSent, box('first'), getStagedCardAttachments('first'), outgoing()]).toEqual([[], null, null, []]);
+    await on(() => undo());
+    expect(notSent).toEqual(before);
+    await on(() => { undo = deleteUnsent('first'); });
+    await write(first, 'Green');
+    await on(() => undo());
+    expect([box('first'), words('first')]).toEqual([['Green', undefined], ['Red']]);
+  });
+});
