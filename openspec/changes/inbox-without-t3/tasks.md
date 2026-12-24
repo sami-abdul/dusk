@@ -19,4 +19,4 @@ The server says it with every state since `health-tells-the-truth`, for T3 as a 
 
 - [x] 3.1 Tests for every state, which fail without the change
 - [x] 3.2 In a browser without T3, with T3 that starts, stops and comes back, and with a machine asleep: three sizes, light and dark, keyboard only
-- [ ] 3.3 In a browser: Dusk starts again and is started over while its page is open
+- [x] 3.3 In a browser: Dusk starts again and is started over while its page is open
