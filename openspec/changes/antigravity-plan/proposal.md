@@ -13,7 +13,7 @@ Tidying sends messages that other people wrote, so a plan may join only when a r
 - Dusk stops a run whose answer is still not in the form asked for after a few tries, since Antigravity would go on for ever.
 - Antigravity cuts a question of more than about 190 KB without saying so. Dusk sends it none that long, and puts no more conversations into one question than fit.
 - The room on its card is that of the model on it: Antigravity counts its Gemini models apart from the others.
-- An Antigravity plan that tidying cannot use is listed with the reason, as the others are.
+- An Antigravity plan that tidying cannot use is listed with the reason, as the others are. So is one whose program is too old. Dusk asks the program for its version before it lists the plan.
 
 ## Capabilities
 
@@ -30,6 +30,7 @@ Tidying sends messages that other people wrote, so a plan may join only when a r
 - `server/src/services/automation.ts`: how many conversations go into one question.
 - `server/src/comms/summaries.ts`: somebody whose messages are too long for the plan holds up nobody else.
 - `server/src/config.ts`: where T3 keeps the programs it installed itself.
+- `server/src/index.ts`: lets the list of plans ask the program.
 - `web/src/components/tidying/NoPlans.tsx`: the words.
 - `server/src/__tests__/`, `server/src/workstreams/found/ask-plan.test.ts`, `web/src/components/tidying/__tests__/`: tests of all of this, with a made-up Antigravity.
 - `openspec/changes/every-plan-in-the-list/specs/background-tidying/spec.md`, `openspec/changes/tidying-step/specs/onboarding/spec.md`: words that named only Claude and Codex.

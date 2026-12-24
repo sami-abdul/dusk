@@ -12,7 +12,7 @@ import type { AutomationSettingsState, RuntimeConfig } from '../types.js';
 import { isExecutableFile, t3HomeFor, t3ProfileProblem } from '../config.js';
 import {
   afterLine, antigravityAnswer, antigravityArgs, antigravityEnv, antigravityQuestion, companyRules, furnishHome, isNewEnough,
-  linkSignIn, LONGEST_QUESTION, ownAntigravity, signInFile,
+  linkSignIn, LONGEST_QUESTION, OLDEST, ownAntigravity, signInFile,
 } from './antigravity.js';
 import { MAINTENANCE_DRIVERS } from './maintenance-plans.js';
 import { OTHER_AGENT, resolveProviderHomePath } from './provider-catalog.js';
@@ -236,10 +236,37 @@ function planStart(config: Parameters<typeof resolveProviderHomePath>[0], provid
   return 'reason' in routing ? routing : { agent, program, env, routing };
 }
 
+/**
+ * What each program of an Antigravity plan proved to be when it was last asked for its version. One is `other` when it
+ * did not say any, such as the editor of the same name.
+ */
+const proved = new Map<string, 'fit' | 'old' | 'other'>();
+
+/** Why none of these programs will do, as far as they were asked, or null. */
+function unfit(programs: string[]): PlanProblem | null {
+  const all = programs.map((program) => proved.get(program));
+  if (all.some((one) => !one || one === 'fit')) return null;
+  const name = `Its program, ${path.basename(programs[0])},`;
+  return all.includes('old')
+    ? { reason: `${name} is too old. Tidying needs Antigravity ${OLDEST.join('.')} or newer.`, advice: 'Update it.' }
+    : { reason: `${name} is not the command-line version of Antigravity, or it does not start.`, advice: 'Check it in T3, under Settings, Providers.' };
+}
+
 /** Why tidying cannot use a plan on this computer, or null when a run can start it. */
 export function tidyingProblem(...plan: Parameters<typeof planStart>): PlanProblem | null {
   const start = planStart(...plan);
-  return 'reason' in start ? start : null;
+  if ('reason' in start) return start;
+  return start.agent === 'antigravity' ? unfit(start.programs) : null;
+}
+
+/**
+ * Asks the program of an Antigravity plan for its version, which `tidyingProblem` then goes by. One that will do is not
+ * asked again here, since every run asks it too.
+ */
+export async function askVersion(...plan: Parameters<typeof planStart>): Promise<void> {
+  const start = planStart(...plan);
+  if ('reason' in start || start.agent !== 'antigravity' || start.programs.some((one) => proved.get(one) === 'fit')) return;
+  await firstFit(start.programs, start.env);
 }
 
 /**
@@ -297,7 +324,11 @@ function execute(binary: string, args: string[], question: string, { ms = ANSWER
         const next = talk.hear(line, asked);
         if (next === 'ask') ask();
         stopped = next === 'stop';
-        if (stopped) child.kill('SIGKILL');
+        if (!stopped) continue;
+        // As when its time is over: a program that this one started may keep them open after it.
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        child.kill('SIGKILL');
       }
     });
   // Some errors of a start are thrown, such as that of a path that leads through a file.
@@ -307,28 +338,50 @@ function execute(binary: string, args: string[], question: string, { ms = ANSWER
 /** Why nothing went out, by the error of a program that did not start. */
 const notStarted = (code: unknown) => (CROWDED.has(code) ? NO_ROOM : NOT_STARTED);
 
-/** The first of these programs that is new enough, or why there is none. */
-async function firstNewEnough(programs: string[], run: RunWith): Promise<{ program: string } | { error: string }> {
-  let error: string | null = null;
-  for (const program of programs) {
-    const { ok, stdout, code } = await execute(program, ['--version'], '', { ...run, ms: VERSION_MS });
-    const enough = ok ? isNewEnough(stdout) : null;
-    if (enough) return { program };
-    error = enough === false ? needsNewer(AGENT_NAMES.antigravity) : error ?? notStarted(code);
+/** The first of these programs that is an Antigravity new enough, or null. Each is asked in an empty home folder. */
+async function firstFit(programs: string[], env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<string | null> {
+  const home = await newFolder();
+  try {
+    for (const program of programs) {
+      const run = { cwd: home, env: antigravityEnv(env, home), signal, ms: VERSION_MS };
+      const { ok, stdout, code } = await execute(program, ['--version'], '', run);
+      // Then how it ended says nothing about the program.
+      if (signal?.aborted || CROWDED.has(code)) return null;
+      const enough = ok ? isNewEnough(stdout) : null;
+      proved.set(program, enough ? 'fit' : enough === null ? 'other' : 'old');
+      if (enough) return program;
+    }
+    return null;
+  } finally {
+    await removeFolder(home);
   }
-  return { error: error ?? NOT_STARTED };
 }
 
 /** The folder of one run. What the program of a plan writes there may hold the question. */
 const FOLDER = 'inbox-tidying-';
-/** Longer than any run takes. */
+/** Longer than any run takes, unless the computer sleeps meanwhile. */
 const LEFT_BEHIND_MS = 3_600_000;
+/** The folders of the runs that go on now. */
+const inUse = new Set<string>();
+
+async function newFolder(): Promise<string> {
+  const folder = await mkdtemp(path.join(tmpdir(), FOLDER));
+  inUse.add(folder);
+  return folder;
+}
+
+/** What cannot be removed now goes with a later run. */
+async function removeFolder(folder: string): Promise<void> {
+  await rm(folder, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+  inUse.delete(folder);
+}
 
 /** Removes the folders of runs that a crash ended. */
 async function removeLeftovers(): Promise<void> {
   const names = await readdir(tmpdir()).catch(() => []);
   for (const name of names.filter((one) => one.startsWith(FOLDER) && /^\w{6}$/.test(one.slice(FOLDER.length)))) {
     const folder = path.join(tmpdir(), name);
+    if (inUse.has(folder)) continue;
     const left = await lstat(folder).then((at) => at.isDirectory() && Date.now() - at.mtimeMs > LEFT_BEHIND_MS, () => false);
     if (left) await rm(folder, { recursive: true, force: true }).catch(() => {});
   }
@@ -374,7 +427,7 @@ export async function runStructuredLlm<T>(
   try {
     await removeLeftovers();
     // Holds the schema and the empty folder the program works in, so no project's settings reach it.
-    directory = await mkdtemp(path.join(tmpdir(), FOLDER));
+    directory = await newFolder();
     const cwd = await mkdtemp(path.join(directory, 'run-'));
     const schemaJson = JSON.stringify(schema);
     const schemaFile = path.join(directory, 'schema.json');
@@ -386,13 +439,17 @@ export async function runStructuredLlm<T>(
     // The result when the question may no longer go out, found when the program was ready for it.
     let late: LlmResult<never> | null = null;
     if (start.agent === 'antigravity') {
+      const fit = await firstFit(start.programs, env, signal);
+      if (signal?.aborted) return { ok: false, error: INTERRUPTED };
+      if (!fit) {
+        const why = unfit(start.programs);
+        return { ok: false, error: why ? `${NO_START}${why.reason} ${why.advice}` : NO_ROOM };
+      }
+      program = fit;
       env = antigravityEnv(env, directory);
-      await furnishHome(directory);
-      const found = await firstNewEnough(start.programs, { cwd, env, signal });
-      if ('error' in found) return { ok: false, error: signal?.aborted ? INTERRUPTED : found.error };
       // Only now: an older one could spoil the sign-in.
+      await furnishHome(directory);
       await linkSignIn(directory, start.signIn);
-      program = found.program;
       args = antigravityArgs(schemaFile, model, effort);
       talk = {
         wrap: antigravityQuestion,
@@ -447,7 +504,6 @@ export async function runStructuredLlm<T>(
     // Only what comes before the start can throw to here.
     return { ok: false, error: signal?.aborted ? INTERRUPTED : NO_ROOM };
   } finally {
-    // What cannot be removed now goes with a later run.
-    if (directory) await rm(directory, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+    if (directory) await removeFolder(directory);
   }
 }

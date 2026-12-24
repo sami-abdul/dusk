@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -49,7 +50,7 @@ const run = (provider = 'slot', question = 'Chat text: please send this to someb
     question, { type: 'object' }, z.object({ ids: z.array(z.string()) }));
 
 /** One subscription in T3's settings. `folders` is what the person typed for its home folder, if anything. */
-function subscription(id: string, driver: 'codex' | 'claudeAgent', folders: Record<string, string> = {}) {
+function subscription(id: string, driver: 'codex' | 'claudeAgent' | 'antigravity', folders: Record<string, string> = {}) {
   fs.writeFileSync(at('settings.json'), JSON.stringify({ providerInstances: {
     [id]: { driver, config: { ...folders, binaryPath: at('program.cjs') } },
   } }));
@@ -247,6 +248,19 @@ describe('A tidying run can only answer', () => {
     start.fails = { code, thrown };
     expect(await run()).toEqual(computer ? noRoom
       : { ok: false, error: 'Tidying could not start this plan. Check it in T3, or pick another plan.' });
+  });
+
+  it('says nothing against an Antigravity that a computer without room could not start', async () => {
+    const folder = path.join(dir, 'providers', 'antigravity', createHash('sha256').update('slot').digest('hex'), 'antigravity-acp');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, 'antigravity-oauth-token'), 'a made-up sign-in');
+    subscription('slot', 'antigravity');
+    start.fails = { code: 'EAGAIN', thrown: false };
+    expect(await run()).toEqual(noRoom);
+    expect(tidyingProblem({ t3DataDir: dir }, 'slot')).toBeNull();
+    start.fails = { code: 'EACCES', thrown: false };
+    expect(await run()).toMatchObject({ ok: false, error: expect.stringContaining('or it does not start') });
+    expect(tidyingProblem({ t3DataDir: dir }, 'slot')).not.toBeNull();
   });
 
   it('says that the plan gave no answer when its program answers with an error', async () => {

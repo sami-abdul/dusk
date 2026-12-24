@@ -5,6 +5,8 @@ Tidying SHALL run on an Antigravity plan that signs in with a Google account, un
 
 A run SHALL use the sign-in that T3 holds for the plan. Dusk SHALL NOT read, copy or change it. The folder, with everything Antigravity wrote into it, SHALL be deleted after the run. One that a crash left behind SHALL be deleted by a later run.
 
+Dusk SHALL ask Antigravity for its version before a plan gets a card and before each run, in an empty folder. While it is too old, or does not say its version, the plan SHALL be listed with that reason, and tidying SHALL NOT move on to it.
+
 Antigravity asks the model again until an answer has the form asked for, and each time counts against the plan. Dusk SHALL stop it after a few tries.
 
 #### Scenario: The person's own set-up
@@ -20,8 +22,16 @@ Antigravity asks the model again until an answer has the form asked for, and eac
 - **THEN** the sign-in that T3 holds stays as it was
 
 #### Scenario: Too old
-- **WHEN** the Antigravity that T3 uses is older than 1.5.28, the first version all of this was tried with
-- **THEN** it gets neither the sign-in nor a question, and Dusk says to update it
+- **WHEN** the only Antigravity on this computer is older than 1.5.28, the first version all of this was tried with
+- **THEN** its plans are listed with that reason and to update it, and it gets neither the sign-in nor a question
+
+#### Scenario: Updated
+- **WHEN** the person updates it and presses "Check again"
+- **THEN** its plans get their cards
+
+#### Scenario: The editor of the same name
+- **WHEN** the program that T3 names for an Antigravity plan is the editor
+- **THEN** the plan is listed with the reason that this is not the command-line version
 
 #### Scenario: A company sets the rules
 - **WHEN** a company sets the rules of Antigravity for the whole computer

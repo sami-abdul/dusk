@@ -504,6 +504,23 @@ describe('a first setup with a T3 that nobody changed', () => {
     }
   });
 
+  it('asks the program of an Antigravity plan for its version before it lists the plan', async () => {
+    const folder = file('t3', 'providers', 'antigravity', crypto.createHash('sha256').update('google').digest('hex'), 'antigravity-acp');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, 'antigravity-oauth-token'), 'a made-up sign-in');
+    settings({ providerInstances: { google: { driver: 'antigravity', displayName: 'Google' } } });
+    const { app, plansOnScreen } = await setup(t3Says({ ...claude, instanceId: 'google', driver: 'antigravity', displayName: 'Google' }), true);
+    const says = (version: string) => fs.writeFileSync(file('bin', 'agy'), `#!/bin/sh\necho ${version}\n`, { mode: 0o700 });
+    try {
+      says('1.5.27');
+      expect(await plansOnScreen()).toMatchObject({ candidates: [], leftOut: [{ displayName: 'Google', reason: expect.stringContaining('too old') }] });
+      says('1.5.28');
+      expect(await plansOnScreen()).toMatchObject({ candidates: [{ displayName: 'Google' }], leftOut: [] });
+    } finally {
+      await app.close();
+    }
+  });
+
   it('gives the list where a person picks a plan the room in each, whatever program it runs', async () => {
     const usageLimits = { windows: [{ ...codex.usageLimits.windows[1], resetsAt: new Date(Date.now() + 3_600_000).toISOString() }] };
     const antigravity = { ...codex, instanceId: 'antigravity', driver: 'antigravity', displayName: 'Antigravity', usageLimits };

@@ -9,7 +9,10 @@ import { loadConfig, t3ProfileOnDisk } from '../config.js';
 import { Store } from '../db.js';
 import { linkedItemCard } from '../linked-accounts/cards.js';
 import { AutomationService, inQuestions } from '../services/automation.js';
-import { INTERRUPTED, NO_ANSWER, NOT_STARTED, objectSchema, prompt, runStructuredLlm, STILL_UNREADABLE, tidyingProblem, UNREADABLE } from '../services/automation-llm.js';
+import {
+  askVersion, INTERRUPTED, NO_ANSWER, NOT_STARTED, objectSchema, prompt, runStructuredLlm, STILL_UNREADABLE, tidyingProblem, UNREADABLE,
+} from '../services/automation-llm.js';
+import { isNewEnough } from '../services/antigravity.js';
 
 // The rules of a company are looked for in the test's own folder.
 vi.mock('node:fs', async (original) => {
@@ -47,6 +50,10 @@ if (args[0] === '--version') {
   if (says.renews) {
     fs.writeFileSync(path.join(state, 'new'), 'a renewed sign-in');
     fs.renameSync(path.join(state, 'new'), path.join(state, link));
+  }
+  if (says.locks) {
+    fs.mkdirSync(path.join(env.HOME, 'locked', 'deep'), { recursive: true });
+    fs.chmodSync(path.join(env.HOME, 'locked'), 0o500);
   }
   if (says.exit !== undefined) { process.stderr.write('authentication required'); process.exit(says.exit); }
   say(says.first ?? { event: 'init', conversation_id: 'c', init: {
@@ -102,6 +109,11 @@ const plan = (instance: object = {}) => fs.writeFileSync(at('t3', 'userdata', 's
 const variables = (named: Record<string, string>) => ({ environment: Object.entries(named).map(([name, value]) => ({ name, value })) });
 const secret = (name: string) => ({ environment: [{ name, value: '', sensitive: true, valueRedacted: true }] });
 const why = () => tidyingProblem(config(), 'google');
+/** The same as the list of plans says it, which asks the program first. */
+const listed = async () => { await askVersion(config(), 'google'); return why(); };
+const tooOld = { reason: 'Its program, agy, is too old. Tidying needs Antigravity 1.5.28 or newer.', advice: 'Update it.' };
+const another = { reason: 'Its program, agy, is not the command-line version of Antigravity, or it does not start.', advice: 'Check it in T3, under Settings, Providers.' };
+const cannot = ({ reason, advice }: typeof tooOld) => ({ ok: false, error: `Tidying could not start this plan. ${reason} ${advice}` });
 
 const schema = objectSchema({ ids: { type: 'array', items: { type: 'string' } } });
 const run = (question = 'Which are open?', more: { effort?: string | null; signal?: AbortSignal; allow?: () => string | null } = {}) =>
@@ -217,15 +229,24 @@ describe('A tidying run on an Antigravity plan', () => {
     expect(() => process.kill(notes<Started>('started')[1].pid, 0)).toThrow();
   });
 
+  it('is over once it is stopped, also when a script in between started the program', async () => {
+    program('bin', { tries: 6, goesOn: true }, 'real');
+    fs.writeFileSync(at('bin', 'agy'), `#!/bin/sh\n"${at('bin', 'real')}" "$@"\nexit $?\n`, { mode: 0o700 });
+    expect(await run()).toEqual({ ok: false, error: STILL_UNREADABLE, sent: true, unusable: true });
+    // The real one ends by itself as soon as it says something. This one here says nothing more.
+    process.kill(started().pid, 'SIGKILL');
+  });
+
   it('tells an answer that breaks its rules from none', async () => {
     program('bin', { answer: { ids: [7] } });
     expect(await run()).toEqual({ ok: false, error: UNREADABLE, sent: true, unusable: true });
     program('bin', { status: 'ERROR' });
     expect(await run()).toEqual({ ok: false, error: NO_ANSWER, sent: true });
-    for (const exit of [0, 1]) {
-      program('bin', { exit });
-      expect(await run()).toEqual({ ok: false, error: NOT_STARTED });
-    }
+  });
+
+  it.each([0, 1])('did not start when it ends before it has the question, with %d', async (exit) => {
+    program('bin', { exit });
+    expect(await run()).toEqual({ ok: false, error: NOT_STARTED });
   });
 
   it('ends when it is stopped, whatever the program does at that moment', async () => {
@@ -280,6 +301,26 @@ describe('A tidying run on an Antigravity plan', () => {
     expect(await run()).toEqual(right);
     expect(fs.readdirSync(at('tmp')).sort()).toEqual(['inbox-send-gate-Ab12Cd', 'inbox-tidying-Link12', 'inbox-tidying-New123', 'inbox-tidying-notes']);
   });
+
+  it('keeps its folder while the computer sleeps, and one that could not be removed goes with a later run', async () => {
+    const old = new Date(Date.now() - 2 * 3_600_000);
+    program('bin', { goesOn: true, locks: true });
+    const stop = new AbortController();
+    const first = run(undefined, { signal: stop.signal });
+    await vi.waitFor(() => expect(asked()).toHaveLength(1));
+    const { HOME } = started().env;
+    fs.utimesSync(HOME, old, old);
+    program('bin', {});
+    expect(await run()).toEqual(right);
+    expect(fs.existsSync(path.join(HOME, 'schema.json'))).toBe(true);
+    stop.abort();
+    await first;
+    expect(fs.existsSync(HOME)).toBe(true);
+    fs.chmodSync(path.join(HOME, 'locked'), 0o700);
+    fs.utimesSync(HOME, old, old);
+    expect(await run()).toEqual(right);
+    expect(fs.readdirSync(at('tmp'))).toEqual([]);
+  });
 });
 
 describe('The Antigravity that a run starts', () => {
@@ -300,23 +341,68 @@ describe('The Antigravity that a run starts', () => {
     const folder = own();
     expect(await run()).toEqual(right);
     expect([asked('newer'), asked('bin'), asked('old')].map((questions) => questions.length)).toEqual([1, 0, 0]);
-    // None gets near the sign-in while it is asked for its version.
-    for (const one of ['editor', 'old', 'newer']) expect(notes<Started>('versions', one)[0].files.join()).not.toContain('oauth');
+    // While it is asked for its version, it sees neither the sign-in nor what a run is given.
+    for (const one of ['editor', 'old', 'newer']) expect(notes<Started>('versions', one)[0].files).toEqual([]);
 
     vi.stubEnv('PATH', [at('editor'), at('old')].join(path.delimiter));
     expect(await run()).toEqual(right);
     expect(asked(folder)).toHaveLength(1);
+  });
+
+  it('is none that will not do, and the person hears why', async () => {
+    program('editor', { version: '1.107.0\n0123abc\nx64' });
+    program('old', { version: '1.5.27' });
+    own();
     // The Binary path of the plan is the only one that counts.
     plan({ config: { binaryPath: at('old', 'agy') } });
-    expect(await run()).toEqual({ ok: false, error: 'Tidying needs a newer Antigravity. Update it, then try again.' });
+    expect(await run()).toEqual(cannot(tooOld));
     plan({ config: { binaryPath: at('editor', 'agy') } });
-    expect(await run()).toEqual({ ok: false, error: NOT_STARTED });
-    // Of several that will not do, the one that only has to be updated is what the person hears of.
+    expect(await run()).toEqual(cannot(another));
+    // Of several, it is the one that only has to be updated.
     plan();
-    fs.rmSync(at(folder), { recursive: true });
+    fs.rmSync(at('t3', 'tools'), { recursive: true });
     vi.stubEnv('PATH', [at('old'), at('editor')].join(path.delimiter));
-    expect(await run()).toEqual({ ok: false, error: 'Tidying needs a newer Antigravity. Update it, then try again.' });
+    expect(await run()).toEqual(cannot(tooOld));
     expect([...notes('started', 'old'), ...notes('started', 'editor')]).toEqual([]);
+  });
+
+  it('is new enough from 1.5.28 on, and an early build of that came before it', () => {
+    const say = (...answers: string[]) => answers.map((answer) => isNewEnough(answer));
+    expect(say('1.5.28', 'v1.5.28\n', '1.5.29-nightly.1', '1.6.0', '2.0.0')).toEqual([true, true, true, true, true]);
+    expect(say('1.5.27', '1.4.99', '0.9.30', '1.5.28-nightly.1')).toEqual([false, false, false, false]);
+    expect(say('', '1.107.0\n0123abc\nx64', 'agy 1.5.28', '1.5')).toEqual([null, null, null, null]);
+  });
+
+  it('is asked before the list names the plan, and then again until it will do', async () => {
+    program('bin', { version: '1.5.27' });
+    // Nobody asked it yet, so nothing speaks against it.
+    expect(why()).toBeNull();
+    expect(await listed()).toEqual(tooOld);
+    program('bin', { version: 'No such option' });
+    expect(await listed()).toEqual(another);
+    program('bin', {});
+    expect(await listed()).toBeNull();
+    // A run asks it each time, so the list does not.
+    program('bin', { version: '1.5.27' });
+    expect(await listed()).toBeNull();
+    expect(notes('versions')).toHaveLength(3);
+    expect(await run()).toEqual(cannot(tooOld));
+    expect(why()).toEqual(tooOld);
+    // One of several will do.
+    program('newer');
+    vi.stubEnv('PATH', [at('bin'), at('newer')].join(path.delimiter));
+    expect(await listed()).toBeNull();
+    expect([notes('started'), fs.readdirSync(at('tmp'))]).toEqual([[], []]);
+  });
+
+  it('is not judged by a run that was stopped while it was asked', async () => {
+    program('bin', { version: null });
+    const stop = new AbortController();
+    const result = run(undefined, { signal: stop.signal });
+    await vi.waitFor(() => expect(notes('versions')).toHaveLength(1));
+    stop.abort();
+    expect(await result).toEqual({ ok: false, error: INTERRUPTED });
+    expect(why()).toBeNull();
   });
 
   it('can be the one T3 installed alone', () => {

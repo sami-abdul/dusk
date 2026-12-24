@@ -62,17 +62,19 @@ export function ownAntigravity(t3Home: string): string[] {
  * The first version that all of this was tried with. One before 1.5.27 writes a renewed sign-in into the file
  * itself, and so through the link into T3's own.
  */
-const OLDEST = [1, 5, 28];
+export const OLDEST = [1, 5, 28];
 
 /**
  * Whether a program will do, by its answer to `--version`. Null when that is no version, as with the editor
  * of the same name, which would open a window.
  */
 export function isNewEnough(answer: string): boolean | null {
-  const version = /^v?(\d+)\.(\d+)\.(\d+)(?:-[\w.-]+)?$/.exec(answer.trim())?.slice(1).map(Number);
-  if (!version) return null;
+  const [, numbers, early] = /^v?(\d+\.\d+\.\d+)(-[\w.-]+)?$/.exec(answer.trim()) ?? [];
+  if (!numbers) return null;
+  const version = numbers.split('.').map(Number);
   const at = version.findIndex((part, i) => part !== OLDEST[i]);
-  return at < 0 || version[at] > OLDEST[at];
+  // An early build of a version comes before the version itself.
+  return at < 0 ? !early : version[at] > OLDEST[at];
 }
 
 const SIGN_IN = 'antigravity-oauth-token';
