@@ -104,7 +104,7 @@ import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './
 import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from './db.js';
 import { readableText } from './long-texts.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
-import { tidyingProblem } from './services/automation-llm.js';
+import { askVersions, tidyingProblem } from './services/automation-llm.js';
 import { listTidyingPlans, MaintenancePlanner, roomsIn } from './services/maintenance-plans.js';
 import {
   extractDecisionProgress,
@@ -129,6 +129,7 @@ import { registerAccessRoutes } from './access/routes.js';
 import { SignIns } from './access/sign-ins.js';
 import { isHere } from './access/where-from.js';
 import { WrongTries } from './access/wrong-tries.js';
+import { cardCount, dayWords, planWords, pressed, sentFrom } from './activity.js';
 import { OwnDevices, type LetInAs } from './own-devices.js';
 import { draftNote, namesItsAsk, needsReplyContext, withReplyContext } from './services/reply-context.js';
 import { ruleMatchesCard, ruleTargets } from './services/preferences.js';
@@ -176,6 +177,7 @@ import { registerCommsPeopleRoutes } from './comms/routes.js';
 import { CommsSummaries } from './comms/summaries.js';
 import { compressAnswers } from './compress-answers.js';
 import { registerContextRoutes } from './contexts/routes.js';
+import type { GroupSources } from './contexts/grouping.js';
 import { ContextService } from './contexts/service.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -699,7 +701,8 @@ export async function createApp(opts?: {
   }, onboarding);
   const voice = new VoiceService(REPO_ROOT, opts?.voiceOptions);
   const hostAdapters = createHostAdapters(config, voice);
-  const contexts = new ContextService(store, config);
+  let groupSources: GroupSources | null = null;
+  const contexts = new ContextService(store, config, () => groupSources);
   const sync = new SyncEngine(store, config, push, voice, hostAdapters, contexts);
   const whatsapp = new WhatsAppIntake(store, config, createWhatsAppMacAdapter(opts?.whatsapp), opts?.whatsapp?.macos);
   sync.whatsapp = whatsapp;
@@ -1545,12 +1548,14 @@ export async function createApp(opts?: {
     if (sent) store.finalizeDispatchedReply(sent.id, null);
     const card = store.getCardById(cardId);
     const keptOpen = card?.status === 'open';
+    const askSuperseded = Boolean(card && sent && (itemsChanged || (card.askMessageId ?? null) !== sent.askMessageId));
     if (!wentOut(key) && reserveRequest(key, { retryUncertain: true })) {
       recordOutcome(key, 'confirmed');
       // The earlier try never heard that T3 took it, so nothing has told of it yet.
       store.recordAudit({
         action: { reply: 't3_reply', decide: 'card_decide', default: 'take_default' }[kind], targetType: 'card', targetId: cardId,
-        summary: `Replied to ${card?.threadTitle ?? sent?.threadId ?? cardId}`,
+        // A card that is open or shows another ask by now has the title of that one, which nobody answered.
+        summary: sentFrom[askSuperseded || keptOpen ? 'reply' : kind](card),
         detail: card?.kind === 'auth_grant' ? null : message.slice(0, 240),
       });
       if (sent) sync.emitTimelineUpdated({ threadIds: [sent.threadId], dbChanged: true, updatedAt: new Date().toISOString() });
@@ -1559,7 +1564,7 @@ export async function createApp(opts?: {
       ok: true,
       keptOpen,
       allResolved: !keptOpen,
-      askSuperseded: Boolean(card && sent && (itemsChanged || (card.askMessageId ?? null) !== sent.askMessageId)),
+      askSuperseded,
       dispatchedMessage: message,
       messageId: sent?.messageId ?? messageId,
       snapshot: sync.emitSnapshot(),
@@ -2177,13 +2182,14 @@ export async function createApp(opts?: {
       byItself: () => automation.settings.intervalMinutes > 0,
     }),
     announce: (event) => pages.send('workstreams_found', event),
+    refiled: () => sync.announce(),
     visibilityChanged: () => sync.emitSnapshot(),
     warn: (err) => app.log.warn({ err }, 'The workstreams could not be sorted'),
   });
   registerFoundWorkstreamsRoutes(app, foundWorkstreams);
   sync.subscribe(() => foundWorkstreams.noticed());
 
-  // Full live snapshot. `?includeHidden=1` returns the rows of hidden contexts too.
+  // Full live snapshot. `?includeHidden=1` returns the rows of hidden groups too.
   app.get('/api/snapshot', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const { includeHidden } = req.query as { includeHidden?: string };
@@ -2196,7 +2202,7 @@ export async function createApp(opts?: {
   registerWhatsAppRoutes(app, { whatsapp, sync });
   const comms = {
     store, people: sync.people, summaries: new CommsSummaries(store), linkedWork: new LinkedWork(store, environments.liveThreads), config,
-    hiddenWorkspaces: () => contexts.getState().hiddenWorkspaceIds,
+    hiddenGroups: () => contexts.hiddenGroups(),
   };
   registerCommsPeopleRoutes(app, comms);
 
@@ -2216,6 +2222,7 @@ export async function createApp(opts?: {
     settingsUnread: () => t3SettingsUnread(config),
     listSubscriptions: () => store.listSubscriptions(),
     problem: (id) => tidyingProblem(config, id),
+    look: (ids, fresh) => askVersions(config, ids, fresh),
     profileProblem: () => t3ProfileProblem(config),
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
@@ -2532,7 +2539,7 @@ export async function createApp(opts?: {
         if (!sent) return reply;
         const shown = keptOpen ? stillShows(store.getCardById(id), card) : finish(card, unquotedMessage, sent.sentAt);
         store.recordAudit({
-          action: 't3_reply', targetType: 'card', targetId: id, summary: `Replied to ${card.threadTitle ?? card.threadId}`,
+          action: 't3_reply', targetType: 'card', targetId: id, summary: sentFrom.reply(card),
           detail: card.kind === 'auth_grant' ? null : finalMessage.slice(0, 240),
         });
         const snapshot = sync.emitSnapshot();
@@ -2830,7 +2837,7 @@ export async function createApp(opts?: {
           action: 't3_reply',
           targetType: 'card',
           targetId: card.id,
-          summary: `Replied to ${card.threadTitle ?? card.threadId}`,
+          summary: sentFrom.reply(card),
           detail: card.kind === 'auth_grant' ? null : finalMessage.slice(0, 240),
         });
       } catch (err) {
@@ -3132,7 +3139,7 @@ export async function createApp(opts?: {
         action: 'card_decide',
         targetType: 'card',
         targetId: card.id,
-        summary: `${resolvedNow ? 'Decided' : stillSameAsk ? 'Partially answered' : 'Dispatched reply (ask superseded)'} ${card.title.slice(0, 60)}`,
+        summary: resolvedNow || (!stillSameAsk && composed.allResolved) ? sentFrom.decide(card) : `Answered in part: ${card.title}`,
         detail: composed.message.slice(0, 280),
       });
 
@@ -3424,7 +3431,7 @@ export async function createApp(opts?: {
         action: 'take_default',
         targetType: 'card',
         targetId: card.id,
-        summary: `${stillSameAsk ? 'Accepted default on' : 'Dispatched default (ask superseded) on'} ${card.title}`,
+        summary: sentFrom.default(card),
         detail: dispatchMsg.slice(0, 280),
       });
       const snapshot = sync.emitSnapshot();
@@ -3469,6 +3476,7 @@ export async function createApp(opts?: {
       const rule = store.addRule({
         ruleType: 'suppress',
         workspace: card.workspace,
+        groupId: contexts.groupSeen(card),
         matchField: body.rememberRule.matchField,
         matchValue: body.rememberRule.matchValue,
         priorityOverride: null,
@@ -3483,6 +3491,7 @@ export async function createApp(opts?: {
         : (body.note ?? 'hidden_by_operator');
     }
 
+    const { title } = body.status === 'done' ? contexts.dropHiddenTasks(card) : card;
     store.updateCardStatus(card.id, body.status, {
       snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
       resolutionNote,
@@ -3501,8 +3510,10 @@ export async function createApp(opts?: {
       action: `card_${body.status}`,
       targetType: 'card',
       targetId: card.id,
-      summary: `Marked "${card.title.slice(0, 60)}" as ${body.status}`,
-      detail: body.rememberRule?.reason ?? body.note ?? body.snoozedUntil ?? null,
+      summary: pressed(body.status, title),
+      detail: createdRuleId
+        ? 'Cards like it are hidden from now on. The rule is in Settings.'
+        : body.snoozedUntil ?? body.note ?? null,
     });
 
     return { ok: true, createdRuleId, snapshot: sync.emitSnapshot() };
@@ -3563,6 +3574,9 @@ export async function createApp(opts?: {
               expectedAskMessageId: state?.askMessageId,
             })) return null;
       }
+      if (body.status === 'done') {
+        for (const card of ids.flatMap((id) => store.getCardById(id) ?? [])) contexts.dropHiddenTasks(card);
+      }
       const updated = store.batchUpdateCardStatus(ids, body.status, {
         snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
         resolutionNote: body.note ?? `batch_${body.status}_in_inbox`,
@@ -3583,8 +3597,8 @@ export async function createApp(opts?: {
       action: `batch_card_${body.status}`,
       targetType: 'card',
       targetId: res.updatedIds[0],
-      summary: `Updated ${res.updatedIds.length} card${res.updatedIds.length === 1 ? '' : 's'} to ${body.status}`,
-      detail: body.note ?? body.snoozedUntil ?? null,
+      summary: pressed(body.status, cardCount(res.updatedIds.length)),
+      detail: body.snoozedUntil ?? body.note ?? null,
     });
 
     return {
@@ -3628,12 +3642,12 @@ export async function createApp(opts?: {
 
     if (restoredCount > 0) {
       store.recordAudit({
-        action: 'batch_card_undo',
+        action: body.entries.length === 1 ? 'card_undo' : 'batch_card_undo',
         targetType: 'card',
         targetId: body.entries[0].id,
         summary: body.entries.length === 1
-          ? `Put "${store.getCardById(body.entries[0].id)?.title.slice(0, 60)}" back in ${CARD_TAB[body.entries[0].status]}`
-          : `Put ${restoredCount} card${restoredCount === 1 ? ' back where it was' : 's back where they were'}`,
+          ? `Back in ${CARD_TAB[body.entries[0].status]}: ${store.getCardById(body.entries[0].id)?.title}`
+          : `Put ${cardCount(restoredCount)} back where ${restoredCount === 1 ? 'it was' : 'they were'}`,
         detail: skippedCount > 0 ? `${skippedCount} had changed since and stayed as ${skippedCount === 1 ? 'it was' : 'they were'}` : null,
       });
     }
@@ -3653,7 +3667,8 @@ export async function createApp(opts?: {
     }
 
     const priorityRank = { low: 0, normal: 1, high: 2, urgent: 3 } as const;
-    if (body.remember && (card.threadId || card.sender)) {
+    const remembered = Boolean(body.remember && (card.threadId || card.sender));
+    if (remembered) {
       const matchField = card.threadId ? 'thread_id' : 'sender';
       const matchValue = card.threadId ?? card.sender ?? card.title;
       const isBoost = priorityRank[body.priority] >= priorityRank[card.basePriority];
@@ -3683,14 +3698,17 @@ export async function createApp(opts?: {
       action: 'priority_change',
       targetType: 'card',
       targetId: card.id,
-      summary: `Set priority to ${body.priority} on ${card.title.slice(0, 60)}`,
-      detail: body.remember ? 'Saved preference rule' : 'One-off override',
+      summary: `Priority set to ${body.priority}: ${card.title}`,
+      detail: remembered ? 'Remembered for future asks from this source.' : null,
     });
 
     return { ok: true, snapshot: sync.emitSnapshot() };
   });
 
   // ---- Thread Start, Inspect, Configure (Subscription/Model switch) & Lane ----
+
+  /** What Recent activity calls a thread. */
+  const threadName = (threadId: string) => store.listWorkstreams().find((w) => w.threadId === threadId)?.title ?? 'a thread';
 
   /** The machine a list of plans is asked for, or null for this computer as its files and its `t3` command describe it. */
   function planMachine(query: unknown) {
@@ -4076,7 +4094,7 @@ export async function createApp(opts?: {
       if (!result.ok) return reply.code(result.timedOut ? 504 : 502).send({ error: result.error });
       try {
         store.recordAudit({
-          action: 'settle_thread', targetType: 'thread', targetId: threadId, summary: 'Settled thread in T3', detail: null,
+          action: 'settle_thread', targetType: 'thread', targetId: threadId, summary: `Settled in T3: ${threadName(threadId)}`, detail: null,
         });
       } catch {
         console.warn('[threads/settle] Could not record settlement in the audit log');
@@ -4140,8 +4158,8 @@ export async function createApp(opts?: {
       action: 'switch_subscription',
       targetType: 'thread',
       targetId: threadId,
-      summary: `Switched thread to ${body.provider} (${body.model})`,
-      detail: null,
+      summary: `Model set for ${threadName(threadId)}`,
+      detail: planWords(catalogService.getCachedCatalog(store), body),
     });
     const snapshot = body.skipSync ? sync.emitSnapshot() : await sync.syncNow(false, { accounts: false });
     return { ok: true, snapshot };
@@ -4190,7 +4208,7 @@ export async function createApp(opts?: {
       action: 'switch_lane',
       targetType: 'thread',
       targetId: threadId,
-      summary: `Switched thread lane to ${body.lane}`,
+      summary: `Lane set to ${body.lane} for ${threadName(threadId)}`,
       detail: null,
     });
     const snapshot = await sync.syncNow(false, { accounts: false });
@@ -4515,20 +4533,6 @@ export async function createApp(opts?: {
         }
       }
 
-      try {
-        store.recordAudit({
-          action: 't3_pending_request_respond',
-          targetType: 'thread',
-          targetId: threadId,
-          summary: stillPending
-            ? 'Submitted answer to pending T3 question (still pending in T3)'
-            : 'Answered pending T3 question',
-          detail: null,
-        });
-      } catch (err) {
-        console.warn('[requests/respond] recordAudit failed:', err);
-      }
-
       return result(200, {
         ok: true,
         resolved: !stillPending,
@@ -4632,7 +4636,17 @@ export async function createApp(opts?: {
         if (isOut) sync.emitSnapshot();
         return refuse(error.status, error.message, isOut);
       }
-      if (!told) return { ok: true, snapshot: sync.emitSnapshot() };
+      const noted = (detail: string | null) => {
+        try {
+          store.recordAudit({ action: 't3_question_answered', targetType: 'card', targetId: id, summary: sentFrom.decide(card), detail });
+        } catch (err) {
+          console.warn('[cards/answer] recordAudit failed after the answer went out:', err);
+        }
+      };
+      if (!told) {
+        noted('T3 still shows the question.');
+        return { ok: true, snapshot: sync.emitSnapshot() };
+      }
       const { environmentId, threadId } = source ?? { environmentId: config.t3EnvironmentId, threadId: card.threadId };
       store.answers.settle(card.threadId, requestId);
       const fresh = store.getCardById(id);
@@ -4647,8 +4661,7 @@ export async function createApp(opts?: {
         });
       }
       if (isSame) environments.answered({ environmentId, threadId, askId: requestId });
-      store.recordAudit({ action: 't3_question_answered', targetType: 'card', targetId: id,
-        summary: `Answered a question of ${card.threadTitle ?? card.threadId}`, detail: null });
+      noted(null);
       sync.emitTimelineUpdated({ threadIds: [card.threadId], dbChanged: true, updatedAt: new Date().toISOString() });
       return { ok: true, snapshot: sync.emitSnapshot() };
     } finally {
@@ -4920,7 +4933,7 @@ export async function createApp(opts?: {
             action: 'draft_revision',
             targetType: 'comms',
             targetId: item.id,
-            summary: `Requested revision on draft for ${item.contact}`,
+            summary: `Asked for changes to the draft for ${item.contact}`,
             detail: note,
           });
         } catch (err) {
@@ -5045,7 +5058,7 @@ export async function createApp(opts?: {
           action: `comms_${body.action}`,
           targetType: 'comms',
           targetId: item.id,
-          summary: `${body.action === 'approved_sent' ? 'Confirmed sent' : arrived ? 'Answered' : 'Archived'}: ${item.contact}`,
+          summary: `${body.action === 'approved_sent' ? 'Marked sent' : arrived ? 'Answered' : 'Archived'}: ${item.contact}`,
           detail: item.channel,
         });
       } catch (err) {
@@ -5103,7 +5116,7 @@ export async function createApp(opts?: {
         close: z.boolean().optional(),
         dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       })
-      .refine((v) => v.close !== undefined || v.dueDate !== undefined, {
+      .refine((v) => v.close || v.dueDate !== undefined, {
         message: 'Must provide close or dueDate',
       })
       .parse(req.body);
@@ -5140,10 +5153,8 @@ export async function createApp(opts?: {
       action: body.close ? 'tracker_close' : 'tracker_reschedule',
       targetType: 'tracker',
       targetId: item.issueKey,
-      summary: body.close
-        ? `Closed ${item.issueKey} on ${item.source}`
-        : `Moved ${item.issueKey} due date to ${body.dueDate}`,
-      detail: item.title,
+      summary: `${body.dueDate && !body.close ? `Due ${dayWords(body.dueDate)}` : 'Closed'}: ${item.issueKey} ${item.title}`,
+      detail: null,
     });
     return { ok: true, snapshot: sync.trackerItemChanged(item, body) };
   });
@@ -5374,7 +5385,7 @@ export async function createApp(opts?: {
       try {
         sync.accountRouted(connectorId);
       } catch (err) {
-        app.log.warn({ err }, 'The messages of an account could not move to the workspace chosen for it. Its next read moves them');
+        app.log.warn({ err }, 'The messages of an account could not move to the group chosen for it. Its next read moves them');
       }
       if (readsAtOnce) void sync.accountChanged(connectorId);
     },
@@ -5400,6 +5411,11 @@ export async function createApp(opts?: {
       ...opts?.connectors?.setup,
     },
   });
+  // From here on everything stands in the groups of Workstreams, and what comes in from an account in the one chosen for it.
+  groupSources = {
+    list: () => foundWorkstreams.filing(),
+    routeOf: (id) => connectorRuntime.connectorStore.getWorkspaceRoute(id),
+  };
   // Disconnect on Linear or Plane stops every reader and writer from using its settings-file key.
   config.trackerFileKeyIgnored = (tracker) => connectorRuntime.connectorStore.isFileKeyIgnored(tracker);
   // An account that waits for a new sign-in keeps its items, as after any other failed read.

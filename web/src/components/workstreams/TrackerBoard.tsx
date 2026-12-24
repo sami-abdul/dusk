@@ -127,7 +127,7 @@ export function TrackerBoardView(props: TrackerBoardProps) {
       });
       if (props.contexts?.some(context => context.hidden && context.contextId === saved.contextId)) {
         toast.info(`${row.title} moved to ${saved.contextLabel}`, {
-          description: 'That workspace is hidden. Show it in Settings to see this again.',
+          description: 'That group is hidden. Show it in Settings to see this again.',
         });
       }
     } catch (err) {
@@ -256,7 +256,7 @@ export function TrackerBoard({ data, busy, failed, refresh, assign, workspaceFil
                 : onlyGitHub && !data.workstreams.length
                   ? 'Reviews you are asked for show up here, and your own pull requests when it is your turn. For issues, connect Linear or Plane.'
                   : filtered ? 'Try a different search or filter.'
-                    : onlyGitHub ? 'There are pull requests in your other workspaces.' : 'No active issues here. Choose Include completed to see closed work.'}
+                    : onlyGitHub ? 'There are pull requests in your other groups.' : 'No active issues here. Choose Include completed to see closed work.'}
             </p>
             {!configured && onOpenConnectors && (
               <Button type="button" variant="primary" leadingIcon={Plug} className="mt-4" onClick={onOpenConnectors}>Connect a tool</Button>

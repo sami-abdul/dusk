@@ -249,6 +249,61 @@ describe('tidying plan at run time', () => {
     expect(store.getCardById(PLAN_CARD_ID)?.summary).toBe('None of your plans can tidy right now.');
   });
 
+  it('says of the summaries what they wait for, and keeps no record of a run that could do nothing', async () => {
+    let state = [limits('claude-main', 40), limits('codex-main', 100)];
+    const { automation } = setup(() => state);
+    const summaries = () => automation.settings.tasks.find(({ id }) => id === 'summarize_comms')!;
+    const ids = (records: readonly { taskId: string }[]) => records.map(({ taskId }) => taskId);
+    const others = ['reconcile_cards', 'reconcile_comms', 'triage_degraded_health'];
+    const doesNothing = async (waitsFor: string) => {
+      expect(summaries()).toMatchObject({ waitsFor, lastStatus: 'idle', lastRunAt: null, lastSummary: null });
+      const all = await automation.run();
+      expect(ids(all.runs)).toEqual(others);
+      expect(all.summary).not.toContain('summaries');
+      // As an older window asks, whose row still has the button.
+      expect(await automation.run('summarize_comms')).toMatchObject({ ok: true, summary: waitsFor, run: { status: 'skipped', summary: waitsFor } });
+      expect(ids(automation.settings.recentRuns)).not.toContain('summarize_comms');
+      for (const { waitsFor: none, id } of automation.settings.tasks) if (id !== 'summarize_comms') expect(none).toBeUndefined();
+    };
+    await doesNothing('Pick a plan to get summaries.');
+    // With nothing else to do either, that is what a run says.
+    automation.update({ tasks: Object.fromEntries(others.map((id) => [id, false])) });
+    expect(await automation.run()).toMatchObject({ ok: true, runs: [], summary: 'Pick a plan to get summaries.' });
+    automation.update({ tasks: Object.fromEntries(others.map((id) => [id, true])) });
+
+    automation.update({ provider: 'claude-main', model: 'small-haiku' }, { profile: t3ProfileOnDisk(config()) });
+    automation.update({ enabled: false });
+    await doesNothing('Turn tidying on to get summaries.');
+    automation.update({ enabled: true });
+    state = [limits('claude-main', 100), limits('codex-main', 100)];
+    await automation.choosePlan();
+    await doesNothing('None of your plans can write summaries right now.');
+
+    // The next run finds that a plan has room again.
+    state = [limits('claude-main', 40)];
+    expect(ids((await automation.run()).runs)).toEqual([...others, 'summarize_comms']);
+    expect(summaries()).toMatchObject({ lastStatus: 'ok', lastRunAt: expect.any(String) });
+    expect(summaries().waitsFor).toBeUndefined();
+    expect(automation.settings.recentRuns[0].taskId).toBe('summarize_comms');
+  });
+
+  it('forgets what an earlier version kept of summaries that had only waited', () => {
+    const { store } = setup(() => null);
+    const saved = JSON.parse(store.getMeta('automation_settings')!);
+    const ran = { lastRunAt: '2026-12-23T08:00:00.000Z', lastStatus: 'ok', lastDurationMs: 3 };
+    for (const waited of ['Pick a plan to get summaries.', 'Tidying is off, so no summary was written.']) {
+      store.setMeta('automation_settings', JSON.stringify({
+        ...saved, tasks: saved.tasks.map((task: { id: string }) =>
+          ({ ...task, ...ran, enabled: false, lastSummary: task.id === 'summarize_comms' ? waited : 'No old asks to clear.' })),
+        recentRuns: [{ id: 'waited', taskId: 'summarize_comms', summary: waited }, { id: 'ran', taskId: 'reconcile_cards', summary: 'No old asks to clear.' }],
+      }));
+      const { tasks, recentRuns } = setup(() => null, store).automation.settings;
+      expect(tasks.at(-1)).toMatchObject({ id: 'summarize_comms', enabled: false, lastStatus: 'idle', lastRunAt: null, lastSummary: null, lastDurationMs: null });
+      expect(tasks[0]).toMatchObject({ ...ran, lastSummary: 'No old asks to clear.' });
+      expect(recentRuns.map(({ id }) => id)).toEqual(['ran']);
+    }
+  });
+
   it('says in today\'s words why an earlier version\'s run failed, and passes over what is no run', () => {
     const { store } = setup(() => null);
     const said = [
@@ -332,6 +387,29 @@ describe('the list of plans setup and Settings show', () => {
     expect((await list()).inUse).toEqual({ providerInstanceId: 'claude-main', model: 'small-haiku', effort: null });
   });
 
+  it('asks the programs of the plans that are on before it judges them, and goes on when that fails', async () => {
+    const looked: [ids: string[], fresh: boolean][] = [];
+    const planner = new MaintenancePlanner({
+      getCatalog: async () => ({ live: true, providers: [
+        ...['claude-main', 'codex-main', 'resting', 'off'].map((id) => ({ ...entry(id, 'codex', 'gpt-mini'), enabled: id !== 'off' })),
+        { ...entry('missing', 'codex', 'gpt-mini'), unused: true },
+      ] }),
+      t3Limits: async () => [limits('claude-main', 40), limits('codex-main', 20), limits('resting', 10, { enabled: false })],
+      listSubscriptions: () => [],
+      problem: (id) => (id === 'codex-main' && looked.length ? { reason: 'Its program is too old.', advice: null } : null),
+      look: async (...asked) => {
+        await Promise.resolve();
+        looked.push(asked);
+        throw new Error('made-up');
+      },
+    });
+    const { candidates, leftOut } = await planner.candidates();
+    await planner.candidates({ fresh: true });
+    expect([candidates.map((c) => c.providerInstanceId), leftOut.map((p) => [p.providerInstanceId, p.reason])]).toEqual([
+      ['claude-main'], [['codex-main', 'Its program is too old.']]]);
+    expect(looked).toEqual([[['claude-main', 'codex-main'], false], [['claude-main', 'codex-main'], true]]);
+  });
+
   it('asks T3 again when told to, though its last answer is seconds old', async () => {
     let now = 0;
     let signedIn = false;
@@ -394,6 +472,8 @@ describe('the model a plan starts with', () => {
   it.each<[string, string, string[], string]>([
     ['Opus 5.6 on Claude', 'claudeAgent', CLAUDE, 'claude-opus-5-6'],
     ['GPT-6.3-Astra on Codex, though T3 marks another', 'codex', ['gpt-6.2-sol*', 'gpt-6.3-astra'], 'gpt-6.3-astra'],
+    ['Gemini 4 Neon on Antigravity, though T3 marks another', 'antigravity', ['gemini-4-carbon*', 'gemini-4-neon', 'claude-opus-5-5'], 'gemini-4-neon'],
+    ['a newer Neon without it, not a smaller kind', 'antigravity', ['gemini-4-carbon*', 'gemini-4.6-neon-lite', 'gemini-4.5-neon'], 'gemini-4.5-neon'],
     ['that very model, though a newer one of the family is there', 'claudeAgent', ['claude-opus-6-0*', 'claude-opus-5-6'], 'claude-opus-5-6'],
     ['the newest of the family without it', 'codex', ['gpt-6.2-sol*', 'gpt-6.2-astra', 'gpt-6.10-astra', 'gpt-6.9-astra'], 'gpt-6.10-astra'],
     ['the family itself, not a newer kind of it', 'codex', ['gpt-6.4-astra-mini', 'gpt-6.2-astra', 'gpt-6.2-astra-mini', 'gpt-6.1-astra'], 'gpt-6.2-astra'],
@@ -445,6 +525,25 @@ describe('the room of the model tidying would run', () => {
     expect(plan.quota).toMatchObject({ headroomPct: 0, exhausted: true });
     expect(plan.quota.oneModel).toBeUndefined();
     expect(own(plan)).toEqual({ 'claude-fable-5-2': null, 'claude-opus-5-6': null, 'claude-sonnet-5-6': null, 'claude-haiku-5-5': null });
+  });
+
+  it('is that of its kind on Antigravity, which counts its Gemini models apart from the others', () => {
+    const models = ['gemini-4-neon', 'gemini-4-carbon', 'claude-opus-5-5'];
+    const plan = planOf('antigravity', models, { 'gemini-5h': 10, 'gemini-weekly': 40, '3p-weekly': 100 });
+    expect(plan).toMatchObject({ recommendedModel: 'gemini-4-neon', quota: { headroomPct: 60, healthy: true } });
+    expect(own(plan)).toEqual({ 'gemini-4-neon': null, 'gemini-4-carbon': null, 'claude-opus-5-5': 0 });
+    expect(plan.models[2].quota).toMatchObject({ exhausted: true, healthy: false, oneModel: true });
+    // The other way round it starts with the first one that has room, and says so of a pick that has none.
+    const other = { 'gemini-weekly': 100, '3p-weekly': 20 };
+    expect(planOf('antigravity', models, other)).toMatchObject({ recommendedModel: 'claude-opus-5-5', quota: { headroomPct: 80, healthy: true } });
+    expect(planOf('antigravity', models, other, picked('gemini-4-neon')).quota).toMatchObject({ exhausted: true, oneModel: true });
+    // Nothing is known of a kind that T3 gave no numbers for, and a plan that is full as a whole says nothing of one model.
+    expect(planOf('antigravity', models, { '3p-weekly': 100 }).quota).toMatchObject({ headroomPct: null, healthy: true });
+    const full: Record<string, number>[] = [{ 'gemini-weekly': 100, '3p-weekly': 100 }, { 'gemini-weekly': 20, weekly: 100 }];
+    for (const used of full) {
+      const { quota } = planOf('antigravity', models, used);
+      expect([quota.exhausted, quota.oneModel]).toEqual([true, undefined]);
+    }
   });
 
   it('leaves out a used-up limit on spending beside the plan', () => {
@@ -641,6 +740,16 @@ describe('the plan picked for tidying, on Health', () => {
     }
   });
 
+  it('is covered by a plan that T3 names no models for while the plan as a whole has room', () => {
+    for (const [driver, used, covered] of [
+      ['antigravity', { 'gemini-weekly': 40, '3p-weekly': 100 }, true], ['antigravity', { 'gemini-weekly': 100, '3p-weekly': 100 }, false],
+      // The week of one of its models is full, and it has others.
+      ['claudeAgent', { seven_day: 20, seven_day_opus: 100 }, true], ['claudeAgent', { seven_day: 100 }, false],
+    ] as const) {
+      expect(fault([full, ...saidOf(driver, used)]), JSON.stringify(used)).toMatchObject({ covered });
+    }
+  });
+
   it('is covered only by a plan that tidying can run on now', () => {
     expect(fault([full, codex({ auth: 'unauthenticated' })])).toMatchObject({ covered: false });
     expect(fault([full, limits('cursor-main', 20, { driver: 'cursor' })])).toMatchObject({ covered: false });
@@ -692,6 +801,22 @@ describe('the plan picked for tidying, on Health', () => {
     expect(now()).toMatchObject({ covered: true });
     at += 1000;
     expect(now()).toMatchObject({ covered: false });
+  });
+
+  it('asks the programs of the other plans what speaks against them, and goes by that from the next time on', () => {
+    let at = TEN;
+    const looked: unknown[] = [];
+    const t3 = [full, codex(), limits('resting', 10, { enabled: false })];
+    const planner = new MaintenancePlanner({
+      getCatalog: async () => ({ live: true, providers: [] }), t3Sent: () => t3, listSubscriptions: () => [], now: () => at,
+      problem: () => (looked.length ? cannot : null), look: async (...asked) => { looked.push(asked); throw new Error('made-up'); },
+    });
+    const now = () => planner.fault({ settings: picked, changes: 0 }, []);
+    expect([now(), now()]).toMatchObject([{ covered: true }, { covered: true }]);
+    at += 60_000;
+    expect(now()).toMatchObject({ covered: false });
+    // Once, for the plans that are on. Nobody is asked about plans that cannot help.
+    expect(looked).toEqual([[['claude-main', 'codex-main'], false]]);
   });
 
   it('ends by itself once the limit has reset, before T3 says so', () => {

@@ -308,7 +308,8 @@ describe('The card of a run that failed', () => {
     await d.sync.syncNow(true);
     const { id } = await cardOf(d);
     const site = (await d.board())['Put the site online'].id;
-    expect([...d.alerts].sort()).toEqual([id, site].sort());
+    // What a machine brings as it connects makes one alert.
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
     d.store.updateCardStatus(site, 'done', { resolutionNote: 'marked_done_in_inbox' });
     // An earlier version took the last words of the thread, which are the person's own here.
     d.store.db.exec(`UPDATE environment_asks SET content_json = json_remove(json_set(content_json, '$.summary', 'Run failed', '$.body', '${TASK.text}'), '$.failure')`);

@@ -45,7 +45,8 @@ export interface SideLineProps {
 export function SideLine({
   index, register, icon: Icon, lead, text, meta, metaTitle, late = false, onPress, href, end: End = href ? ArrowUpRight : undefined, clamp = true, ...data
 }: SideLineProps & { [key: `data-${string}`]: string | undefined }) {
-  const className = cn(LINE, useFingers() && 'min-h-11');
+  // What a finger needs is more than one line of text, so that stands in the middle
+  const className = cn(LINE, useFingers() && 'flex min-h-11 flex-col justify-center');
   const ref = useRef<HTMLElement | null>(null);
   useRegisterFluidHoverItem(onPress || href ? register : NOTHING, index, ref);
   const body = (
@@ -57,7 +58,7 @@ export function SideLine({
           <span title={metaTitle} className={cn('block text-[11.5px] leading-[16px]', late ? 'text-[var(--u-urgent-ink)]' : 'text-[var(--ink-tertiary)]')}>{meta}</span>
         )}
       </span>
-      {End && <End className="mt-[2px] size-3.5 shrink-0 text-[var(--ink-muted)]" strokeWidth={1.8} aria-hidden />}
+      {End && <End data-side-end="" className="mt-[2px] size-3.5 shrink-0 text-[var(--ink-muted)]" strokeWidth={1.8} aria-hidden />}
     </span>
   );
   if (href) {

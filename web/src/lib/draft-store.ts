@@ -1,5 +1,6 @@
 import { computeNativeQuestionsHash } from '@dusk/shared';
 import type { CardQuestion } from '@dusk/shared/t3-asks';
+import { groupByNow, readGroups, resolveFilter } from './groups';
 import { holdsUnstored } from './outgoing';
 import type { CommsItem, DashboardSnapshot, InboxCard } from './types';
 
@@ -241,6 +242,38 @@ export function preserveRetiredWorkspaceDrafts(previous: DashboardSnapshot, next
   }
 }
 
+const NEW_THREAD = ['new-workstream', 'modal'] as const;
+/** The text of a new thread is kept for the filter it was typed under, a group or `all`. */
+export const newThreadKey = (filter = 'all'): string => scopedDraftKey(filter === 'all' ? 'global' : filter, ...NEW_THREAD);
+/** The start of a thread that T3 has not confirmed yet. */
+export const PENDING_START_KEY = scopedDraftKey('global', 'new-workstream', 'pending-launch');
+
+/** Where the text of that start is kept. The start deletes it there once T3 has the thread. */
+function startingTextKey(): string | null {
+  try {
+    const { scope, payload } = JSON.parse(readDraftRecord(PENDING_START_KEY)?.value ?? '');
+    // The window before this one kept it in `payload`.
+    return newThreadKey(scope ?? payload?.workspace);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Takes the texts of new threads along when the filter they were typed under is another one by now. Where a text waits
+ * already, the other stays put until that one is gone. So does one of a hidden group, which is there again with its group,
+ * and one that is on its way to T3.
+ */
+export function followGroups(snapshot: DashboardSnapshot): void {
+  const [start, end] = scopedDraftKey('|', ...NEW_THREAD).split('|') as [string, string];
+  const starting = startingTextKey();
+  for (const key of collectScopedDraftKeys(start)) {
+    if (!key.endsWith(end) || key === starting) continue;
+    const filter = key.slice(start.length, -end.length);
+    if (!groupByNow(readGroups(snapshot), filter)?.hidden) moveScopedDraft(key, newThreadKey(resolveFilter(filter, snapshot)));
+  }
+}
+
 export type UploadState =
   | { status: 'uploading' }
   | { status: 'ready'; path: string }
@@ -384,12 +417,28 @@ export function hasUnsentComposerInput(): boolean {
   }
 }
 
-/** Appends a voice transcript to a card's persisted decision/reply draft if the operator already switched away. */
+const dictatedListeners = new Set<(cardId: string) => void>();
+
+/** Calls `listener` when dictated words joined the stored draft of a card, which may be open again by then. */
+export function subscribeDictatedDrafts(listener: (cardId: string) => void): () => void {
+  dictatedListeners.add(listener);
+  return () => {
+    dictatedListeners.delete(listener);
+  };
+}
+
+/**
+ * Appends dictated words to the stored draft of a card, for a composer that is closed or has moved on.
+ * Words spoken to an ask that a newer one replaced join the text for the newer one, marked as text
+ * typed for the older one is. Its choices stay.
+ */
 export function appendVoiceTranscriptToStoredCardDraft(
   cardId: string,
   askMessageId: string | null,
   transcript: string,
-  questionsHash?: string | null
+  questionsHash?: string | null,
+  /** On a paired machine's card, the hash of the words it showed when they were spoken. */
+  question?: string | null
 ): void {
   const key = `ci.draft.${cardId}`;
   const clean = transcript.trim();
@@ -402,20 +451,20 @@ export function appendVoiceTranscriptToStoredCardDraft(
       note?: string;
       reopened?: number[];
       baseQuestionsHash?: string | null;
+      question?: string;
+      askChanged?: string;
     } = {
       askMessageId: askMessageId ?? null,
       rows: {},
       note: '',
       reopened: [],
+      ...(question ? { question } : {}),
     };
     if (raw) {
       const existing = JSON.parse(raw) as typeof parsed;
-      if (existing && typeof existing === 'object') {
-        // Never let a late voice transcript from an older ask overwrite a newer ask's draft/choices.
-        if ((existing.askMessageId ?? null) !== (askMessageId ?? null)) return;
-        parsed = existing;
-      }
+      if (existing && typeof existing === 'object') parsed = existing;
     }
+    const otherAsk = (parsed.askMessageId ?? null) !== (askMessageId ?? null) || Boolean(question && parsed.question && parsed.question !== question);
     const currentNote = typeof parsed.note === 'string' ? parsed.note : '';
     const nextNote = currentNote
       ? `${currentNote}${/\s$/.test(currentNote) ? '' : ' '}${clean}`
@@ -430,13 +479,15 @@ export function appendVoiceTranscriptToStoredCardDraft(
       key,
       JSON.stringify({
         ...parsed,
-        askMessageId: askMessageId ?? null,
+        askMessageId: parsed.askMessageId ?? null,
         rows: parsed.rows ?? {},
         note: nextNote,
         reopened: Array.isArray(parsed.reopened) ? parsed.reopened : [],
         ...(preservedHash !== undefined ? { baseQuestionsHash: preservedHash } : {}),
+        ...(otherAsk ? { askChanged: parsed.askChanged ?? 'text' } : {}),
       })
     );
+    for (const listener of dictatedListeners) listener(cardId);
   } catch {
     // ignore storage errors
   }
