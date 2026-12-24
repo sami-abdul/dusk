@@ -4,8 +4,8 @@
  * The plan only points: at the words of the message that hold an ask, an answer or a default, and at the place in the
  * thread where a text stands. Code checks that they are there, cuts them out, and writes what a button says and sends.
  * Only `title`, `ask` and `about` are the plan's own words: plain text of one line, with no link, and with no number or
- * address that the thread does not hold. A reading that breaks these rules is thrown away, and the card stays as the
- * rules made it.
+ * address that the thread does not hold. What does not hold is left out, and an ask that the rules found and the plan
+ * says nothing about stays on the card in the words of the rules.
  */
 
 import type { Priority } from '../types.js';

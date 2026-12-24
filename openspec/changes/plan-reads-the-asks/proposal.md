@@ -6,9 +6,10 @@ The person has picked a plan that tidies for them. It can read such a message as
 
 ## What Changes
 
-- The picked plan reads each message in which an agent asks for something: what it is about, each thing to do on its own, the answers that fit, what happens without an answer, and until when. The card shows that.
+- The picked plan reads each conversation in which an agent asks for something, as it stands now: what it is about, each thing to do on its own, the answers that fit, what happens without an answer, and until when. The card shows that. What a later message settled waits no more.
 - Each item stands alone. What it points at, such as the text to send, the question with its options or a link, stands on the card word for word. When the thread does not hold it, the card says so, and one press asks the agent for it.
 - The plan only points at words in the thread. Code checks that they are there, cuts them out, and writes what a button says and sends. So no word, number or address can change on the way.
+- It also says what the agent has finished for the person, and how to look at it, for Workstreams.
 - An answer names the reading it was given for, and the server checks it. One that reaches a person, money or an access, or that cannot be taken back, needs one more press.
 - The rules stay. They serve until the plan has read the message, without a plan, and when a reading does not hold.
 - A time with the name of a city is read in the zone of that city.
@@ -29,4 +30,4 @@ A reading sends nothing and presses nothing.
 - `server/src/collectors/`: the message that a card came from, and the city times in `deadlines.ts`
 - `server/src/services/decisions.ts`: an offered answer, checked against the reading that the server holds
 - `web`: the card (its own change), and the preview of what an answer sends
-- `scripts/`: for a list of asks, what the rules show and what the reading shows
+- `server/src/asks/compare.ts`: for a list of asks, what the rules show and what the reading shows
