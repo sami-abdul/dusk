@@ -7,14 +7,10 @@ import {
 // The API records and the rules the server also applies come from the shared contracts.
 export {
   ONBOARDING_STEP_COUNT,
-  applyClusterOverrides,
   combinePatches,
   defaultOnboardingPreferences,
-  isMachineClusterId,
   mergePreferences,
-  normalizeClusterLabel,
   onboardingStepNumber,
-  resolveClusterOverrides,
   samePlan,
 } from '@dusk/shared';
 export type {
@@ -32,8 +28,6 @@ export type {
   QuietHoursConfig,
   ScanPreviewResult,
   TidyingPlans,
-  WorkspaceCluster,
-  WorkspaceClusterOverride,
 } from '@dusk/shared';
 
 const STEP_CRUMBS: Record<OnboardingStepId, string> = {

@@ -224,10 +224,10 @@ export function pair(t3: FakeT3, dbPath: string, { history = false, scopes = t3.
  * Dusk, paired with one T3. `own`: that is the T3 of this device, and not of another machine, so its
  * history is here to read, unless `reads` is off. `history`: it goes on reading that while the connection
  * is away. `scopes`: what the code it was paired with allows. With `dbPath` it starts again on what it had,
- * and with `asleep` it does not wait for the machine.
+ * and with `asleep` it does not wait for the machine. `kit`: the folder of the kit whose agents know lanes.
  */
 export async function startInbox(t3: FakeT3, { own = false, reads = true, history = false, dbPath = '', cli = 'missing-cli',
-  scopes = t3.session.scopes, asleep = false } = {}) {
+  scopes = t3.session.scopes, asleep = false, kit = '' } = {}) {
   if (!dbPath) {
     dbPath = path.join(folder(), 'inbox.sqlite');
     pair(t3, dbPath, { history, scopes });
@@ -251,7 +251,7 @@ esac
   const { app, store } = await createApp({ dbPath, disableTimer: true, configOverride: {
     t3EnvironmentId: own ? t3.id : 'this-device', t3DataDir: own ? data : path.join(none, 'userdata'), t3CliBin: cli,
     t3HistoryBin: reads ? reader : 'missing-reader', apiToken: null,
-    vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none, excludeThreadTitlePatterns: [],
+    vaultDir: none, wattsonDir: kit, linearEnvFile: none, planeEnvFile: none, excludeThreadTitlePatterns: [],
   } });
   let open = true;
   const close = async () => { if (open) { open = false; await app.close(); } };

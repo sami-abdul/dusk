@@ -79,6 +79,8 @@ const conversation = [
 Object.assign(FIXTURE.workspaces[0], { label: 'Work' });
 Object.assign(FIXTURE.workspaces[1], { label: 'Personal' });
 const { store, tmpRoot, baseUrl, stop } = await bootSyntheticApp();
+// A newcomer's agents know no lanes, so the reply field offers none.
+fs.rmSync(path.join(tmpRoot, 'wattson'), { recursive: true });
 const browser = await openBrowser();
 try {
   store.db.exec('DELETE FROM cards');

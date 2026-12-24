@@ -6,7 +6,7 @@ import type {
   EnvironmentDisconnected, EnvironmentPaired, EnvironmentView, LinkedEnvironment, MachineKind, ReplyFailure, SetupMap,
 } from '@dusk/shared/types';
 import { dispatchToT3Thread, type T3Dispatch } from '../actions/t3-dispatch.js';
-import { historyReadWithin, localHistoryReadable, localHistoryState } from '../adapters/t3-history.js';
+import { historyReadWithin, localHistoryReadable, localHistoryState, t3HistoryAvailable } from '../adapters/t3-history.js';
 import { t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
 import { endT3Session, listT3Links, t3SessionId } from '../adapters/t3-links.js';
 import { checkLocalHistory } from '../collectors/t3.js';
@@ -20,12 +20,13 @@ import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
 import { Connector } from './connector.js';
 import { scoped, shownAsk, whyClosed } from './linked-cards.js';
 import type { LinkedSource } from './linked-source.js';
+import { t3Health } from './machine-health.js';
 import type { ReplyIds } from './reply-ids.js';
 import { MOST_LINKS, readPeerLinks } from './rpc-client.js';
 import { EnvironmentStore } from './store.js';
 import { ThreadRead } from './thread-read.js';
 import { buildSetupMap, scanTailnet, tailnetOrigins, TAILNET_PROBE_MS, type FoundServer } from './setup-map.js';
-import { tailnetPeers } from '../adapters/tailscale.js';
+import { tailnetPeers, tailscaleAddresses, tailscaleBin } from '../adapters/tailscale.js';
 import { badCode } from './address.js';
 import { describe, directTarget, exchange, verifySession, type Target } from './transport.js';
 import { BASE_SCOPES, HostError, LOCAL_SCOPES, MACHINE_SCOPES, UnknownOutcome, environment, environmentId,
@@ -117,6 +118,13 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   sync.environmentShows = (card) => aggregate.shows(card);
   sync.environmentAlerts = () => aggregate.refused();
   sync.environmentThreadWorkspace = (key) => aggregate.workspaceOf(key);
+  /** The checks that a start or a finished setup asked for. While one runs, a T3 that is not there may still turn up. */
+  let searching = 0;
+  sync.environmentHealth = () => t3Health({
+    machines: [...hosts.values()].map((adapter) => (
+      { view: { ...adapter.publicView(), connection: connector.paired(adapter) }, downMs: adapter.downMs, tookNone: adapter.tookNone })),
+    looking: searching > 0, readsHistory: t3HistoryAvailable(config), otherProfile: t3ProfileState(config) === 'mismatch',
+  });
   aggregate.onOpened = (card) => sync.notifyCards([card]);
   aggregate.onChanged = () => publish(config.t3EnvironmentId);
 
@@ -158,27 +166,29 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     return adapter;
   }
 
-  /** The machines this device's T3 links to, as its `t3` command listed them. Null until it has. */
-  let listed: Linked[] | null = null;
+  /** The machines this device's T3 links to, as its `t3` command listed them when it was asked at `listedAt`. */
+  let listed: readonly Linked[] = [];
+  let listedAt = -Infinity;
+  /** When it was asked and could not list them here. A run that failed on the way says neither. */
+  let cannotAt = -Infinity;
   let listing: Promise<void> | undefined;
-  /** When the command may run again. */
+  /** When the command was last asked, and when it may be again. */
+  let askedAt = -Infinity;
   let nextList = -Infinity;
-  /** T3 cannot be asked through its command here, so there is nothing for setup to wait for. */
-  let cannotList = false;
   /** Every machine T3 has linked to in this run, by ID, with its name. */
   const seen = new Map<string, string>();
 
   /**
    * The machines this device's T3 links to. T3's interface lists them once this device is connected.
-   * Before that, and for a session T3 gives names alone, its `t3` command does.
+   * Before that, while it does not answer there, and for a session T3 gives names alone, its `t3` command does.
    */
   function links(): readonly Linked[] {
     const adapter = localAdapter();
     if (adapter && !adapter.host.enabled) return [];
     const streamed = adapter?.linked();
-    if (!streamed?.read) return listed ?? [];
+    if (!streamed || listedAt > streamed.at) return listed;
     return streamed.detailed ? streamed.links
-      : streamed.links.map((link) => listed?.find((l) => l.environmentId === link.environmentId) ?? link);
+      : streamed.links.map((link) => listed.find((l) => l.environmentId === link.environmentId) ?? link);
   }
 
   /** Tells each connected machine the addresses this device's T3 has for it. */
@@ -195,14 +205,18 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
    */
   function listLinks() {
     const adapter = localAdapter();
+    const since = adapter?.connectedSince ?? 0;
     const streamed = adapter?.linked();
-    if (listing || Date.now() < nextList || adapter?.host.enabled === false || (streamed?.read && streamed.detailed)) return;
+    if (listing || adapter?.host.enabled === false || (streamed?.detailed && streamed.at >= since)
+      || (Date.now() < nextList && askedAt >= since)) return;
     let pause = LIST_MS;
     nextList = Infinity;
+    askedAt = Date.now();
     listing = listT3Links(config, closing.signal).then((entries) => {
-      cannotList = !entries;
+      if (!entries) cannotAt = askedAt;
       if (!entries || closing.signal.aborted) return;
       listed = readPeerLinks(entries).flatMap((link) => readLinked(link, config.allowInsecureLan) ?? []);
+      listedAt = askedAt;
       shareLinks();
       publish(config.t3EnvironmentId);
     }).catch(() => { pause = LINKS_MS; }).finally(() => {
@@ -210,6 +224,19 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       // A press that found the links changed meanwhile has asked for the next run at once.
       nextList = Math.min(nextList, Date.now() + pause);
     });
+  }
+
+  /**
+   * Whether machines may still come to the list. Each time this device connects, only what T3 was asked since then
+   * counts: it may have been closed before, and the person may have linked a machine meanwhile. The first list ends the
+   * looking, whether T3's interface gave it or its command. Without a list, it ends only when neither can give one here.
+   */
+  function looking(): boolean {
+    const adapter = localAdapter();
+    if (adapter && !adapter.host.enabled) return false;
+    const since = adapter?.connectedSince ?? 0;
+    if (Math.max(adapter?.linked().at ?? -Infinity, listedAt) >= since) return false;
+    return cannotAt < since || Boolean(adapter?.namesLinks);
   }
 
   const connector = new Connector({
@@ -605,13 +632,12 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     const connection = adapter ? connector.paired(adapter) : await connector.here();
     // Read after that wait, so the answer holds the links that came in meanwhile.
     const own = links();
-    const known = localAdapter()?.linked().read || listed !== null;
     return buildSetupMap({
       here: { environmentId: config.t3EnvironmentId, label: connector.hereName ?? deviceName(), connection },
       machines: [...hosts.values()].map(view), linkOrder: own.map((link) => link.environmentId), links: unpaired(own),
       pressed: connector.leftovers((id) => hosts.has(id) || own.some((link) => link.environmentId === id)),
-      found, elsewhere: connector.elsewhere(), scannedAt,
-      looking: !known && !cannotList && localAdapter()?.host.enabled !== false,
+      found, elsewhere: connector.elsewhere(), scannedAt, looking: looking(),
+      tailscale: tailscaleAddresses().size > 0 && tailscaleBin() !== null,
     });
   }
 
@@ -707,14 +733,22 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
    * added. A pass that ends after the server began closing does nothing more.
    */
   async function checkPass(force: boolean) {
-    const readerMatters = localAdapter() !== undefined || (Boolean(deps.autoRegister?.()) && !disconnected());
-    // The syncs read through the same reader. While that works, a check of its own says nothing new.
-    const readLately = !force && !aggregate.isWaitingForReader && historyReadWithin(config, READER_TRUSTED_MS);
-    await Promise.all([refresh(), readerMatters && !readLately && checkReader()]);
-    if (closing.signal.aborted) return;
-    if (!readerMatters || readLately) aggregate.check();
-    if (!force) void refreshLinks();
-    await registerLocal(force);
+    if (force) searching++;
+    try {
+      const readerMatters = localAdapter() !== undefined || (Boolean(deps.autoRegister?.()) && !disconnected());
+      // The syncs read through the same reader. While that works, a check of its own says nothing new.
+      const readLately = !force && !aggregate.isWaitingForReader && historyReadWithin(config, READER_TRUSTED_MS);
+      await Promise.all([refresh(), readerMatters && !readLately && checkReader()]);
+      if (closing.signal.aborted) return;
+      if (!readerMatters || readLately) aggregate.check();
+      if (!force) void refreshLinks();
+      await registerLocal(force);
+    } finally {
+      if (force) {
+        searching--;
+        if (!closing.signal.aborted) sync.announce();
+      }
+    }
   }
   void checkPass(true).catch(() => undefined);
   asks.prune();
@@ -878,6 +912,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         return null;
       }
     },
+    /** The same as that T3 sent it last by itself, without asking. */
+    localLimitsSent: () => hosts.get(config.t3EnvironmentId)?.sentLimits ?? null,
     /** Adds this device now if this install may, such as right after setup is completed. */
     registerLocal: () => checkPass(true),
     /** The check the 15-second refresh runs for this device, which keeps to the waits between tries. */

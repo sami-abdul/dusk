@@ -94,7 +94,7 @@ for (const [where, options, threadId] of [
     });
 
     it('is not confirmed on its card with a wish that the note would leave out', async () => {
-      const { t3, confirmCard, state } = await written(options);
+      const { t3, confirmCard, state } = await written({ ...options, kit: folder() });
       expect(await confirmCard({ lane: 'max' })).toMatchObject({ status: 400, dispatchFailedBeforeDelivery: true });
       expect([t3.answers(), state()]).toEqual([[], 'pending_review']);
     });
