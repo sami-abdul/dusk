@@ -18,6 +18,7 @@ import type { T3ProviderLimits } from './provider-limits.js';
 import { RpcClient, offline, type PeerLink } from './rpc-client.js';
 import type { EnvironmentStore } from './store.js';
 import { authorization, checkedJson, describe, target, verifySession, type Target } from './transport.js';
+import { WorkList } from './work-list.js';
 import { BRAND } from '@dusk/shared/brand';
 import type { EnvironmentView, LinkedEnvironmentStatus } from '@dusk/shared/types';
 import { environmentNameSchema } from '@dusk/shared/schemas';
@@ -156,6 +157,8 @@ const LOST_MS = 10_000;
 
 export class T3HostAdapter {
   readonly manager: RouteManager;
+  /** The projects and threads of this machine, an agent's too. They stay while it is away. */
+  readonly work = new WorkList();
   /** Since when T3 has refused the pairing without a pause, as far as this run of the server saw, and when it last did. */
   private refusing: { since: number; last: number } | null = null;
   private client?: RpcClient;
@@ -614,6 +617,7 @@ export class T3HostAdapter {
       environmentId: this.host.id, target: this.address(route), session: { ...session, scopes: [...scopes] },
       accepts: (thread) => isOperatorRootThread(this.config, thread),
       held: this.held,
+      onList: (raw, first) => { if (client === this.client) this.work.take(raw, first); },
       onChange: (connected, unauthorized) => {
         if (client !== this.client || this.stopped) return;
         if (connected) this.tookNone = false;
@@ -663,6 +667,17 @@ export class T3HostAdapter {
     return this.client.providerLimits();
   }
 
+  /** Has this machine's T3 look again at how one plan stands. What it finds comes with its list of plans. */
+  async refreshPlan(instanceId: string): Promise<void> {
+    if (!this.client?.ready || !this.connected) {
+      throw new HostError(`${this.host.name} is not connected, so ${BRAND.name} cannot check now.`, 503);
+    }
+    await this.client.refreshPlan(instanceId).catch((error: unknown) => {
+      // A T3 that cannot look again on request still says by itself what changed.
+      if (!(error instanceof HostError) || error.status !== 502) throw error;
+    });
+  }
+
   /** The same as T3 sent it last by itself, without asking. */
   get sentLimits(): readonly T3ProviderLimits[] | null {
     return this.client?.ready && this.connected ? this.client.sentLimits : null;
@@ -673,7 +688,7 @@ export class T3HostAdapter {
       return (await getThreadTimelineMessagesWithMeta(this.config, id))?.messages ?? [];
     }
     if (!this.connected || !this.client) throw offline();
-    return [...inOrder((await this.client.timeline(id)).messages).messages];
+    return [...inOrder(await this.client.timeline(id))];
   }
 
   /** Whether T3 has a message that this app gave an ID. Throws when the thread cannot be read now. */

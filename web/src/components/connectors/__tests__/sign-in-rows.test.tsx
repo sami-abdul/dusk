@@ -36,7 +36,7 @@ async function open(first: ConnectorSetupService, patch: Partial<ToolsApi> = {},
   const now = { service: first };
   const api: ToolsApi = {
     getSetup: vi.fn(async () => setupOf([now.service])), runMachineCheck: vi.fn(async () => setupOf([now.service])),
-    connect: vi.fn(), revoke: vi.fn(async () => undefined), probe: vi.fn(), startOAuth: vi.fn(), ...patch,
+    connect: vi.fn(), revoke: vi.fn(async () => undefined), probe: vi.fn(), startOAuth: vi.fn(), startNewFile: vi.fn(), ...patch,
   };
   let tools!: Tools;
   const screen = await mount(() => {

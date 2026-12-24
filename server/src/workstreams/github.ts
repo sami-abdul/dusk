@@ -294,7 +294,8 @@ export async function readGitHub(config: TrackerConfig, run: Gh = gh, previous: 
   return { prs: results.flat(), partial, whole };
 }
 
-function repoOwner(workspaces: TrackerWorkspace[], repository: string) {
+/** The workspace that names a repository or its organization in the settings file. */
+export function repoOwner(workspaces: TrackerWorkspace[], repository: string) {
   const repo = normalize(repository);
   const exact = workspaces.find(w => w.githubRepos?.some(name => normalize(name) === repo));
   if (exact) return exact;
