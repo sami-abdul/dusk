@@ -556,8 +556,9 @@ export function InboxView({
   const filteredCards = useMemo(() => {
     const q = queueQuery.trim().toLowerCase();
     return statusScopedCards.filter((c) => {
-      // A linked machine's card cannot be ticked. Only its row goes: the card stays open, with the reply in it.
-      if (selectMode && c.metadata?.environment) return false;
+      // A machine that must be paired again is no ask: its card goes once it is paired. Only its row
+      // leaves the list while a person ticks others, so the card itself stays open.
+      if (selectMode && (c.metadata.environment as Source | undefined)?.signIn) return false;
       if (threadFilter && c.threadId !== threadFilter.threadId) return false;
       if (q) {
         const trackerIds = Array.isArray(c.metadata?.trackerItemIds)
@@ -570,7 +571,7 @@ export function InboxView({
           })
           .join(' ');
         const itemAsks = c.items.map((it) => it.ask).join(' ');
-        const hay = `${c.title} ${c.summary} ${c.body ?? ''} ${itemAsks} ${linkedTrackers} ${c.sender ?? ''} ${c.threadTitle ?? ''}`.toLowerCase();
+        const hay = `${c.title} ${c.summary} ${c.body ?? ''} ${itemAsks} ${linkedTrackers} ${c.sender ?? ''} ${c.threadTitle ?? ''} ${(c.metadata?.environment as Source | undefined)?.environmentName ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -923,7 +924,7 @@ export function InboxView({
             </div>
           </div>
         ) : activeCard?.metadata?.environment ? (
-          <EnvironmentCard key={activeCard.id} card={activeCard} onBack={() => setMobileDetailOpen(false)} />
+          <EnvironmentCard key={activeCard.id} card={activeCard} onBack={() => setMobileDetailOpen(false)} onSnapshot={onSnapshot} />
         ) : activeCard ? (
           <CardDetail
             key={activeCard.id}
