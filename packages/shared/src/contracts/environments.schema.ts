@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import {
   LINKED_ENVIRONMENT_STATUSES, LINK_OUT_TARGETS, MACHINE_KINDS, MACHINE_STATES, ROUTE_HEALTHS, ROUTE_KINDS, ROUTE_MODES,
+  T3_LINK_STATES,
   type EnvironmentPatch, type EnvironmentRoute, type LinkedEnvironment, type MachineConnection, type PairRequest,
-  type RouteHint, type T3Environment,
+  type RouteHint, type T3Environment, type T3Health,
 } from './environments.js';
 
 export const routeKindSchema = z.enum(ROUTE_KINDS);
@@ -69,6 +70,21 @@ export const t3EnvironmentSchema = z.object({
   switchedAt: z.number(),
   routes: z.array(environmentRouteSchema),
 }) satisfies z.ZodType<T3Environment>;
+
+/** How T3 stands, with the state of each machine and none of its addresses. */
+export const t3HealthSchema = z.object({
+  state: z.enum(T3_LINK_STATES),
+  otherProfile: z.boolean(),
+  machines: z.array(z.object({
+    id: environmentIdSchema,
+    name: environmentNameSchema,
+    kind: machineKindSchema,
+    thisDevice: z.boolean(),
+    ...machineConnectionSchema.pick({ state: true, route: true, reason: true }).shape,
+    silent: z.boolean(),
+    lastSuccessAt: z.string().nullable(),
+  })),
+}) satisfies z.ZodType<T3Health>;
 
 export const environmentPatchSchema = t3EnvironmentSchema
   .pick({ name: true, enabled: true, preferredRoute: true, linkOut: true, localFallback: true })

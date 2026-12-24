@@ -64,16 +64,16 @@ export function leftReply(thread: CommsThread, choices: readonly ComposerChoice[
 
 /**
  * What was typed for the drafts that were open here and closed elsewhere, the first of `items` that has
- * something. A draft that still waits has its own field, also when it moved to another channel, and a
- * new one in the place of an old one offers its words itself. `shownId` is the draft whose text stands
- * below anyway.
+ * something. A draft that is still `standing` has its own field, also when it moved to another channel,
+ * and a new one in the place of an old one offers its words itself. `shownId` is the draft whose text
+ * stands below anyway.
  */
 export function leftFromDrafts(
-  items: readonly CommsItem[], choices: readonly ComposerChoice[], waiting: ReadonlySet<string>, shownId: string | null
+  items: readonly CommsItem[], choices: readonly ComposerChoice[], standing: ReadonlySet<string>, shownId: string | null
 ): LeftText | null {
   const open = new Set(choices.flatMap(({ kind, item }) => (kind === 'draft' ? [typedSlotOf(item)] : [])));
   for (const item of items) {
-    const typed = waiting.has(item.id) || open.has(typedSlotOf(item)) ? null : typedForDraft(item);
+    const typed = standing.has(item.id) || open.has(typedSlotOf(item)) ? null : typedForDraft(item);
     if (typed?.text?.trim() && item.id !== shownId) return { kind: 'draft', item, text: typed.text, lockedAt: null };
     if (typed?.note?.trim()) return { kind: 'note', item, text: typed.note, lockedAt: null };
   }
