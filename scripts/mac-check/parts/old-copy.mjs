@@ -170,6 +170,8 @@ export default async function run(report, { repo, out, home, temp }) {
 
   const listed = 'Settings, Connections shows the linked machine with a Connect button';
   const connect = () => page.locator(`[data-env-connect="${studio.id}"]`);
+  /** What the page says of that machine on the map it opens with. */
+  const row = async () => (await page.locator('[data-environments-map] .env-machine', { hasText: 'Studio' }).innerText({ timeout: 10_000 })).trim().replace(/\s*\n\s*/g, ', ');
   await report.point(listed, async () => {
     await page.goto(`${BASE}/?view=settings&tab=connections`, { waitUntil: 'domcontentloaded' });
     const from = Date.now();
@@ -177,11 +179,11 @@ export default async function run(report, { repo, out, home, temp }) {
       await shot('4-connections-without-it');
       throw new Error(`After half a minute the page has no button for it. On the screen:\n${await words()}`);
     });
-    const label = (await connect().innerText()).trim();
-    const row = (await page.locator('li', { has: connect() }).last().innerText()).replace(/\s*\n\s*/g, ', ');
+    const seconds = ((Date.now() - from) / 1000).toFixed(1);
     await shot('4-connections');
+    const label = (await connect().innerText()).trim();
     check(label === 'Connect', `Its button says "${label}".\n${await words()}`);
-    return `after ${((Date.now() - from) / 1000).toFixed(1)} s: ${row}`;
+    return `after ${seconds} s: ${await row()}`;
   }, { needs: updated });
 
   const brought = 'One press brings its threads';
@@ -203,11 +205,11 @@ export default async function run(report, { repo, out, home, temp }) {
     await shot('5-connected');
     check(lacks.length === 0, `After a minute ${APP} lacks: ${lacks.join(', ')}.\nOn the screen:\n${await words()}`);
     const { name, routes } = await machine(isStudio);
-    const row = (await page.locator('li', { hasText: 'Studio' }).last().innerText()).split('\n').filter((line) => line.trim()).slice(0, 2).join(', ');
+    const says = await row();
     const card = await cardOf(theirs['three-asks']);
     await opens('6-inbox-with-both');
     check((await page.locator(`[data-card-id="${card.id}"]`).count()) > 0, `The inbox does not show "${card.title}".\n${await words()}`);
-    return `"${name}" was online after ${online.toFixed(1)} s, over ${routes.map((route) => `${route.kind} (${route.mode})`).join(', ')}, and its threads and cards were there after ${there} s. Its row says: ${row}`;
+    return `"${name}" was online after ${online.toFixed(1)} s, over ${routes.map((route) => `${route.kind} (${route.mode})`).join(', ')}, and its threads and cards were there after ${there} s. The page says: ${says}`;
   }, { needs: listed });
 
   await report.point('An answer reaches the agent there', async () => {

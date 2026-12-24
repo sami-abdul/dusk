@@ -45,6 +45,8 @@ export default async function run(report, { repo, out, home, temp }) {
   await report.point(runs, async () => {
     await installNodeFromItsSite(temp);
     await takeAway(home);
+    // T3 begins anew below, and the server reads who this Mac's T3 is when it starts.
+    fs.rmSync(path.join(home, '.t3'), { recursive: true, force: true });
     buildApp({ repo, folder, temp });
     fs.rmSync(path.join(folder, 'data'), { recursive: true, force: true });
     terminal = await Terminal.open({ log: path.join(out, 'terminal.txt'), home });

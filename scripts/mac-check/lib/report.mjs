@@ -21,6 +21,19 @@ export class Report {
     fs.mkdirSync(out, { recursive: true });
   }
 
+  /** Goes on with what a part that was stopped had reported to this folder. */
+  static goOn(out) {
+    let before = {};
+    try {
+      before = JSON.parse(fs.readFileSync(path.join(out, 'result.json'), 'utf8'));
+    } catch {
+      // It was stopped before its first point, or while it wrote.
+    }
+    const report = new Report(before.part ?? path.basename(out), out);
+    report.points = before.points ?? [];
+    return report;
+  }
+
   /**
    * Tries one point. `work` returns what was seen, as text, or throws with what was wrong. `needs`
    * names points that must have passed first.
