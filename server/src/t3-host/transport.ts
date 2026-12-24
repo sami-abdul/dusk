@@ -111,8 +111,8 @@ export async function socketUrl(to: Target, session: AuthSession, signal: AbortS
   if (result.status === 404) result = await mint('/api/auth/websocket-ticket');
   if (refused(result)) throw new AuthError();
   if (result.status !== 200) throw new HostError('Cannot open a T3 session.', 502);
+  // T3 made it a moment ago. When it ends is told by that machine's clock, which can be far from this one's.
   const issued = ticket.parse(result.data);
-  if (!(Date.parse(issued.expiresAt) > Date.now())) throw new AuthError();
   const url = new URL('/ws', to.origin);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
   url.searchParams.set('wsTicket', issued.ticket);

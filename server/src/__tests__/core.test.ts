@@ -1727,8 +1727,13 @@ Summary intro paragraph for the weekly call.
   it('reuses a warm VoiceService worker across dictations, recovers after crash, and shuts down on idle', async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-voice-test-'));
     const mockWorker = path.join(tmpRoot, 'mock-worker.mjs');
-    const mockFfmpeg = path.join(tmpRoot, 'mock-ffmpeg.sh');
+    const venv = path.join(tmpRoot, 'voice', '.venv');
     try {
+      for (const name of ['av', 'ctranslate2', 'faster_whisper', 'numpy', 'onnxruntime']) {
+        fs.mkdirSync(path.join(venv, 'lib', 'python3', 'site-packages', name), { recursive: true });
+      }
+      fs.mkdirSync(path.join(venv, 'bin'));
+      fs.symlinkSync(process.execPath, path.join(venv, 'bin', 'python'));
       // Mock worker implementing the exact --worker JSON-lines protocol using Node (fast, zero Whisper download)
       fs.writeFileSync(
         mockWorker,
@@ -1742,34 +1747,19 @@ rl.on('line', (line) => {
     console.log(JSON.stringify({ shutdown: true }));
     process.exit(0);
   }
+  if (req.audio_path.endsWith('.ogg')) {
+    // A recording it cannot read, and it takes a while to say so.
+    setTimeout(() => console.log(JSON.stringify({ id: req.id, error: 'Invalid data found' })), 300);
+    return;
+  }
   count++;
   console.log(JSON.stringify({ id: req.id, text: 'hello #' + count + ' pid=' + process.pid, duration_seconds: 1.2, model: 'mock-base' }));
 });
 `
       );
-      // Mock ffmpeg writes a minimal WAV header, or fails when given an 'ogg' input to test ffmpeg error recovery
-      fs.writeFileSync(
-        mockFfmpeg,
-        `#!/bin/sh
-out=""
-for arg in "$@"; do
-  case "$arg" in
-    *.ogg)
-      sleep 0.3
-      exit 1
-      ;;
-  esac
-  out="$arg"
-done
-printf "RIFF0000WAVE" > "$out"
-`,
-        { mode: 0o700 }
-      );
 
       const voice = new VoiceService(tmpRoot, {
-        pythonBin: process.execPath,
         scriptPath: mockWorker,
-        ffmpegBin: mockFfmpeg,
         idleShutdownMs: 250,
         readyTimeoutMs: 5000,
         jobTimeoutMs: 5000,
@@ -1786,11 +1776,11 @@ printf "RIFF0000WAVE" > "$out"
       const second = await voice.transcribeBuffer(Buffer.alloc(256, 1), 'wav');
       expect(second.text).toBe(first.text.replace('#1', '#2'));
 
-      // A failing ffmpeg job spanning beyond idleShutdownMs must re-arm idle shutdown instead of leaking the warm worker
-      await expect(voice.transcribeBuffer(Buffer.alloc(256, 2), 'ogg')).rejects.toThrow();
+      // A failing job spanning beyond idleShutdownMs must re-arm idle shutdown instead of leaking the warm worker
+      await expect(voice.transcribeBuffer(Buffer.alloc(256, 2), 'ogg')).rejects.toThrow('Invalid data found');
       expect(voice.getStatus().warm).toBe(true);
 
-      // After idleShutdownMs elapses following the failed ffmpeg job, worker still shuts down cleanly
+      // After idleShutdownMs elapses following the failed job, worker still shuts down cleanly
       await new Promise((r) => setTimeout(r, 400));
       expect(voice.getStatus().warm).toBe(false);
 

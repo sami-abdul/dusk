@@ -43,7 +43,7 @@ export type Descriptor = z.infer<typeof descriptor>;
 const token = z.string().min(1).max(16384).regex(/^[!-~]+$/);
 export const authSession = z.object({ token, expiresAt: z.number(), scopes: z.array(z.string()) });
 export type AuthSession = z.infer<typeof authSession>;
-export const ticket = z.object({ ticket: token, expiresAt: z.string().datetime() });
+export const ticket = z.object({ ticket: token });
 export const dispatchPayload = z.object({
   environmentId, threadId, text: z.string().trim().min(1).max(64000),
   requestId: z.string().uuid(), confirmed: z.literal(true),

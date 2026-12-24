@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { Socket } from 'node:net';
 import WebSocket from 'ws';
 import { z } from 'zod';
 import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js';
@@ -38,11 +39,14 @@ const shell = z.object({
 });
 // What a thread row says when it cannot be read as a whole: which thread it is, and whether it has left.
 const rowPart = z.object({ id: threadId, archivedAt: z.unknown(), settledAt: z.unknown(), deletedAt: z.unknown() });
+// What T3 says of itself. A newer T3 may say more, or say it in another way. What cannot be read is left
+// out, as T3's own client does, since the same connection brings the threads.
 const config = z.object({
-  environment: z.object({ environmentId: z.string() }).optional(),
-  providers: z.array(z.unknown()),
-  directEndpoints: z.array(z.object({ kind: z.enum(['lan', 'tailnet']), httpBaseUrl: z.string() })).optional(),
-});
+  environment: z.object({ environmentId: z.string() }).optional().catch(undefined),
+  providers: z.array(z.unknown()).optional().catch(undefined),
+  directEndpoints: z.array(z.unknown()).optional().catch(undefined),
+}).catch({});
+const endpoint = z.object({ kind: z.enum(['lan', 'tailnet']), httpBaseUrl: z.string() });
 const detail = z.object({
   kind: z.string(), projection: projection.optional(), snapshotSequence: sequence,
   event: z.object({ type: z.string(), payload: z.unknown() }).optional(), sequence,
@@ -50,6 +54,21 @@ const detail = z.object({
 /** T3 cannot be asked now, so nothing was read or sent. */
 export const offline = () => new HostError('T3 is not answering right now.', 503);
 const READ_AGAIN_MS = [5_000, 15_000];
+// T3 leaves these out of its list: agent-made threads that are idle, and settled ones but the newest.
+// The inbox shows neither, and after months of work they are most of the list.
+const SHORT_LIST = { omitIdleSubagents: true, omitOlderSettled: true };
+/** How many heartbeats in a row may bring nothing of a first list before it is given up. About a minute. */
+const QUIET_BEATS = 5;
+/** Answers to heartbeats, and what a relay sends of its own to keep a line open, bring less than this in one beat. */
+const PONG_BYTES = 100;
+/** How long a request waits for an answer. */
+const ANSWER_MS = 8_000;
+/**
+ * How many times that long a request may wait on a slow line, while the line brings something: its answer can
+ * be behind others. Nobody waits on the screen for the read of an idle thread.
+ */
+const SLOW_WAITS = 4;
+const IDLE_READ_WAITS = 15;
 /** How long a part of a thread may take on a slow line, and how large it may be. T3 ends one at about 2 MB. */
 const PART_MS = 60_000;
 const PART_BYTES = 8 * 1024 * 1024;
@@ -95,11 +114,19 @@ export class RpcClient {
   private controller?: AbortController;
   private retry?: NodeJS.Timeout;
   private heartbeat?: NodeJS.Timeout;
-  private startup?: NodeJS.Timeout;
   private attempt = 0;
   private stopped = true;
   private seq = 0;
   private pong = true;
+  /** The connection's raw line. It counts what has arrived, also of a message that is not complete yet. */
+  private line?: Socket;
+  /** How much had arrived at the last heartbeat, and whether that was more than an answer to the one before. */
+  private counted = 0;
+  private moving = false;
+  /** How many heartbeats in a row it was not. */
+  private quiet = 0;
+  /** How much had arrived with the last whole message. What came since is of one that is still on its way. */
+  private told = 0;
   private shellReady = false;
   private configReady = false;
   private streams = new Map<string, (raw: unknown) => void>();
@@ -115,9 +142,21 @@ export class RpcClient {
   private linkListRefused = false;
 
   constructor(private readonly options: Options) {}
-  get ready() { return this.shellReady && this.configReady && this.socket?.readyState === WebSocket.OPEN; }
+  get ready() { return this.shellReady && this.configReady && this.open; }
+  get open() { return this.socket?.readyState === WebSocket.OPEN; }
   /** Whether the session may write messages. A person can pair with a code that only reads. */
   get canReply() { return this.options.session.scopes.includes('orchestration:operate'); }
+  /** How many bytes this connection has brought so far. */
+  get heard() { return this.line?.bytesRead ?? 0; }
+  /** T3 took the connection, and its first list is not here yet. */
+  get loading() { return this.open && !this.ready; }
+  /**
+   * Some of that list came in the last seconds. What T3 sends ahead of it, such as its settings, comes at
+   * once and whole, also when the list never does.
+   */
+  get arriving() {
+    return this.loading && this.heard - this.told > PONG_BYTES && (this.moving || this.heard - this.counted > PONG_BYTES);
+  }
 
   start() {
     if (!this.stopped) return;
@@ -135,9 +174,8 @@ export class RpcClient {
     this.controller?.abort();
     this.controller = undefined;
     clearInterval(this.heartbeat);
-    clearTimeout(this.startup);
     const old = this.socket;
-    this.socket = undefined;
+    this.socket = this.line = undefined;
     old?.terminate();
     this.shellReady = this.configReady = false;
     this.streams.clear();
@@ -171,21 +209,31 @@ export class RpcClient {
       const lost = () => { if (socket === this.socket) this.disconnected(); };
       socket.on('error', lost);
       socket.on('close', lost);
+      socket.on('upgrade', (response) => { if (socket === this.socket) this.line = response.socket; });
       socket.on('open', () => {
         if (socket !== this.socket) return;
-        this.startup = setTimeout(lost, 12000).unref();
+        this.counted = this.told = this.heard;
+        this.moving = false;
+        this.quiet = 0;
         this.pong = true;
         this.heartbeat = setInterval(() => {
-          if (!this.pong) return lost();
+          // A list is one message, and it can take minutes. Nothing else gets through before all of it
+          // is here, not even the answer to a Ping. So what the line brings says whether T3 is there.
+          const arrived = this.heard - this.counted;
+          this.counted += arrived;
+          this.moving = arrived > PONG_BYTES;
+          this.quiet = this.moving ? 0 : this.quiet + 1;
+          if (this.ready ? !this.pong && !this.moving : this.quiet >= QUIET_BEATS) return lost();
           this.pong = false;
           this.send({ _tag: 'Ping' });
         }, heartbeatMs).unref();
-        this.subscribe('orchestration.subscribeShell', {}, (data) => this.shell(data));
+        this.subscribe('orchestration.subscribeShell', SHORT_LIST, (data) => this.shell(data));
         this.subscribe('subscribeServerConfig', { omitKeybindings: true, workspaceSnapshotsOnDemand: true },
           (data) => this.catalog(data));
       });
       socket.on('message', (data) => {
         if (socket !== this.socket) return;
+        this.told = this.heard;
         try { this.receive(envelope.parse(JSON.parse(data.toString()))); }
         catch { lost(); }
       });
@@ -217,7 +265,6 @@ export class RpcClient {
       for (const value of frame.values ?? []) this.streams.get(id)?.(value);
       this.send({ _tag: 'Ack', requestId: id });
       if (!wasReady && this.ready) {
-        clearTimeout(this.startup);
         this.attempt = 0;
         this.options.onChange(true);
       }
@@ -236,15 +283,24 @@ export class RpcClient {
     }
   }
 
-  private call(tag: string, payload: object, { interrupt = true } = {}): Promise<unknown> {
+  /** Asks T3 for one thing. With `waits`, up to that many times the usual wait, while the line brings something. */
+  private call(tag: string, payload: object, { interrupt = true, waits = 1 } = {}): Promise<unknown> {
     if (!this.ready) return Promise.reject(offline());
     const id = String(++this.seq);
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      let heard = this.heard;
+      const late = () => {
+        const more = this.heard - heard;
+        if (--waits > 0 && more > PONG_BYTES) {
+          heard += more;
+          timer = setTimeout(late, ANSWER_MS).unref();
+          return;
+        }
         this.requests.delete(id);
         if (interrupt) this.send({ _tag: 'Interrupt', requestId: id, interruptors: [] });
         reject(offline());
-      }, 8000).unref();
+      };
+      let timer = setTimeout(late, ANSWER_MS).unref();
       this.requests.set(id, {
         resolve: (v) => { clearTimeout(timer); resolve(v); },
         reject: (e) => { clearTimeout(timer); reject(e); },
@@ -254,16 +310,15 @@ export class RpcClient {
   }
 
   private catalog(raw: unknown) {
-    const event = z.object({ type: z.string(), config: z.unknown(), payload: z.unknown() }).parse(raw);
-    if (event.type !== 'snapshot' && event.type !== 'providerStatuses') return;
-    const data = config.parse(event.type === 'snapshot' ? event.config : event.payload);
-    if (data.environment && data.environment.environmentId !== this.options.environmentId) throw offline();
+    const event = z.object({ type: z.string(), config: z.unknown(), payload: z.unknown() }).safeParse(raw).data;
+    if (event?.type !== 'snapshot' && event?.type !== 'providerStatuses') return;
+    const { environment, providers, directEndpoints } = config.parse(event.type === 'snapshot' ? event.config : event.payload);
+    if (environment && environment.environmentId !== this.options.environmentId) throw offline();
     if (event.type === 'snapshot') this.configReady = true;
-    this.options.onEvent({ type: 'catalog', providers: data.providers.flatMap((p) => {
-      const parsed = provider.safeParse(p);
-      return parsed.success ? [parsed.data] : [];
-    }) });
-    if (data.directEndpoints) this.options.onDiscovery?.(data.directEndpoints);
+    const known = providers?.flatMap((p) => provider.safeParse(p).data ?? []);
+    // A list of which nothing can be read says nothing, so the providers known before stay.
+    if (known && (known.length || !providers?.length)) this.options.onEvent({ type: 'catalog', providers: known });
+    if (directEndpoints) this.options.onDiscovery?.(directEndpoints.flatMap((e) => endpoint.safeParse(e).data ?? []));
   }
 
   /**
@@ -399,7 +454,7 @@ export class RpcClient {
       this.reading.set(id, row);
       this.hydration.delete(id);
       const current = () => this.reading.get(id) === row && !this.outdated.has(id) && !this.hydration.has(id) && !this.watching.has(id);
-      void this.timeline(id).then((data) => {
+      void this.timeline(id, IDLE_READ_WAITS).then((data) => {
         if (!current()) return;
         this.options.onEvent({ type: 'projection', threadId: id, projection: data });
         // Only now: a read the inbox could not take counts as a failed try too, so the tries still end.
@@ -463,8 +518,9 @@ export class RpcClient {
   }
 
   async check() {
-    const info = z.object({ environment: z.object({ environmentId: z.string() }) }).parse(await this.call('server.getConfig', {}));
-    if (info.environment.environmentId !== this.options.environmentId) throw offline();
+    // As on the connection itself, a T3 that names itself in a way not known here still answered.
+    const { environment } = config.parse(await this.call('server.getConfig', {}));
+    if (environment && environment.environmentId !== this.options.environmentId) throw offline();
     return this.canReply;
   }
 
@@ -497,18 +553,18 @@ export class RpcClient {
     return readPeerLinks(z.object({ links: z.array(z.unknown()) }).parse(raw).links);
   }
 
-  async timeline(id: string) {
+  async timeline(id: string, waits = SLOW_WAITS) {
     return projection.parse(await this.call('orchestration.getThreadProjection', {
       threadId: threadId.parse(id), fields: ['messages', 'runtimeRequests', 'runs'],
       acceptPrunedOffWindowMessages: true, omitCheckpointFiles: true,
-    }));
+    }, { waits }));
   }
 
   /** The newest messages of a thread, with no gap between them. `timeline` has older ones too, but not all of them. */
   async newest(id: string) {
     return projection.parse(await this.call('orchestration.getThreadProjection', {
       threadId: threadId.parse(id), fields: ['messages', 'runtimeRequests', 'runs'], omitCheckpointFiles: true,
-    }));
+    }, { waits: SLOW_WAITS }));
   }
 
   /** The part of a thread before the place `cursor` names, or with `null` its newest part. */
@@ -540,7 +596,7 @@ export class RpcClient {
         type: 'message.dispatch', commandId: data.requestId, messageId, threadId: data.threadId,
         text: data.text, attachments: [], createdBy: 'user', creationSource: 'web',
         dispatchMode: { type: busy ? 'queue_after_active' : 'start_immediately' },
-      }, { interrupt: false }));
+      }, { interrupt: false, waits: SLOW_WAITS }));
       return { messageId, sequence: result.sequence };
     } catch (error) {
       if (error instanceof HostError && error.status === 502) throw error;

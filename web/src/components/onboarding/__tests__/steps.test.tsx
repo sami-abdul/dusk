@@ -6,8 +6,9 @@ import type { ConnectorSetupResponse, ConnectorSetupService } from '@dusk/shared
 import { ToolList } from '../../connectors/ToolRow';
 import { ToolScan } from '../../connectors/ToolScan';
 import type { Tools, ToolsApi } from '../../connectors/useTools';
+import { whatsappPlace } from '../../connectors/whatsapp-slot';
 import { WhatsAppSetupRow } from '../../whatsapp/WhatsAppSetupRow';
-import { ConnectorsStep, PREVIEW_TEXT, whatsappPlace } from '../ConnectorsStep';
+import { ConnectorsStep, PREVIEW_TEXT } from '../ConnectorsStep';
 import { flowReducer, initialFlowState, type FlowState } from '../flow-state';
 import { ImportPreviewStep } from '../ImportPreviewStep';
 import { idleScan, type ScanState } from '../import-plan';
@@ -493,7 +494,7 @@ describe('screen 5: connectors', () => {
     const scanned = setupOf([github(), ...services.filter((s) => s.id !== 'github')]);
     const api: ToolsApi = {
       getSetup: vi.fn(async () => setupOf(services, patch)), runMachineCheck: vi.fn(async () => scanned),
-      connect: vi.fn(), revoke: vi.fn(), startOAuth: vi.fn(),
+      connect: vi.fn(), revoke: vi.fn(), probe: vi.fn(), startOAuth: vi.fn(),
     };
     const onContinue = vi.fn();
     const screen = await mount(() => ConnectorsStep({ mode, touch: false, onContinue, onBack: vi.fn(), api }));

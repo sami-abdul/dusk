@@ -122,7 +122,7 @@ Every listed tool SHALL be in exactly one state, with its own words and one main
 
 #### Scenario: Only an agent uses it
 - **WHEN** Linear is in the settings of Claude Code and Dusk has no way in
-- **THEN** Linear's row says that Claude Code uses it and that Dusk needs a key of its own
+- **THEN** Linear's row says that Claude Code uses it and that Dusk needs a sign-in or a key of its own
 
 #### Scenario: Connected in place
 - **WHEN** the person connects a tool in the middle of the list
@@ -166,6 +166,96 @@ Connecting a tool SHALL start a read of it at once. Until a read that began afte
 #### Scenario: A read from before the connect
 - **WHEN** a pass that began before the connect ends after it
 - **THEN** the row still says that Dusk is reading
+
+### Requirement: Tools in Settings
+Settings, Connectors SHALL show the list of the tools step: the same scan, rows, states, logos and words. A connected tool whose items go to a workspace the person can choose SHALL say which workspace shows them, and SHALL let the person pick one. A tool whose issues go to a workspace by their team or project, such as Linear and Plane, SHALL offer no such choice. What an account already brought SHALL move with the choice. A chosen workspace that was removed since SHALL count no more, as if it had not been chosen. When the last check or read of an account failed, its row SHALL say so and offer to check it again. The page SHALL offer nothing that Dusk does not use. What an older version stored that nothing reads SHALL be listed apart from the tools, only so that the person can remove it, and nothing SHALL ask for a new sign-in to it. A suggestion in the inbox SHALL name only a tool that can be connected on this computer, and SHALL open the page at that tool.
+
+#### Scenario: Opened from a suggestion
+- **WHEN** a card mentions Jira, Jira is not connected, and the person presses the suggestion
+- **THEN** the page opens at Jira's row with the way to connect it open
+
+#### Scenario: Where messages go
+- **WHEN** Slack is connected, no workspace was chosen for it, and there are two workspaces
+- **THEN** its row names the workspace that takes what no other one claims, and lets the person pick the other
+
+#### Scenario: Where pull requests go
+- **WHEN** GitHub is connected and no workspace was chosen for it
+- **THEN** its row says that they show in the workspace that fits
+
+#### Scenario: A choice that could not be saved
+- **WHEN** the person picks a workspace and Dusk does not store it
+- **THEN** the row says so and shows the workspace that still counts
+
+#### Scenario: Several choices in a row
+- **WHEN** the person picks one workspace and then another before the first one is stored
+- **THEN** the row shows the last one, and the last one is what counts
+
+#### Scenario: Another workspace for what is already there
+- **WHEN** GitHub brought two review requests to one workspace and the person picks another one for it
+- **THEN** both cards move there with one read of GitHub that starts at once, not with the next timed one
+
+#### Scenario: Another workspace for messages
+- **WHEN** Slack brought messages to one workspace and the person picks another one for it
+- **THEN** every message and card of that account moves there at once, also those a new read does not bring, and what was answered or settled stays so
+
+#### Scenario: Messages that could not move
+- **WHEN** the choice is stored and the messages cannot move at that moment
+- **THEN** the row shows the new workspace, the messages move there with the next read, and what was answered or settled stays so
+
+#### Scenario: A reply that is typed and not sent
+- **WHEN** the person typed a reply to a Slack message, did not send it, and another workspace is picked for Slack, on this page or on another device
+- **THEN** the reply still stands in the field of that message
+
+#### Scenario: Several workspaces chosen on an older version
+- **WHEN** an account goes to two workspaces and a hidden one
+- **THEN** the row names the two, counts the hidden one without naming it, and keeps them until the person picks another
+
+#### Scenario: The chosen workspace is removed
+- **WHEN** the workspace chosen for Slack is taken out of Dusk's settings file and Dusk starts again
+- **THEN** every message and card of Slack goes to the workspace that takes what no other one claims and stays there, the row names that one, and what was answered or settled stays so
+
+#### Scenario: Last check failed
+- **WHEN** Slack did not answer the last check and the person presses "Check again"
+- **THEN** the row says so no more when Slack answers, or says that it still does not answer
+
+#### Scenario: Last read failed
+- **WHEN** GitHub could not be read and the person presses "Check again"
+- **THEN** Dusk asks GitHub, and reads it again at once when it answers
+
+#### Scenario: A read that works after a failed check
+- **WHEN** the last check of an account failed and a later read of it works
+- **THEN** the row says no more that the check failed, with no press and no reload
+
+#### Scenario: WhatsApp without a Mac
+- **WHEN** Dusk runs on a computer that is not a Mac
+- **THEN** the page has no row for WhatsApp, and says in one line to run Dusk on the Mac where the person uses it
+
+#### Scenario: An account Dusk does not read
+- **WHEN** an older version stored a Gmail account
+- **THEN** the page names it apart from the tools, says that Dusk does not read it, and removes it on a press
+
+#### Scenario: Its sign-in runs out
+- **WHEN** the sign-in of that Gmail account runs out, or an older version asked for a new one
+- **THEN** no card and no alert asks the person to sign in to Gmail
+
+#### Scenario: Servers added on an older version
+- **WHEN** the person added or imported a server on an older version
+- **THEN** the page names it, says that Dusk does not read it, and removes it on a press
+
+### Requirement: No Connection Without an Account
+A tool SHALL show as connected only with an account, a key or a sign-in that Dusk can read with. A sign-in that needs an OAuth client ID of this install SHALL be refused when there is none, with the name of the setting that is missing. The refusal SHALL store nothing, and an account connected before SHALL stay connected. An account that an older version made up for such a tool SHALL be removed when Dusk starts, and the tool SHALL show as not connected.
+
+#### Scenario: Sign-in without a client ID
+- **WHEN** a sign-in to Slack starts on an install without its client ID, and Slack is connected with a key
+- **THEN** the answer names the missing setting, Slack stays connected with that key, and its cards stay
+
+#### Scenario: An account an older version made up
+- **WHEN** Dusk starts and an older version stored a made-up account for Slack and one for Linear, whose key is in `linear.env`
+- **THEN** both accounts are gone, Slack shows as not connected, Linear shows as connected with that file, and the cards and chosen workspaces are as they were
+
+#### Scenario: The saved keys cannot be opened
+- **WHEN** Dusk starts with such an account and the file with the key to the saved sign-ins is missing
+- **THEN** Dusk starts, and the made-up account is gone
 
 ### Requirement: Real Logo for Every Tool and Plan
 Every tool in the catalog, WhatsApp, and every plan provider Dusk knows SHALL be drawn with the company's own mark wherever it is drawn, readable in light and dark. The source and terms of each mark SHALL be recorded in one file next to them. A test SHALL fail when a tool in the catalog or a plan Dusk knows falls back to letters. The list where a person picks a plan and a model SHALL name each plan in full next to its mark, and SHALL say in words when a plan cannot serve.

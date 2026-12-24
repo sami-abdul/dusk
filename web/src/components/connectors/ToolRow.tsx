@@ -4,7 +4,7 @@ import type { ConnectorSetupService } from '@dusk/shared';
 import '../onboarding/onboarding.css';
 import { ConnectPanel } from './ConnectPanel';
 import { ToolLogo } from '../logos/Logo';
-import { disconnectWords, panelMethods, toolWords, type ToolWords } from './tool-words';
+import { disconnectWords, panelMethods, signsInAtOnce, toolWords, type ToolWords } from './tool-words';
 import './tool-rows.css';
 import type { ToolRowState, Tools } from './useTools';
 
@@ -50,36 +50,52 @@ export function ToolRow({
 
 /** A tool of the catalog in its row, with everything that can be done with it there. */
 export function ServiceRow({
-  service, row, place, tools,
+  service, row, place, tools, children,
 }: {
   service: ConnectorSetupService;
   row: ToolRowState;
   /** Where Dusk runs, from `computerWords`. */
   place: string;
-  tools: Pick<Tools, 'connect' | 'signIn' | 'disconnect' | 'toggle' | 'ask' | 'type'>;
+  tools: Pick<Tools, 'connect' | 'signIn' | 'signedIn' | 'disconnect' | 'check' | 'toggle' | 'ask' | 'type' | 'replay'>;
+  /** What a page adds under the lines of a connected tool. */
+  children?: ReactNode;
 }) {
-  const { id, name, intake } = service;
+  const { id, name, intake, leftover } = service;
   const words = toolWords(service, place);
   const connected = words.state === 'connected';
-  const panelOpen = row.open && !connected;
-  const asking = row.asking && connected;
+  // An account whose sign-in stopped working can be dropped too.
+  const canLeave = connected || words.state === 'sign_in_again';
+  const asking = row.asking && canLeave;
+  const atOnce = signsInAtOnce(service) && !tools.replay;
+  const panelOpen = (row.open || atOnce) && !connected && !asking;
   const panelId = `tool-panel-${id}`;
   const questionId = `tool-question-${id}`;
 
   const rowRef = useRef<HTMLLIElement>(null);
-  /** The button that opens the panel, and the quiet Disconnect. Closing either gives the keyboard back to it. */
+  /** The button that opens the panel, and the quiet Disconnect. What each opened gives the keyboard back to it. */
   const openerRef = useRef<HTMLButtonElement>(null);
+  const leaveRef = useRef<HTMLButtonElement>(null);
   const keepRef = useRef<HTMLButtonElement>(null);
   const asked = useRef(false);
+  const hadPanel = useRef(false);
+  /** When the button that was pressed is gone, and the keyboard with it, the row itself takes it. */
+  const takeKeyboard = () => {
+    const li = rowRef.current;
+    if (li && li.ownerDocument.activeElement === li.ownerDocument.body) li.focus({ preventScroll: true });
+  };
   useEffect(() => {
-    // The button that was pressed is gone from the row, so the row itself takes the keyboard.
-    if (row.landed) rowRef.current?.focus({ preventScroll: true });
+    if (row.landed) takeKeyboard();
   }, [row.landed]);
   useEffect(() => {
+    // The list can say that the tool is connected before the panel does, and the panel goes with its button.
+    if (hadPanel.current && connected) takeKeyboard();
+    hadPanel.current = panelOpen;
+  }, [connected, panelOpen]);
+  useEffect(() => {
     if (asking) keepRef.current?.focus();
-    else if (asked.current && connected) openerRef.current?.focus();
+    else if (asked.current && canLeave) leaveRef.current?.focus();
     asked.current = asking;
-  }, [asking, connected]);
+  }, [asking, canLeave]);
 
   const press = () => {
     const what = words.main?.press;
@@ -90,7 +106,7 @@ export function ServiceRow({
   };
   // Escape closes what is open in this row, and nothing behind it.
   const onKeyDown = (event: KeyboardEvent<HTMLLIElement>) => {
-    if (event.key !== 'Escape' || (!panelOpen && !asking)) return;
+    if (event.key !== 'Escape' || ((atOnce || !panelOpen) && !asking)) return;
     event.preventDefault();
     event.stopPropagation();
     if (asking) return row.busy ? undefined : tools.ask(null);
@@ -99,19 +115,19 @@ export function ServiceRow({
   };
 
   const opensPanel = words.main?.press.kind === 'open';
+  const left = leftover ?? (connected ? null : row.note);
   const waiting = row.signInUrl !== null && !connected;
   const working = row.busy && !panelOpen;
   // An answer that says it is disconnected can come before the Disconnect pressed here is done.
   const workingText = row.asking ? 'Disconnecting…' : words.main?.press.kind === 'sign_in' ? 'Opening…' : 'Connecting…';
-  const action = connected ? (
-    !asking && (
-      <button ref={openerRef} type="button" className="onb-link" data-onb-disconnect={id} aria-label={`Disconnect ${name}`} aria-disabled={row.busy || undefined} onClick={() => !row.busy && tools.ask(id)}>
-        {row.busy ? 'Disconnecting…' : 'Disconnect'}
-      </button>
-    )
-  ) : (
-    words.main && (
-      <>
+  const action = !asking && (
+    <>
+      {connected && (service.status === 'error' || intake?.state === 'failed') && (
+        <button type="button" className="onb-btn" data-size="xs" data-onb-check-tool={id} aria-label={`Check ${name} again`} aria-disabled={row.busy || undefined} onClick={() => void tools.check(service)}>
+          {row.busy ? 'Checking…' : 'Check again'}
+        </button>
+      )}
+      {words.main && !atOnce && (
         <button
           ref={opensPanel ? openerRef : undefined}
           type="button"
@@ -127,22 +143,27 @@ export function ServiceRow({
         >
           {opensPanel && row.open ? 'Close' : !working ? words.main.text : workingText}
         </button>
-        {words.other && (
-          <button
-            ref={opensPanel ? undefined : openerRef}
-            type="button"
-            className="onb-link tool-other"
-            data-onb-other={id}
-            aria-label={row.open ? `Close ${name}` : `${words.other}: ${name}`}
-            aria-expanded={row.open}
-            aria-controls={panelId}
-            onClick={() => tools.toggle(id)}
-          >
-            {row.open ? 'Close' : words.other}
-          </button>
-        )}
-      </>
-    )
+      )}
+      {words.other && (
+        <button
+          ref={opensPanel ? undefined : openerRef}
+          type="button"
+          className="onb-link tool-other"
+          data-onb-other={id}
+          aria-label={row.open ? `Close ${name}` : `${words.other}: ${name}`}
+          aria-expanded={row.open}
+          aria-controls={panelId}
+          onClick={() => tools.toggle(id)}
+        >
+          {row.open ? 'Close' : words.other}
+        </button>
+      )}
+      {canLeave && (
+        <button ref={leaveRef} type="button" className="onb-link" data-onb-disconnect={id} aria-label={`Disconnect ${name}`} aria-disabled={row.busy || undefined} onClick={() => !row.busy && tools.ask(id)}>
+          Disconnect
+        </button>
+      )}
+    </>
   );
 
   return (
@@ -187,7 +208,13 @@ export function ServiceRow({
               error={row.error}
               onConnect={(request) => void tools.connect(service, request)}
               onSignIn={() => void tools.signIn(service)}
+              onSignedIn={() => void tools.signedIn()}
             />
+          )}
+          {left && (
+            <p className="onb-status tool-left" role="status" data-onb-left={id}>
+              {left}
+            </p>
           )}
           {row.error && !panelOpen && (
             <p className="onb-status tool-error" data-tone="warn" role="alert" data-onb-connect-error>
@@ -204,39 +231,61 @@ export function ServiceRow({
         </span>
       )}
       {words.note && <span className="tool-note">{words.note}</span>}
+      {connected && children}
     </ToolRow>
   );
 }
 
-/** Every tool in one list. `slot` places a row that another part of Dusk draws, such as WhatsApp's. */
+/**
+ * Every tool in one list. `slot` places a row that another part of Dusk draws, such as WhatsApp's.
+ * `more` adds something to the row of a connected tool.
+ */
 export function ToolList({
-  tools, place, slot,
+  tools, place, slot, more,
 }: {
   tools: Tools;
   place: string;
   slot?: { before: string | null; node: ReactNode };
+  more?: (service: ConnectorSetupService) => ReactNode;
 }) {
-  const { services } = tools;
-  if (!services) {
-    return (
-      <ul className="onb-svc-list" aria-busy="true" aria-label="Loading your tools" data-onb-tools-loading>
-        {[0, 1, 2, 3, 4, 5].map((n) => (
-          <li key={n} className="onb-svc tool-blank" aria-hidden="true">
-            <span className="onb-skeleton" />
-            <span className="onb-skeleton" />
-          </li>
-        ))}
-      </ul>
-    );
-  }
-  const rows = services.map((service) => <ServiceRow key={service.id} service={service} row={tools.row(service.id)} place={place} tools={tools} />);
-  if (slot) {
-    const at = services.findIndex((s) => s.id === slot.before);
+  const { services, loadError } = tools;
+  const rows = services?.map((service) => (
+    <ServiceRow key={service.id} service={service} row={tools.row(service.id)} place={place} tools={tools}>
+      {more?.(service)}
+    </ServiceRow>
+  ));
+  if (rows && slot) {
+    const at = services!.findIndex((s) => s.id === slot.before);
     rows.splice(at < 0 ? rows.length : at, 0, <Fragment key="slot">{slot.node}</Fragment>);
   }
   return (
-    <ul className="onb-svc-list" aria-label="Your tools">
-      {rows}
-    </ul>
+    <>
+      {loadError && (
+        <div className="tools-lost" role="alert" data-onb-connectors-error>
+          <p className="onb-status" data-tone="warn">
+            {loadError}
+          </p>
+          <button type="button" className="onb-btn" data-size="xs" onClick={() => void tools.start()}>
+            Try again
+          </button>
+        </div>
+      )}
+      {rows ? (
+        <ul className="onb-svc-list" aria-label="Your tools">
+          {rows}
+        </ul>
+      ) : (
+        !loadError && (
+          <ul className="onb-svc-list" aria-busy="true" aria-label="Loading your tools" data-onb-tools-loading>
+            {[0, 1, 2, 3, 4, 5].map((n) => (
+              <li key={n} className="onb-svc tool-blank" aria-hidden="true">
+                <span className="onb-skeleton" />
+                <span className="onb-skeleton" />
+              </li>
+            ))}
+          </ul>
+        )
+      )}
+    </>
   );
 }
