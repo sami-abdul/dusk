@@ -63,7 +63,7 @@ export function leftReply(thread: CommsThread, choices: readonly ComposerChoice[
   for (const { item } of [...thread.entries].reverse()) {
     if (!item || open.has(item.id)) continue;
     const back = item.linkedReply?.outgoing;
-    if ((back?.state === 'back' || back?.state === 'unsure') && !isTakenBack(back.id) && back.text.trim()) {
+    if ((back?.state === 'back' || (back?.state === 'unsure' && !wasSaid(item, back.text, back.at))) && !isTakenBack(back.id) && back.text.trim()) {
       return { kind: 'reply', item, text: back.text, lockedAt: back.state === 'unsure' ? back.at : null, back };
     }
     const text = readReply(item);

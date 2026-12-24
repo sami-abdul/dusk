@@ -517,7 +517,7 @@ describe('a reply in a linked account', () => {
     expect(readSentWords(view.item.id)).toBeNull();
   });
 
-  it('keeps an in-memory lock when localStorage is full', async () => {
+  it('keeps an in-memory lock when localStorage is full, and prunes it when the conversation is settled', async () => {
     const view = await open(asked('outlook-zoho'));
     writeReply(view.item, WORDS);
     const setItem = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
@@ -527,9 +527,18 @@ describe('a reply in a linked account', () => {
     setItem.mockRestore();
     expect(readReplyLock(view.item.id)).not.toBeNull();
     expect(withData(view.now(), 'data-reply-locked')).not.toBeNull();
-    await act(async () => void unlockReply(view.item.id));
+    // Pruning drops stale in-memory locks too once the conversation is answered or gone
+    await act(async () => void pruneReplyLocks((id) => id !== view.item.id));
     expect(readReplyLock(view.item.id)).toBeNull();
     expect(withData(view.now(), 'data-reply-locked')).toBeNull();
+    // Direct unlock also clears an in-memory lock
+    const setItemAgain = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    });
+    await act(async () => void lockReply(view.item.id));
+    setItemAgain.mockRestore();
+    await act(async () => void unlockReply(view.item.id));
+    expect(readReplyLock(view.item.id)).toBeNull();
   });
 
   it('stays open for another try when the server says that nothing went out', async () => {

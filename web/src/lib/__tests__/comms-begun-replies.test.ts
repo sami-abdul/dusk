@@ -119,5 +119,19 @@ describe('a reply that was begun', () => {
     });
     markTakenBack('unsure-on-closed');
     expect(left(unsureOnClosed)).toBeNull();
+
+    // Once the conversation itself visibly carries those exact operator words after the send, no warning is needed
+    const arrivedAt = ago(1);
+    const visiblyArrived = later(
+      mira(),
+      [[30, 'them', 'Can you look at the sketch?'], [1, 'me', 'Unsure reply']],
+      {
+        linkedReply: {
+          connectorId: 'slack', generation: 1, recipient: 'Mira Holt', subject: 'Sketch',
+          outgoing: { id: 'unsure-arrived-visibly', text: 'Unsure reply', at: arrivedAt, goesAt: arrivedAt, state: 'unsure' },
+        },
+      }
+    );
+    expect(left(visiblyArrived)).toBeNull();
   });
 });
