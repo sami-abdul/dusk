@@ -648,18 +648,19 @@ export class Store {
   /** Older versions kept the lines that close the agent's message in a draft after RUNNING and FAILED. */
   private cutClosingLinesFromDrafts(): void {
     const cut = (select: string, update: string) => {
+      // Values with names, because Node before 24.7 refuses numbered ones such as ?1.
       const write = this.db.prepare(update);
       for (const { id, text } of this.db.prepare(select).all() as { id: string; text: string }[]) {
         const words = withoutClosingLines(text);
-        if (words && words !== text) write.run(words, id);
+        if (words && words !== text) write.run({ words, id });
       }
     };
     const closed = (text: string) => `(${text} GLOB '*RUNNING*' OR ${text} GLOB '*FAILED*' OR ${text} LIKE '%Needs operator%')`;
     cut(`SELECT id, full_text AS text FROM comms_items WHERE direction = 'outbound_draft' AND ${closed('full_text')}`,
-      'UPDATE comms_items SET full_text = ?1, preview = substr(?1, 1, 220) WHERE id = ?2');
+      'UPDATE comms_items SET full_text = $words, preview = substr($words, 1, 220) WHERE id = $id');
     cut(`SELECT id, json_extract(metadata_json, '$.draftBody') AS text FROM cards
       WHERE metadata_json LIKE '%"draftBody":"%' AND ${closed('metadata_json')}`,
-      `UPDATE cards SET metadata_json = json_set(metadata_json, '$.draftBody', ?1) WHERE id = ?2`);
+      `UPDATE cards SET metadata_json = json_set(metadata_json, '$.draftBody', $words) WHERE id = $id`);
   }
 
   getMeta(key: string): string | null {
@@ -1502,6 +1503,8 @@ export class Store {
         // A linked item reopens only when it came back at its service. A new title or reason, such
         // as Due turning Overdue, does not reopen one the user closed.
         input.kind !== 'linked_item' &&
+        // An alert reopens only when its cause comes back, not when a version words it another way.
+        input.source !== 'health' &&
         input.status === 'open' &&
         existing.status === 'done' &&
         sameAskMessageEarly &&

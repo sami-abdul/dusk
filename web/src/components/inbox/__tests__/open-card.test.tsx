@@ -2,6 +2,7 @@ import { act, Children, isValidElement, useState, type ComponentProps, type Reac
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InboxView } from '@/components/InboxView';
+import { AlertCard } from '@/components/inbox/AlertCard';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import { InboxQueue } from '@/components/inbox/InboxQueue';
 import { listPlaces } from '@/components/inbox/queue-place';
@@ -28,6 +29,11 @@ const snapshotOf = (list: InboxCard[]) => ({
   syncedAt: '2026-01-01T00:00:00Z', workspaces: Object.values(WS).map((id) => ({ id, label: id })),
   cards: list, trackers: [], workstreams: [], comms: [], health: [], subscriptions: [], projects: [], rules: [],
 }) as unknown as DashboardSnapshot;
+
+/** Alerts: about what the inbox runs on, and not about a thread. */
+const PAIR = { metadata: { environment: { signIn: true } } } as Partial<InboxCard>;
+const ALERT = { source: 'health', kind: 'auth_grant', metadata: { checkId: 'sub-auth:Gemini' } } as Partial<InboxCard>;
+const PICK = { source: 'health', kind: 'connector_alert', metadata: { checkId: 'pick-tidying-plan' } } as Partial<InboxCard>;
 
 let root: Root | undefined;
 let view: ReactNode;
@@ -98,6 +104,7 @@ function find<P>(type: (props: P) => unknown, node: ReactNode): P | null {
 
 const queue = () => find<ComponentProps<typeof InboxQueue>>(InboxQueue, view)!;
 const openCard = () => find<ComponentProps<typeof CardDetail>>(CardDetail, view)?.card.id ?? null;
+const openAlert = () => find<ComponentProps<typeof AlertCard>>(AlertCard, view)?.card.id ?? null;
 const press = (id: string) => act(async () => queue().onOpenCard(id));
 const tab = (name: 'open' | 'later' | 'closed') => act(async () => queue().onStatusTab(name));
 const receive = (list: InboxCard[]) => act(async () => page.receive(list));
@@ -168,15 +175,27 @@ describe('which card opens', () => {
     expect(queue().activeCardId).toBe('import/report');
   });
 
-  it('keeps the card of a machine that must be paired again open while the others are being ticked', async () => {
+  it('keeps an alert open while others are being ticked, and out of what can be ticked', async () => {
     const machine = { metadata: { environment: {} } };
-    await mount(cards(['a'], ['m', machine], ['pair', { metadata: { environment: { signIn: true } } }]));
-    await press('pair');
-    await act(async () => queue().onToggleSelectMode());
-    expect(queue().cards.map((card) => card.id)).toEqual(['a', 'm']);
-    expect(queue().activeCardId).toBe('pair');
-    await act(async () => queue().onToggleSelectMode());
-    expect(queue().activeCardId).toBe('pair');
+    await mount(cards(['a'], ['m', machine], ['pair', PAIR], ['alert', ALERT], ['pick', PICK]));
+    for (const id of ['pair', 'alert']) {
+      await press(id);
+      await act(async () => queue().onToggleSelectMode());
+      expect(queue().cards.map((card) => card.id)).toEqual(['a', 'm', 'pick']);
+      expect([queue().activeCardId, openAlert()]).toEqual([id, id]);
+      await act(async () => queue().onToggleSelectMode());
+      expect(queue().activeCardId).toBe(id);
+    }
+  });
+
+  it('shows an alert as one, with no workspace, and every other card as before', async () => {
+    await mount(cards(['a'], ['pair', PAIR], ['alert', ALERT], ['pick', PICK]));
+    expect([openCard(), openAlert()]).toEqual(['a', null]);
+    for (const id of ['pair', 'alert', 'pick']) {
+      await press(id);
+      expect([openCard(), openAlert()]).toEqual([null, id]);
+    }
+    expect(queue().cards.map((card) => queue().workspaceLabelFor!(card))).toEqual(['studio', null, null, null]);
   });
 
   it('keeps the open card in every tab and every workspace', async () => {
@@ -265,6 +284,61 @@ describe('a card that comes back to Open', () => {
     await receive(change(list, 'open', 'x'));
     expect(queue().statusTab).toBe('closed');
     expect(openCard()).toBe('y');
+  });
+});
+
+describe('an alert that closes by itself', () => {
+  const list = cards(['a'], ['alert', { ...ALERT, title: 'Sign in to Gemini again' }], ['pair', { ...PAIR, title: 'Connect Studio again' }], ['b']);
+  const gone = (id: string) => list.map((card) => (card.id === id ? { ...card, status: 'done' as const, resolutionNote: 'recovered_automatically' } : card));
+  const listen = () => vi.spyOn(toast, 'success').mockReturnValue('closed');
+  let told: ReturnType<typeof listen>;
+  const closed = () => told.mock.calls.map(([title, options]) => [title, options?.description]);
+  beforeEach(() => { told = listen(); });
+  afterEach(() => told.mockRestore());
+
+  it('says so when it was on the screen, since another card now stands there', async () => {
+    await mount(list);
+    await press('alert');
+    await receive(gone('alert'));
+    expect(queue().activeCardId).toBe('pair');
+    // The card of a machine is not kept once the machine is connected again.
+    await receive(gone('alert').filter((card) => card.id !== 'pair'));
+    expect(closed()).toEqual([
+      ['Card closed, its cause is gone', 'Sign in to Gemini again'],
+      ['Card closed, its cause is gone', 'Connect Studio again'],
+    ]);
+  });
+
+  it('says so too when it was put off, and nothing when the person left it, closed it or did not see it', async () => {
+    const later = change(list, 'snoozed', 'alert');
+    await mount(later);
+    await tab('later');
+    expect(openAlert()).toBe('alert');
+    await receive(gone('alert'));
+    expect(told).toHaveBeenCalledTimes(1);
+
+    await unmount();
+    listPlaces.clear();
+    told.mockClear();
+    await mount(list);
+    await press('alert');
+    await press('a');
+    await receive(gone('alert'));
+    await press('pair');
+    await receive(change(gone('alert'), 'done', 'pair'));
+    await tab('closed');
+    await press('alert');
+    expect(openAlert()).toBe('alert');
+    await tab('open');
+    expect(told).not.toHaveBeenCalled();
+  });
+
+  it('says nothing on a phone that shows the list', async () => {
+    large = false;
+    await mount(change(list, 'done', 'a'));
+    expect(queue().activeCardId).toBe('alert');
+    await receive(gone('alert'));
+    expect(told).not.toHaveBeenCalled();
   });
 });
 

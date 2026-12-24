@@ -32,18 +32,14 @@ The scan's answer SHALL list this device when its T3 was read and every machine 
 - **THEN** it is listed as still sending, and as signed out only once no other route is left to try
 
 ### Requirement: The Import Step Follows a Machine That Is Still Sending
-While a machine is still sending its thread list, the open import step SHALL read again by itself and show that machine's threads once they arrive, also when the threads of other machines are already shown. Renamed and merged workspaces SHALL stay as the person left them. After a minute the step SHALL stop reading, and SHALL keep showing what it has.
+While a machine is still sending its thread list, the open import step SHALL read again by itself and show that machine's threads once they arrive, also when the threads of other machines are already shown. After a minute the step SHALL stop reading, and SHALL keep showing what it has.
 
 #### Scenario: Second machine arrives later
 - **WHEN** the import step shows this device's threads while a second machine is still sending its list
 - **THEN** the second machine's threads appear without a press once its list is here
 
-#### Scenario: Renamed meanwhile
-- **WHEN** the person renames a workspace and the second machine's threads then arrive
-- **THEN** the workspace keeps its new name
-
 ### Requirement: The Import Step Takes in a Machine That Connects Meanwhile
-While the import step is open, a machine that becomes connected SHALL bring its threads without a press, whichever window it was connected from, and also when it only woke up. Renamed and merged workspaces SHALL stay as the person left them.
+While the import step is open, a machine that becomes connected SHALL bring its threads without a press, whichever window it was connected from, and also when it only woke up.
 
 #### Scenario: Connected in another window
 - **WHEN** the import step is open and the person connects a machine in another window

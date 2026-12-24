@@ -9,37 +9,24 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { APP } from '../../lib/product.mjs';
 import { buildApp } from '../lib/app.mjs';
+import { CLAUDE_ENTRY as SERVICE, forget, installClaude, madeUpSignIn, openKeychain, remember, security } from '../lib/claude.mjs';
 import { fromLaunchd } from '../lib/launchd.mjs';
 import { check } from '../lib/report.mjs';
-import { Terminal } from '../lib/terminal.mjs';
 
 export const title = 'Where the agents keep their sign-in';
 
-const SERVICE = 'Claude Code-credentials';
-/** A made-up sign-in. The plan's name tells afterwards which one was read. */
-const madeUp = (plan) => JSON.stringify({
-  claudeAiOauth: {
-    accessToken: `made-up-access-${plan}`,
-    refreshToken: `made-up-refresh-${plan}`,
-    expiresAt: 4102444800000,
-    scopes: ['user:inference', 'user:profile'],
-    subscriptionType: plan,
-  },
-});
 const short = (text) => createHash('sha256').update(text).digest('hex').slice(0, 8);
 
 export default async function run(report, { repo, out, home, temp }) {
-  const user = process.env.USER;
   const shim = path.join(temp, 'shim');
   const asked = path.join(temp, 'asked.txt');
-  const security = (...args) => spawnSync('/usr/bin/security', args, { encoding: 'utf8' });
   const folders = { default: path.join(home, '.claude'), other: path.join(home, '.claude-work') };
   let claude;
   let codex;
 
   /** What a program gets that is started in the background, and no way out to the network. */
   const env = (extra = {}) => ({
-    HOME: home, USER: user, LANG: 'en_US.UTF-8', TMPDIR: process.env.TMPDIR,
+    HOME: home, USER: process.env.USER, LANG: 'en_US.UTF-8', TMPDIR: process.env.TMPDIR,
     PATH: `${shim}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
     HTTPS_PROXY: 'http://127.0.0.1:9', HTTP_PROXY: 'http://127.0.0.1:9', ALL_PROXY: 'http://127.0.0.1:9',
     ...extra,
@@ -67,11 +54,7 @@ export default async function run(report, { repo, out, home, temp }) {
   };
 
   await report.point("Claude Code from its maker's installer", async () => {
-    const window = await Terminal.open({ log: path.join(out, 'terminal-claude.txt'), home });
-    const got = await window.run('curl -fsSL https://claude.ai/install.sh | bash', { timeoutMs: 300_000 });
-    await window.close();
-    claude = path.join(home, '.local', 'bin', 'claude');
-    check(fs.existsSync(claude), got.output);
+    claude = await installClaude({ log: path.join(out, 'terminal-claude.txt'), home });
     return execFileSync(claude, ['--version'], { encoding: 'utf8', env: env() }).trim();
   });
   await report.point('Codex from npm', () => {
@@ -90,48 +73,31 @@ for a in "$@"; do [ "$prev" = "-s" ] && name=$a; prev=$a; done
 [ -n "$name" ] && printf '%s\\n' "$name" >> '${asked}'
 exec /usr/bin/security "$@"
 `, { mode: 0o755 });
-    const first = security('add-generic-password', '-U', '-a', user, '-s', 'mac-check', '-w', 'made-up');
-    if (first.status === 0) return `the login keychain: ${security('default-keychain').stdout.trim()}`;
-    const file = path.join(home, 'Library', 'Keychains', 'mac-check.keychain-db');
-    for (const args of [
-      ['create-keychain', '-p', 'made-up', file], ['unlock-keychain', '-p', 'made-up', file], ['set-keychain-settings', file],
-      ['list-keychains', '-d', 'user', '-s', file], ['default-keychain', '-d', 'user', '-s', file],
-      ['add-generic-password', '-U', '-a', user, '-s', 'mac-check', '-w', 'made-up'],
-    ]) {
-      const { status: code, stderr } = security(...args);
-      check(code === 0, `security ${args[0]}: ${stderr.trim()}`);
-    }
-    return `a new one, since the login keychain answered: ${first.stderr.trim()}`;
+    return openKeychain(home);
   });
 
   const needs = ["Claude Code from its maker's installer", 'A Keychain this check may write to'];
-  const forget = () => {
-    for (const { entry } of cases) while (security('delete-generic-password', '-s', entry).status === 0);
-  };
-  const remember = (entry, plan) => {
-    const { status: code, stderr } = security('add-generic-password', '-U', '-a', user, '-s', entry, '-w', madeUp(plan));
-    check(code === 0, stderr);
-  };
+  const forgetAll = () => cases.forEach(({ entry }) => forget(entry));
   await report.point('Which entry Claude Code asks the Keychain for', () => {
     for (const folder of Object.values(folders)) fs.mkdirSync(folder, { recursive: true });
-    forget();
+    forgetAll();
     return finds();
   }, { needs });
   await report.point('A sign-in made without the variable is found only without it', () => {
-    forget();
-    remember(SERVICE, 'pro');
+    forgetAll();
+    remember(SERVICE, madeUpSignIn('pro'));
     return finds('pro');
   }, { needs });
   await report.point('With an entry under every name, each one reads its own', () => {
-    forget();
+    forgetAll();
     const plans = ['pro', 'max', 'enterprise', 'team'];
-    for (const [index, { entry }] of cases.entries()) remember(entry, plans[index]);
+    for (const [index, { entry }] of cases.entries()) remember(entry, madeUpSignIn(plans[index]));
     return finds(...plans);
   }, { needs });
   await report.point("With nothing in the Keychain, the folder's own file is read", () => {
-    forget();
-    fs.writeFileSync(path.join(folders.default, '.credentials.json'), madeUp('pro'), { mode: 0o600 });
-    fs.writeFileSync(path.join(folders.other, '.credentials.json'), madeUp('team'), { mode: 0o600 });
+    forgetAll();
+    fs.writeFileSync(path.join(folders.default, '.credentials.json'), madeUpSignIn('pro'), { mode: 0o600 });
+    fs.writeFileSync(path.join(folders.other, '.credentials.json'), madeUpSignIn('team'), { mode: 0o600 });
     try {
       return finds('pro', 'pro', 'pro', 'team');
     } finally {
@@ -139,8 +105,8 @@ exec /usr/bin/security "$@"
     }
   }, { needs });
   await report.point('A program that launchd started reads the same Keychain', async () => {
-    forget();
-    remember(SERVICE, 'pro');
+    forgetAll();
+    remember(SERVICE, madeUpSignIn('pro'));
     const { output: text } = await fromLaunchd([claude, 'auth', 'status'], { temp, env: env() });
     check(/"subscriptionType": "pro"/.test(text), `It did not find the sign-in: ${text || 'no answer'}`);
     return 'It finds the sign-in too.';
@@ -148,8 +114,8 @@ exec /usr/bin/security "$@"
 
   await report.point('Tidying finds the sign-in a person made in Terminal', async () => {
     const folder = buildApp({ repo, folder: path.join(home, 'dusk'), temp });
-    forget();
-    remember(SERVICE, 'pro');
+    forgetAll();
+    remember(SERVICE, madeUpSignIn('pro'));
     const t3 = path.join(home, 'made-up-t3');
     const seen = path.join(temp, 'tidying.json');
     const wrapper = path.join(temp, 'claude-status');
@@ -207,5 +173,5 @@ echo '{"structured_output":{}}'
       return lines.join('\n').replaceAll(home, '~');
     }, { needs: ['Codex from npm', 'A Keychain this check may write to'] });
   }
-  forget();
+  forgetAll();
 }

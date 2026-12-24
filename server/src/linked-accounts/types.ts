@@ -61,8 +61,11 @@ export interface LinkedGitHub {
   generation?: number;
   /** Which workspaces the person gave the account's items to. */
   route: WorkspaceRoute;
-  /** Asks GitHub's GraphQL API while the account is connected. Null when that needs the GitHub CLI and this computer has none. */
-  ask(query: string): Promise<LinkedHttpResponse | null>;
+  /**
+   * Asks GitHub's GraphQL API while the account is connected. Null when that needs the GitHub CLI and this computer has none.
+   * Left out while the account waits for a new sign-in: nothing is read with it, and what it brought in stays.
+   */
+  ask?(query: string): Promise<LinkedHttpResponse | null>;
 }
 
 /** One thing at a service that needs the user. */

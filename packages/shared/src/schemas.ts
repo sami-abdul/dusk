@@ -8,7 +8,9 @@
 import { z } from 'zod';
 import { commsPersonSchema } from './contracts/comms.schema.js';
 import { contextVisibilityStateSchema } from './contracts/contexts.schema.js';
-import { alertRefusalSchema, alertSettingsSchema } from './contracts/onboarding.schema.js';
+import { t3HealthSchema } from './contracts/environments.schema.js';
+import { workstreamsFoundEventSchema } from './contracts/found-workstreams.schema.js';
+import { alertRefusalSchema, alertSettingsSchema, tidyingFaultSchema } from './contracts/onboarding.schema.js';
 import { workstreamsUpdatedEventSchema } from './contracts/workstreams.schema.js';
 import type { StateChanges } from './state-changes.js';
 import {
@@ -24,6 +26,7 @@ import {
 export * from './contracts/access.schema.js';
 export * from './contracts/comms.schema.js';
 export * from './contracts/environments.schema.js';
+export * from './contracts/found-workstreams.schema.js';
 export * from './contracts/onboarding.schema.js';
 export * from './contracts/contexts.schema.js';
 export * from './contracts/workstreams.schema.js';
@@ -404,6 +407,8 @@ export const dashboardSnapshotSchema = z.object({
   comms: z.array(commsItemSchema),
   people: z.array(commsPersonSchema).optional(),
   health: z.array(healthCheckSchema),
+  t3: t3HealthSchema.optional(),
+  tidyingFault: tidyingFaultSchema.optional(),
   subscriptions: z.array(subscriptionStatusSchema),
   trackers: z.array(trackerItemSchema),
   rules: z.array(preferenceRuleSchema),
@@ -421,6 +426,7 @@ export const dashboardSnapshotSchema = z.object({
     model: z.string(),
     warm: z.boolean().optional(),
   }),
+  lanes: z.boolean().optional(),
 }) satisfies z.ZodType<DashboardSnapshot>;
 
 export const timelineUpdatedEventSchema = z.object({
@@ -447,6 +453,7 @@ export const liveEventSchemas = {
   changes: stateChangesSchema,
   timeline_updated: timelineUpdatedEventSchema,
   workstreams_updated: workstreamsUpdatedEventSchema,
+  workstreams_found: workstreamsFoundEventSchema,
   catalog: z.object({ providers: z.array(z.unknown()) }),
   heartbeat: z.object({ ts: z.string() }),
 } satisfies { [Name in LiveEventName]: z.ZodType<LiveEventMap[Name]> };
@@ -460,6 +467,7 @@ export const hostCapabilitiesSchema = z.object({
   watch: capability,
   vault: capability,
   voice: capability,
+  lanes: capability,
 } satisfies Record<(typeof HOST_CAPABILITY_NAMES)[number], z.ZodBoolean>) satisfies z.ZodType<HostCapabilities>;
 
 /** `GET /api/health`. */

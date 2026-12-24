@@ -112,23 +112,23 @@ async function main() {
     await cdp.waitFor(`document.body.innerText.includes('PAY-42')`, 'tracker issues');
     await shot('workstreams-light');
 
+    connectPlans(synthetic);
     await cdp.click('[data-nav="health"]', 'Health nav');
-    await cdp.waitFor(`document.body.innerText.includes('All connectors healthy')`, 'health');
+    await cdp.waitFor(`document.body.innerText.includes('Everything works') && document.querySelector('[data-health-section="plans"]')`, 'health');
     await shot('health-light');
 
     // Settings, Connectors, then the setup tour's tidying and tools screens, replayed from Settings
-    connectPlans(synthetic);
     await browser.navigate(`${synthetic.baseUrl}/?view=settings&tab=connectors`);
     await cdp.waitFor(`Boolean(document.querySelector('[data-connectors-view]'))`, 'connectors view');
     await shot('settings-connectors-light');
     await browser.navigate(`${synthetic.baseUrl}/?view=settings`);
     await cdp.waitFor(`Boolean(document.querySelector('[data-onb-replay]'))`, 'setup replay button');
     await cdp.click('[data-onb-replay]', 'replay setup');
-    for (let step = 1; step < 5; step++) {
+    for (let step = 1; step < 4; step++) {
       await cdp.waitFor(`document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') === '${step}'`, `setup step ${step}`);
       await sleep(900);
       // The tidying step goes on once a plan is picked.
-      if (step === 4) {
+      if (step === 3) {
         await cdp.waitFor(`Boolean(document.querySelector('[data-onb-tidying] [data-plan]'))`, 'the plans');
         await sleep(900);
         await cdp.click('[data-onb-tidying] [data-plan]', 'pick a plan for tidying');
@@ -137,7 +137,7 @@ async function main() {
       }
       await cdp.click('[data-onb-continue]', `continue from step ${step}`);
     }
-    await cdp.waitFor(`document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') === '5'`, 'setup step 5');
+    await cdp.waitFor(`document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') === '4'`, 'setup step 4');
     // The scan waits for a yes. The picture holds what it found.
     await cdp.click('[data-onb-run-check]', 'look for tools');
     await cdp.waitFor(`Boolean(document.querySelector('[data-onb-check-result]'))`, 'scan result');

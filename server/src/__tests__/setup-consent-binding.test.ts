@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { defaultOnboardingPreferences, mergePreferences, SETTINGS_AUTOMATION_TAB } from '@dusk/shared';
+import { defaultOnboardingPreferences, mergePreferences, PICK_PLAN } from '@dusk/shared';
 import { createApp } from '../index.js';
 import { Store } from '../db.js';
 import { coercePreferences } from '../onboarding/store.js';
@@ -165,16 +165,16 @@ describe('consent names the plan and the T3 profile on screen', () => {
     }
   });
 
-  it('points the card at the Settings tab that holds the picker, by the name the tab shows', async () => {
+  it('gives the card a button to the place that holds the picker', async () => {
     const { app: server, store } = await app();
     try {
       const save = await server.inject({ method: 'PATCH', url: '/api/onboarding/state', payload: { currentStep: 4 } });
       await server.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { expectedVersion: save.json().state.version } });
       await vi.waitFor(() => expect(store.getCardById('auto-health:pick-tidying-plan')).toBeTruthy(), { timeout: 3000 });
       const card = store.getCardById('auto-health:pick-tidying-plan')!;
-      const text = JSON.stringify(card);
-      expect(text).toContain(`Open Settings, then ${SETTINGS_AUTOMATION_TAB},`);
-      expect(text).not.toContain('then General');
+      expect(card.metadata.alert).toMatchObject({ fix: PICK_PLAN });
+      expect(PICK_PLAN.to).toBe('tidying-plan');
+      expect(card.body).not.toContain('Open Settings');
     } finally {
       await server.close();
     }

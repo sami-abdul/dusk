@@ -54,6 +54,8 @@ export interface SignInAppOptions {
   apiToken?: string;
   /** Keeps the data on the disk, so Dusk can start again with it. */
   keep?: boolean;
+  /** The check of a pasted key gets its answer once this ends. */
+  keyChecked?: Promise<unknown>;
   workspaces?: WorkspaceDefinition[];
 }
 
@@ -79,6 +81,7 @@ export async function startSignInApp(options: SignInAppOptions = {}): Promise<Si
   vi.stubGlobal('fetch', fetchWithKeys(companies, keyed));
   const probe = async (request: HealthProbeRequest) => {
     keyed.push(new URL(request.url).hostname);
+    await options.keyChecked;
     return { status: 200, ok: true, body: JSON.stringify({ data: { viewer: { name: 'Dana Reyes' } }, username: 'dana.reyes', displayName: 'Dana Reyes', results: [] }) };
   };
   const start = () => createApp({

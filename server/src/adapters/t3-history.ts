@@ -236,6 +236,11 @@ export function stopReaders(config: object): void {
   for (const stop of [...(live.get(config) ?? [])]) stop();
 }
 
+/** Whether a server closed, so a run that failed says nothing about the reader. */
+export function readersStopped(config: object): boolean {
+  return stopped.has(config);
+}
+
 /**
  * The arguments that point the reader at the data folder this server uses. Left to itself the
  * reader reads `$T3CODE_HOME`, or `~/.t3`, then `userdata`, while this server may have found T3

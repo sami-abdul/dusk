@@ -235,6 +235,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     label: id,
     /** How long the thread list's first snapshot waits before it goes out. */
     shellDelayMs: 0,
+    /** Ends each new connection at once and answers everything else, as behind a proxy that passes no sockets. */
+    hangsUp: false,
     /** The machines this T3 links to. */
     get links() { return links; },
     set links(value: Link[]) { links = value; saveLinks(); },
@@ -614,6 +616,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
   server.on('upgrade', (req, raw, head) => {
     // Node leaves this socket to us. A client that is gone before it reads a refusal must not end the tests.
     raw.on('error', () => undefined);
+    if (state.hangsUp) return raw.destroy();
     const url = new URL(req.url!, 'http://localhost');
     const refuse = (status: string, body: object) => raw.end(
       `HTTP/1.1 ${status}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n${JSON.stringify(body)}`);
