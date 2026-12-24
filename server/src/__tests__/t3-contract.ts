@@ -39,6 +39,7 @@ const thread = z.object({
   createdAt: moment, updatedAt: moment, archivedAt: moment.nullable(), settledAt: moment.nullable(),
   snoozedUntil: moment.nullable(), deletedAt: moment.nullable(),
 });
+export const isSubagent = ({ lineage }: Json): boolean => lineage.relationshipToParent === 'subagent';
 
 /** A thread in T3's list. */
 export const listRow = thread.extend({
@@ -107,7 +108,7 @@ export const threadRead = z.object({
   turnItems: list, checkpointScopes: list, checkpoints: list, contextHandoffs: list, contextTransfers: list, visibleTurnItems: list,
   updatedAt: moment,
 }).refine((read) => inTurns(read.messages, read.runs), 'lists its messages turn by turn, and in a turn by when each was begun')
-  .refine((read) => read.thread.lineage.relationshipToParent === 'subagent' || namesTurns(read.messages), 'names the turn its agent wrote each message in');
+  .refine((read) => isSubagent(read.thread) || namesTurns(read.messages), 'names the turn its agent wrote each message in');
 const threadSnapshot = z.object({
   kind: z.literal('snapshot'), snapshotSequence: count, projection: threadRead,
   historyCursor: id.nullable(), hasMoreHistory: z.boolean(), latestLocalTurnOrdinal: count.nullable(),
@@ -214,6 +215,8 @@ export interface T3UnderTest {
   answer(threadId: string, text: string): Promise<void>;
   /** Makes T3 read its repositories again, which it tells everybody who has the list open. */
   readRepositories(): Promise<void>;
+  /** Adds what months of work leave behind: a done subagent of a settled thread, and 26 threads settled after that. Names the first of those. */
+  oldWork(): Promise<{ settled: string; subagent: string }>;
 }
 
 const READ = 'orchestration:read';
@@ -223,6 +226,8 @@ export const WATCH = 'orchestration.subscribeThread';
 export const THREAD = 'orchestration.getThreadProjection';
 export const COMMAND = 'orchestration.dispatchCommand';
 export const SETTINGS = 'subscribeServerConfig';
+/** What this app asks T3 to leave out of its list. A T3 that does not know these leaves nothing out. */
+export const SHORT_LIST = { omitIdleSubagents: true, omitOlderSettled: true };
 /** The methods this app uses, and the scope each needs. Another scope is not enough, and the refusal names this one. */
 export const SCOPE_FOR: Record<string, string> = {
   'server.getConfig': READ, [SETTINGS]: READ, [SHELL]: READ, [WATCH]: READ, [THREAD]: READ, 'peerLinks.names': READ,
@@ -397,7 +402,7 @@ const rowsOf = (line: Line, rows: string, threadId: string): Json[] =>
   line.values(rows).filter((one) => one.kind === 'thread.updated' && one.thread.id === threadId).map((one) => fits(listRow, one.thread, 'a thread in the list'));
 /** Opens the list and one thread, and waits for what T3 has so far. */
 async function follow(line: Line, threadId: string) {
-  const [rows, stream] = [line.request(SHELL), line.request(WATCH, { threadId, acceptBoundedSnapshot: true })];
+  const [rows, stream] = [line.request(SHELL, SHORT_LIST), line.request(WATCH, { threadId, acceptBoundedSnapshot: true })];
   await line.until('the list and the thread so far', () => line.values(rows)[0] && line.values(stream)[0]);
   return { rows, stream };
 }
@@ -542,7 +547,7 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
   {
     name: 'sends the whole list once, and after that only what changed or what it learned about repositories',
     check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
-      const stream = line.request(SHELL);
+      const stream = line.request(SHELL, SHORT_LIST);
       const first = fits(wholeList, await line.until('the list', () => line.values(stream)[0]), 'the first list');
       const ids = first.snapshot.threads.map((one) => one.id);
       assert.deepEqual([t3.threads.open, t3.threads.archived, t3.threads.deleted].map((one) => ids.includes(one)), [true, false, false]);
@@ -551,6 +556,37 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       for (const value of line.values(stream).slice(1)) {
         assert.ok(value.kind !== 'snapshot' || value.resolvedRepositoryIdentityRoots, 'the whole list comes once');
         listItem(value);
+      }
+    }),
+  },
+  {
+    name: 'leaves out of its list only idle subagents and long settled threads, and tells of each once something happens there',
+    check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
+      const { settled, subagent } = await t3.oldWork();
+      const [all, short] = [line.request(SHELL), line.request(SHELL, SHORT_LIST)];
+      const lists = (stream: string) => line.values(stream).filter((one) => one.kind === 'snapshot' && !one.resolvedRepositoryIdentityRoots)
+        .map((one) => fits(wholeList, one, 'a whole list').snapshot.threads);
+      const [everything, listed] = await line.until('both lists', () => {
+        const firsts = [lists(all)[0], lists(short)[0]];
+        return firsts.every(Boolean) && firsts;
+      });
+      const has = (threads: { id: string }[], threadId: string) => threads.some((one) => one.id === threadId);
+      const later = (than: string) => everything.filter((one) => one.settledAt && one.settledAt > than).length;
+      for (const one of everything.filter(({ id }) => !has(listed, id))) {
+        const idle = isSubagent(one) && !one.activeRunId && !one.pendingRuntimeRequest;
+        assert.ok(idle || (one.settledAt && later(one.settledAt) >= 25), `"${one.title}" is left out, and it is neither`);
+      }
+      for (const threadId of [settled, subagent]) {
+        await t3.script(threadId, says('That is in it now.'));
+        await line.value(COMMAND, message(threadId, 'Put the new one in too, please.'));
+        // A subagent whose parent was left out too comes with that one, in a whole list.
+        await line.until('a thread that was left out', () => rowsOf(line, short, threadId).some((one) => one.settledAt === null)
+          || lists(short).slice(1).some((one) => has(one, threadId)), 60_000);
+      }
+      for (const again of lists(short).slice(1)) {
+        assert.ok(listed.every(({ id }) => has(again, id)), 'a list that comes later is whole too');
+        const parents = again.filter(isSubagent).map(({ lineage }) => lineage.parentThreadId!);
+        assert.ok(parents.every((parent) => has(again, parent)), 'and has the parent of every subagent in it');
       }
     }),
   },
@@ -735,7 +771,7 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
   {
     name: 'ends a stream the client interrupts, and only that one',
     check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
-      const stream = line.request(SHELL);
+      const stream = line.request(SHELL, SHORT_LIST);
       await line.until('the list', () => line.values(stream)[0]);
       line.interrupt(stream);
       const exit = await line.exit(stream);
