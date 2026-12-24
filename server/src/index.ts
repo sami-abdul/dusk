@@ -132,7 +132,7 @@ import {
   type ProviderCatalogEntry,
   validateOptionsAgainstCatalog,
 } from './services/provider-catalog.js';
-import { readEnvValue } from './collectors/tracker-credentials.js';
+import { readEnvValue, readTrackerFileKey } from './collectors/tracker-credentials.js';
 import {
   applyPersonZone,
   maintenanceToAutomationPatch,
@@ -3631,12 +3631,14 @@ export async function createApp(opts?: {
     const checkId = String(card.metadata.checkId);
     const looked = sync.checkAgain(checkId).then(() => true);
     // A tool can take minutes to answer. The page then says that the check goes on, and hears how it ended.
-    looked.catch((err) => console.warn(`[alerts] ${checkId} could not be checked:`, err));
+    looked.catch((err) => console.warn(`[alerts] ${checkId} could not be checked:`, err instanceof HostError ? err.message : err));
     let timer: NodeJS.Timeout | undefined;
     const ended = await Promise.race([
-      looked,
+      // A machine that is not connected says so in words for the person.
+      looked.catch((err) => (err instanceof HostError ? err : Promise.reject(err))),
       new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), CHECK_WAIT_MS); }),
     ]).finally(() => clearTimeout(timer));
+    if (ended instanceof HostError) return reply.code(ended.status).send({ error: ended.message });
     const works = store.getCardById(id)?.resolutionNote === 'recovered_automatically';
     return {
       state: works ? 'works' : ended ? 'same' : 'checking',
@@ -5156,6 +5158,8 @@ export async function createApp(opts?: {
 
     const item = store.getTrackerItemById(id);
     if (!item) return reply.code(404).send({ error: 'Tracker item not found' });
+    const closed = sync.linkedAccounts?.closed();
+    if (closed?.ids.includes(item.source) && !readTrackerFileKey(config, item.source)) throw closed.error;
 
     // An item read with a linked account's key is changed with that key too.
     let linkedTrackers: ReturnType<LinkedAccountsProvider['trackerAccess']> | null = null;
@@ -5427,6 +5431,10 @@ export async function createApp(opts?: {
       toolReads.again(connectorId);
       void sync.accountChanged(connectorId);
     },
+    // Every tool in the old file now asks to be connected again, so all are looked at together.
+    onNewFile: () => {
+      if (readsAtOnce) sync.syncInBackground('after a new file for keys and sign-ins');
+    },
     setup: {
       read: (id) => toolReads.of(id),
       noSignIn: (id) => unsortable(config, id),
@@ -5542,6 +5550,8 @@ export async function createApp(opts?: {
     foundWorkstreams.stop();
     stopReaders(config);
     pages.close();
+    // A press that waits for Tailscale holds its connection open.
+    ownAddress.close();
     if (syncInterval) clearInterval(syncInterval);
     if (fastWatchInterval) {
       clearInterval(fastWatchInterval);

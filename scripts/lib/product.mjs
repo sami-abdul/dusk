@@ -13,22 +13,30 @@ export const CODE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 /** The folder a person knows, with the inbox and the commands in it. */
 export const ROOT = path.basename(path.dirname(CODE)) === '.versions' ? path.resolve(CODE, '..', '..') : CODE;
 
-/** The folder the person is in, or null when it is gone. Some commands leave it later, because they delete or move it. */
-const HERE = (() => {
-  try {
-    return process.cwd();
-  } catch {
-    return null;
+/** A path or an option as a person can type it, with ~ for the home folder. The same as `typed` in `lib/run.sh`. */
+export function typed(word) {
+  const home = `${os.homedir()}/`;
+  const inHome = word.startsWith(home) ? word.slice(home.length) : '';
+  if (!/^[\w./:=-]+$/.test(inHome || word)) {
+    // In double quotes a terminal still takes ! for an earlier command.
+    return word.includes('!') ? `'${word.replaceAll("'", "'\\''")}'` : `"${word.replace(/[\\"$`]/g, '\\$&')}"`;
   }
-})();
+  return inHome ? `~/${inHome}` : word;
+}
 
-/** One of the commands of the copy in `root`, as the person can type it in the folder they are in. */
+/** One of the commands of the copy in `root`, as a person can type it in any folder and in a new terminal. */
 export function command(root, words) {
-  if (HERE === root) return `sh scripts/${words}`;
   const [name, ...rest] = words.split(' ');
-  const file = path.join(root, 'scripts', name);
-  const inHome = path.relative(os.homedir(), file);
-  return ['sh', /^\w[\w./-]*$/.test(inHome) ? `~/${inHome}` : `"${file.replace(/[\\"$`]/g, '\\$&')}"`, ...rest].join(' ');
+  return ['sh', typed(path.join(root, 'scripts', name)), ...rest].join(' ');
+}
+
+/** This command as it was typed, with `more` after it, on a line of its own to copy. A path in it is made whole. */
+export function again(...more) {
+  const name = path.basename(process.argv[1], '.mjs');
+  // The words of these two are paths, also when nothing is there: the new folder, or a file that Safari renamed.
+  const isPath = (word) => word && !word.startsWith('-') && (['move', 'update'].includes(name) || /^\.\.?\//.test(word) || fs.existsSync(word));
+  const words = process.argv.slice(2).map((word) => (isPath(word) ? path.resolve(word) : word));
+  return `\n  ${command(ROOT, [`${name}.sh`, ...[...words, ...more].map(typed)].join(' '))}`;
 }
 
 const read = (file) => fs.readFileSync(path.join(CODE, file), 'utf8');
@@ -58,7 +66,7 @@ export const userProblem = () => process.env.SUDO_USER
 /** The line for packages that are not there, or null. */
 export function packagesProblem() {
   const installed = ['packages/shared', 'server', 'web'].every((part) => fs.existsSync(path.join(CODE, part, 'node_modules')));
-  return installed ? null : `The packages ${APP} needs are not installed. Run pnpm install, then pnpm build.`;
+  return installed ? null : `The packages ${APP} needs are not installed. Run:\n  cd ${typed(ROOT)} && pnpm install && pnpm build`;
 }
 
 /** Ends the command with one line instead of a stack trace. */

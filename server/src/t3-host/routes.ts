@@ -23,6 +23,7 @@ import { scoped, shownAsk, whyClosed } from './linked-cards.js';
 import type { LinkedSource } from './linked-source.js';
 import { t3Health } from './machine-health.js';
 import type { NewThread } from './new-thread.js';
+import { PlanChecks } from './plan-checks.js';
 import type { T3ProviderLimits } from './provider-limits.js';
 import type { ReplyIds, StartIds } from './reply-ids.js';
 import { MOST_LINKS, readPeerLinks } from './rpc-client.js';
@@ -126,6 +127,9 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   sync.environmentShows = (card) => aggregate.shows(card);
   sync.environmentAlerts = () => aggregate.refused();
   sync.environmentThreadWorkspace = (key) => aggregate.workspaceOf(key);
+  const planChecks = new PlanChecks(deps.store, config);
+  sync.environmentPlans = (subscriptions) => planChecks.read(aggregate.plans(), subscriptions);
+  sync.environmentCheckPlan = async (machine, plan) => get({ id: machine }).refreshPlan(plan);
   /** The checks that a start or a finished setup asked for. While one runs, a T3 that is not there may still turn up. */
   let searching = 0;
   sync.environmentHealth = () => t3Health({

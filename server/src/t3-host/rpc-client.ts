@@ -76,6 +76,8 @@ const QUIET_BEATS = 5;
 const PONG_BYTES = 100;
 /** How long a request waits for an answer. */
 const ANSWER_MS = 8_000;
+/** The same for a question that T3 starts another program for. */
+const PROGRAM_MS = 60_000;
 /**
  * How many times that long a request may wait on a slow line, while the line brings something: its answer can
  * be behind others. Nobody waits on the screen for the read of an idle thread.
@@ -346,15 +348,18 @@ export class RpcClient {
     const { environment, providers, directEndpoints, settings } = config.parse(event.type === 'snapshot' ? event.config : event.payload);
     if (environment && environment.environmentId !== this.options.environmentId) throw offline();
     if (event.type === 'snapshot') this.configReady = true;
-    const known = providers?.flatMap((p) => provider.safeParse(p).data ?? []);
-    // A list of which nothing can be read says nothing, so the providers known before stay.
-    if (known && (known.length || !providers?.length)) {
-      this.sentLimits = parseProviderLimits({ providers });
-      this.options.onEvent({ type: 'catalog', providers: known, plans: this.sentLimits });
-    }
+    if (providers) this.plans(providers);
     const set = newThreadSettings.safeParse(settings).data;
     if (set) this.options.onEvent({ type: 'settings', settings: set });
     if (directEndpoints) this.options.onDiscovery?.(directEndpoints.flatMap((e) => endpoint.safeParse(e).data ?? []));
+  }
+
+  /** Takes T3's list of plans. One of which nothing can be read says nothing, so the plans known before stay. */
+  private plans(raw: readonly unknown[]) {
+    const known = raw.flatMap((p) => provider.safeParse(p).data ?? []);
+    if (!known.length && raw.length) return;
+    this.sentLimits = parseProviderLimits({ providers: raw });
+    this.options.onEvent({ type: 'catalog', providers: known, plans: this.sentLimits });
   }
 
   /**
@@ -635,6 +640,15 @@ export class RpcClient {
       if (error instanceof HostError && error.status === 502) throw error;
       throw new UnknownOutcome('T3 did not answer.', 503);
     }
+  }
+
+  /** Has T3 ask a plan's own program how it stands, and takes what it says. */
+  async refreshPlan(instanceId: string): Promise<void> {
+    // T3 finishes what it began, so a slow program is not interrupted.
+    const raw = await this.call('server.refreshProviders', { instanceId }, { interrupt: false, ms: PROGRAM_MS });
+    // What it found comes with its own news too, so an answer of another shape is no fault.
+    const answer = z.object({ providers: z.array(z.unknown()) }).safeParse(raw);
+    if (answer.success) this.plans(answer.data.providers);
   }
 
   /**

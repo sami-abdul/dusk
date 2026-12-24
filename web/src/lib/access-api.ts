@@ -4,11 +4,13 @@ import { NoAnswerError } from './reach';
 
 /** Longer than a slow network takes, so that a lost answer does not hold anybody up for good. */
 const WITHIN_MS = 20_000;
+/** Dusk asks Tailscale, runs a command that may take 15 seconds, and asks again. */
+const SET_UP_WITHIN_MS = 45_000;
 
-function ask<T>(url: string, { signal, ...init }: RequestInit = {}): Promise<T> {
+function ask<T>(url: string, { signal, ...init }: RequestInit = {}, withinMs = WITHIN_MS): Promise<T> {
   // `AbortSignal.any`, which would join the two, is missing on phones that are some years old.
   const end = new AbortController();
-  const timer = setTimeout(() => end.abort(), WITHIN_MS);
+  const timer = setTimeout(() => end.abort(), withinMs);
   signal?.addEventListener('abort', () => end.abort(), { once: true });
   return apiFetch<T>(url, { ...init, signal: end.signal }).finally(() => clearTimeout(timer));
 }
@@ -42,6 +44,8 @@ export const accessApi = {
   state: (signal?: AbortSignal) => ask<AccessState>('/api/access', { signal }),
   /** A code for a phone, or what is missing before one can work. */
   code: () => ask<PhoneCodeResponse>('/api/access/code', { method: 'POST' }),
+  /** The same, after Tailscale was told to lead an address to this copy. */
+  setUp: () => ask<PhoneCodeResponse>('/api/access/address', { method: 'POST' }, SET_UP_WITHIN_MS),
   /** What became of a code. */
   fate: (id: string) => ask<PhoneCodeFate>(`/api/access/code/${encodeURIComponent(id)}`),
   signOut: (id: string) => ask<AccessState>(`/api/access/sign-ins/${encodeURIComponent(id)}`, { method: 'DELETE' }),
