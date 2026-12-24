@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Store } from '../db.js';
-import type { T3HostAdapter } from '../t3-host/adapter.js';
+import { THIS_COMPUTER } from '../own-devices.js';
+import { T3HostAdapter } from '../t3-host/adapter.js';
 import { EnvironmentAggregator } from '../t3-host/aggregator.js';
 import { EnvironmentAskStore, type AskInput } from '../t3-host/asks.js';
 import { shownAsk } from '../t3-host/linked-cards.js';
 import { linkedSource } from '../t3-host/linked-source.js';
 import { ROUTE_BOUNDS, RouteManager } from '../t3-host/route-manager.js';
 import { RpcClient } from '../t3-host/rpc-client.js';
+import type { EnvironmentStore } from '../t3-host/store.js';
 import { AuthError, HostError, type Environment, type Route, type StreamEvent } from '../t3-host/types.js';
 import type { RuntimeConfig } from '../types.js';
 import {
@@ -668,6 +670,122 @@ describe('A question or an approval on another machine', () => {
     await inbox.shows('Nightly import, no number');
     expect(inbox.asks()).toEqual({ 'import/request-1': 't3_request_completed', 'import/request-2': 'open' });
   }, 20_000);
+});
+
+describe('A machine that ended its pairing', () => {
+  /** Dusk with Studio linked, on a clock that `wait` and `sleep` put forward. */
+  async function linked() {
+    const t3 = await anotherMachine();
+    t3.hold(listed('colour', 'Header colour'));
+    let inbox = await dusk(t3);
+    await inbox.shows('Header colour');
+    let ahead = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => performance.timeOrigin + performance.now() + ahead);
+    const ask = () => inbox.call('POST', '/environments/probe-all');
+    const status = (wanted: string) => vi.waitFor(async () => {
+      await ask();
+      expect((await inbox.feed()).environments).toMatchObject([{ status: wanted }]);
+    }, { timeout: 5000 });
+    return {
+      t3, status, call: (...args: Parameters<typeof inbox.call>) => inbox.call(...args),
+      card: async () => (await inbox.feed()).cards.find((card) => card.id === '@signin/studio')!,
+      end: async () => { t3.state.signedOut = true; t3.drop(); await status('sign_in'); },
+      connect: async () => { t3.state.signedOut = false; await status('online'); },
+      restart: async (meanwhile = () => {}) => {
+        await inbox.close();
+        meanwhile();
+        inbox = await dusk(null, inbox.dbPath);
+      },
+      signUp: (name: string) => inbox.store.savePushSubscription({ endpoint: 'https://fcm.googleapis.com/fcm/send/' + name, p256dh: 'key', auth: 'auth', letInAs: THIS_COMPUTER }),
+      /** The computer sleeps, so nothing is asked. */
+      sleep: (hours: number) => { ahead += hours * 3_600_000; },
+      /** What alerts in a sync so many minutes later. The machine is asked all the time, as Dusk does. */
+      alerts: async (minutes: number) => {
+        for (let i = 0; i < minutes; i++) {
+          ahead += 60_000;
+          await ask();
+        }
+        await inbox.sync.syncNow(true);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return inbox.alerts.splice(0);
+      },
+    };
+  }
+
+  it('alerts once for each time, when T3 still refuses it after some minutes', async () => {
+    const { t3, status, card, end, connect, restart, signUp, sleep, alerts } = await linked();
+    // It refuses for a moment only, and once more much later.
+    await end();
+    expect(await alerts(1)).toEqual([]);
+    await connect();
+    expect(await alerts(7)).toEqual([]);
+    const ended = Date.now();
+    await end();
+    expect(await alerts(0)).toEqual([]);
+    // The card is as old as the end of the pairing, not as the machine.
+    const { askCreatedAt } = await card();
+    expect(Math.abs(Date.parse(askCreatedAt) - ended)).toBeLessThan(60_000);
+    // A check that gets no answer says nothing about the pairing, so the wait goes on.
+    expect(await alerts(4)).toEqual([]);
+    t3.state.away = true;
+    await status('degraded');
+    t3.state.away = false;
+    await status('sign_in');
+    expect(await alerts(3)).toEqual(['@signin/studio']);
+    expect(await alerts(7)).toEqual([]);
+    await restart();
+    await status('sign_in');
+    expect(await alerts(7)).toEqual([]);
+    expect((await card()).askCreatedAt).toBe(askCreatedAt);
+
+    // The person connected it again. That pairing ends too, while Dusk is not running.
+    await connect();
+    await restart(() => { t3.state.signedOut = true; sleep(1); });
+    // One more browser gets alerts by now, after T3 last took the pairing and before it refuses it.
+    signUp('phone');
+    await status('sign_in');
+    expect(await alerts(0)).toEqual([]);
+    // A night is no refusal, so the wait starts over.
+    expect(await alerts(4)).toEqual([]);
+    sleep(8);
+    expect(await alerts(0)).toEqual([]);
+    expect(await alerts(5)).toEqual([]);
+    expect(await alerts(3)).toEqual(['@signin/studio', '@signin/studio']);
+    expect(await alerts(7)).toEqual([]);
+  }, 20_000);
+
+  it('does not alert when that was while alerts were off, also after a restart', async () => {
+    const { call, end, status, restart, alerts } = await linked();
+    const turn = (humanBlockingAsks: boolean) => call('PATCH', '/alerts', { alerts: { humanBlockingAsks } });
+    expect((await turn(false)).status).toBe(200);
+    await end();
+    expect(await alerts(7)).toEqual([]);
+    await turn(true);
+    expect(await alerts(7)).toEqual([]);
+    await restart();
+    await status('sign_in');
+    expect(await alerts(7)).toEqual([]);
+  }, 20_000);
+
+  it('is not one that something in front of its T3 lets nobody through to', async () => {
+    const t3 = await anotherMachine();
+    const inbox = await dusk(t3);
+    const machine = async () => (await inbox.feed()).environments[0].status;
+    await vi.waitFor(async () => expect(await machine()).toBe('online'), { timeout: 5000 });
+    t3.state.walled = true;
+    t3.drop();
+    // Its address is asked again, and more than once.
+    for (let i = 0; i < 3; i++) await inbox.call('POST', '/environments/probe-all');
+    // To connect it again would not help, so it is offline and has no card that asks for it.
+    expect(await machine()).toBe('degraded');
+    expect((await inbox.feed()).cards).toEqual([]);
+  }, 20_000);
+
+  it.each([['offline', 'sign_in'], ['healthy', 'degraded']])('with another address that is %s counts as %s', (health, status) => {
+    const routes = [{ kind: 'lan', health: 'unauthorized' }, { kind: 'tailscale', health }];
+    const host = { id: 'studio', name: 'Studio', enabled: true, activeRoute: null, routes } as Environment;
+    expect(new T3HostAdapter(host, {} as RuntimeConfig, {} as EnvironmentStore, () => undefined).status).toBe(status);
+  });
 });
 
 describe('The first list of a machine', () => {
