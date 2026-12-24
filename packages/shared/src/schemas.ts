@@ -637,6 +637,7 @@ export const batchCardRestoreRequestSchema = z.object({
         expectedStatus: z.enum(['open', 'snoozed', 'done', 'hidden']).optional(),
         expectedSnoozedUntil: z.string().max(128).nullable().optional(),
         expectedResolutionNote: z.string().max(16000).nullable().optional(),
+        expectedAskMessageId: askMessageId.optional(),
       })
     )
     .min(1)

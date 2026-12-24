@@ -364,16 +364,20 @@ describe('The Inbox Plane reader follows a `next` URL like the Workstreams reade
     expect(items.map((i) => i.issueKey)).toEqual(['WEB-1', 'WEB-2']);
   });
 
-  it('fails closed on a page that repeats or a `next` URL that says no page, so sync keeps the stored rows', async () => {
+  it('files the pages that came when one repeats or a `next` URL says no page, and keeps the stored rows of the rest', async () => {
     plane([
       { results: [issue('w1', 1, null)], next: `${PLANE}/api/v1/workspaces/demo/projects/p1/issues/?page=2` },
       { results: [issue('w2', 2, today)], next: `${PLANE}/api/v1/workspaces/demo/projects/p1/issues/?page=2` },
     ]);
-    const repeated = await trackers.collectPlaneTrackers(runtime());
-    expect(repeated.error).toMatch(/WEB issues pagination incomplete/);
+    const check = async (keys: string[]) => {
+      const { items, error, unread, keeps, account = null } = await trackers.collectPlaneTrackers(runtime());
+      expect({ error, unread, keys: items.map((i) => i.issueKey) }).toEqual({ error: null, unread: 'WEB issues pagination incomplete', keys });
+      expect(['w1', 'w3'].map((id) => keeps!({ id: `plane:p1:${id}`, issueKey: id, mine: true, account }))).toEqual([false, true]);
+    };
+    await check(['WEB-1', 'WEB-2']);
     vi.unstubAllGlobals();
     plane([{ results: [issue('w1', 1, null)], next: `${PLANE}/api/v1/workspaces/demo/projects/p1/issues/` }]);
-    expect((await trackers.collectPlaneTrackers(runtime())).error).toMatch(/WEB issues pagination incomplete/);
+    await check(['WEB-1']);
   });
 });
 
