@@ -80,6 +80,57 @@ describe('What an agent asks in plain words', () => {
     ])).toEqual([]);
   });
 
+  it('is nothing when a report puts a question to its reader and answers it, wherever that stands', () => {
+    const placed = (question: string, answer: string) => [`Done. The page is live and all tests pass. ${question} ${answer}`,
+      `## ${question}\n\n${answer}\n\n## What changed\n\nThe header is blue.`, `Done. The page is live.\n\n**${question}**\n${answer}\n\nThe tests pass.`];
+    expect(not('none', [
+      ...placed('What do you need to do?', 'Restart the app once.'), ...placed('What does this mean for you?', 'You no longer need the old key.'),
+      ...placed('What happens when you delete a card?', 'It stays in Closed for a month.'), ...placed('Who can see your data?', 'Only you, on this computer.'),
+      ...placed('How do you turn it on?', 'Press the switch in Settings.'), ...placed('Do you have to do anything?', 'Restart it once.'),
+      ...placed('Can you undo it?', 'Yes, with git revert.'), ...placed('Why did it fail?', 'The token had run out.'),
+      'Done. Postgres or SQLite? SQLite, the data is small.', 'Done. Keep the old file, or delete it? Neither: I moved it to the archive.',
+      'Do I need a new server? No, the old one is fast enough. Is it safe? Yes, it only reads.', 'Did it break anything? No. Did all tests run? Yes.',
+      'Do I need to restart it? No need, it reloads by itself.', 'Should the cache be cleared? No need to clear it.',
+    ])).toEqual([]);
+    expect(not('ask', ['## Which one do you want?\n\n- The blue one\n- The red one', '# Shall I go on?\n\nThe next step costs money.',
+      '## Should I publish it?\n\nThe page is ready, and nobody has seen it yet.', '**Do you want the small or the large one?**\nThe small one is cheaper.\n\nThe tests pass.'])).toEqual([]);
+  });
+
+  it('is an ask when only the person has the answer, whatever the agent writes after it', () => {
+    const mix = (questions: string[], after: string[]) => questions.flatMap((question) => after.map((more) => `The page is ready. ${question} ${more}`));
+    expect(not('ask', [
+      ...mix(['What do you want to do with the old files?', 'When can you send me the logo?', 'Which one should I use?', 'Do you have to keep the logs?', 'Is this the right address?', 'Was that the right file?'],
+        ['You can paste it here.', 'You can take your time.', 'There are two of them.', 'I found nothing in the docs.', 'It is the one from the invoice.']),
+      ...mix(['What is the name of the new project?', 'Which date goes on the invoice?', 'When is the launch?'], ['The ticket does not say.', "I can't find it in the files.", 'I used a placeholder for now.']),
+      ...mix(['Monday or Tuesday?', 'Net or gross?', 'Keep the old file, or delete it?'], ['There is a meeting on Monday.', 'Both are ready.', 'The first one is faster.', 'It depends on you.']),
+      ...mix(['Should I merge it now?', 'Which date do you want?'], ['No need to reply before Monday.', 'No need to check the calendar, both are free.', 'No need to hurry.']),
+      ...mix(['Should I use the address you mentioned?', 'What should I do with the second logo you mentioned?', 'You asked for a blue button, should the link be blue too?', 'You asked about the price, should I lower it?'],
+        ['The old one still works.', 'Both are free.', 'I have not touched it yet.']),
+      ...mix(['Should I merge it?', 'Is it OK to drop the column?'], ['Yes: I do it today. No: I leave it.', '\n\n- **Yes**: I do it today.\n- **No**: I leave it.', '\n\n1. Yes, do it\n2. No, leave it']),
+      ...mix(['Should I change anything else before I publish it?', 'Does that make sense, or should I split it?', 'What do you want me to do next: the login or the search?'], ['']),
+    ])).toEqual([]);
+    expect(not('none', [...mix(['Does that make sense?', 'Is there anything else I can do for you?', "What's next?", 'Any questions or comments?'], ['']),
+      ...mix(['You asked whether I should wait?', 'You wanted to know if it is safe?', 'You asked why the build is slow?'], ['I looked it up.', 'It is the same as before.'])])).toEqual([]);
+  });
+
+  it('depends on what is still missing, not decided or not begun, and not on what is past', () => {
+    const all = (...parts: string[][]) => parts.reduce((said, words) => said.flatMap((one) => words.map((word) => `${one} ${word}`)));
+    const need = ['everything I need', 'all the details I need from you', 'what I need to finish it'];
+    expect(not('ask', [
+      ...all(["I still don't have", "I haven't got", 'I have not received'], need).map((text) => `The invoice is not finished. ${text}.`),
+      ...['The decisions for you are not settled yet.', 'Two questions for you are not answered yet.', 'Two questions are still open.', 'One decision is open: whether the old customers keep their price.'],
+      ...all(["I didn't publish it", "I haven't sent it", "I couldn't go on"], ['without your approval.', 'before you confirm the address.', 'until you say so.', 'without asking you first.']),
+      ...all(['The customer', 'Your colleague'], ['asked for a refund', 'asked me to change the price', 'replied with two dates'], ['and nothing is done yet: should I do it?', ', which is new: do you want that?']),
+      ...['The release is not blocked by the tests but by your approval.', 'The deploy waits for your confirmation.', 'I changed nothing. The decision is yours.', "I have not started yet. Let me know if you'd prefer the small or the large one."],
+    ])).toEqual([]);
+    expect(not('none', [
+      ...all(['I have', 'I now have', 'I found'], need).map((text) => `The invoice is finished. ${text}.`),
+      ...['All decisions for you are made.', 'Both questions for you have been settled.', 'No question is open.', 'None of the questions is still open.'],
+      ...all(["Fixed. I didn't notice it", 'Done. I did not know about the second table', "Done. I couldn't reproduce it"], ['before you pointed it out.', 'until you mentioned it.', 'before you sent the log.']),
+      ...["Done. I couldn't start the server until I freed the port.", "Done. I couldn't have done it without your notes.", 'Done. The dialog waits for your answer and closes itself after a minute.', 'Done. The choice is stored in the browser.'],
+    ])).toEqual([]);
+  });
+
   // How Claude and Codex ended made-up tasks when nothing told them how to end a message. Kept as they came.
   it('is told apart in the real last messages of agents', () => {
     const endings = JSON.parse(readFileSync(new URL('./fixtures/plain-endings.json', import.meta.url), 'utf8')) as

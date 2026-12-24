@@ -189,9 +189,12 @@ const NEEDS = any(
   '^still (?:needed|missing|required)\\b', '\\bstill needs? .{0,40}\\byour\\b', '\\b(?:need|needed|missing|required) from you\\b',
   '\\b(?:questions?|decisions?|choices?)\\b.{0,30}\\b(?:for you|from you|before i)\\b', '^(?:open|my|a few|some|two|three|four) (?:\\w+ )?questions\\b.{0,30}$',
   "\\byou(?:'ll| will)? (?:need|have) to (?:decide|approve|choose between|pick (?:one|which|between))\\b", '\\bup to you\\b',
-  "\\bi(?:'ll| will) (?:\\w+ )?need (?:your|you to)\\b", `\\b(?:except|besides|apart from|other than|but)(?: for)? your (?:\\w+ )?${YOURS}\\W*$`,
+  "\\bi(?:'ll| will) (?:\\w+ )?need (?:your|you to)\\b", `\\bi(?:'d| would) (?:\\w+ )?like (?:to have )?your (?:\\w+ )?${YOURS}\\b`, `\\b(?:except|besides|apart from|other than|but)(?: (?:for|by|on))? your (?:\\w+ )?${YOURS}\\W*$`,
+  `[,;–—-] ?(?:just|only) (?:for |by |on )?your (?:\\w+ )?${YOURS}\\W*$`,
+  "(?:n't|\\b(?:not|never|without))(?: \\w+){0,2} (?:got|have|had|found|received) (?:\\w+ )?(?:all|everything|what)(?: \\w+){0,2} i need\\b",
   `\\byour (?:\\w+ )?${YOURS} is (?:the only thing |\\w+ )?(?:needed|required|missing|left)\\b`, `\\b(?:needed|missing|left) is (?:\\w+ )?your (?:\\w+ )?${YOURS}\\b`,
-  `\\bno (?:\\w+ )?${YOURS} from you\\b(?!.*\\b(?:i|we) (?:took|used|chose|picked|decided|went)\\b)`, "\\b(?:is|it's|that's|but) your (?:call|choice|decision|turn)\\b", '^(?:so )?you decide\\W*$', '^your (?:call|choice|decision)(?:\\W*$|:)', `\\bready for your ${YOURS}\\b`,
+  `\\bno (?:\\w+ )?${YOURS} from you\\b(?!.*\\b(?:i|we) (?:took|used|chose|picked|decided|went)\\b)`, "\\b(?:is|it's|that's|but) your (?:call|choice|decision|turn)\\b", '\\b(?:choice|decision|call) is (?:all |entirely )?yours\\b',
+  '(?<!\\b(?:no|none|neither)\\b.{0,30})\\b(?:decision|question|choice)s? (?:is|are|remains?|stays?) (?:still )?open\\b', '^(?:so )?you decide\\W*$', '^your (?:call|choice|decision)(?:\\W*$|:)', `\\bready for your ${YOURS}\\b`,
   '^to (?:continue|proceed|go on|go ahead|move forward|unblock|let me)\\b[^,:]*[,:]', inOthers('needs'),
 );
 
@@ -217,8 +220,10 @@ const NOT_NEEDED = new RegExp([
   `|\\bno(?:${WORD}{0,4} ${NEEDED}|${WORD}{0,7} (?:is|are|was|were|be) (?:\\w+ )?(?:needed|required|necessary|missing|pending|waiting))`,
   `|\\b(?:nothing|none|neither|nobody)(?:(?: (?:else|more|that|left|here))* (?:i|we)|${WORD}{0,6}) ${NEEDED}`,
   '|\\b(?:nothing|none)(?: (?:else|more|left|now|here|there|is|are|of (?:it|this|these|them)|\\w+ly))* (?:missing|waiting|blocked|pending)',
-  '|\\b(?:needs?|requires?) (?:no|nothing)|\\b(?:got|have|had|found|received) (?:\\w+ )?(?:all|everything|what|anything)(?: that)? (?:i|we) (?:\\w+ )?need(?:ed)?',
-  '|\\b(?:questions?|decisions?) (?:\\w+ ){0,3}(?:is|are|was|were|been|got) (?:\\w+ )?(?:answered|settled|closed|resolved|made)',
+  '|\\b(?:needs?|requires?) (?:no|nothing)',
+  // "I still don't have everything I need" says the opposite of "I have everything I need".
+  `|(?<!(?:n't|\\b(?:not|never|cannot|without))(?: (?!${JOINS})\\w+){0,2} )\\b(?:got|have|had|found|received) (?:\\w+ )?(?:all|everything|what|anything)(?: \\w+){0,2} (?:i|we) (?:\\w+ )?need(?:ed)?`,
+  '|\\b(?:questions?|decisions?)(?: (?!not\\b|never\\b)\\w+){0,3} (?:is|are|was|were|been|got) (?:(?!not\\b|never\\b)\\w+ )?(?:answered|settled|closed|resolved|made)',
   // "There is no decision from you yet" says that the agent lacks one.
   '|\\bno (?:\\w+ ){0,2}(?:questions?|decisions?|choices?)\\b(?!(?: \\w+){0,2} from you\\b)',
   `)\\b(?:(?!\\b${JOINS})[^,;:])*`,
@@ -231,8 +236,13 @@ const NOTHING = new RegExp(`^(?!${BUT_ONE})${NONE}`);
 const WAITS = any(
   `\\b(?:i|we)(?:'ll| will|'m| am|'ve| have)? (?:\\w+ )?(?:wait|waiting|hold|holding|held|paused|stopped)\\b.{0,60}\\b(?:you|your|${YOURS})\\b`,
   `\\b(?:pending|awaiting|waiting (?:on|for)|blocked (?:on|by|until)) (?:you(?= to\\b|:|\\W*$)|(?:your |an? )?${YOURS}\\b)`,
-  "\\b(?:i|we) (?:can't|cannot|can not|won't|will not|couldn't|could not|didn't|did not)\\b.{0,60}\\b(?:until|without|unless|before) your?\\b",
-  "\\b(?:i|we) (?:can't|cannot|can not|couldn't) (?:continue|proceed|go on|go ahead|finish|start)\\b.{0,60}\\b(?:until|without|unless|before)\\b",
+  "\\b(?:i|we) (?:can't|cannot|can not|won't|will not)\\b.{0,60}\\b(?:until|without|unless|before) your?\\b",
+  // "I didn't notice it before you told me" tells what happened, and "I didn't send it before you confirm" waits.
+  `\\b(?:i|we) (?:couldn't|could not|didn't|did not|haven't|have not)\\b.{0,60}\\b(?:(?:until|without|unless|before) (?:you(?: ${SETTLE}\\b|(?:'ve| have) \\w+)|your (?:\\w+ )?${YOURS}\\b)|(?:without|before) asking(?: you| first|\\W*$))`,
+  "\\b(?:i|we) (?:couldn't|could not)(?! have\\b)\\b.{0,60}\\bwithout your?\\b",
+  "\\b(?:i|we) (?:can't|cannot|can not) (?:continue|proceed|go on|go ahead|finish|start)\\b.{0,60}\\b(?:until|without|unless|before)\\b",
+  "\\b(?:i|we) (?:couldn't|could not) (?:continue|proceed|go on|go ahead|finish|start)\\b.{0,60}\\bwithout\\b",
+  `\\b(?:deploy(?:ment)?|release|merge|import|migration|rest|step|publication|mail|it|this|that|everything|change|pull request) (?:still |now )?waits? (?:on|for) your (?:\\w+ )?${YOURS}\\b`,
   "\\bwithout (?:it|that|them|this|those)\\b.{0,20}\\b(?:i|we) (?:can't|cannot|can not) (?:continue|proceed|go on|go ahead|finish|start)\\b",
   '\\bnothing\\b.{0,60}\\b(?:until|unless|before) you (?:say (?:so|go|yes)|tell me)\\b',
   `\\bnothing (?:will|gets|has)\\b.{0,60}\\b(?:until|without|unless|before) (?:you(?:'ve| have)? ${SETTLE}|your ${YOURS})`,
@@ -267,14 +277,17 @@ const WISH = any(
   '\\blet me know (?:how (?:it|that|this|things)|what you think|if (?!that|this|it (?!does)|i\\b))', '\\bif (?:there|any|something)\\b', '\\bfeel free\\b', '\\bhappy to\\b', inOthers('wish'),
 );
 
+/** Of two things the person is to say which: "Let me know if you'd prefer the small or the large one." */
+const WHICH = /\b(?:let me know|tell me|say) if you(?:'d| would)? (?:prefer|rather)\b.* or\b/;
+
 /** "Can you give me:" above a list ends with a colon instead of its question mark. */
 const LEADS_LIST = /^(?:and |so |or )?(?:(?:can|could|would|will|do|did|are|have) you|(?:which|what) (?:\w+ ){0,3}(?:do|would|should) (?:you|i|we)|(?:should|shall) i)\b.*:$/;
-/** Questions that only close a message politely. */
+/** Questions that only close a message politely. "Should I change anything else before I publish it?" is none, nor is one that goes on with a choice. */
 const COURTESY = any(
   '^(?:so |and |well |do you have |are there |got )*any (?:other |more |further )?(?:questions|thoughts on (?:this|that))\\b',
-  '\\banything else\\b', '\\bhow (?:else )?(?:can|may) i (?:help|assist)\\b', '\\bwhat (?:else )?can i (?:help|do for you)\\b',
-  '^(?:does|did) (?:that|this|it) (?:help|make sense|answer)\\b', '^makes? sense\\b',
-  "\\bwhat(?:'s| is| should be)? (?:up )?next\\b(?!.*\\bor\\b)", '\\bwhat (?:would|do) you (?:like|want) (?:me )?to (?:do|work on|tackle|build) (?:next|today)\\b',
+  '\\banything else\\b(?!.*\\b(?:before|or)\\b)', '\\bhow (?:else )?(?:can|may) i (?:help|assist)\\b', '\\bwhat (?:else )?can i (?:help|do for you)\\b',
+  '^(?:does|did) (?:that|this|it) (?:help|make sense|answer)\\b(?!.*\\bor\\b)', '^makes? sense\\b(?!.*\\bor\\b)',
+  "\\bwhat(?:'s| is| should be)? (?:up )?next\\b(?!.*\\bor\\b)", '\\bwhat (?:would|do) you (?:like|want) (?:me )?to (?:do|work on|tackle|build) (?:next|today)\\b(?!.*\\bor\\b)',
 );
 /** A question for a yes, so that the agent does something. */
 const LEAVE = any(
@@ -284,6 +297,9 @@ const LEAVE = any(
 const EXTRA = any('\\b(?:too|also|as well|additionally)\\b', inOthers('extra'));
 /** Steps that wait for a yes, whatever else is done. */
 const STEP = /\b(?:go ahead|proceed|continue|carry on|keep going|go on|start|begin|merge|deploy|commit|push|publish|release|ship|submit|send|delete|remove|drop|overwrite|run)\b/;
+
+/** In a heading other questions are titles of what stands below: "What should you test?" */
+const ASKS_YOU = /\b(?:(?:should|shall) (?:i|we)|(?:do|would) you (?:want|prefer|like|rather)|want me to|which (?:one|of (?:these|them|those|the \w+)) should)\b/;
 
 /** Who reads the message is meant. A report asks "What changed?" of nobody, and answers it. */
 const TO_PERSON = /\b(?:you(?:r|rs|'d|'ll|'re|'ve)?|should|(?:shall|can|could|may|do|would|must|did) (?:i|we)|want me|which (?:one|of (?:these|them|those|the)))\b/;
@@ -299,24 +315,53 @@ const YOU = /\byou(?:rs?|'\w+)?\b|(?<!\p{L})(?:dich|dir|deine?\p{L}?|ti|usted|to
  * again?" After "as you asked:" and "Here is what you asked for:" the agent speaks for itself.
  */
 const REPORTED = new RegExp("^(?!.*\\b(?:i|(?:as|like|what|which|that|all|everything) you) (?:\\w+ )?(?:wrote|asked)\\b|.*\\byou asked (?:me |us )?(?:to|for)\\b)"
-  + "[^:]{1,60}\\b(?:wrote|writes|asked|asks|replied|commented)(?: [^:]{1,30})?: |^(?:and |so )?your (?:\\w+ )?question(?: \\w+)?: ");
-const TOLD = /\b(?:you (?:asked|wanted to know|said|wrote|mentioned)|asked myself)\b/;
+  + "[^:]{1,60}\\b(?:(?:wrote|writes)(?! about\\b)|(?:asked|asks)(?!(?: (?:me|us|you|them))? (?:for|to|about)\\b)|replied(?! with\\b)|commented(?! on\\b))(?: [^:]{1,30})?: |^(?:and |so )?your (?:\\w+ )?question(?: \\w+)?: ");
+/** The agent tells what was asked before: "You asked whether it is safe?" A question about "the address you mentioned" is its own. */
+const TOLD = new RegExp('^(?:(?:and|so|but|then|now|also|first) )*(?:you (?:\\w+ )?(?:asked|wanted to know|wondered)(?: me| us)?'
+  + ' (?:if|whether|about|why|what|which|how|when|where|who)|i asked myself)\\b(?!.*, (?:so |then )?(?:should|shall|may|can|could|do|would|which|what|how)\\b)');
 /** A plain yes or no answers every question. "Yes or no is enough", "No rush" and "No one uses it" are none. */
 const YES_OR_NO = any(
-  '^(?:yes|yep|yeah|no|nope|not (?:really|yet|any ?more))\\s*(?:[,.:;!–—-]|$)', '^(?:yes|no) (?:i|you|it|they|we|that|this|there)\\b',
-  '^no need\\b(?! to (?:hurry|rush|decide|answer)\\b)', '^(?:the )?(?:(?:short )?answer|in short)(?: is)?[,:]? (?:yes|no)\\b', `^${inOthers('answered')}\\s*(?:[,.:;!–—،।。、-]|$)`,
+  '^(?:yes|yep|yeah|no|nope|not (?:really|yet|any ?more))\\s*(?:[,.:;!–—-]|$)', '^(?:yes|no) (?:i|you|it|they|we|that|this|there)\\b', '^[^,]{1,60}, (?:yes|no)\\W*$',
+  '^no need(?: for (?:that|it|this|one|any|them)\\b|(?: to(?: do (?:so|that|it|this))?)?(?:\\W*$|[,.:;!–—-]| [–—-]))', '^(?:the )?(?:(?:short )?answer|in short)(?: is)?[,:]? (?:yes|no)\\b', `^${inOthers('answered')}\\s*(?:[,.:;!–—،।。、-]|$)`,
 );
+/** Which of the two it is. */
+const YES = /^(?:yes|yep|yeah|ja|sí|oui|はい|نعم|हाँ|हां)/;
 const ANSWERED = any(
   YES_OR_NO.source, '^(?:yes|no|because|not (?:really|yet|any ?more)|it (?:depends|was|is|does|did)|there (?:is|are|was|were)|turns out|short answer|in short)\\b',
 );
-/** What a report asks in the words of its reader, and then answers: "How do you turn it off?", "How do I know?" */
+/** What answers a question of fact: "Did anything break? Nothing did." */
+const FOUND_OUT = any(ANSWERED.source, '^(?:nothing|nobody|everything) (?:is|was|does|did|has)\\b');
+/** "Red or blue? Blue, as in the logo." names one of the two itself. "Blue is shorter." only says something of it. */
+const PICKS = (words: string, next: string): boolean => {
+  const first = /^(?:the |an? )?([^,.;:!?–—-]+?)\W*(?:[,.;:!–—-]|$)/.exec(next)?.[1];
+  return Boolean(first && /\bor\b/.test(words)) && (/^(?:both|neither|either)$/.test(first!) || ` ${words.replace(/[^\p{L}\p{N}]+/gu, ' ')} `.includes(` ${first} `));
+};
+/** "Monday or Tuesday?" is for the reader, although it names nobody. "Is it fast or slow?" can be a question of fact. */
+const CHOICES = /^(?!(?:(?:and|so|but|then) )*(?:is|are|was|were|does|do|did|has|have|had|will|what|why|how|when|where|who|which)\b).*\bor\b/;
+/** What a report asks in the words of its reader, and then may answer: "How do you turn it off?", "How do I know?" */
 const RHETORICAL = any(...[
-  '(?:how|where|when|why) (?:do|can|could) you\\b(?! (?:want|like|prefer|think|feel|mean|need)\\b)', '(?:should you|what can you do)\\b',
+  `(?!when (?:can|could) you (?:\\w+ )?(?:${SETTLE}|look|test|review|meet|call|come|join)\\b)(?:how|where|when|why) (?:do|can|could) you\\b(?! (?:want|like|prefer|think|feel|mean|need)\\b)(?!.*\\b(?:me|us)\\b)`, '(?:should you|what can you do)\\b',
   'how (?:do|can|could) (?:i|we) (?:know|tell|be sure)\\b', '(?:what|which|how|when|where) (?:\\w+ ){0,3}(?:could|would) i\\b',
 ].map((question) => `^(?:(?:and|so|but|then|now) )*${question}`));
-const TOLD_NEXT = any(ANSWERED.source, "^(?:you (?:can|could|just|only)|i(?:'d| would))\\b");
+/** The same, where whatever follows is the answer: "What do you need to do? Restart the app once." */
+const FOR_READER = any(...[
+  'what (?:do you (?:need|have) to|should you|can you|will you|must you) (?:do|check|test|try|watch|look|expect|see|know|notice|keep|remember|update|run|install)\\b',
+  'what (?:does (?:this|that|it) (?:mean|change) for you|happens (?:if|when|once) you|do you get|did you ask)\\b', '(?:why|when|how often) should you\\b',
+  'do you (?:need|have) to do (?:anything|something)\\b', 'which one (?:is|was) (?:the )?\\w+(?:er|est)\\b', 'who (?:can|could|will|may) (?:see|read|open|use) your\\b',
+].map((question) => `^(?:(?:and|so|but|then|now) )*${question}(?!.*\\b(?:me|us)\\b)`));
+/** The agent asks whether it has something right, which only the person can say. */
+const CONFIRMS = /^(?:(?:and|so|but) )*(?:(?:is|are|was|were) (?:this|that|it|these|those|the) (?:[\w'-]+ ){0,4}(?:right|correct|ok|okay|fine|valid)\b|is it (?:ok|okay|fine|all right|alright)\b|which .*\b(?:right|correct)\b)/;
+/** What follows a question that the agent cannot answer itself: "What is the budget? The ticket does not say." */
+const UNKNOWN = any(
+  "\\b(?:does|do)(?:n't| not) (?:say|tell|know|mention|name)\\b", "\\b(?:can't|cannot|can not|couldn't|could not) (?:tell|find (?:it|that|one|any))\\b", '\\bnot sure\\b', '\\bunclear\\b',
+  '\\bno idea\\b', '^i (?:left|put|used|took|set|kept|called|named)\\b.*\\bfor now\\b',
+);
+/** What happened the agent knows, or finds out: "What went wrong? I couldn't find it at first." */
+const PAST = /\b(?:was|were|did|had|happened|changed|failed|broke|went)\b/;
+const TOLD_NEXT = any(ANSWERED.source, "^(?:you (?:can|could|just|only)|i(?:'d| would))\\b",
+  '^(?:just |simply |then |first,? )?(?:press|open|click|tap|choose|select|go to|run|call|use|add|set|type|enter|pull|start|restart|reload|turn|switch|scroll|hold|under|in|on|at|with|from|below|above|through)\\b');
 /** What the agent did it knows itself, unless it looks for a fault of its own: "What did I change?" */
-const OWN_WORK = /^(?:(?:and|so|but|then|now) )*(?:what|which|how|when|where|why)\b.* did i\b(?! (?:miss|get|forget|overlook|misread|misunderstand|break)\b)/;
+const OWN_WORK = /^(?:(?:and|so|but|then|now) )*(?:what|which|how|when|where|why)\b.* did i\b(?! (?:miss|get|forget|overlook|misread|misunderstand|break|do wrong|send you|give you|tell you)\b)/;
 
 /** What says that the asked work is not done, in the first paragraph of a message. */
 const OPEN = any(
@@ -340,18 +385,24 @@ function actOf({ words, question }: Sentence, next: string, heading: boolean, be
     const isNone = (question && YES_OR_NO.test(next)) || ((heading || !/[.!。]\W*$/.test(words)) && NOTHING.test(next));
     return isNone ? null : 'needs';
   }
-  if (heading) return null;
+  if (heading && !(question && ASKS_YOU.test(words))) return null;
   if (question || LEADS_LIST.test(words)) {
     // Only the person knows whether they want it, whatever the agent says of it next.
-    const answer = RHETORICAL.test(words) ? TOLD_NEXT : LEAVE.test(words) || TO_PERSON.test(words) ? YES_OR_NO : ANSWERED;
-    const isTold = answer.test(next) || TOLD.test(words) || OWN_WORK.test(words) || (/\bwhy\b/.test(words) && /^because\b/.test(next));
+    const isForPerson = LEAVE.test(words) || TO_PERSON.test(words) || CONFIRMS.test(words);
+    const isUnknown = UNKNOWN.test(next) && !PAST.test(words) && !YES_OR_NO.test(next);
+    const needless = /^no need to (\w{3,})/.exec(next)?.[1];
+    const answer = RHETORICAL.test(words) ? TOLD_NEXT : isForPerson || CHOICES.test(words) ? YES_OR_NO : FOUND_OUT;
+    const isTold = !isUnknown && (answer.test(next) || (!isForPerson && PICKS(words, next)) || TOLD.test(words) || OWN_WORK.test(words) || FOR_READER.test(words)
+      // "Should I restart it? No need to restart it." and "Why did it fail? Because the token had run out."
+      || (needless !== undefined && words.includes(` ${needless}`)) || (/\bwhy\b/.test(words) && /^because\b/.test(next)));
     if (REPORTED.test(words) || COURTESY.test(words) || (next && isTold)) return null;
     // A choice such as "Should I keep it, or start anew?" is no plain yes.
     if (LEAVE.test(words) && !ASKS_WHAT.test(words) && !/\bor\b/.test(words)) return EXTRA.test(words) ? 'offers' : 'leave';
     // A question that ends the message is for its reader. Any other may be one that the report answers itself.
-    return !next || TO_PERSON.test(words) || !ASKS_WHAT.test(words) ? 'asks' : null;
+    return !next || isForPerson || isUnknown || !ASKS_WHAT.test(words) ? 'asks' : null;
   }
   if (GO.test(words)) return 'leave';
+  if (WHICH.test(words)) return 'asks';
   if (WISH.test(words)) return LEAVE.test(words) && STEP.test(words) ? 'leave' : 'offers';
   const request = REQUEST.test(words);
   if (request && !ON_CONDITION.test(words)) return 'asks';
@@ -373,9 +424,17 @@ export function readPlainAsk(text: string): PlainAsk | null {
   const lastOf = new Map(sentences.map((sentence) => [sentence.part, sentence]));
   /** The paragraph or the list right below "The customer wrote:" is not the agent's own words. */
   const isReported = (part: number) => REPORTED.test(`${lastOf.get(parts[part].kind === 'item' ? blocks[part] : part - 1)?.words} `);
+  /** What follows a question. "Yes: I merge it today. No: I close it." are its choices, and no answer. */
+  const after = (at: number): string => {
+    const below = sentences.slice(at + 1, at + 5);
+    const asked = below.findIndex(({ question }) => question);
+    const said = new Set(below.slice(0, asked < 0 ? undefined : asked)
+      .flatMap(({ words }) => (YES_OR_NO.test(words) ? YES.test(words) : [])));
+    return said.size > 1 && YES_OR_NO.test(below[0].words) ? '' : below[0]?.words ?? '';
+  };
   sentences.forEach((sentence, at) => {
     sentence.act = isReported(sentence.part) ? null
-      : actOf(sentence, sentences[at + 1]?.words ?? '', parts[sentence.part].kind === 'heading', sentences[at - 1]?.act ?? null);
+      : actOf(sentence, after(at), parts[sentence.part].kind === 'heading', sentences[at - 1]?.act ?? null);
   });
 
   const leadsList = (sentence: Sentence) => parts[sentence.part].kind !== 'item' && parts[sentence.part + 1]?.kind === 'item'
@@ -396,8 +455,8 @@ export function readPlainAsk(text: string): PlainAsk | null {
     if (act === 'needs') return leadsList(sentence) ? 4 : 2;
     if (act === 'waits') return 1;
     if (act !== 'asks' && !(act === 'leave' && isHeldUp(sentence))) return 0;
-    // Further up a question is part of the report, unless the work stands still.
-    if (!open && part < nearEnd) return 0;
+    // Further up a question that names nobody is part of the report, unless the work stands still.
+    if (!open && part < nearEnd && !(question && (TO_PERSON.test(sentence.words) || LEAVE.test(sentence.words)))) return 0;
     if (act === 'leave' && !question) return 1;
     if (act === 'asks' && leadsList(sentence)) return 7;
     return part < end ? 3 : act === 'asks' ? 6 : 5;
