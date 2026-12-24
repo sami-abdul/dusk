@@ -4,6 +4,7 @@ The server says it with every state since `health-tells-the-truth`, for T3 as a 
 
 - [x] 1.1 While the history of this computer is read, its threads count as shown, whatever keeps T3 there from being connected
 - [x] 1.2 The page Health and the empty Inbox take their words about T3 from one place
+- [x] 1.3 The history counts only while reading it works, also while T3 answers each check and takes no connection
 
 ## 2. The empty Inbox
 
@@ -12,7 +13,7 @@ The server says it with every state since `health-tells-the-truth`, for T3 as a 
 - [x] 2.3 Plain words for threads that were left out
 - [x] 2.4 The same words on every width
 - [x] 2.5 The number of cards that a picked group or a picked thread hides, in every tab, also while T3 is away or threads were left out
-- [x] 2.6 A page that is open while Dusk is started over opens setup by itself
+- [x] 2.6 A page that is open while Dusk is started over opens setup by itself, and not when another device runs setup again
 
 ## 3. Checks
 

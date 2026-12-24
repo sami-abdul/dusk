@@ -8,7 +8,7 @@ Somebody who skips setup, or whose T3 is closed, opens the Inbox and reads "You'
 - While Dusk connects after a start it says "Connecting to T3". "You're caught up" waits until T3 answers.
 - "You're caught up" names a machine that does not answer while another one does, because nothing new comes in from it. One that must be connected again gets its button.
 - With a group or a thread picked, an empty list says how many cards are outside it, where it said "You're caught up", "Nothing snoozed" or "Nothing closed".
-- While the history of T3 on this computer is read, its threads count as shown, also when T3 there refuses the connection. The page Health says so too.
+- While the history of T3 on this computer is read, its threads count as shown, also when T3 there refuses the connection. The page Health says so too. A history that cannot be read counts no more: the Inbox said "You're caught up" next to it.
 - When Dusk left older threads out, the empty Inbox says so in plain words.
 - A page that is open while Dusk is started over opens setup by itself. It said "You're caught up" until somebody loaded it again.
 
@@ -22,7 +22,7 @@ Somebody who skips setup, or whose T3 is closed, opens the Inbox and reads "You'
 
 ## Impact
 
-- `server/src/t3-host/machine-health.ts`
+- `server/src/t3-host/machine-health.ts` and `routes.ts`
 - `web/src/components/health/t3-words.ts` (new): the words about T3, which `health-words.ts` takes from there
 - `web/src/components/inbox/EmptyInbox.tsx` and `empty-words.ts` (new), `web/src/components/InboxView.tsx`, `web/src/components/inbox/InboxQueue.tsx`, `web/src/App.tsx`
 - `web/src/components/onboarding/useOnboardingController.ts`
