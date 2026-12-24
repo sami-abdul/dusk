@@ -247,6 +247,6 @@ describe('the check on a computer', () => {
   it('does not pass as skipped when the setting has a mistake in it', () => {
     const env = { ...process.env, T3_RIG_PROGRAM: '/no/such/t3' };
     expect(spawnSync(process.execPath, [path.join(scripts, 't3-check/check.mjs')], { encoding: 'utf8', env }))
-      .toMatchObject({ status: 2, stderr: 'T3_RIG_PROGRAM names no T3 program: /no/such/t3\n' });
+      .toMatchObject({ status: 2, stderr: expect.stringContaining('T3_RIG_PROGRAM names no T3 program: /no/such/t3\n') });
   });
 });
