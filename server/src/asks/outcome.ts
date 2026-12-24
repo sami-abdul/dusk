@@ -33,7 +33,7 @@ const isAfter = (words: SettlingWords, revision: string | undefined) => !revisio
 
 /** What counts for a card beside itself. */
 export interface Around {
-  /** Whether these words of the person may settle something here. Those that a plan read as an answer to this ask did all they do. */
+  /** Whether these words of the person may settle something here. An answer to another ask does not, and one that a plan read as an answer to this ask did all it does. */
   counts?: (words: SettlingWords) => boolean;
   /** The card of another message of its thread, where that has one. */
   cardOf?: (messageId: string) => OtherCard | null;

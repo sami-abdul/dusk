@@ -460,6 +460,22 @@ describe('a reply that went out from here', () => {
     expect(answeredFromHereAt(threadOf(wordless), [])).toBe(ago(5));
   });
 
+  it('stands there with the press, and the way to answer stays until it is out', () => {
+    const outgoing = { id: 'reply-1', text: 'Yes, today.', at: ago(0), goesAt: ago(0) };
+    const having = (state: 'waiting' | 'going' | 'unsure' | 'back') =>
+      ({ ...slack('a', HOUR), linkedReply: { ...linkedReply, outgoing: { ...outgoing, state } } });
+    const seen = (item: ReturnType<typeof having>) => {
+      const thread = threadOf(item);
+      return [threadMessages(thread).map(({ text, delivery }) => [text, delivery]), thread.next, composerChoices(thread).length, answeredFromHereAt(thread, [])];
+    };
+    const asked = ['Question a', undefined];
+    for (const state of ['waiting', 'going'] as const) {
+      expect(seen(having(state)), state).toEqual([[asked, ['Yes, today.', 'pending']], 'them', 1, ago(0)]);
+    }
+    for (const state of ['unsure', 'back'] as const) expect(seen(having(state)), state).toEqual([[asked], 'you', 1, null]);
+    expect(countTabs(directoryOf([having('waiting')]))).toEqual({ waiting_on_you: 0, drafts: 0, all: 1 });
+  });
+
   it('leaves the person on the list, and out of who waits', () => {
     const directory = directoryOf([slack('a', HOUR, { text: 'Yes, today.', at: ago(5) })]);
     expect(countTabs(directory)).toEqual({ waiting_on_you: 0, drafts: 0, all: 1 });

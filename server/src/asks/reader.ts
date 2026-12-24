@@ -38,7 +38,7 @@ export interface AskReaderDeps {
   activity: (threadIds: ReadonlySet<string>) => ReadonlyMap<string, ThreadActivity>;
   /** Whether the person acts on a card now, or a plan reads what they wrote to it. That comes first. */
   isBusy: (card: InboxCard) => boolean;
-  /** Whether a plan has read this message of the person as an answer to the ask of a card. */
+  /** Whether this message of the person did all it does for a card: it is the answer to another ask, or a plan has read it as an answer to this one. */
   isRead: (card: InboxCard, messageId: string) => boolean;
   /** The first reading of a card is over, or the card has changed. `closed`: it is done. */
   changed: (card: InboxCard, closed: boolean) => void;
