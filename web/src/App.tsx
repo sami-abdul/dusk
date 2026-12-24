@@ -47,6 +47,7 @@ import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
+import { useChosenInSight } from '@/hooks/useChosenInSight';
 import { useElementHeight } from '@/hooks/useElementHeight';
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
@@ -871,6 +872,7 @@ export function App() {
     const groups = shownGroups(snapshot);
     return groups.length < 2 ? [] : [all, ...groups.map(({ contextId, label }) => ({ value: contextId, label }))];
   }, [snapshot]);
+  const groupRow = useChosenInSight(groupTabs.find(({ value }) => value === workspaceFilter)?.value, groupTabs);
 
   const [clockMs, setClockMs] = useState(() => Date.now());
   useEffect(() => {
@@ -1131,7 +1133,7 @@ export function App() {
               </span>
             </div>
             {!authRequired && groupTabs.length > 0 && (
-              <div className="scrollbar-hide -mx-2.5 mt-1.5 overflow-x-auto px-2.5">
+              <div ref={groupRow} className="scrollbar-hide -mx-2.5 mt-1.5 overflow-x-auto px-2.5 motion-safe:scroll-smooth">
                 <GlassTabs
                   aria-label="Groups"
                   size={touch ? 'lg' : 'sm'}
