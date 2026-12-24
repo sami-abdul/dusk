@@ -693,7 +693,8 @@ describe('An approval on this computer', () => {
   it('opens its card again for the next step, although T3 has that before its yes to the answer is here', async () => {
     const { t3, history, d, found } = await connected();
     t3.state.refuses = () => {
-      history.asksLeave('header', 'request-1', { ...WISH, prompt: COMMAND }, (Date.now() - Date.parse(at(0))) / 60_000);
+      // The agent goes on for a moment before it asks again.
+      history.asksLeave('header', 'request-1', { ...WISH, prompt: COMMAND }, (Date.now() + 10 - Date.parse(at(0))) / 60_000);
       return null;
     };
     expect(await press(d, found, { decision: 'accept' })).toMatchObject({ status: 200 });

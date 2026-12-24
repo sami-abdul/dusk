@@ -426,7 +426,7 @@ describe('A linked T3', () => {
       const { t3, shown, closed } = await linked();
       const threadId = t3.open('Count the chairs', [], row.id);
       const request = { id: 'delete', kind: 'command', createdAt: row.updatedAt };
-      const asked = { cards: { 'Count the chairs': 'Review command in T3' }, threads: ['Count the chairs', 'Plan the shop'] };
+      const asked = { cards: { 'Count the chairs': 'Wants to run a command' }, threads: ['Count the chairs', 'Plan the shop'] };
       const waits = () => t3.update(SHELL, { kind: 'thread.updated', thread: ofAgent(threadId, { status: 'waiting', activeRunId: `run:${threadId}`, pendingRuntimeRequest: request }) });
       waits();
       await shown(asked);

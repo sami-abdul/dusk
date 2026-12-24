@@ -1854,7 +1854,7 @@ async function main() {
       const after = await js(`window.countsAfter`);
       check(after >= 990, `a press counts once the buttons stood there for a second (${Math.round(after)} ms)`);
       const read = (await text(ASK)).replace(/\s+/g, ' ');
-      for (const part of [line, 'Command pnpm run release --to stagingU+200B', 'Folder /work/shop',
+      for (const part of [line, 'Command pnpm run release --to stagingU+200B', 'The agent\'s folder /work/shop',
         'Why, in the words of the agent The shop needs its **new banner**, see [the plan](https://plan.example.org/).',
         'A mark such as U+200B stands for a letter that does not show']) check(read.includes(part), `the card says "${part}"`);
       equal(await count(`${ASK} [data-agent-words] :is(strong, a, button), [data-prompt-composer], [data-decision-panel]`), 0,

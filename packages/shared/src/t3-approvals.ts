@@ -58,7 +58,7 @@ export interface Approval {
   /** Names all that stands here, so that an answer goes to nothing else. */
   mark: string;
   kind: ApprovalKind;
-  /** What some agents say on top of the words, such as which of their rules this is about, or the title of their own window. */
+  /** What some agents say on top of the words, such as which of their rules this is about, or the title they give their own request. */
   title: string | null;
   /** What the agent wants to do. */
   words: string;

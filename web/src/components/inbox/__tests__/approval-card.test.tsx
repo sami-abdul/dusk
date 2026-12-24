@@ -140,7 +140,7 @@ afterEach(async () => {
 describe('what an agent asks leave for', () => {
   it('stands there whole, with where, and why in the words of the agent, and then what T3 offers', async () => {
     await open(askCard('link'));
-    expect(words()).toBe(`Wants to run a command Command ${COMMAND} Folder on Studio /work/shop Why, in the words of the agent The *old* files are in the way. `
+    expect(words()).toBe(`Wants to run a command Command ${COMMAND} The agent's folder on Studio /work/shop Why, in the words of the agent The *old* files are in the way. `
       + 'Decline Allow once The agent can then run more commands in this session without asking. Allow for this session');
     expect(buttons()).toEqual(['Decline', 'Allow once', 'Allow for this session']);
     // None of it is in the page's own store.

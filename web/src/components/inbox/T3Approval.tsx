@@ -54,7 +54,8 @@ function sayingsOf(approval: Approval, machine: string | undefined): { name: str
       ...hooks.files.map((file) => ({ name: 'Hook file', text: file, isCode: true })),
       ...hooks.commands.flatMap(({ name, command }) => [{ name: 'Hook', text: name }, { name: 'What this hook runs', text: command, isCode: true }]),
     ] : []),
-    { name: machine ? `Folder on ${machine}` : 'Folder', text: folder, isCode: true },
+    // A command can run in another folder. Its agent's T3 then says so in the words above.
+    { name: `The agent's folder${machine ? ` on ${machine}` : ''}`, text: folder, isCode: true },
     { name: 'Why, in the words of the agent', text: reason },
     ...choices.flatMap(({ decision, label, warning }) => [
       { name: `“${namesOf(decision, approval)[0]}” in the words of the agent`, text: label },
