@@ -11,7 +11,7 @@ import { APP } from '../../lib/product.mjs';
 import { buildApp } from '../lib/app.mjs';
 import { CLAUDE_ENTRY as SERVICE, forget, installClaude, madeUpSignIn, openKeychain, remember, security } from '../lib/claude.mjs';
 import { fromLaunchd } from '../lib/launchd.mjs';
-import { installBy } from '../lib/outside.mjs';
+import { insist } from '../lib/outside.mjs';
 import { check } from '../lib/report.mjs';
 
 export const title = 'Where the agents keep their sign-in';
@@ -60,7 +60,7 @@ export default async function run(report, { repo, out, home, temp }) {
   });
   await report.point('Codex from npm', () => {
     const prefix = path.join(temp, 'codex');
-    installBy('npm', ['install', '-g', '--prefix', prefix, '@openai/codex'], { stdio: 'pipe' });
+    insist(() => execFileSync('npm', ['install', '-g', '--prefix', prefix, '@openai/codex'], { stdio: 'pipe' }));
     codex = path.join(prefix, 'bin', 'codex');
     return execFileSync(codex, ['--version'], { encoding: 'utf8', env: env({ PATH: process.env.PATH }) }).trim();
   });

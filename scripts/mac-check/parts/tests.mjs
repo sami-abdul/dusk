@@ -18,7 +18,7 @@ export default async function run(report, { repo, out, temp }) {
 
   await report.point('Node.js from the installer on its site', () => installNodeFromItsSite(temp));
   await report.point('pnpm and the packages', () => {
-    pnpmFor(temp);
+    pnpmFor(temp, env);
     const { status, output } = command('pnpm', 'install', '--frozen-lockfile');
     check(status === 0, `pnpm ended with ${status}\n${output.split('\n').slice(-40).join('\n')}`);
   });

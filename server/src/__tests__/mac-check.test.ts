@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BRAND } from '@dusk/shared/brand';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /* What scripts/mac-check can get wrong without a Mac: the README it follows, its parts and its answer. */
 
@@ -17,7 +17,7 @@ const load = (file: string) => import(new URL(`../../../scripts/mac-check/lib/${
 const { commands, readme } = await load('readme.mjs');
 const { BY_ITSELF, PARTS } = await load('machines.mjs');
 const { readResults, statusName } = await load('results.mjs');
-const { download, installBy, installWith } = await load('outside.mjs');
+const { download, insist, installWith } = await load('outside.mjs');
 const { Report } = await load('report.mjs');
 const { runWatched } = await load('watched.mjs');
 const plan = (...args: string[]) => execFileSync(process.execPath, [path.join(folder, 'plan.mjs'), ...args], { encoding: 'utf8', env: {} });
@@ -137,6 +137,13 @@ describe('the answer of the Mac check', () => {
 });
 
 describe('what the Mac check gets from outside', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('is asked for again when a site does not answer, and the last answer is named when it never comes', async () => {
     const answers = [null, 503, 200, 404];
     const site = http.createServer((_, response) => {
@@ -168,15 +175,19 @@ describe('what the Mac check gets from outside', () => {
     expect(hangs.answers).toEqual([done]);
     // An installer that got around a lost file by itself has done its work.
     const around = { status: 0, output: 'curl: (22) The requested URL returned error: 404\nNow using node v26.15.1' };
-    expect(await installWith(window(around), 'nvm install --lts', { pauseMs: 1 })).toEqual(around);
+    expect(await installWith(window(around), line, { pauseMs: 1 })).toEqual(around);
   });
 
-  it('is asked for again by a program such as npm, which gives up at once', () => {
-    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-outside-'));
-    const thirdTime = 'echo try >> "$0"; [ "$(wc -l < "$0")" -ge 3 ] && echo installed';
-    expect(installBy('/bin/sh', ['-c', thirdTime, path.join(folder, 'tries')], { pauseMs: 1, encoding: 'utf8' })).toBe('installed\n');
-    expect(() => installBy('/bin/sh', ['-c', 'echo ENOTFOUND >&2; exit 1'], { pauseMs: 1, stdio: 'pipe' })).toThrow('ENOTFOUND');
-    fs.rmSync(folder, { recursive: true });
+  it('is asked for again by a program such as npm, which gives up at once, and the log shows each try', () => {
+    const answers = ['', '', 'installed'];
+    const npm = () => {
+      const answer = answers.shift();
+      if (!answer) throw new Error('ENOTFOUND');
+      return answer;
+    };
+    expect(insist(npm, { pauseMs: 1 })).toBe('installed');
+    expect(vi.mocked(console.log).mock.calls).toEqual(Array(2).fill(['Trying again in 0.001 seconds: ENOTFOUND']));
+    expect(() => insist(npm, { pauseMs: 1 })).toThrow('ENOTFOUND');
   });
 });
 
