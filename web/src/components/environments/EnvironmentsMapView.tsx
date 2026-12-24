@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { Cloud, Laptop, List, Map as MapIcon, Network, Plus, RefreshCw, Search, Waypoints } from 'lucide-react';
 import { BRAND, ROUTE_KINDS, ROUTE_LABELS } from '@dusk/shared';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsItem, TabsPanel } from '@/components/ui/tabs';
 import { useMachines } from '@/hooks/use-machines';
 import { environmentsApi as api, saidByServer, type MachineList, type RouteKind } from '@/lib/environments-api';
-import { connectedCount, findMachines, machineText } from '@/lib/machines';
+import { connectedCount, findMachines } from '@/lib/machines';
 import { EnvironmentsListView, MachineButton, MachineName, type Controls, type Row } from './EnvironmentsListView';
 import { AddEnvironmentModal, type PairOptions } from './AddEnvironmentModal';
 import './environments.css';
@@ -14,25 +14,51 @@ const icons = { local: Laptop, lan: Network, tailscale: Waypoints, t3_connect: C
 const curve = (x1: number, y1: number, x2: number, y2: number) =>
   'M' + x1 + ' ' + y1 + ' C' + (x1 + x2) / 2 + ' ' + y1 + ' ' + (x1 + x2) / 2 + ' ' + y2 + ' ' + x2 + ' ' + y2;
 
-/** The room each machine takes in the map, in a wide and in a narrow window. The stylesheet has the same two numbers. */
-const ROW_HEIGHT = { wide: 104, narrow: 136 };
-/** A machine whose line is longer than this takes half a row more, so all of its reason can be read. */
-const LONG_TEXT = 45;
+/** The room between two cards, and how high one counts until it is drawn. */
+const CARD_GAP = 36;
+const CARD_HEIGHT = 60;
 const ROUTE_HEIGHT = 76;
+
+/** Where the middle of each card sits, for cards of these heights, and how high that makes the map. */
+export function placeCards(heights: readonly number[]): { middles: number[]; height: number } {
+  const all = heights.reduce((sum, own) => sum + own + CARD_GAP, 0);
+  const height = Math.max(350, all + 32);
+  let top = (height - all) / 2;
+  const middles = heights.map((own) => {
+    top += own + CARD_GAP;
+    return top - (own + CARD_GAP) / 2;
+  });
+  return { middles, height };
+}
+
+/** How high each card in the map is drawn, which depends on its words and on the width of the window. */
+function useCardHeights(map: RefObject<HTMLElement | null>, ids: string): readonly number[] {
+  const [heights, setHeights] = useState<readonly number[]>([]);
+  const measure = useCallback(() => {
+    const now = [...map.current?.querySelectorAll<HTMLElement>('.env-machine') ?? []].map((card) => card.offsetHeight);
+    setHeights((before) => (before.join() === now.join() ? before : now));
+  }, [map]);
+  // Before the browser shows what changed, so no card is ever seen on another.
+  useLayoutEffect(measure);
+  useEffect(() => {
+    const watching = new ResizeObserver(measure);
+    map.current?.querySelectorAll('.env-machine').forEach((card) => watching.observe(card));
+    return () => watching.disconnect();
+  }, [map, ids, measure]);
+  return heights;
+}
 
 /** This device, the routes its machines have, and the machines. One that is not connected has no line. */
 function Topology({ rows, controls, details }: { rows: Row[]; controls: Controls; details(row: Row): void }) {
   const kinds = ROUTE_KINDS.filter((kind) => rows.some(({ view }) => view?.routes.some((route) => route.kind === kind)));
   const inUse = ({ machine }: Row) => machine.connection.route;
   const active = new Set(rows.map(inUse));
-  const room = rows.map(({ machine }) => (machineText(machine).length > LONG_TEXT ? 1.5 : 1));
-  const total = room.reduce((sum, own) => sum + own, 0);
-  /** How far from the middle a route and a machine sit, in rows. */
+  const map = useRef<HTMLDivElement>(null);
+  const heights = useCardHeights(map, rows.map(({ machine }) => machine.environmentId).join());
+  const { middles, height } = placeCards(rows.map((_, index) => heights[index] ?? CARD_HEIGHT));
+  /** How far from the middle a route sits, in rows. */
   const routeAt = (index: number) => index - (kinds.length - 1) / 2;
-  const machineAt = (index: number) => room.slice(0, index).reduce((sum, own) => sum + own, room[index] / 2) - total / 2;
-  const at = (offset: number) => ({ '--at': offset }) as CSSProperties;
-  const lines = (size: keyof typeof ROW_HEIGHT) => {
-    const height = Math.max(350, total * ROW_HEIGHT[size] + 32);
+  const lines = (size: 'wide' | 'narrow') => {
     const mid = height / 2;
     const routeY = (kind: RouteKind) => mid + routeAt(kinds.indexOf(kind)) * ROUTE_HEIGHT;
     const [from, to] = size === 'narrow' ? [180, 555] : [415, 715];
@@ -41,7 +67,7 @@ function Topology({ rows, controls, details }: { rows: Row[]; controls: Controls
     }));
     rows.forEach((row, index) => row.view?.routes.forEach(({ kind }) => drawn.push({
       key: row.machine.environmentId + ':' + kind, active: inUse(row) === kind,
-      d: curve(from, routeY(kind), to, mid + machineAt(index) * ROW_HEIGHT[size]),
+      d: curve(from, routeY(kind), to, middles[index]),
     })));
     return <svg className={'env-' + size} aria-hidden viewBox={'0 0 1000 ' + height} preserveAspectRatio="none">
       {drawn.sort((a, b) => Number(a.active) - Number(b.active)).map((line) =>
@@ -50,15 +76,15 @@ function Topology({ rows, controls, details }: { rows: Row[]; controls: Controls
   };
   return <div className="env-plot" data-environments-map>
     <div className="env-source"><span>{BRAND.name} runs here</span><strong><Laptop size={17} />This device</strong></div>
-    <div className="env-graph" style={{ '--rows': total } as CSSProperties}>
+    <div ref={map} className="env-graph" style={{ height }}>
       {lines('wide')}{lines('narrow')}
       {kinds.map((kind, index) => {
         const Icon = icons[kind];
-        return <div className="env-route" data-active={active.has(kind)} key={kind} style={at(routeAt(index))}>
+        return <div className="env-route" data-active={active.has(kind)} key={kind} style={{ '--at': routeAt(index) } as CSSProperties}>
           <Icon size={16} />{ROUTE_LABELS[kind]}
         </div>;
       })}
-      {rows.map((row, index) => <div key={row.machine.environmentId} className="env-machine" style={at(machineAt(index))}
+      {rows.map((row, index) => <div key={row.machine.environmentId} className="env-machine" style={{ top: middles[index] }}
         data-loose={!inUse(row) || undefined} tabIndex={-1}>
         {row.view ? <button type="button" className="env-detail" aria-label={'Settings of ' + row.machine.label} onClick={() => details(row)}>
           <MachineName row={row} />

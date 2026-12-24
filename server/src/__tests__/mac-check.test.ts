@@ -170,6 +170,21 @@ describe('the parts of the Mac check', () => {
     fs.rmSync(folder, { recursive: true });
   });
 
+  it('go on when a program they ask goes away at that moment', () => {
+    // Node.js 24 before 24.23 ends with an error then, because on a Mac this throws in the middle of `fetch`.
+    // Later ones take it from there themselves, so the script also calls it by hand.
+    const script = `
+      net.Socket.prototype.setTypeOfService = () => { throw new Error('setTypeOfService EINVAL'); };
+      await import(${JSON.stringify(new URL('../../../scripts/mac-check/lib/steady-fetch.mjs', import.meta.url).href)});
+      const server = http.createServer((_, response) => response.end('It goes on.')).listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      new net.Socket().setTypeOfService(0);
+      process.stdout.write(await (await fetch('http://127.0.0.1:' + server.address().port)).text());
+      server.close();`;
+    const imports = "import { once } from 'node:events'; import http from 'node:http'; import net from 'node:net';";
+    expect(execFileSync(process.execPath, ['--input-type=module', '-e', imports + script], { encoding: 'utf8' })).toBe('It goes on.');
+  });
+
   it('leave two of the five Macs free when a change on main starts them', () => {
     const planned = execFileSync(process.execPath, [path.join(folder, 'plan.mjs'), '', ''], { encoding: 'utf8', env: { GITHUB_EVENT_NAME: 'push' } });
     expect(JSON.parse(/^machines=(.*)$/m.exec(planned)![1])).toHaveLength(3);
