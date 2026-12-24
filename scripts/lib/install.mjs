@@ -80,7 +80,7 @@ async function install(p, given) {
     service ? '  2. start it now, and again whenever you log in' : '  2. say how to start it in this terminal', '',
     `Your inbox will be in ${p.data}.`,
     `Outside this folder it ${service ? 'adds one file, which starts it at login, and ' : ''}keeps the packages it fetches, so the next update is quicker.`,
-    `When you remove ${APP}, they stay, about 250 MB, and it tells you where to delete them.`, '',
+    `When you remove ${APP}, they stay, about 250 MB, and it tells you how to delete them.`, '',
   );
   if (!(await agree('Go on?', given.yes))) return say('Nothing was changed.');
 
