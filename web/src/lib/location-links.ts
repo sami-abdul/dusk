@@ -19,6 +19,7 @@ export const SETTINGS_PARTS = {
   groups: 'data-context-visibility',
   tidying: 'data-settings-tidying',
   'tidying-plan': 'data-tidying-plan',
+  'tidying-parts': 'data-tidying-parts',
   rules: 'data-settings-rules',
   voice: 'data-settings-voice',
 } as const;

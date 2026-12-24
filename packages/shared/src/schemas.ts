@@ -424,6 +424,7 @@ export const dashboardSnapshotSchema = z.object({
   t3: t3HealthSchema.optional(),
   tidyingFault: tidyingFaultSchema.optional(),
   tidyingUpdatedAt: nullableText.optional(),
+  tidying: z.literal(true).optional(),
   subscriptions: z.array(subscriptionStatusSchema),
   trackers: z.array(trackerItemSchema),
   rules: z.array(preferenceRuleSchema),

@@ -178,7 +178,7 @@ import { CommsSummaries } from './comms/summaries.js';
 import { compressAnswers } from './compress-answers.js';
 import { registerContextRoutes } from './contexts/routes.js';
 import type { GroupSources } from './contexts/grouping.js';
-import { ContextService } from './contexts/service.js';
+import { cardsForView, ContextService } from './contexts/service.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -2228,6 +2228,7 @@ export async function createApp(opts?: {
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
   sync.tidyingFault = (subscriptions) => maintenancePlanner.fault(automation, subscriptions);
   sync.tidyingUpdatedAt = () => automation.updatedAt;
+  sync.tidies = () => automation.busy;
   const planSaved = watchSorter({ config, onboarding, automation }, () => foundWorkstreams.sorterChanged());
   // An install with no tidying plan, such as one upgraded from the rules-only choice, is asked to pick
   // one in Needs You once this device's T3 has had time to report its quota. Nothing is saved for it,
@@ -2310,7 +2311,14 @@ export async function createApp(opts?: {
       taskId: z.string().refine(isAutomationTask, 'Unknown automation task').optional(),
     }).strict().parse(req.body ?? {});
     const result = await automation.run(taskId);
-    return { ...result, snapshot: sync.buildSnapshot() };
+    // Cards of hidden groups are tidied too, but the page has none of them, so it could neither show nor undo that.
+    // Asked before a card is read, because that brings the group of each up to date.
+    const hidden = contexts.hiddenGroups();
+    const closed = result.closed.filter(({ id }) => {
+      const card = store.getCardById(id);
+      return card !== null && cardsForView([card], hidden).length > 0;
+    });
+    return { ...result, closed, snapshot: sync.buildSnapshot() };
   });
 
   registerOnboardingRoutes(app, {

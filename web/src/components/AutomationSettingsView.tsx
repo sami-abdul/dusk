@@ -1,6 +1,6 @@
 import { EnvironmentsMapView } from '@/components/environments/EnvironmentsMapView';
 import { Tabs, TabsItem, TabsPanel } from '@/components/ui/tabs';
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -29,6 +29,7 @@ import { SignedInSection } from '@/components/settings/SignedInSection';
 import { ToggleSwitch } from '@/components/settings/ToggleSwitch';
 import { VoiceSection } from '@/components/settings/VoiceSection';
 import { TidyingPlanSection, type PlanChange } from '@/components/settings/TidyingPlanSection';
+import { TidyNowButton, type TidyNow } from '@/components/tidying/TidyNowButton';
 import { ToneBadge, type Tone } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
@@ -49,6 +50,7 @@ import type {
   AutomationTaskConfig,
 } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
+import { followRuns, forgetRunForTest } from '@/lib/tidy-now';
 import type { DashboardSnapshot } from '@/lib/types';
 import { sectionFromLocation, SETTINGS_PARTS, SETTINGS_SECTIONS, type SettingsPart, type SettingsSectionId } from '@/lib/location-links';
 import { cn } from '@/lib/utils';
@@ -169,6 +171,7 @@ export function resetAutomationSettingsCoordinatorForTest(): void {
   supersededWrites.length = 0;
   activeView = null;
   changedElsewhere = '';
+  forgetRunForTest();
 }
 
 function beginWrite(key: string, mutation: SettingsMutation): number {
@@ -385,67 +388,65 @@ async function saveAutomationPatch(
   await loadAutomationSettings({ patch, retry });
 }
 
-async function runAutomationAction(task?: AutomationTaskConfig): Promise<void> {
-  const key = task ? `run-task:${task.id}` : 'run-all';
-  if (hasActiveWriteForKey(key)) return;
-  activeView?.clearConfirmation(key);
-  const writeSeq = beginWrite(key, 'run');
-  let runResult: Awaited<ReturnType<typeof pr11Api.runAllAutomation>> | null = null;
-  let runError: unknown = null;
+type RunResult = Awaited<ReturnType<typeof pr11Api.runAllAutomation>>;
 
-  try {
-    runResult = await (task ? pr11Api.runAutomationTask(task.id) : pr11Api.runAllAutomation());
-  } catch (err) {
-    runError = err;
-  } finally {
-    activeWrites.delete(writeSeq);
-    syncBusyKeys();
-  }
-
-  const superseded = writeSeq !== latestWriteSeq;
-  if (superseded) {
-    supersededWrites.push({
-      seq: writeSeq,
-      mutation: 'run',
-      outcome: runResult ? 'succeeded' : 'uncertain',
-    });
+/** Takes in what a run changed here. False when something newer was saved meanwhile, which then counts. */
+function takeInRun(writeSeq: number, result: RunResult | null, error: unknown): boolean {
+  activeWrites.delete(writeSeq);
+  syncBusyKeys();
+  if (writeSeq !== latestWriteSeq) {
+    supersededWrites.push({ seq: writeSeq, mutation: 'run', outcome: result ? 'succeeded' : 'uncertain' });
     reconcileSupersededIfSettled();
-    return;
+    return false;
   }
-
-  if (runResult) {
+  if (result) {
     lastWriteAppliedSeq = ++nextSettingsSeq;
     activePendingVerify = null;
     activeView?.setNotice(null);
-    activeView?.applySettings(runResult.settings);
-    activeView?.onSnapshot(runResult.snapshot);
-    if (!runResult.runs.length || (task && runResult.settings.tasks.some(({ id, waitsFor }) => id === task.id && waitsFor))) {
-      // Nothing could run. An older window offers a press on a part that has to wait.
-      toast.info(task?.label ?? 'Tidying', { description: runResult.summary });
-    } else if (runResult.runs.every((run) => run.status === 'skipped')) {
-      activeView?.setConfirmation(key, 'Skipped', 'high');
-      toast.info('Tidying is running already', { description: runResult.summary });
-    } else if (runResult.runs.some((run) => run.status === 'skipped')) {
-      // The scheduled run is still at one part, and this one did the others.
-      activeView?.setConfirmation(key, 'Completed');
-      toast.info('Part of tidying was running already', { description: runResult.summary });
-    } else {
-      activeView?.setConfirmation(key, task ? 'Ran now' : 'Completed');
-      // The result says what came of it, which can be that tidying is off and nothing was done.
-      toast.success(task?.label ?? 'Tidying', { description: runResult.summary });
-    }
-    reconcileSupersededIfSettled();
+    activeView?.applySettings(result.settings);
+  }
+  // A rejected run can still have changed task history. Never apply its response.
+  if (!result && error instanceof ApiError && error.status === 200) void loadAutomationSettings();
+  else reconcileSupersededIfSettled();
+  return true;
+}
+
+// "Tidy now" changes what stands here too, whichever of its buttons was pressed.
+followRuns(() => {
+  const writeSeq = beginWrite('run-all', 'run');
+  return (result, error) => void takeInRun(writeSeq, result, error);
+});
+
+/** Runs one part by itself. */
+async function runPart(task: AutomationTaskConfig): Promise<void> {
+  const key = `run-task:${task.id}`;
+  if (hasActiveWriteForKey(key)) return;
+  activeView?.clearConfirmation(key);
+  const writeSeq = beginWrite(key, 'run');
+  let runResult: RunResult | null = null;
+  let runError: unknown = null;
+  try {
+    runResult = await pr11Api.runAutomationTask(task.id);
+  } catch (err) {
+    runError = err;
+  }
+  if (!takeInRun(writeSeq, runResult, runError)) return;
+
+  if (!runResult) {
+    toast.error(`${task.label}: this did not work`, { description: runError instanceof Error ? runError.message : undefined });
     return;
   }
-
-  toast.error(task ? `${task.label}: this did not work` : 'Tidying did not work', {
-    description: runError instanceof Error ? runError.message : undefined,
-  });
-  // A rejected run can still have changed task history. Never apply its response.
-  if (runError instanceof ApiError && runError.status === 200) {
-    await loadAutomationSettings();
+  activeView?.onSnapshot(runResult.snapshot);
+  if (runResult.settings.tasks.some(({ id, waitsFor }) => id === task.id && waitsFor)) {
+    // It could not run. An older window offers a press on a part that has to wait.
+    toast.info(task.label, { description: runResult.summary });
+  } else if (runResult.run.status === 'skipped') {
+    activeView?.setConfirmation(key, 'Skipped', 'high');
+    toast.info('Tidying is running already', { description: runResult.summary });
   } else {
-    reconcileSupersededIfSettled();
+    activeView?.setConfirmation(key, 'Ran now');
+    // The result says what came of it, which can be that tidying is off and nothing was done.
+    toast.success(task.label, { description: runResult.summary });
   }
 }
 
@@ -474,7 +475,9 @@ export interface AutomationSettingsViewProps {
   initialSection?: SettingsSectionId;
   /** Hears which section is on the screen. */
   onSection?: (section: SettingsSectionId) => void;
-  /** The part of the first tab to bring into view, as the pick card or Search asks. */
+  /** "Tidy now", as the sidebar has it. */
+  tidyNow?: TidyNow;
+  /** The part of the first tab to bring into view, as the pick card, a notice or Search asks. */
   part?: SettingsPart | null;
   /** The tool whose row Connectors opens at, as a suggestion in the inbox asks. */
   openTool?: string | null;
@@ -499,6 +502,7 @@ export function AutomationSettingsView({
   intro,
   initialSection,
   onSection,
+  tidyNow,
   part = null,
   openTool,
   visit = 0,
@@ -601,15 +605,6 @@ export function AutomationSettingsView({
   // another one.
   const savePlan = useCallback((change: PlanChange) => void savePatch('model-effort', { ...change }, 'Plan saved'), [savePatch]);
 
-  const handleRun = useCallback(async (task?: AutomationTaskConfig) => {
-    await runAutomationAction(task);
-  }, []);
-
-  const enabledTaskCount = useMemo(
-    () => (settings ? settings.tasks.filter((t) => t.enabled).length : 0),
-    [settings]
-  );
-
   const page = useRef<HTMLDivElement>(null);
   // A tab that is asked for shows from its top, wherever the page was, and has the keyboard. A part or a tool then takes both.
   useEffect(() => {
@@ -621,7 +616,6 @@ export function AutomationSettingsView({
   const place = openTool ? `[data-onb-service="${openTool}"], [data-no-${openTool}]` : part && `[${SETTINGS_PARTS[part]}]`;
   useBringIntoView(page, movedOn ? null : place, visit);
 
-  const runAllBusy = busyKeys.has('run-all');
   const intervalConfirm = actions.getConfirmation('interval');
   const narrow = useMediaQuery('(max-width: 480px)');
 
@@ -645,19 +639,13 @@ export function AutomationSettingsView({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {activeSection === 'general' && (
-                <Button
-                  type="button"
-                  size="compact"
+              {activeSection === 'general' && tidyNow && (
+                <TidyNowButton
+                  {...tidyNow}
                   variant="primary"
-                  leadingIcon={Play}
-                  loading={runAllBusy}
-                  disabled={loading || !settings || enabledTaskCount === 0}
+                  disabled={loading || !settings}
                   data-run-all-automation
-                  onClick={() => void handleRun()}
-                >
-                  Tidy now
-                </Button>
+                />
               )}
             </div>
           </div>
@@ -872,7 +860,7 @@ export function AutomationSettingsView({
             </section>
 
             {/* What tidying does */}
-            <section className="space-y-3">
+            <section data-tidying-parts className="space-y-3">
               <SectionLabel count={settings.tasks.length} className="px-1">
                 What tidying does
               </SectionLabel>
@@ -954,9 +942,9 @@ export function AutomationSettingsView({
                               variant="secondary"
                               leadingIcon={Play}
                               loading={taskRunBusy}
-                              disabled={runAllBusy}
+                              disabled={busyKeys.has('run-all')}
                               data-run-task={task.id}
-                              onClick={() => void handleRun(task)}
+                              onClick={() => void runPart(task)}
                             >
                               Run now
                             </Button>

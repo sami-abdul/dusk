@@ -22,6 +22,7 @@ interface Holder {
   /** What it is a part of, when it is not all of a workstream. */
   laid?: object;
   group?: string | null;
+  foundIn?: readonly string[];
   threads: Iterable<string>;
   places: Iterable<PlaceShare>;
 }
@@ -37,6 +38,9 @@ export interface Shares<H, G> {
   /** What belongs to a group and to none of its workstreams. */
   loose: Map<G, Share>;
 }
+
+/** Whether something in this place can be in one, by its group or by one that the person took something of it from. */
+const isWithin = (work: Work, { group, foundIn = [] }: Holder, place: string | null) => [group, ...foundIn].some((one) => mayHold(work, one, place));
 
 const none = (): Share => ({ threads: [], tasks: [], pulls: [] });
 const push = <K, V>(all: Map<K, V[]>, key: K, one: V) => {
@@ -59,7 +63,7 @@ function residents<H extends Holder>(work: Work, holders: readonly H[]) {
   const at = new Map<string, { holder: H; place: PlaceShare; words: readonly string[] | null; key: string; picked: ReadonlySet<string> }[]>();
   for (const holder of holders) {
     for (const place of holder.places) {
-      if (!mayHold(work, holder.group, place.id)) continue;
+      if (!isWithin(work, holder, place.id)) continue;
       const words = place.part && place.part.by !== 'chosen' ? keyWords(place.part.text) : null;
       push(at, place.id, { holder, place, words, key: words?.join(' ') ?? '', picked: new Set(place.tasks) });
     }
@@ -103,7 +107,7 @@ export function* sharing<H extends Holder, G>(work: Work, holders: readonly H[],
     for (const ref of holder.threads) {
       const thread = work.threads.get(ref);
       // The person says themself where their own thread belongs.
-      if (!thread || !(thread.own || mayHold(work, holder.group, thread.place))) continue;
+      if (!thread || !(thread.own || isWithin(work, holder, thread.place))) continue;
       of.get(holder)!.threads.push(thread);
       push(byThread, ref, holder);
     }
@@ -123,7 +127,7 @@ export function* sharing<H extends Holder, G>(work: Work, holders: readonly H[],
     const [first = new Set(main.map((holder) => holder.laid ?? holder)).size === 1 ? main : []] = [
       here.filter(({ place }) => place.given).map(({ holder }) => holder), [...pull.tasks].flatMap((id) => byTask.get(id) ?? []), here.filter(({ place }) => pull.start && place.starts?.includes(pull.start)).map(({ holder }) => holder),
       [...pull.threads].flatMap((ref) => byThread.get(ref) ?? []),
-    ].map((all) => all.filter(({ group }) => mayHold(work, group, pull.place))).filter(({ length }) => length);
+    ].map((all) => all.filter((holder) => isWithin(work, holder, pull.place))).filter(({ length }) => length);
     put('pulls', pull, [...new Set(first)], pull.place);
   });
   return { of, loose };

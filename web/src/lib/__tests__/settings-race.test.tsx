@@ -15,6 +15,7 @@ import { useBringIntoView } from '@/hooks/useBringIntoView';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { SETTINGS_PARTS } from '@/lib/location-links';
 import { pr11Api } from '@/lib/pr11-api';
+import { tidyNow } from '@/lib/tidy-now';
 import type { AutomationSettingsState } from '@/lib/pr11-types';
 import type { DashboardSnapshot } from '@/lib/types';
 
@@ -55,6 +56,9 @@ const ran = {
 
 const http = vi.fn<typeof fetch>();
 const onSnapshot = vi.fn();
+const openSettings = vi.fn();
+/** The app gives the view the button that the sidebar has too. */
+const button = { tidying: false, onClick: () => void tidyNow({ show: onSnapshot, openSettings }) };
 let root: Root | undefined;
 let view: ReactNode;
 
@@ -80,7 +84,7 @@ afterEach(async () => {
 // The suite runs under Node. React owns state, effects, and cleanup on a root with no host
 // children. Keep the returned elements to invoke their controls and render the real markup.
 function Capture({ state = snapshot }: { state?: DashboardSnapshot }) {
-  view = AutomationSettingsView({ snapshot: state, onSnapshot });
+  view = AutomationSettingsView({ snapshot: state, onSnapshot, tidyNow: button });
   return null;
 }
 
@@ -204,40 +208,47 @@ describe('settings request order', () => {
     await press('dataAttr', 'task:reconcile_cards');
     await release(ran);
     expect(control('dataAttr', 'task:reconcile_cards')?.checked).toBe(false);
-    expect(onSnapshot).not.toHaveBeenCalled();
-    expect(toast.success).not.toHaveBeenCalled();
+    // What a run of everything did is done, so that is said all the same. Of two snapshots the page keeps the newer one.
+    const said = which === 'all' ? 1 : 0;
+    expect(onSnapshot).toHaveBeenCalledTimes(said);
+    expect(toast.success).toHaveBeenCalledTimes(said);
     expect(methods()).toEqual(['GET', 'POST', 'PATCH']);
   });
 
-  it.each(['all', 'single'])('says that tidying is running already, and not that it failed (%s)', async (which) => {
+  it('says of a part that it is running already, and not that it failed', async () => {
     const info = vi.spyOn(toast, 'info').mockReturnValue('info');
     await mount();
     const busy = { ...run, status: 'skipped', summary: '“Clear old asks” is running already.' };
     http.mockResolvedValueOnce(Response.json({ ...ran, runs: [busy], run: busy, summary: busy.summary }));
-    if (which === 'all') await press('data-run-all-automation', true);
-    else await press('data-run-task', run.taskId);
+    await press('data-run-task', run.taskId);
     expect(info).toHaveBeenCalledWith('Tidying is running already', { description: busy.summary });
     expect(toast.error).not.toHaveBeenCalled();
     expect(toast.success).not.toHaveBeenCalled();
   });
 
-  it('says that a part was running already when the rest is done', async () => {
-    const info = vi.spyOn(toast, 'info').mockReturnValue('info');
+  it('takes in what a run changed that the button in the sidebar started', async () => {
     await mount();
-    const busy = { ...run, id: 'busy', status: 'skipped', summary: '“Clear old asks” is running already.' };
-    http.mockResolvedValueOnce(Response.json({ ...ran, runs: [busy, run], run: busy, summary: busy.summary }));
-    await press('data-run-all-automation', true);
-    expect(info).toHaveBeenCalledWith('Part of tidying was running already', { description: busy.summary });
-    expect(toast.success).not.toHaveBeenCalled();
+    const finish = holdResponse();
+    await act(async () => button.onClick());
+    expect(control('data-run-task', run.taskId)?.disabled).toBe(true);
+    await finish(ran);
+    expect(control('data-run-task', run.taskId)?.disabled).toBe(false);
+    expect(control('data-recent-runs-toggle', true)).toBeDefined();
+    expect(markup()).toContain('Recent runs');
+    expect(methods()).toEqual(['GET', 'POST']);
   });
 
-  it.each(['all', 'single'])('names what ran and leaves the result to say what came of it (%s)', async (which) => {
+  it('lets "Tidy now" be pressed with every part turned off, which then says so', async () => {
+    await mount(Response.json({ settings: { ...initial, tasks: initial.tasks.map((task) => ({ ...task, enabled: false })) } }));
+    expect(control('data-run-all-automation', true)?.disabled).toBe(false);
+  });
+
+  it('names what ran and leaves the result to say what came of it', async () => {
     await mount();
     const nothing = { ...run, summary: 'No old asks to clear.' };
     http.mockResolvedValueOnce(Response.json({ ...ran, runs: [nothing], run: nothing, summary: nothing.summary }));
-    if (which === 'all') await press('data-run-all-automation', true);
-    else await press('data-run-task', run.taskId);
-    expect(toast.success).toHaveBeenCalledWith(which === 'all' ? 'Tidying' : 'reconcile_cards', { description: nothing.summary });
+    await press('data-run-task', run.taskId);
+    expect(toast.success).toHaveBeenCalledWith('reconcile_cards', { description: nothing.summary });
   });
 
   it('says on the row of a part that can do nothing what it waits for, and nothing of its runs', async () => {
@@ -256,17 +267,15 @@ describe('settings request order', () => {
     expect(row()).not.toMatch(/Pick a plan|Failed|Run now/);
   });
 
-  it.each(['all', 'single'])('says what a part waits for that an older window started (%s)', async (which) => {
+  it('says what a part waits for that an older window started', async () => {
     const info = vi.spyOn(toast, 'info').mockReturnValue('info');
     await mount();
     const waitsFor = 'Pick a plan to get summaries.';
     const settings = { ...initial, tasks: initial.tasks.map((task) => (task.id === run.taskId ? { ...task, waitsFor } : task)) };
     const waited = { ...run, status: 'skipped', summary: waitsFor };
-    const runs = which === 'all' ? [] : [waited];
-    http.mockResolvedValueOnce(Response.json({ ok: true, settings, runs, run: runs[0], summary: waitsFor, snapshot }));
-    if (which === 'all') await press('data-run-all-automation', true);
-    else await press('data-run-task', run.taskId);
-    expect(info).toHaveBeenCalledWith(which === 'all' ? 'Tidying' : 'reconcile_cards', { description: waitsFor });
+    http.mockResolvedValueOnce(Response.json({ ok: true, settings, runs: [waited], run: waited, summary: waitsFor, snapshot }));
+    await press('data-run-task', run.taskId);
+    expect(info).toHaveBeenCalledWith('reconcile_cards', { description: waitsFor });
     expect(toast.success).not.toHaveBeenCalled();
     expect(control('data-run-task', run.taskId)).toBeUndefined();
   });
@@ -555,7 +564,7 @@ describe('PR #12 Round 5 — Settings late-pause notice race, unmount/remount, a
     // Remount with initial GET also held
     const releaseRemountGet = holdResponse();
     function Capture() {
-      view = AutomationSettingsView({ snapshot, onSnapshot });
+      view = AutomationSettingsView({ snapshot, onSnapshot, tidyNow: button });
       return null;
     }
     root = createRoot({
@@ -596,7 +605,7 @@ describe('PR #12 Round 5 — Settings late-pause notice race, unmount/remount, a
     vi.useFakeTimers();
     const releaseSlowGet = holdResponse();
     function Capture() {
-      view = AutomationSettingsView({ snapshot, onSnapshot });
+      view = AutomationSettingsView({ snapshot, onSnapshot, tidyNow: button });
       return null;
     }
     root = createRoot({
@@ -627,7 +636,7 @@ describe('PR #12 Round 5 — Settings late-pause notice race, unmount/remount, a
     vi.useFakeTimers();
     const releaseSlowInitialGet = holdResponse();
     function Capture() {
-      view = AutomationSettingsView({ snapshot, onSnapshot });
+      view = AutomationSettingsView({ snapshot, onSnapshot, tidyNow: button });
       return null;
     }
     root = createRoot({
@@ -677,9 +686,12 @@ describe('tidying that ran or was changed elsewhere', () => {
 
   it('is on the page with the next state, without a word', async () => {
     await mount(answer(known));
-    http.mockResolvedValueOnce(answer({ ...known, enabled: false, intervalMinutes: 60, updatedAt: at(2) }));
+    const runs = () => /Recent runs.*?\((\d+)\)/s.exec(markup())?.[1];
+    expect(runs()).toBe('0');
+    http.mockResolvedValueOnce(answer({ ...known, enabled: false, intervalMinutes: 60, recentRuns: [run], updatedAt: at(2) }));
     await state(at(2));
     expectSettings(false, 60);
+    expect(runs()).toBe('1');
     expect(markup()).not.toMatch(/role="alert"|Saved/);
     expect(methods()).toEqual(['GET', 'GET']);
   });
