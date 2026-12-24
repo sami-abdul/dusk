@@ -33,6 +33,7 @@
 - [ ] 4.4 Never offer a sign-in with one tap when the run failed
 - [ ] 4.5 Keep one card for a failure without words when its thread is renamed
 - [ ] 4.6 Give an open card the time and the alert of a newer run that fails in the same words with the history reader too, as the link does
+- [x] 4.7 File the card of a report that says FAILED on a run that ended well, over the link too
 
 ## 5. Proof
 
