@@ -595,9 +595,9 @@ export class T3HostAdapter {
    *
    * A reply that T3 already has under `messageId`, from an earlier try, is done, and nothing else
    * counts: the agent may have answered it since. It goes over the connection alone, so that the next
-   * try finds it.
+   * try finds it. With `settled` it also goes into a settled thread.
    */
-  async dispatch(input: Dispatch, messageId: string, ask?: ReplyAsk) {
+  async dispatch(input: Dispatch, messageId: string, ask?: ReplyAsk, settled = false) {
     const data = dispatchPayload.parse(input);
     if (!this.host.enabled || data.environmentId !== this.host.id) throw new HostError('Check the machine.', 409);
     const changed = () => new HostError('The thread changed. Review the latest message in T3.', 409);
@@ -607,7 +607,7 @@ export class T3HostAdapter {
     const live = await client.timeline(data.threadId);
     if (holdsMessage(live, messageId)) return { messageId };
     if (live.thread && (live.thread.id !== data.threadId || isExcludedThreadTitle(this.config, live.thread.title)
-        || live.thread.archivedAt || live.thread.settledAt || live.thread.deletedAt)) throw new HostError('Thread unavailable.', 403);
+        || live.thread.archivedAt || (live.thread.settledAt && !settled) || live.thread.deletedAt)) throw new HostError('Thread unavailable.', 403);
     if (live.thread && !replyEligible(this.config, live.thread)) throw changed();
     // The read's own run list says which run a failed-run ask means, when the ask knows only half of it.
     if (ask && !stillOpenIn(ask, live.messages, live.runs)) throw changed();

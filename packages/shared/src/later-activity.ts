@@ -33,3 +33,27 @@ export function readDraftLaterActivity(value: unknown): DraftLaterActivity | nul
     ...(typeof v.channel === 'string' ? { channel: v.channel } : {}),
   };
 }
+
+/** What `GET /api/comms/:id/later-activity` answers: the check a confirm makes, without sending. */
+export interface DraftCheckAnswer {
+  /**
+   * `clear`: a confirm would go out. `later`: a confirm would ask about `laterActivity`. `gone`: T3 no
+   * longer holds the draft as written. `sent`: the agent already knows that it was sent. `unknown`:
+   * T3 could not be read, or nobody knows yet whether an earlier confirm arrived.
+   */
+  state: 'clear' | 'later' | 'gone' | 'sent' | 'unknown';
+  laterActivity: DraftLaterActivity | null;
+}
+
+/** Reads a `DraftCheckAnswer`, or null when the value is not one. */
+export function readDraftCheckAnswer(value: unknown): DraftCheckAnswer | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const { state, laterActivity } = value as Record<string, unknown>;
+  if (state === 'later') {
+    const later = readDraftLaterActivity(laterActivity);
+    return later && { state, laterActivity: later };
+  }
+  return state === 'clear' || state === 'gone' || state === 'sent' || state === 'unknown'
+    ? { state, laterActivity: null }
+    : null;
+}

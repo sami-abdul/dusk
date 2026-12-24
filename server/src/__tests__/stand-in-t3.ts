@@ -105,6 +105,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     tradeGate: null as Promise<void> | null,
     /** How long it takes to say whether a session is good. */
     sessionDelayMs: 0,
+    /** Takes every web request and answers none, as T3 does while it hangs. */
+    hangs: false,
     /** What this T3 says about its own T3 Connect address, when it has T3 Connect. */
     connect: null as Record<string, unknown> | null,
     /** Where this T3 says it can be reached on its networks. */
@@ -148,6 +150,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     };
     const refuse = (reason: string) => respond({ _tag: 'EnvironmentAuthInvalidError', code: 'auth_invalid', reason }, 401);
     state.paths.push(req.url!.split('?')[0]);
+    if (state.hangs) return;
     if (req.url === '/.well-known/t3/environment') return respond({
       environmentId: id, label: state.label, platform: { machine: 'desktop' }, orchestrationProtocolVersion: 2,
       ...(state.capabilities ? { capabilities: state.capabilities } : {}),
