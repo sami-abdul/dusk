@@ -7,7 +7,7 @@ const PRIORITY_BASE_SCORE: Record<Priority, number> = {
   low: 25,
 };
 
-const PRIORITY_RANK: Record<Priority, number> = {
+export const PRIORITY_RANK: Record<Priority, number> = {
   low: 0,
   normal: 1,
   high: 2,
