@@ -38,10 +38,10 @@ const words = async (d: Dusk) => (await waiting(d)).map((item) => `${item.contac
 const shows = (d: Dusk, ...drafts: string[]) =>
   vi.waitFor(async () => expect(await words(d)).toEqual(drafts), { timeout: 5000 });
 const cards = (d: Dusk) => d.store.listCards('open').filter((card) => card.threadId);
-/** Has Dusk check its history reader now, as it does every 15 seconds, and read the history when it can. */
+/** Has Dusk read the history now, when it can, and then check its reader, which it does again once a read failed. */
 const check = async (d: Dusk) => {
-  await d.environments.checkLocal();
   await d.sync.syncNow();
+  await d.environments.checkLocal();
 };
 /** This computer, whose T3 Dusk is paired with. Nothing here reads its history, unless `config` says what does. */
 const here = async (t3: Machine, config: Partial<RuntimeConfig> = {}, dbPath = database()) => {
