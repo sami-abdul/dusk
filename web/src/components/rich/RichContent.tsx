@@ -1,6 +1,7 @@
 import { Component, createContext, memo, Suspense, useContext, type ComponentProps, type ReactNode } from 'react';
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { isTooMuchMarkdown, normalizeTypedBullets, settleMarks, type MarkNode } from '@dusk/shared/markdown';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import { InlineMediaSkeleton } from '@/components/LoadingSkeleton';
 import { createRetryableLazy } from '@/lib/chunk-recovery';
@@ -13,7 +14,7 @@ import { ImageGallery, resolveImage, type RichImage } from './ImageCard';
 import { MdTable, MdTbody, MdTd, MdTh, MdThead, MdTr } from './MdTable';
 import { localPathFromUrl, remarkLocalMedia } from './remarkLocalMedia';
 import { TABLE_FRAME } from './tableStyles';
-import { fileNameOf, isTooMuchMarkdown, looksLikeHtmlDocument, normalizeTypedBullets } from './text';
+import { fileNameOf, looksLikeHtmlDocument } from './text';
 
 export const csvTableChunk = createRetryableLazy(() => import('./CsvTable'), {
   chunkName: 'CsvTable',
@@ -280,7 +281,10 @@ const COMPONENTS = {
   'local-file': InlineLocalFile,
 } as unknown as Components;
 
-const REMARK_PLUGINS = [remarkGfm, remarkLocalMedia];
+/** The marks a text leaves open, closed as one line of it closes them. */
+const remarkSettledMarks = () => (tree: MarkNode) => { settleMarks(tree); };
+
+const REMARK_PLUGINS = [remarkGfm, remarkSettledMarks, remarkLocalMedia];
 
 /** A text as it was written, line by line. */
 function AsWritten({ text }: { text: string }) {

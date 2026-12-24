@@ -119,11 +119,11 @@ describe('A question that T3 waits on, over the link', () => {
 
   it('has every word of a long question on its card, and the start of it in the list and in an alert', async () => {
     const t3 = await anotherMachine();
-    const question = `Which of these?\n\n${'More about the header. '.repeat(400)}`;
+    const question = `Which of **these**?\n\n- \`site.css\`\n- the old one\n\n${'More about the header. '.repeat(400)}`;
     asks(t3, [{ ...COLOUR, question }]);
     const found = await shown(await dusk(t3));
     expect(questionOf(found)!.questions[0].question).toBe(question);
-    expect(found.summary).toMatch(/^Which of these\? More about the header\. .+\u2026$/);
+    expect(found.summary).toMatch(/^Which of these\? site\.css, the old one\. More about the header\. .+\u2026$/);
     expect(found.summary).toHaveLength(300);
   });
 

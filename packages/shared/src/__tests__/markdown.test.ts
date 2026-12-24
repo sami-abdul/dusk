@@ -1,0 +1,93 @@
+import { describe, expect, it } from 'vitest';
+import { phrasesOf, plainWords } from '../markdown.js';
+
+const FENCE = '```';
+
+describe('the words of a text in one line', () => {
+  it('has none of the marks', () => {
+    const said: [string, string][] = [
+      ['Approve **the new price list** *today*', 'Approve the new price list today'],
+      ['Approve __the new price list__ _today_, ***please***', 'Approve the new price list today, please'],
+      ['Use ~~the old~~ the new `price.list`', 'Use the old the new price.list'],
+      ['Pass `**kwargs` and ``a`b`` on', 'Pass **kwargs and a`b on'],
+      ['Read [the plan](https://plan.northwind.example/a_b "Plan") first', 'Read the plan first'],
+      ['Read [the `plan` for **May**][1] first\n\n[1]: https://plan.northwind.example', 'Read the plan for May first'],
+      ['Look at ![the new page](https://pictures.northwind.example/page.png)', 'Look at the new page'],
+      ['![](https://pictures.northwind.example/page.png)', 'page.png'],
+      ['# Launch\n\nShip it on Friday', 'Launch: Ship it on Friday'],
+      ['Launch\n======\nShip it on Friday', 'Launch: Ship it on Friday'],
+      ['> Ship **it**\n> on Friday', 'Ship it on Friday'],
+      ['Which colour?\n\n- **Blue**\n- Green\n  - dark\n  - light', 'Which colour? Blue, Green: dark, light'],
+      ['Pick a plan\n1. Shop\n2. Home\n\nI wait.', 'Pick a plan: 1. Shop 2. Home. I wait.'],
+      ['- [x] Write the text\n- [ ] Ask Dana', 'Write the text, Ask Dana'],
+      ['Pick a plan:\n• Shop\n• Home', 'Pick a plan: Shop, Home'],
+      ['| Item | Price |\n|---|--:|\n| **Tea** | `4.00` |\n| Cup | 9.00 |', 'Item, Price; Tea, 4.00; Cup, 9.00'],
+      [`Run this:\n${FENCE}sh\npnpm build\npnpm test\n${FENCE}\nthen tell me`, 'Run this: pnpm build pnpm test then tell me'],
+      ['One\n\n---\n\nTwo<br>three', 'One Two three'],
+      ['Fish &amp; chips \\*not marked\\*', 'Fish & chips *not marked*'],
+      ['A note[^1]\n\n[^1]: with its source', 'A note'],
+    ];
+    for (const [text, words] of said) expect(plainWords(text), text).toBe(words);
+  });
+
+  it('closes what the writer or the end of the text left open', () => {
+    const said: [string, string][] = [
+      // A pair that Markdown does not take for one
+      ['**Default: **use the blue one', 'Default: use the blue one'],
+      ['**Note:**ship it', 'Note:ship it'],
+      ['** Ship it** now', 'Ship it now'],
+      ['**Read `a.b`: **then ship', 'Read a.b: then ship'],
+      // The end of a text that was cut
+      ['Approve **the new pri…', 'Approve the new pri…'],
+      ['Approve **the new', 'Approve the new'],
+      ['Approve **the `new.pri', 'Approve the new.pri'],
+      ['Approve *the new pri…', 'Approve the new pri…'],
+      ['Approve ~~the new', 'Approve the new'],
+      ['Run `pnpm bui', 'Run pnpm bui'],
+      ['Read [the plan](https://plan.north', 'Read the plan'],
+      ['Read [the plan](https://plan.north…', 'Read the plan'],
+      ['Read [the pl', 'Read the pl'],
+      ['See ![the new page](https://pic', 'See the new page'],
+      [`Run this:\n${FENCE}sh\npnpm bui`, 'Run this: pnpm bui'],
+      // A mark that begins the line, and one whose other half was cut off
+      ['**Approve the new price list\n\nDefault: yes', 'Approve the new price list Default: yes'],
+      ['approve the new price list**', 'approve the new price list'],
+    ];
+    for (const [text, words] of said) expect(plainWords(text), text).toBe(words);
+  });
+
+  it('leaves alone what is no mark', () => {
+    for (const text of [
+      'Delete *.log', 'Look at src/**/*.ts', 'Set _id and snake_case_name to 5', 'Look at _app.tsx…', '2 * 3 * 4 and 2 ** 3 ** 4', 'pass **kwargs and **args on',
+      '~5 minutes, ~10 at most', 'Fix #107 for Dana, -5 degrees', 'Prices exclude tax *', 'A -> B, 3 > 2 and a < b', "It's 5 o'clock [Urgent]", 'Keep R&D and AT&T',
+      '3 options | 2 of them new', '2026-12-24 at 18:00', 'Blue • Green', 'Schreib an @dana', '24. December is free', '1. December is free',
+    ]) expect(plainWords(text), text).toBe(text);
+  });
+
+  it('is one line, also for a text without a mark', () => {
+    expect(plainWords('  Hi Dana\r\n\r\ncan you   call me?\n')).toBe('Hi Dana can you call me?');
+    expect(plainWords(' \n ')).toBe('');
+    expect(phrasesOf('')).toEqual([]);
+  });
+
+  it('says how the words were marked, for a place that shows it', () => {
+    expect(phrasesOf('Use **the `blue` one**, see [the *new* plan](https://plan.northwind.example) or https://a.example/b_c.')).toEqual([
+      { text: 'Use ' }, { text: 'the ', bold: true }, { text: 'blue', bold: true, code: true }, { text: ' one', bold: true }, { text: ', see ' },
+      { text: 'the ', href: 'https://plan.northwind.example' }, { text: 'new', italic: true, href: 'https://plan.northwind.example' },
+      { text: ' plan', href: 'https://plan.northwind.example' }, { text: ' or ' }, { text: 'https://a.example/b_c', href: 'https://a.example/b_c' }, { text: '.' },
+    ]);
+  });
+
+  it('keeps every word of a very long text, and reads as much of it as anyone sees in one line', () => {
+    const words = 'word '.repeat(3_000);
+    expect(plainWords(`**Ship** it. ${words}*end*`)).toBe(`Ship it. ${words}*end*`);
+  });
+
+  it('ends for each beginning of a text with every kind of mark, and shows none of them', () => {
+    const text = 'The **new price** is *ready* and ***all of it*** is ~~old~~ `pay.total`, see [the plan](https://plan.northwind.example/a) or **use `x` and [y](https://b.example)** now';
+    for (let end = 1; end <= text.length; end++) {
+      const words = plainWords(`${text.slice(0, end).trimEnd()}…`);
+      expect(words, text.slice(0, end)).not.toMatch(/\*[\p{L}`]|\*\*|~~|`|\]\(/u);
+    }
+  });
+});

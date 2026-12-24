@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { normalizeTypedBullets } from '@dusk/shared/markdown';
 import { FilesOn, RichContent } from '../RichContent';
 import { resolveImage } from '../ImageCard';
 import { localPathFromUrl, transformLocalMedia, type MdNode } from '../remarkLocalMedia';
-import { normalizeTypedBullets } from '../text';
 
 const render = (content: string) => renderToStaticMarkup(<RichContent content={content} />);
 

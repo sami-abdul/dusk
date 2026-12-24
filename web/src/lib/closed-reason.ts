@@ -1,3 +1,4 @@
+import { plainWords } from '@dusk/shared/markdown';
 import { capital } from '@/lib/comms-words';
 import type { InboxCard } from '@/lib/types';
 
@@ -52,12 +53,12 @@ const isCode = (note: string) => /^[a-z0-9]+(_[a-z0-9]+)+$/.test(note);
 export const isOver = ({ resolutionNote }: Pick<InboxCard, 'resolutionNote'>) =>
   ['recovered_automatically', 'machine_connected', 'no_longer_linked', 'machine_removed'].includes(resolutionNote ?? '');
 
-/** What to say after "Done" or "Hidden", or null when there is nothing to add. What a person answered stays as they wrote it. */
+/** What to say after "Done" or "Hidden", or null when there is nothing to add. What a person answered stays in their words. */
 export function closedReason(note: string | null): string | null {
   if (!note || OWN_DOING.includes(note)) return null;
   // An answer can be any word, also one that every object has, such as "constructor".
   const said = Object.hasOwn(REASONS, note) ? REASONS[note] : (note.startsWith('t3_request_') ? REASONS.t3_request_completed : undefined);
-  return said ?? (isCode(note) ? note.replaceAll('_', ' ') : note);
+  return said ?? (isCode(note) ? note.replaceAll('_', ' ') : plainWords(note));
 }
 
 /** What a person wrote, without what the app sends the agent around it: the lane before it, and the paths of the files after it. */
@@ -71,7 +72,7 @@ export function howClosed({ status, resolutionNote: note }: Pick<InboxCard, 'sta
   if (isCode(note) || note.startsWith('default: ')) return capital(reason);
   // The app's own words, after a person slid to say that they sent a draft.
   if (note === 'Confirmed sent.') return capital(REASONS.confirmed_sent_in_comms);
-  const words = ownWords(note);
+  const words = plainWords(ownWords(note));
   return words ? `“${words}”` : capital(REASONS.answered_in_dusk);
 }
 

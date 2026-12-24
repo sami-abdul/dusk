@@ -4,7 +4,7 @@ import webpush from 'web-push';
 import { BRAND, brandLink } from '@dusk/shared/brand';
 import { TEST_ALERT_TAG, type AlertRefusal, type AlertSettings, type QuietHoursConfig, type TestAlertResult } from '@dusk/shared/types';
 import type { Store } from '../db.js';
-import { cutText } from '../long-texts.js';
+import { lineOf } from '../long-texts.js';
 import { isQuietAt } from '../onboarding/quiet-hours.js';
 import type { LetInAs } from '../own-devices.js';
 import { stands } from '../t3-host/asks.js';
@@ -429,8 +429,8 @@ export class PushService {
     const [title, body] = claimed.length > 1 ? [`${linkedSource(card)?.environmentName}: ${claimed.length} cards need you`, card.title] : [card.title, card.summary];
     const payload = JSON.stringify({
       // A push service refuses an alert of more than about 4,000 bytes.
-      title: `${card.priority === 'urgent' ? '[Urgent] ' : ''}${cutText(title, 180)}`,
-      body: cutText(body, 180),
+      title: `${card.priority === 'urgent' ? '[Urgent] ' : ''}${lineOf(title, 180)}`,
+      body: lineOf(body, 180),
       cardId: card.id,
       // Relative, so each browser opens the card at the address it uses itself.
       url: `/?card=${encodeURIComponent(card.id)}`,

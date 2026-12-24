@@ -1,5 +1,5 @@
 import { answersFor, answersMark, answersText, questionsMark, toldAnswers, type CardQuestion, type T3Drafts, type T3Question, type ToldAnswer } from '@dusk/shared/t3-asks';
-import { cutText } from '../long-texts.js';
+import { lineOf } from '../long-texts.js';
 import { NOT_PENDING } from './asks.js';
 import type { TriedAnswer } from './tried-answers.js';
 import { hide } from './types.js';
@@ -30,7 +30,7 @@ export function keep(requestId: string, itemId: string, questions: readonly T3Qu
 /** What a card says while the words of a question are not known, or are more than it can show. */
 export const UNREAD_QUESTION = 'The agent asks something in T3';
 /** The line that a list, a title and an alert have for a question. The card itself shows every word. */
-export const headline = ([first]: readonly T3Question[]): string => cutText(first.question.replace(/\s+/g, ' ').trim(), 300);
+export const headline = ([first]: readonly T3Question[]): string => lineOf(first.question, 300);
 
 /** The question that a card shows, or null for any other card. */
 export function questionOf(card: { metadata: Record<string, unknown> }): KeptQuestion | null {

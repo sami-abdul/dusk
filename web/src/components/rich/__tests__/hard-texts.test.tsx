@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { isTooMuchMarkdown } from '@dusk/shared/markdown';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { MessageBoundary, RichContent } from '../RichContent';
-import { isTooMuchMarkdown } from '../text';
 
 const draw = (content: string) => renderToStaticMarkup(<RichContent content={content} />);
 /** A text of about this many characters, made of one piece. */
@@ -111,10 +111,10 @@ describe('one line of light Markdown', () => {
     }
   });
 
-  it('reads links as before', () => {
+  it('reads links as a whole message does', () => {
     const line = (text: string) => renderToStaticMarkup(<InlineMarkdown text={text} />);
-    expect(line('[a](https://a.example/x_(y)) now')).toMatch(/href="https:\/\/a\.example\/x_\(y"[^>]*>a<\/a>\) now/);
-    expect(line('[[DK-1] Title](https://a.example)')).toContain('href="https://a.example/"');
+    expect(line('[a](https://a.example/x_(y)) now')).toMatch(/href="https:\/\/a\.example\/x_\(y\)"[^>]*>a<\/a> now/);
+    expect(line('[[DK-1] Title](https://a.example)')).toMatch(/href="https:\/\/a\.example\/"[^>]*>\[DK-1\] Title<\/a>/);
     expect(line('See https://a.example/b?c=1!?.')).toMatch(/href="https:\/\/a\.example\/b\?c=1"[^>]*>https:\/\/a\.example\/b\?c=1<\/a>!\?\./);
   });
 });

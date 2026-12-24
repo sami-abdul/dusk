@@ -1,0 +1,28 @@
+## ADDED Requirements
+
+### Requirement: Every Place Reads Markdown the Same Way
+Wherever the app shows words that an agent, a person or a tool wrote, it SHALL read them as Markdown with one reader and SHALL NOT show the marks themselves. A place that holds a whole text SHALL draw it as a page. A place that holds one line SHALL show the words only: a list, a table, a heading and a block of code become part of that line, a link shows its label, and a picture shows its description or else its file name. An alert and the names that a screen reader speaks SHALL say the same words. A mark that was left open, by the writer or because the text was cut, SHALL count as closed at the end of its line. Signs that are no mark SHALL stay. What is stored, what a person types and what an agent will receive SHALL stay as it was written.
+
+#### Scenario: A question with marks
+- **WHEN** an agent asks "Approve **the new prices** in `prices.csv`, see [the plan](https://plan.example)"
+- **THEN** the row in the list, the title of the card, the notice and the alert on a locked phone say "Approve the new prices in prices.csv, see the plan"
+
+#### Scenario: Cut in the middle of a mark
+- **WHEN** a line was cut to "Approve **the new pri…"
+- **THEN** it shows "Approve the new pri…"
+
+#### Scenario: A list in one line
+- **WHEN** a question is followed by a list with the points "Blue" and "Green"
+- **THEN** a place that holds one line shows "Which colour? Blue, Green"
+
+#### Scenario: No mark
+- **WHEN** a line says `src/**/*.ts`, `snake_case_name` or `2 * 3`
+- **THEN** it shows as it was written
+
+#### Scenario: A question that T3 waits on
+- **WHEN** T3 asks a question whose choices and explanations hold marks
+- **THEN** its form shows them as bold words, code and links, and so does what was answered
+
+#### Scenario: A text that takes too long to read
+- **WHEN** a text would take too long to read as Markdown
+- **THEN** it shows as it was written, and the app stays quick
