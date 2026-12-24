@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ask, date, installCommand, row, standInT3 } from './stand-in-t3.js';
-import { SHELL, WATCH, contract, onLine, type T3UnderTest } from './t3-contract.js';
+import { SHELL, SHORT_LIST, WATCH, contract, onLine, type T3UnderTest } from './t3-contract.js';
 
 /*
  * The other tests talk to a stand-in for T3. Here it answers the same list of checks as real T3
@@ -39,6 +39,23 @@ async function underTest(): Promise<T3UnderTest> {
 describe('The stand-in answers as T3 does', () => {
   // Some checks let an agent work for seconds, as long as a real T3 on a busy computer needs.
   for (const { name, check } of contract) it(name, async () => check(await underTest()), 20_000);
+
+  // The shared check also takes a T3 that leaves nothing out, as an old one does. This one has to.
+  it('leaves an idle subagent and the oldest of 26 settled threads out of the short list', async () => {
+    const t3 = await standInT3('laptop', cleanup);
+    t3.add({ id: 'helper', lineage: { parentThreadId: row.id, relationshipToParent: 'subagent', rootThreadId: row.id } });
+    for (let i = 1; i <= 26; i++) t3.add({ id: `settled-${i}`, settledAt: new Date(Date.parse(date) + i * 60_000).toISOString() });
+    await onLine(t3, t3.auth.token, async (line) => {
+      const listed = async (options: object): Promise<string[]> => {
+        const stream = line.request(SHELL, options);
+        const first = await line.until('the list', () => line.values(stream)[0]);
+        return first.snapshot.threads.map((one: { id: string }) => one.id);
+      };
+      const [all, short] = [await listed({}), await listed(SHORT_LIST)];
+      expect(all).toHaveLength(28);
+      expect(all.filter((id) => !short.includes(id))).toEqual(['helper', 'settled-1']);
+    });
+  }, 20_000);
 
   it.each(['its time is up', 'the `t3` command ended it'])('closes the socket of a session once %s', async (when) => {
     const [t3, root] = [await standInT3('laptop', cleanup), mkdtempSync(path.join(os.tmpdir(), 'stand-in-'))];

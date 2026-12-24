@@ -48,7 +48,8 @@ export async function run({ report, rig, scene, dusk }) {
       ] });
       // The subagent ends after the thread that started it, which T3 then wakes once more.
       await rig.quiet(machine);
-      const subagent = (await (await rig.client(machine)).list()).threads.find((one) => one.lineage.parentThreadId === root).id;
+      const subagent = (await (await rig.client(machine)).list()).threads.find((one) => one.lineage.parentThreadId === root)?.id;
+      check(subagent, `T3 lists no subagent of "${title}", so its agent could not start one.`);
       const lists = [];
       for (let i = 1; i <= 26; i++) lists.push(await rig.thread(machine, { title: `List ${i}`, project, text: null }));
       for (const id of [root, ...lists]) await rig.mark(machine, id, 'settled');

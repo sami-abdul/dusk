@@ -920,7 +920,7 @@ export class Rig {
     const client = await this.client(machine);
     const until = Date.now() + seconds * 1000;
     for (let still = 0; still < 4; await sleep(500)) {
-      if (Date.now() > until) throw new RigError(`Threads on ${label(machine)} were still running after ${seconds} seconds, so they cannot be copied yet.`);
+      if (Date.now() > until) throw new RigError(`Threads on ${label(machine)} were still running after ${seconds} seconds.`);
       const { threads, projects } = await client.list();
       const old = projects.find((one) => one.title === 'Old work')?.id;
       still = threads.some((one) => one.projectId === old && one.activeRunId) ? 0 : still + 1;

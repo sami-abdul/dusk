@@ -7,8 +7,8 @@ import { vi } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
 import * as address from '../t3-host/address.js';
 import type { ShellThread } from '../t3-host/types.js';
-import { COMMAND, LIVE_STATES, SCOPE_FOR, SETTINGS, SHELL, THREAD, WATCH, fits, listItem, listRow, settingsItem, threadItem, threadRead,
-  type AgentStep } from './t3-contract.js';
+import { COMMAND, LIVE_STATES, SCOPE_FOR, SETTINGS, SHELL, THREAD, WATCH, fits, isSubagent, listItem, listRow, settingsItem, threadItem,
+  threadRead, type AgentStep } from './t3-contract.js';
 
 /*
  * A stand-in for T3's server and its `t3` command. What it allows, refuses and answers is what T3
@@ -57,7 +57,6 @@ function rowOf(held: Held): Fields {
     lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: told.id, ...told.lineage },
   };
 }
-const isSubagent = ({ lineage }: Fields) => lineage.relationshipToParent === 'subagent';
 const works = (row: Fields) => isLive(row.status) || row.pendingRuntimeRequest !== null;
 /**
  * What T3 leaves out when a client asks it to: subagents that do nothing, and settled threads beyond the 25
@@ -345,6 +344,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     const parent = thread && isSubagent(thread) && works(thread) ? thread.lineage.parentThreadId : null;
     const again = parent && (options.omitIdleSubagents || options.omitOlderSettled) && !told.has(parent);
     const sent = again ? list(options) : value;
+    if (sent.snapshot && !sent.resolvedRepositoryIdentityRoots) told.clear();
     if (parent) told.add(parent);
     for (const one of sent.thread ? [sent.thread] : sent.snapshot?.threads ?? []) told.add(one.id);
     if (sent.kind === 'thread.removed') told.delete(sent.threadId);

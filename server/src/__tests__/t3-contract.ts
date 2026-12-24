@@ -39,6 +39,7 @@ const thread = z.object({
   createdAt: moment, updatedAt: moment, archivedAt: moment.nullable(), settledAt: moment.nullable(),
   snoozedUntil: moment.nullable(), deletedAt: moment.nullable(),
 });
+export const isSubagent = ({ lineage }: Json): boolean => lineage.relationshipToParent === 'subagent';
 
 /** A thread in T3's list. */
 export const listRow = thread.extend({
@@ -107,7 +108,7 @@ export const threadRead = z.object({
   turnItems: list, checkpointScopes: list, checkpoints: list, contextHandoffs: list, contextTransfers: list, visibleTurnItems: list,
   updatedAt: moment,
 }).refine((read) => inTurns(read.messages, read.runs), 'lists its messages turn by turn, and in a turn by when each was begun')
-  .refine((read) => read.thread.lineage.relationshipToParent === 'subagent' || namesTurns(read.messages), 'names the turn its agent wrote each message in');
+  .refine((read) => isSubagent(read.thread) || namesTurns(read.messages), 'names the turn its agent wrote each message in');
 const threadSnapshot = z.object({
   kind: z.literal('snapshot'), snapshotSequence: count, projection: threadRead,
   historyCursor: id.nullable(), hasMoreHistory: z.boolean(), latestLocalTurnOrdinal: count.nullable(),
@@ -572,17 +573,21 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       const has = (threads: { id: string }[], threadId: string) => threads.some((one) => one.id === threadId);
       const later = (than: string) => everything.filter((one) => one.settledAt && one.settledAt > than).length;
       for (const one of everything.filter(({ id }) => !has(listed, id))) {
-        const idle = one.lineage.relationshipToParent === 'subagent' && !one.activeRunId && !one.pendingRuntimeRequest;
+        const idle = isSubagent(one) && !one.activeRunId && !one.pendingRuntimeRequest;
         assert.ok(idle || (one.settledAt && later(one.settledAt) >= 25), `"${one.title}" is left out, and it is neither`);
       }
       for (const threadId of [settled, subagent]) {
         await t3.script(threadId, says('That is in it now.'));
         await line.value(COMMAND, message(threadId, 'Put the new one in too, please.'));
-        // A subagent whose thread was left out too comes with that one, in a whole list.
+        // A subagent whose parent was left out too comes with that one, in a whole list.
         await line.until('a thread that was left out', () => rowsOf(line, short, threadId).some((one) => one.settledAt === null)
           || lists(short).slice(1).some((one) => has(one, threadId)), 60_000);
       }
-      for (const again of lists(short).slice(1)) assert.ok(listed.every(({ id }) => has(again, id)), 'a list that comes later is whole too');
+      for (const again of lists(short).slice(1)) {
+        assert.ok(listed.every(({ id }) => has(again, id)), 'a list that comes later is whole too');
+        const parents = again.filter(isSubagent).map(({ lineage }) => lineage.parentThreadId!);
+        assert.ok(parents.every((parent) => has(again, parent)), 'and has the parent of every subagent in it');
+      }
     }),
   },
   {
