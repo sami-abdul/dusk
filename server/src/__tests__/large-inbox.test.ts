@@ -108,10 +108,11 @@ function expectWithin(what: string, spent: Cost, limits: Cost) {
   expect(over, `${what} does more work than it may: ${over.join(', ')}`).toEqual([]);
 }
 
-// The clock stands still while work is counted, and no timer runs. A job that waits for its time, such as a
-// look one second after a pass, would otherwise fall into the next pass on a slow computer and count as its work.
+// The clocks stand still while work is counted, and no timer runs, so a pass that waits for one here would hang.
+// A job that waits for its time, such as a look one second after a pass, would otherwise fall into the next pass on
+// a slow computer and count as its work. And a pass that took two seconds there would ask T3 again what it read.
 beforeAll(() => {
-  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 });
 
 // One inbox for all the tests here, made in steps, so a busy computer has time for each.
