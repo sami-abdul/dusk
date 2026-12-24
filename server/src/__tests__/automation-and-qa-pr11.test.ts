@@ -142,8 +142,9 @@ describe('Automation API and schedule', () => {
     expect(saved.tasks[1]).toMatchObject({ enabled: false, lastStatus: 'ok' });
     await server.app.close();
     server = await start(true, file('data.db'));
-    // The T3 profile is read from the folder, which names none here, not from the stored row.
-    expect(await settings()).toEqual({ ...saved, profile: 'local' });
+    // The T3 profile is read from the folder, which names none here, not from the stored row. Whether a plan
+    // may sort is kept beside it, for each profile.
+    expect(await settings()).toEqual({ ...saved, profile: 'local', sorting: false });
   });
 
   it('rejects unknown tasks, invalid effort, model flags and out-of-range intervals', async () => {

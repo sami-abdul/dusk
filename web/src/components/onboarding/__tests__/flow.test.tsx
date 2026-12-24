@@ -116,7 +116,7 @@ describe('the setup flow', () => {
   }
   /** A first run left on the screen that shows what came in. */
   const atWork = stateDto({ status: 'in_progress', currentStep: savedStep('workstreams') });
-  const agreedTo = (plan = codexPick, profile = 'env-A') => ({ maintenanceModel: plan, maintenanceConsent: { plan, profile, sorting: true } });
+  const agreedTo = (plan = codexPick, profile = 'env-A') => ({ maintenanceModel: plan, maintenanceConsent: { plan, profile, sorting: true as const } });
   const agreedState = (currentStep: number, plan = codexPick) =>
     stateDto({ status: 'in_progress', currentStep, preferences: { ...defaultOnboardingPreferences(), ...agreedTo(plan) } });
 
