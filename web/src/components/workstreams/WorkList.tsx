@@ -8,7 +8,7 @@ import { useHold } from '@/hooks/useHold';
 import { whenCut } from '@/lib/cut-text';
 import { isNewGroup } from '@/lib/workstreams-changes';
 import type { GroupNeed, WorkHit, WorkSection } from '@/lib/workstreams-list';
-import { NO_NEED, needWords } from '@/lib/workstreams-need';
+import { NO_NEED, needWords, type NeedWords } from '@/lib/workstreams-need';
 import type { WorkstreamNeed } from '@/lib/types';
 import { finishedCardId } from '@/lib/finished-card';
 import { looseLine } from '@/lib/workstreams-words';
@@ -34,10 +34,10 @@ function FoldLine({ index, register, icon: Icon = ChevronRight, onPress, childre
 }
 
 /** A line of a group, and when it needs the person for something that is in none of its workstreams, at the place where a row says it. Null once they dealt with that. */
-const WithNeed = ({ need, nowMs, onNeed, children }: { need: WorkstreamNeed | null | undefined; nowMs: number; onNeed: () => void; children: ReactNode }) => (need === undefined ? children : (
+const WithNeed = ({ need, none, nowMs, onNeed, children }: { need: WorkstreamNeed | null | undefined; none: NeedWords; nowMs: number; onNeed: () => void; children: ReactNode }) => (need === undefined ? children : (
   <div className="work-fold-need">
     {children}
-    <NeedCell need={need ? needWords(need, nowMs) : NO_NEED} onPress={onNeed} />
+    <NeedCell need={need ? needWords(need, nowMs) : none} onPress={onNeed} />
   </div>
 ));
 
@@ -91,6 +91,8 @@ export interface WorkListProps extends LineActs {
   unfolded: ReadonlySet<string>;
   /** Words about something finished whose box is gone. Their row says so, and its panel holds them. */
   unsent?: readonly Pick<LeftWords, 'of' | 'sent'>[];
+  /** What stands where nothing needs the person. */
+  none?: NeedWords;
   /** While a row folds or unfolds, the highlight under the mouse has no steady place. */
   moving: boolean;
   nowMs: number;
@@ -111,7 +113,7 @@ const NONE_LEFT: readonly Pick<LeftWords, 'of' | 'sent'>[] = [];
 
 /** The groups with their workstreams, or the days on which some of them need the person. The quiet ones of a group stand behind one line. */
 export function WorkList({
-  sections, groupName, chosen, held, naming, drags, open, pulls, phone, unfolded, unsent = NONE_LEFT, moving, nowMs, hoverRef, onOpen, onFold, onPulls, onNeed, onOpenGroup, onNear, onUnfold, onMenu, onNamed, typedName, children,
+  sections, groupName, chosen, held, naming, drags, open, pulls, phone, unfolded, unsent = NONE_LEFT, none = NO_NEED, moving, nowMs, hoverRef, onOpen, onFold, onPulls, onNeed, onOpenGroup, onNear, onUnfold, onMenu, onNamed, typedName, children,
 }: WorkListProps) {
   const hover = useFluidHover(hoverRef, { axis: 'y' });
   /** The line of a group that was pressed. Its name and what belongs to no workstream open the same panel, and one of them is marked. */
@@ -145,6 +147,7 @@ export function WorkList({
       naming={is(naming, 'work', hit.row.id)}
       drags={drags}
       told={toldOf(hit)}
+      none={none}
       nowMs={nowMs}
       registerItem={hover.registerItem}
       onOpen={onOpen}
@@ -160,7 +163,7 @@ export function WorkList({
     </WorkRow>
   );
   const needLine = ({ group: { id, name, nextNeeded } }: GroupNeed) => (
-    <WithNeed key={`group:${id}`} need={nextNeeded} nowMs={nowMs} onNeed={() => needGroup(id)}>
+    <WithNeed key={`group:${id}`} need={nextNeeded} none={none} nowMs={nowMs} onNeed={() => needGroup(id)}>
       <FoldLine index={index++} register={hover.registerItem} icon={CircleDashed as typeof ChevronRight} data-work-group-need={id} data-work-chosen={is(chosen, 'group', id) ? '' : undefined} onPress={() => needGroup(id)}>
         <b>{name}</b>&ensp;·&ensp;not in a workstream
       </FoldLine>
@@ -205,7 +208,7 @@ export function WorkList({
               </Fragment>
             )}
             {loose && (
-              <WithNeed need={nextNeeded} nowMs={nowMs} onNeed={() => needGroup(id)}>
+              <WithNeed need={nextNeeded} none={none} nowMs={nowMs} onNeed={() => needGroup(id)}>
                 <FoldLine
                   index={index++}
                   register={hover.registerItem}

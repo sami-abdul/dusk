@@ -11,7 +11,7 @@ import { fullMoment, shortAge } from '@/lib/comms-words';
 import type { FoundPullRequest, FoundTask, InboxCard, WorkGroup, WorkGroupDetail } from '@/lib/types';
 import { contentsOf, needsIn, partShown, pullsWith, tasksWith, type PanelPart } from '@/lib/workstreams-list';
 import { pullWords, taskState, todayKey } from '@/lib/workstreams-words';
-import { needBeside } from './asks';
+import { needsBeside } from './asks';
 import { MORE_IN_PANEL, PanelFailed } from './PanelFailed';
 import { NoneLeft, PanelParts, useNeeded } from './PanelParts';
 import { SearchField } from './SearchField';
@@ -214,17 +214,17 @@ const NO_CARDS: readonly InboxCard[] = [];
 /** Everything about one group: what needs the person in any of its workstreams, and what it is about. */
 export function GroupPanel({ title, part = null, onPart, cards = NO_CARDS, needed: askedFor, onPutOff, asks = null, more = false, nameOf, onLeave, ...about }: GroupPanelProps) {
   const { group, detail, failed, onRetry, nowMs } = about;
-  const next = needBeside(group.nextNeeded, cards, asks?.snapshot.cards ?? NO_CARDS);
-  const needs = needsIn({ asks: cards.length, nextNeeded: next }, detail);
+  const beside = needsBeside(group, cards, asks?.snapshot.cards ?? NO_CARDS);
+  const needs = needsIn({ asks: cards.length, beside }, detail);
   const needed = useNeeded(needs);
   // Until it is read, nobody knows whether a review or a task there says what the person is needed for
-  const parts: PanelPart[] = needs > 0 || (!detail && next !== null) ? ['needs', 'about'] : ['about'];
+  const parts: PanelPart[] = needs > 0 || (!detail && beside.length > 0) ? ['needs', 'about'] : ['about'];
   const shown = partShown(parts, part);
   return (
     <PanelParts of={group} title={title} parts={parts} counts={{ needs }} shown={shown} onPart={onPart} fills={shown === 'needs' && cards.length > 0}>
       {needed && needs === 0 && part !== 'about' && <NoneLeft rows={more} />}
       {shown === 'needs'
-        ? <NeedsPart of={`group:${group.id}`} cards={cards} asks={asks} nameOf={nameOf} onLeave={onLeave} detail={detail} next={next} needed={askedFor} onPutOff={onPutOff} failed={failed} onRetry={onRetry} nowMs={nowMs} />
+        ? <NeedsPart of={`group:${group.id}`} cards={cards} asks={asks} nameOf={nameOf} onLeave={onLeave} detail={detail} beside={beside} needed={askedFor} onPutOff={onPutOff} failed={failed} onRetry={onRetry} nowMs={nowMs} />
         : <AboutGroup {...about} />}
     </PanelParts>
   );

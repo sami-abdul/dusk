@@ -249,18 +249,24 @@ button.work-need:focus-visible { outline: 2px solid var(--brand); outline-offset
 /* The one that the person came for */
 .work-line[data-work-asked] { background: var(--selected); }
 
-/* One line over the list: when the person is needed next in all of it */
-.work-nextup { display: flex; flex: none; align-items: center; gap: 10px; min-height: 36px; margin: 10px 10px 2px; padding: 8px 12px; border-radius: 10px; background: var(--surface-subtle); color: var(--ink-secondary); font-size: 13px; line-height: 20px; text-align: left; }
-button.work-nextup { cursor: pointer; outline: none; }
-button.work-nextup:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+/* One line over the list: how much of it is overdue, and when the person is needed next from now on. Each of the two opens on its own */
+.work-nextup { display: flex; flex: none; gap: 6px; margin: 10px 10px 2px; font-size: 13px; line-height: 20px; }
+.work-nextup > * { display: flex; align-items: center; min-height: 36px; padding: 8px 12px; border-radius: 10px; background: var(--surface-subtle); text-align: left; }
+.work-nextup > button { cursor: pointer; outline: none; }
+.work-nextup > button:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+.work-nextup-late { flex: none; color: var(--u-urgent-ink); font-variation-settings: "wght" 600; white-space: nowrap; }
+.work-nextup-late > svg { display: none; }
+.work-nextup-next { min-width: 0; flex: 1; gap: 10px; color: var(--ink-secondary); }
 .work-nextup-mark { display: grid; flex: none; place-items: center; width: 16px; height: 20px; color: var(--ink-tertiary); }
 .work-nextup-words { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .work-nextup-when, .work-nextup-of { color: var(--ink); font-variation-settings: "wght" 600; }
-.work-nextup > svg { color: var(--ink-tertiary); }
-.work-nextup:is([data-work-nextup="due"], [data-work-nextup="overdue"]) { background: var(--brand-soft); }
+.work-nextup-next > svg { color: var(--ink-tertiary); }
+[data-work-nextup="due"] > .work-nextup-next { background: var(--brand-soft); }
 [data-work-nextup="due"] .work-nextup-when { color: var(--brand-ink); }
-[data-work-nextup="overdue"] .work-nextup-when { color: var(--u-urgent-ink); }
-@media (hover: hover) { button.work-nextup:hover > svg { color: var(--ink); translate: 2px 0; } }
+@media (hover: hover) {
+  .work-nextup-late:hover { text-decoration: underline; text-underline-offset: 3px; }
+  button.work-nextup-next:hover > svg { color: var(--ink); translate: 2px 0; }
+}
 
 /* The edge of the panel, which can be pulled */
 .work-edge { position: absolute; z-index: 20; top: 0; bottom: 0; left: -5px; width: 10px; cursor: col-resize; touch-action: none; outline: none; }
@@ -336,7 +342,10 @@ button.work-nextup:focus-visible { outline: 2px solid var(--brand); outline-offs
   .work-fold-need > .work-fold { align-items: center; height: 44px; min-height: 0; padding-block: 0; padding-right: 10px; }
   .work-fold-need > .work-fold > svg { margin-top: 0; }
   .work-group { padding-left: 10px; }
-  .work-nextup { margin: 8px 2px 0; }
+  .work-nextup { flex-direction: column; margin: 8px 2px 0; }
+  .work-nextup > * { flex: none; }
+  .work-nextup-late { justify-content: space-between; }
+  .work-nextup-late > svg { display: block; }
   .work-nextup-words { display: -webkit-box; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 }
 
@@ -363,7 +372,7 @@ button.work-nextup:focus-visible { outline: 2px solid var(--brand); outline-offs
   .work-pulls > button::after { inset: -9px -8px; }
   button.work-need::after { content: ""; position: absolute; inset: -13px 0 -12px; }
   .work-fold-need > button.work-need::after { inset-block: -4px -12px; }
-  .work-nextup { min-height: 44px; }
+  .work-nextup > * { min-height: 44px; }
   .work-fold { height: 44px; font-size: 13px; }
   .work-item { min-height: 44px; }
   .work-group { height: 44px; padding-right: 0; }

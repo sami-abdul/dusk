@@ -8,6 +8,7 @@ import * as api from '@/lib/found-workstreams-api';
 import { arrived, askOf, noteArrival, noteShown, outgoing, send } from '@/lib/outgoing';
 import type { FinishedWork, InboxCard, WorkstreamNeed, WorkstreamsAnswer, WorkstreamsChanged } from '@/lib/types';
 import type { WorkSection } from '@/lib/workstreams-list';
+import { NextUp, type NextUpProps } from '../NextUp';
 import { WorkList } from '../WorkList';
 import { WorkPanel } from '../WorkPanel';
 import { WorkstreamsPage, forgetWorkPageForTest } from '../WorkstreamsPage';
@@ -158,6 +159,19 @@ it('shows a question that was put off once its row was pressed for it, and lets 
   expect(await now(later)).toEqual([]);
   await act(async () => (find(view.now(), (_, type) => type === WorkList) as { onNeed: (one: { kind: 'work'; id: string }) => void }).onNeed({ kind: 'work', id: 'booked' }));
   expect([await now(later), await now({}), await now(later)]).toEqual([['green'], ['green'], []]);
+});
+
+it('leads from the line over the list to what is overdue, and to just what that names next', async () => {
+  const grant = need('File the grant', { day: '2026-12-29', about: 'task:nw-9' });
+  known = answer(groups, [row('booked', 'north', { standing: 'needs_you', nextNeeded: need('Pay the printer', { day: '2026-12-01' }), thenNeeded: grant }), row('gifts', 'north')]);
+  await view.again(page);
+  const line = () => find(view.now(), (_, type) => type === NextUp) as unknown as NextUpProps;
+  const list = () => find(view.now(), (_, type) => type === WorkList) as { sections: WorkSection[] };
+  expect(line().line).toMatchObject({ overdue: 1, next: { of: { kind: 'work', id: 'booked' }, need: grant } });
+  await act(async () => line().onNext({ kind: 'work', id: 'booked' }, grant));
+  expect(panel()).toMatchObject({ row: { id: 'booked' }, part: 'needs', needed: 'task:nw-9' });
+  await act(async () => line().onOverdue());
+  expect(list().sections.map(({ id, count }) => [id, count])).toEqual([['overdue', 1]]);
 });
 
 it('keeps the list after the only question in it was answered', async () => {

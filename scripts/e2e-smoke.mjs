@@ -1193,7 +1193,7 @@ async function main() {
       for (const words of ['Done', 'Every button can be read']) check(row.includes(words), `its row says "${words}"`);
       const line = await text('[data-work-nextup]');
       check(/^Nothing needs you today\. Next: tomorrow, \d\d:\d\d, Payments: File the grant$/.test(line), `the line over the list says when they are needed next in all of it, and where: ${line}`);
-      await cdp.pointerClick('[data-work-nextup]', 'the line over the list');
+      await cdp.pointerClick('[data-work-nextup] .work-nextup-next', 'the line over the list');
       await until(`${CHOSEN_WORK} === 'Payments' && document.querySelector('[data-work-part="needs"] [data-work-wait="you"]')?.innerText.includes('File the grant')`, 'a press on it opens what it names');
       const look = `document.querySelector('${DONE_ROW} [data-work-need="look"]')`;
       const saysHow = `${look}?.offsetParent && ${look}.textContent === 'Ready for you: Open the page with all buttons.'`;

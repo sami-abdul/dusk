@@ -48,6 +48,8 @@ export interface WorkRowProps extends LineActs {
   drags: boolean;
   /** How far the person's words about something finished there are, as long as T3 does not have them. */
   told?: CardOutboxBadge['status'] | null;
+  /** What stands where nothing needs the person. */
+  none?: NeedWords;
   nowMs: number;
   registerItem: (index: number, el: HTMLElement | null) => void;
   /** Shows in the panel what needs the person there. */
@@ -110,7 +112,7 @@ export function NeedCell({ need: { tone, when, what }, onPress }: { need: NeedWo
 
 /** One workstream: how it stands, where it stands, what comes next, and when it needs the person. */
 export const WorkRow = memo(function WorkRow({
-  hit: { row, found }, index, chosen, open: unfolded, pulls, groupName, held, naming, drags, told = null, nowMs, registerItem, onOpen, onFold, onPulls, onNeed, onNear, onMenu, onNamed, typedName, children,
+  hit: { row, found }, index, chosen, open: unfolded, pulls, groupName, held, naming, drags, told = null, none, nowMs, registerItem, onOpen, onFold, onPulls, onNeed, onNear, onMenu, onNamed, typedName, children,
 }: WorkRowProps) {
   const open = unfolded === true;
   const one: Chosen = { kind: 'work', id: row.id };
@@ -120,7 +122,7 @@ export const WorkRow = memo(function WorkRow({
 
   const status = statusLine(row, nowMs);
   const done = doneIn(row);
-  const need = rowNeed(row, nowMs);
+  const need = rowNeed(row, nowMs, none);
   /** How to look at what is done, where the day of a later ask has the place for that. */
   const look = done && need.tone !== 'look' ? done.look : null;
   /** Left out where it says once more what the person is needed for. */

@@ -1,5 +1,5 @@
 import { WORKSTREAM_STANDINGS } from '@dusk/shared';
-import { compareCardWhen, whenBucketRank, type CardWhen, type WhenHeading } from '@dusk/shared/when-needed';
+import { compareNextWhen, whenBucketRank, type CardWhen, type WhenHeading } from '@dusk/shared/when-needed';
 import { whenOf } from './workstreams-need';
 import type {
   FinishedWork, FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace,
@@ -79,6 +79,11 @@ const pressingAt = (level: number): WorkstreamStanding => {
   return is === 'overdue' || is === 'today' ? 'needs_you' : is === 'later' || is === 'no_date' ? 'moving' : is;
 };
 
+/** Which of two days comes first. */
+const compareDays = (a: WhenHeading, b: WhenHeading) => whenBucketRank(a.kind) - whenBucketRank(b.kind) || a.id.localeCompare(b.id);
+/** Whether something needs the person before the day under which it stands. There it cannot stay, whoever is at the list. */
+const isBefore = (now: WhenHeading | null, day: WhenHeading | null | undefined) => Boolean(now && day && compareDays(now, day) < 0);
+
 /** Where everything stood when the list was last put in order. */
 export interface WorkOrder {
   /** The place of each group. */
@@ -104,8 +109,9 @@ export function orderOf(sections: readonly WorkSection[]): WorkOrder {
   return order;
 }
 /**
- * Gives a place to what came into the list since, right where it stands: what is new, and a row that came out from behind
- * the line of the quiet ones. Without one it would go somewhere else as soon as the person has answered it.
+ * Gives a place to what came into the list since, right where it stands: what is new, a row that came out from behind the
+ * line of the quiet ones, and what went under an earlier day. Without one it would go somewhere else as soon as the person
+ * has answered it.
  */
 export function takeIn(order: WorkOrder, sections: readonly WorkSection[]): void {
   let nextGroup = Math.max(-1, ...order.groups.values()) + 1;
@@ -114,12 +120,13 @@ export function takeIn(order: WorkOrder, sections: readonly WorkSection[]): void
     if (!order.groups.has(section.id)) order.groups.set(section.id, nextGroup++);
     for (const line of linesOf(section)) {
       if ('needs' in line) {
-        if (!order.needs.has(line.needs)) order.needs.set(line.needs, { at: next++, day: section.day });
+        const its = order.needs.get(line.needs);
+        if (!its || isBefore(section.day, its.day)) order.needs.set(line.needs, { at: next++, day: section.day });
         continue;
       }
       const { hit: { row, level, day }, folded } = line;
       const place = order.rows.get(row.id);
-      if (place && !(place.folded && level !== QUIET)) continue;
+      if (place && !(place.folded && level !== QUIET) && !isBefore(day, place.day)) continue;
       order.rows.set(row.id, { at: next++, level, day, folded });
     }
   }
@@ -140,11 +147,11 @@ export function shownWork({ groups: all, workstreams }: Pick<WorkstreamsAnswer, 
 }
 
 /** Whether it stands behind the line of the quiet ones, as long as anything else is listed. */
-export const rests = ({ standing, nextNeeded }: Pick<FoundWorkstream, 'standing' | 'nextNeeded'>): boolean => standing === 'quiet' && nextNeeded === null;
+export const rests = ({ standing, nextNeeded }: Pick<FoundWorkstream, 'standing' | 'nextNeeded'>): boolean => standing === 'quiet' && !nextNeeded;
 
 /** Under "Needs you" stands what needs the person on any day. */
 export const inTab = (row: FoundWorkstream, tab: WorkTab): boolean =>
-  tab === 'all' || row.standing === tab || (tab === 'needs_you' && row.nextNeeded !== null);
+  tab === 'all' || row.standing === tab || (tab === 'needs_you' && Boolean(row.nextNeeded));
 
 /** The numbers of the tabs. The one of "Needs you" is what needs them today, as everywhere else. */
 export function countWork({ groups, rows }: ShownWork, nowMs: number): Record<WorkTab, number> {
@@ -265,28 +272,29 @@ export function listWork({ groups, rows }: ShownWork, { tab, query, nowMs, insid
     const when = whenOf(row.nextNeeded, nowMs);
     const now = levelOf(row, when);
     const place = order?.rows.get(row.id);
-    // Behind the line of the quiet ones a row has no place to keep, once it is not quiet any more
-    const kept = place?.folded && now !== QUIET ? undefined : place;
+    // Behind the line of the quiet ones a row has no place to keep, once it is not quiet any more, and none under a day that is too late now
+    const kept = (place?.folded && now !== QUIET) || (tab === 'needs_you' && isBefore(when.heading, place?.day)) ? undefined : place;
     if (!inTab(row, tab) && !kept) return [];
     const hit = hitFor(row, names.get(row.groupId) ?? '', words, words.length > 0 ? inside?.(row.id) : undefined);
     return hit ? [{ hit: { ...hit, level: kept?.level ?? now, day: kept?.day ?? when.heading }, when, now, at: kept?.at ?? LAST, folded: kept?.folded }] : [];
   });
   type Found = (typeof found)[number];
   const folds = whole && found.some(({ now }) => now !== QUIET);
-  const inOrder = (a: Found, b: Found) => a.hit.level - b.hit.level || a.at - b.at || compareCardWhen(a.when, b.when);
+  const inOrder = (a: Found, b: Found) => a.hit.level - b.hit.level || a.at - b.at || compareNextWhen(a.when, b.when);
   const none = { day: null, quiet: [], loose: null, looseFound: null, found: null, groups: [] };
   /** Whether a group has something for the person in none of its workstreams that the words fit. */
-  const needs = ({ name, nextNeeded }: WorkGroup) => nextNeeded !== null && holds(words, [name, nextNeeded.what]);
+  const needs = ({ name, nextNeeded }: WorkGroup) => Boolean(nextNeeded && holds(words, [name, nextNeeded.what]));
 
   if (tab === 'needs_you') {
     const lines = [
       ...found.map(({ hit, when, at }) => ({ hit, group: null, day: hit.day, when, at })),
       ...groups.flatMap((group) => {
         const [when, place] = [whenOf(group.nextNeeded, nowMs), order?.needs.get(group.id)];
-        const day = place?.day ?? (needs(group) ? when.heading : null);
-        return day ? [{ hit: null, group, day, when, at: place?.at ?? LAST }] : [];
+        const kept = needs(group) && isBefore(when.heading, place?.day) ? undefined : place;
+        const day = kept?.day ?? (needs(group) ? when.heading : null);
+        return day ? [{ hit: null, group, day, when, at: kept?.at ?? LAST }] : [];
       }),
-    ].sort((a, b) => a.at - b.at || compareCardWhen(a.when, b.when));
+    ].sort((a, b) => a.at - b.at || compareNextWhen(a.when, b.when));
     const days = new Map<string, WorkSection & { day: WhenHeading }>();
     for (const { hit, group, day } of lines) {
       if (!days.has(day.id)) days.set(day.id, { ...none, id: day.id, name: day.label, kind: 'day', day, count: 0, rows: [], groups: [] });
@@ -295,7 +303,7 @@ export function listWork({ groups, rows }: ShownWork, { tab, query, nowMs, insid
       if (hit) its.rows.push(hit);
       else its.groups.push({ group, under: its.rows.length });
     }
-    return [...days.values()].sort((a, b) => whenBucketRank(a.day.kind) - whenBucketRank(b.day.kind) || a.id.localeCompare(b.id));
+    return [...days.values()].sort((a, b) => compareDays(a.day, b.day));
   }
 
   const sections = groups.flatMap((group): WorkSection[] => {
@@ -348,7 +356,7 @@ export const stopsIn = (sections: readonly WorkSection[], unfolded: ReadonlySet<
 export function firstToShow(sections: readonly WorkSection[], nowMs: number): WorkStop | null {
   if (sections[0]?.day) return stopsIn(sections, new Set())[0] ?? null;
   const [first] = sections.flatMap(({ rows, quiet }) => [...rows, ...quiet]).map(({ row, level }) => ({ id: row.id, level, when: whenOf(row.nextNeeded, nowMs) }))
-    .sort((a, b) => a.level - b.level || compareCardWhen(a.when, b.when));
+    .sort((a, b) => a.level - b.level || compareNextWhen(a.when, b.when));
   if (first) return { kind: 'work', id: first.id };
   const group = sections.find(({ nextNeeded }) => nextNeeded);
   return group ? { kind: 'group', id: group.id } : null;
@@ -477,18 +485,23 @@ export type PanelPart = (typeof PANEL_PARTS)[number];
 type Waiting = Pick<FoundWorkstreamDetail, 'waits'>;
 const waitsForThem = (detail: Waiting | undefined) => (detail?.waits ?? []).filter(({ on }) => on === 'you');
 
-/** What needs the person next and stands in no review or task there, such as a day that an agent named. A need that a question says is not asked for here. */
-export const needAlone = ({ nextNeeded: need }: Pick<FoundWorkstream, 'nextNeeded'>, detail: Waiting | undefined): WorkstreamNeed | null =>
-  (need && !(need.about && (!detail || waitsForThem(detail).some(({ about }) => about === need.about))) ? need : null);
+/** Which of these needs stand in no review or task there, such as a day that an agent named. Those that a question says are not asked for here. */
+export const needsAlone = (beside: readonly WorkstreamNeed[], detail: Waiting | undefined): WorkstreamNeed[] =>
+  beside.filter((need) => !(need.about && (!detail || waitsForThem(detail).some(({ about }) => about === need.about))));
 
-type Needing = Pick<FoundWorkstream, 'asks' | 'nextNeeded'>;
+interface Needing {
+  /** The questions that wait there. */
+  asks: number;
+  /** What the person is needed for next, as far as none of those questions says it. */
+  beside: readonly WorkstreamNeed[];
+}
 /** How many things there need the person: questions, reviews, late or due tasks, and what an agent needs them for on a day to come. */
-export const needsIn = (row: Needing, detail: Waiting | undefined) => row.asks + waitsForThem(detail).length + (needAlone(row, detail) ? 1 : 0);
+export const needsIn = ({ asks, beside }: Needing, detail: Waiting | undefined) => asks + waitsForThem(detail).length + needsAlone(beside, detail).length;
 
 /** The parts that have something in them. Until it is read, the row knows whether something needs the person. What is finished comes before what needs them on a later day. */
 export function partsOf(row: Needing & Pick<FoundWorkstream, 'standing' | 'counts' | 'finished'>, detail: Waiting | undefined): PanelPart[] {
   const has: Record<PanelPart, boolean> = {
-    needs: needsIn(row, detail) > 0 || (!detail && (row.standing === 'needs_you' || row.nextNeeded !== null)), done: row.finished.length > 0, pulls: row.counts.pullRequests > 0, about: true,
+    needs: needsIn(row, detail) > 0 || (!detail && (row.standing === 'needs_you' || row.beside.length > 0)), done: row.finished.length > 0, pulls: row.counts.pullRequests > 0, about: true,
   };
   const parts = PANEL_PARTS.filter((part) => has[part]);
   return row.standing === 'done' ? parts.sort((a, b) => Number(b === 'done') - Number(a === 'done')) : parts;

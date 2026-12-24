@@ -1,7 +1,7 @@
 import { inGroup, isHostAlert } from '@dusk/shared';
 import { doneLabel } from '@/lib/closed-reason';
 import { isKept } from '@/lib/still-open';
-import type { FoundWorkstream, InboxCard, WorkGroup, WorkstreamNeed } from '@/lib/types';
+import type { InboxCard, WorkGroup, WorkstreamNeed, WorkstreamsAnswer } from '@/lib/types';
 import { sortOpenCards } from '@/lib/urgency';
 
 /**
@@ -15,11 +15,13 @@ export function waitingOf(ids: readonly string[], cards: readonly InboxCard[]): 
 }
 
 /**
- * What waits in a group: the asks of its workstreams, and those that belong to none of them. An alert is about what
- * every group runs on, and the card of the due tasks is about the tasks of all of them.
+ * What waits in a group: the asks of its workstreams, and those that belong to none of them. The server says where each of
+ * them stands, and one that came in since stands in its own group until then. An alert is about what every group runs on,
+ * and the card of the due tasks is about the tasks of all of them.
  */
-export function waitingIn({ id }: Pick<WorkGroup, 'id'>, workstreams: readonly FoundWorkstream[], cards: readonly InboxCard[]): InboxCard[] {
-  const placed = new Map(workstreams.flatMap(({ groupId, askCards }) => askCards.map((card) => [card, groupId] as const)));
+export function waitingIn({ id }: Pick<WorkGroup, 'id'>, { groups, workstreams }: Pick<WorkstreamsAnswer, 'groups' | 'workstreams'>, cards: readonly InboxCard[]): InboxCard[] {
+  const of = (group: string, askCards: readonly string[] = []) => askCards.map((card) => [card, group] as const);
+  const placed = new Map([...groups.flatMap((one) => of(one.id, one.askCards)), ...workstreams.flatMap((one) => of(one.groupId, one.askCards))]);
   return cards.filter((card) => card.status === 'open' &&
     (placed.get(card.id) ?? (inGroup(card, id) && card.kind !== 'tracker_triage' && !isHostAlert(card) ? id : null)) === id);
 }
@@ -43,6 +45,10 @@ export function needBeside(need: WorkstreamNeed | null, shown: readonly InboxCar
   const card = cards.find(({ id }) => id === need.card);
   return !card || card.status === 'snoozed' ? need : null;
 }
+
+/** The two things that a row or a group needs them for, as far as none of the questions `shown` says so. */
+export const needsBeside = ({ nextNeeded, thenNeeded }: Pick<WorkGroup, 'nextNeeded' | 'thenNeeded'>, shown: readonly InboxCard[], cards: readonly InboxCard[]): WorkstreamNeed[] =>
+  [nextNeeded, thenNeeded].flatMap((need) => needBeside(need, shown, cards) ?? []);
 
 /** A question that the person had put off when they asked for it, and until when. */
 export interface PutOff {

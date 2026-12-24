@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkstreamNeed } from '@/lib/types';
-import { nextLineOf, needWords, onTheirClock, rowNeed } from '@/lib/workstreams-need';
+import { needsInOrder, nextLineOf, needWords, noNeedYet, onTheirClock, rowNeed } from '@/lib/workstreams-need';
 import { group, need, NOW, piece, row } from './work-builders';
 
 const DAY = 86_400_000;
@@ -49,30 +49,77 @@ describe('what a row says of it', () => {
     // The list draws only what changed
     expect(onTheirClock(shop, NOW)).toBe(shop);
   });
+
+  it('says first what comes first by this clock, when the server goes by another zone', () => {
+    // For the server the day of the task has begun, or is over already. Here it is tomorrow, or today
+    const [task, asked] = [on(25), need('Pick a colour', { now: true })];
+    const shop = (nextNeeded: WorkstreamNeed, thenNeeded: WorkstreamNeed | null) => row('shop', 'north', { standing: 'needs_you', apart: 'waiting', nextNeeded, thenNeeded });
+    expect(onTheirClock(shop(task, asked), NOW)).toMatchObject({ standing: 'needs_you', nextNeeded: asked, thenNeeded: task });
+    expect(onTheirClock(shop(on(24), asked), NOW)).toMatchObject({ nextNeeded: asked, thenNeeded: on(24) });
+    // And here it is over already, while for the server it is still today
+    expect(onTheirClock(shop(asked, on(23)), NOW)).toMatchObject({ nextNeeded: on(23), thenNeeded: asked });
+    const loose = group('north', 'Northwind', { nextNeeded: asked, thenNeeded: task });
+    expect(needsInOrder(loose, NOW)).toBe(loose);
+  });
+
+  it('says nothing of it until Dusk has looked, and nothing at all beside a server that does not know it', () => {
+    const quiet = row('shop', 'north');
+    const said = (state: 'reading' | 'failed' | 'done', unread = true, one = quiet) => rowNeed(one, NOW, noNeedYet({ state, unread })).when;
+    expect([said('reading'), said('failed'), said('failed', false), said('done', false)]).toEqual(['Still looking', 'Not known yet', 'Nothing for you', 'Nothing for you']);
+    expect(said('reading', true, { ...quiet, nextNeeded: on(29) })).toBe('Needs you Tue 29 Dec');
+    const { nextNeeded: _next, thenNeeded: _then, ...before } = quiet;
+    expect(rowNeed(before as typeof quiet, NOW)).toEqual({ tone: 'none', when: '', what: null });
+  });
 });
 
 describe('the line over the list', () => {
   const groups = [group('north', 'Northwind'), group('harbor', 'Harbor Studio')];
-  const line = (rows: Parameters<typeof nextLineOf>[0]['rows'], of = groups) => {
-    const { tone, lead, when, of: where, what } = nextLineOf({ groups: of, rows }, NOW);
-    return [tone, [lead, when, where?.name, what].filter(Boolean).join(' | ')];
+  const looked = { unread: false, state: 'done' } as const;
+  type Line = Parameters<typeof nextLineOf>[0];
+  const line = (rows: Line['rows'], { groups: of = groups, finding = looked }: Partial<Pick<Line, 'groups' | 'finding'>> = {}) => {
+    const { overdue, tone, lead, next } = nextLineOf({ groups: of, rows, finding }, NOW)!;
+    return [overdue, tone, [lead, next?.when, next?.of.name, next?.what].filter(Boolean).join(' | ')];
   };
   const talk = row('talk', 'harbor', { name: 'Talk in Lisbon', nextNeeded: on(29, { at: at(29, 8) }) });
+  const shop = row('shop', 'north', { name: 'Online shop', nextNeeded: on(24, { what: 'Pick a day', at: at(24, 14) }) });
+  const late = row('app', 'north', { name: 'App', nextNeeded: on(21) });
 
-  it('names what needs the person first in all of it, and where', () => {
-    const shop = row('shop', 'north', { name: 'Online shop', nextNeeded: on(24, { what: 'Pick a day', at: at(24, 14) }) });
-    expect(line([talk, shop])).toEqual(['due', 'Next for you: | today, 14:00 | Online shop | Pick a day']);
-    expect(line([talk, shop, row('app', 'north', { name: 'App', nextNeeded: on(21) })])).toEqual(['overdue', 'Next for you: | overdue since Mon 21 Dec | App | File the grant']);
+  it('says how much is overdue, and when the person is needed next from now on', () => {
+    expect(line([talk, shop])).toEqual([0, 'due', 'Next: | today, 14:00 | Online shop | Pick a day']);
+    expect(line([late, talk, shop, { ...late, id: 'site' }])).toEqual([2, 'due', 'Next: | today, 14:00 | Online shop | Pick a day']);
+    expect(line([late, talk])).toEqual([1, 'later', 'Next: | Tue 29 Dec, 08:00 | Talk in Lisbon | File the grant']);
+    // An agent that stands still now cannot wait for two o'clock
+    expect(line([shop, row('site', 'north', { name: 'Site', nextNeeded: need('Pick a colour', { now: true }) })])).toEqual([0, 'due', 'Next: | now | Site | Pick a colour']);
   });
 
-  it('says that nothing needs them today, and what comes after that', () => {
-    expect(line([talk, row('shop', 'north')])).toEqual(['later', 'Nothing needs you today. Next: | Tue 29 Dec, 08:00 | Talk in Lisbon | File the grant']);
-    expect(line([row('shop', 'north', { nextNeeded: need('Look at it when there is time') })])).toEqual(['none', 'Nothing needs you today.']);
-    expect(line([row('shop', 'north')])).toEqual(['none', 'Nothing needs you.']);
+  it('names what comes after something overdue in the same workstream, and leads to just that', () => {
+    const grant = on(25, { what: 'File the grant' });
+    const both = row('app', 'north', { name: 'App', nextNeeded: on(21, { what: 'Pay the printer' }), thenNeeded: grant });
+    expect(line([both, talk])).toEqual([1, 'later', 'Next: | tomorrow | App | File the grant']);
+    expect(nextLineOf({ groups, rows: [both], finding: looked }, NOW)!.next).toMatchObject({ of: { kind: 'work', id: 'app' }, need: grant });
+    // Its hour has passed since the server said so
+    expect(line([row('app', 'north', { name: 'App', nextNeeded: on(24, { at: at(24, 9) }), thenNeeded: grant })])).toEqual([1, 'later', 'Next: | tomorrow | App | File the grant']);
+  });
+
+  it('says that nothing else has a date, that nothing needs them today, or that nothing does', () => {
+    const undated = row('site', 'north', { nextNeeded: need('Look at it when there is time') });
+    expect([line([late]), line([late, undated])]).toEqual([[1, 'later', 'Nothing else has a date.'], [1, 'later', 'Nothing else has a date.']]);
+    expect(line([talk, row('shop', 'north')])).toEqual([0, 'later', 'Nothing needs you today. Next: | Tue 29 Dec, 08:00 | Talk in Lisbon | File the grant']);
+    expect([line([undated]), line([row('shop', 'north')])]).toEqual([[0, 'none', 'Nothing needs you today.'], [0, 'none', 'Nothing needs you.']]);
   });
 
   it('takes in what belongs to a group and to none of its workstreams', () => {
-    const loose = [groups[0], { ...groups[1], nextNeeded: on(25, { what: 'Renew the certificate' }) }];
-    expect(line([talk], loose)).toEqual(['later', 'Nothing needs you today. Next: | tomorrow | Harbor Studio | Renew the certificate']);
+    const loose = [groups[0], { ...groups[1], nextNeeded: on(21), thenNeeded: on(25, { what: 'Renew the certificate' }) }];
+    expect(line([talk], { groups: loose })).toEqual([1, 'later', 'Next: | tomorrow | Harbor Studio | Renew the certificate']);
+  });
+
+  it('claims nothing before the first look is through, and says nothing beside a server that does not know it', () => {
+    const [looking, failed] = [{ unread: true, state: 'reading' }, { unread: true, state: 'failed' }] as const;
+    expect([line([], { finding: looking }), line([], { finding: failed })]).toEqual([[0, 'later', 'Dusk is still looking.'], [0, 'later', 'The last look did not work.']]);
+    expect(line([late, talk], { finding: looking })).toEqual([1, 'later', 'Dusk is still looking. So far: | Tue 29 Dec, 08:00 | Talk in Lisbon | File the grant']);
+    // What waits today waits, whatever else there is
+    expect(line([shop], { finding: looking })).toEqual([0, 'due', 'Next: | today, 14:00 | Online shop | Pick a day']);
+    const { nextNeeded: _next, ...before } = talk;
+    expect(nextLineOf({ groups, rows: [before as typeof talk], finding: looked }, NOW)).toBeNull();
   });
 });

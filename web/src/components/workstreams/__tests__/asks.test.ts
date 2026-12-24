@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { NOW, ago, need, question, row } from '@/lib/__tests__/work-builders';
-import { asksInOrder, countWords, needBeside, putOffIn, waitingIn, waitingOf, withKept } from '../asks';
+import { NOW, ago, group, need, question, row } from '@/lib/__tests__/work-builders';
+import { asksInOrder, countWords, needBeside, needsBeside, putOffIn, waitingIn, waitingOf, withKept } from '../asks';
 
 const ids = (cards: readonly { id: string }[]) => cards.map(({ id }) => id);
 
@@ -19,7 +19,7 @@ it('keeps one that words closed while the person is at it, also once the list of
 });
 
 it('gathers for a group what waits in its workstreams and in none of them, and nothing that belongs elsewhere', () => {
-  const streams = [row('shop', 'north', { askCards: ['shop-1'] }), row('site', 'harbor', { askCards: ['site-1'] })];
+  const workstreams = [row('shop', 'north', { askCards: ['shop-1'] }), row('site', 'harbor', { askCards: ['site-1'] })];
   const cards = [
     // The workstream says where a card stands, also when its own group is another one
     question('shop-1', 'In the shop', { groupId: 'harbor' }), question('site-1', 'On the site', { groupId: 'north' }),
@@ -27,8 +27,14 @@ it('gathers for a group what waits in its workstreams and in none of them, and n
     question('tasks', 'Two tasks are late', { kind: 'tracker_triage', groupId: null, taskGroups: { one: 'north' } }),
     question('disk', 'The disk is full', { source: 'health', metadata: { host: 'studio' } }),
   ];
-  expect(ids(waitingIn({ id: 'north' }, streams, cards))).toEqual(['shop-1', 'loose']);
-  expect(ids(waitingIn({ id: 'harbor' }, streams, cards))).toEqual(['site-1']);
+  const inGroups = (...askCards: string[][]) => ['north', 'harbor'].map((id, at) => group(id, id, { askCards: askCards[at] }));
+  const waits = (groups = inGroups([], [])) => groups.map((one) => ids(waitingIn(one, { groups, workstreams }, cards)));
+  // The server has not said yet where the loose one stands
+  expect(waits()).toEqual([['shop-1', 'loose'], ['site-1']]);
+  // It says so also of one that has no group, and of one that its own group would not have
+  expect(waits(inGroups(['nowhere'], ['loose', 'late']))).toEqual([['shop-1', 'nowhere'], ['site-1', 'loose']]);
+  // A server of before says it of none
+  expect(waits([{ id: 'north' }, { id: 'harbor' }] as ReturnType<typeof inGroups>)).toEqual([['shop-1', 'loose'], ['site-1']]);
 });
 
 it('stands in the order of Needs you, with the newest question of a thread first and its older ones right after', () => {
@@ -52,6 +58,9 @@ it('says beside the questions what the person is needed for next, unless one of 
   expect([beside(null), beside('open'), beside('answered'), beside('later')]).toEqual(['It', null, null, 'It']);
   // One that was put off speaks for itself once it stands among them, and one that the page does not hold stays
   expect([beside('later', [cards[0], cards[2]]), beside('unknown'), needBeside(null, [], cards)]).toEqual([null, 'It', null]);
+  // Both that a row names, each for itself
+  const both = needsBeside({ nextNeeded: need('It', { card: 'open' }), thenNeeded: need('The grant', { day: '2026-12-29' }) }, [cards[0]], cards);
+  expect(both.map(({ what }) => what)).toEqual(['The grant']);
   expect(ids(asksInOrder([cards[2], question('low', 'Four', { priority: 'low' }), cards[0]], NOW))).toEqual(['open', 'low', 'later']);
 });
 
