@@ -34,6 +34,15 @@ On a host with a reader for T3's history, the server SHALL start it only after T
 - **WHEN** the reader cannot answer several questions in one start
 - **THEN** it is asked each one alone in the same pass, and what can be read is read
 
+#### Scenario: A busy computer leaves the reader no time
+- **WHEN** a start for several questions runs out of time
+- **THEN** the same questions go out in two starts, one after the other, and never in a start for each of them at once
+- **AND** later questions like these go in two starts until both together are quick again, and in one start from then on
+
+#### Scenario: A busy computer leaves the reader no time at all
+- **WHEN** a second start of the same moment runs out of time too
+- **THEN** no more is asked for that moment, every open card, draft and thread stays as it is, and the next pass asks in smaller parts
+
 #### Scenario: An open conversation while T3 can be heard
 - **WHEN** a page shows a conversation of this computer, and T3 says over the paired link that it wrote for other threads, or that the agent of this one used a tool
 - **THEN** no reader starts for that page, and what the agent says next shows no later than before

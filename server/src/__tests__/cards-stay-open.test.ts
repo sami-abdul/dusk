@@ -214,6 +214,33 @@ describe('a DONE closes only the card it answers', { timeout: 60_000 }, () => {
       expect(open()).toEqual([VENUE, MENU]);
     });
 
+  it('keeps every card whatever start of the reader runs out of time, and goes on once there is time', async () => {
+    for (const ask of THREE) await agent.asks(ask);
+    await start();
+    const read = vi.mocked(history.runReader).getMockImplementation()!;
+    /** Reads what the agent said while `late` starts run out of time. Returns how many starts there were. */
+    const syncWhile = async (late: (start: number) => boolean) => {
+      let starts = 0;
+      vi.mocked(history.runReader).mockImplementation(async (...asked) =>
+        (late(starts++) ? { code: null, stdout: '', stderr: '', failure: 'timeout' } : read(...asked)));
+      await say('assistant', 'Still at it.');
+      await sync();
+      expect(open()).toEqual(THREE);
+      return starts;
+    };
+    const usual = await syncWhile(() => false);
+    expect(usual).toBeGreaterThan(3);
+    for (let first = 0; first < usual; first += 1) {
+      for (let second = first; second < usual; second += 1) await syncWhile((start) => start === first || start === second);
+    }
+    // A computer that leaves no time for any of them gets no more to do than one that is quick.
+    expect(await syncWhile(() => true)).toBeLessThanOrEqual(usual);
+    vi.mocked(history.runReader).mockImplementation(read);
+    await agent.asks('Which hall?');
+    await sync();
+    expect(open()).toEqual([...THREE, 'Which hall?']);
+  });
+
   it('keeps a question that is due while T3 does not say who wrote what, and reads on once it does', async () => {
     const clock = Date.now;
     const due = new Date(clock() + 3_600_000).toLocaleTimeString('en-GB', { timeZone: 'Asia/Karachi', hour: '2-digit', minute: '2-digit' });

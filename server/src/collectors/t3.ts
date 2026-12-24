@@ -14,7 +14,7 @@ import { normalizeCommsChannel } from '../db.js';
 import { closingCard, draftLines, readClosingAsk } from './closing-card.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
-import { readTogether, type Row } from './t3-joined-reads.js';
+import { outOfTime, readTogether, type Row, type T3Answer } from './t3-joined-reads.js';
 import { KeptThreads, T3_READ_ALL_MS } from './t3-kept-threads.js';
 import { asCollectedText } from '@dusk/shared/long-text';
 import type {
@@ -3154,10 +3154,11 @@ export async function readT3ChangeMark(config: RuntimeConfig, watched?: T3Watche
   const profile = readerProfileKey(config);
   if (!profile) return null;
   const query = t3ChangeMarkSql(watched);
-  const { rows, error } = along
-    ? { rows: await readWithOthers(config, { query, columns: T3_CHANGE_MARK_COLUMNS, maxRows: 1, ofAll: true }), error: null }
+  const answer = along
+    ? await readWithOthers(config, { query, columns: T3_CHANGE_MARK_COLUMNS, maxRows: 1, ofAll: true })
     : await withT3KeptReads(null, () => runT3SqlDetailed<Row>(config, query, 1));
-  if (!rows) return null;
+  if (!answer) return null;
+  const { rows, error } = answer;
   const parts = error || rows.length !== 1 ? [] : T3_CHANGE_MARK_COLUMNS.map((column) => rows[0][column])
     .filter((value) => typeof value === 'string' || typeof value === 'number');
   const worked = parts.length === T3_CHANGE_MARK_COLUMNS.length;
@@ -3165,20 +3166,13 @@ export async function readT3ChangeMark(config: RuntimeConfig, watched?: T3Watche
   return worked ? `${profile}\0${JSON.stringify(parts)}` : null;
 }
 
-interface T3Answer<T> {
-  rows: T[];
-  error: string | null;
-  stderr: string;
-}
-
 /** Reads in one start with the others of the same moment. Null when this one has to go alone. */
 const readWithOthers = (config: RuntimeConfig, read: Parameters<typeof readTogether>[1], ms = READER_BOUNDS.runMs) =>
-  readTogether(config, read, async (all, maxRows) => {
-    const { rows, error } = await startReader(config, all, maxRows, ms);
-    if (error === null) return rows;
+  readTogether(config, read, async (query, maxRows) => {
+    const answer = await startReader(config, query, maxRows, ms);
     // A reader that hangs also keeps each of them waiting now, so the next check of it does not wait for that.
-    noteHistoryRead(config, false);
-    return null;
+    if (answer.error !== null) noteHistoryRead(config, false);
+    return answer;
   });
 
 /**
@@ -3202,7 +3196,7 @@ async function runT3SqlDetailed<T>(
   const keptRows = kept?.get(keptKey);
   if (keptRows) return { rows: keptRows as T[], error: null, stderr: '' };
   const together = columns && await readWithOthers(config, { query, columns, maxRows: clampedMaxRows }, ms);
-  const answer = together ? { rows: together, error: null, stderr: '' } : await startReader(config, query, clampedMaxRows, ms);
+  const answer = together || await startReader(config, query, clampedMaxRows, ms);
   if (answer.error === null) {
     kept?.set(keptKey, answer.rows);
   } else {
@@ -3216,13 +3210,14 @@ async function runT3SqlDetailed<T>(
 async function startReader(config: RuntimeConfig, query: string, maxRows: number, ms: number): Promise<T3Answer<Row>> {
   const failed = (error: string, stderr = '') => ({ rows: [], error, stderr });
   // The reader's own limit ends a slow query a few seconds inside the bound that kills it.
-  const seconds = String(Math.max(1, Math.floor(ms / 1000) - 3));
+  const seconds = Math.max(1, Math.floor(ms / 1000) - 3);
+  const started = performance.now();
   const run = await runReader(
     config,
-    ['sql', '--json', ...t3HistoryDbArgs(config), '--max-rows', String(maxRows), '--timeout', seconds, query],
+    ['sql', '--json', ...t3HistoryDbArgs(config), '--max-rows', String(maxRows), '--timeout', String(seconds), query],
     ms
   );
-  if (run.failure) return failed(run.failure === 'timeout' ? 't3-history sql timed out' : 't3-history sql failed');
+  if (run.failure) return run.failure === 'timeout' ? outOfTime() : failed('t3-history sql failed');
   const stderr = run.stderr.trim();
   if (run.code === 0) {
     try {
@@ -3235,6 +3230,8 @@ async function startReader(config: RuntimeConfig, query: string, maxRows: number
   // t3-history sql --json exits with code 1, empty stderr, and explicit '[]' JSON stdout when a valid SELECT returns 0 rows.
   // A silent exit 1 with empty stdout ("") is an execution error, never zero rows.
   if (run.code === 1 && !stderr && run.stdout.trim() === '[]') return { rows: [], error: null, stderr: '' };
+  // At its own limit the reader ends with an error in its own words, so the clock tells.
+  if (performance.now() - started >= seconds * 1000) return { ...outOfTime(), stderr };
   // Errors can include a CLI command or a fragment of the response.
   return failed('t3-history sql failed', stderr);
 }
