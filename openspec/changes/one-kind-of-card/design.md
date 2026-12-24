@@ -61,6 +61,7 @@ T3 says it twice: the thread itself has an entry right before its run ends, and 
 - When the agent ended with a report or a question, those words stay the card's, and the reason stands below them.
 - On this computer the history reader files that report or question, and it does not know the reason. The link says it on the reader's card while it is open. A run without a word of its agent is no ask that the reader could find, so the link files its card, after the time that every ask waits for the reader.
 - A plan that is used up names the time its limit ends. When T3 has the agent go on by itself then, nobody has to do anything, so that card has a normal priority and says "Goes on by itself" in place of "Needs you". When the agent has not gone on two minutes after that time, the card needs the person after all.
+- A run that stopped without an ask leaves the person with "and now?". The box says it: "Reply to start the agent again". It does not while the limit that stopped the run still holds, since that would stop the agent again.
 
 Rejected: showing the class or the code that T3 gives with a reason, because "provider_error" tells a person nothing that the reason does not.
 

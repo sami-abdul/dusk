@@ -253,13 +253,13 @@ A run that failed SHALL make one card that says that the run stopped and the rea
 - **AND** when T3 has the agent go on by itself then, the card says so and is not urgent
 - **AND** the card needs the person again when the agent did not go on soon after that time
 
+#### Scenario: What a reply does
+- **WHEN** the card of a run that stopped asks for nothing
+- **THEN** its box says that a reply starts the agent again, as long as no limit would stop that run too
+
 #### Scenario: This computer with the history reader
 - **WHEN** a run fails on this computer while the history reader reads its threads
 - **THEN** its card says why too, whether the reader filed that card for a report or a question of the agent, or the link did because the agent left no word
-
-#### Scenario: Later failure in the same words
-- **WHEN** a later run fails with a report in the same words as an open card, over the link or with the history reader
-- **THEN** that card gets the time of the later one and alerts again, and one that is snoozed or hidden stays as the person left it
 
 #### Scenario: Failure without words in a renamed thread
 - **WHEN** an agent ends with a closing block that says FAILED and nothing else, and its thread gets another name
@@ -274,8 +274,9 @@ A run that failed SHALL make one card that says that the run stopped and the rea
 - **THEN** the card of the failure closes and does not come back
 
 #### Scenario: Newer run that fails in the same words
-- **WHEN** a card says that a run failed, and a newer run of the same thread fails in the same words
+- **WHEN** a card says that a run failed, and a newer run of the same thread fails in the same words, over the link or with the history reader
 - **THEN** there is one card, with the time of the newer run, and it alerts again
+- **AND** one that is snoozed or hidden stays as the person left it
 
 #### Scenario: Failed run that ends with an ask
 - **WHEN** a run fails and its last message asks the person for something
