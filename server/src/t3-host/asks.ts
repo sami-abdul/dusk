@@ -74,6 +74,8 @@ export interface Closure {
   answered?: boolean;
   /** The person's message that answered, when the messages show which. */
   by?: string | null;
+  /** When they wrote it, by what T3's list says, when no message shows it. */
+  wroteAt?: string | null;
   /**
    * That message is the whole answer: written the same moment as the ask, or as the failed run's
    * report, and listed after it. A full read that lists it first shows it answered something earlier.
@@ -159,8 +161,8 @@ function readClosure(value: unknown): Closure | null {
 /** The closure as stored: its known fields only, or nothing when it records none. */
 function writeClosure(closure: Closure | null | undefined): string | null {
   if (!closure) return null;
-  const { answered, by, tie, report, reportAt } = closure;
-  const kept = Object.fromEntries(Object.entries({ answered, by, tie, report, reportAt }).filter(([, v]) => v !== undefined && v !== null));
+  const { answered, by, wroteAt, tie, report, reportAt } = closure;
+  const kept = Object.fromEntries(Object.entries({ answered, by, wroteAt, tie, report, reportAt }).filter(([, v]) => v !== undefined && v !== null));
   return Object.keys(kept).length ? JSON.stringify(kept) : null;
 }
 
@@ -1230,7 +1232,7 @@ export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed =
   // nothing shows a person wrote strictly later.
   const wroteAfter = (from: number) => humanAt > from || marks.some((m) => m.human && m.at > from);
   const answered = (mark: MessageMark | null, anchorAt: number, report: string | null, reportAt: string | null = null): Closed => ({
-    note: 'answered_in_t3', answered: true, by: mark?.id ?? null,
+    note: 'answered_in_t3', answered: true, by: mark?.id ?? null, ...(mark ? {} : { wroteAt: new Date(Math.max(humanAt, evidence.formAt)).toISOString() }),
     tie: Boolean(mark && mark.at === anchorAt && !wroteAfter(anchorAt)), report, reportAt: report ? reportAt : null,
   });
   if (ask.kind === 'failed') {

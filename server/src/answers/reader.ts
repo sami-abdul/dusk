@@ -1,5 +1,6 @@
 import { sha1Hex, type ClosedByWords, type StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
 import type { Store } from '../db.js';
+import { keeping } from '../long-texts.js';
 import { extractDecisionProgress } from '../services/decisions.js';
 import { closedByThread, linkedSource } from '../t3-host/linked-source.js';
 import type { InboxCard } from '../types.js';
@@ -133,7 +134,13 @@ interface Remembered {
 }
 
 const nameOf = (...ids: string[]) => ids.join('\n');
-const hashOf = (text: string) => sha1Hex(ownWords(text).replace(/\s+/g, ' ')).slice(0, 16);
+/** Stands for what a plan does not get to see, or for what a reader of T3 has hidden already. */
+const HIDDEN = /\S*\[(?:masked:[\w-]+|link|redacted|code|left out)\]\S*/g;
+/**
+ * Tells an edited message from one that is only shown in another way. Each reader of T3 hides keys and codes by rules of its
+ * own, and Dusk knows what it sent without any of them. So what a plan does not get to see makes no difference.
+ */
+const hashOf = keeping((text: string) => sha1Hex(safeWords(ownWords(text)).replace(HIDDEN, '…').replace(/\s+/g, ' ')).slice(0, 16));
 /** The person's words as a card keeps them. */
 const keptWords = (text: string) => safeWords(beginning(ownWords(text), REMEMBERED.length)).slice(0, KEPT_WORDS);
 

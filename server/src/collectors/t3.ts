@@ -4437,8 +4437,8 @@ export interface CollectFromT3Options {
   answeredThreads?: ReadonlyMap<string, string>;
   /** Brings what can be read when the reader runs out of time for a part. Without this such a pass brings nothing. */
   insists?: boolean;
-  /** Reads the person's own words. It also hears which of them never reached the agent. */
-  answers?: Pick<AnswerReader, 'look' | 'gone'>;
+  /** Reads the person's own words. It also hears which of them reached the agent. */
+  answers?: Pick<AnswerReader, 'look' | 'gone' | 'reached'>;
 }
 
 export interface DispatchedReplyRecord {
@@ -8156,6 +8156,7 @@ async function readT3History(
     // produce identical results for both single-ask and multi-ask threads.
     const apart = setApart.get(th.thread_id) ?? [];
     for (const { reach, message_id: id } of apart) if (reach === 'never') options?.answers?.gone(th.thread_id, id);
+    options?.answers?.reached(th.thread_id, [...threadMsgs, ...apart].flatMap(({ role, reach, message_id: id }) => (role === 'user' && reach !== 'never' ? [id] : [])));
     const reading: ThreadReadingRules = {
       doneRuleFrom,
       cardMarks: options?.cardMarksByThread?.get(th.thread_id),

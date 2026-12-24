@@ -1451,13 +1451,13 @@ export class EnvironmentAggregator {
 
   /**
    * Opens the thread's newest asks again that a message of the person had closed, when that is no answer after all: a plan
-   * has read that it leaves them open, or it never got to the agent. `asides` are all messages that are known to be none.
+   * has read that it leaves them open, or it never got to the agent. `ours` are all messages that are known to be none.
    */
-  private takeBack(environmentId: string, held: Thread, evidence: ThreadEvidence, runs: readonly RunStart[], asides: readonly Aside[], gone: readonly Aside[]) {
+  private takeBack(environmentId: string, held: Thread, evidence: ThreadEvidence, runs: readonly RunStart[], ours: readonly Aside[], gone: readonly Aside[]) {
     const { answers } = this;
     const threadId = held.row.id;
     const key = this.keyOf(environmentId, threadId);
-    if (!answers || !(asides.length || answers.knows(key))) return;
+    if (!answers || !(ours.length || answers.knows(key))) return;
     for (const ask of [this.asks.newestClosing(environmentId, threadId), this.asks.newestPlain(environmentId, threadId)]) {
       if (!ask || ask.kind === 'request' || !this.weighsWords(ask)) continue;
       // Kept for when T3 does not list the runs of those messages any more.
@@ -1465,10 +1465,14 @@ export class EnvironmentAggregator {
         if (at! >= time(ask.content.writtenAt ?? ask.askAt)) answers.gone(key, id, { askMessageId: ask.askId, writtenAt: new Date(at!).toISOString() });
       }
       if (!wasAnswered(ask)) continue;
-      const { read, asides: left } = this.wordsOf(held, ask, gone);
-      const by = ask.closure?.by;
-      const isNone = by ? [...asides, ...left].some(({ id }) => id === by)
-        : ask.resolutionNote === 'answered_in_t3' ? asides.length + left.length > 0 : this.store.everyReplyLeftOpen(key, ask.askId);
+      const saidBy = () => { const card = ask.cardId ? this.store.getCardById(ask.cardId) : null; return card && closedByWords(card)?.said; };
+      const before = saidBy();
+      const { read, asides } = this.wordsOf(held, ask, gone);
+      // The person changed the words since that had closed it, so they are another message, which is read once the card is back.
+      const left: Aside[] = before && !saidBy() ? [...asides, { id: before, at: null }] : [...asides];
+      const { by, wroteAt } = ask.closure ?? {};
+      const isNone = by ? [...ours, ...left].some(({ id }) => id === by)
+        : ask.resolutionNote === 'answered_in_t3' ? [...ours, ...left].some(({ at }) => at === time(wroteAt)) : this.store.everyReplyLeftOpen(key, ask.askId);
       if (!isNone || read?.closed || closureOf({ ...ask, kind: ask.kind }, withAsides(evidence, left), held.row.status === 'failed', runs)) continue;
       this.asks.unanswer(ask.id);
       this.cards.bringBack(ask);

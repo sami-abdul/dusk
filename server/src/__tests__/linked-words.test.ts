@@ -1,0 +1,450 @@
+import type { ClosedByWords, StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AnswerReader } from '../answers/reader.js';
+import { Store } from '../db.js';
+import type { T3HostAdapter } from '../t3-host/adapter.js';
+import { EnvironmentAggregator } from '../t3-host/aggregator.js';
+import { EnvironmentAskStore } from '../t3-host/asks.js';
+import { shownAsk } from '../t3-host/linked-cards.js';
+import { linkedSource } from '../t3-host/linked-source.js';
+import type { StreamEvent } from '../t3-host/types.js';
+import type { InboxCard, RuntimeConfig } from '../types.js';
+import { plan } from './fixtures/answers.js';
+import { at, cleanup, cleanUp, database, listed, said, type Said } from './fixtures/linked-machine.js';
+
+afterEach(cleanUp);
+
+type Run = { id: string; status: string; startedAt: string | null; completedAt: string | null; userMessageId?: string };
+
+/** Closing lines that ask for these, with a default for none. */
+const ASKS = (...asks: string[]) => `Ready for you.\n\nNEEDS YOU\nNeeds operator: ${asks.map((ask, i) => `${i + 1}. ${ask}`).join(' ')}\nDefault: wait`;
+const FIVE = ['Accept A, B and C', 'Send it to Dana Reyes?', 'Sign in to the shop once', 'Pick a colour', 'Say who checks it'];
+const ONE = 'Merge the branch?';
+const PLAIN = 'The new start page is ready.\n\nShould I publish it now, or wait until Monday?';
+
+/** One thread of another machine, as its T3 tells of it. Every step is some minutes after the last. */
+function thread(id = 'shop') {
+  const messages: Said[] = [];
+  const runs: Run[] = [];
+  let sequence = 1;
+  const heard = new Set<(event: object) => void>();
+  const send = (event: object) => { for (const hear of heard) hear({ ...event, sequence: ++sequence }); };
+  const isActive = (run: Run) => ['preparing', 'starting', 'running', 'waiting'].includes(run.status);
+  const row = () => {
+    const latest = runs.at(-1)!;
+    const active = runs.find(isActive);
+    const mine = messages.filter((m) => m.role === 'user');
+    return listed(id, 'New shop', {
+      status: active?.status ?? latest.status, activeRunId: active?.id ?? null,
+      latestRunId: latest.id, latestRunStartedAt: latest.startedAt, latestRunCompletedAt: latest.completedAt,
+      updatedAt: messages.reduce((last, m) => (m.updatedAt > last ? m.updatedAt : last), at(0)),
+      latestUserMessageAt: mine.at(-1)?.createdAt ?? null,
+      latestUserAuthoredMessageAt: mine.findLast((m) => m.createdBy === 'user')?.createdAt ?? null,
+    });
+  };
+  const t3 = {
+    id, messages, runs,
+    /** Sends the row of the list, as T3 does after each step. */
+    lists: () => send({ type: 'thread.updated', thread: row() }),
+    /** Sends the thread whole, as T3 does when Dusk reads it. */
+    shows: (all = messages) => send({ type: 'projection', threadId: id, projection: { messages: all, runs, runtimeRequests: [], turnItems: [] } }),
+    snapshot: () => ({ type: 'snapshot', threads: [row()] }),
+    says(message: Said) {
+      const known = messages.findIndex((m) => m.id === message.id);
+      if (known < 0) messages.push(message);
+      else messages[known] = message;
+      send({ type: 'message.updated', threadId: id, message });
+    },
+    /** A run begins, waits or ends. */
+    run(run: Partial<Run> & { id: string }) {
+      const known = runs.find((one) => one.id === run.id);
+      const now: Run = { status: 'running', startedAt: null, completedAt: null, ...known, ...run };
+      if (known) Object.assign(known, now);
+      else runs.push(now);
+      send({ type: now.status === 'queued' ? 'queue.updated' : 'run.updated', threadId: id, run: { ...now } });
+    },
+    /** The agent begins to work by itself, such as when a command of its is over. */
+    begins(run: string, minute: number) { t3.run({ id: run, startedAt: at(minute) }); t3.lists(); },
+    /** The agent writes this as the last of its run. */
+    ends(message: string, text: string, minute: number, run = runs.find(isActive)!.id) {
+      t3.says({ ...said(message, 'assistant', text, minute), runId: run });
+      t3.run({ id: run, status: 'completed', completedAt: at(minute) });
+      t3.lists();
+    },
+    /** The person types this in T3 while the agent is at work, so it waits for a run of its own. */
+    queues(message: string, text: string, minute: number, run: string, extra: Partial<Said> = {}) {
+      t3.says({ ...said(message, 'user', text, minute), runId: run, ...extra });
+      t3.run({ id: run, status: 'queued', userMessageId: message });
+      t3.lists();
+    },
+  };
+  t3.runs.push({ id: 'run-1', status: 'running', startedAt: at(0), completedAt: null, userMessageId: 'start' });
+  t3.messages.push({ ...said('start', 'user', 'Please begin.', 0), runId: 'run-1' });
+  return { ...t3, hear: (listen: (event: object) => void) => { heard.add(listen); return () => void heard.delete(listen); } };
+}
+type Thread = ReturnType<typeof thread>;
+
+/**
+ * Dusk without a server, connected to the machine of that thread, with a plan that answers when the test says so. `isRead`:
+ * T3 has sent the thread whole, as it does right after its list.
+ */
+function dusk(t3: Thread, { withPlan = true, waitMs = 60_000, store = new Store(':memory:'), isRead = true } = {}) {
+  store.setMeta('answers_read_since', at(0));
+  const reads = plan();
+  const alerts: string[] = [];
+  const news: string[] = [];
+  const answers = new AnswerReader({
+    store, waitMs, canRead: () => withPlan, isBusy: () => false, read: reads.readAnswer,
+    changed: (key) => { news.push(key); machines.heard(key); }, answered: (card) => machines.answered(shownAsk(linkedSource(card)!)),
+  });
+  const none = path.join(path.dirname(database()), 'none');
+  const machines = new EnvironmentAggregator({ t3EnvironmentId: 'this-device', workspaces: [], wattsonDir: none } as unknown as RuntimeConfig,
+    new EnvironmentAskStore(store.db), store, undefined, answers);
+  machines.onOpened = (card) => alerts.push(card.askMessageId!);
+  machines.attach({ host: { id: 'studio', name: 'Studio', kind: 'desktop', enabled: true, addedAt: at(0) }, status: 'online' } as unknown as T3HostAdapter);
+  const hears = (event: object) => { machines.update('studio', event as StreamEvent); };
+  hears(t3.snapshot());
+  const leave = t3.hear(hears);
+  if (isRead) t3.shows();
+  const stop = () => { leave(); answers.close(); machines.stop(); };
+  cleanup.push(stop);
+  const cards = () => store.listCards().filter((card) => card.threadId === `@studio/${t3.id}`);
+  /** The card of an ask, whatever became of it. */
+  const card = (askMessageId: string) => cards().find((one) => one.askMessageId === askMessageId);
+  /** What is on the list: the message that asks, and the numbers of its items that are still open. */
+  const list = () => cards().filter(({ status }) => status === 'open')
+    .map((one) => [one.askMessageId, one.items.map((_, i) => i + 1).filter((n) => !folded(one)[n - 1])]);
+  const folded = (one: InboxCard) => (one.metadata.answeredDecisions as StoredAnsweredDecisionsState | undefined)?.items ?? {};
+  const ask = (askId: string) => (store.db.prepare('SELECT coalesce(resolution_note, status) AS how FROM environment_asks WHERE ask_id = ?')
+    .get(askId) as { how: string } | undefined)?.how;
+  /** Moves a card as a person does by hand. */
+  const move = (id: string, status: 'done' | 'open') => {
+    const before = store.getCardById(id)!;
+    store.updateCardStatus(id, status, { resolutionNote: status === 'done' ? 'marked_done_in_inbox' : null });
+    store.movedByHand([id]);
+    if (status === 'open') answers.takenBack(before);
+    machines.check();
+  };
+  return { store, machines, answers, asked: reads.asked, says: reads.says, alerts, news, card, list, ask, move, hears, stop };
+}
+/** The thread has asked, and the agent goes on by itself in another run. */
+function waiting(text: string, how: Parameters<typeof dusk>[1] = {}) {
+  const t3 = thread();
+  const d = dusk(t3, how);
+  t3.ends('ask-1', text, 1);
+  t3.begins('run-2', 3);
+  return { t3, d };
+}
+const soon = (check: () => void) => vi.waitFor(check, { timeout: 3000 });
+/** Long enough for whatever a reading sets off. */
+const settled = () => new Promise((resolve) => setTimeout(resolve, 60));
+const closedBy = (card: InboxCard | undefined) => (card?.metadata.closedByWords as ClosedByWords | undefined)?.words;
+
+describe('Words typed in the T3 of another machine', () => {
+  it('fold what they settle at once, and it stays so when the agent repeats the ask before it had them', async () => {
+    const { t3, d } = waiting(ASKS(...FIVE));
+    expect(d.list()).toEqual([['ask-1', [1, 2, 3, 4, 5]]]);
+    t3.queues('words-1', 'accept on all', 5, 'run-3');
+    // Nothing closes while a plan reads them, and it is asked once.
+    expect(d.list()).toEqual([['ask-1', [1, 2, 3, 4, 5]]]);
+    expect(d.asked.map(({ question }) => [question.words, question.items.length])).toEqual([['accept on all', 5]]);
+    d.says({ 1: 'accept on all' });
+    await soon(() => expect(d.list()).toEqual([['ask-1', [2, 3, 4, 5]]]));
+
+    t3.ends('ask-2', ASKS(...FIVE), 15);
+    expect(d.list()).toEqual([['ask-2', [2, 3, 4, 5]]]);
+    t3.run({ id: 'run-3', status: 'running', startedAt: at(16) });
+    t3.lists();
+    await settled();
+    expect(d.list()).toEqual([['ask-2', [2, 3, 4, 5]]]);
+    t3.ends('ask-3', ASKS(...FIVE.slice(1)), 24);
+    expect(d.list()).toEqual([['ask-3', [1, 2, 3, 4]]]);
+    expect(d.asked).toHaveLength(1);
+  });
+
+  it('come back as open when the agent asks once more after it had read them', async () => {
+    const { t3, d } = waiting(ASKS(...FIVE));
+    t3.queues('words-1', 'accept on all', 5, 'run-3');
+    d.says({ 1: 'accept on all' });
+    await soon(() => expect(d.list()).toEqual([['ask-1', [2, 3, 4, 5]]]));
+    t3.ends('note', 'The build is through.', 15);
+    t3.run({ id: 'run-3', status: 'running', startedAt: at(16) });
+    t3.ends('ask-2', ASKS(...FIVE), 24);
+    expect(d.list()).toEqual([['ask-2', [1, 2, 3, 4, 5]]]);
+    expect(d.asked).toHaveLength(1);
+  });
+
+  it('close the card with the last item, and a repeated ask that they settle is filed as done without an alert', async () => {
+    const { t3, d } = waiting(ASKS('Accept A, B and C', 'Pick a colour'));
+    t3.queues('words-1', 'accept on all, and take blue', 5, 'run-3');
+    d.says({ 1: 'accept on all', 2: 'take blue' });
+    await soon(() => expect(d.card('ask-1')).toMatchObject({ status: 'done' }));
+    expect(closedBy(d.card('ask-1'))).toBe('accept on all, and take blue');
+    expect(d.ask('ask-1')).toMatch(/^answered/);
+
+    t3.ends('ask-2', ASKS('Accept A, B and C', 'Pick a colour'), 15);
+    await settled();
+    expect(d.list()).toEqual([]);
+    expect(d.card('ask-2')).toMatchObject({ status: 'done' });
+    expect(closedBy(d.card('ask-2'))).toBe('accept on all, and take blue');
+    expect(d.alerts).toEqual(['ask-1']);
+    expect(d.asked).toHaveLength(1);
+
+    // The agent has them now, and asks all the same.
+    t3.run({ id: 'run-3', status: 'running', startedAt: at(16) });
+    t3.ends('ask-3', ASKS('Accept A, B and C', 'Pick a colour'), 24);
+    expect(d.list()).toEqual([['ask-3', [1, 2]]]);
+    expect(d.alerts).toEqual(['ask-1', 'ask-3']);
+  });
+
+  it('are each read for the whole ask when there are two or three in a row', async () => {
+    const { t3, d } = waiting(ASKS(...FIVE.slice(0, 3)));
+    t3.queues('words-1', 'accept on all', 5, 'run-3');
+    t3.queues('words-2', 'yes, send it', 6, 'run-4');
+    t3.queues('words-3', 'I am signed in', 7, 'run-5');
+    expect(d.asked.map(({ question }) => question.words)).toEqual(['accept on all', 'yes, send it', 'I am signed in']);
+    d.says({ 1: 'accept on all' }, { at: 0 });
+    d.says({ 2: 'yes, send it' }, { at: 1 });
+    await soon(() => expect(d.list()).toEqual([['ask-1', [3]]]));
+    t3.ends('ask-2', ASKS(...FIVE.slice(0, 3)), 15);
+    expect(d.list()).toEqual([['ask-2', [3]]]);
+    d.says({ 3: 'I am signed in' }, { at: 2 });
+    await soon(() => expect(d.list()).toEqual([]));
+    expect(d.card('ask-2')).toMatchObject({ status: 'done' });
+    expect(d.asked).toHaveLength(3);
+  });
+
+  it('settle nothing any more once they are taken out of the queue', async () => {
+    const { t3, d } = waiting(ASKS('Accept A, B and C', 'Pick a colour'));
+    t3.queues('words-1', 'accept on all, and take blue', 5, 'run-3');
+    d.says({ 1: 'accept on all', 2: 'take blue' });
+    await soon(() => expect(d.list()).toEqual([]));
+    t3.run({ id: 'run-3', status: 'cancelled', completedAt: at(8) });
+    t3.lists();
+    await soon(() => expect(d.list()).toEqual([['ask-1', [1, 2]]]));
+    expect(d.ask('ask-1')).toBe('open');
+    // T3 does not list that run any more.
+    t3.runs.splice(t3.runs.findIndex(({ id }) => id === 'run-3'), 1);
+    t3.shows();
+    await settled();
+    expect(d.list()).toEqual([['ask-1', [1, 2]]]);
+    expect(d.asked).toHaveLength(1);
+  });
+
+  it('settle nothing when their run failed before it began, and both cards are there', async () => {
+    const { t3, d } = waiting(ASKS('Accept A, B and C', 'Pick a colour'));
+    t3.ends('note', 'The build is through.', 4);
+    t3.queues('words-1', 'accept on all, and take blue', 5, 'run-3');
+    d.says({ 1: 'accept on all', 2: 'take blue' });
+    await soon(() => expect(d.list()).toEqual([]));
+    t3.run({ id: 'run-3', status: 'failed', completedAt: at(6) });
+    t3.lists();
+    await soon(() => expect(d.list().length).toBe(2));
+    expect(d.card('ask-1')).toMatchObject({ status: 'open' });
+    expect(d.store.listCards('open').map(({ kind }) => kind).sort()).toEqual(['decision', 'failed_run']);
+  });
+
+  it('still count when T3 hands them to the run under way, whichever it tells first', async () => {
+    for (const first of ['run', 'message']) {
+      const { t3, d } = waiting(ASKS('Accept A, B and C', 'Pick a colour'));
+      t3.queues('words-1', 'accept on all, and take blue', 5, 'run-3');
+      d.says({ 1: 'accept on all', 2: 'take blue' });
+      await soon(() => expect(d.list()).toEqual([]));
+      const moves = [() => t3.run({ id: 'run-3', status: 'cancelled', completedAt: at(6) }),
+        () => t3.says({ ...t3.messages.find(({ id }) => id === 'words-1')!, runId: 'run-2', updatedAt: at(6) })];
+      for (const move of first === 'run' ? moves : moves.reverse()) move();
+      t3.lists();
+      await settled();
+      expect(d.list()).toEqual([]);
+      expect(d.asked).toHaveLength(1);
+    }
+  });
+
+  it('are read anew when the person edits them while they wait', async () => {
+    const { t3, d } = waiting(ASKS('Accept A, B and C', 'Pick a colour'));
+    t3.queues('words-1', 'accept on all, and take blue', 5, 'run-3');
+    d.says({ 1: 'accept on all', 2: 'take blue' });
+    await soon(() => expect(d.list()).toEqual([]));
+    t3.says({ ...t3.messages.find(({ id }) => id === 'words-1')!, text: 'take blue', updatedAt: at(6) });
+    await soon(() => expect(d.asked).toHaveLength(2));
+    d.says({ 2: 'take blue' });
+    await soon(() => expect(d.list()).toEqual([['ask-1', [1]]]));
+  });
+});
+
+describe('Words typed into a thread that nobody follows', () => {
+  const TWO = ASKS('Accept A, B and C', 'Pick a colour');
+  /** The thread has asked and is quiet. The person types, and T3's list says so before the words are here. */
+  const typed = (text: string, how: Parameters<typeof dusk>[1] = {}) => {
+    const t3 = thread();
+    const d = dusk(t3, how);
+    t3.ends('ask-1', TWO, 1);
+    t3.messages.push({ ...said('words-1', 'user', text, 5), runId: 'run-2' });
+    t3.runs.push({ id: 'run-2', status: 'running', startedAt: at(5), completedAt: null, userMessageId: 'words-1' });
+    t3.lists();
+    return { t3, d };
+  };
+
+  it('are waited for, and read once they are here', async () => {
+    const { t3, d } = typed('take blue');
+    expect(d.list()).toEqual([['ask-1', [1, 2]]]);
+    t3.shows();
+    expect(d.list()).toEqual([['ask-1', [1, 2]]]);
+    d.says({ 2: 'take blue' });
+    await soon(() => expect(d.list()).toEqual([['ask-1', [1]]]));
+    expect(d.asked).toHaveLength(1);
+  });
+
+  it('close it as before when they never come, or when no plan reads them', async () => {
+    const { d } = typed('take blue');
+    d.machines.check();
+    expect(d.list()).toEqual([['ask-1', [1, 2]]]);
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now + 31_000);
+    d.machines.check();
+    expect(d.list()).toEqual([]);
+    expect(d.ask('ask-1')).toBe('answered_in_t3');
+
+    const without = typed('take blue', { withPlan: false }).d;
+    expect(without.list()).toEqual([]);
+    expect(without.ask('ask-1')).toBe('answered_in_t3');
+  });
+});
+
+describe('What the word rules decide meanwhile', () => {
+  it('closes the only item of an ask at once, and it is open again only when the plan is sure that nothing was settled', async () => {
+    for (const text of [ASKS(ONE), PLAIN]) {
+      const { t3, d } = waiting(text);
+      expect(d.list()).toHaveLength(1);
+      t3.queues('words-1', 'I look at it tonight', 5, 'run-3');
+      expect(d.list()).toEqual([]);
+      d.says({});
+      await soon(() => expect(d.list()).toHaveLength(1));
+      expect(d.ask('ask-1')).toBe('open');
+      // Also while the agent works on those words.
+      t3.ends('note', 'The build is through.', 15);
+      t3.run({ id: 'run-3', status: 'running', startedAt: at(16) });
+      t3.lists();
+      await settled();
+      expect(d.list()).toHaveLength(1);
+      // Nothing tells what is meant, so it is as it was without a plan.
+      t3.queues('words-2', 'hm', 17, 'run-4');
+      expect(d.list()).toEqual([]);
+      d.says({}, { rest: 'unsure' });
+      await settled();
+      expect(d.list()).toEqual([]);
+    }
+  });
+
+  it('closes several items once the plan takes too long, and what it says then still counts', async () => {
+    const { t3, d } = waiting(ASKS('Accept A, B and C', 'Pick a colour'), { waitMs: 40 });
+    t3.queues('words-1', 'take blue', 5, 'run-3');
+    expect(d.list()).toEqual([['ask-1', [1, 2]]]);
+    await soon(() => expect(d.list()).toEqual([]));
+    expect(d.ask('ask-1')).toBe('answered_in_t3');
+    d.says({ 2: 'take blue' });
+    await soon(() => expect(d.list()).toEqual([['ask-1', [1]]]));
+  });
+
+  it('closes all of it when no plan can read the words, as before', async () => {
+    const { t3, d } = waiting(ASKS('Accept A, B and C', 'Pick a colour'));
+    t3.queues('words-1', 'take blue', 5, 'run-3');
+    d.asked[0].answer(null);
+    await soon(() => expect(d.list()).toEqual([]));
+    expect(d.ask('ask-1')).toBe('answered_in_t3');
+    const without = waiting(ASKS('Accept A, B and C', 'Pick a colour'), { withPlan: false });
+    without.t3.queues('words-1', 'take blue', 5, 'run-3');
+    expect(without.d.list()).toEqual([]);
+    // One that is taken out of the queue answers nothing, also without a plan.
+    without.t3.run({ id: 'run-3', status: 'cancelled', completedAt: at(6) });
+    await soon(() => expect(without.d.list()).toEqual([['ask-1', [1, 2]]]));
+  });
+
+  it('ends a failed run, whatever the person writes, and no plan is asked about that', async () => {
+    const t3 = thread();
+    const d = dusk(t3);
+    t3.run({ id: 'run-1', status: 'failed', completedAt: at(1) });
+    t3.lists();
+    t3.shows();
+    expect(d.store.listCards('open').map(({ kind }) => kind)).toEqual(['failed_run']);
+    t3.says({ ...said('words-1', 'user', 'what happened?', 5), runId: 'run-2' });
+    t3.run({ id: 'run-2', status: 'running', startedAt: at(5), userMessageId: 'words-1' });
+    t3.lists();
+    await settled();
+    expect(d.store.listCards('open')).toEqual([]);
+    expect(d.asked).toEqual([]);
+  });
+});
+
+describe('What is never taken for the person\'s answer', () => {
+  it('is a message of another agent', async () => {
+    const { t3, d } = waiting(ASKS('Accept A, B and C', 'Pick a colour'));
+    t3.queues('other', 'accept on all, and take blue', 5, 'run-3', { createdBy: 'agent', senderThreadId: 'elsewhere' });
+    t3.run({ id: 'run-3', status: 'running', startedAt: at(6) });
+    await settled();
+    expect(d.asked).toEqual([]);
+    expect(d.list()).toEqual([['ask-1', [1, 2]]]);
+  });
+
+  it('is what they took back with Undo, until they write again', async () => {
+    const { t3, d } = waiting(ASKS('Accept A, B and C', 'Pick a colour'));
+    t3.queues('words-1', 'accept on all, and take blue', 5, 'run-3');
+    d.says({ 1: 'accept on all', 2: 'take blue' });
+    await soon(() => expect(d.list()).toEqual([]));
+    d.move(d.card('ask-1')!.id, 'open');
+    expect(d.list()).toEqual([['ask-1', [1, 2]]]);
+    t3.lists();
+    t3.shows();
+    await settled();
+    expect(d.list()).toEqual([['ask-1', [1, 2]]]);
+    expect(d.asked).toHaveLength(1);
+  });
+
+  it('brings no card back that the person closed by hand', async () => {
+    const { t3, d } = waiting(ASKS(ONE));
+    d.move(d.card('ask-1')!.id, 'done');
+    t3.queues('words-1', 'not yet', 5, 'run-3');
+    await settled();
+    t3.run({ id: 'run-3', status: 'cancelled', completedAt: at(6) });
+    t3.lists();
+    await settled();
+    expect(d.list()).toEqual([]);
+    expect(d.asked).toEqual([]);
+  });
+});
+
+describe('A start of Dusk in between', () => {
+  it('closes nothing that the words had left open, before they are read again', async () => {
+    const store = new Store(':memory:');
+    const { t3, d } = waiting(ASKS('Accept A, B and C', 'Pick a colour'), { store });
+    t3.queues('words-1', 'what does B cost?', 5, 'run-3');
+    d.says({});
+    await soon(() => expect(d.news).toHaveLength(1));
+    await settled();
+    d.stop();
+    const again = dusk(t3, { store, isRead: false });
+    expect(again.list()).toEqual([['ask-1', [1, 2]]]);
+    t3.shows();
+    expect(again.list()).toEqual([['ask-1', [1, 2]]]);
+    expect(again.asked).toEqual([]);
+  });
+
+  it('has the plan read once more what it was reading', async () => {
+    const store = new Store(':memory:');
+    const { t3, d } = waiting(ASKS('Accept A, B and C', 'Pick a colour'), { store });
+    t3.queues('words-1', 'take blue', 5, 'run-3');
+    d.stop();
+    const again = dusk(t3, { store, isRead: false });
+    expect(again.list()).toEqual([['ask-1', [1, 2]]]);
+    t3.shows();
+    expect(again.asked).toHaveLength(1);
+    again.says({ 2: 'take blue' });
+    await soon(() => expect(again.list()).toEqual([['ask-1', [1]]]));
+    // Nothing goes round in circles once that is written down.
+    await settled();
+    const { length } = again.news;
+    await settled();
+    expect(again.news).toHaveLength(length);
+  });
+});
