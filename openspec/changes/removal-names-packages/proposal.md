@@ -9,7 +9,7 @@ Dusk cannot find out who else uses such a folder. pnpm notes its projects only s
 
 ## What Changes
 
-- Dusk keeps what it fetches for its builds in its own folder: the packages, and a pnpm when there is none. The next update still needs less, and a removal takes all of it along.
+- Dusk keeps what it fetches for its builds in its own folder: the packages, a pnpm when there is none, and some 100 MB that pnpm 11 and later fetch from the registry to check each package. The next update still needs less, and a removal takes all of it along.
 - The install no longer says that something stays behind.
 - A copy that has its packages outside already goes on there, because an earlier version or a build by hand put them there. Its removal names those folders, with their size, and says that Dusk cannot tell whether other projects use them.
 
@@ -27,4 +27,4 @@ Dusk cannot find out who else uses such a folder. pnpm notes its projects only s
 - `scripts/ci/try-commands.mjs` and `scripts/mac-check/parts/readme.mjs`: after a removal nothing of pnpm or npm may be new in the home folder.
 - `docs/running.md`.
 - `server/src/__tests__/move-and-remove.test.ts` and `server/src/__tests__/update-command.test.ts`, with the stand-ins for pnpm and npm in `server/src/__tests__/fixtures/small-product.ts` and `server/src/__tests__/fixtures/small-product/`.
-- A person who uses pnpm for other projects fetches some packages a second time, 250 MB at most.
+- A person who uses pnpm for other projects fetches some packages a second time, 250 MB at most. With pnpm 11 or later that is 100 MB more, for the check of each package.

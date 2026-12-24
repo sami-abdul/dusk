@@ -94,8 +94,9 @@ export async function makeVersion(p, { name, put, changes }) {
   fs.mkdirSync(folder, { recursive: true });
   try {
     const [pnpm, ...before] = await findPnpm(p);
-    // The build calls pnpm by its name too, and this shell may not know the folder it is in.
-    const env = buildEnv(path.dirname(pnpm));
+    // The build calls pnpm by its name too, and this shell may not know the folder it is in. Since version 11 pnpm
+    // also fetches what the registry says about each package, some 100 MB, and every version reads here where to keep it.
+    const env = { ...buildEnv(path.dirname(pnpm)), pnpm_config_cache_dir: path.join(p.packages, 'pnpm-cache') };
     await put(folder);
     linkShared(folder);
     // Packages that are outside already stay in use there. A second folder would leave them behind, and nobody would know of them.

@@ -14,8 +14,11 @@ case $1 in
       if [ "$1" = --store-dir ]; then store=$2; fi
       shift
     done
-    mkdir -p "$store/v10" node_modules packages/shared/node_modules server/node_modules web/node_modules
+    # And, since version 11, what the registry says about each of them.
+    cache=${pnpm_config_cache_dir:-$HOME/.cache/pnpm}
+    mkdir -p "$store/v10" "$cache" node_modules packages/shared/node_modules server/node_modules web/node_modules
     echo installed >> "$store/v10/files"
+    echo known > "$cache/metadata"
     printf '{\n  "nodeLinker": "isolated",\n  "storeDir": "%s/v10"\n}\n' "$store" > node_modules/.modules.yaml
     ;;
   build)
