@@ -204,6 +204,26 @@ describe('a reply that goes out with one press', () => {
     expect(store.getCommsById(other.id)?.state).toBe('waiting');
     await vi.waitFor(() => expect(store.getCommsById(other.id)?.linkedReply?.outgoing?.state).toBe('sent'));
     expect(posts.map(({ body }) => JSON.parse(body!).text)).toEqual(['At the station.']);
+
+    // Also when the earlier row keeps an older answer.at alongside a newer unsure outgoing.goesAt
+    const third = { user: 'U2', text: 'What time?', ts: '1793536500.000001', thread_ts: ASKED };
+    await slackHas([first], [first, second, third]);
+    const latest = store.listComms().find(({ fullText }) => fullText === third.text)!;
+    const oldAnswerAt = '2026-11-01T09:00:00.000Z';
+    const newerGoesAt = new Date().toISOString();
+    store.markReplySent(commsId, 'Earlier answer.', oldAnswerAt);
+    store.replaceOutgoingReply(commsId, { id: 'reply-0001', state: 'sent' }, {
+      id: 'reply-0003', text: 'Newer unsure.', at: newerGoesAt, goesAt: newerGoesAt, state: 'unsure',
+    });
+    store.updateCommsState(commsId, 'waiting');
+    const latestTarget = store.getCommsById(latest.id)!.linkedReply!;
+    const latestPayload = { commsId: latest.id, recipient: latestTarget.recipient, subject: latestTarget.subject, body: 'At noon.' };
+    const { confirmationToken: token3 } = (await submit('slack', 'send/confirm-token', latestPayload)).json();
+    expect((await submit('slack', 'send', { ...latestPayload, confirmationToken: token3, humanConfirmed: true, initiator: 'human', replyId: 'reply-0004' })).json()).toMatchObject({ taken: true });
+    await slackHas([first], [first, second, third, { user: 'U1', text: 'Newer unsure.', ts: '1793536600.000001', thread_ts: ASKED }]);
+    expect(store.getCommsById(latest.id)?.state).toBe('waiting');
+    await vi.waitFor(() => expect(store.getCommsById(latest.id)?.linkedReply?.outgoing?.state).toBe('sent'));
+    expect(posts.map(({ body }) => JSON.parse(body!).text)).toEqual(['At the station.', 'At noon.']);
   });
 
   it('keeps its conversation from being put away while it is on its way', async () => {
