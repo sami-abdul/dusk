@@ -305,7 +305,7 @@ export function useCardReply({
   );
 
   /**
-   * Send what the operator has prepared. With `only`, send exactly those answers (the "Take all
+   * Send what the operator has prepared. With `only`, send exactly those answers (the "Approve all
    * defaults" button) together with the note and files. Returns whether it went out.
    */
   const submit = (only?: DecisionSelection[]): boolean => {
@@ -335,18 +335,11 @@ export function useCardReply({
       const allAskChanged = reasons.every((r) => r === 'ask_changed');
       cardToast.warning(
         allDefaultChanged
-          ? 'Proposed default changed'
+          ? 'The default changed'
           : allAskChanged
-            ? 'Question changed before sending'
-            : 'An item changed in another tab',
-        {
-          ...toastLink,
-          description: allDefaultChanged
-            ? 'Review the latest proposal on the highlighted item before sending.'
-            : allAskChanged
-              ? 'Review the latest question on the highlighted item before sending.'
-              : 'Review the latest answer on the highlighted item before sending.',
-        }
+            ? 'The question changed'
+            : 'A question was answered or changed meanwhile',
+        { ...toastLink, description: 'Nothing was sent. Press Review latest on the marked question, then send.' }
       );
       return false;
     }
@@ -405,6 +398,8 @@ export function useCardReply({
     note,
     setNote: decision.setNote,
     hasNote,
+    /** Something is in the box besides answers. */
+    dirty: hasNote || files.length > 0 || missing.length > 0 || lane !== null,
     maxChars,
     files,
     setFiles,
