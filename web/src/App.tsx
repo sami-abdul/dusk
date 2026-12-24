@@ -1198,7 +1198,6 @@ export function App() {
                     onOpenSettings={() => openSettingsAt('general')}
                     onWorkspaceFilter={setWorkspaceFilter}
                     onCover={setBarsCovered}
-                    onLeave={() => setView('inbox')}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
