@@ -10,7 +10,7 @@ const SAID = 'comms_my_names';
 /** What was known of the person when the stored messages were marked last. */
 const MARKED = 'comms_marked_for';
 /** Goes up when the rules that mark messages change, so what is stored is marked again. */
-const RULES = 1;
+const RULES = 2;
 
 type Account = Pick<ConnectorStateRow, 'accountLabel' | 'authMode' | 'metadata'>;
 
