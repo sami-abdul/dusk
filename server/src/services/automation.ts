@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
 import { fallbackWorkspaceId, t3ProfileOnDisk, t3ProfileProblem } from '../config.js';
-import { classifyStoredCommsItem, countsAsUserAnswer, isOperatorSender } from '../collectors/comms.js';
+import { classifyStoredCommsItem, countsAsUserAnswer, isTeammate } from '../collectors/comms.js';
 import type { Store } from '../db.js';
 import type {
   AutomationRunRecord, AutomationSettingsState, AutomationTaskConfig, CommsItem, CommsMessage,
@@ -1043,7 +1043,7 @@ async function reconcileComms({ store, config, settings, signal, permit, mayRead
       if (before) return { summary: joined(soFar(), before) };
       // Of the colleagues in the settings, only those who are part of these conversations go along.
       const isPart = (member: string) => batch.some(({ item }) =>
-        item.messages?.some(({ sender }) => isOperatorSender(sender, [member])) || item.fullText?.toLowerCase().includes(member.toLowerCase()));
+        item.messages?.some(({ sender }) => isTeammate(sender, [member])) || item.fullText?.toLowerCase().includes(member.toLowerCase()));
       const result = await runStructuredLlm(config, settings,
         prompt('Return resolvedIds only when the operator or a teammate already answered every pending request publicly to the requester. Internal comments (visibility: "internal_comment") are private team notes NOT sent to the external contact and NEVER answer an external contact question. A question followed by thanks alone remains open.', {
           team: team.filter(isPart), conversations: batch.map(({ item, evidence }) => ({

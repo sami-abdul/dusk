@@ -22,7 +22,9 @@ You can give a card another priority, or hide it. Dusk offers to remember that a
 
 One row for each person who writes to you, over all channels, with whose turn it is and since when. Next to the conversation a panel lists what waits on you, what you wait for, which calls took place and which work belongs to that person.
 
-Dusk reads the accounts you connect in **Settings**, such as Slack and Missive. On a Mac it also reads the chats that the WhatsApp app keeps there, and shows you the steps.
+Dusk reads the accounts you connect in **Settings**, such as Slack and Missive. On a Mac it also reads the chats that the WhatsApp app keeps there, and shows you the steps. You choose the chats. For the people in them, and for nobody else, Dusk looks up the name in WhatsApp's contacts. A name with `~` is the one that somebody gave themselves.
+
+In a WhatsApp group, a message that mentions somebody else is not your turn. A question that mentions you stays open until you answer it.
 
 Nothing goes to a person by itself. A reply or a draft leaves only after you slide to confirm.
 

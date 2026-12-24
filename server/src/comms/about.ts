@@ -149,6 +149,7 @@ function restingLine(item: CommsItem | undefined): string {
   switch (item.waitReason) {
     case 'acknowledged': return 'Their last message needs no answer.';
     case 'handled_by_team': return 'Your team answered. Nobody waits for you.';
+    case 'for_someone_else': return 'The last message was for somebody else. Nobody waits for you.';
     case 'automated': return 'The last message came from a machine. It needs no answer.';
     case 'call': return 'You had a call. There are no messages.';
     case 'archive_backfill': return 'These are old messages. Nobody waits for an answer.';

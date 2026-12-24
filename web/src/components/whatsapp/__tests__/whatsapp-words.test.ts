@@ -58,6 +58,12 @@ describe('what the WhatsApp panel says', () => {
     expect(said('needs_full_disk_access', false)).toContain('The permission covers all files there.');
   });
 
+  it('says before anything is read that names come from the contacts, and of whom', () => {
+    for (const here of [true, false]) {
+      expect(stateWords({ state: 'not_connected', selection: none }, here).lines[0]).toMatch(/only the chats you choose next, and the names of the people in them from WhatsApp's contacts/);
+    }
+  });
+
   it('asks for the sign-in, and does not say that WhatsApp was never opened, while it has no chats file', () => {
     for (const here of [true, false]) {
       const words = stateWords({ state: 'not_opened', selection: none }, here);

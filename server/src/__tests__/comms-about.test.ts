@@ -211,6 +211,7 @@ describe('where things stand with a person', () => {
     expect(line({ waitReason: 'automated' })).toBe('The last message came from a machine. It needs no answer.');
     expect(line({ waitReason: 'bridge_stub' })).toBe('Dusk cannot show the last message, such as a photo or a voice note. Open the app to see it.');
     expect(line({ waitReason: 'resolved_by_reconciler' })).toBe('This was answered already. Nobody waits for you.');
+    expect(line({ waitReason: 'for_someone_else' })).toBe('The last message was for somebody else. Nobody waits for you.');
     // Answered in the app itself: the account only says that it is no longer open.
     expect(line({ waitReason: null })).toBe('Nobody waits for an answer.');
   });

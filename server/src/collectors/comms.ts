@@ -6,6 +6,7 @@ import { classifyWorkspace } from '../config.js';
 import { cutText, keeping, readableText, withoutLongBlanks } from '../long-texts.js';
 import { isoTime, momentOf, personClock } from '../person-time.js';
 import type { CommsItem, CommsMessage, CommsWaitReason, RuntimeConfig } from '../types.js';
+import { LINKED_ID_DIGITS, mentionsIn, speaksTo, unnamedMember, whatsappName, withNames } from '../whatsapp/names.js';
 
 export type VaultCommsChannel = 'WhatsApp' | 'Missive' | 'Email' | 'Calls';
 
@@ -57,6 +58,9 @@ export function isOperatorSender(
     return normName === normDisplay || normName === strippedRoleDisplay;
   });
 }
+
+/** A teammate by a name in the settings. WhatsApp marks a name with `~` that they gave themselves. */
+export const isTeammate = (sender: string, team: string[]): boolean => isOperatorSender(sender.replace(/^~/, ''), team);
 
 // ---------------------------------------------------------------------------
 // Attention: is a person waiting for the operator's response?
@@ -165,7 +169,7 @@ export function isAutomatedSender(sender: string): boolean {
 
 /** The team without the teammate that a conversation is with: there, they are the other side. */
 export const teamBesides = (team: string[], contacts: string[]): string[] =>
-  team.filter((member) => !contacts.some((contact) => isOperatorSender(contact, [member])));
+  team.filter((member) => !contacts.some((contact) => isTeammate(contact, [member])));
 
 /**
  * Tells a teammate or a machine from the person a conversation is with. It keeps its answers, because a
@@ -174,7 +178,7 @@ export const teamBesides = (team: string[], contacts: string[]): string[] =>
 export function teamOrMachine(team: string[]): (sender: string) => boolean {
   const known = new Map<string, boolean>();
   return (sender) => {
-    const is = known.get(sender) ?? (isOperatorSender(sender, team) || isAutomatedSender(sender));
+    const is = known.get(sender) ?? (isTeammate(sender, team) || isAutomatedSender(sender));
     known.set(sender, is);
     return is;
   };
@@ -459,9 +463,12 @@ const ACK_MAX_WORD_CHARS = 60;
 export const isClosingAcknowledgment = (text: string, extraFillers: string[] = [], inAnyLanguage = false): boolean =>
   closingOf(text, extraFillers, inAnyLanguage) !== null;
 
+/** A mention of the operator, or of somebody whose name is not known, as the texts of a WhatsApp group show it. */
+const NAMELESS_MENTION_RE = /@(?:You|Group member(?: \d{4})?)(?![\p{L}\p{N}])/gu;
+
 /** What such a message says: only thanks or goodbye, or a yes to what came before. Null for any other message. */
 function closingOf(text: string, extraFillers: string[], inAnyLanguage: boolean): 'thanks' | 'yes' | null {
-  const raw = text.trim();
+  const raw = text.replace(NAMELESS_MENTION_RE, ' ').trim();
   if (!raw || raw.length > ACK_MAX_RAW_CHARS) return null;
   if (/[?？؟]/.test(raw)) return null;
 
@@ -984,7 +991,7 @@ function analyzeMessageAsks(
 ): { asks: PendingAsk[]; selfWithdrawn: boolean } {
   const { sender, text } = message;
   const isAsk = (part: string) => ACTIVE_ASK_RE.test(part) || (teamAsk && TEAM_DECISION_REQUEST_RE.test(part));
-  if (!isAsk(text) || isAutomatedSender(sender) || message.automatedEvidence) {
+  if (!isAsk(text) || message.speaksTo === 'others' || isAutomatedSender(sender) || message.automatedEvidence) {
     return { asks: [], selfWithdrawn: false };
   }
 
@@ -1042,7 +1049,8 @@ function analyzeMessageAsks(
       sender,
       text: part,
       messageIndex,
-      requiresOperator: teamAsk && (mentionsOperatorDirectly(part, operatorNames) || TEAM_DECISION_REQUEST_RE.test(part)),
+      requiresOperator: teamAsk &&
+        (message.speaksTo === 'you' || mentionsOperatorDirectly(part, operatorNames) || TEAM_DECISION_REQUEST_RE.test(part)),
       ...(fromExternalMessage ? { fromExternalMessage: true } : {}),
       ...(isInternalTeammate && CLIENT_REPLY_HANDOFF_RE.test(part) ? { clientReplyHandoff: true } : {}),
     })),
@@ -1153,7 +1161,7 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
     ) {
       continue;
     }
-    const teammate = !isOperator && team.length > 0 && isOperatorSender(sender, team);
+    const teammate = !isOperator && team.length > 0 && isTeammate(sender, team);
     const externalSender = !isOperator && !teammate;
     if (!isOperator) participants.add(senderIdentity(sender));
 
@@ -1174,6 +1182,8 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
     if (!scope && !owned.length && isClosingAcknowledgment(text, operatorNames, turned || !isOperator)) {
       if (!isOperator || !/^(?:will do|got it)\b/i.test(text)) continue;
     }
+    // What somebody says to another one asks nothing here. They can still take back what they asked before.
+    if (externalSender && message.speaksTo === 'others' && !owned.length) continue;
     // A teammate follow-up statement after the conversation is already resolved (with no new ask
     // and no handoff/deferral to the operator) must not clear `resolution` and reopen the thread.
     if (teammate && !pending.length && !lastExternal && resolution !== null) {
@@ -1389,9 +1399,18 @@ function classifyConversation(input: CommsAttentionInput): CommsAttention & { pe
     .filter((m) => !(hasExternalMessages && m.isOperator && m.external === false));
   const substantiveRun = inboundRun.filter((m) => !isBridgeStubText(m.text));
 
-  const { pending, resolution, hasUnansweredExternal, lastExternalIndex, lastExternalSender } = conversationReplies(
+  const { pending, resolution, statements, hasUnansweredExternal, lastExternalIndex, lastExternalSender } = conversationReplies(
     parsed.messages, input.teamMemberNames ?? [], input.operatorNames ?? []
   );
+  // Whoever spoke last speaks to somebody else. Only what was put to the operator by name before still waits.
+  const lastSaid = parsed.messages.findLast((m) => !isBridgeStubText(m.text));
+  const isPutToOperator = (index: number, text: string) =>
+    parsed.messages[index].speaksTo === 'you' || mentionsOperatorDirectly(text, input.operatorNames);
+  if (lastSaid && !lastSaid.isOperator && lastSaid.speaksTo === 'others' &&
+      !pending.some(({ messageIndex, text }) => isPutToOperator(messageIndex, text)) &&
+      !statements.some((index) => isPutToOperator(index, parsed.messages[index].text))) {
+    return { direction: 'inbound', state: 'waiting', waitReason: 'for_someone_else' };
+  }
   const unanswered = pending.length > 0;
   const unansweredMissiveExternal = hasExternalMessages && hasUnansweredExternal;
   const lastMsgIdx = parsed.messages.length - 1;
@@ -1460,7 +1479,7 @@ function classifyConversation(input: CommsAttentionInput): CommsAttention & { pe
 
   // Every substantive inbound message since the operator last spoke must be an acknowledgment, so an
   // unanswered question followed by "thanks" or a media stub still counts as waiting.
-  const run = substantiveRun.length > 0 ? substantiveRun : inboundRun;
+  const run = (substantiveRun.length > 0 ? substantiveRun : inboundRun).filter((m) => m.speaksTo !== 'others');
   const nameFillers = [...(input.operatorNames ?? []), cutText(effectiveLastSender, MAX_NAME).replace(/<[^>]*>/g, ' ')];
   const runTexts =
     channel === 'Email'
@@ -2374,6 +2393,17 @@ export function extractLastMessages(
   }
 
   if (messages.length === 0) return null;
+  const isOperator = (sender: string) => isOperatorSender(sender, operatorNames, operatorEmail);
+  const written = messages.map(({ sender, text }) => ({ sender, text }));
+  // In a mention WhatsApp writes its own number for a person, and the log says nowhere whose it is. Only whom the
+  // operator mentions is surely somebody else.
+  const others = new Set(messages.filter(({ sender }) => isOperator(sender)).flatMap(({ text }) => mentionsIn(text).map(({ digits }) => digits)));
+  if (channel === 'WhatsApp') {
+    for (const message of messages) {
+      message.sender = whatsappName(message.sender) || unnamedMember(/\d{5,}/.exec(message.sender)?.[0] ?? '');
+      message.text = withNames(message.text, (digits) => (digits.length >= LINKED_ID_DIGITS ? unnamedMember(digits) : null));
+    }
+  }
   const recent = messages.slice(-12);
   const last = recent[recent.length - 1];
   const tailBlock = recent
@@ -2381,16 +2411,20 @@ export function extractLastMessages(
     .join('\n')
     .slice(0, 2400);
 
-  const structured: ParsedMessageBlock['messages'] = messages.map((m) => {
-    const truncated = m.text.length > MAX_COMMS_MSG_CHARS;
-    const boundedText = truncated ? m.text.slice(0, MAX_COMMS_MSG_CHARS) : m.text;
+  const structured: ParsedMessageBlock['messages'] = messages.map((m, index) => {
+    const { sender, text } = written[index];
+    const truncated = text.length > MAX_COMMS_MSG_CHARS;
+    const boundedText = truncated ? text.slice(0, MAX_COMMS_MSG_CHARS) : text;
+    const to = channel === 'WhatsApp' && !isOperator(sender) ? speaksTo(text, (digits) => (others.has(digits) ? false : null)) : undefined;
     return {
-      id: m.hasExplicitId ? m.id : makeStableCommsMsgId('wa', m.sender, m.keyAt ?? m.sentAt, boundedText),
+      id: m.hasExplicitId ? m.id : makeStableCommsMsgId('wa', sender, m.keyAt ?? m.sentAt, boundedText),
       sender: m.sender,
-      isOperator: isOperatorSender(m.sender, operatorNames, operatorEmail),
+      isOperator: isOperator(sender),
       sentAt: m.sentAt,
       ...(m.keyAt ? { keyAt: m.keyAt } : {}),
-      text: boundedText,
+      text: m.text.slice(0, MAX_COMMS_MSG_CHARS),
+      ...(m.text === text ? {} : { keyText: boundedText }),
+      ...(to ? { speaksTo: to } : {}),
       ...(truncated ? { truncated: true } : {}),
       ...(m.hasExplicitId ? { syntheticId: false } : { syntheticId: true }),
     };
@@ -2400,7 +2434,7 @@ export function extractLastMessages(
     lastSender: last.sender,
     lastLine: last.text.replace(/\s+/g, ' ').trim().slice(0, 260),
     tailBlock,
-    isOperatorLast: isOperatorSender(last.sender, operatorNames, operatorEmail),
+    isOperatorLast: isOperator(written.at(-1)!.sender),
     messages: structured,
   };
 }
