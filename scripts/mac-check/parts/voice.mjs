@@ -12,6 +12,7 @@ import { api, BASE, job } from '../lib/app.mjs';
 import { installBrowsers, openPage, walkSetup } from '../lib/browsers.mjs';
 import { agree, said, takeAway } from '../lib/commands.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
+import { installWith } from '../lib/outside.mjs';
 import { readme } from '../lib/readme.mjs';
 import { check, Skip } from '../lib/report.mjs';
 import { openT3 } from '../lib/t3-mac.mjs';
@@ -53,8 +54,7 @@ export default async function run(report, { repo, out, home, temp }) {
   // Homebrew has no ready uv for an Intel Mac and would build it for an hour. Its maker has one.
   const tool = 'uv, as its maker says';
   await report.point(tool, async () => {
-    const answer = await terminal.run('curl -LsSf https://astral.sh/uv/install.sh | sh', { timeoutMs: 5 * 60_000 });
-    check(answer.status === 0, said(answer));
+    await installWith(terminal, 'curl -LsSf https://astral.sh/uv/install.sh | sh', { timeoutMs: 5 * 60_000 });
     await openTerminal('terminal-with-uv');
     return (await terminal.run('whence -p uv && uv --version')).output;
   }, { needs: installed });

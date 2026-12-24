@@ -2,6 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { installWith } from './outside.mjs';
 import { check } from './report.mjs';
 import { Terminal } from './terminal.mjs';
 
@@ -11,7 +12,7 @@ export const CLAUDE_ENTRY = 'Claude Code-credentials';
 /** Installs it with the line from its guide, typed into a Terminal window. Returns the program. */
 export async function installClaude({ log, home }) {
   const window = await Terminal.open({ log, home });
-  const got = await window.run('curl -fsSL https://claude.ai/install.sh | bash', { timeoutMs: 300_000 });
+  const got = await installWith(window, 'curl -fsSL https://claude.ai/install.sh | bash', { timeoutMs: 300_000 });
   await window.close();
   const program = path.join(home, '.local', 'bin', 'claude');
   check(fs.existsSync(program), got.output);

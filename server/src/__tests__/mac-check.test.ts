@@ -1,5 +1,8 @@
 import { execFileSync, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +17,7 @@ const load = (file: string) => import(new URL(`../../../scripts/mac-check/lib/${
 const { commands, readme } = await load('readme.mjs');
 const { BY_ITSELF, PARTS } = await load('machines.mjs');
 const { readResults, statusName } = await load('results.mjs');
+const { download, installWith } = await load('outside.mjs');
 const { Report } = await load('report.mjs');
 const { runWatched } = await load('watched.mjs');
 const plan = (...args: string[]) => execFileSync(process.execPath, [path.join(folder, 'plan.mjs'), ...args], { encoding: 'utf8', env: {} });
@@ -129,6 +133,32 @@ describe('the answer of the Mac check', () => {
     expect(statusName(PARTS)).toBe(name);
     expect(statusName(['tests'])).toBe(`${name} (tests)`);
     expect(statusName(BY_ITSELF)).toBe(`${name} (by itself)`);
+  });
+});
+
+describe('what the Mac check gets from outside', () => {
+  it('is asked for again when a site does not answer, and the site is named when it never does', async () => {
+    let asked = 0;
+    const site = http.createServer((_, response) => {
+      asked += 1;
+      if (asked === 1) response.destroy();
+      else response.writeHead(asked === 2 ? 503 : 200).end('the file');
+    }).listen(0, '127.0.0.1');
+    await once(site, 'listening');
+    const url = `http://127.0.0.1:${(site.address() as AddressInfo).port}/node.pkg`;
+    expect(String(await download(url, { pauseMs: 1 }))).toBe('the file');
+    expect(asked).toBe(3);
+    site.close();
+    site.closeAllConnections();
+    await expect(download(url, { pauseMs: 1 })).rejects.toThrow(`${url}: `);
+  });
+
+  it('is typed again when curl found no way, although that line ends with 0', async () => {
+    const lost = { status: 0, output: 'curl: (6) Could not resolve host: example.test' };
+    const says = (answers: { status: number; output: string }[]) => ({ run: async () => answers.shift() });
+    const line = 'curl -fsSL https://example.test/install.sh | bash';
+    expect(await installWith(says([lost, { status: 0, output: 'Installed.' }]), line, { pauseMs: 1 })).toEqual({ status: 0, output: 'Installed.' });
+    await expect(installWith(says([lost, lost, lost, lost]), line, { pauseMs: 1 })).rejects.toThrow('Could not resolve host');
   });
 });
 
