@@ -73,7 +73,9 @@ class Page {
     private readonly raw: ServerResponse,
     private readonly takesChanges: boolean,
     private has: string | null,
-    private readonly state: (has: string | null) => StateMessage | null
+    private readonly state: (has: string | null) => StateMessage | null,
+    /** Whether whoever opened the page would still be let in. */
+    readonly mayStay: () => boolean
   ) {}
 
   /** The state as it is now, or for a busy connection, as it is once it takes more. */
@@ -157,14 +159,17 @@ export class LivePages {
     return this.pages.size;
   }
 
-  open(req: IncomingMessage, raw: ServerResponse, { changes = false, since }: PageKnows = {}): void {
+  /** `mayStay` is the rule in front of the API, asked again about whoever opened the page. */
+  open(
+    req: IncomingMessage, raw: ServerResponse, { changes = false, since }: PageKnows = {}, mayStay: () => boolean = () => true
+  ): void {
     raw.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
     });
-    const page = new Page(raw, changes, changes && typeof since === 'string' ? since : null, this.state);
-    const heartbeat = setInterval(() => page.heartbeat(), HEARTBEAT_MS);
+    const page = new Page(raw, changes, changes && typeof since === 'string' ? since : null, this.state, mayStay);
+    const heartbeat = setInterval(() => (page.mayStay() ? page.heartbeat() : page.end()), HEARTBEAT_MS);
     const left = () => {
       clearInterval(heartbeat);
       if (!this.pages.delete(page)) return;
@@ -201,6 +206,11 @@ export class LivePages {
   /** An answer to a page that says which state it has: with only what changed in it since. */
   answer(payload: unknown, has: unknown): unknown {
     return this.states.answer(payload, has);
+  }
+
+  /** Ends the pages of everybody who would not be let in any more, such as a phone that was signed out. */
+  letGo(): void {
+    for (const page of this.pages) if (!page.mayStay()) page.end();
   }
 
   /** Ends every stream, as the server closes. */

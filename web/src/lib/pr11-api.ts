@@ -36,7 +36,7 @@ async function pr11Fetch<T>(url: string, init?: RequestInit): Promise<T> {
   });
   const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
   if (!res.ok) {
-    if (res.status === 401) notifyUnauthorized();
+    if (res.status === 401) notifyUnauthorized(res);
     let msg = `HTTP ${res.status}`;
     let isServerJsonError = false;
     let dispatchFailedBeforeDelivery = false;

@@ -56,6 +56,8 @@ export interface ConnectorRouteDeps {
   healthMonitor: ConnectorHealthMonitor;
   sendGuard: OutboundSendGuard;
   signIn: SignIn;
+  /** Ends every sign-in to a tool that is under way. */
+  endSignIns(): void;
   deliverReply?: ReturnType<typeof import('../linked-accounts/reply.js').createReplyDelivery>;
   onConnected?: (connectorId: string) => void;
   /** Called after the person chose which workspace an account's items go to. */

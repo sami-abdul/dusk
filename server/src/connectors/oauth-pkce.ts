@@ -861,4 +861,9 @@ export class OAuthPkceManager {
     this.pruneExpired();
     return this.pending.size;
   }
+
+  /** Whoever is on a provider's page now has to start again. */
+  endAll(): void {
+    this.pending.clear();
+  }
 }
