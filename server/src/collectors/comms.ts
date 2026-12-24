@@ -1888,6 +1888,15 @@ function jsonBlocksOf(body: string): { json: string; from: number; to: number }[
 const plainText = (raw: string): string => withoutLongBlanks(looksLikeHtml(raw) ? stripHtmlToText(raw) : raw).trim();
 const writtenText = (raw: string): string => readableText(plainText(raw));
 
+/**
+ * The words by which a mail is judged. In a shortened text nothing may show where the quoted or forwarded mail
+ * begins, and its end would count as the person's own words. So of a long mail that one goes first.
+ */
+function judgedText(whole: string): string {
+  const text = readableText(whole);
+  return text === whole ? whole : readableText(stripForwardedAndQuoted(whole));
+}
+
 function parseMissiveBody(
   body: string,
   operatorNames: string[],
@@ -1990,7 +1999,7 @@ function parseMissiveBody(
           automatedEvidence:
             isAutomatedSender(entrySender) ||
             (entryAddress ? isAutomatedSender(entryAddress) : false) ||
-            isAutomatedEmailBody(bodyRawLines || previewLines, senderForAuto),
+            isAutomatedEmailBody(judgedText(wholeBody) || previewLines, senderForAuto),
           address: entryAddress,
         });
       }
@@ -2088,7 +2097,8 @@ function parseEmailBody(
         !l.startsWith('#') &&
         !/^-\s*(?:Received|Sender|From|To|Cc|Subject|Message ID|Folder|Account|Source)\s*:/i.test(l)
     );
-  const proseSummary = readableText(proseLines.join('\n').trim());
+  const prose = proseLines.join('\n').trim();
+  const proseSummary = readableText(prose);
 
   // Extract cleaned text and structured metadata from the newest JSON fenced block (e.g. Zoho htmlContent).
   // When a multi-message note has multiple JSON blocks, pair metadata from the block itself (or its immediately
@@ -2162,16 +2172,15 @@ function parseEmailBody(
   }
 
   // Strip common plain-text email quoted reply footers ("On Tue, ... wrote:")
-  let attentionText = '';
+  let attentionText = judgedText(prose);
   if (decodedBody) {
     const quoteCut = decodedBody.search(/\nOn\s+(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[^\n]{10,120}\bwrote:\s*$/im);
     if (quoteCut > 40) {
       decodedBody = decodedBody.slice(0, quoteCut).trim();
     }
     // Shortened only now, because the line where the older mail begins could be in the part that goes.
-    const whole = decodedBody;
-    decodedBody = readableText(whole);
-    attentionText = decodedBody === whole ? whole : readableText(stripQuotedPlainText(whole)) || decodedBody;
+    attentionText = judgedText(decodedBody);
+    decodedBody = readableText(decodedBody);
   }
 
   const combined =
@@ -2199,8 +2208,8 @@ function parseEmailBody(
     isOperatorLast: isOp,
     subjectOverride: subject || undefined,
     recipient: recipient || undefined,
-    attentionText: attentionText || proseSummary,
-    bodyLooksAutomated: isAutomatedEmailBody(attentionText || combined, resolvedSender),
+    attentionText,
+    bodyLooksAutomated: isAutomatedEmailBody(attentionText, resolvedSender),
     messages: [
       {
         id: sourceId || makeStableCommsMsgId('email', resolvedSender, received.keyAt ?? received.sentAt, combined),

@@ -324,10 +324,23 @@ describe('what a mail or a chat says', () => {
     expect(extractLastMessages(`# Note\n\n~~~json\n${JSON.stringify(note)}\n~~~\n`, channel, ['Operator'])!.attentionText).toBe(own);
   });
 
-  it('takes a long mail for no notice when the mail that it answers is one', () => {
+  it.each([
+    ['Email', '-----Original Message-----'], ['Email', '---------- Forwarded message ---------'],
+    ['Missive', '-----Original Message-----'], ['Missive', '---------- Forwarded message ---------'],
+  ])('takes a long mail for no notice when the mail under it is one: %s, %s', (channel, mark) => {
     const own = `${'The new shelf stands in the shop. '.repeat(330)}Thank you.`;
-    const htmlContent = `${own}\n\n-----Original Message-----\n${'This is an automated message.\n'.repeat(700)}`;
-    const note = `# Note\n\n~~~json\n${JSON.stringify({ sender: 'dana@northwind.example', htmlContent })}\n~~~\n`;
+    const mail = `${own}\n\n${mark}\n${'This is an automated message.\n'.repeat(700)}`;
+    const from = 'dana@northwind.example';
+    const json = JSON.stringify({ sender: from, htmlContent: mail, external_messages: [{ id: 'm1', from_field: { address: from }, body: mail }] });
+    const read = extractLastMessages(`# Note\n\n~~~json\n${json}\n~~~\n`, channel, ['Operator'])!;
+    expect(read.bodyLooksAutomated).toBe(false);
+    if (channel === 'Email') expect(read.attentionText).toBe(own);
+  });
+
+  it('takes a long mail written into the note itself for no notice either', () => {
+    const own = `${'The new shelf stands in the shop. '.repeat(330)}Thank you.`;
+    const note = `# Note\n\n- Sender: dana@northwind.example\n\n${own}\n\n---------- Forwarded message ---------\n` +
+      'This is an automated message.\n'.repeat(700);
     expect(extractLastMessages(note, 'Email', ['Operator'])).toMatchObject({ attentionText: own, bodyLooksAutomated: false });
   });
 
