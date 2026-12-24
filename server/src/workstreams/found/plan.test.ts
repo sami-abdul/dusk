@@ -200,10 +200,10 @@ describe('borders', () => {
     const { list, inside } = await askPlan(busy(), (ids) => but(ids, [{ name: 'Apps', group: ids.group('Northwind'), has: ids.rows('Patient app', 'Px mobile', 'Shop') }]));
     expect(list).toEqual({ ...BY_RULES, Northwind: ['Apps', 'Billing', 'Exports', 'Reports'] });
     expect(inside('Apps').places).toEqual(['northwind/patient-app', 'northwind/px-mobile']);
-    // Nor by way of a new group that turns out to be none.
+    // Nor by way of a new group that turns out to be none. What was half of an entry does not have its name.
     const alone = await askPlan(busy(), (ids) => but(ids, [{ name: 'Letters', group: 'N1', has: ids.rows('Newsletter', 'Billing') }], [{ id: 'N1', name: 'Writing' }]));
-    expect(alone.list).toEqual({ ...BY_RULES, Northwind: ['Exports', 'Letters', 'Patient app', 'Px mobile', 'Reports'] });
-    expect(alone.inside('Letters').threads).toEqual(['Northwind: Billing']);
+    expect(alone.list).toEqual(BY_RULES);
+    expect(alone.inside('Billing').threads).toEqual(['Northwind: Billing']);
   });
 
   it('knows a client in front of a title without a colon', async () => {

@@ -122,6 +122,102 @@ describe('who is one person', () => {
     )).toHaveLength(2);
   });
 
+  it('tells two names apart that differ only by a number', () => {
+    for (const [twelve, fourteen] of [
+      ['Building Site 12', 'Building Site 14'], ['Building Site (12)', 'Building Site (14)'], ['Building Site - 12', 'Building Site - 14'],
+      ['Building Site #12', 'Building Site #14'], ['Building Site: 12', 'Building Site: 14'], ['12 Building Site', '14 Building Site'],
+      ['[12] Building Site', '[14] Building Site'], ['(12) Building Site', '(14) Building Site'], ['12 - Building Site', '14 - Building Site'],
+      ['Building Site - 12 - Roof', 'Building Site - 14 - Roof'], ['Building Site (12) via Support', 'Building Site (14) via Support'],
+      ['Building Site - 12 via Support', 'Building Site - 14 via Support'], ['Building Site (call at 2) (12)', 'Building Site (call at 2) (14)'],
+      ['Building Site 1', 'Building Site 2'], ['موقع بناء ١٢', 'موقع بناء ١٤'],
+      ['Project North 2024-0012', 'Project North 2024-0014'], ['Project North 2024-0012-001', 'Project North 2024-0014-001'],
+      ['Project North 2024 0012 001', 'Project North 2024 0014 001'],
+      // A phone number or a day stands beside it.
+      ['Building Site 12 0170 0000001', 'Building Site 14 0170 0000001'], ['Building Site 12 +49 170 0000001', 'Building Site 14 +49 170 0000001'],
+      ['+49 170 0000001 - 12 Building Site', '+49 170 0000001 - 14 Building Site'], ['Building Site (0170) 0000001 (12)', 'Building Site (0170) 0000001 (14)'],
+      ['Building Site 12 - 2026-12-17', 'Building Site 14 - 2026-12-17'],
+    ]) {
+      const [one, other] = [chat('491700000001@s.whatsapp.net'), chat('491700000002@s.whatsapp.net')];
+      expect(names(item({ contact: twelve, ...one }), item({ contact: fourteen, ...other })), twelve).toEqual([twelve, fourteen]);
+    }
+    const people = groupCommsPeople([
+      item({ contact: 'Building Site 12', ...chat('491700000001@s.whatsapp.net') }),
+      item({ contact: 'Building Site 14', ...chat('491700000002@s.whatsapp.net') }), item({ contact: 'building site 12', ...draft }),
+    ]);
+    expect(people.map(({ name, next }) => [name, next]).sort()).toEqual([['Building Site 12', 'draft'], ['Building Site 14', 'none']]);
+    // The same number in the digits of another script, one that begins like a time, and one behind a letter that can stand for "and".
+    expect(commsFullName('موقع بناء ١٢')).toBe(commsFullName('موقع بناء 12'));
+    expect(['Building Site ۱۲', 'Building Site १२', 'Building Site 1:100', 'TOWER WEST E (12)'].map((contact) => commsFullName(contact)))
+      .toEqual(['building site 12', 'building site 12', 'building site 1 100', 'tower west 12']);
+  });
+
+  it('takes no number for a name', () => {
+    for (const contact of ['Dana 2', 'Dana (2)', '2 Dana', 'Dana 2 3', 'Dr. Khan 2', '2 Dr. Khan', 'Dr. 12', 'Dana via 2', '12 14', '(12)', 'Dana Reyes +1', 'Dana Reyes & 2']) {
+      expect(commsFullName(contact), contact).toBeNull();
+    }
+    // Nobody knows whether it is one person with two phones, unless an address says so.
+    expect(names(
+      item({ contact: 'Dana Reyes', ...chat('491700000001@s.whatsapp.net') }), item({ contact: 'Dana Reyes 2', ...chat('491700000002@s.whatsapp.net') }),
+    )).toEqual(['Dana Reyes', 'Dana Reyes 2']);
+    expect(names(
+      item({ contact: 'Dana Reyes', ...mail('dana@northwind.example') }), item({ contact: 'Dana Reyes 2', ...mail('dana@northwind.example', 'plan') }),
+    )).toHaveLength(1);
+    // A number alone says less than any name.
+    expect(names(
+      item({ contact: '+49 170 0000001', ...chat('491700000001@s.whatsapp.net') }), item({ contact: 'Dana', ...chat('491700000001@s.whatsapp.net') }),
+    )).toEqual(['Dana']);
+  });
+
+  it('leaves out a number that is no part of the name', () => {
+    for (const phone of [
+      '0170 0000001', '0170/0000001', '0170 / 0000001', '0170 - 0000001', '+49 170 000-0001', '(+49 170 0000001)', '(+49) 170 0000001', '+49 (0) 170 0000001', '0049 (0) 170 0000001',
+      '0044 20 7946 0958', '49 170 0000001', '4917000001', '491700000001', '06 12 34 56 78', '612 345 678', '612345678', '9123 4567', '91234567', '98765 43210', '555-0100',
+      '+1 202\u2011555\u20110100', '+1 - 202 - 555 - 0100', '(202) 555-0100', '202 555 0100', '1-202-555-0100', '202-555-2010', '2025550100', '(02) 5550 0001', '٠١٧٠ ٠٠٠٠٠٠١',
+      '0170 0000001 0171 0000002', '(0170 0000001, work)',
+      // What can be a phone number is none of the name, also when it is something else.
+      '0001234', '202400012',
+      // A day and a time say when.
+      '2026-12-17', '2026.12.17', '2026 12 17', '20261217', '17.12.2026', '17.12.26', '17.12.', '17.12', '17-12-2026', '12/24/2026', '12/24/26',
+      '14:30', '2:30pm', '14:30h', '14:30 Uhr', '14.30', '14:30-15:00', '9-10:30', '2:30-3pm', '1:1', '2026-12-17 14:30',
+    ]) expect([`Dana Reyes ${phone}`, `${phone} Dana Reyes`].map((contact) => commsFullName(contact)), phone).toEqual(['dana reyes', 'dana reyes']);
+    for (const contact of [
+      // A label with words says nothing, whatever number stands in it.
+      'Dana Reyes (invoice 1042)', 'Dana Reyes - Unit 12', 'Dana Reyes via Studio 54', 'Dana Reyes at 2', 'Dana Reyes (call 14:30)', 'Dana Reyes - call 14:30', 'Dana Reyes (Ext: 12)',
+      'Dana Reyes (Northwind - 12)', '[Unit 12] Dana Reyes', 'Dana Reyes 14:30 CET', 'Dana Reyes (17.12.)', 'Dana Reyes (12/24)', 'Dana Reyes - 24 / 12', 'Dana Reyes @ 2',
+    ]) expect(commsFullName(contact), contact).toBe('dana reyes');
+    expect(commsFullName('(0170) 0000001 Dana Reyes (2)')).toBe('dana reyes 2');
+    // Whoever wrote that name gave it to themselves, also when their phone number stands before it.
+    expect(['~Dana Reyes', '+49 170 0000001 ~Dana Reyes'].map((contact) => commsFullName(contact))).toEqual([null, null]);
+    expect(commsFullName('Dana Reyes ~ Northwind')).toBe('dana reyes northwind');
+  });
+
+  it('turns a name round as a directory writes it, and leaves its number behind it', () => {
+    const inMail = (contact: string) => commsFullName(contact, 'Email');
+    expect(['Reyes, Dana (2)', 'Reyes, Dana 2', 'Dana Reyes (2)'].map(inMail)).toEqual(Array(3).fill('dana reyes 2'));
+    expect([inMail('Reyes, Dana Maria (2)'), inMail('[12] Reyes, Dana')]).toEqual(['dana maria reyes 2', '12 dana reyes']);
+  });
+
+  it('takes one address for one person, whatever number stands in the name', () => {
+    // A help desk counts its tickets there, also from an address that answers nobody.
+    for (const address of ['help@vendor.example', 'no-reply@vendor.example']) {
+      const ticket = (number: number) => item({ contact: `Ticket ${number}`, ...mail(address, `ticket ${number}`) });
+      expect(names(ticket(1042), ticket(1043), ticket(1044)), address).toHaveLength(1);
+      expect(names(ticket(1042), item({ contact: 'Dana Reyes', ...mail(address) }), ticket(1043), item({ contact: 'Lee Park', ...mail(address, 'invoice') })), address).toHaveLength(3);
+    }
+    const people = groupCommsPeople([
+      item({ contact: 'Building Site 12', ...mail('office@site.example') }), item({ contact: 'Building Site 14', ...mail('office@site.example', 'roof') }),
+      item({ contact: 'Building Site 12', ...draft }),
+    ]);
+    expect(people.map(({ conversations }) => conversations.length)).toEqual([3]);
+    // One conversation of a shared inbox is no group because of that. Two addresses in it make one.
+    const groupIn = (...from: string[]) => [
+      from.map((address, index) => said(`Ticket ${1042 + index}`, 'Any news?', { external: true, address })),
+      from.map((address, index) => said(`Ticket ${1042 + index} <${address}>`, 'Any news?')),
+    ].map((messages) => readCommsRow(item({ contact: 'Ticket 1042', channel: 'Missive', messages })).group !== null);
+    expect(groupIn('help@vendor.example', 'help@vendor.example')).toEqual([false, false]);
+    expect(groupIn('help@vendor.example', 'help@northwind.example')).toEqual([true, true]);
+  });
+
   it('reads a name with and without its accents as one', () => {
     expect(names(
       item({ contact: 'José Silva', ...mail('jose@northwind.example') }), item({ contact: 'Jose Silva', ...mail('jose@northwind.example', 'plan') }),
@@ -247,6 +343,7 @@ describe('who is one person', () => {
     expect(kind(said('Dana Reyes <dana@northwind.example>', 'Hi'), said('Lee Park <lee@northwind.example>', 'Hi'))).toBe('group');
     expect(kind(said('dana@northwind.example', 'Hi'), said('Dana@Northwind.example', 'Hi'))).toBe('person');
     expect(kind(said('José', 'Hi'), said('Jose', 'Hi'))).toBe('person');
+    expect(kind(said('Driver 1', 'Hi'), said('Driver 2', 'Hi'))).toBe('group');
     expect(kind(said('Dana Reyes', 'Hi'), said('Tracker', 'Issue 7 was closed', { automatedEvidence: true }))).toBe('person');
     // A teammate or a machine that writes there makes no group, and the line says who wrote it.
     const answered = [said('Dana Reyes', 'Is it fixed?', { external: true }), said('Lee Park', 'Yes', { external: true })];
@@ -453,6 +550,32 @@ describe('a person', () => {
     expect(sync.conversations.map((entry) => entry.kind)).toEqual(['call', 'call']);
   });
 
+  it('reads the number in the title of a call as one of the meeting, unless somebody has it in their name', () => {
+    const call = (contact: string) => item({ contact, channel: 'Calls', waitReason: 'call', messages: [said('Call summary', 'Agreed on Friday')] });
+    expect(names(call('Sprint 12 Review'), call('Sprint 13 Review'))).toHaveLength(1);
+    expect(names(call('Weekly Sync 2026-12-17'), call('2026-12-24 Weekly Sync'), call('Weekly Sync (12/24)'), call('Weekly Sync - 24.12.'), call('Weekly Sync'))).toHaveLength(1);
+    const dana = item({ contact: 'Dana Reyes', ...chat('491700000001@s.whatsapp.net') });
+    expect(names(dana, call('Dana Reyes 1:1'), call('Dana Reyes 14:30'))).toEqual(['Dana Reyes']);
+    // A draft for a group makes nobody of its name, and neither does one that was dropped.
+    const crew = item({ contact: 'Sprint 12 Review', ...chat('1203630000@g.us') });
+    expect(names(crew, item({ contact: 'Sprint 12 Review', ...draft }), call('Sprint 12 Review'), call('Sprint 13 Review'))).toHaveLength(2);
+    expect(names(item({ contact: 'Sprint 12 Review', ...draft, state: 'archived' }), call('Sprint 12 Review'), call('Sprint 13 Review'))).toHaveLength(1);
+    // Somebody who writes, or who gets a draft.
+    for (const written of [chat('491700000002@s.whatsapp.net'), draft]) {
+      const people = groupCommsPeople([
+        item({ contact: 'Building Site 12', ...written }), item({ contact: 'Building Site 14', ...written, conversationKey: null }),
+        call('Building Site 14'), call('Building Site 12: roof'), call('Building Site 16'), call('Building Site 18'),
+        // The day and the number of the meeting stand beside the name.
+        call('Building Site 12 - 2026-12-17'), call('Building Site 14 #3'), call('3 - Building Site 14'), call('2026-12-17 Building Site 12'),
+        // And here is only a day or a time.
+        call('Building Site 14:30'), call('Building Site 12:30pm'), call('Building Site 14-12-2026'), call('Building Site at 12'),
+      ]);
+      // Nobody is named like the others, so they stay one meeting.
+      expect(people.map(({ name, conversations }) => [name, conversations.length]).sort())
+        .toEqual([['Building Site 12', 4], ['Building Site 14', 4], ['Building Site 16', 6]]);
+    }
+  });
+
   it('says what can be done with each conversation', () => {
     const linkedReply = { connectorId: 'missive', generation: 1, recipient: 'dana@northwind.example', subject: 'Re: Plan', from: 'ops@studio.example' } as const;
     const way = (patch: Partial<CommsItem>) => groupCommsPeople([item({ contact: 'dana@northwind.example', channel: 'Missive', ...patch })])[0].conversations[0];
@@ -516,6 +639,14 @@ it('knows a full name inside a title', () => {
   expect(names('Angebot für Jürgen Groß', 'Juergen Gross')).toBe(false);
   expect(names('Angebot für JÜRGEN GROSS', 'Jürgen Groß')).toBe(true);
   expect(names('عرض دانا رييس', 'دانا رييس')).toBe(true);
+  for (const title of ['Building Site 12: roof', 'Building Site (12): roof', 'Building Site - 12', 'Roof / Building Site #12']) expect(names(title, 'Building Site 12'), title).toBe(true);
+  for (const title of ['12 Building Site: roof', 'Reply to [12] Building Site', 'Roof / 12 - Building Site']) expect(names(title, '(12) Building Site'), title).toBe(true);
+  for (const title of ['Building Site 14: roof', 'Building Site: roof', 'Building Site: 12 windows', '12 / Building Site', 'Building Site 12:30', 'Building Site 12:30pm: roof', 'Building Site 12.10.', 'Building Site 12-10-2026: roof']) {
+    expect(names(title, 'Building Site 12'), title).toBe(false);
+  }
+  // A number beside a name takes nothing from it, and joins no two names.
+  for (const title of ['1042 / Dana Reyes', 'Dana Reyes (2026)']) expect(names(title, 'Dana Reyes'), title).toBe(true);
+  expect(names('Call Dana (2) Reyes Studio', 'Dana Reyes')).toBe(false);
 });
 
 it('reads the day of a call from the name of its file', () => {

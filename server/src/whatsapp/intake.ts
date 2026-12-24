@@ -8,6 +8,7 @@ import {
   namelessLabel, type WhatsAppConversation, type WhatsAppMacAdapter, type WhatsAppReadFailure,
 } from '../adapters/whatsapp-mac.js';
 import { classifyCommsAttention, messagesForAttention } from '../collectors/comms.js';
+import { namesOf } from '../comms/own-messages.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
 import { readableText } from '../long-texts.js';
@@ -74,6 +75,11 @@ export class WhatsAppIntake {
     } catch {
       return { ...EMPTY };
     }
+  }
+
+  /** The person connected WhatsApp, whether or not it can be read now. */
+  get connected(): boolean {
+    return this.settings().connectedAt !== null;
   }
 
   private save(settings: StoredSettings): void {
@@ -297,7 +303,7 @@ export class WhatsAppIntake {
         isOperatorLast: attentionLast.isOperator,
         messages: forAttention,
       },
-      operatorNames: this.config.operatorNames,
+      operatorNames: namesOf(this.config),
       teamMemberNames: this.config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames ?? [],
     });
     const inbound = commsMessages.findLast((message) => !message.isOperator);

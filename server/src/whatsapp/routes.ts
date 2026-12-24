@@ -27,7 +27,11 @@ export function registerWhatsAppRoutes(app: FastifyInstance, { whatsapp, sync }:
     return whatsapp.status(checkSchema.parse(req.query).now === '1');
   });
 
-  app.post('/api/whatsapp/connect', async () => whatsapp.connect());
+  app.post('/api/whatsapp/connect', async () => {
+    const status = await whatsapp.connect();
+    sync.announce();
+    return status;
+  });
 
   app.get('/api/whatsapp/chats', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');

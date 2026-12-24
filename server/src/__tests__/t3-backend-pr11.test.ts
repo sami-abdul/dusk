@@ -355,7 +355,8 @@ describe('live thread state', () => {
     expect(collected.cards).toEqual([]);
     const runtime = await collectT3RuntimeRequests(config);
     expect(runtime.error).toBeNull();
-    expect(runtime.activeRuntimeRequestIds).toEqual(new Set(['request-reopened', 'request-equal']));
+    // In an agent's own thread T3 waits for a person too.
+    expect(runtime.activeRuntimeRequestIds).toEqual(new Set(['request-reopened', 'request-equal', 'request-auto']));
   });
 
   it('closes cached asks and snoozed requests on settlement, then honors reopening', async () => {
@@ -568,18 +569,17 @@ describe('POST /api/threads/:threadId/settle', () => {
 });
 
 describe('runtime requests', () => {
-  it('collects only active operator roots, applies both title policies and maps all three payloads', async () => {
+  it('collects only from active threads at the top, applies both title policies and maps all three payloads', async () => {
     thread('child', { parentThreadId: threadId });
     thread('fork', { lineage: { parentThreadId: threadId } });
-    thread('worker', { createdBy: 'agent' });
     thread('reserved', {}, 'Private');
     thread('regex', {}, 'Skip 42');
     thread('meta', {}, 'Meta');
-    for (const id of ['archived', 'deleted', 'thread:project:a', 'thread:subagent:a', 'thread:delegated-task:a']) thread(id);
+    for (const id of ['archived', 'deleted', 'thread:subagent:a', 'thread:delegated-task:a']) thread(id);
     projection.exec(`UPDATE orchestration_v2_projection_threads SET archived_at = 'earlier' WHERE thread_id = 'archived';
       UPDATE orchestration_v2_projection_threads SET deleted_at = 'earlier' WHERE thread_id = 'deleted';`);
-    for (const id of ['child', 'fork', 'worker', 'reserved', 'regex', 'meta', 'archived', 'deleted', 'missing',
-      'thread:project:a', 'thread:subagent:a', 'thread:delegated-task:a']) {
+    for (const id of ['child', 'fork', 'reserved', 'regex', 'meta', 'archived', 'deleted', 'missing',
+      'thread:subagent:a', 'thread:delegated-task:a']) {
       request('reject-' + id, 'secret_request', 'waiting', { url: masked }, id);
     }
     request('previous', 'secret_request', 'completed', {});
@@ -781,8 +781,8 @@ describe('public link recovery', () => {
     expect(await unmaskThreadLinksViaCli(config, '--help', masked)).toBe(masked);
     expect(await unmaskThreadLinksViaCli(config, threadId, '[masked:high-entropy]')).toBe('[masked:high-entropy]');
     expect(calls()).toHaveLength(0);
-    for (const overrides of [{ threadId: 'different' }, { archived: true }, { createdBy: 'agent' },
-      { parentThreadId: 'parent' }, { title: 'Private' }, { title: 'Meta' }]) {
+    for (const overrides of [{ threadId: 'different' }, { archived: true }, { parentThreadId: 'parent' },
+      { title: 'Private' }, { title: 'Meta' }]) {
       show(publicUrl, overrides);
       expect(await unmaskThreadLinksViaCli(config, threadId, masked)).toBe(masked);
     }
@@ -981,7 +981,7 @@ describe('follow-up chat replies', () => {
     });
     expect((await decide('default')).statusCode).toBe(400);
     const deferred = (await decide('hold')).json();
-    expect(deferred).toMatchObject({ allResolved: false, dispatchedMessage: '[Re: Start the count]\n\nDefer for now. Do not act on this yet.' });
+    expect(deferred).toMatchObject({ allResolved: false, dispatchedMessage: '[Re: Start the count]\n\nNot now. Do not act on this yet.' });
     expect(store.getCardById(card.id)?.status).toBe('open');
     const approved = (await decide('approve')).json();
     expect(approved).toMatchObject({ allResolved: true, dispatchedMessage: '[Re: Start the count]\n\nApproved. Please proceed.' });
@@ -1042,10 +1042,10 @@ describe('follow-up chat replies', () => {
       allResolved: false, dispatchedMessage: 'I approve the plan. Wait for me to complete this step.',
     });
     expect((await decide('defer')).json()).toMatchObject({
-      allResolved: false, dispatchedMessage: 'Defer for now. Do not act on this yet.',
+      allResolved: false, dispatchedMessage: 'Not now. Do not act on this yet.',
     });
     expect(store.getCardById(card.id)?.status).toBe('open');
-    expect((await decide('done')).json()).toMatchObject({ allResolved: true, dispatchedMessage: 'Completed.' });
+    expect((await decide('done')).json()).toMatchObject({ allResolved: true, dispatchedMessage: 'I did it.' });
     expect(store.getCardById(card.id)?.status).toBe('done');
   });
 

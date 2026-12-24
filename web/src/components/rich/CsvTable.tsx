@@ -216,7 +216,7 @@ export default function CsvTable({
       ) : (
         <>
           <div className={TABLE_SCROLL}>
-            <Table size="compact" style={{ minWidth: tableMinWidth(columns) }}>
+            <Table size="compact" style={{ minWidth: tableMinWidth(columns, table.numeric) }}>
               <TableHeader>
                 <TableRow className="z-20">
                   {table.header.map((heading, column) => {

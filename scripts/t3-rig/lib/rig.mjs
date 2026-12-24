@@ -32,7 +32,8 @@ export async function docker(args, options = {}) {
     const { stdout } = await exec('docker', args, { maxBuffer: 64 * 1024 * 1024, ...options });
     return stdout.trim();
   } catch (error) {
-    throw new RigError(`docker ${args.slice(0, 3).join(' ')} failed: ${(error.stderr || error.message).trim().slice(-1500)}`);
+    const said = (error.stderr || error.message).trim();
+    throw Object.assign(new RigError(`docker ${args.slice(0, 3).join(' ')} failed: ${said.slice(-1500)}`), { said });
   }
 }
 
@@ -873,29 +874,40 @@ export class Rig {
   }
 
   /**
-   * Starts a thread with a first message and lets the agent play `steps`. A person's thread is made
-   * the way T3's own page makes one, and with `text: null` nobody has written in it yet. An agent's
-   * comes from T3's command, as T3 takes every thread made through its page's interface for a person's.
+   * Starts a thread with a first message and lets the agent play `steps`. `by` says who opens it. The
+   * `user` does it the way T3's own page does, and with `text: null` nobody has written in it yet. The
+   * `command` is T3's own, `t3 thread start`. An `agent` works in a thread of a person, which is made
+   * for this, and opens the new one with the tool that T3 gives to every agent.
    */
   async thread(machine, { title, project = 'Website', text = `${title}, please.`, steps, by = 'user', plan, approvals = false, wait = true }) {
+    if (!['user', 'command', 'agent'].includes(by)) throw new RigError('Say who opens the thread: user, command or agent.');
     // T3's command has no option for it, and T3 allows every command in the threads it starts.
-    if (approvals && by !== 'user') throw new RigError('A thread an agent started never asks for approval in T3. Leave out --by agent or --approve.');
+    if (approvals && by === 'command') throw new RigError("A thread that T3's command started never asks for approval in T3. Leave out --by command or --approve.");
     const client = await this.client(machine);
     const projectId = await this.project(machine, project);
     const [instanceId, model] = plan ? [await this.plan(machine, plan), 'gpt-5.6'] : ['agent', 'default'];
-    if (by !== 'user') {
-      if (steps) this.script(machine, null, steps, text);
-      const started = JSON.parse(await this.t3(machine, ['thread', 'start', projectId, text, '--title', title, '--provider', instanceId, '--model', model, '--json']));
-      if (wait) await this.settled(machine, started.threadId);
-      return started.threadId;
+    const modes = { modelSelection: { instanceId, model }, runtimeMode: approvals ? 'approval-required' : 'full-access' };
+    let threadId = randomUUID();
+    if (by === 'user') {
+      await client.command({
+        type: 'thread.create', threadId, projectId, title, createdBy: 'user', creationSource: 'web', ...modes,
+        interactionMode: 'default', branch: null, worktreePath: null,
+      });
+      if (text !== null) await this.message(machine, threadId, text, { steps, wait });
+      return threadId;
     }
-    const threadId = randomUUID();
-    await client.command({
-      type: 'thread.create', threadId, projectId, title, createdBy: 'user', creationSource: 'web',
-      modelSelection: { instanceId, model }, runtimeMode: approvals ? 'approval-required' : 'full-access',
-      interactionMode: 'default', branch: null, worktreePath: null,
-    });
-    if (text !== null) await this.message(machine, threadId, text, { steps, wait });
+    if (by === 'command') {
+      if (steps) this.script(machine, null, steps, text);
+      ({ threadId } = JSON.parse(await this.t3(machine, ['thread', 'start', projectId, text, '--title', title, '--provider', instanceId, '--model', model, '--json'])));
+    } else {
+      const before = new Set((await client.list()).threads.map((one) => one.id));
+      await this.thread(machine, { title: 'Give this to another agent', project, steps: [
+        { tool: 't3_thread_launch', input: { title, message: text, ...modes }, script: steps }, { say: 'Another agent works on it now.' },
+      ] });
+      threadId = (await client.list()).threads.find((one) => one.title === title && !before.has(one.id))?.id;
+      if (!threadId) throw new RigError(`The agent on ${label(machine)} could not open a thread with T3's tool.`);
+    }
+    if (wait) await this.settled(machine, threadId);
     return threadId;
   }
 
@@ -971,7 +983,12 @@ export class Rig {
       // T3 keeps the files as they are after each turn, a moment after its end, and goes back only from there.
       if (!point || !checkpoints.some((one) => one.runId === last)) continue;
       await client.command({ type: 'checkpoint.rollback', threadId, scopeId: point.scopeId, checkpointId: point.id, restoreFiles: false });
-      return;
+      // T3 takes the command at once and goes back a moment later.
+      for (; Date.now() < until; await sleep(200)) {
+        const now = await client.call('orchestration.getThreadProjection', { threadId, fields: ['runs'] });
+        if (now.runs.find((one) => one.id === last)?.status === 'rolled_back') return;
+      }
+      throw new RigError(`T3 on ${label(machine)} did not go back in that thread within ${seconds} seconds.`);
     }
     throw new RigError(`T3 on ${label(machine)} kept nothing to go back to in that thread.`);
   }
@@ -1011,6 +1028,20 @@ let rootlessDocker;
 const rootless = async () => (rootlessDocker ??= (await docker(['info', '--format', '{{.SecurityOptions}}'])).includes('rootless'));
 const userArgs = (isRootless) => (isRootless ? [] : ['--user', `${process.getuid()}:${process.getgid()}`]);
 
+/** Builds the image. Docker Hub refuses a request now and then and takes the same one a moment later, so its refusal is no failure yet. */
+async function buildImage(args, say) {
+  for (let left = 2; ; left -= 1) {
+    try {
+      return await docker(['build', ...args], { timeout: 60 * 60_000 });
+    } catch (error) {
+      // The last line names an address of Docker's when the answer came from there. A fault of ours names the step.
+      if (!left || !/^(?:ERROR|Error response from daemon): .*https:\/\/[\w.-]*docker[\w.-]*\//m.test(error.said)) throw error;
+      say('Docker Hub refused the base image. Trying again in ten seconds.');
+      await sleep(10_000);
+    }
+  }
+}
+
 /** The image, named by what goes into it, built the first time it is needed. */
 export async function ensureImage(say = () => undefined) {
   const hash = createHash('sha256');
@@ -1020,7 +1051,7 @@ export async function ensureImage(say = () => undefined) {
   return locked('image', async () => {
     if (await docker(['images', '-q', tag])) return tag;
     say('Building the image. This happens once and needs the internet for a few minutes.');
-    await docker(['build', '-t', tag, ...(base ? ['--build-arg', `BASE=${base}`] : []), HERE], { timeout: 60 * 60_000 });
+    await buildImage(['-t', tag, ...(base ? ['--build-arg', `BASE=${base}`] : []), HERE], say);
     return tag;
   });
 }

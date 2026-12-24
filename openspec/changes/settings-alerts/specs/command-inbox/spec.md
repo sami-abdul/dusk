@@ -68,7 +68,7 @@ An ask SHALL alert because a person has to answer it, whatever words are in it a
 - **THEN** none of them alerts, and the next one does
 
 ### Requirement: Alerts Are Turned On And Off Per Browser
-Settings SHALL show whether this browser gets alerts, from the browser's own permission and from what the server knows, and one switch SHALL turn them on or off here only. When this browser cannot get alerts, Settings SHALL say why and what to do.
+Settings SHALL show whether notifications reach this browser, from the browser's own permission and from what the server knows, and its choice SHALL count for this browser only. When notifications cannot reach this browser, Settings SHALL say why and what to do.
 
 #### Scenario: Turned off
 - **WHEN** a person turns alerts off in one browser
@@ -85,11 +85,11 @@ Settings SHALL show whether this browser gets alerts, from the browser's own per
 
 #### Scenario: Blocked by the browser
 - **WHEN** the browser blocks notifications for this address
-- **THEN** Settings shows alerts as off, and says to allow them in the browser's own settings
+- **THEN** Settings says that new cards show only while Dusk is open, and to allow notifications in the browser's own settings
 
 #### Scenario: Signed up with an earlier Dusk
 - **WHEN** the browser still holds a sign-up made with another Dusk's key at this address
-- **THEN** Settings says that alerts stopped coming to this browser, and turning them on replaces the sign-up and alerts arrive
+- **THEN** Settings says that notifications stopped coming to this browser, and turning them on again replaces the sign-up and alerts arrive
 
 #### Scenario: The server did not say
 - **WHEN** the server gives no answer to whether this browser gets alerts
@@ -104,4 +104,4 @@ Alerts SHALL name a contact address on a real domain, because Apple refuses othe
 
 #### Scenario: A browser that is gone
 - **WHEN** the push service answers that the browser's sign-up no longer exists
-- **THEN** the server forgets it, and Settings shows alerts as off in that browser
+- **THEN** the server forgets it, and Settings says that notifications stopped coming to that browser

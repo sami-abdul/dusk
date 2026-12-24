@@ -97,7 +97,7 @@ describe('files a browser loads before React', () => {
       registration: { showNotification }, clients: { matchAll: async () => [] },
     };
     new Function('self', files['sw.js'].body)(worker);
-    handlers.push({ data: { json: () => ({ body: 'Pick a region' }) }, waitUntil: () => {} });
+    await new Promise((resolve) => handlers.push({ data: { json: () => ({ body: 'Pick a region' }) }, waitUntil: resolve }));
     expect(showNotification).toHaveBeenCalledWith(BRAND.name, expect.objectContaining({ body: 'Pick a region' }));
   });
 
