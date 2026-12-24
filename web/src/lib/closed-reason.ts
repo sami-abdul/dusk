@@ -36,6 +36,7 @@ const REASONS: Record<string, string> = {
   all_decisions_answered: 'every decision on it is answered',
   non_user_thread_filtered: 'an agent started its thread, not you',
   no_operator_action_needed: 'it needed nothing from you',
+  asked_again_later: 'the agent asked again, on a newer card',
   pr_merged: 'its pull request was merged',
   pr_closed: 'its pull request was closed',
   cleared_at_source: 'settled where it came from',
@@ -44,7 +45,7 @@ const REASONS: Record<string, string> = {
   capped_by_per_thread_limit: 'newer cards of its thread took its place',
 };
 /** Ends that nobody here or in T3 brought about with an answer, so "Done" would be untrue. */
-const BY_ITSELF = /^(?:agent_wrote: |t3_request_|not_connected_in_t3$|superseded_in_t3$|behind_another_ask$|run_recovered$|archived_or_deleted$|settled_in_t3$|machine_removed$|superseded_duplicate$|capped_by_per_thread_limit$|non_user_thread_filtered$|no_operator_action_needed$)/;
+const BY_ITSELF = /^(?:agent_wrote: |t3_request_|not_connected_in_t3$|superseded_in_t3$|behind_another_ask$|run_recovered$|archived_or_deleted$|settled_in_t3$|machine_removed$|superseded_duplicate$|capped_by_per_thread_limit$|non_user_thread_filtered$|no_operator_action_needed$|asked_again_later$)/;
 
 /** What a closed card says it is: "Done" for what a person did or answered, "Closed" for what ended without them. */
 export const doneLabel = (note: string | null): 'Done' | 'Closed' => (note && BY_ITSELF.test(note) ? 'Closed' : 'Done');

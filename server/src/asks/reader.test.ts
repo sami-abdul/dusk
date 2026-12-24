@@ -191,6 +191,39 @@ it('leaves a card open while something waits there that the rules did not find',
   expect(box.now(card)).toEqual(card);
 });
 
+const LATER = 'NEEDS YOU\n1. Sign in to the till once.';
+/** The card of that later message. */
+const laterCard = (ask = 'Sign in to the till once.'): Partial<InboxCard> => ({ askMessageId: 'message-2', askCreatedAt: '2026-12-24T14:20:00.000Z', summary: ask, body: LATER, items: [rule(ask)] });
+
+it('closes the older of two cards once the newer one has all that still waits, without asking the plan again', async () => {
+  const box = inbox();
+  const card = await shop(box, [['person', 'Both are done.'], LATER]);
+  await box.says((at) => ({ ...BOTH(at), items: [item(at('Sign in to the till'), { kind: 'do' })] }));
+  // Nothing shows the sign-in yet.
+  expect(box.now(card).status).toBe('open');
+  const newer = box.file(laterCard());
+  await box.look();
+  expect(box.now(card)).toMatchObject({ status: 'done', resolutionNote: 'Both are done.' });
+  expect(box.asked).toHaveLength(2);
+  await box.says((at) => [item(at('Sign in to the till'), { kind: 'do' })]);
+  expect(box.now(newer).status).toBe('open');
+});
+
+it.each([
+  ['closes a card when a newer one asks the same again', 'Sign in to the till once.', { status: 'done', resolutionNote: 'asked_again_later' }],
+  ['leaves it open when the newer one shows something else', 'Which colour for the till?', { status: 'open' }],
+])('%s', async (_what, shown, expected) => {
+  const box = inbox();
+  box.thread('shop', ['NEEDS YOU\n1. Please sign in to the till.', ['person', 'Later.'], LATER]);
+  const card = box.file({ items: [rule('Please sign in to the till.')] });
+  box.file(laterCard(shown));
+  await box.look();
+  const older = box.asked.findIndex(({ question }) => question.asked === 0 && question.messages[0].id === 'message-0');
+  box.says((at) => [item(at('1. Sign in to the till'), { kind: 'do', guesses: [1] })], older);
+  await box.look();
+  expect(box.now(card)).toMatchObject(expected);
+});
+
 it('does not count words of the person that were read as an answer already', async () => {
   const box = inbox({ isRead: (_card, messageId) => messageId === 'message-1' });
   const card = await shop(box, [['person', 'Both are done.']]);

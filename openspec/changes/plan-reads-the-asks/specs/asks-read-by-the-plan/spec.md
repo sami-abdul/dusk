@@ -153,7 +153,7 @@ An ask of an agent SHALL be read right after its card was filed, the newest firs
 - **THEN** the card is at once as the rules made it, and nothing waits
 
 ### Requirement: A Card Closes Once Nothing on It Waits
-When later words settled every ask of a card, or none of them was an ask, the card SHALL close, and Closed and Recent activity SHALL say with which words. While something else on it waits, what is settled SHALL be folded with its words, and the rest SHALL stay. A card SHALL NOT close while the plan found something in the conversation that waits and that the card does not show, nor while an answer of the person is on its way or is read. Words of the person that were read as an answer to this ask SHALL NOT settle more of it. The card of a failed run SHALL NOT close because it asks for nothing. The person SHALL be able to open the card again, and after that only words that were written later SHALL close it. A card that closes while somebody types in it SHALL stay in that window until they are done.
+When later words settled every ask of a card, or none of them was an ask, the card SHALL close, and Closed and Recent activity SHALL say with which words. While something else on it waits, what is settled SHALL be folded with its words, and the rest SHALL stay. A card SHALL NOT close while the plan found something in the conversation that waits and that no card shows, nor while an answer of the person is on its way or is read. An ask that the agent repeats in a later message SHALL wait on the card of that message alone, once that card shows it. Words of the person that were read as an answer to this ask SHALL NOT settle more of it. The card of a failed run SHALL NOT close because it asks for nothing. The person SHALL be able to open the card again, and after that only words that were written later SHALL close it. A card that closes while somebody types in it SHALL stay in that window until they are done.
 
 #### Scenario: Settled elsewhere
 - **WHEN** an agent asks to merge a branch, another agent tells it to, and it writes "The branch is merged"
@@ -166,6 +166,10 @@ When later words settled every ask of a card, or none of them was an ask, the ca
 #### Scenario: One of two
 - **WHEN** an agent asks for a colour and for a look at the page, and writes later that the colour is settled
 - **THEN** the colour is folded with these words, and the look at the page waits
+
+#### Scenario: The next thing waits on a card of its own
+- **WHEN** an agent asks to merge a branch, the person writes "Merge it", and the agent's next message asks for a sign-in and has its own card
+- **THEN** the card for the merge closes, and the one for the sign-in waits
 
 #### Scenario: Opened again
 - **WHEN** the person opens such a card again, and the agent writes about something else

@@ -36,11 +36,14 @@ interface Ask {
   thread: ThreadMessage[];
   askedId: string;
   rules: NeedsOperatorItem[];
-  card: Parameters<typeof outcomeOf>[0];
+  card: Card;
+  /** The open cards of later messages, by the message. */
+  newer: Map<string, Card>;
 }
+type Card = Parameters<typeof outcomeOf>[0] & Pick<InboxCard, 'status'>;
 
-const cardOf = (askMessageId: string, items: NeedsOperatorItem[], more: Partial<Ask['card']> = {}): Ask['card'] =>
-  ({ kind: 'decision', summary: '', recommendedDefault: null, metadata: {}, ...more, askMessageId, items });
+const cardOf = (askMessageId: string, items: NeedsOperatorItem[], more: Partial<Card> = {}): Card =>
+  ({ kind: 'decision', status: 'open', summary: '', recommendedDefault: null, metadata: {}, ...more, askMessageId, items });
 
 const { values: given } = parseArgs({
   options: {
@@ -66,12 +69,13 @@ async function fromFile(file: string): Promise<Ask[]> {
     const thread = messages.map((message, place): ThreadMessage => ({ id: `${index}.${place}`, by: message.by, text: message.text, at: message.at ?? null }));
     const asked = card === undefined ? thread.findLast(({ by }) => by === 'agent')! : thread[card];
     const rules = byRules(asked.text, asked.at);
-    return { name: name ?? `Ask ${index + 1}`, right, thread, askedId: asked.id, rules, card: cardOf(asked.id, rules) };
+    const newer = thread.slice(thread.indexOf(asked) + 1).filter(({ by }) => by === 'agent').map(({ id, text, at }) => cardOf(id, byRules(text, at))).filter(({ items }) => items.length);
+    return { name: name ?? `Ask ${index + 1}`, right, thread, askedId: asked.id, rules, card: cardOf(asked.id, rules), newer: new Map(newer.map((one) => [one.askMessageId!, one])) };
   });
 }
 
 /** The open cards of a Dusk by the message that asks, and their conversations. Its database is only read. */
-async function openCards(file: string): Promise<{ byMessage: Map<string, Partial<Ask['card']>>; threads: string[] }> {
+async function openCards(file: string): Promise<{ byMessage: Map<string, Partial<Card>>; threads: string[] }> {
   const { DatabaseSync } = await import('node:sqlite');
   const db = new DatabaseSync(file, { readOnly: true });
   try {
@@ -100,14 +104,17 @@ async function fromT3(config: RuntimeConfig): Promise<Ask[]> {
     const thread = messages.filter(({ text }) => text?.trim()).map((one): ThreadMessage => ({
       id: one.message_id, by: one.role === 'assistant' ? 'agent' : one.created_by === 'user' ? 'person' : 'other', text: one.text!, at: one.created_at,
     }));
+    const newer = new Map<string, Card>();
     waiting.forEach((ask, index) => {
-      if (index > 0 && !given.each) return;
       const items = ask.block?.items.length ? ask.block.items : ask.items ?? byRules(ask.bodyText, ask.createdAt);
       const card = cardOf(ask.messageId!, items, cards?.byMessage.get(ask.messageId!));
-      asks.push({
-        name: `Conversation ${asks.length + 1}, ${waiting.length} open${index ? `, ${index} newer` : ''}`,
-        thread, askedId: ask.messageId!, rules: items.length || !card.summary ? items : asksOf(card), card,
-      });
+      if (index === 0 || given.each) {
+        asks.push({
+          name: `Conversation ${asks.length + 1}, ${waiting.length} open${index ? `, ${index} newer` : ''}`,
+          thread, askedId: ask.messageId!, rules: items.length || !card.summary ? items : asksOf(card), card, newer: new Map(newer),
+        });
+      }
+      newer.set(ask.messageId!, card);
     });
   }
   return asks;
@@ -146,7 +153,7 @@ function show({ rules, right }: Ask, reading: Reading | { none: string }): strin
 
 /** What the card gets of it. */
 function outcome({ card, rules }: Ask, { closes, folds, needed, needsYou }: CardOutcome): string {
-  const words = given.numbers ? '' : closes?.by ? `, by the words of the ${closes.by.by}: "${short(closes.by.quote, 160)}"` : closes ? ', it asked for nothing' : '';
+  const words = given.numbers ? '' : closes?.by ? `, by the words of the ${closes.by.by}: "${short(closes.by.quote, 160)}"` : closes?.isAskedAgain ? ', a newer card asks the same' : ', it asked for nothing';
   if (closes) return `  CARD: closes${words}\n`;
   return `  CARD: stays${card.reopenedAt ? ', the person had opened it again' : ''}${folds.length ? `, ${folds.length} of ${rules.length} settled` : ''}` +
     `${Object.keys(needed).length ? `, a day for ${Object.keys(needed).length}` : ''}${needsYou ? '' : ', holds nobody up'}\n`;
@@ -192,7 +199,7 @@ async function main() {
       took.push(seconds);
       sizes.push(question.prompt.length);
       // Where the rules find nothing to ask there is no card.
-      const gets = 'items' in reading && ask.rules.length ? outcomeOf(ask.card, reading) : null;
+      const gets = 'items' in reading && ask.rules.length ? outcomeOf(ask.card, reading, { cardOf: (messageId) => ask.newer.get(messageId) ?? null }) : null;
       if (gets?.closes) cards.closes += 1;
       else if (gets) {
         if (gets.folds.length) cards.settles += 1;

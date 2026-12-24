@@ -8,7 +8,7 @@ import { extractDecisionProgress } from '../services/decisions.js';
 import { asksOf, outcomeOf, type CardOutcome } from './outcome.js';
 import { askQuestion, QUESTION_VERSION, type AskQuestion, type PlanAnswer, type ThreadMessage } from './question.js';
 import { readAnswer, type ReadAsk, type SettlingWords } from './reading.js';
-import { AskReadings } from './readings.js';
+import { AskReadings, type ReadingNote } from './readings.js';
 import { short } from './words.js';
 
 /** What says whose text goes out, and whether anybody still needs the answer. */
@@ -99,6 +99,8 @@ export class AskReader {
   private readonly again = new Map<string, { at: number; times: number }>();
   /** Since when an alert waits for the reading of its card. */
   private readonly awaited = new Map<string, number>();
+  /** With which cards of its thread the reading of a card was looked at last. A newer one can hold what this one still waits for. */
+  private readonly beside = new Map<string, string>();
   /** When a plan was asked about each thread in the last hour. */
   private readonly askedAt = new Map<string, number[]>();
   private readonly stop = new AbortController();
@@ -162,23 +164,25 @@ export class AskReader {
     const cards = this.deps.store.listCards('open').filter(isReadable).filter(this.deps.mayRead());
     const activity = this.deps.activity(new Set(cards.map(({ threadId }) => threadId)));
     const names = new Set(cards.map(nameOf));
-    for (const map of [this.again, this.awaited, this.waiting]) for (const name of map.keys()) if (!names.has(name)) map.delete(name);
+    for (const map of [this.again, this.awaited, this.waiting, this.beside]) for (const name of map.keys()) if (!names.has(name)) map.delete(name);
+    const byThread = new Map<string, string>();
+    for (const { id, threadId } of cards) byThread.set(threadId, `${byThread.get(threadId) ?? ''}${id}\n`);
     for (const [threadId, times] of this.askedAt) if (Date.now() - times.at(-1)! > 60 * MINUTE_MS) this.askedAt.delete(threadId);
-    const due = cards.flatMap((card) => this.dueOf(card, activity.get(card.threadId)) ?? []);
+    const due = cards.flatMap((card) => this.dueOf(card, activity.get(card.threadId), byThread.get(card.threadId)!) ?? []);
     due.sort((a, b) => Number(b.isFirst) - Number(a.isFirst) || Date.parse(b.card.askCreatedAt) - Date.parse(a.card.askCreatedAt));
     for (const one of due) this.waiting.set(nameOf(one.card), one);
     this.next();
   }
 
-  private dueOf(card: AskCard, activity: ThreadActivity | undefined): Due | null {
+  private dueOf(card: AskCard, activity: ThreadActivity | undefined, beside: string): Due | null {
     const name = nameOf(card);
     if (this.going.has(name) || Date.now() < (this.again.get(name)?.at ?? 0)) return null;
     const last = this.readings.get(card.threadId, card.askMessageId);
     if (last?.asks !== asksIn(card)) return { card, activity, isFirst: true };
-    if (last.cardId !== card.id) {
-      this.readings.note(last, { cardId: card.id });
+    if (this.beside.get(name) !== beside && !this.deps.isBusy(card)) {
+      this.beside.set(name, beside);
       const reading = this.readings.reading(card.threadId, card.askMessageId);
-      if (reading) this.write(card, reading, last);
+      if (reading && this.write(card, reading, last)) return null;
     }
     return activity && !activity.isRunning && activity.at !== last.activity ? { card, activity, isFirst: false } : null;
   }
@@ -233,7 +237,7 @@ export class AskReader {
     if (last?.asks === asks) {
       if (thread.isRunning) return 'soon';
       if (last.upTo === upTo) {
-        if (activity) this.readings.note(last, { activity: activity.at });
+        if (activity) this.readings.noteActivity(last, activity.at);
         return 'done';
       }
     }
@@ -250,18 +254,22 @@ export class AskReader {
     const reading = 'data' in answer ? readAnswer(answer.data, question, found) : null;
     const read = reading && 'items' in reading ? reading : null;
     const by = 'data' in answer ? answer.by : '';
-    this.readings.put({ threadId, askMessageId, cardId: id, asks, upTo, activity: activity?.at ?? null, readAt, by }, read);
+    this.readings.put({ threadId, askMessageId, asks, upTo, activity: activity?.at ?? null, readAt, by }, read);
     if (read) this.write(card, read, { by, readAt });
     return 'done';
   }
 
   // ---- What it does to the card ----
 
-  private write({ id }: AskCard, reading: ReadAsk, { by, readAt }: { by: string; readAt: string }): void {
+  /** Returns whether it closed the card. */
+  private write({ id }: AskCard, reading: ReadAsk, { by, readAt }: Pick<ReadingNote, 'by' | 'readAt'>): boolean {
     const { store } = this.deps;
     const card = store.getCardById(id);
-    if (!card || !isReadable(card)) return;
-    const outcome = outcomeOf(card, reading, ({ messageId }) => !this.deps.isRead(card, messageId));
+    if (!card || !isReadable(card)) return false;
+    const outcome = outcomeOf(card, reading, {
+      counts: ({ messageId }) => !this.deps.isRead(card, messageId),
+      cardOf: (messageId) => store.getCardByAsk(card.threadId, messageId),
+    });
     const { closes, folds, needed, needsYou } = outcome;
     const progress = extractDecisionProgress(card);
     for (const { index, by: words } of folds) {
@@ -276,7 +284,7 @@ export class AskReader {
     const before = readOf(card);
     const isSame = !closes && !folds.length && isDeepStrictEqual([before?.needed ?? {}, before?.needsYou ?? true], [needed, needsYou]);
     // Each change of a card makes an answer that is on its way look at it again.
-    if (isSame) return;
+    if (isSame) return false;
     const askRead: AskRead = { askMessageId: card.askMessageId, at: readAt, by, needsYou, needed };
     store.transaction(() => {
       if (closes) store.updateCardStatus(id, 'done', { resolutionNote: noteOf(card, closes), resolvedAt: readAt });
@@ -291,6 +299,7 @@ export class AskReader {
       });
     });
     this.deps.changed(store.getCardById(id) ?? card, closes !== null);
+    return closes !== null;
   }
 }
 
@@ -300,8 +309,8 @@ function wordsOf({ kind }: Pick<InboxCard, 'kind'>, { by, quote }: SettlingWords
 }
 
 /** Why it closed, for the list of what is closed. */
-function noteOf(card: Pick<InboxCard, 'kind'>, { by }: NonNullable<CardOutcome['closes']>): string {
-  if (!by) return 'no_operator_action_needed';
+function noteOf(card: Pick<InboxCard, 'kind'>, { by, isAskedAgain }: NonNullable<CardOutcome['closes']>): string {
+  if (!by) return isAskedAgain ? 'asked_again_later' : 'no_operator_action_needed';
   const words = wordsOf(card, by);
   return words === null ? 'operator_confirmed' : `${by.by === 'agent' ? 'agent_wrote: ' : ''}${short(words, 140)}`;
 }

@@ -579,6 +579,19 @@ describe('when the person is needed', () => {
     const again = conversation('I need your yes to the proof by 30 December.');
     expect(read(again, (at) => ({ items: [item(at('I need'), { needed: when(at('I need'), '2026-12-30') })], next: [{ what: 'Your yes', ...when(at('I need'), '2026-12-30')[0] }] })).next).toBeNull();
   });
+
+  it.each([['an item of its own', true], ['nothing but that', false]])('is the day of the ask with the same words, for which the plan gives %s', (_what, withItem) => {
+    const asked = 'I need your yes to the proof by 30 December, it comes on Monday.';
+    const reading = (more: Partial<NeedsOperatorItem> = {}) => read(conversation(`NEEDS YOU\n1. ${asked}`), (at) => ({
+      items: withItem ? [item(at('I need'))] : [], next: [{ what: 'Your yes to the proof', ...when(at('I need'), '2026-12-30')[0] }],
+    }), { rules: [rule(asked, more)] });
+    const { items, next } = reading();
+    expect(items).toMatchObject([{ needed: { day: '2026-12-30', at: null, is: 'by', saidBy: 'agent' }, deadlineAt: '2026-12-30T18:59:00.000Z' }]);
+    expect(next).toBeNull();
+    // An earlier time that the rules know stays.
+    const tonight = { deadlinePkt: 'today 20:00', deadlineAt: '2026-12-24T15:00:00.000Z' };
+    expect(reading(tonight).items).toMatchObject([{ ...tonight, needed: null }]);
+  });
 });
 
 describe('something that only the person can do', () => {

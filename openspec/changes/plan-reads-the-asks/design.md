@@ -28,7 +28,8 @@ A card is made from the last message of a thread that asks for something. `parse
 22. **A card closes as of the moment at which its conversation was read from T3.** What the agent asks while the plan thinks is news, also in the same words. Rejected: the moment of the answer, because such an ask would count as closed with the old one.
 23. **Who opens a card again wants to see it.** Only words that were written after that close it, and "it asks for nothing" does not. The card of a failed run closes by words alone, because the failure is news also when it asks for nothing.
 24. **Words that were read as an answer have done all they do.** `answers-read-at-once` reads what the person writes and settles exactly the items that it means. The reading of the conversation does not settle more with the same words. Rejected: letting the later one win, because an item that the first one kept open on purpose would close a minute later.
-25. **A day only for all of an ask.** When the plan reads two things to do in one ask of the rules, that gets a day only when both have one, and then the earlier one.
+25. **What waits on a newer card holds no older one open.** An agent that got its answer often asks for the next thing. The reading of the older ask finds that too, and the newer message has a card of its own. So only what stands on no card keeps the older one open. When the agent asks the same once more, the older card closes as soon as the newer one shows that ask. This is looked at again whenever the thread gets another card, and the plan is not asked for it. Rejected: closing at once, because a card that nobody has filed yet can hold what waits.
+26. **A day only for all of an ask.** When the plan reads two things to do in one ask of the rules, that gets a day only when both have one, and then the earlier one.
 
 ## Risks
 
