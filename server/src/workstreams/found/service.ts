@@ -4,10 +4,11 @@ import { listContexts } from '../../contexts/service.js';
 import type { MachineThreadList } from '../../t3-host/aggregator.js';
 import type {
   DismissedWorkstream, FoundWorkstream, FoundWorkstreamDetail, RuntimeConfig, TrackerReading, WorkGroup, WorkGroupChange, WorkGroupDetail,
-  WorkPlaceMove, WorkstreamChange, WorkstreamDismiss, WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsFinding, WorkstreamsFoundEvent,
+  WorkBuildsAnswer, WorkPlaceMove, WorkstreamChange, WorkstreamDismiss, WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsFinding, WorkstreamsFoundEvent,
 } from '../../types.js';
 import { personToday } from '../../person-time.js';
 import type { SourceSnapshot } from '../service.js';
+import { Builds, type Scene } from './builds.js';
 import { brought, dismissed, restored, sayOf } from './changes.js';
 import { Filer, type Filing } from './filing.js';
 import { Finder, type Stand } from './finder.js';
@@ -16,6 +17,7 @@ import { plainKey } from './names.js';
 import { People } from './people.js';
 import type { Sorter } from './planning.js';
 import { detailOf, looseOf, placeIdOf, showRows } from './shown.js';
+import { unasked } from './seen.js';
 import { hasOwnWorkspaces, type WorkSource } from './source.js';
 import type { Now } from './standing.js';
 import { FoundStore, type StoredGroup } from './store.js';
@@ -40,6 +42,8 @@ export interface FoundDependencies {
   sorter?: Sorter;
   /** Tells every open window that the list changed. */
   announce?: (event: WorkstreamsFoundEvent) => void;
+  /** Whether a window is open that would hear of it. */
+  listening?: () => boolean;
   /** A group was hidden or shown, which changes what every other screen shows. */
   visibilityChanged?: () => void;
   /** `filing()` answers otherwise from now on. Called once for each new version of it. */
@@ -71,6 +75,7 @@ function checkContext(stored: string | null, { context, contextWas }: Pick<WorkG
 /** Two names that a person reads as one. */
 const isSame = (one: string, other: string) => plainKey(one) === plainKey(other);
 const nobody = new People([]);
+const HOUR = 3_600_000;
 
 /** What a press of the person's makes of what is kept. */
 interface Change {
@@ -104,6 +109,8 @@ export class FoundWorkstreams {
   /** The list as open windows last heard of it, to tell them only of a change. */
   private told = '';
   private last: Last | null = null;
+  /** The builds as they were last asked for, and what they were made of. */
+  private made: { of: readonly unknown[]; builds: Builds } | null = null;
 
   constructor(private readonly deps: FoundDependencies) {
     this.saved = new FoundStore(deps.store);
@@ -142,7 +149,18 @@ export class FoundWorkstreams {
 
   detail(id: string): FoundWorkstreamDetail {
     const row = this.require(id);
-    return { ...row, ...detailOf(this.finder.now.rows.find(({ one }) => one.id === id)!.share, this.now()), modules: [], builds: [], older: null };
+    const [listed, builds] = [this.finder.now.rows.find(({ one }) => one.id === id)!, this.builds()];
+    return { ...row, ...detailOf(builds?.of(listed)?.share ?? null, this.now()), modules: [], ...this.pageOf(id) };
+  }
+
+  /** What landed in one before a day, the newest first. */
+  landed(id: string, before: string): WorkBuildsAnswer {
+    this.require(id);
+    return this.pageOf(id, before);
+  }
+
+  private pageOf(id: string, before?: string): WorkBuildsAnswer {
+    return this.builds()?.page(this.finder.now.rows.find(({ one }) => one.id === id)!, before) ?? { builds: [], older: null };
   }
 
   /** What belongs to a group and to none of its workstreams. */
@@ -366,8 +384,11 @@ export class FoundWorkstreams {
   }
 
   private tell(always = false): void {
+    if (!always && this.deps.listening?.() === false) return;
     const answer = this.answer();
-    const said = JSON.stringify(answer);
+    const builds = this.builds();
+    // An open one shows its builds too, and what they say can change without any number of the list.
+    const said = JSON.stringify([answer, this.finder.now.rows.map((row) => builds?.of(row)?.open)]);
     if (said === this.told && !always) return;
     this.told = said;
     this.deps.announce?.({ state: answer.finding.state });
@@ -413,7 +434,24 @@ export class FoundWorkstreams {
 
   private workstreams(): FoundWorkstream[] {
     const { rows, list } = this.finder.now;
-    return this.inGroups(showRows(rows, list, this.deps.source.asks(), this.now()));
+    return this.inGroups(showRows(rows, list, this.builds(), this.deps.source.asks(), this.now()));
+  }
+
+  /** What is in each workstream at this moment. Null until the first look after a start. */
+  private builds(): Builds | null {
+    const { list } = this.finder.now;
+    if (!list) return null;
+    const { source } = this.deps;
+    const [asks, now, lists] = [source.asks(), this.now(), source.machines()];
+    const of = [list, lists, `${source.pullStamp()}\n${now.today}\n${Math.floor(now.now / HOUR)}\n${JSON.stringify(asks)}`];
+    if (!this.made || this.made.of.some((one, i) => one !== of[i])) this.made = { of, builds: new Builds({ list, machines: this.everywhere(lists), known: source.pull, asks, now } satisfies Scene) };
+    return this.made.builds;
+  }
+
+  /** All machines: one that sent nothing since the start is as it was last known. */
+  private everywhere(lists: Scene['machines']): Scene['machines'] {
+    const there = new Set(lists.map(({ environmentId }) => environmentId));
+    return [...lists, ...this.finder.now.list!.facts.machines.filter(({ environmentId }) => !there.has(environmentId)).map(unasked)];
   }
 
   private dismissed(): DismissedWorkstream[] {

@@ -76,7 +76,7 @@ describe('the list', () => {
   });
 
   it('says of each how it stands, where it lives and what is in it', async () => {
-    const found = start(source(busy(), { asks: () => [{ card: 'card-1', ref: 'Studio:billing', text: 'Which tax rate?\nThere are two.' }, { card: 'card-2', ref: 'Attic:t1', text: 'Elsewhere' }] }));
+    const found = start(source(busy(), { asks: () => [{ card: 'card-1', ref: 'Studio:billing', text: 'Which tax rate?\nThere are two.', since: null }, { card: 'card-2', ref: 'Attic:t1', text: 'Elsewhere', since: null }] }));
     await look(found);
     const billing = called(found, 'Billing');
     expect(billing).toMatchObject({
@@ -208,7 +208,7 @@ describe('the list', () => {
   it('shows what is asked in one whose machine is away, and not an ask that was answered', async () => {
     const life = busy();
     const trip = life.machines[0].threads.find(({ title }) => title === 'Lisbon trip')!;
-    const asks = [{ card: 'card-1', ref: 'Studio:shop', text: 'Which colour?' }, { card: 'card-2', ref: `Studio:${trip.id}`, text: 'Which hotel?' }];
+    const asks = [{ card: 'card-1', ref: 'Studio:shop', text: 'Which colour?', since: null }, { card: 'card-2', ref: `Studio:${trip.id}`, text: 'Which hotel?', since: null }];
     const first = start(source(life, { asks: () => asks }));
     await look(first);
     first.stop();

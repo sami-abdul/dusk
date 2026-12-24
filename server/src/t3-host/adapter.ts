@@ -169,6 +169,8 @@ export class T3HostAdapter {
   readonly manager: RouteManager;
   /** The projects and threads of this machine, an agent's too. They stay while it is away. */
   readonly work = new WorkList();
+  /** Called when that list says something else. */
+  onWork?: () => void;
   /** Since when T3 has refused the pairing without a pause, as far as this run of the server saw, and when it last did. */
   private refusing: { since: number; last: number } | null = null;
   private client?: RpcClient;
@@ -690,7 +692,12 @@ export class T3HostAdapter {
       environmentId: this.host.id, target: this.address(route), session: { ...session, scopes: [...scopes] },
       accepts: (thread) => isOperatorRootThread(this.config, thread),
       held: this.held,
-      onList: (raw, first) => { if (client === this.client) this.work.take(raw, first); },
+      onList: (raw, first) => {
+        if (client !== this.client) return;
+        const { revision } = this.work;
+        this.work.take(raw, first);
+        if (this.work.revision !== revision) this.onWork?.();
+      },
       onChange: (connected, unauthorized) => {
         if (client !== this.client || this.stopped) return;
         if (connected) {

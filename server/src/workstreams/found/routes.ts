@@ -3,9 +3,11 @@ import {
   workstreamMergeSchema, workstreamsUndoSchema,
 } from '@dusk/shared/schemas';
 import type { FastifyInstance, FastifyReply } from 'fastify';
+import { z } from 'zod';
 import type { FoundWorkstreams } from './service.js';
 
 const url = '/api/workstreams';
+const landedAsk = z.object({ before: z.string().datetime({ offset: true, message: 'Say before which day they landed.' }) });
 
 /**
  * What setup's workstreams step and the Workstreams page read and change. Each change answers with the
@@ -23,6 +25,10 @@ export function registerFoundWorkstreamsRoutes(app: FastifyInstance, found: Foun
   app.get(`${url}/:id`, async (req, reply) => {
     fresh(reply);
     return found.detail(idOf(req));
+  });
+  app.get(`${url}/:id/builds`, async (req, reply) => {
+    fresh(reply);
+    return found.landed(idOf(req), landedAsk.parse(req.query).before);
   });
   app.get(`${url}/groups/:id`, async (req, reply) => {
     fresh(reply);

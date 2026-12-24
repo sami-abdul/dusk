@@ -606,6 +606,8 @@ export class EnvironmentAggregator {
   untold?: (environmentId: string) => readonly InboxCard[];
   /** Called when cards changed with no news from a machine, so the inbox is sent again. */
   onChanged?: () => void;
+  /** Called when `workLists` says something else, also of an agent's own threads, which no card is about. */
+  onWork?: () => void;
   /** Called when T3 no longer waits for an answer to a question and did not say how that ended. */
   onUnclear?: (environmentId: string, threadId: string, requestId: string, itemId: string | null) => void;
   /** Files again the asks that wait for the history reader. */
@@ -658,6 +660,7 @@ export class EnvironmentAggregator {
     const prior = this.hosts.get(adapter.host.id);
     // One that is paired again counts as heard, so its work has to stay until the new connection sends its list.
     if (prior && prior.adapter !== adapter) adapter.work.goOnFrom(prior.adapter.work);
+    adapter.onWork = () => this.onWork?.();
     this.hosts.set(adapter.host.id, { adapter, threads: prior?.threads ?? new Map(), providers: prior?.providers ?? [],
       projects: prior?.projects ?? new Map(), plans: prior?.plans ?? [], settings: prior?.settings ?? null,
       plansAt: prior?.plansAt ?? 0, heardAt: prior?.heardAt ?? -Infinity, listed: prior?.listed ?? false, back: prior?.back });

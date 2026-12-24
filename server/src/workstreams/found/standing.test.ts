@@ -37,7 +37,7 @@ describe('how a workstream stands', () => {
     const now = { me: { names: ['Dana Reyes'], logins: ['danareyes'] }, people: new People(['Theo Lindqvist', 'Omar Haddad', ...namesIn(share)]), now: NOW, today };
     return { ...standingOf(share, asks, now), waits: waitsIn(share, now) };
   }
-  const ask = { card: 'card-1', ref: 'Studio:app', text: `Which of the two colours for the button do you want, the blue one from the old page or the green one that the new brand book asks for on every page?\nMore` };
+  const ask = { card: 'card-1', ref: 'Studio:app', since: null, text: `Which of the two colours for the button do you want, the blue one from the old page or the green one that the new brand book asks for on every page?\nMore` };
 
   it('needs the person first of all, with one next step', () => {
     const said = stand([['NW-1', 'Send the contract', { by: 'Dana Reyes', due: today }], ['NW-2', 'Pay the printer', { by: 'Dana Reyes', due: '2026-12-20' }]], { asks: [ask], pulls: [pull('northwind/app', 3, 'Correct the footer', true)] });

@@ -21,7 +21,7 @@ describe('what the server knows of the work', () => {
       machines: {
         threadLists: () => machines as never, workLists: () => [studio], workStamp: () => 'one',
         threadNow: (_id, one) => studio.threads.filter(({ id }) => id === one).map(({ title, projectId }) => ({ title, project: studio.projects.find(({ id }) => id === projectId) ?? null }))[0] ?? null,
-        openAsks: () => [{ environmentId: 'Studio', threadId: 'app', card: { id: 'card-1', title: 'App', summary: 'Which colour?' } as never }],
+        openAsks: () => [{ environmentId: 'Studio', threadId: 'app', card: { id: 'card-1', title: 'App', summary: 'Which colour?', askCreatedAt: '2026-12-24T08:00:00.000Z' } as never }],
       },
     });
   }
@@ -66,7 +66,7 @@ describe('what the server knows of the work', () => {
     expect(board({ rows: [], asked: { github: true } })).not.toBe(board({ rows: [], asked: { github: false } }));
     expect(board({ rows: [reviews([pull('northwind/app', 1, 'Photos')])] })).not.toBe(board());
     expect(from({ items: [{ ownerBucket: 'me', assigneeName: null, issueKey: 'NW-1' }] }).stamp()).not.toBe(from().stamp());
-    expect(from().asks()).toEqual([{ card: 'card-1', ref: 'Studio:app', text: 'Which colour?' }]);
+    expect(from().asks()).toEqual([{ card: 'card-1', ref: 'Studio:app', text: 'Which colour?', since: '2026-12-24T08:00:00.000Z' }]);
     expect(['app', 'notes', 'gone'].map((id) => from().threadNow('Studio', id))).toEqual([
       { title: 'App', place: 'repository:github.com/northwind/app' }, { title: 'Notes', place: 't3_project:Studio:b' }, null,
     ]);

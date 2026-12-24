@@ -1,7 +1,8 @@
+import { pullBuild } from '@dusk/shared/types';
 import { TRACKER_SCOPES, type TrackerScope } from '../../collectors/tracker-ownership.js';
 import type { ThreadOrigin } from '../../config.js';
 import { listContexts } from '../../contexts/service.js';
-import type { MachineWork, WorkProject, WorkRepository, WorkThread } from '../../t3-host/work-list.js';
+import type { MachineWork, WorkProject, WorkPull, WorkRepository, WorkThread } from '../../t3-host/work-list.js';
 import type { Tracker, TrackerIssue, TrackerPullRequest, WorkPlaceKind, WorkspaceDefinition } from '../../types.js';
 import type { SourceWorkstream } from '../sources.js';
 import { Groups } from './groups.js';
@@ -122,6 +123,10 @@ export interface Work {
   places: Map<string, Place>;
   tasks: Map<string, Task>;
   pulls: Map<string, Pull>;
+  /** What landed. No rule goes by it: it only follows its repository, branch, thread or task into a workstream that is there. */
+  landed: Map<string, Pull>;
+  /** The tasks that a text names by their keys, in the order of the text, for something in this place. */
+  namedIn: (text: string, place: string | null) => readonly Task[];
   /** The groups that the settings file keeps apart from all others. */
   apart: ReadonlySet<string>;
 }
@@ -137,8 +142,18 @@ export function mayHold({ places, apart }: Pick<Work, 'places' | 'apart'>, group
 
 const DONE = new Set(['completed', 'cancelled']);
 const timeOf = (at: string | null | undefined) => (at ? Date.parse(at) || 0 : 0);
-const pullId = (url: string) => url.trim().toLowerCase().replace(/(?<![/?#])[/?#]+$/, '');
+export const pullId = (url: string) => pullBuild(url.trim());
+export const newPull = (shown: TrackerPullRequest, place: string): Pull =>
+  ({ id: pullId(shown.url), place, shown, forMe: false, review: false, start: null, movedAt: 0, tasks: new Set(), threads: new Set() });
+/** A pull request as T3 knows it, in the shape of those that GitHub lists. */
+export const shownFrom = ({ number, title, url }: WorkPull, repository: string): TrackerPullRequest =>
+  ({ repository, number, title: title ?? `#${number}`, url, reviewers: [], pills: [{ kind: 'open', label: 'PR open' }] });
 export const repositoryId = (key: string) => `repository:${key.toLowerCase()}`;
+/** The thread that gave this one its task, on this machine or on another one. */
+export function overOf(environmentId: string, { from, parentThreadId, lineage }: Pick<WorkThread, 'from' | 'parentThreadId' | 'lineage'>): string | null {
+  const parent = parentThreadId ?? lineage?.parentThreadId;
+  return from ? `${from.environmentId}:${from.threadId}` : parent ? `${environmentId}:${parent}` : null;
+}
 /** The place of a T3 project: its repository, or the project itself. */
 export const projectPlace = (environmentId: string, { id, repository }: Pick<WorkProject, 'id' | 'repository'>) =>
   (repository ? repositoryId(repository.key) : `t3_project:${environmentId}:${id}`);
@@ -207,7 +222,10 @@ class Gathering {
 
   constructor(private readonly facts: WorkFacts) {
     this.groups = new Groups(facts);
-    this.work = { threads: new Map(), places: new Map(), tasks: new Map(), pulls: new Map(), apart: this.groups.apart };
+    this.work = {
+      threads: new Map(), places: new Map(), tasks: new Map(), pulls: new Map(), landed: new Map(), apart: this.groups.apart,
+      namedIn: (text, place) => this.tasksOf(keysIn(text), this.work.places.get(place ?? '')),
+    };
   }
 
   *run(): Slices<Work> {
@@ -224,9 +242,8 @@ class Gathering {
         const ref = `${environmentId}:${thread.id}`;
         lineOf(thread);
         all.push({ thread, environmentId, ref, home: homes.get(thread.projectId ?? '') ?? null });
-        const parent = thread.parentThreadId ?? thread.lineage?.parentThreadId;
-        if (thread.from) over.set(ref, `${thread.from.environmentId}:${thread.from.threadId}`);
-        else if (parent) over.set(ref, `${environmentId}:${parent}`);
+        const by = overOf(environmentId, thread);
+        if (by) over.set(ref, by);
       });
       yield;
     }
@@ -275,7 +292,7 @@ class Gathering {
 
   private pull(shown: TrackerPullRequest, at: Place, forMe = false): Pull {
     const id = pullId(shown.url);
-    const held: Pull = this.work.pulls.get(id) ?? { id, place: at.id, shown, forMe: false, review: false, start: null, movedAt: 0, tasks: new Set(), threads: new Set() };
+    const held = this.work.pulls.get(id) ?? newPull(shown, at.id);
     held.review ||= shown.pills.some(({ kind }) => kind === 'review_by_you');
     held.forMe ||= forMe || held.review;
     // GitHub's own list of what waits on the person holds open ones only, and no time.
@@ -354,13 +371,20 @@ class Gathering {
       const begins = this.keepStart(place, pulls[i].start, pulls[i].moved);
       const named = this.tasksOf(pulls[i].keys, place);
       this.serve(place, named);
-      if (!one.open && !this.work.pulls.has(pulls[i].id)) continue;
-      const held = this.pull({ repository: place.name, number: one.number, title: one.title ?? `#${one.number}`, url: one.url, reviewers: [], pills: [{ kind: 'open', label: 'PR open' }] }, place);
+      const { id, moved: pullMoved } = pulls[i];
+      const isOver = !one.open && !this.work.pulls.has(id);
+      if (isOver && !one.landedAt) continue;
+      const shown = shownFrom(one, place.name);
+      const held = isOver ? this.work.landed.get(id) ?? newPull(shown, place.id) : this.pull(shown, place);
       held.threads.add(ref);
       held.start ??= begins;
-      held.movedAt = Math.max(held.movedAt, pulls[i].moved);
-      kept.pulls.add(held.id);
+      held.movedAt = Math.max(held.movedAt, pullMoved);
       for (const task of named) held.tasks.add(task.id);
+      if (isOver) {
+        this.work.landed.set(id, held);
+        continue;
+      }
+      kept.pulls.add(held.id);
       for (const task of held.tasks) {
         kept.tasks.add(task);
         this.work.tasks.get(task)?.pulls.add(held.id);

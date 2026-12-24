@@ -1,5 +1,6 @@
+import { aboutTask, pullBuild } from '@dusk/shared/types';
 import type { FoundWorkstream, TrackerPullRequest, WorkstreamStep, WorkstreamWait } from '../../types.js';
-import { DAY, isMe, type WorkFacts } from './facts.js';
+import { DAY, isMe, type Task, type WorkFacts } from './facts.js';
 import type { People } from './people.js';
 import type { Share } from './shares.js';
 
@@ -14,6 +15,8 @@ export interface OpenAsk {
   /** The thread, as `<environmentId>:<threadId>`. */
   ref: string;
   text: string;
+  /** When it was asked. */
+  since: string | null;
 }
 
 /** Who and when it is, for all of the list. */
@@ -31,6 +34,7 @@ export type Standing = Pick<FoundWorkstream, 'standing' | 'status' | 'next' | 'w
 const MOVING_MS = 7 * DAY;
 /** The states in which a task waits for somebody, whatever a team calls them. */
 const HELD_UP = /block|wait|hold|pending|feedback|clarif|question|stuck/iu;
+export const isHeldUp = ({ open, issue }: Pick<Task, 'open' | 'issue'>) => open && HELD_UP.test(issue.stateName);
 const URGENT = ['urgent', 'high', 'normal', 'medium', 'low'];
 const STEP_CHARS = 120;
 
@@ -61,17 +65,18 @@ export function* namesIn({ tasks, pulls }: Pick<Share, 'tasks' | 'pulls'>): Gene
 export function waitsIn({ tasks, pulls }: Pick<Share, 'tasks' | 'pulls'>, { me, people, today }: Now): WorkstreamWait[] {
   const waits: WorkstreamWait[] = [];
   for (const { shown, review, movedAt } of pulls) {
-    const about = { kind: 'review' as const, text: shown.title, ref: `#${shown.number}`, since: isoOf(movedAt), url: shown.url, about: null };
+    const about = { kind: 'review' as const, text: shown.title, ref: `#${shown.number}`, since: isoOf(movedAt), url: shown.url, about: pullBuild(shown.url) };
     if (review) waits.push({ on: 'you', ...about });
     for (const on of new Set(reviewersOf(shown).filter((name) => !isMe(name, me)).map((name) => people.call(name)))) waits.push({ on, ...about });
   }
-  for (const { issue, open, mine } of tasks) {
+  for (const task of tasks) {
+    const { issue, open, mine } = task;
     // Nobody has it, so it waits on nobody.
     const [who] = issue.assigneeName?.split(', ') ?? [];
     if (!open || (!mine && !who)) continue;
-    const about = { on: mine ? 'you' : people.call(who), text: issue.title, ref: issue.issueKey, url: issue.url, about: null };
+    const about = { on: mine ? 'you' : people.call(who), text: issue.title, ref: issue.issueKey, url: issue.url, about: aboutTask(issue) };
     if (issue.dueDate && (issue.dueDate < today || (mine && issue.dueDate === today))) waits.push({ ...about, kind: issue.dueDate < today ? 'late' : 'due', since: issue.dueDate });
-    else if (!mine && HELD_UP.test(issue.stateName)) waits.push({ ...about, kind: 'answer', since: issue.updatedAt });
+    else if (!mine && isHeldUp(task)) waits.push({ ...about, kind: 'answer', since: issue.updatedAt });
   }
   const order = ({ on, kind }: WorkstreamWait) => (on === 'you' ? 0 : 10) + ['late', 'review', 'due', 'answer'].indexOf(kind);
   return waits.sort((a, b) => order(a) - order(b) || (a.since ?? '9').localeCompare(b.since ?? '9'));
@@ -115,7 +120,8 @@ function wordsOf(line: string): string {
     .replace(/(?<![\p{L}\p{N}*])\*(\S(?:[^*]*\S)?)\*(?![\p{L}\p{N}*])/gu, '$1')
     .replace(/\0(\d+)\0/gu, (_all, at: string) => code[Number(at)] ?? '');
 }
-const cut = (text: string) => {
+/** What a tool wrote, as one line without marks, and not too long. */
+export const cut = (text: string) => {
   const line = wordsOf(text.trim().split('\n')[0]);
   return line.length > STEP_CHARS ? `${line.slice(0, STEP_CHARS).replace(/\s+\S*$/u, '')}…` : line;
 };
@@ -139,11 +145,10 @@ function nextOf({ tasks, pulls }: Share, waits: readonly WorkstreamWait[], [ask]
   return task ? { text: cut(task.issue.title), url: task.issue.url } : null;
 }
 
-/** All that can be said of what is in a workstream. `asks` has the most urgent first. */
-export function standingOf(share: Share, asks: readonly OpenAsk[], at: Now): Standing {
+/** All that can be said of what is in a workstream. `asks` has the most urgent first, and `running` says how many of its threads are at work now. */
+export function standingOf(share: Share, asks: readonly OpenAsk[], at: Now, running = share.threads.filter((thread) => thread.running).length): Standing {
   const { threads, tasks, pulls } = share;
   const waits = waitsIn(share, at);
-  const running = threads.filter((thread) => thread.running).length;
   const moved = [...threads.map(({ movedAt }) => movedAt), ...pulls.map(({ movedAt }) => movedAt), ...tasks.map(({ issue }) => timeOf(issue.updatedAt))].reduce((a, b) => Math.max(a, b), 0);
   const counts = {
     // The person's own. What agents do for them is in the pull requests and in what they ask.

@@ -9,7 +9,7 @@ import type { Away, WorkSource } from '../workstreams/found/source.js';
 export const NOW = Date.parse('2026-12-24T09:00:00.000Z');
 const ago = (days: number) => new Date(NOW - days * 86_400_000).toISOString();
 
-type PullLine = [repository: string, number: number, title: string, branch?: string];
+type PullLine = [repository: string, number: number, title: string, branch?: string, more?: { source?: string | null; moved?: number }];
 interface ThreadLine {
   id?: string;
   /** `agent` or `system` for one that the person did not start. */
@@ -34,6 +34,8 @@ interface ThreadLine {
   from?: string;
   /** A schedule wrote in it, and not the person. */
   byClock?: boolean;
+  /** An agent works in it now. */
+  running?: boolean;
 }
 
 let count = 0;
@@ -45,12 +47,15 @@ export function thread(project: string, title: string, line: ThreadLine = {}): W
     id, title, projectId: project, createdBy: by, creationSource: source, branch: line.branch ?? null,
     lineage: { parentThreadId: under ?? null, relationshipToParent: under ? 'subagent' : null, rootThreadId: root },
     delegatedFrom: from ? { environmentId: from.split(':')[0], threadId: from.split(':')[1], title: '' } : undefined,
-    pullRequests: [...line.pulls ?? [], ...line.merged ?? []].map(([repository, number, name, branch], i) => ({
-      host: 'github.com', repository, number, url: `https://github.com/${repository}/pull/${number}`,
-      snapshot: { title: name, headBranch: branch ?? null, ...(i < (line.pulls?.length ?? 0) ? { state: 'open' } : { state: 'merged', mergedAt: ago(moved) }) },
+    pullRequests: [...line.pulls ?? [], ...line.merged ?? []].map(([repository, number, name, branch, more], i) => ({
+      host: 'github.com', repository, number, url: `https://github.com/${repository}/pull/${number}`, source: more?.source,
+      snapshot: {
+        title: name, headBranch: branch ?? null, ...(more?.moved === undefined ? {} : { updatedAt: ago(more.moved) }),
+        ...(i < (line.pulls?.length ?? 0) ? { state: 'open' } : { state: 'merged', mergedAt: ago(more?.moved ?? moved) }),
+      },
     })),
     issues: line.issues?.map((key) => ({ key, displayKey: key, title: key })),
-    group: line.group ? { id: line.group, name: line.group } : null, pinnedAt: line.pinned ? ago(made) : null, status: 'idle', activeRunId: null,
+    group: line.group ? { id: line.group, name: line.group } : null, pinnedAt: line.pinned ? ago(made) : null, status: line.running ? 'running' : 'idle', activeRunId: line.running ? 'run-1' : null,
     settledAt: line.settled ? ago(moved) : null, archivedAt: null, deletedAt: null,
     createdAt: ago(made), latestRunCompletedAt: ago(moved), latestUserMessageAt: ago(said),
     latestUserAuthoredMessageAt: !line.byClock && (by === 'user' || line.said !== undefined) ? ago(said) : null,
@@ -248,7 +253,7 @@ export function source(given: Partial<WorkFacts> = {}, more: Partial<WorkSource>
   let revision = 0;
   return {
     facts: () => facts(known), stamp: () => `${revision}`, away: () => away(), isRead: () => true, isThere: () => true,
-    asks: () => [], threadNow: () => null, ...more,
+    asks: () => [], threadNow: () => null, machines: () => known.machines ?? [], pull: () => null, pullStamp: () => '', ...more,
     now(news: Partial<WorkFacts>) {
       known = { ...known, ...news };
       revision++;

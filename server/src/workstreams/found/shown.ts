@@ -1,15 +1,16 @@
 import { NO_BUILDS, WORK_PLACE_KINDS, WORKSTREAM_STANDINGS } from '@dusk/shared/types';
 import type { FoundTask, FoundWorkstream, FoundWorkstreamDetail, WorkPlace } from '../../types.js';
+import type { Builds } from './builds.js';
 import { placeKey } from './kept.js';
 import type { FoundList, Listed, ListedWorkstream } from './look.js';
-import { picks, type PlaceShare, type Share } from './shares.js';
+import { nothing, picks, type PlaceShare, type Share } from './shares.js';
 import { standingOf, waitsIn, type Now, type OpenAsk } from './standing.js';
 
 /** What the page shows of the list: how each row stands now, where it lives and what is in it. */
 
 type Detail = Pick<FoundWorkstreamDetail, 'waits' | 'tasks' | 'pullRequests'>;
 const HOUR = 3_600_000;
-const NOTHING: Share = { threads: [], tasks: [], pulls: [] };
+const NOTHING = nothing();
 /** A row that an earlier version put away has neither of them. */
 const UNTOLD = { progress: null, stages: NO_BUILDS } satisfies Partial<FoundWorkstream>;
 
@@ -44,29 +45,34 @@ function unread(asks: readonly OpenAsk[], now: Now): Omit<FoundWorkstream, 'id' 
   return { about: null, places: [], ...UNTOLD, ...standing, status: asks.length ? status : null };
 }
 
-/** Every news of a machine asks for the whole list, and a row only changes with a look, with its asks or with the hour. */
+/** Every news of a machine asks for the whole list, and a row only changes with a look, its asks, its builds or the hour. */
 const known = new WeakMap<Listed, { at: string; shown: FoundWorkstream }>();
 
-function showRow(row: Listed, list: FoundList | null, rows: readonly Listed[], asks: readonly OpenAsk[], now: Now): FoundWorkstream {
-  const { one, share } = row;
+/** Nobody knows after a start whether an agent is still at work. */
+const atRest = ({ running, idle, ...stages }: FoundWorkstream['stages']): FoundWorkstream['stages'] => ({ ...stages, running: 0, idle: idle + running });
+
+function showRow(row: Listed, list: FoundList | null, rows: readonly Listed[], builds: Builds | null, asks: readonly OpenAsk[], now: Now): FoundWorkstream {
+  const { one } = row;
   const said = { id: one.id, groupId: one.group, name: one.name, namedBy: one.namedBy, context: one.context, pinned: one.pinned, backSince: one.backSince };
+  const here = builds?.of(row);
   // Until the first look after a start it is as it was last on the screen.
-  if (!share) return { ...UNTOLD, ...(one.shown ?? unread(asks, now)), ...said };
-  const at = JSON.stringify([now.today, Math.floor(now.now / HOUR), asks]);
+  if (!here) return { ...UNTOLD, ...(one.shown ?? unread(asks, now)), ...said, stages: atRest(one.shown?.stages ?? NO_BUILDS) };
+  const { share, running, stages } = here;
+  const at = JSON.stringify([now.today, Math.floor(now.now / HOUR), asks, running, stages, share.pulls.map(({ id }) => id)]);
   const before = known.get(row);
   if (before?.at === at) return before.shown;
-  const shown: FoundWorkstream = { ...said, about: null, ...UNTOLD, ...standingOf(share, asks, now), places: placesOf(row, list, rows) };
+  const shown: FoundWorkstream = { ...said, about: null, progress: null, stages, ...standingOf(share, asks, now, running), places: placesOf(row, list, rows) };
   known.set(row, { at, shown });
   return shown;
 }
 
 /** All rows of the list, in the order to show them within their group. */
-export const showRows = (rows: readonly Listed[], list: FoundList | null, asks: readonly OpenAsk[], now: Now): FoundWorkstream[] =>
-  rows.map((row) => showRow(row, list, rows, asksOf(row, asks), now)).sort((a, b) => Number(b.pinned) - Number(a.pinned)
+export const showRows = (rows: readonly Listed[], list: FoundList | null, builds: Builds | null, asks: readonly OpenAsk[], now: Now): FoundWorkstream[] =>
+  rows.map((row) => showRow(row, list, rows, builds, asksOf(row, asks), now)).sort((a, b) => Number(b.pinned) - Number(a.pinned)
     || WORKSTREAM_STANDINGS.indexOf(a.standing) - WORKSTREAM_STANDINGS.indexOf(b.standing)
     || (b.movedAt ?? '').slice(0, 10).localeCompare((a.movedAt ?? '').slice(0, 10)) || a.name.localeCompare(b.name));
 
-const isOpen = ({ tasks, pulls }: Share): Share => ({ threads: [], tasks: tasks.filter(({ open }) => open), pulls });
+const isOpen = ({ tasks, pulls }: Share): Share => ({ ...nothing(), tasks: tasks.filter(({ open }) => open), pulls });
 /** What stands under a group and in none of its workstreams, as far as it is open. */
 export const looseOf = (list: FoundList | null, group: string): Share => isOpen(list?.loose.get(group) ?? NOTHING);
 
