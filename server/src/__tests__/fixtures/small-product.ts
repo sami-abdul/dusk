@@ -91,6 +91,9 @@ export interface Outcome {
   out: string;
 }
 
+/** A command of the copy in a folder of a test, as the product prints it for any terminal. */
+export const line = (folder: string, words: string): string => words.replace(/^\S+/, (name) => `sh "${folder}/scripts/${name}"`);
+
 export class SmallProduct {
   readonly dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'small-product-')));
   readonly home = path.join(this.dir, 'home');
