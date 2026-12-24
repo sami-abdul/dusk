@@ -30,6 +30,7 @@ export const askItemSchema = z.object({
   oneOfSeveral: z.boolean(),
   about: z.string(),
   quote: z.string(),
+  reworded: z.literal(true).optional(),
   nth: z.number().int().positive().optional(),
   open: z.boolean(),
   answers: z.array(offeredAnswerSchema),

@@ -105,6 +105,8 @@ export interface AskItem {
   about: string;
   /** The words of the message it was read from. */
   quote: string;
+  /** `ask` shares no word with `quote`, so a page shows `quote` beside it: a plan can speak of another matter than its place. */
+  reworded?: true;
   /** Which one it is of those with the same words, from 1 on, so that no two items of a card have the same `itemPrefix`. */
   nth?: number;
   /** It wants words or a value, which no button can give, also beside something to do: "Press it and tell me if it is any good." */

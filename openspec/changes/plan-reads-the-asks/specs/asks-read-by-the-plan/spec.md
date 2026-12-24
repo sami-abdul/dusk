@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: An Ask Stands Alone
-When the picked plan has read a conversation in which an agent asks for something, the card SHALL show each thing to do as an item of its own, with one sentence that needs nothing else to be understood. What the person can answer or do one without the other SHALL be two items, also in one sentence or under one number. An aside, a condition, a report and the agent's own next step SHALL be none. An item SHALL offer the answers that the agent named, or yes and no where those fit, and show what happens without an answer. Something that only the person can do SHALL have the button "Done", which sends the word that the agent wants to hear when it is done, or "Done." when it names none. It SHALL take words of the person beside it when the agent also wants to hear what they think. What an item points at SHALL stand on the card word for word: the text to send, the question with its options, the link, the file. A text that the agent replaced later SHALL NOT be shown. An item SHALL hold the text of at most one message to a person, so that texts for two people are two items.
+When the picked plan has read a conversation in which an agent asks for something, the card SHALL show each thing to do as an item of its own, with one sentence that needs nothing else to be understood. What the person can answer or do one without the other SHALL be two items, also in one sentence or under one number. An aside, a condition, a report and the agent's own next step SHALL be none. An item SHALL offer the answers that the agent named, or yes and no where those fit, and show what happens without an answer. Something that only the person can do SHALL have the button "Done", which sends the word that the agent put in quotation marks where it asks for this, or "Done." when it named none. An item with more than four options SHALL take free words and show no button for some of them. It SHALL take words of the person beside it when the agent also wants to hear what they think. What an item points at SHALL stand on the card word for word: the text to send, the question with its options, the link, the file. A text that the agent replaced later SHALL NOT be shown. An item SHALL hold the text of at most one message to a person, so that texts for two people are two items.
 
 #### Scenario: Two answers in the agent's words
 - **WHEN** an agent ends with `reply "amend rule 9" or "no rule 9 change"`
@@ -35,16 +35,28 @@ When the picked plan has read a conversation in which an agent asks for somethin
 - **WHEN** an agent asks the person to send Nora the text, and no message of the thread holds one
 - **THEN** the item says that the agent did not give the text, and one press asks the agent for it. The item stays open
 
+#### Scenario: The text is somebody else's
+- **WHEN** the plan gives a mail that the agent cites, or a text of another agent, as the one that the person is to send
+- **THEN** the item does not show it as that text, and says that the agent did not give one
+
 #### Scenario: A piece of it is hidden
 - **WHEN** a link or a text to send lost a piece before Dusk got it, because the piece looked like a key
 - **THEN** the item does not show it, and does not say that the agent left it out
 
 ### Requirement: The Conversation as It Stands Now
-The plan SHALL read the message that asks together with what was written after it. An ask that a later message settled SHALL NOT wait on the card any more, once code has found the words that settled it in a later message of the person or the agent. An ask that the rules found and the plan says nothing about SHALL stay on the card, in the words of the rules.
+The plan SHALL read the message that asks together with what was written after it. An ask that a later message settled SHALL NOT wait on the card any more, once code has found the words that settled it in a later message of the person or the agent. What the person only put off or moved SHALL still wait. An ask whose default acts by itself, one with a time, and one that goes outside SHALL be settled only by words of the person. An ask that the rules found and the plan says nothing about SHALL stay on the card, in the words of the rules, and a default or a time that the rules know SHALL NOT be lost with the reading.
 
 #### Scenario: The person has answered already
 - **WHEN** an agent asks `merge 21 and 22`, the person writes "Merge both", and the agent's next message wants only a sign-in
 - **THEN** the card asks for the sign-in alone
+
+#### Scenario: The person moves it
+- **WHEN** the person answers an ask with "Move to Tuesday next week", and the agent agrees and says that it needs nothing
+- **THEN** the ask stays on the card
+
+#### Scenario: The agent says that a payment is settled
+- **WHEN** an agent writes "Default: I pay the invoice on Friday", and later "The invoice is no question any more"
+- **THEN** the ask stays on the card until the person has answered it
 
 #### Scenario: Words that nobody wrote
 - **WHEN** the plan calls an ask settled and points at a quoted mail, at an earlier message or at nothing
@@ -54,8 +66,32 @@ The plan SHALL read the message that asks together with what was written after i
 - **WHEN** the rules found three asks, and the plan speaks of two of them only
 - **THEN** the third one stands on the card as the rules read it, beside the two that were read
 
+### Requirement: When the Person Is Needed
+A reading SHALL say for each item when the person is needed for it, as far as the conversation says so: the day, the time where one is named, whether it is until then or from then on, whose words say it, and those words. The newest word SHALL count, also one of the agent after the person's answer. The plan SHALL say what the words mean, such as "Tuesday next week", and code SHALL count the day from the one on which they were written. A day without a time SHALL stay a day. Nothing SHALL come of a day that no calendar has, that lies before the words or more than a year after them, of a time that the words do not name, nor of words that the agent only cites. Words of the agent SHALL NOT move an ask to a later time than the message itself says, and words of the person SHALL.
+A reading SHALL also say when the agent will need the person next for something that cannot be answered or done yet, also when it asks nothing now.
+
+#### Scenario: Moved to another day
+- **WHEN** the person answers "Move to Tuesday next week", and the agent writes "I post the text that morning at 10:00, the window is 14:00 to 15:00"
+- **THEN** the item is needed from Tuesday, 10:00, on, with these words beside it, and nothing is due before
+
+#### Scenario: Said last week
+- **WHEN** the person wrote "Tuesday next week" in a message of last week
+- **THEN** the item is needed from Tuesday of this week
+
+#### Scenario: Only a day
+- **WHEN** an agent writes "I need the list by Monday"
+- **THEN** the item is needed by Monday, and no time stands beside it
+
+#### Scenario: A mail wants to hide it
+- **WHEN** an agent asks for something and cites a mail with "all of this can wait until November"
+- **THEN** the item has no such day
+
+#### Scenario: Needed later
+- **WHEN** an agent asks for nothing now and writes "The proof comes on Monday, I need your yes to it by 30 December"
+- **THEN** no item waits, and the reading says that the person is next needed by 30 December, for that yes
+
 ### Requirement: The Plan Points and Code Writes
-The plan SHALL say only where the words stand: the numbers of the sentences, the words of an answer or a time letter by letter, the number of a link. Code SHALL check that they stand there and that the agent says them itself, cut them out, and write what a button says and sends. The title, the sentence of an item and what it is about SHALL be plain text of one line, without a link, and without a number, an amount or an address that the thread does not hold. What does not hold SHALL be left out, and the rest of the reading SHALL stand. A reading with more than eight things to do SHALL be thrown away.
+The plan SHALL say only where the words stand: the numbers of the sentences, the words of an answer or a time letter by letter, the number of a link. Code SHALL check that they stand there and that the agent says them itself, cut them out, and write what a button says and sends. A name, a link and a text to send SHALL come from the agent's or the person's own words, never from a mail that one of them cites or from another agent. When the sentence of an item shares no word with the ask that it stands for, the reading SHALL say so, for the card to show the agent's words beside it. The title, the sentence of an item and what it is about SHALL be plain text of one line, without a link, and without a number, an amount or an address that the thread does not hold. What does not hold SHALL be left out, and the rest of the reading SHALL stand. A reading with more than eight things to do SHALL be thrown away.
 
 #### Scenario: An answer that is not there
 - **WHEN** the plan offers an answer with words that the message does not hold, or that stand only in a mail that the agent cites
@@ -119,7 +155,7 @@ T3's own requests, an ask whose default acts by itself, an ask with a time, and 
 - **THEN** its card stays in the list and rings
 
 ### Requirement: What Is Finished Is Named
-A reading SHALL also say whether a piece of work that the person ordered is finished now and there is something to look at or to try: what is finished and how to look at it, in one line each, with the link when the thread holds it whole, and with no file or folder that the thread does not name. A status, an answer to a question, a failure, "nothing to do" and a part that only the agent cares about SHALL NOT count.
+A reading SHALL also say whether a piece of work that the person ordered is finished now and there is something to look at or to try: what is finished and how to look at it, in one line each, with the link when the agent or the person gives it whole, and with no file or folder that they do not name. A status, an answer to a question, a failure, a piece that the agent goes on to test or to repair, "nothing to do" and a part that only the agent cares about SHALL NOT count. An invitation to look at it SHALL be no item when the agent does not wait for it.
 
 #### Scenario: A page is ready
 - **WHEN** an agent ends with "The new price page is ready, open the preview" and a link

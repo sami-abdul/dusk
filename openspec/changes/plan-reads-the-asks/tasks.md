@@ -16,6 +16,8 @@
 - [x] 3.5 A thing to do has the button "Done", which sends the word that the agent wants to hear, two matters in one sentence come apart, and what lost a piece is not shown
 - [x] 3.6 The second press goes by what the plan says that an answer sets off
 - [x] 3.7 What is finished, and how to look at it
+- [x] 3.8 When the person is needed for an item, and when next, counted by code from the day of the words
+- [x] 3.9 No text to send, name, link, day or settling word from somebody else's words, and only the person settles what acts by itself, has a time or goes outside
 
 ## 4. When it is read
 

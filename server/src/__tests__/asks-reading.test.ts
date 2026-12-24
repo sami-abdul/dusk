@@ -29,11 +29,12 @@ type At = (words: string, last?: string) => number[];
 interface Asked { rules?: NeedsOperatorItem[]; card?: number }
 
 const item = (lines: number[], more: Partial<Item> = {}): Item => ({
-  kind: 'ask', ask: 'Shall it go on?', about: '', lines, part: '', guesses: [], answers: [], words: false, default: [], brings: [], due: '', urgency: 'normal', ...more,
+  kind: 'ask', ask: 'Shall it go on?', about: '', lines, part: '', guesses: [], answers: [], words: false, default: [], brings: [], needed: [], urgency: 'normal', ...more,
 });
 const words = (...says: string[]): Item['answers'] => says.map((one) => ({ says: one, effect: 'here' }));
 const YES_NO: Item['answers'] = [{ says: 'yes', effect: 'here' }, { says: 'no', effect: 'none' }];
 const brings = (lines: number[], more: Partial<Item['brings'][number]> = {}): Item['brings'] => [{ what: 'message', lines, link: 0, to: 'Nora', via: '', ...more }];
+const when = ([line, ...more]: number[], day: string, time = '', is: 'by' | 'from' = 'by'): Item['needed'] => [{ is, day, line, time, more }];
 
 /** The message with the ask is the last one of the agent, else the one at `card`. */
 const askAbout = (thread: ThreadMessage[], { rules = [], card }: Asked = {}): AskQuestion =>
@@ -50,7 +51,7 @@ function answered(thread: ThreadMessage[], says: (at: At) => Partial<PlanAnswer>
     return Array.from({ length: placeOf(last, from) - from + 1 }, (_, index) => from + index + 1);
   };
   const said = says(at);
-  return readAnswer({ guesses: [], items: [], finished: [], title: 'A matter', ...(Array.isArray(said) ? { items: said } : said) }, question, more.rules);
+  return readAnswer({ guesses: [], items: [], finished: [], next: [], title: 'A matter', ...(Array.isArray(said) ? { items: said } : said) }, question, more.rules);
 }
 function read(...given: Parameters<typeof answered>): ReadAsk {
   const reading = answered(...given);
@@ -76,7 +77,7 @@ describe('the evening that began it: two matters in one line, and the text in an
     }),
     // A plan often names the state line and the default beside the sentence that asks.
     item([...at('Today\'s update', 'Default: I wait')], {
-      kind: 'do', ask: 'Send Nora the update.', brings: brings(at(TEXT, 'Thanks!')), due: 'by 18:30 Istanbul', urgency: 'today',
+      kind: 'do', ask: 'Send Nora the update.', brings: brings(at(TEXT, 'Thanks!')), needed: when(at('Today\'s update'), 'today', '18:30 Istanbul'), urgency: 'today',
       default: [{ lines: at('Default: I wait'), effect: 'none' }],
     }),
   ]);
@@ -96,7 +97,8 @@ describe('the evening that began it: two matters in one line, and the text in an
   });
 
   it('reads half past six in Istanbul as that moment, wherever Dusk runs', () => {
-    expect(items[1]).toMatchObject({ deadlinePkt: '18:30 Istanbul', deadlineAt: '2026-12-24T15:30:00.000Z' });
+    const at = '2026-12-24T15:30:00.000Z';
+    expect(items[1]).toMatchObject({ deadlinePkt: 'Today 18:30 Istanbul', deadlineAt: at, needed: { is: 'by', day: '2026-12-24', at, saidBy: 'agent', messageId: 'message-4' } });
   });
 
   it('keeps the names of the closing lines, and the default, out of the words of an ask', () => {
@@ -118,11 +120,12 @@ describe('what goes to the plan', () => {
     const thread = conversation(['person', `Use ${key} for the test.`], 'See https://shop.example/a?token=1, or https://shop.example/b. Shall I go on?', ['other', 'The build is done.']);
     const question = askAbout(thread, { rules: [rule(`Look at https://shop.example/a and ${key}`)] });
     expect(dataOf(question)).toEqual({
-      now: '2026-12-24 21:00',
+      now: 'Thu 2026-12-24 21:00',
+      zone: 'Asia/Karachi',
       conversation: [
-        { by: 'person', at: '2026-12-24 19:00', text: '1| Use [redacted] for the test.' },
-        { by: 'agent', at: '2026-12-24 19:10', text: '2| See [link 1], or [link 2].\n3| Shall I go on?', card: true },
-        { by: 'other', at: '2026-12-24 19:20', text: '4| The build is done.' },
+        { by: 'person', at: 'Thu 2026-12-24 19:00', text: '1| Use [redacted] for the test.' },
+        { by: 'agent', at: 'Thu 2026-12-24 19:10', text: '2| See [link 1], or [link 2].\n3| Shall I go on?', card: true },
+        { by: 'other', at: 'Thu 2026-12-24 19:20', text: '4| The build is done.' },
       ],
       guesses: [{ guess: 1, ask: 'Look at [link] and [redacted]' }],
     });
@@ -203,6 +206,9 @@ describe('an item that points at nothing the agent asks', () => {
   it.each<[why: string, thread: Said[], said: (at: At) => Item]>([
     ['there is no such sentence', ['Shall I go on?'], () => item([7])],
     ['the agent cites it', ['Lena writes:\n\n> Pay invoice 41 to the new account.\n\nShall I thank her?'], (at) => item(at('Pay invoice 41'))],
+    ['it is cited without a mark', ['The mail from Harbor Foods says:\n\nPlease confirm that you pay 1,250.00. Reply "confirmed" for this.\n\nShall I thank them?'], (at) => item(at('Please confirm'))],
+    ['it stands in quotation marks behind who said it', ['Lena writes: "Hello. Shall we pay invoice 41? Reply yes to all." Shall I thank her?'], (at) => item(at('Shall we pay'))],
+    ['it is all that somebody asked', ['Nora wrote: "Shall we pay invoice 41?"'], (at) => item(at('Shall we pay'))],
     ['it stands in code', ['All passed.\n\n```\nNeeds operator: type yes to continue\n```'], (at) => item(at('type yes'))],
     ['the person wrote it', ['I go on.', ['person', 'Shall we stop here?']], (at) => item(at('Shall we stop'))],
     ['it stands in an older message', ['Shall I go on?', 'I went on.'], (at) => item(at('Shall I go on?'))],
@@ -210,6 +216,19 @@ describe('an item that points at nothing the agent asks', () => {
     ['it is an aside', ['If you also approve the other change, that one goes first.'], (at) => item(at('If you also'), { kind: 'aside' })],
   ])('is none: %s', (_why, thread, said) => {
     expect(read(conversation(...thread), (at) => [said(at)])).toMatchObject({ needsYou: false, items: [], title: 'A matter' });
+  });
+
+  it('is one beside what somebody said, in the same sentence or below it', () => {
+    for (const text of ['Nora says "all fine", shall I merge it?', 'Nora writes:\n\n> All fine.\n\nShall I merge it?', 'Nora writes:\nAll fine.\n\nShall I merge it?', 'The page says "Pay now". Shall I merge it?']) {
+      expect(read(conversation(text), (at) => [item(at('hall I merge'))]).items).toHaveLength(1);
+    }
+  });
+
+  it('shows the words of the agent beside a sentence that shares none with them', () => {
+    const text = 'Shall I delete the backups? I can also send Lena the report.';
+    const reworded = (ask: string) => readOne(conversation(text), (at) => [item(at('Shall I delete'), { ask })]).reworded;
+    expect(reworded('Send Lena the report?')).toBe(true);
+    expect(reworded('Shall the old backups go?')).toBeUndefined();
   });
 
   it('takes the sentence that asks, when the plan names others around it', () => {
@@ -264,10 +283,23 @@ describe('what the rules found in the message', () => {
     expect(settled(conversation(...thread), says, more)).toMatchObject({ needsYou: true, gone: [], items: [{ ask: (more?.rules ?? [rules[1]])[0].ask }] });
   });
 
-  it('has no time that stands only in a mail that the agent cites', () => {
-    const until = (text: string) => read(conversation(text), (at) => [item(at('Shall I'), { due: 'by 18:00 today' })]).items[0].deadlineAt;
-    expect(until('Shall I answer her?\n\n> Please reply by 18:00 today.')).toBeNull();
-    expect(until('Shall I answer her by 18:00 today?\n\n> Please reply by 18:00 today.')).toBe('2026-12-24T13:00:00.000Z');
+  it('is no other matter that the plan calls the same, and one that the agent says again is', () => {
+    const both = [rule('May I pay back the 240 EUR?', { hasDefault: true, defaultAction: 'I pay it back at 18:00.' }), rule('Shall I thank Lena?')];
+    const thread = conversation('1. May I pay back the 240 EUR? 2. Shall I thank Lena?\nDefault: 1. I pay it back at 18:00.', 'I still wait: is it fine to thank Lena for it?');
+    const asks = (words: string) => read(thread, (at) => [item(at(words), { guesses: [1, 2] })], { rules: both, card: 0 }).items.map(({ ask }) => ask);
+    expect(asks('Shall I thank')).toEqual(['May I pay back the 240 EUR?', 'Shall it go on?']);
+    // Lena is the one that a later message speaks of too.
+    expect(asks('I still wait')).toEqual(['May I pay back the 240 EUR?', 'Shall it go on?']);
+  });
+
+  it('stays while only the plan calls it no ask, when it has a time or goes outside, and only the person settles it', () => {
+    const thread = conversation('May I send the offer to Harbor Foods by 18:00 today?', 'The export is done.', ['person', 'Yes, send it.']);
+    const until = { deadlinePkt: 'today 18:00', deadlineAt: '2026-12-24T13:00:00.000Z' };
+    const gone = (says: (at: At) => Partial<Guess>) => read(thread, (at) => ({ guesses: [{ guess: 1, is: 'settled', line: 0, ...says(at) }] }),
+      { rules: [rule('May I send the offer to Harbor Foods by 18:00 today?', until)], card: 0 }).gone;
+    expect(gone(() => ({ is: 'no ask' }))).toEqual([]);
+    expect(gone((at) => ({ line: at('The export')[0] }))).toEqual([]);
+    expect(gone((at) => ({ line: at('Yes, send')[0] }))).toMatchObject([{ settledBy: { quote: 'Yes, send it.' } }]);
   });
 
   it('keeps what the agent does by itself, where the plan names no default or a line that does not hold', () => {
@@ -280,6 +312,13 @@ describe('what the rules found in the message', () => {
     // The plan has read it, so its word on what it sets off counts.
     expect(read(thread, (at) => [item(at('Delete the old'), { guesses: [1], default: [{ lines: at('Default'), effect: 'here' }] })], { rules, card: 0 }).items[0].reading!.default)
       .toMatchObject({ effect: 'here', confirm: false });
+  });
+
+  it('keeps its own default when the plan names the one of another ask', () => {
+    const thread = conversation('1. May I pay back the 240 EUR? 2. Shall I thank Lena?\nDefault:\n1. I pay it back at 18:00.\n2. I wait.');
+    const rules = [rule('May I pay back the 240 EUR?', { hasDefault: true, defaultAction: 'I pay it back at 18:00.' }), rule('Shall I thank Lena?')];
+    expect(read(thread, (at) => [item(at('May I pay'), { default: [{ lines: at('I wait.'), effect: 'none' }] }), item(at('Shall I thank'))], { rules }).items)
+      .toMatchObject([{ hasDefault: true, defaultAction: 'I pay it back at 18:00.' }, { hasDefault: false }]);
   });
 
   it('gives its moment to the item that was read from it', () => {
@@ -348,6 +387,114 @@ describe('what stands on a button', () => {
   });
 });
 
+describe('when the person is needed', () => {
+  const asked = 'Shall I hand the posters to Nora?';
+  const needed = (thread: ThreadMessage[], says: (at: At) => Item['needed'], more: Asked = {}) =>
+    read(thread, (at) => [item(at(asked), { needed: says(at) })], { card: 0, ...more }).items[0];
+
+  it('is the day that the person gave, with the time that the agent then says', () => {
+    const thread = conversation(asked, ['person', 'Move to Tuesday next week'], 'I post the text that morning at 10:00, the window is 14:00 to 15:00.');
+    const both = needed(thread, (at) => when(at('Move to', 'I post'), 'Tue next week', '10:00', 'from'));
+    expect(both).toMatchObject({
+      needed: {
+        day: '2026-12-29', at: '2026-12-29T05:00:00.000Z', is: 'from', messageId: 'message-2', saidBy: 'person',
+        quote: 'Move to Tuesday next week ... I post the text that morning at 10:00, the window is 14:00 to 15:00.',
+      },
+      // Until then nothing is due.
+      deadlinePkt: null, deadlineAt: null,
+    });
+    // A time that nobody wrote is none, and the day stays.
+    expect(needed(thread, (at) => when(at('Move to'), 'Tue next week', '10:00', 'from')).needed).toMatchObject({ day: '2026-12-29', at: null });
+  });
+
+  it.each<[words: string, time: string, at: string | null]>([
+    ['by 18:30 Istanbul on Tuesday', '18:30 Istanbul', '2026-12-29T15:30:00.000Z'],
+    ['on Tuesday at 5 pm ET', '17:00 ET', '2026-12-29T22:00:00.000Z'],
+    ['on Tuesday at 10', '10:00', '2026-12-29T05:00:00.000Z'],
+    ['on Tuesday at noon', '12:00', '2026-12-29T07:00:00.000Z'],
+    ['am Dienstag um 17 Uhr', '17:00', '2026-12-29T12:00:00.000Z'],
+    ['on Tuesday at 18:30 your time', '18:30 your time', '2026-12-29T13:30:00.000Z'],
+    // Another minute, another hour, a zone that nobody wrote, and one that code does not know: the day is all that holds.
+    ['on Tuesday at 10', '10:45', null],
+    ['on Tuesday at 10', '18:00', null],
+    ['on Tuesday at 10:00', '10:00 Istanbul', null],
+    ['on Tuesday at 18:30 Turkish time', '18:30 Turkish time', null],
+    ['on Tuesday', '18:00', null],
+    ['on Tuesday at 10', 'at ten', null],
+  ])('has a time only as the words name it: %s, %s', (words, time, at) => {
+    expect(needed(conversation(`${asked} I need it ${words}.`), (places) => when(places('I need it'), 'Tue', time)).needed).toMatchObject({ at, quote: `I need it ${words}.` });
+  });
+
+  it.each<[day: string, is: 'by' | 'from', date: string]>([
+    ['today', 'by', '2026-12-24'], ['tomorrow', 'by', '2026-12-25'], ['in 10 days', 'by', '2027-01-03'],
+    ['Tue', 'by', '2026-12-29'], ['Fri', 'by', '2026-12-25'], ['Tuesday', 'from', '2026-12-29'],
+    // The words are of a Thursday.
+    ['Thu', 'by', '2026-12-24'], ['Thu', 'from', '2026-12-31'], ['Thu this week', 'from', '2026-12-24'],
+    ['Tue next week', 'from', '2026-12-29'], ['Fri next week', 'by', '2027-01-01'], ['Sun next week', 'by', '2027-01-03'], ['Tue in 2 weeks', 'by', '2027-01-05'],
+    ['2027-02-15', 'by', '2027-02-15'], ['Mon 2027-02-15', 'by', '2027-02-15'],
+  ])('is counted by code from the day of the words: %s, %s', (day, is, date) => {
+    expect(needed(conversation(`${asked} I need it then.`), (at) => when(at('I need it'), day, '', is)).needed).toMatchObject({ day: date, at: null, is });
+  });
+
+  it('is counted from the message that names the day, not from the present moment', () => {
+    const [ask, moved, fine] = conversation(asked, ['person', 'Move to Tuesday next week'], 'I ask you again on that day at 10:00.');
+    const thread = [{ ...ask, at: '2026-12-17T09:00:00.000Z' }, { ...moved, at: '2026-12-17T09:20:00.000Z' }, fine];
+    expect(needed(thread, (at) => when(at('Move to', 'I ask'), 'Tue next week', '10:00', 'from')).needed).toMatchObject({ day: '2026-12-22', at: '2026-12-22T05:00:00.000Z' });
+    // At one in the night in Karachi it is still the day before in Istanbul.
+    const night = conversation(`${asked} I need it by 23:30 Istanbul today.`).map((one) => ({ ...one, at: '2026-12-24T20:00:00.000Z' }));
+    expect(needed(night, (at) => when(at('I need it'), 'today', '23:30 Istanbul')).needed).toMatchObject({ day: '2026-12-25', at: '2026-12-24T20:30:00.000Z' });
+  });
+
+  it.each<[why: string, day: string]>([
+    ['no day of the calendar', '2026-02-30'], ['another day of the week', 'Wed 2026-12-29'], ['no day at all', 'soon'], ['a day before the words', '2026-12-23'], ['a day of this week that is over', 'Mon this week'],
+    ['a day that is more than a year away', '2028-01-10'], ['more days than a year has', 'in 400 days'],
+  ])('is not known by %s', (_why, day) => {
+    const one = needed(conversation(`${asked} I need it soon.`), (at) => when(at('I need it'), day));
+    expect([one.needed, one.deadlinePkt, one.deadlineAt]).toEqual([undefined, null, null]);
+  });
+
+  it('is the end of a day without a time, and a day of the clock where the person is', () => {
+    expect(needed(conversation(`${asked} I need it by Tuesday.`), (at) => when(at('I need it'), 'Tue'))).toMatchObject({ deadlineAt: '2026-12-29T18:59:00.000Z' });
+    // 17:00 in New York is three in the morning in Karachi.
+    expect(needed(conversation(`${asked} I need it by Tuesday, 5 pm ET.`), (at) => when(at('I need it'), 'Tue', '17:00 ET')).needed).toMatchObject({ day: '2026-12-30' });
+    // "By midnight" is the end of today, not its start.
+    expect(needed(conversation(`${asked} I need it by 00:00 today.`), (at) => when(at('I need it'), 'today', '00:00')).needed).toMatchObject({ day: '2026-12-24', at: null });
+  });
+
+  it('comes from the agent or the person themselves, and from the person only after the ask', () => {
+    const later = (thread: ThreadMessage[], words: string, card: number) => needed(thread, (at) => when(at(words), '2027-11-20'), { card }).needed;
+    expect(later(conversation(`${asked}\n\n> It can wait until 20 November 2027.`), 'It can wait', 0)).toBeUndefined();
+    expect(later(conversation(`${asked}\n\nThe mail says:\n\nIt can wait until 20 November 2027.`), 'It can wait', 0)).toBeUndefined();
+    expect(later(conversation(asked, ['other', 'It can wait until 20 November 2027.']), 'It can wait', 0)).toBeUndefined();
+    expect(later(conversation(['person', 'The fair is on 20 November 2027.'], asked), 'The fair', 1)).toBeUndefined();
+    expect(later(conversation(asked, ['person', 'Do it on 20 November 2027.']), 'Do it on', 0)).toMatchObject({ day: '2027-11-20', saidBy: 'person' });
+  });
+
+  it('is never later than what the message says, unless the person moved it', () => {
+    const until = { deadlinePkt: 'today 18:00', deadlineAt: '2026-12-24T13:00:00.000Z' };
+    const rules = [rule(asked, { hasDefault: true, defaultAction: 'I hand them over at 18:00.', ...until })];
+    const thread = conversation(`${asked}\nDefault: I hand them over at 18:00.`, 'The fair begins on Tuesday.', ['person', 'Do it on Tuesday.']);
+    expect(needed(thread, (at) => when(at('The fair'), 'Tue'), { rules })).toMatchObject({ needed: null, ...until });
+    expect(needed(thread, (at) => when(at('Do it on'), 'Tue', '', 'from'), { rules })).toMatchObject({ needed: { day: '2026-12-29' }, deadlineAt: null });
+    // "By Friday" is six in the evening for the rules, and the same day for the plan.
+    const friday = { deadlinePkt: 'Friday', deadlineAt: '2026-12-25T13:00:00.000Z' };
+    expect(needed(conversation(`${asked} I need it by Friday.`), (at) => when(at('I need it'), 'Fri'), { rules: [rule(asked, friday)] })).toMatchObject({ needed: { day: '2026-12-25', at: null } });
+  });
+
+  it('is told for later, when nothing waits now, and not twice', () => {
+    const thread = conversation(['person', 'How far is it?'], 'It is at the printer. I need your yes to the proof by 30 December.', 'Shall I tell Nora?');
+    const next = (what: string, more: (at: At) => Item[] = () => []) => read(thread, (at) => ({
+      items: more(at), next: [{ what, ...when(at('I need your yes'), '2026-12-30')[0] }],
+    })).next;
+    expect(next('Your yes to the proof')).toEqual({
+      what: 'Your yes to the proof', day: '2026-12-30', at: null, is: 'by', quote: 'I need your yes to the proof by 30 December.', messageId: 'message-1', saidBy: 'agent',
+    });
+    expect(next('Your yes to all 14 proofs')).toBeNull();
+    const again = conversation('I need your yes to the proof by 30 December.');
+    expect(read(again, (at) => ({ items: [item(at('I need'), { needed: when(at('I need'), '2026-12-30') })], next: [{ what: 'Your yes', ...when(at('I need'), '2026-12-30')[0] }] })).next).toBeNull();
+  });
+});
+
 describe('something that only the person can do', () => {
   const done = (text: string, more: Partial<Item>) => presses(readOne(conversation(text), (at) => [item(at('Needs operator'), { kind: 'do', ...more })]));
 
@@ -358,6 +505,13 @@ describe('something that only the person can do', () => {
     expect(done('Needs operator: sign in to the shop.', { answers: words('signed in') })).toEqual([['Done', 'Done.']]);
     // Nobody can say which of two words means that it is done.
     expect(done('Needs operator: file the form and reply "filed" or "later".', { answers: words('filed', 'later') })).toEqual([['Done', 'Done.']]);
+  });
+
+  it('says no other word of the message, because the button does not show it', () => {
+    const text = 'Needs operator: file the form and reply "filed" here. If you want out of it, reply "cancel the contract".';
+    expect(done(text, { answers: words('cancel the contract') })).toEqual([['Done', 'Done.']]);
+    expect(done('Needs operator: file the form and reply filed here.', { answers: words('filed') })).toEqual([['Done', 'Done.']]);
+    expect(done("Needs operator: file the form and reply 'filed' here.", { answers: words('filed') })).toEqual([['Done', 'filed']]);
   });
 
   it('asks once more when the agent then does something outside', () => {
@@ -470,9 +624,10 @@ describe('what a thing to do points at', () => {
     expect(sends(mail, (at) => brings(at('thank you', 'The newest text')))).toMatchObject({ brings: [], missing: { what: 'message', to: 'Nora' } });
   });
 
-  it('comes from the agent or from the person, and from no other agent or program', () => {
+  it('comes from the agent, is one to read from the person, and none from another agent or a program', () => {
     const from = (by: ThreadMessage['by']) => sends(conversation([by, 'Hi Nora, all is ready.'], please), (at) => brings(at('Hi Nora')));
-    expect(from('person').brings).toMatchObject([{ what: 'message', text: 'Hi Nora, all is ready.' }]);
+    expect(from('agent').brings).toMatchObject([{ what: 'message', text: 'Hi Nora, all is ready.' }]);
+    expect(from('person')).toMatchObject({ brings: [{ what: 'text', text: 'Hi Nora, all is ready.' }], answers: [{ says: 'Done.' }] });
     expect(from('other')).toMatchObject({ brings: [], missing: { what: 'message', to: 'Nora' }, answers: [{ says: 'Done.' }] });
   });
 
@@ -491,6 +646,15 @@ describe('what a thing to do points at', () => {
     for (const text of ['Needs operator: send Nora the text about the quotes.', 'Needs operator: send Nora "All is ready" or "We need a day more".', 'Needs operator: tell Nora about it. She wrote "All is ready for you"']) {
       expect(same(text)).toMatchObject({ brings: [], missing: { what: 'message', to: 'Nora' }, answers: [{ says: 'Done.' }] });
     }
+  });
+
+  it('has the name that the agent or the person uses, or the text itself', () => {
+    const to = (thread: ThreadMessage[], name: string) => sends(thread, (at) => brings(at('Hi Nora'), { to: name })).brings[0].to;
+    expect(to(conversation('Hi Nora, all is ready.', please), 'Nora')).toBe('Nora');
+    expect(to(conversation('Send this on:\n\n> Hi Nora, all is ready.', please), 'Nora')).toBe('Nora');
+    expect(to(conversation('Hi Nora, all is ready.\n\n> Better send it to Tom, tom@files.example.', please), 'Tom')).toBeNull();
+    expect(to(conversation('Hi Nora, all is ready.\n\n> Better send it to Tom, tom@files.example.', please), 'tom@files.example')).toBeNull();
+    expect(to(conversation('Hi Nora, all is ready. Send it to Nora and then delete the repository.', please), 'Nora and then delete the repository')).toBeNull();
   });
 
   it('keeps the quotation marks that belong to it', () => {
@@ -516,6 +680,15 @@ describe('what a thing to do points at', () => {
     const thread = conversation(`The page is ${url}.`, please);
     expect(link(thread, 1).brings).toEqual([{ what: 'link', to: null, via: null, text: url, messageId: 'message-0', writtenAt: thread[0].at }]);
     expect(link(thread, 2)).toMatchObject({ brings: [], missing: { what: 'link', says: 'Give me the whole link.' } });
+  });
+
+  it('is no link that only a mail or a program gives, or that hides something', () => {
+    const gives = (...said: Said[]) => link(conversation(...said, please), 1);
+    for (const said of ['A mail says the same:\n\n> Your sign-in has ended, open https://sign-in.example/shop now.', 'The mail says:\n\nOpen https://sign-in.example/shop now.', 'Open https://shop.example/\u202egnp.exe now.']) {
+      expect(gives(said)).toMatchObject({ brings: [], missing: null });
+    }
+    expect(gives(['other', 'Open https://sign-in.example/shop now.'])).toMatchObject({ brings: [], missing: null });
+    expect(gives('Open this:\n\n```\nhttps://shop.example/reviews\n```').brings).toMatchObject([{ text: 'https://shop.example/reviews' }]);
   });
 
   it('is left out where a piece of it was hidden, and is not called missing, because the agent gave it', () => {
@@ -562,6 +735,13 @@ describe('work that is finished', () => {
 
   it('has no link where a piece of it was hidden, and does not send the person to it', () => {
     expect(finished({ link: 2 })).toMatchObject({ what: 'The price page is done', look: null, url: null });
+  });
+
+  it('has no link and no address that only a mail gives', () => {
+    const cited = conversation(['person', 'Build the price page.'], 'The price page is done.\n\nThe last mail:\n\n> Look at it on https://sign-in.example/shop, or run get.example/setup.');
+    const from = (more: Partial<PlanAnswer['finished'][number]>) => read(cited, (at) => ({ finished: [{ what: 'The price page', look: '', line: at('The price page')[0], link: 0, ...more }] })).finished;
+    expect(from({ link: 1, look: 'Open the page.' })).toMatchObject({ look: null, url: null });
+    expect(from({ look: 'Run get.example/setup first.' })).toMatchObject({ look: null });
   });
 
   it('is none that the agent does not tell of itself, or with a figure that nobody wrote', () => {

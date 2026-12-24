@@ -108,14 +108,14 @@ export class SentText {
 
   /** The sentences of each line, by their place in the text that goes out. */
   private get lines(): Span[][] {
-    const cited = citedParts(this.text);
+    // Each of these parts is one line.
+    const cited = new Set(citedParts(this.text).map(({ start }) => start));
     let at = 0;
     return this.text.split('\n').map((line) => {
       const start = at;
       at += line.length + 1;
-      const whole = { start, end: start + line.length };
       if (!line.trim()) return [];
-      return cited.some((part) => touches(part, whole)) ? [whole] : sentencesOf(line).map((one) => ({ start: start + one.start, end: start + one.end }));
+      return cited.has(start) ? [{ start, end: start + line.length }] : sentencesOf(line).map((one) => ({ start: start + one.start, end: start + one.end }));
     });
   }
 
@@ -191,7 +191,7 @@ export function citedParts(text: string): Span[] {
 export const touches = (one: Span, other: Span): boolean => one.start < other.end && other.start < one.end;
 
 /** Behind the mark that ends a sentence and what closes with it. The languages that write no blank there have marks of their own. */
-const SENTENCE_END = /(?<=[.!?\u2026\u061f\u0964]["'\u201d\u2019\u00bb)\]*_`]*)\s+(?=\P{Ll})|(?<=[\u3002\uff01\uff1f][\u300d\u300f\uff09]?)(?=[^\s\u300d\u300f\uff09])/gu;
+const SENTENCE_END = /(?<=[.!?\u2026\u061f\u0964]["'\u201d\u2019\u00bb)\]*_`]{0,12})\s+(?=\P{Ll})|(?<=[\u3002\uff01\uff1f][\u300d\u300f\uff09]?)(?=[^\s\u300d\u300f\uff09])/gu;
 /** The number of a point in a list ends no sentence. */
 const ONLY_NUMBER = /^[\s>*_#-]*\(?\d{1,3}[.)][*_]*$/;
 

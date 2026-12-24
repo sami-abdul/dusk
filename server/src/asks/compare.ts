@@ -16,14 +16,15 @@
 import { writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
-import type { NeedsOperatorItem } from '@dusk/shared/types';
+import type { Needed, NeedsOperatorItem } from '@dusk/shared/types';
 import { readClosingAsk, readPlainQuestion } from '../collectors/closing-card.js';
 import { readPlainAsk } from '../collectors/plain-ask.js';
 import { collectFromT3, parseClosingBlock } from '../collectors/t3.js';
 import { loadConfig } from '../config.js';
 import { runStructuredLlm } from '../services/automation-llm.js';
 import type { RuntimeConfig } from '../types.js';
-import { ANSWER_SCHEMA, answerValidator, askQuestion, type ThreadMessage } from './question.js';
+import { namedDay } from './needed.js';
+import { ANSWER_SCHEMA, answerValidator, askQuestion, wall, type ThreadMessage } from './question.js';
 import { readAnswer, type Reading } from './reading.js';
 import { short } from './words.js';
 
@@ -101,6 +102,7 @@ async function fromT3(config: RuntimeConfig): Promise<Ask[]> {
 }
 
 const when = ({ deadlinePkt, deadlineAt }: NeedsOperatorItem) => (deadlineAt || deadlinePkt ? `      until: ${deadlinePkt ?? ''} = ${deadlineAt ?? 'no moment'}\n` : '');
+const need = ({ is, day, at, saidBy, quote }: Needed) => `${is} ${at ? `${wall(at)} = ${at}` : namedDay(day)}, said by the ${saidBy}: "${short(quote, 200)}"\n`;
 
 function show({ rules, right }: Ask, reading: Reading | { none: string }): string {
   const lines = [...(right ? [`  RIGHT: ${right}\n`] : []), `  RULES, ${rules.length} to do\n`];
@@ -118,7 +120,7 @@ function show({ rules, right }: Ask, reading: Reading | { none: string }): strin
     lines.push(`      from: "${short(quote, 200)}"\n`);
     if (answers.length) lines.push(`      buttons: ${answers.map((one) => `[${one.label}${one.says.replace(/\.$/, '') === one.label ? '' : ` sends "${short(one.says, 120)}"`}${press(one)}]`).join(' ')}\n`);
     if (agent) lines.push(`      default${agent.waits ? ', only waits' : ''}: ${agent.does}${press(agent)}\n`);
-    lines.push(when(item));
+    lines.push(item.needed ? `      needed: ${need(item.needed)}` : when(item));
     for (const { what, to, via, text, writtenAt } of brings) {
       lines.push(`      ${what}${to ? ` for ${to}` : ''}${via ? ` by ${via}` : ''}, written ${writtenAt ?? 'some time'}, ${text.length} letters:\n${text.replace(/^/gm, '        | ')}\n`);
     }
@@ -126,6 +128,7 @@ function show({ rules, right }: Ask, reading: Reading | { none: string }): strin
   });
   for (const { rule, settledBy } of reading.gone) lines.push(`    ${rule + 1} of the rules waits no more: ${settledBy ? `"${settledBy.quote}"` : 'it is no ask'}\n`);
   if (reading.finished) lines.push(`    FINISHED: ${reading.finished.what}\n      look: ${reading.finished.look ?? 'it does not say'} ${reading.finished.url ?? ''}\n`);
+  if (reading.next) lines.push(`    NEXT: ${reading.next.what}\n      ${need(reading.next)}`);
   return lines.join('');
 }
 
@@ -138,9 +141,9 @@ function count({ rules }: Ask, reading: Reading | { none: string }): string {
   return `  ${known} | ${reading.needsYou ? 'needs you' : 'report'}, read ${all.length} (${all.map(({ kind }) => kind).join(' ')}), ` +
     `buttons ${all.map(({ answers }) => answers.length).join(' ')}, default ${all.filter((item) => item.default).length}, ` +
     `once more ${all.flatMap((item) => [...item.answers, ...(item.default ? [item.default] : [])]).filter(({ confirm }) => confirm).length}, ` +
-    `until ${reading.items.filter(({ deadlineAt }) => deadlineAt).length}, brings ${all.flatMap(({ brings }) => brings.map(({ what }) => what)).join(' ') || 0}, ` +
+    `until ${reading.items.filter(({ deadlineAt }) => deadlineAt).length}, needed ${reading.items.flatMap(({ needed }) => (needed ? [`${needed.is}${needed.at ? ' at' : ''}`] : [])).join(' ') || 0}, brings ${all.flatMap(({ brings }) => brings.map(({ what }) => what)).join(' ') || 0}, ` +
     `missing ${all.filter(({ missing }) => missing).length}, settled ${reading.gone.filter(({ settledBy }) => settledBy).length}, ` +
-    `no ask ${reading.gone.filter(({ settledBy }) => !settledBy).length}, finished ${reading.finished ? 1 : 0}\n`;
+    `no ask ${reading.gone.filter(({ settledBy }) => !settledBy).length}, finished ${reading.finished ? 1 : 0}, next ${reading.next ? 1 : 0}\n`;
 }
 
 async function main() {
