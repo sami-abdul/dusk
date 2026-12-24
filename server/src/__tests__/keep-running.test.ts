@@ -384,15 +384,14 @@ describe('Keeping Dusk running', () => {
     expect(s.calls()).toEqual([]);
   });
 
-  it('names a command the way it works in the folder somebody is in', () => {
+  it('names a command the way it works in every folder', () => {
     const s = scratch();
     const home = realpathSync(s.home);
     const next = (folder: string, cwd: string) => /Run: (.+)\n/.exec(execFileSync('sh', [path.join(folder, 'scripts', 'keep-running.sh'), 'status'], {
       cwd, encoding: 'utf8', env: { HOME: home, PATH: '/usr/bin:/bin', KEEP_RUNNING_OS: 'Linux' },
     }))![1];
     const checkout = realpathSync(s.checkout);
-    expect(next(checkout, checkout)).toBe('sh scripts/keep-running.sh install');
-    expect(next(checkout, home)).toBe(`sh "${checkout}/scripts/keep-running.sh" install`);
+    expect(next(checkout, checkout)).toBe(`sh "${checkout}/scripts/keep-running.sh" install`);
     renameSync(checkout, path.join(home, 'dusk'));
     expect(next(path.join(home, 'dusk'), '/')).toBe('sh ~/dusk/scripts/keep-running.sh install');
     // A shell reads the same folder in it, whatever its name, and the other scripts print it the same.

@@ -87,16 +87,17 @@ describe('A command in a terminal whose Node.js', () => {
     const home = fs.realpathSync(path.dirname(root));
     fs.renameSync(root, path.join(home, 'apps'));
     root = path.join(home, 'apps');
-    const line = (await type('update.sh', '--folder', path.join(home, 'my "old" $copy'), path.join(home, 'new.tar.gz'), '--yes')).split('\n').at(-2)!;
-    expect(line).toBe(`  sh ~/apps/scripts/update.sh --folder "${home}/my \\"old\\" \\$copy" ~/new.tar.gz --yes`);
+    // Typed in the folder itself, which a new terminal is not in.
+    const line = (await type('update.sh', '--folder', path.join(home, 'my "old" $copy'), '../new.tar.gz', 'package.json', '--yes')).split('\n').at(-2)!;
+    expect(line).toBe(`  sh ~/apps/scripts/update.sh --folder "${home}/my \\"old\\" \\$copy" ~/apps/../new.tar.gz ~/apps/package.json --yes`);
     // The shell of a person makes the same words of it.
     expect(execFileSync('/bin/sh', ['-c', line.replace('sh', "printf '%s\\n'")], { encoding: 'utf8', env: { HOME: home } }).trim().split('\n'))
-      .toEqual([`${root}/scripts/update.sh`, '--folder', `${home}/my "old" $copy`, `${home}/new.tar.gz`, '--yes']);
+      .toEqual([`${root}/scripts/update.sh`, '--folder', `${home}/my "old" $copy`, `${root}/../new.tar.gz`, `${root}/package.json`, '--yes']);
   });
 
   it('says more than its number is used all the same', async () => {
     program('node', `[ "$1" != -v ] || printf '%s\\n' 'A new release is out:' 'v1.2.3 of the wrapper'\nexec '${process.execPath}' "$@"`);
-    expect(await type('start.sh')).toBe(`${BRAND.name} is not built yet. Run: sh scripts/install.sh\n(1)`);
+    expect(await type('start.sh')).toBe(`${BRAND.name} is not built yet. Run: sh "${fs.realpathSync(root)}/scripts/install.sh"\n(1)`);
   });
 });
 
@@ -122,12 +123,9 @@ describe('pnpm start', () => {
     expect({ code, out }).toEqual({ code: 3, out: 'up\nclosed\n' });
   });
 
-  it('says what to do in one line when there is no build', async () => {
-    expect(await start()).toEqual({ code: 1, out: `${BRAND.name} is not built yet. Run: sh scripts/install.sh\n` });
-  });
-
-  it('names the command with its folder to somebody who is in another one', async () => {
+  it('says what to do in one line when there is no build, and names the command with its folder', async () => {
     const home = fs.realpathSync(path.dirname(root));
+    expect(await start()).toEqual({ code: 1, out: `${BRAND.name} is not built yet. Run: sh "${home}/my apps/scripts/install.sh"\n` });
     const said = (folder: string) => new Promise<string>((resolve) => {
       execFile(process.execPath, [path.join(home, folder, 'scripts', 'start.mjs')], { cwd: home, env: { ...process.env, HOME: home } }, (_err, _out, stderr) => resolve(stderr));
     });

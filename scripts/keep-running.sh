@@ -48,23 +48,22 @@ MARK="Written by scripts/keep-running.sh"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 ENTRY="$ROOT/server/dist/start.js"
 
-# A command of this folder as a person can type it where they are, the same as command() in lib/product.mjs.
+# A command of this folder as a person can type it in any folder, the same as command() in lib/product.mjs.
 typed() {
-  local short="${ROOT#"$HOME"/}"
-  if [ "$(pwd -P)" = "$ROOT" ]; then
-    echo "sh scripts/$1${2:+ $2}"
-    return
-  fi
-  case "$short" in
-    [!A-Za-z0-9_]* | *[!A-Za-z0-9_./-]*) echo "sh \"$(printf '%s' "$ROOT/scripts/$1" | sed 's/[\\"$`]/\\&/g')\"${2:+ $2}" ;;
-    *) echo "sh ~/$short/scripts/$1${2:+ $2}" ;;
+  local file="$ROOT/scripts/$1"
+  case "${file#"$HOME"/}" in
+    *[!A-Za-z0-9_./:=-]*) file="\"$(printf '%s' "$file" | sed 's/[\\"$`]/\\&/g')\"" ;;
+    "$file") ;;
+    *) file="~/${file#"$HOME"/}" ;;
   esac
+  echo "sh $file${2:+ $2}"
 }
 
-# What a person types to install this service again.
-INSTALL="install"
-[ "$NAME" = "command-inbox" ] || INSTALL="$INSTALL --name $NAME"
-INSTALL="$(typed keep-running.sh "$INSTALL")"
+# What a person types to install this service again, and to do once more what was asked for now.
+NAMED=""
+[ "$NAME" = "command-inbox" ] || NAMED=" --name $NAME"
+INSTALL="$(typed keep-running.sh "install$NAMED")"
+AGAIN="$(typed keep-running.sh "$ACTION$NAMED")"
 
 # The product name, from the brand file, so a rename reaches this script too.
 APP="$(sed -n "s/^  name: '\(.*\)',\$/\1/p" "$ROOT/packages/shared/src/brand.ts" 2>/dev/null || true)"
@@ -138,7 +137,8 @@ stop_mac() {
     # 36 and 37 say that launchd is still stopping it, 3 and 113 that the job is gone already.
     0 | 3 | 36 | 37 | 113) ;;
     *)
-      echo "launchd could not stop the $NAME job, so nothing was changed. Try again, or run: launchctl bootout gui/$uid/$NAME" >&2
+      echo "launchd could not stop the $NAME job, so nothing was changed. Run this again: $AGAIN" >&2
+      echo "If that does not help, stop the job with: launchctl bootout gui/$uid/$NAME" >&2
       exit 1
       ;;
   esac
@@ -146,7 +146,7 @@ stop_mac() {
   end=$((SECONDS + WAIT))
   while ! mac_loaded_from || [ -n "$LOADED_FROM" ]; do
     if [ "$SECONDS" -ge "$end" ]; then
-      echo "The $NAME job has not stopped after $WAIT seconds, so its file was left as it is. Try again in a moment." >&2
+      echo "The $NAME job has not stopped after $WAIT seconds, so its file was left as it is. Wait a moment, then run this again: $AGAIN" >&2
       exit 1
     fi
     sleep 0.2

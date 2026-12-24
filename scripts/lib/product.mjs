@@ -13,22 +13,24 @@ export const CODE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 /** The folder a person knows, with the inbox and the commands in it. */
 export const ROOT = path.basename(path.dirname(CODE)) === '.versions' ? path.resolve(CODE, '..', '..') : CODE;
 
-/** The folder the person is in, or null when it is gone. Some commands leave it later, because they delete or move it. */
-const HERE = (() => {
-  try {
-    return process.cwd();
-  } catch {
-    return null;
-  }
-})();
+/** A path or an option as a person can type it, with ~ for the home folder. The same as `typed` in `lib/run.sh`. */
+function typed(word) {
+  const home = `${os.homedir()}/`;
+  const inHome = word.startsWith(home) ? word.slice(home.length) : '';
+  if (!/^[\w./:=-]+$/.test(inHome || word)) return `"${word.replace(/[\\"$`]/g, '\\$&')}"`;
+  return inHome ? `~/${inHome}` : word;
+}
 
-/** One of the commands of the copy in `root`, as the person can type it in the folder they are in. */
+/** One of the commands of the copy in `root`, as a person can type it in any folder and in a new terminal. */
 export function command(root, words) {
-  if (HERE === root) return `sh scripts/${words}`;
   const [name, ...rest] = words.split(' ');
-  const file = path.join(root, 'scripts', name);
-  const inHome = path.relative(os.homedir(), file);
-  return ['sh', /^\w[\w./-]*$/.test(inHome) ? `~/${inHome}` : `"${file.replace(/[\\"$`]/g, '\\$&')}"`, ...rest].join(' ');
+  return ['sh', typed(path.join(root, 'scripts', name)), ...rest].join(' ');
+}
+
+/** This command as it was typed, with `more` after it, on a line of its own to copy. A path in it is made whole. */
+export function again(...more) {
+  const words = process.argv.slice(2).map((word) => (/^\.\.?\//.test(word) || fs.existsSync(word) ? path.resolve(word) : word));
+  return `\n  ${command(ROOT, [`${path.basename(process.argv[1], '.mjs')}.sh`, ...[...words, ...more].map(typed)].join(' '))}`;
 }
 
 const read = (file) => fs.readFileSync(path.join(CODE, file), 'utf8');

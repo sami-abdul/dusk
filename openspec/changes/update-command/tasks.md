@@ -27,4 +27,5 @@
 ## 6. What the first stranger found
 
 - [x] 6.1 A Node.js that is there and does not start is told in plain words, with the command that helps on that system
-- [ ] 6.2 The README answers what a person still asks after reading it once
+- [x] 6.2 Whatever a person has to type again is printed whole, so it works in a new terminal
+- [ ] 6.3 The README answers what a person still asks after reading it once

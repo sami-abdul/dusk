@@ -146,6 +146,10 @@ Starting, building and the commands above SHALL answer each of these with one li
 - **WHEN** a person types one of the commands, and the Node.js of their terminal is there and ends with an error, as Node.js 26 does on an Ubuntu without `libatomic1`
 - **THEN** the command changes nothing, and shows the first line of that error and the one command that helps on that system, or how to tell that Node.js works again
 
+#### Scenario: A command to type again
+- **WHEN** a command stops until something is put right, such as Node.js or the internet connection, and a person puts it right and opens a new terminal
+- **THEN** the line the command printed, with its folder and the options they typed, does in any folder what they first asked for
+
 #### Scenario: The Node.js of the login service does not start any more
 - **WHEN** the Node.js that the login service starts with is gone or no longer starts, and a person types `keep-running.sh status`
 - **THEN** it says so and names the command that sets the service up again

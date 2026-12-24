@@ -6,7 +6,7 @@ import path from 'node:path';
 import { PARTS, versionIn } from './code.mjs';
 import { keepCopy, nameCopy } from './copies.mjs';
 import { makeVersion, placeProblem } from './make.mjs';
-import { APP, command, ROOT, systemProblem, userProblem } from './product.mjs';
+import { again, APP, command, ROOT, systemProblem, userProblem } from './product.mjs';
 import { answers, closedFolder, howItRuns, keepRunning, lastWords, MAC, otherCopy, otherCopyAt, servicesOf, start, stop, SYSTEMCTL, waitUntilItAnswers } from './running.mjs';
 import { address, saveSettings } from './settings.mjs';
 import { run, tail } from './shell.mjs';
@@ -55,7 +55,7 @@ async function install(p, given) {
   if (running && (running.kind === 'terminal' || await (running.url ? answers(running.url) : answers(urlOf(address()), inPlace(p)?.id)))) {
     return say(`${APP} is already installed here and runs${running.url ? ` at ${running.url}` : ''}.`,
       `Bring it to the newest version with: ${command(p.root, 'update.sh')}`,
-      ...(running.kind === 'terminal' && (await canServe()) ? ['To start it at every login, stop it with Ctrl+C in its terminal and run this again.'] : []));
+      ...(running.kind === 'terminal' && (await canServe()) ? [`To start it at every login, stop it with Ctrl+C in its terminal and run:${again()}`] : []));
   }
   // The files here can still be the old ones, and an old version must not open an inbox that a newer one changed.
   refuseHalfAnUpdate(p);
@@ -80,7 +80,7 @@ async function install(p, given) {
     service ? '  2. start it now, and again whenever you log in' : '  2. say how to start it in this terminal', '',
     `Your inbox will be in ${p.data}.`,
     `Outside this folder it ${service ? 'adds one file, which starts it at login, and ' : ''}keeps the packages it fetches, so the next update is quicker.`,
-    `When you remove ${APP}, it says where they are.`, '',
+    `When you remove ${APP}, they stay, about 250 MB, and it tells you where to delete them.`, '',
   );
   if (!(await agree('Go on?', given.yes))) return say('Nothing was changed.');
 

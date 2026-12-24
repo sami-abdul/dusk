@@ -26,7 +26,15 @@ stop() {
     again=$1
   else
     again="sh $(typed "$root/scripts/$(basename "$script" .mjs).sh")"
-    for word in "$@"; do again="$again $(typed "$word")"; done
+    for word in "$@"; do
+      # A new terminal starts in another folder, so a path is made whole.
+      case $word in
+        [/-]*) ;;
+        ./* | ../*) word=$PWD/$word ;;
+        *) [ ! -e "$word" ] || word=$PWD/$word ;;
+      esac
+      again="$again $(typed "$word")"
+    done
   fi
   printf '  %s\n' "$again" >&2
   exit 1

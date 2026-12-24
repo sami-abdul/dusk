@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { command, ROOT } from './product.mjs';
+import { again, command, ROOT } from './product.mjs';
 import { find, run, tail } from './shell.mjs';
 import { inWords, stopped, Stop } from './talk.mjs';
 
@@ -31,7 +31,7 @@ function git(folder, ...args) {
   return run('git', ['-C', folder, ...args]).catch((err) => {
     if (err instanceof Stop) throw err;
     throw new Stop(err.code === 'ENOENT'
-      ? 'This copy is a git checkout, and there is no git on this computer. Install git, then run this again.'
+      ? `This copy is a git checkout, and there is no git on this computer. Install git, then run this again:${again()}`
       : `Nothing was changed. git says:\n${tail(err.output, 4)}`);
   });
 }
@@ -251,7 +251,7 @@ export async function download(address) {
   if (!answer?.ok) {
     throw new Stop(answer
       ? `${address} answered ${answer.status}. Nothing was changed. If you have a newer archive, name it: ${command(ROOT, 'update.sh <archive>')}`
-      : `The new version could not be fetched from ${new URL(address).host}. Nothing was changed. Check the internet connection, then run this again.`);
+      : `The new version could not be fetched from ${new URL(address).host}. Nothing was changed. Check the internet connection, then run this again:${again()}`);
   }
   const file = path.join(scratch(), 'new.tar.gz');
   fs.writeFileSync(file, Buffer.from(await answer.arrayBuffer()));

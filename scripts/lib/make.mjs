@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { sizeOf } from './copies.mjs';
-import { APP } from './product.mjs';
+import { again, APP } from './product.mjs';
 import { find, run, tail } from './shell.mjs';
 import { step, Stop } from './talk.mjs';
 import { buildOf, folderOf, linkShared, removeFolder } from './versions.mjs';
@@ -31,7 +31,7 @@ async function findPnpm() {
   const npm = find('npm', [path.dirname(process.execPath)]);
   if (npm) return [npm, 'exec', '--yes', `--package=pnpm@${MIN_PNPM}`, '--', 'pnpm'];
   throw new Stop(`${APP} is built with pnpm ${MIN_PNPM} or newer, and there is none on this computer. ` +
-    'Install it as https://pnpm.io/installation says, then run this again.');
+    `Install it as https://pnpm.io/installation says, then run this again:${again()}`);
 }
 
 const megabytes = (bytes) => `${Math.ceil(bytes / 1e6)} MB`;
@@ -49,7 +49,7 @@ export function rightsProblem(folder) {
 /** The line for a disk without room for so many bytes in a folder, or null. */
 export function roomProblem(folder, needed) {
   const { bavail, bsize } = fs.statfsSync(folder);
-  return bavail * bsize < needed ? `The disk is almost full: ${megabytes(bavail * bsize)} free, and this needs ${megabytes(needed)}. Make room, then run this again.` : null;
+  return bavail * bsize < needed ? `The disk is almost full: ${megabytes(bavail * bsize)} free, and this needs ${megabytes(needed)}. Make room, then run this again:${again()}` : null;
 }
 
 /** What stands in the way of making a version here, or of a change that needs no new one, as one line, or null. */
@@ -61,9 +61,9 @@ function explain(err, p) {
   const output = String(err.output ?? err.message);
   const log = path.join(p.versions, 'last-build.log');
   fs.writeFileSync(log, output);
-  if (/ENOSPC/.test(output) || err.code === 'ENOSPC') return 'The disk is full. Nothing was changed. Make room, then run this again.';
+  if (/ENOSPC/.test(output) || err.code === 'ENOSPC') return `The disk is full. Nothing was changed. Make room, then run this again:${again()}`;
   if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ERR_SOCKET_TIMEOUT|FETCH_FAIL/.test(output)) {
-    return 'The packages could not be fetched. Nothing was changed. Check the internet connection, then run this again.';
+    return `The packages could not be fetched. Nothing was changed. Check the internet connection, then run this again:${again()}`;
   }
   return `It could not be built. Nothing was changed. The last lines were:\n${tail(output)}\nAll of it is in ${log}`;
 }

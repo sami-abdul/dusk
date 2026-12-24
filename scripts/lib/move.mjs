@@ -77,7 +77,7 @@ async function takeAway(p, to, runner, service) {
       return service && begin(p);
     }).catch(() => null);
     const isDown = service ? !at : runner && !canStart(runner);
-    const down = isDown ? `\n${APP} does not run now. To start it, run in that folder: sh scripts/${service ? 'install' : 'start'}.sh` : '';
+    const down = isDown ? `\n${APP} does not run now. Start it with: ${command(isThere ? to : p.root, service ? 'install.sh' : 'start.sh')}` : '';
     throw new Stop(`\nThat did not work. ${APP} is in ${isThere ? to : `${p.root}, as before`}. The last lines were:\n${words}${down}`, isDown ? DOWN : 1);
   }
 }

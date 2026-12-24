@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it as test, type TestContext } from 'vitest';
-import { SmallProduct, until } from './fixtures/small-product.js';
+import { line, SmallProduct, until } from './fixtures/small-product.js';
 
 /** These start real programs and wait for them, so they run side by side and each gets a minute. */
 const it = (name: string, run: (context: TestContext) => Promise<void>) => test.concurrent(name, { timeout: 60_000 }, run);
@@ -43,7 +43,8 @@ describe('Installing', () => {
     await new Promise<void>((resolve) => other.listen(product.port, '127.0.0.1', resolve));
     const refused = await product.run(folder, 'install', '--yes');
     expect(refused.code).toBe(1);
-    const free = /^Another program already uses port \d+\. Stop it, or use another port: sh scripts\/install\.sh --port (\d+)\n$/.exec(refused.out)?.[1];
+    const free = / --port (\d+)\n$/.exec(refused.out)?.[1];
+    expect(refused.out).toBe(`Another program already uses port ${product.port}. Stop it, or use another port: ${line(folder, `install.sh --port ${free}`)}\n`);
     expect(versions(folder)).toEqual([]);
     // A pnpm in the folder of its installer, which only a new terminal knows.
     const theirs = path.join(product.home, '.local/bin/pnpm');
@@ -60,14 +61,14 @@ describe('Installing', () => {
     expect(await product.run(folder, 'install', '--yes')).toMatchObject({ code: 0, out: expect.stringContaining('is already installed here and runs at') });
     const second = product.get('archive');
     expect(await product.run(second, 'install', '--yes')).toEqual({
-      code: 1, out: `Small is already installed in ${folder}. To bring that copy to the version in this folder, run:\n  sh scripts/update.sh --folder "${folder}"\n`,
+      code: 1, out: `Small is already installed in ${folder}. To bring that copy to the version in this folder, run:\n  ${line(second, 'update.sh')} --folder "${folder}"\n`,
     });
     // A login service would find the port taken at each start. It stops before it writes one.
     fs.mkdirSync(path.join(second, 'server/dist'));
     fs.writeFileSync(path.join(second, 'server/dist/start.js'), '');
     const keep = () => product.run(second, 'keep-running', 'install', '--name', 'second');
     const taken = `Small already runs from ${folder}, at port ${product.port}, so the copy in this folder could not start. Nothing was changed.\nTo use this one instead, first `;
-    expect(await keep()).toEqual({ code: 1, out: `${taken}run: sh "${folder}/scripts/keep-running.sh" uninstall\n` });
+    expect(await keep()).toEqual({ code: 1, out: `${taken}run: ${line(folder, 'keep-running.sh uninstall')}\n` });
     expect(fs.existsSync(path.join(product.home, '.config/systemd/user/second.service'))).toBe(false);
     // That command leaves a service alone that somebody else wrote, so it is no help there.
     const unit = path.join(product.home, '.config/systemd/user/command-inbox.service');
@@ -79,7 +80,7 @@ describe('Installing', () => {
     const note = path.join(folder, 'data/running.json');
     const noted = read(note);
     fs.writeFileSync(note, JSON.stringify({ ...JSON.parse(noted), parent: process.pid }));
-    expect(await keep()).toEqual({ code: 1, out: `${taken}run: sh "${folder}/scripts/keep-running.sh" uninstall\nThen press Ctrl+C in the terminal the other one runs in.\n` });
+    expect(await keep()).toEqual({ code: 1, out: `${taken}run: ${line(folder, 'keep-running.sh uninstall')}\nThen press Ctrl+C in the terminal the other one runs in.\n` });
     fs.writeFileSync(note, noted);
     // Something of the same name that answers at the address of the settings is not this copy.
     const service = (action: string) => execFileSync(path.join(product.dir, 'bin/systemctl'), ['--user', action, 'command-inbox.service'], { env: product.env });
@@ -119,7 +120,7 @@ describe('Installing', () => {
     process.kill(product.running(folder)!.pid, 'SIGSTOP');
     // From where the service is stopped for the trial, Ctrl+C waits for the end.
     const install = product.open(folder, 'install', '--yes');
-    await install.says('it fetches for the next time.');
+    await install.says('it tells you where to delete them.');
     install.child.kill('SIGINT');
     expect(await install.ended).toBe(0);
     expect(install.out()).toMatch(/One moment\. This has to finish first\.[^]*Small runs at \S+ and starts by itself/);
@@ -145,7 +146,7 @@ describe('Installing', () => {
     const folder = product.get('archive');
     await product.run(folder, 'install', '--yes');
     fs.writeFileSync(path.join(folder, 'data/command-inbox.sqlite'), 'not an inbox');
-    expect(await product.run(folder, 'install', '--yes')).toMatchObject({ code: 1, out: expect.stringMatching(/\nYour inbox in .* is damaged\. Nothing was changed\. .* run: sh scripts\/start-over\.sh\n$/) });
+    expect(await product.run(folder, 'install', '--yes')).toMatchObject({ code: 1, out: expect.stringMatching(/\nYour inbox in .* is damaged\. Nothing was changed\. .* run: sh ".*\/scripts\/start-over\.sh"\n$/) });
     expect(versions(folder)).toEqual([fs.readlinkSync(path.join(folder, '.versions/current'))]);
   });
 
@@ -182,7 +183,7 @@ describe('Installing', () => {
     const installed = await product.run(folder, 'install', '--yes');
     expect(installed.code).toBe(1);
     expect(installed.out).toContain('was not written by this script, so it is left alone.');
-    expect(installed.out).toContain('in this terminal instead: sh scripts/start.sh');
+    expect(installed.out).toContain(`in this terminal instead: ${line(folder, 'start.sh')}`);
     const terminal = product.open(folder, 'start');
     await terminal.says('version 1 is up');
   });
@@ -277,7 +278,7 @@ describe('Updating under a login service', () => {
       expect(versions(folder)).toEqual(before);
       return out;
     };
-    expect(await attempt(2, { 'fails-to-install': '' })).toContain('Check the internet connection, then run this again.');
+    expect(await attempt(2, { 'fails-to-install': '' })).toContain(`Check the internet connection, then run this again:\n  ${line(folder, 'update.sh --yes')}\n`);
     expect(await attempt(3, { 'fails-to-install': null, 'fails-to-build': '' })).toContain("error TS1005: ';' expected.");
     const opens = "export class Store { constructor() { throw new Error('this inbox is too old for me'); } }";
     expect(await attempt(4, { 'fails-to-build': null, 'server/src/db.js': opens })).toContain('this inbox is too old for me');
@@ -346,11 +347,11 @@ describe('Updating in a terminal', () => {
     fs.writeFileSync(path.join(folder, 'my notes.txt'), 'mine');
     fs.writeFileSync(path.join(folder, 'server/my notes.txt'), 'mine too');
     const installed = await product.run(folder, 'install', '--yes');
-    expect(installed.out).toContain('Start it with: sh scripts/start.sh');
+    expect(installed.out).toContain(`Start it with: ${line(folder, 'start.sh')}\n`);
     const terminal = product.open(folder, 'start');
     await terminal.says('version 1 is up');
     expect(await product.run(folder, 'install', '--yes')).toEqual({
-      code: 0, out: `Small is already installed here and runs at http://127.0.0.1:${product.port}.\nBring it to the newest version with: sh scripts/update.sh\n`,
+      code: 0, out: `Small is already installed here and runs at http://127.0.0.1:${product.port}.\nBring it to the newest version with: ${line(folder, 'update.sh')}\n`,
     });
     expect((await product.run(product.get('git'), 'install', '--yes')).out).toContain(`Small already runs from ${folder}, at port ${product.port}, so the copy in this folder could not start. Nothing was changed.\n` +
       'To use this one instead, first press Ctrl+C in the terminal the other one runs in.');
@@ -391,7 +392,7 @@ describe('Updating in a terminal', () => {
     fs.writeFileSync(path.join(folder, 'data/running.json'), JSON.stringify({ pid: process.pid, parent: process.pid, url: `http://127.0.0.1:${product.port}` }));
 
     const updated = await product.run(folder, 'update', '--yes');
-    expect(updated).toMatchObject({ code: 0, out: expect.stringContaining('Start it with: sh scripts/start.sh') });
+    expect(updated).toMatchObject({ code: 0, out: expect.stringContaining(`Start it with: ${line(folder, 'start.sh')}\n`) });
     expect(await product.answers()).toBe(false);
     expect(product.used(folder)).toEqual([1]);
   });
@@ -408,7 +409,8 @@ describe('What a person changed', () => {
     fs.rmSync(path.join(folder, 'voice/uv.lock'));
     const stopped = await product.run(folder, 'update', '--yes');
     expect(stopped.code).toBe(1);
-    expect(stopped.out).toContain('would replace them:\n  README.md\n  voice/uv.lock\n  new.txt\n');
+    expect(stopped.out).toContain('would replace them:\n  README.md\n  voice/uv.lock\n  new.txt\nNothing was changed. ' +
+      `To copy them to backups/ first and go on, run:\n  ${line(folder, 'update.sh --yes --set-aside')}\n`);
     expect(versions(folder)).toHaveLength(1);
     expect(read(folder, 'README.md')).toBe('My own words.\n');
 
@@ -442,7 +444,7 @@ describe('What a person changed', () => {
     fs.writeFileSync(path.join(folder, 'server/dist/start.js'), '');
     fs.writeFileSync(path.join(folder, 'server/dist/build.json'), '{ "unfinished": true }');
     expect(await product.run(folder, 'update', '--yes')).toEqual({
-      code: 1, out: `The last build in ${folder} did not finish. Run pnpm build there again, then run this again.\n`,
+      code: 1, out: `The last build in ${folder} did not finish. Run pnpm build there again, then run this again:\n  ${line(folder, 'update.sh --yes')}\n`,
     });
   });
 
@@ -451,7 +453,7 @@ describe('What a person changed', () => {
     const first = product.get('archive');
     const asked = await product.run(first, 'install');
     expect(asked).toMatchObject({ code: 2, out: expect.stringContaining('This installs Small') });
-    expect(asked.out).toContain('Run it again with --yes to go on.');
+    expect(asked.out.endsWith(`Nothing was changed. To go on without this question, run:\n  ${line(first, 'install.sh --yes')}\n`)).toBe(true);
     expect(versions(first)).toEqual([]);
     await product.run(first, 'install', '--yes');
     product.release(2);
@@ -547,7 +549,7 @@ describe('An update that is cut off', () => {
     const to = fs.readlinkSync(path.join(folder, '.versions/current'));
     // What a power cut leaves before the version before is in place again.
     fs.writeFileSync(file, JSON.stringify({ previous, pending: { from: previous.version, to, copy: previous.copy, runner: null, reason: 'before-going-back' } }));
-    expect(await product.run(folder, 'install', '--yes')).toEqual({ code: 1, out: 'The last update was cut off. End it first, with: sh scripts/update.sh\n' });
+    expect(await product.run(folder, 'install', '--yes')).toEqual({ code: 1, out: `The last update was cut off. End it first, with: ${line(folder, 'update.sh')}\n` });
     const ended = await product.run(folder, 'update', '--yes');
     expect(ended).toMatchObject({ code: 0, out: expect.stringContaining('already the newest version') });
     expect(ended.out).not.toContain('this went wrong');

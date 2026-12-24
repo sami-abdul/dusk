@@ -7,7 +7,7 @@ import {
 } from './code.mjs';
 import { keepCopy, nameCopy, putBack, removeOldCopies } from './copies.mjs';
 import { makeVersion, placeProblem } from './make.mjs';
-import { APP, CODE, command, ROOT, systemProblem, userProblem } from './product.mjs';
+import { again, APP, CODE, command, ROOT, systemProblem, userProblem } from './product.mjs';
 import { answers, canStart, howItRuns, lastWords, letGo, start, stop, waitUntilItAnswers } from './running.mjs';
 import { run, tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
@@ -204,7 +204,7 @@ const list = (files) => [...files.slice(0, 12).map((name) => `  ${name}`), ...(f
 async function update(p, given) {
   const here = currentVersion(p);
   const ran = here ? folderOf(p, here) : p.root;
-  if (hasHalfABuild(p)) throw new Stop(`The last build in ${p.root} did not finish. Run pnpm build there again, then run this again.`);
+  if (hasHalfABuild(p)) throw new Stop(`The last build in ${p.root} did not finish. Run pnpm build there again, then run this again:${again()}`);
   if (!inPlace(p)) throw new Stop(`${APP} is not installed in ${p.root} yet. Run: ${command(p.root, 'install.sh')}`);
   const build = buildOf(ran);
   const now = build?.commit ? build : here ? await versionOf(ran) : null;
@@ -220,7 +220,7 @@ async function update(p, given) {
   const own = [...next.changed, ...next.inTheWay];
   if (own.length && !next.unknown && !given['set-aside']) {
     throw new Stop(['', 'You changed these files, and the new version would replace them:', ...list(own),
-      'Nothing was changed. To copy them to backups/ first and go on, run the same command with --set-aside.'].join('\n'));
+      `Nothing was changed. To copy them to backups/ first and go on, run:${again('--set-aside')}`].join('\n'));
   }
   const runner = await howItRuns(p);
 
