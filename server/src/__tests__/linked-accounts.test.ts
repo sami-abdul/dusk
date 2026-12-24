@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { loadConfig } from '../config.js';
+import { loadConfig, STARTING_WORKSPACES } from '../config.js';
 import { createConnectorRuntime } from '../connectors/index.js';
 import { ConnectorStore } from '../connectors/store.js';
 import { EncryptedTokenStore } from '../connectors/token-store.js';
@@ -15,6 +15,7 @@ import {
   connectorCredentialSource,
   createLinkedAccountsProvider,
   linkedItemCard,
+  linkedItemWorkspace,
   readGitHub,
   readGitLab,
   readJira,
@@ -24,6 +25,7 @@ import {
   type LinkedHttpRequest,
 } from '../linked-accounts/index.js';
 import type { PushService } from '../services/push.js';
+import type { CommsItem } from '../types.js';
 import type { VoiceService } from '../services/voice.js';
 import { SyncEngine } from '../sync.js';
 
@@ -362,14 +364,33 @@ describe('linked-account feed', () => {
     expect(card).toMatchObject({ kind: 'linked_item', workspace: 'ws-a', fingerprint: 'linked:github:acme/app/pull/7', title: 'Review requested: Fix login' });
     expect(JSON.stringify(card)).not.toContain('secret');
   });
+
+  it('an account sends its items and messages to the workspaces picked for it, as far as those are still there', async () => {
+    const item = { connectorId: 'slack', externalId: 'one', reason: 'To do', title: 'Fix login', where: 'acme/app', url: null, from: null, updatedAt: null };
+    const message = {
+      ...item, externalId: 'two',
+      comms: { id: 'two', channel: 'Slack', direction: 'inbound', contact: 'Lee Park', subject: 'Slack', preview: 'Lee Park: Can you send the invoice?', fullText: 'Can you send the invoice?', state: 'needs_reply' } as CommsItem,
+    };
+    const places = async (...workspaceIds: string[]) => {
+      const { cards } = await collectLinkedAccounts({ workspaces: STARTING_WORKSPACES }, {
+        credentials: { list: () => [cred('slack')] }, readers: { slack: async () => ({ items: [item, message] }) }, knownConnectorIds: ['slack'],
+        signInAlerts: () => [], route: () => ({ mode: 'selected', workspaceIds, updatedAt: null }), http: fakeHttp(() => ({ status: 500, body: null })).http, ghApi: noGh,
+      });
+      return cards.map(({ workspace }) => workspace);
+    };
+    expect(await places('personal')).toEqual(['personal', 'personal']);
+    expect(await places('removed', 'personal')).toEqual(['personal', 'personal']);
+    expect(await places('removed')).toEqual(['work', 'work']);
+    // The first of them that the title names comes before the others.
+    expect(linkedItemWorkspace({ workspaces: STARTING_WORKSPACES }, { mode: 'selected', workspaceIds: ['work', 'personal'], updatedAt: null }, { title: 'Personal page', where: null })).toBe('personal');
+  });
 });
 
 describe('credentials from the connector store', () => {
-  it('lists real sign-ins and pasted keys, and skips demo, expired and turned-off accounts', () => {
+  it('lists sign-ins and pasted keys, and skips expired and turned-off accounts', () => {
     const connectorStore = new ConnectorStore(':memory:');
     const tokenStore = new EncryptedTokenStore({ vaultDir: null, masterKey: crypto.randomBytes(32) });
     tokenStore.setToken(token('github'));
-    tokenStore.setToken(token('gitlab', { authMode: 'local_demo' }));
     tokenStore.setToken(token('jira', { expiresAt: '2000-01-01T00:00:00Z' }));
     tokenStore.setToken(token('linear'));
     connectorStore.upsertConnector({ id: 'linear', tier: 'tier_b', status: 'disabled' });
@@ -524,19 +545,6 @@ describe('sync: linked accounts reach Needs You', () => {
     expect(fx.runtime.healthMonitor.listRecoveryAlertCards().map((a) => a.connectorId)).toEqual(['linear']);
     await fx.engine.syncNow(false);
     expect(fx.store.getCardById('auto-health:linked:linear')?.status).toBe('open');
-  });
-
-  it('a demo connection is never read', async () => {
-    const fx = fixture();
-    fx.runtime.tokenStore.setToken(token('github', { authMode: 'local_demo' }));
-    fx.runtime.connectorStore.upsertConnector({ id: 'github', tier: 'tier_b', status: 'connected', authMode: 'local_demo' });
-    let calls = 0;
-    fx.setAnswer(() => {
-      calls++;
-      return githubSearch([]);
-    });
-    await fx.engine.syncNow(false);
-    expect(calls).toBe(0);
   });
 });
 

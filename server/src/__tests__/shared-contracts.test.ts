@@ -132,5 +132,6 @@ it('describes each connector with the shared vocabulary and no credential', asyn
     expect(CONNECTOR_SEND_POLICIES, connector.id).toContain(connector.sendPolicy);
     expect(CONNECTOR_STATUSES, connector.id).toContain(connector.status);
   }
+  expect(running.sync.buildSnapshot().workspaces.map((ws) => ws.id)).toContain(overview.defaultWorkspaceId);
   expect(JSON.stringify(overview)).not.toMatch(/accessToken|refreshToken|client_secret|clientSecret/i);
 });

@@ -97,6 +97,10 @@ Before an update switches versions, and before the inbox is replaced or removed,
 - **WHEN** a person runs `address.sh` with the address that Tailscale printed
 - **THEN** Dusk answers a browser that opens it under that name, and its other settings are as they were
 
+#### Scenario: An address on the network while Dusk listens only here
+- **WHEN** they name the server's own port at this computer's address on the network, and Dusk listens only on 127.0.0.1
+- **THEN** the address is saved, and the command says that no other device can open it and which page says how to change that
+
 #### Scenario: Not an address
 - **WHEN** what they typed is no web address
 - **THEN** nothing is changed, and one line shows an example

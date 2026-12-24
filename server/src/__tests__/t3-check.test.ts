@@ -13,9 +13,11 @@ const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../.
 const load = (file: string) => import(new URL(`../../../scripts/${file}`, import.meta.url).href);
 const { Scene } = await load('t3-check/lib/scene.mjs');
 const { Watch } = await load('t3-check/lib/watch.mjs');
-const { JOBS, lines, setups, verdict } = await load('t3-check/lib/jobs.mjs');
+const { JOBS, lines, setupOf, setups, verdict } = await load('t3-check/lib/jobs.mjs');
+const { question } = await load('lib/github.mjs');
 const { openAlert, subscription } = await load('t3-rig/lib/alerts.mjs');
 const { fetchT3 } = await load('t3-rig/lib/fetch.mjs');
+const { Rig } = await load('t3-rig/lib/rig.mjs');
 
 /** A rig with one thread, "Paint the door" on Studio, that Dusk shows as `shown` says. */
 async function oneThread(shows = 'card') {
@@ -180,14 +182,14 @@ describe('a run at GitHub', () => {
   it('does every part in both setups', () => {
     const parts = fs.readdirSync(path.join(scripts, 't3-check/parts')).map((file) => path.basename(file, '.mjs')).sort();
     for (const setup of setups) {
-      expect(JOBS.filter((job: { setup: string }) => job.setup === setup).flatMap(({ args }: { args: string }) => args.split(' ')[0].split(',')).sort()).toEqual(parts);
+      expect(JOBS.filter(({ name }: { name: string }) => setupOf(name) === setup).flatMap(({ args }: { args: string }) => args.split(' ')[0].split(',')).sort()).toEqual(parts);
     }
   });
 
   /** What each job left: one point, "It connects", which holds unless `states` says otherwise for that job. */
   const run = (states: Record<string, string> = {}) => new Map<string, { finished: boolean; points: object[] }>(JOBS.map(({ name }: { name: string }) => (
     [name, { finished: true, points: [{ title: 'It connects', state: states[name] ?? 'ok' }] }])));
-  const [here, there] = setups.map((setup: string) => JOBS.filter((job: { setup: string }) => job.setup === setup).map(({ name }: { name: string }) => name));
+  const [here, there] = setups.map((setup: string) => JOBS.map(({ name }: { name: string }) => name).filter((name: string) => setupOf(name) === setup));
 
   it('has one line for a point, with the answer of each setup, and one failure is enough', () => {
     expect([...lines(run())]).toEqual([['It connects', { [setups[0]]: 'ok', [setups[1]]: 'ok' }]]);
@@ -204,10 +206,42 @@ describe('a run at GitHub', () => {
 
   it('counts a job that left nothing, or broke off, as failed', () => {
     const results = run();
-    results.delete(here[0]);
+    results.set(here[0], { finished: false, points: [] });
     results.get(there[1])!.finished = false;
     expect([...lines(results).keys()]).toEqual([`"${here[0]}" ran to its end`, 'It connects', `"${there[1]}" ran to its end`]);
     expect(verdict(results)).toBe('2 of 3 points failed');
+  });
+
+  it('is asked how it goes at no cost while nothing changes', () => {
+    const [asked, answers] = [[] as string[], [
+      { status: 0, stdout: 'HTTP/2.0 200 OK\r\nEtag: W/"one"\r\nServer: github.com\r\n\r\n{"status":"queued"}' },
+      { status: 1, stdout: 'HTTP/2.0 304 Not Modified\r\n\r\n', stderr: 'gh: HTTP 304' },
+      { status: 1, stdout: '', stderr: 'gh: API rate limit exceeded (HTTP 403)' },
+      { status: 0, stdout: 'HTTP/2.0 200 OK\r\nEtag: W/"two"\r\n\r\n{"status":"completed"}' },
+    ]];
+    const ask = question('runs/7', (args: string[]) => {
+      asked.push(args.find((one) => one.startsWith('If-None-Match'))!);
+      return answers.shift();
+    });
+    expect([ask(), ask()]).toEqual([{ status: 'queued' }, { status: 'queued' }]);
+    expect(ask).toThrow('rate limit');
+    expect(ask()).toEqual({ status: 'completed' });
+    expect(asked).toEqual(['If-None-Match: ', ...Array(3).fill('If-None-Match: W/"one"')]);
+  });
+
+  it('is left alone until the time GitHub names, once the calls of the login are used up', () => {
+    const until = (stderr: string, ...head: string[]) => {
+      try {
+        return question('runs/7', () => ({ status: 1, stdout: ['HTTP/2.0 403 Forbidden', ...head, '', '{}'].join('\r\n'), stderr }))();
+      } catch (error) {
+        return (error as { until?: number }).until;
+      }
+    };
+    const [none, reset, used] = ['X-Ratelimit-Remaining: 0', 'X-Ratelimit-Reset: 9000', 'gh: API rate limit exceeded (HTTP 403)'];
+    expect(until(used, none, reset)).toBe(9_000_000);
+    expect(until(used, none, reset, 'Retry-After: 30')! - Date.now()).toBeCloseTo(30_000, -3);
+    expect(until(used, 'X-Ratelimit-Remaining: 12', reset)! - Date.now()).toBeCloseTo(60_000, -3);
+    expect(until('gh: Not Found (HTTP 404)', none, reset)).toBeUndefined();
   });
 
   it('refuses a commit that is no full name', () => {
@@ -229,6 +263,28 @@ describe('the check on a computer', () => {
     const env = { ...process.env, T3_RIG_PROGRAM: '/no/such/t3' };
     expect(spawnSync(process.execPath, [path.join(scripts, 't3-check/check.mjs')], { encoding: 'utf8', env }))
       .toMatchObject({ status: 2, stderr: 'T3_RIG_PROGRAM names no T3 program: /no/such/t3\n' });
+  });
+});
+
+describe('Connect, as the rig presses it', () => {
+  const [button, before] = ['/api/environments/connect', '/api/environments/pair-linked'];
+  /** What a Dusk with these routes is asked. It shows the linked machine at the third look, and refuses a press before that. */
+  async function presses(...routes: string[]) {
+    let looks = 0;
+    const pressed: string[] = [];
+    await Rig.prototype.connectLinked.call({
+      dusk: async (route: string) => {
+        if (route.endsWith('/setup-map')) return { machines: ++looks < 3 ? [] : [{ environmentId: 'studio' }] };
+        pressed.push(route);
+        if (looks < 3 || !routes.includes(route)) throw Object.assign(new Error('Not found'), { status: 404 });
+      },
+    }, 'studio');
+    return pressed;
+  }
+
+  it('waits until Dusk shows the machine, and takes the older way only where there is no button', async () => {
+    expect(await presses(button, before)).toEqual([button]);
+    expect(await presses(before)).toEqual([button, before]);
   });
 });
 

@@ -28,7 +28,7 @@ export function command(root, words) {
   const [name, ...rest] = words.split(' ');
   const file = path.join(root, 'scripts', name);
   const inHome = path.relative(os.homedir(), file);
-  return ['sh', /^\w[\w./-]*$/.test(inHome) ? `~/${inHome}` : `"${file}"`, ...rest].join(' ');
+  return ['sh', /^\w[\w./-]*$/.test(inHome) ? `~/${inHome}` : `"${file.replace(/[\\"$`]/g, '\\$&')}"`, ...rest].join(' ');
 }
 
 const read = (file) => fs.readFileSync(path.join(CODE, file), 'utf8');

@@ -199,7 +199,7 @@ export interface CommsItem {
     recipient: string;
     subject: string;
     from?: string;
-    /** What the operator answered from here, and when it went out. */
+    /** What the operator answered from here, and when it went out. `text` is empty when nobody has the words any more. */
     answer?: { text: string; at: string };
   };
   id: string;

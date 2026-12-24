@@ -14,6 +14,7 @@ T3 sends two messages of the kind `snapshot` on its thread list stream. The firs
 - A run that T3 tries again and that fails again has its card back.
 - A failed run counts as being from when it ended, so an old one does not alert because its thread got a new title.
 - A read of an idle thread that fails is tried again, so one slow answer does not keep a card away until the next reconnect.
+- A machine whose T3 no longer takes the pairing alerts, once each time that happens. Before, only its card said so, and nothing the machine asked arrived.
 
 ## Capabilities
 

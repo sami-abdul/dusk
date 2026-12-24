@@ -215,14 +215,10 @@ export class ConnectorStore {
     return row ? this.mapConnectorRow(row) : null;
   }
 
-  listConnectors(tier?: ConnectorTier): ConnectorStateRow[] {
-    const rows = tier
-      ? (this.db
-          .prepare('SELECT * FROM connectors WHERE tier = ? ORDER BY id ASC')
-          .all(tier) as Record<string, unknown>[])
-      : (this.db
-          .prepare('SELECT * FROM connectors ORDER BY id ASC')
-          .all() as Record<string, unknown>[]);
+  listConnectors(): ConnectorStateRow[] {
+    const rows = this.db
+      .prepare('SELECT * FROM connectors ORDER BY id ASC')
+      .all() as Record<string, unknown>[];
     return rows.map((r) => this.mapConnectorRow(r));
   }
 
@@ -318,6 +314,25 @@ export class ConnectorStore {
       );
 
     return next;
+  }
+
+  /** The tool has no account any more. Its workspace and its place among the suggestions stay. */
+  forgetAccount(id: string, now = new Date().toISOString()): void {
+    this.upsertConnector({
+      id,
+      tier: 'tier_b',
+      status: 'disconnected',
+      accountLabel: null,
+      grantedScopes: [],
+      tokenExpiresAt: null,
+      connectedAt: null,
+      lastProbeAt: null,
+      lastProbeOk: null,
+      lastProbeLatencyMs: null,
+      lastProbeError: null,
+      authMode: null,
+      updatedAt: now,
+    });
   }
 
   // ---- connector_disconnect_counts table ----

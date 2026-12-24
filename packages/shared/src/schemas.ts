@@ -621,6 +621,11 @@ export const commsActionRequestSchema = z.object({
   confirmNotDelivered: z.boolean().optional().default(false),
   /** After a `later_activity` answer: the ID of the newest later message the person saw. */
   sendAnyway: t3Id.min(1).optional(),
+  /**
+   * With `archive`: a reply the person found in the conversation by hand. That one was answered, not put
+   * away. `text` is empty when the browser no longer has the words.
+   */
+  arrivedReply: z.object({ text: z.string().max(50_000), at: z.string().datetime() }).optional(),
 });
 
 export { LATER_ACTIVITY_CODE } from './later-activity.js';

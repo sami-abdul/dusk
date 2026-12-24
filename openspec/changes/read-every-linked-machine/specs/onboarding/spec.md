@@ -41,3 +41,14 @@ While a machine is still sending its thread list, the open import step SHALL rea
 #### Scenario: Renamed meanwhile
 - **WHEN** the person renames a workspace and the second machine's threads then arrive
 - **THEN** the workspace keeps its new name
+
+### Requirement: The Import Step Takes in a Machine That Connects Meanwhile
+While the import step is open, a machine that becomes connected SHALL bring its threads without a press, whichever window it was connected from, and also when it only woke up. Renamed and merged workspaces SHALL stay as the person left them.
+
+#### Scenario: Connected in another window
+- **WHEN** the import step is open and the person connects a machine in another window
+- **THEN** that machine's threads appear within some seconds, without a press
+
+#### Scenario: Machine wakes up
+- **WHEN** a machine was asleep as the import step opened and comes back online
+- **THEN** its threads appear without a press
