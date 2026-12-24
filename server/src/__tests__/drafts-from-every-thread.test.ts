@@ -276,6 +276,81 @@ describe('The drafts of a very long message', () => {
     ['before all of them', `The report.\n${HOLE}\nThe end for Mira.\n\n${draft('Omar Lindt', OMARS)}`, [['Omar Lindt', OMARS]]],
   ])('end where the text does, with a hole %s', (_where, text, drafts) => expect(read(text)).toEqual(drafts));
 
+  const ALL = [`Dana Reyes: ${DANAS}`, `Mira Vale: ${MIRAS}`, `Omar Lindt: ${OMARS}`];
+  /** The query that reads such a message once more. */
+  const AGAIN = 'substr(text, instr(text';
+  const coverage = async (d: Dusk) => (await d.call('GET', '/snapshot')).body.t3Coverage;
+  /** This computer, whose history the reader reads or not, with a thread that says this. */
+  const start = async (way: 'link' | 'reader', ...says: Says[]) => {
+    const history = ownHistory();
+    const studio = await anotherMachine();
+    for (const t3 of [history, studio]) t3.hold(...thread('plan', 'Plan', ...says));
+    if (way === 'reader') history.breaks(AGAIN);
+    const d = await here(studio, way === 'reader' ? history.config : {});
+    await vi.waitFor(async () => expect((await d.feed()).environments[0].status).toBe('online'), { timeout: 5000 });
+    return { d, history, studio, works: async () => { history.works(); await check(d); } };
+  };
+
+  for (const way of ['link', 'reader'] as const) {
+    it(`wait with all their words, on one card, in a thread that the ${way} read`, async () => {
+      const { d, studio, works } = await start(way, ['assistant', LONG]);
+      await works();
+      await vi.waitFor(async () => expect((await words(d)).sort()).toEqual(ALL), { timeout: 5000 });
+      const ids = ['Dana Reyes', 'Omar Lindt', 'Mira Vale'].map((who) => d.store.threadDrafts('plan').find((one) => one.contact === who)!.id);
+      expect(cards(d).map((card) => card.metadata)).toMatchObject([{ draftIds: ids, draftId: ids[0], draftBody: DANAS }]);
+      expect((await coverage(d))?.draftsUnread).toBeUndefined();
+      for (const id of ids) expect(await d.call('POST', `/comms/${id}/action`, { action: 'approved_sent' })).toMatchObject({ status: 200 });
+      expect(studio.state.answers).toHaveLength(3);
+      expect([await words(d), cards(d)]).toEqual([[], []]);
+    });
+  }
+
+  it('show how far they are known, and are neither confirmed nor changed, until the reader reads the message whole', async () => {
+    const { d, studio, works } = await start('reader', ['assistant', LONG]);
+    const [[, beginning]] = read(asCollectedText(LONG));
+    expect(await words(d)).toEqual([`Dana Reyes: ${beginning}`]);
+    expect(await coverage(d)).toMatchObject({ incomplete: true, draftsUnread: 1 });
+    const [{ id, preview }] = await waiting(d);
+    expect(preview).toBe(DANAS.slice(0, 220));
+    const [card] = cards(d);
+    const no = { status: 409, body: { error: expect.stringMatching(/^Only the beginning of this draft is here/), dispatchFailedBeforeDelivery: true } };
+    expect(await d.call('POST', `/comms/${id}/action`, { action: 'approved_sent' })).toMatchObject(no);
+    expect(await d.call('POST', `/comms/${id}/action`, { action: 'request_revision', revisionNote: 'Say Tuesday' })).toMatchObject(no);
+    expect(await d.call('POST', `/cards/${encodeURIComponent(card.id)}/reply`, { message: 'Confirmed sent.', confirmSent: true })).toMatchObject(no);
+    expect(studio.state.answers).toEqual([]);
+
+    await works();
+    expect((await words(d)).sort()).toEqual(ALL);
+    expect((await waiting(d)).find((one) => one.contact === 'Dana Reyes')).toMatchObject({ id, fullText: DANAS });
+    expect(cards(d)).toMatchObject([{ id: card.id, metadata: { draftId: id, draftBody: DANAS } }]);
+    expect((await coverage(d))?.draftsUnread).toBeUndefined();
+  });
+
+  it('are read again only once their message changes', async () => {
+    const { d, history, works } = await start('reader', ['assistant', LONG]);
+    await works();
+    expect((await words(d)).sort()).toEqual(ALL);
+    history.breaks(AGAIN);
+    history.hold(...thread('plan', 'Plan', ['assistant', LONG], ['assistant', 'Still at it.']));
+    await check(d);
+    expect((await words(d)).sort()).toEqual(ALL);
+    history.hold(...thread('plan', 'Plan', ['assistant', LONG.replace(OMARS, 'Hi Omar, another one for you.')]));
+    await check(d);
+    expect(await coverage(d)).toMatchObject({ draftsUnread: 1 });
+    await works();
+    expect((await words(d)).sort()).toEqual(ALL.with(2, 'Omar Lindt: Hi Omar, another one for you.'));
+  });
+
+  it('keep their card beside a newer draft as long as others may be in the part that is missing', async () => {
+    const one = [draft('Dana Reyes', plan('Dana', 700)), ASKS('Send it')].join('\n\n');
+    const { d, works } = await start('reader', ['assistant', one], ['assistant', `Use this one instead.\n\n${HELLO}`]);
+    expect(await words(d)).toEqual(['Dana Reyes: Hi Dana, the new header is live.']);
+    expect(cards(d)).toHaveLength(1);
+    await works();
+    expect(await words(d)).toEqual(['Dana Reyes: Hi Dana, the new header is live.']);
+    expect(cards(d)).toEqual([]);
+  });
+
   it('keep their name and the most that was ever read of them', () => {
     const [[whole], [longer], [shorter]] = [LONG, asCollectedText(LONG), `${LONG.slice(0, 9_700)}\n${HOLE}`].map((text) => extractDraftBlocks(text));
     for (const [first, then, most] of [[whole, longer, whole], [longer, whole, whole], [shorter, longer, longer], [longer, shorter, longer]]) {
@@ -764,6 +839,7 @@ describe('A thread that is hard to read', () => {
     ['a long question in each message', () => link().says(...times(100, (i): Says =>
       ['assistant', `${draft(`Guest ${i}`, 'word '.repeat(4_400))}\n\n${ASKS(`Send number ${i}`)}`]))],
     ['thousands of closing words in a draft', () => extractDraftBlocks(draft('Dana Reyes', 'RUNNING\nstill\n'.repeat(15_000)))],
+    ['a draft of thirty million characters', () => link().says(['assistant', draft('Dana Reyes', 'a\n'.repeat(15_000_000))])],
     ['a very long name and a very long question in each message', () => link().says(...times(100, (i): Says =>
       ['assistant', `${draft(names(200, i), 'Hello there')}\n\n${ASKS(names(200, i + 5_000).toLowerCase())}`]))],
     ['thousands of drafts that came with a masked part before', () => {
@@ -803,6 +879,27 @@ describe('A thread that is hard to read', () => {
     const asTheyCome = link();
     for (const one of all) asTheyCome.says(one);
     expect(asTheyCome.waits().sort()).toEqual(times(600, (n) => `Number ${n}`).sort());
+  });
+
+  it('keeps as much of a draft as an app can send, and ends one at a word that nobody writes', () => {
+    const { says, waits } = link();
+    const long = times(15_000, (n) => `Point ${n}`).join('\n');
+    const picture = 'A1b2'.repeat(3_000);
+    says(['assistant', [draft('Dana Reyes', long), draft('Omar Lindt', `Hi Omar, look: ${picture}\nBye`), HELLO].join('\n\n')]);
+    expect(waits().sort()).toEqual([
+      'Hi Dana, the new header is live.',
+      `Hi Omar, look: ${picture.slice(0, 8_191)}\n...[truncated]...`,
+      `${long.slice(0, 100_000).trimEnd()}\n...[truncated]...`,
+    ]);
+  });
+
+  it('reads a million characters of a message, and shows where it stopped', () => {
+    const { says, waits } = link();
+    const words = (n: number) => `${n}:${' word'.repeat(18_000)}`;
+    says(['assistant', times(14, (n) => draft(`Guest ${n}`, words(n))).join('\n\n')]);
+    const all = waits().sort((a, b) => parseInt(a) - parseInt(b));
+    expect(all.slice(0, 11)).toEqual(times(11, words));
+    expect(all.slice(11)).toEqual([expect.stringMatching(/^11: word[ word]*\n\.\.\.\[truncated\]\.\.\.$/)]);
   });
 
   /** A draft that waits, and then more words than are read of a thread. */

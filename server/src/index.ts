@@ -60,6 +60,7 @@ import {
   DISPATCH_MATCH_MS,
   checkLiveT3ThreadAskState,
   checkThreadExclusionStatus,
+  draftsOf,
   forgetKeptThreads,
   t3DraftCheck,
   type DispatchedReplyRecord,
@@ -1218,8 +1219,7 @@ export async function createApp(opts?: {
         ? normalizeCommsChannel(draft.channel).toLowerCase()
         : '';
       if (expectedDraftBody) {
-        const liveDrafts = extractDraftBlocks(live.ask.bodyText);
-        const matchingDraft = liveDrafts.find(
+        const matchingDraft = draftsOf(live.ask).find(
           (d) =>
             hasWords(d, expectedDraftBody) &&
             (!expectedDraftContact || d.contact.trim().toLowerCase() === expectedDraftContact) &&

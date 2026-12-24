@@ -1,10 +1,9 @@
 import { READER_BOUNDS, localHistoryState, type LocalHistoryState } from '../adapters/t3-history.js';
 import { closingCard, readClosingAsk, type ClosingAsk } from '../collectors/closing-card.js';
 import { parseClosingBlock } from '../collectors/t3.js';
-import { draftFacts, draftNames } from '../collectors/thread-drafts.js';
+import { collected, draftFacts, draftNames } from '../collectors/thread-drafts.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
-import { readableText } from '../long-texts.js';
 import { personTimeZone } from '../person-time.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { askPushAlias, pushKey, runKey } from '../services/push.js';
@@ -379,13 +378,13 @@ export class LinkedCards {
     const report = this.untiedReport(ask);
     // Words that turned out to be another run's report are not this run's, which only failed.
     const all = content.untiedReport && !report ? FAILED_RUN : content.body;
-    const text = readableText(all);
+    const { text, drafts } = collected(all);
     if (text !== all) environment.textHash = textHash(all);
     const messageId = ask.kind === 'request' ? null : isPlaceholder(ask) ? report : ask.askId;
     const writtenAt = content.writtenAt ?? ask.askAt;
     const block = messageId ? parseClosingBlock(text, writtenAt) : null;
     const said = block?.state === 'NEEDS YOU' || block?.state === 'FAILED'
-      ? readClosingAsk(threadId, content.threadTitle, text, block)
+      ? readClosingAsk(threadId, content.threadTitle, text, block, drafts)
       : unread(ask, text === FAILED_RUN ? FAILED_RUN : content.summary);
     return {
       ...closingCard(said, {

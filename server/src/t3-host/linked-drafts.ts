@@ -20,10 +20,10 @@ const RECENT_MS = 14 * 24 * 3600 * 1000;
  */
 export const MAX_CHARS = 400_000;
 
-/** The newest messages whose words fit in `MAX_CHARS`. Of a very long message only a part is read. */
+/** The newest messages whose words fit in `MAX_CHARS`. Of a very long one only a part is read, and all its drafts. */
 function newestOf(marks: readonly MessageMark[]): readonly MessageMark[] {
   let left = MAX_CHARS;
-  return marks.slice(marks.findLastIndex((m) => (left -= Math.min(m.text?.length ?? 0, 24_000)) < 0) + 1);
+  return marks.slice(marks.findLastIndex((m) => (left -= Math.min(m.text?.length ?? 0, m.drafts ? 100_000 : 24_000)) < 0) + 1);
 }
 
 /** A machine's thread, as far as its drafts go. */
@@ -163,7 +163,7 @@ export class LinkedDrafts {
     const { threadId } = thread;
     const messages = asBegun(marks).map((m): DraftMessage => ({
       message_id: m.id, role: m.agent ? 'assistant' : 'user', created_by: m.human ? 'user' : 'agent',
-      created_at: m.writtenAt, msg_updated_at: m.updatedAt, text: readableText(m.text!), run_id: m.runId,
+      created_at: m.writtenAt, msg_updated_at: m.updatedAt, text: readableText(m.text!), drafts: m.drafts, run_id: m.runId,
     }));
     const sent = this.store.getRecentDispatchedReplies(14, threadId).get(threadId)?.filter((one) => !takenBack.has(one.messageId ?? ''));
     const notes = matchDispatchedReplies(messages, sent, true);

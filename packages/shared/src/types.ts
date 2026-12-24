@@ -412,6 +412,8 @@ export interface T3Coverage {
   threadsOmitted: number;
   messageWindowsTruncated: number;
   asksOmitted: number;
+  /** Very long messages of which not every draft could be read. Missing on servers from before those are read whole. */
+  draftsUnread?: number;
 }
 
 export interface DashboardSnapshot {

@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { isOver, isScheduledPrompt, parseClosingBlock } from '../collectors/t3.js';
+import { isOver, isScheduledPrompt, parseClosingBlock, type DraftBlock } from '../collectors/t3.js';
+import { collected, DRAFT_START } from '../collectors/thread-drafts.js';
 import type { Store } from '../db.js';
-import { readableText } from '../long-texts.js';
 import type { NeedsOperatorItem } from '../types.js';
 import type { Message, Run } from './types.js';
 
@@ -593,6 +593,8 @@ export interface MessageMark {
    * closing block or a draft, and every one that was sent to the agent.
    */
   text: string | null;
+  /** The drafts in it, when the rules read only a part of its words. */
+  drafts?: readonly DraftBlock[];
   /** The run that wrote it, when T3 says. */
   runId: string | null;
 }
@@ -656,14 +658,16 @@ export function markOf(message: Message): MessageMark {
   const human = message.role === 'user' && message.createdBy !== 'agent' && message.createdBy !== 'system' && !isScheduledPrompt(message.id);
   const finished = message.role === 'assistant' && !message.streaming;
   const writtenAt = message.createdAt ?? message.updatedAt;
-  const closing = finished ? parseClosingBlock(readableText(message.text), writtenAt) : null;
-  const draft = finished && message.text.includes('**Draft for');
+  const read: ReturnType<typeof collected> = finished || message.role === 'user' ? collected(message.text) : { text: '' };
+  const closing = finished ? parseClosingBlock(read.text, writtenAt) : null;
+  const draft = finished && message.text.includes(DRAFT_START);
   // A person's message counts from when it was written; an ask from when it was finished.
   return {
     id: message.id, updatedAt: message.updatedAt, writtenAt, finishedAt: message.updatedAt,
     at: time(human ? writtenAt : message.updatedAt),
     human, agent: message.role === 'assistant', streaming: Boolean(message.streaming), closing, draft,
-    text: closing || draft ? message.text : message.role === 'user' ? readableText(message.text) : null,
+    text: closing || draft ? message.text : message.role === 'user' ? read.text : null,
+    ...(draft && read.drafts ? { drafts: read.drafts } : {}),
     runId: message.runId ?? null,
   };
 }

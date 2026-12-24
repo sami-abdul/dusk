@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import type { DraftLaterActivity } from '@dusk/shared';
-import { beforeCut, isCut } from '@dusk/shared/long-text';
+import { asCut, beforeCut, isCut } from '@dusk/shared/long-text';
 import { normalizeCommsChannel } from '../db.js';
-import { readableText } from '../long-texts.js';
+import { readableText, withoutLongBlanks, withoutLongRuns } from '../long-texts.js';
 import type { CommsItem } from '../types.js';
 import { maskCount, sameStart, sameWords } from './masked-words.js';
 import {
@@ -21,6 +21,36 @@ export type StoredDraft = Pick<CommsItem, 'id' | 'sourceMessageId' | 'contact' |
 
 /** The names and the words of the drafts in a message, in their order. */
 export type NameDrafts = (messageId: string | null | undefined, drafts: readonly DraftBlock[]) => { id: string; words: string }[];
+
+/** How every draft begins. */
+export const DRAFT_START = '**Draft for';
+/** So much of a message is read for its drafts, from the first of them on. No agent writes more in one go. */
+export const MAX_DRAFT_TEXT = 1_000_000;
+/** So many characters of one draft are kept. No app sends a longer message. */
+const MAX_DRAFT_WORDS = 100_000;
+
+/**
+ * The drafts in all the words of a message. Somebody copies them, so none is shortened without a sign of it: one
+ * that goes on past a bound, or past a word that the rules read only in part, ends there. `raw` stays whole, since it
+ * names the draft.
+ */
+export function draftsIn(text: string): DraftBlock[] {
+  const from = text.indexOf(DRAFT_START);
+  if (from < 0) return [];
+  const rest = text.slice(from, from + MAX_DRAFT_TEXT);
+  return extractDraftBlocks(withoutLongBlanks(rest.length < text.length - from ? asCut(rest) : rest)).slice(-MAX_AT_ONCE).map((draft) => {
+    const read = withoutLongRuns(draft.body.slice(0, MAX_DRAFT_WORDS));
+    let end = 0;
+    while (end < read.length && read[end] === draft.body[end]) end++;
+    return end === draft.body.length ? draft : { ...draft, body: asCut(draft.body.slice(0, end)) };
+  });
+}
+
+/** A message as the rules read it. When that is not all of it, its drafts come along, read from all its words. */
+export function collected(text: string): { text: string; drafts?: readonly DraftBlock[] } {
+  const read = readableText(text);
+  return read === text ? { text } : { text: read, drafts: draftsIn(text) };
+}
 
 type Addressed = { contact: string; channel: string };
 
@@ -220,7 +250,7 @@ export function waitingDrafts(
     // The operator's message answers what was there to read, not what the agent was still writing.
     const isOver = latestDoneMs > at || (i < lastHumanIdx && !(Date.parse(msg.msg_updated_at ?? '') > lastHumanMs));
     if (isOver && !(at >= doneRuleFrom && said.unresolvedAsks.some((ask) => ask.msgIdx === i))) continue;
-    const drafts = extractDraftBlocks(msg.text);
+    const drafts = msg.drafts ?? extractDraftBlocks(msg.text);
     if (!drafts.length) continue;
 
     unread ??= farBack.drafts().filter((draft) => {
@@ -275,9 +305,9 @@ export type DraftCheck =
   | { verdict: 'unreadable' }
   | { verdict: 'ask'; later: DraftLaterActivity };
 
-/** Whether a message holds this draft, as T3 has it or as the collector shortens it. */
+/** Whether a message holds this draft. `text` is all of it. */
 export const holdsDraft = (text: string, draft: Omit<CheckedDraft, 'threadId' | 'sourceMessageId'>): boolean =>
-  [readableText(text), text].some((t) => extractDraftBlocks(t).some((d) => forSame(d, draft) && hasWords(d, String(draft.fullText ?? ''))));
+  draftsIn(text).some((d) => forSame(d, draft) && hasWords(d, String(draft.fullText ?? '')));
 
 /**
  * Candidate rows read per kind, newest first. One more is read to tell a full list from a short one:
@@ -323,9 +353,9 @@ export function judgeDraft(draft: CheckedDraft, source: { text: string | null; l
   // them, since SQLite's lower() and a plain search miss names outside ASCII.
   const draftRows = pick('draft');
   const firstLine = (body: string) => excerptOf(body.split('\n').find((l) => l.trim()) ?? '');
-  const newerDraft = draftRows.slice(0, LATER_CANDIDATES).find((r) => extractDraftBlocks(readableText(r.text)).some(forThem));
+  const newerDraft = draftRows.slice(0, LATER_CANDIDATES).find((r) => draftsIn(r.text).some(forThem));
   if (newerDraft) {
-    const newer = extractDraftBlocks(readableText(newerDraft.text)).find(forThem)!;
+    const newer = draftsIn(newerDraft.text).find(forThem)!;
     found.push({
       reason: 'draft', messageId: newerDraft.id, excerpt: firstLine(newer.body),
       at: newerDraft.at, row: newerDraft.row, contact: newer.contact, channel: normalizeCommsChannel(newer.channel),
@@ -334,7 +364,7 @@ export function judgeDraft(draft: CheckedDraft, source: { text: string | null; l
     // More later drafts than one read holds, none of them for this person and channel: an older one
     // might be. Ask about the newest rather than send.
     const r = draftRows[0];
-    const shown = extractDraftBlocks(readableText(r.text))[0];
+    const shown = draftsIn(r.text)[0];
     found.push({
       reason: 'draft', messageId: r.id, excerpt: shown ? firstLine(shown.body) : null, at: r.at, row: r.row,
       ...(shown ? { contact: shown.contact, channel: normalizeCommsChannel(shown.channel) } : {}),

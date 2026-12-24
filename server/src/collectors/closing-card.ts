@@ -5,6 +5,7 @@ import {
   extractDraftBlocks,
   fingerprintAsk,
   inferCardKindAndPriority,
+  type DraftBlock,
   type ParsedClosingBlock,
 } from './t3.js';
 
@@ -45,21 +46,22 @@ export interface ClosingAsk {
   /** Names the ask: the same words in the same thread give the same fingerprint. */
   fingerprint: string;
   items: NeedsOperatorItem[];
-  drafts: ReturnType<typeof extractDraftBlocks>;
+  drafts: readonly DraftBlock[];
 }
 
 export function readClosingAsk(
   threadId: string,
   threadTitle: string,
   text: string,
-  block: ParsedClosingBlock
+  block: ParsedClosingBlock,
+  /** Those of the whole message, when `text` leaves something out. */
+  drafts: readonly DraftBlock[] = extractDraftBlocks(text)
 ): ClosingAsk {
   const state = block.state as 'NEEDS YOU' | 'FAILED';
   const summary =
     block.items[0]?.ask ??
     text.split(/\r?\n/).find((line) => line.trim().length > 12)?.trim().slice(0, 160) ??
     `${threadTitle} needs your input`;
-  const drafts = extractDraftBlocks(text);
   let { kind, priority } = inferCardKindAndPriority(state, summary, drafts.length > 0);
 
   // Classify EVERY item (not just the first) so a sensitive secondary item (auth_grant / outbound_draft)

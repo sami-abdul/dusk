@@ -14,13 +14,14 @@ import { normalizeCommsChannel } from '../db.js';
 import { closingCard, readClosingAsk } from './closing-card.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import {
-  asksAbout, draftFacts, draftNames, holdsDraft, judgeDraft, newerDrafts, notedBefore, takesBack, waitingDrafts, LATER_CANDIDATES,
+  asksAbout, collected, DRAFT_START, draftFacts, draftNames, draftsIn, holdsDraft, judgeDraft, newerDrafts, notedBefore, takesBack, waitingDrafts,
+  LATER_CANDIDATES, MAX_DRAFT_TEXT,
   type CheckedDraft, type DraftCheck, type LaterMessage, type NameDrafts, type NewerDrafts,
 } from './thread-drafts.js';
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { readTogether, type Row } from './t3-joined-reads.js';
 import { KeptThreads, T3_READ_ALL_MS } from './t3-kept-threads.js';
-import { asCut, beforeCut, CUT_MARK } from '@dusk/shared/long-text';
+import { asCut, beforeCut, CUT_MARK, isCut } from '@dusk/shared/long-text';
 import type {
   ActiveRunInfo,
   CardKind,
@@ -3292,16 +3293,69 @@ interface RawCollectedMsgRow extends RawMsgRow {
   msg_canceled_at?: string | null;
   /** When an agent's message was finished. */
   msg_updated_at?: string | null;
+  /** How many characters an agent's message has from its first draft on, when `text` is only a part of it. */
+  drafts_length?: number | null;
+  drafts?: readonly DraftBlock[];
 }
 const MESSAGE_COLUMNS = [
   'message_id', 'thread_id', 'role', 'created_by', 'created_at', 'run_id', 'is_streaming', 'msg_started_at', 'msg_queue_position',
-  'msg_input_intent', 'msg_status', 'msg_deleted_at', 'msg_cancelled_at', 'msg_canceled_at', 'msg_updated_at', 'text',
+  'msg_input_intent', 'msg_status', 'msg_deleted_at', 'msg_cancelled_at', 'msg_canceled_at', 'msg_updated_at', 'drafts_length', 'text',
 ] as const satisfies readonly (keyof RawCollectedMsgRow)[];
 
-/** Rows with their text as the rules read it. */
-function withCollectedTexts<T extends { text: string | null }>(rows: T[]): T[] {
-  for (const row of rows) if (typeof row?.text === 'string') row.text = readableText(row.text);
+/** Rows with their text as the rules read it. Drafts that lie in a part the reader left out come later. */
+function withCollectedTexts(rows: RawCollectedMsgRow[]): RawCollectedMsgRow[] {
+  for (const row of rows) {
+    if (typeof row?.text !== 'string') continue;
+    const { text, drafts } = collected(row.text);
+    row.text = text;
+    if (drafts && !row.drafts_length) row.drafts = drafts;
+  }
   return rows;
+}
+
+/** The drafts in very long messages of T3's history, by message ID, as long as the reader brings those messages. */
+const longDraftsOf = new WeakMap<RuntimeConfig, Map<string, { says: string; drafts: readonly DraftBlock[] }>>();
+
+/**
+ * The history reader brings only the start and the end of a very long message, so its drafts are read once more
+ * by its ID. Returns how many messages could not be read again: of those only the drafts in that start and end are
+ * known, and the next pass tries again.
+ */
+async function readLongDrafts(config: RuntimeConfig, rows: readonly RawCollectedMsgRow[]): Promise<number> {
+  const long = rows.filter((row) => row.drafts_length && !row.is_streaming);
+  const before = longDraftsOf.get(config);
+  const known: NonNullable<typeof before> = new Map();
+  longDraftsOf.set(config, known);
+  /** What the drafts were read under. T3 can change a message in place. */
+  const saysOf = (row: RawCollectedMsgRow) => `${row.msg_updated_at} ${row.drafts_length} ${row.text}`;
+  const batches: { ids: string[]; size: number }[] = [];
+  for (const row of long) {
+    const kept = before?.get(row.message_id);
+    if (kept?.says === saysOf(row)) {
+      known.set(row.message_id, kept);
+      continue;
+    }
+    const id = sqlId(row.message_id);
+    const size = Math.min(row.drafts_length!, MAX_DRAFT_TEXT);
+    const last = batches.at(-1);
+    if (!id) continue;
+    if (last && last.size + size <= MAX_DRAFT_TEXT && last.ids.length < 50) {
+      last.ids.push(id);
+      last.size += size;
+    } else batches.push({ ids: [id], size });
+  }
+  // Kept as drafts, so not once more as the reader's answer.
+  const answers = await withT3KeptReads(null, () => runWithConcurrency(batches, T3_SQL_BATCH_CONCURRENCY, ({ ids }) =>
+    runT3Sql<{ message_id: string; text: string | null }>(config, `SELECT message_id, substr(text, instr(text, '${DRAFT_START}'), ${MAX_DRAFT_TEXT + 1}) AS text
+      FROM (SELECT message_id, json_extract(payload_json, '$.text') AS text FROM orchestration_v2_projection_messages
+        WHERE message_id IN (${ids.join(', ')}))`, ids.length)));
+  const texts = new Map(answers.flatMap((answer) => answer.rows).map(({ message_id: id, text }) => [id, text]));
+  for (const row of long) {
+    const text = texts.get(row.message_id);
+    if (typeof text === 'string') known.set(row.message_id, { says: saysOf(row), drafts: draftsIn(text) });
+    row.drafts = known.get(row.message_id)?.drafts;
+  }
+  return long.filter((row) => !row.drafts).length;
 }
 
 /** A thread whose steps T3 keeps, and whether an agent's messages are among them. */
@@ -4110,6 +4164,8 @@ export interface ThreadEvalMessage {
   created_by: string | null;
   created_at: string;
   text: string | null;
+  /** The drafts in it, when `text` leaves something out and all of it was read. */
+  drafts?: readonly DraftBlock[];
   /** The run T3 names on it. Words of a person and what the agent answers to them carry the same one. */
   run_id?: string | null;
 }
@@ -4149,6 +4205,7 @@ export interface StoredCardForEval {
   askMessageId?: string | null;
   askCreatedAt: string;
   items: NeedsOperatorItem[];
+  metadata?: Readonly<Record<string, unknown>>;
 }
 
 export interface EvaluatedThreadAsk {
@@ -4163,6 +4220,10 @@ export interface EvaluatedThreadAsk {
   dedupKey: string;
   askText: string;
   bodyText: string;
+  /** The drafts in its message, when `bodyText` leaves something out and all of it was read. */
+  drafts?: readonly DraftBlock[];
+  /** The same by the IDs that its card has, when its message was not read. */
+  draftIds?: readonly string[];
   block?: ParsedClosingBlock;
   /** What it asks for, when its message was not read. */
   items?: NeedsOperatorItem[];
@@ -4741,12 +4802,13 @@ function extractGrantTimeTag(text: string): string | null {
 
 /** Keeps what was read in an ask and its message, because each new ask is compared with each open one of its thread. */
 function perAsk<T>(read: (ask: EvaluatedThreadAsk) => T): (ask: EvaluatedThreadAsk) => T {
-  const kept = new WeakMap<EvaluatedThreadAsk, { askText: string; bodyText: string; found: T }>();
+  const kept = new WeakMap<EvaluatedThreadAsk, Pick<EvaluatedThreadAsk, 'askText' | 'bodyText' | 'drafts'> & { found: T }>();
   return (ask) => {
+    const { askText, bodyText, drafts } = ask;
     const known = kept.get(ask);
-    if (known && known.askText === ask.askText && known.bodyText === ask.bodyText) return known.found;
+    if (known && known.askText === askText && known.bodyText === bodyText && known.drafts === drafts) return known.found;
     const found = read(ask);
-    kept.set(ask, { askText: ask.askText, bodyText: ask.bodyText, found });
+    kept.set(ask, { askText, bodyText, drafts, found });
     return found;
   };
 }
@@ -4756,13 +4818,19 @@ const grantAccountOf = perAsk((ask) => extractGrantAccount(ask.askText, ask.body
 const grantDateOf = perAsk((ask) => extractGrantDateTag(ask.askText, ask.bodyText));
 const grantTimeOf = perAsk((ask) => extractGrantTimeTag(`${ask.askText}\n${ask.bodyText}`));
 const grantPermissionsOf = perAsk((ask) => extractGrantPermissionSets(ask.askText, ask.bodyText));
-const draftsOf = perAsk((ask) => extractDraftBlocks(ask.bodyText));
+export const draftsOf = perAsk((ask) => ask.drafts ?? extractDraftBlocks(ask.bodyText));
+
+/** The one draft in the message of an ask. Null also when a part of the message is missing, since another can be there. */
+const onlyDraftOf = perAsk((ask) => {
+  const [draft, another] = draftsOf(ask);
+  return draft && !another && (ask.drafts || ask.draftIds?.length === 1 || !isCut(ask.bodyText)) ? draft : null;
+});
 
 /** The draft that an ask is about, when it is about that one and nothing else. */
 const askedDraftOf = perAsk((ask) => {
-  const [draft, another] = draftsOf(ask);
+  const draft = onlyDraftOf(ask);
   const asks = ask.block?.items.length ?? ask.askText.split('\n').length;
-  return draft && !another && asks < 2 && !ask.isAuthAsk && asksAbout(ask.askText, draft) ? draft : null;
+  return draft && asks < 2 && !ask.isAuthAsk && asksAbout(ask.askText, draft) ? draft : null;
 });
 
 const asksForAnotherGrant = perAsk((ask) =>
@@ -4944,12 +5012,12 @@ function supersedesOpenAskInThread(older: EvaluatedThreadAsk, newer: EvaluatedTh
 
   // 3. Same-recipient outbound_draft revision on the same thread (e.g. operator requested a shorter update)
   if (older.kind === 'outbound_draft' && newer.kind === 'outbound_draft') {
-    const oldDrafts = draftsOf(older);
-    const newDrafts = draftsOf(newer);
-    if (oldDrafts.length === 1 && newDrafts.length === 1) {
+    const oldDraft = onlyDraftOf(older);
+    const newDraft = onlyDraftOf(newer);
+    if (oldDraft && newDraft) {
       const sameTarget =
-        oldDrafts[0].contact.trim().toLowerCase() === newDrafts[0].contact.trim().toLowerCase() &&
-        oldDrafts[0].channel.trim().toLowerCase() === newDrafts[0].channel.trim().toLowerCase();
+        oldDraft.contact.trim().toLowerCase() === newDraft.contact.trim().toLowerCase() &&
+        oldDraft.channel.trim().toLowerCase() === newDraft.channel.trim().toLowerCase();
       if (sameTarget) {
         const oldIssues = extractIssueKeysFromText(older.askText);
         const newIssues = extractIssueKeysFromText(newer.askText);
@@ -5183,7 +5251,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       parsed.state === 'FAILED' ||
       (parsed.state === 'NEEDS YOU' && !(parsed.hadExplicitAskLine && parsed.items.length === 0))
     ) {
-      const classified = readClosingAsk(threadId, threadTitle, msg.text, parsed);
+      const classified = readClosingAsk(threadId, threadTitle, msg.text, parsed, msg.drafts);
       const createdAtMs = Date.parse(msg.created_at);
       const ask: EvaluatedThreadAsk = {
         msgIdx: i,
@@ -5197,6 +5265,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         dedupKey: classified.fingerprint,
         askText: classified.askText,
         bodyText: msg.text,
+        drafts: msg.drafts,
         block: parsed,
         resolvedAt: null,
       };
@@ -5233,6 +5302,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       dedupKey: c.fingerprint,
       askText: c.items.length > 0 ? c.items.map((it) => it.ask).join('\n') : c.summary,
       bodyText: c.body,
+      draftIds: draftIdsOf(c.metadata),
       items: c.items,
       cardId: c.id,
       resolvedAt: null,
@@ -5265,11 +5335,12 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   const finishedDraftIds = new Set<string>();
   let answersDraftNote = false;
   let hadDoneToNote = false;
-  const draftIdsIn = (ask: EvaluatedThreadAsk): string[] => nameDrafts(ask.messageId, draftsOf(ask)).map(({ id }) => id);
+  const draftIdsIn = (ask: EvaluatedThreadAsk): readonly string[] =>
+    ask.draftIds?.length ? ask.draftIds : nameDrafts(ask.messageId, draftsOf(ask)).map(({ id }) => id);
   const holdsUnansweredDraft = (ask: EvaluatedThreadAsk): boolean =>
     draftIdsIn(ask).some((id) => !notedDraftIds.has(id) && !answeredDraftIds.has(id));
   /** This draft and the others of its message. A reply on their card answers them all. */
-  const withItsMessage = (draftId: string): string[] =>
+  const withItsMessage = (draftId: string): readonly string[] =>
     [...leftOpen, ...openAsks, ...resolvedAsks].map(draftIdsIn).find((ids) => ids.includes(draftId)) ?? [draftId];
   /** Whether message `i` takes back the one draft that an ask is about, without asking the same again. */
   const endsWithDraft = (ask: EvaluatedThreadAsk, i: number, newer: NewerDrafts): boolean => {
@@ -5752,7 +5823,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     const waiting = [...leftOpen, ...openAsks];
     const cancelled = waiting.length > 0 && EXPLICIT_PREVIOUS_ASK_CANCEL_RE.test(msg.text)
       ? openAsks.length > 0 ? [...openAsks] : leftOpen.slice(-1) : [];
-    const newer = newerDrafts(msg.text, waiting.length > 0 ? extractDraftBlocks(msg.text) : []);
+    const newer = newerDrafts(msg.text, waiting.length > 0 ? msg.drafts ?? extractDraftBlocks(msg.text) : []);
     if (cancelled.length > 0 || newer.whom.size > 0) {
       for (const prev of waiting) {
         const isCancelled = cancelled.includes(prev);
@@ -5943,6 +6014,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         existingOpen.block = newAsk.block;
         existingOpen.askText = newAsk.askText;
         existingOpen.bodyText = newAsk.bodyText;
+        existingOpen.drafts = newAsk.drafts;
+        existingOpen.draftIds = undefined;
         existingOpen.kind = newAsk.kind;
         existingOpen.priority = newAsk.priority;
         existingOpen.isAuthAsk = newAsk.isAuthAsk;
@@ -6561,7 +6634,7 @@ export async function checkLiveT3ThreadAskState(
       role: m.role,
       created_by: m.created_by,
       created_at: m.created_at,
-      text: readableText(m.text ?? ''),
+      ...collected(m.text ?? ''),
       run_id: m.run_id,
     });
   }
@@ -7542,6 +7615,11 @@ async function readT3History(
           json_extract(m.payload_json, '$.canceledAt') AS msg_canceled_at,
           json_extract(m.payload_json, '$.updatedAt') AS msg_updated_at,
           CASE
+            WHEN m.role = 'assistant' AND length(COALESCE(json_extract(m.payload_json, '$.text'), '')) > 24000
+              AND instr(json_extract(m.payload_json, '$.text'), '${DRAFT_START}') > 0
+            THEN length(json_extract(m.payload_json, '$.text')) - instr(json_extract(m.payload_json, '$.text'), '${DRAFT_START}') + 1
+          END AS drafts_length,
+          CASE
             WHEN length(COALESCE(json_extract(m.payload_json, '$.text'), '')) > 24000
             THEN substr(json_extract(m.payload_json, '$.text'), 1, 10000) || char(10) || '${CUT_MARK}' || char(10) || substr(json_extract(m.payload_json, '$.text'), -13500)
             ELSE COALESCE(json_extract(m.payload_json, '$.text'), '')
@@ -7806,6 +7884,8 @@ async function readT3History(
     msgsByThread.set(id, rows);
     rawScannedCountByThread.set(id, scanned);
   }
+  const draftsUnread = await readLongDrafts(config, [...msgsByThread.values()].flat());
+  if (draftsUnread) coverage.draftsUnread = draftsUnread;
 
   for (let threadIdx = 0; threadIdx < activeThreads.length; threadIdx++) {
     if (threadIdx > 0) {
@@ -7937,7 +8017,7 @@ async function readT3History(
         if (threadMsgs[j].role === 'assistant') buriedTurns++;
       }
 
-      const ask = readClosingAsk(th.thread_id, th.title, askMsg.text ?? '', entry.block);
+      const ask = readClosingAsk(th.thread_id, th.title, askMsg.text ?? '', entry.block, askMsg.drafts);
       if (seenFingerprints.has(ask.fingerprint)) continue;
       seenFingerprints.add(ask.fingerprint);
 
@@ -8152,6 +8232,7 @@ async function readT3History(
     filterMeta.metadataUnavailable ||
     coverage.threadsOmitted > 0 ||
     coverage.messageWindowsTruncated > 0 ||
+    draftsUnread > 0 ||
     coverage.asksOmitted > 0;
   return {
     cards,
