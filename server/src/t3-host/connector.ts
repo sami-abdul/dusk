@@ -162,10 +162,10 @@ export const PRESS_BOUNDS = {
 const RENEWAL = {
   /** Once the one it has ends sooner than this. T3 gives each 30 days. */
   lastMs: 7 * 86_400_000,
-  /** The least time between two tries, because T3 there lists the session of each, also when nobody uses it. */
-  againMs: 86_400_000,
-  /** The same after one that nobody answered. It leaves nothing there. */
+  /** The least time between two tries. */
   soonMs: 3_600_000,
+  /** The same after one that handed its code over, because T3 there lists the session of each, also when nobody uses it. */
+  againMs: 86_400_000,
 };
 
 const connecting: MachineConnection = { state: 'connecting', route: null, reason: null, fix: null };
@@ -403,13 +403,13 @@ export class Connector {
     throw last;
   }
 
-  /** Whether T3 here can give a code for this machine now, no press is about to connect it, and the last try is long enough ago. */
+  /** Whether T3 here can give a code for this machine now, nothing else is about to connect it, and the last try is long enough ago. */
   private mayRenew(id: string): boolean {
     const link = this.deps.link(id), attempt = this.attempts.get(id);
     // The person who disconnected this device wants its T3 left alone.
     const here = this.deps.machine(this.deps.config.t3EnvironmentId)?.status === 'online';
     return here && this.again(id, false) === 'press' && link?.status !== 'unreachable' && link?.status !== 'expired'
-      && (!attempt || attempt.failure !== null) && Date.now() >= (this.renewAgain.get(id) ?? 0);
+      && (!attempt || attempt.failure !== null) && !this.renewals.has(id) && Date.now() >= (this.renewAgain.get(id) ?? 0);
   }
 
   /**
@@ -427,7 +427,6 @@ export class Connector {
     const run: Run = { cut: new AbortController(), traded: false };
     const allows = (one: AuthSession) => verifySession(to, one, this.limit(PRESS_BOUNDS.reachMs, run));
     this.renewals.set(id, run);
-    this.renewAgain.set(id, Date.now() + RENEWAL.againMs);
     try {
       const { credential } = await this.code(id, run);
       await describe(to, this.limit(PRESS_BOUNDS.reachMs, run), id);
@@ -440,11 +439,11 @@ export class Connector {
       await allows(session);
       run.cut.signal.throwIfAborted();
       machine.renew(next);
-    } catch (error) {
+    } catch {
       // The machine goes on with the session it has.
-      if (!run.traded && unanswered(error)) this.renewAgain.set(id, Date.now() + RENEWAL.soonMs);
     } finally {
       this.renewals.delete(id);
+      this.renewAgain.set(id, Date.now() + (run.traded ? RENEWAL.againMs : RENEWAL.soonMs));
     }
   }
 

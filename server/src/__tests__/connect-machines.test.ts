@@ -1978,15 +1978,12 @@ describe('The connection to another machine in its last days', () => {
     expect(d.laptop.openSessions()).toEqual([]);
   });
 
-  it.each([
-    ['a day later when T3 said no', 'refused', 24],
-    ['an hour later when that machine did not answer', 'unreachable', 1],
-  ] as const)('is tried again %s', async (_, reason, hours) => {
+  it.each(['refused', 'unreachable'] as const)('is tried again an hour later when no code was handed over: %s', async (reason) => {
     const { d, dusk, studio, first, pass, codes } = await lastDays();
     d.laptop.state.links[0].refuses = reason;
     await pass();
     delete d.laptop.state.links[0].refuses;
-    later((hours * 60 - 2) * 60_000);
+    later(58 * 60_000);
     await pass();
     expect([d.laptop.state.pairClientAsked.length, codes()]).toEqual([2, 0]);
     later(3 * 60_000);
@@ -2006,6 +2003,20 @@ describe('The connection to another machine in its last days', () => {
     later(2 * 3600_000);
     await pass();
     expect(codes()).toBe(2);
+  });
+
+  it('is asked for once while the server looks again and again', async () => {
+    const { d, dusk, pass, codes } = await lastDays();
+    const { until, settle } = held();
+    onCode(() => until);
+    const passed = pass();
+    await vi.waitFor(() => expect(d.laptop.state.pairClientAsked).toHaveLength(2), PATIENT);
+    await pass();
+    expect(d.laptop.state.pairClientAsked).toHaveLength(2);
+    settle();
+    await passed;
+    expect(codes()).toBe(1);
+    await dusk.until('studio', 'connected');
   });
 
   it('is not asked for over an address that T3 did not give', async () => {
