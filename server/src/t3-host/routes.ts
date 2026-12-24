@@ -393,8 +393,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   /**
    * Lists the links through the `t3` command, in the background and seldom, while T3's interface does
    * not say where they are. A run that failed on the way says nothing about them, so another follows soon.
+   * A T3 that nobody has opened links to nothing, and its command stays unused.
    */
   function listLinks() {
+    if (withoutT3(config)) return;
     const adapter = localAdapter();
     const since = adapter?.connectedSince ?? 0;
     const streamed = adapter?.linked();
@@ -424,7 +426,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
    */
   function looking(): boolean {
     const adapter = localAdapter();
-    if ((adapter && !adapter.host.enabled) || listsLinks()) return false;
+    if (withoutT3(config) || (adapter && !adapter.host.enabled) || listsLinks()) return false;
     return cannotAt < (adapter?.connectedSince ?? 0) || Boolean(adapter?.namesLinks);
   }
   /** Whether T3 has listed its machines since this device last connected. */
@@ -1111,7 +1113,9 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     // Starts a press for each machine and answers at once. The map says how each one stands.
     api.post('/connect', async (req) => {
       // One press names this device and every machine that is ready: all it links to, and those paired before.
-      const ids = new Set(z.object({ environmentIds: z.array(environmentId).min(1).max(2 * MOST_LINKS) }).strict().parse(req.body).environmentIds);
+      const { environmentIds } = z.object({ environmentIds: z.array(environmentId).min(1).max(2 * MOST_LINKS) }).strict().parse(req.body);
+      // A page may know this device by the placeholder still, when T3 has given it its own ID meanwhile.
+      const ids = new Set(environmentIds.map((id) => (id === 'local' ? config.t3EnvironmentId : id)));
       for (const id of ids) {
         if (id === config.t3EnvironmentId || hosts.has(id) || seen.has(id)) continue;
         // A card in the inbox can name one before T3 did in this run.

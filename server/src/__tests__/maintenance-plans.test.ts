@@ -399,12 +399,14 @@ describe('the list of plans setup and Settings show', () => {
     });
     const list = () => listTidyingPlans(planner, { profile: () => 'local', inUse: () => null }, { fresh: true });
     expect(await list()).toEqual({ candidates: [], leftOut: [], inUse: null, profile: 'local', notes: [], noT3: true });
+    expect(await planner.plans({ fresh: true })).toEqual({ plans: [], live: false });
     expect(getCatalog).not.toHaveBeenCalled();
     // T3 turns up, and the next look finds its plans.
     without = false;
     const found = await list();
     expect(found.candidates.map((c) => c.providerInstanceId)).toEqual(['claude-main']);
     expect(found).not.toHaveProperty('noT3');
+    expect((await planner.plans({ fresh: true })).live).toBe(true);
   });
 
   it('asks the programs of the plans that are on before it judges them, and goes on when that fails', async () => {

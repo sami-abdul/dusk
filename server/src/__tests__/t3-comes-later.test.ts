@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getActionableHealthSummary } from '@dusk/shared/sorting';
@@ -68,9 +69,15 @@ async function withoutT3() {
     const { state } = await get<{ state: { version: number } }>('/api/onboarding/state');
     expect((await post('/api/onboarding/complete', { expectedVersion: state.version, ...how })).statusCode).toBe(200);
   };
+  const command = path.join(home, 'bin', 't3'), args = path.join(root, 'cli-args');
   const install = () => {
     mkdirSync(path.join(home, 'bin'), { recursive: true });
-    installCommand(laptop, path.join(home, 'bin', 't3'), path.join(root, 'cli-args'));
+    installCommand(laptop, command, args);
+  };
+  /** Every word that T3's command was called with. A call made now comes after those that this app has begun. */
+  const said = () => {
+    try { execFileSync(command, ['now'], { stdio: 'ignore' }); } catch { /* It knows no such word. */ }
+    return existsSync(args) ? readFileSync(args, 'utf8').trim().split('\n') : [];
   };
   const open = () => {
     mkdirSync(data, { recursive: true });
@@ -79,7 +86,7 @@ async function withoutT3() {
   };
   const t3 = async () => (await snapshot()).t3!;
   const asked = () => store.listCards('open').filter((card) => card.source === 'health').map((card) => card.title);
-  return { laptop, map, post, press, tidying, install, open, leave, snapshot, t3, asked, check: environments.checkLocal, plans: environments.localLimitsSent, sync };
+  return { laptop, get, map, post, press, tidying, install, said, open, leave, snapshot, t3, asked, check: environments.checkLocal, plans: environments.localLimitsSent, sync };
 }
 
 describe('A T3 that comes after this app', () => {
@@ -104,6 +111,43 @@ describe('A T3 that comes after this app', () => {
       environmentId: 'laptop', label: 'Laptop', paired: true, connection: { state: 'connected', route: 'local' },
     }), PATIENT);
     expect((await d.map()).machines).toHaveLength(1);
+  });
+
+  it('is connected once for two windows that ask for it, also when the second one still has the name from before', async () => {
+    const d = await withoutT3();
+    const [{ environmentId: before }] = (await d.map()).machines;
+    d.install();
+    d.open();
+    expect((await d.press(before)).statusCode).toBe(200);
+    const here = { environmentId: 'laptop', connection: { state: 'connected' } };
+    await vi.waitFor(async () => expect((await d.map()).machines).toMatchObject([here]), PATIENT);
+    expect(before).not.toBe('laptop');
+    const second = await d.press(before);
+    expect(second.statusCode).toBe(200);
+    expect(second.json()).toMatchObject({ machines: [here] });
+    expect(d.said().filter((word) => word === 'pairing')).toHaveLength(1);
+  });
+
+  it('is not run by any page until somebody has opened it, and none goes on looking for its machines', async () => {
+    const d = await withoutT3();
+    const pages = async () => {
+      const { looking } = await d.map();
+      const plans = await d.get('/api/plans?fresh=1');
+      const { providers } = await d.get<{ providers: unknown[] }>('/api/providers/catalog');
+      return { looking, plans, providers };
+    };
+    const none = { looking: false, plans: { plans: [], live: false }, providers: [] };
+    expect(await pages()).toEqual(none);
+    d.install();
+    expect(await pages()).toEqual(none);
+    await d.leave();
+    await d.check();
+    expect(await pages()).toEqual(none);
+    expect(d.said()).toEqual(['now']);
+
+    d.open();
+    await pages();
+    await vi.waitFor(() => expect(d.said()).toEqual(expect.arrayContaining(['environment', 'mcp'])), PATIENT);
   });
 
   it('waits for a press until setup is over, and never for one after that', async () => {

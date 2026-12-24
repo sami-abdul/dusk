@@ -733,7 +733,8 @@ export async function createApp(opts?: {
   /** Whether nobody goes through a first setup any more, which can be left with Skip too. */
   const setupOver = () => t3Consented() || onboarding.read().status === 'skipped';
   const mcpClient = new T3McpClient(config, opts?.mcpTransport);
-  const catalogService = new ProviderCatalogService(config, mcpClient, opts?.catalogTtlMs, t3Consented);
+  // A T3 that nobody has opened has no plans to name, and asking for them would run it.
+  const catalogService = new ProviderCatalogService(config, mcpClient, opts?.catalogTtlMs, () => t3Consented() && !withoutT3(config));
 
   // A configured reader can serve an external projection. Even on cold start
   // a missing or inaccessible reader must fail the live check before sending.

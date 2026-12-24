@@ -91,13 +91,17 @@ The screen for somebody without T3, and the list of machines while T3 on this co
 - **THEN** the screen says so and how to make a new one, and the field keeps its place
 
 ### Requirement: Going On Without T3
-The screen for somebody without T3 SHALL have a button `Go on without T3` that opens the next step. No alert, no entry in Health and no notice SHALL say anything against a T3 that was never on this computer. Health SHALL say that everything works, and that Dusk runs without T3 Code. Settings, Connections SHALL have one line that says that no T3 is on this computer, with `Get T3 Code` and `My T3 is on another computer`. While a T3 on another computer is connected, that one SHALL show there as usual, and the second button SHALL be gone.
+The screen for somebody without T3 SHALL have a button `Go on without T3` that opens the next step. No alert, no entry in Health and no notice SHALL say anything against a T3 that was never on this computer. Health SHALL say that everything works, and that Dusk runs without T3 Code. Settings, Connections SHALL have one line that says that no T3 is on this computer, with `Get T3 Code` and `My T3 is on another computer`. While a T3 on another computer is connected, that one SHALL show there as usual, and the second button SHALL be gone. A T3 that is installed and that nobody has opened yet SHALL NOT be run by Dusk, neither during setup nor after it, and no page SHALL go on looking for its machines.
 
 Once setup is finished, a T3 that comes to this computer SHALL be connected by itself. A browser that has seen this computer without one SHALL say so once, and Dusk SHALL ask for the plan for tidying, because setup left that step out. Somebody who turned tidying off, or runs it by hand alone, SHALL NOT be asked until they press for it.
 
 #### Scenario: Setup without T3
 - **WHEN** the person goes on without T3, connects a tool and finishes setup
 - **THEN** the Inbox shows the cards of that tool, and Health has no entry about T3
+
+#### Scenario: Installed and not opened yet
+- **WHEN** T3 Code is installed and nobody has opened it, and setup, Connections or Health is open
+- **THEN** Dusk runs none of its commands, and with another computer connected step 2 offers `Continue`
 
 #### Scenario: T3 comes later
 - **WHEN** setup was finished without T3, and the person installs and opens T3 Code a day later

@@ -498,7 +498,7 @@ export class MaintenancePlanner {
 
   /** Every plan the T3 on this computer has on, with the room left, for Health. Never throws. */
   async plans(options: { fresh?: boolean } = {}): Promise<T3Plans> {
-    if (this.deps.profileProblem?.()) return { plans: [], live: false };
+    if (this.deps.profileProblem?.() || this.deps.withoutT3?.()) return { plans: [], live: false };
     const { catalog, t3, connected, subscriptions, live } = await this.known(options.fresh === true);
     return { plans: buildT3Plans({ providers: catalog.providers, t3, connected, subscriptions, now: (this.deps.now ?? Date.now)() }), live };
   }
