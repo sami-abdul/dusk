@@ -1,0 +1,48 @@
+## Context
+
+Two readers find what an agent asks. The history reader reads the threads of this computer and keeps several open questions per thread. The connection to T3 reads linked machines, and this computer too where no history reader is there. Both parse with `parseClosingBlock` and word their cards in `closing-card.ts`. One closing block is one card, and each `Needs operator:` with its `Default:` is one point on it.
+
+In this text a report is a message that ends with `RUNNING` and a real `Needs operator:` line. A wish is the same under `DONE`.
+
+## Goals / Non-Goals
+
+**Goals**
+- Every real question becomes visible, whatever the state word above it.
+- Reports that repeat each other stay one card.
+- A question never leaves without an answer, except when a later message of the agent replaces a report, as decided for reports.
+
+**Non-Goals**
+- A linked thread still keeps one open question of the `NEEDS YOU` kind, and any words a person types there count as the answer.
+- Questions in plain words without a closing block are another change.
+
+## Decisions
+
+### 1. One card per thread for reports
+All reports of a thread have one fixed fingerprint, so every step that looks for a card finds the same one without comparing words. The newest report's points are the card's points. Its ID, first time, typed text and snooze stay. Rejected: one card for each point, because words change with every report, and then an hourly report leaves a card behind whenever two wordings are not recognised as one question.
+
+### 2. What replaces a report
+A later message with a `Needs operator:` line, whatever its state word, and every `NEEDS YOU`. A state word alone, without the line, says nothing about the points. A `DONE` without it closes a report by the same rules as any question. A message that says "none" and only answers a question back from the person closes nothing. When a `NEEDS YOU`, a `DONE` or a `FAILED` asks a point of the report again, it takes over the card. Else the report's card closes.
+
+### 3. A wish is a question of its own
+It has its own card, closes like any question, and a report does not replace it. A wish that asks the same again takes over the card of the one before. Wishes from before the first start with the rule for `DONE` are not shown, so the update brings no wave.
+
+### 4. Two points are the same when nothing speaks against it
+`repeats` compares the words that name something, without word endings and filler. Numbers, names and quoted words of the newer point must stand in the older one. If each side has a word the other lacks, the two are not the same. In doubt a point is shown: a card too many costs a press, one too few costs an answer. Only the snooze uses a looser rule, because a wrong guess there delays a point and does not lose it.
+
+### 5. What the person dealt with stays away
+Decided once, when a report or a wish is first filed. A point is left out when an older open card of the thread already asks it. It is also left out when the person answered it and the run that wrote the report cannot have read that answer, by the run T3 names on each message. If they marked it done or hid it without an answer, it stays away for as long as every message with the line still names it. When the agent drops it and asks later, it shows again. An answer to one point of an open card moves on with that point until the agent has read it.
+
+### 6. Alerts
+A card under `RUNNING` alerts only for a sign-in or a grant, whatever priority a rule gives it, and only for asks from after the first start with this version. A new sign-in on a card that was already there alerts as well. A card under `DONE` never alerts. A `NEEDS YOU` that takes over a report's card alerts like any other.
+
+### 7. The list below the line
+Lines below an empty `Needs operator:`, or below one that ends with a colon and is followed by a list, are read up to `Default:`, a state word or a rule. The first line decides: numbers, bullets or plain lines are one point each. Lines that are indented further belong to the point above. Defaults are matched by number, else by order, and a single one counts for all.
+
+### 8. A message that is read in other words than before
+The new parser words some old messages differently. A card is the same card when it shows the same message with the same text, so an answered one stays closed and an open one gets its list, without a second card.
+
+## Risks / Trade-offs
+
+- An agent that rewords a point beyond recognition brings back one that was marked done. That costs a press.
+- A "none" from a run that knew nothing of the report closes it. That is the decided rule for reports.
+- The card of a thread with an hourly report keeps its first time, so it sorts as an old one.

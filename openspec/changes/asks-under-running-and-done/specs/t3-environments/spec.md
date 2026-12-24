@@ -1,0 +1,20 @@
+## ADDED Requirements
+
+### Requirement: Asks Under RUNNING Or DONE On A Linked Machine
+What a message under `RUNNING` or `DONE` asks SHALL make the same card for a thread of a linked machine as for one of this computer: the same points, priority, defaults and alerts. A report SHALL be replaced by the next message with a `Needs operator:` line. It SHALL NOT close a question of a `NEEDS YOU` message, nor be hidden by one. A person's words in T3 SHALL close it like any other question there.
+
+#### Scenario: A report every hour on a linked machine
+- **WHEN** an agent on a linked machine writes the same four questions every hour in slightly other words
+- **THEN** at every hour there is one card with four points
+
+#### Scenario: A question and a report
+- **WHEN** a question under `NEEDS YOU` waits and the agent reports under `RUNNING` with another question
+- **THEN** both cards are open
+
+#### Scenario: A failed run after a report
+- **WHEN** the run after a report fails
+- **THEN** the failure has its own card and the report's card stays
+
+#### Scenario: Connected now
+- **WHEN** the person connects a machine whose threads ended with `DONE` and a wish weeks ago
+- **THEN** those wishes make no cards, and a thread whose newest report still asks something makes one card without an alert
