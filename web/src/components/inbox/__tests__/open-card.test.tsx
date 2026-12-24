@@ -9,6 +9,7 @@ import { listPlaces } from '@/components/inbox/queue-place';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
 import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
+import { api } from '@/lib/api';
 import type { CardStatus, DashboardSnapshot, InboxCard } from '@/lib/types';
 
 // As in contexts.test.tsx: the suite runs under Node, so React owns state and effects on a root
@@ -287,6 +288,32 @@ describe('a card that comes back to Open', () => {
   });
 });
 
+describe('ticked cards', () => {
+  it('stay ticked when somebody goes back before they are saved, so that a failed save can be tried again', async () => {
+    const entries: unknown[] = [null];
+    let heard: (event: object) => void = () => undefined;
+    Object.assign(window, {
+      history: { get state() { return entries.at(-1); }, pushState: (state: unknown) => void entries.push(state), go: () => undefined },
+      addEventListener: (name: string, listener: typeof heard) => { if (name === 'popstate') heard = listener; },
+    });
+    const back = () => act(async () => { entries.pop(); heard({}); });
+    let refuse: (error: Error) => void = () => undefined;
+    const save = vi.spyOn(api, 'batchSetCardStatus').mockReturnValue(new Promise((_, reject) => { refuse = reject; }));
+    const failed = vi.spyOn(toast, 'error').mockReturnValue('failed');
+    await mount(cards(['a'], ['b']));
+    await act(async () => queue().onToggleSelectMode());
+    for (const id of ['a', 'b']) await act(async () => queue().onToggleSelected(id));
+    await act(async () => queue().onBatch('done'));
+    await back();
+    await act(async () => refuse(new Error('Nobody answered')));
+    expect([queue().selectMode, queue().selectedCount]).toEqual([true, 2]);
+    await back();
+    expect([queue().selectMode, queue().selectedCount]).toEqual([false, 0]);
+    save.mockRestore();
+    failed.mockRestore();
+  });
+});
+
 describe('an alert that closes by itself', () => {
   const list = cards(['a'], ['alert', { ...ALERT, title: 'Sign in to Gemini again' }], ['pair', { ...PAIR, title: 'Connect Studio again' }], ['b']);
   const gone = (id: string) => list.map((card) => (card.id === id ? { ...card, status: 'done' as const, resolutionNote: 'recovered_automatically' } : card));
@@ -304,8 +331,8 @@ describe('an alert that closes by itself', () => {
     // The card of a machine is not kept once the machine is connected again.
     await receive(gone('alert').filter((card) => card.id !== 'pair'));
     expect(closed()).toEqual([
-      ['Card closed, its cause is gone', 'Sign in to Gemini again'],
-      ['Card closed, its cause is gone', 'Connect Studio again'],
+      ['Card closed, its cause is gone', '“Sign in to Gemini again”'],
+      ['Card closed, its cause is gone', '“Connect Studio again”'],
     ]);
   });
 
