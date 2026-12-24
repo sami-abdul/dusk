@@ -1,4 +1,4 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ClipboardEvent } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Check, ChevronDown, Gauge, Loader2, Mic, Paperclip, RotateCw, X } from 'lucide-react';
 import { AskChangedLine } from '@/components/composer/AskChangedLine';
@@ -22,6 +22,7 @@ import {
   appendVoiceTranscriptToStoredCardDraft,
   getNativeUserInputQuestionsHash,
 } from '@/lib/draft-store';
+import type { Source } from '@/lib/environments-api';
 import { isControlTarget, isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
   ensureShortcutGuardInstalled,
@@ -34,7 +35,7 @@ import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, InboxCard, Workstream } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { formatElapsed } from '@/lib/voice-levels';
-import { fileKey, MAX_REPLY_CHARS, type CardReplyState } from './useCardReply';
+import { fileKey, type CardReplyState } from './useCardReply';
 
 const PILL =
   'relative inline-flex h-7 max-w-[168px] min-w-11 shrink items-center gap-1 rounded-full border border-[var(--hairline)] bg-[var(--surface)] px-2.5 @max-[22rem]/composer:px-2 pointer-coarse:ml-1 pointer-coarse:h-9 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1 text-[12px] leading-[16px] text-[var(--ink-secondary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
@@ -156,6 +157,27 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
   const [pickerOpen, setPickerOpen] = useState(false);
   const [savingModel, setSavingModel] = useState(false);
   const toastLink = useMemo(() => cardToastRef(card), [card]);
+  /** The paired machine that brings the card. Null for a card that this computer reads by itself. */
+  const source = (card.metadata?.environment as Source | undefined) ?? null;
+  /** The name of the other computer that the answer goes to, or null. */
+  const elsewhere = source && !source.thisDevice ? source.environmentName : null;
+
+  /** An agent is told where a file lies on its own computer, so only one on this computer can take files. */
+  const refuseFiles = useCallback(
+    () => cardToast.info('Files stay on this computer', { ...toastLink, description: `Send your answer to ${elsewhere} without them.` }),
+    [elsewhere, toastLink]
+  );
+  // The browser opens a dropped file that nobody takes, in place of this page.
+  const refuseDrop = elsewhere && {
+    onDragOver: (event: DragEvent) => {
+      if (event.dataTransfer.types.includes('Files')) event.preventDefault();
+    },
+    onDrop: (event: DragEvent) => {
+      if (event.dataTransfer.files.length === 0) return;
+      event.preventDefault();
+      refuseFiles();
+    },
+  };
 
   const textarea = useCallback(() => rootRef.current?.querySelector('textarea') ?? null, []);
   const focus = useCallback(() => {
@@ -330,6 +352,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
       );
       if (plainText && plainText.trim().length > 0 && allSyntheticImages) return;
       event.preventDefault();
+      if (elsewhere) return void refuseFiles();
       const stamp = Date.now();
       reply.addFiles(
         pastedFiles.map((file, i) => {
@@ -345,12 +368,13 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         })
       );
     },
-    [reply]
+    [reply, elsewhere, refuseFiles]
   );
 
+  // The plan and the lane of a paired machine's thread are set in its own T3.
   const workstream: Workstream | null = useMemo(
-    () => (card.threadId ? (snapshot.workstreams.find((w) => w.threadId === card.threadId) ?? null) : null),
-    [card.threadId, snapshot.workstreams]
+    () => (card.threadId && !source ? (snapshot.workstreams.find((w) => w.threadId === card.threadId) ?? null) : null),
+    [card.threadId, source, snapshot.workstreams]
   );
 
   const catalogEntries = useMemo(
@@ -446,19 +470,22 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
   const shownLane = reply.lane ?? currentLane;
 
   const waiting = reply.files.filter((file) => reply.uploads[fileKey(file)]?.status !== 'ready');
-  const noteTooLong = reply.note.length > MAX_REPLY_CHARS;
-  const showCharCounter = reply.note.length >= MAX_REPLY_CHARS - 500;
+  const noteTooLong = reply.note.length > reply.maxChars;
+  const showCharCounter = reply.note.length >= reply.maxChars - 500;
   const resolvedPlaceholder =
     placeholder ??
     (!reply.open
       ? 'Reopen this card to reply'
-      : card.threadId
-        ? 'Reply to the agent'
-        : 'Add a note to this card');
+      : elsewhere
+        ? `Reply to ${elsewhere}`
+        : card.threadId
+          ? 'Reply to the agent'
+          : 'Add a note to this card');
 
   return (
-    <div data-prompt-composer data-sending={reply.sending ? 'true' : undefined} className="@container/composer min-w-0">
+    <div data-prompt-composer data-sending={reply.sending ? 'true' : undefined} className="@container/composer min-w-0" {...refuseDrop}>
       <ComposerEdgeBanners
+        waits={reply.waits}
         activeSub={activeSub}
         onSwitchProvider={workstream ? () => setPickerOpen(true) : undefined}
         onOpenHealth={onOpenHealth}
@@ -605,8 +632,8 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         minRows={1}
         maxRows={6}
         sendLabel="Send reply"
-        files={reply.files}
-        onFilesChange={reply.setFiles}
+        files={elsewhere ? undefined : reply.files}
+        onFilesChange={elsewhere ? undefined : reply.setFiles}
         accept=""
         maxFiles={100}
         filePreviewSize={64}
@@ -622,19 +649,21 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
           <TooltipGroup>
             {/* A finger's buttons bring their own room, so the names in the pills get the rest. */}
             <span className="flex min-w-0 items-center gap-1 pointer-coarse:-ml-2 pointer-coarse:gap-0">
-              <Tooltip content="Attach files">
-                <Button
-                  type="button"
-                  size="icon-compact"
-                  variant="ghost"
-                  aria-label="Attach files"
-                  className="shrink-0"
-                  disabled={!reply.open}
-                  onClick={() => openFilePicker()}
-                >
-                  <Paperclip />
-                </Button>
-              </Tooltip>
+              {!elsewhere && (
+                <Tooltip content="Attach files">
+                  <Button
+                    type="button"
+                    size="icon-compact"
+                    variant="ghost"
+                    aria-label="Attach files"
+                    className="shrink-0"
+                    disabled={!reply.open}
+                    onClick={() => openFilePicker()}
+                  >
+                    <Paperclip />
+                  </Button>
+                </Tooltip>
+              )}
               {/* Beside a mouse the grey button says why it is grey. A finger never sees those words, and the
                   phone's keyboard has a microphone of its own. */}
               {(voiceAvailable || !touch) && (
@@ -721,7 +750,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
             noteTooLong ? 'text-[var(--u-urgent-ink)]' : 'text-[var(--ink-tertiary)]'
           )}
         >
-          {reply.note.length.toLocaleString()} / {MAX_REPLY_CHARS.toLocaleString()} characters
+          {reply.note.length.toLocaleString()} / {reply.maxChars.toLocaleString()} characters
           {noteTooLong ? ' (too long to send)' : ''}
         </p>
       )}
