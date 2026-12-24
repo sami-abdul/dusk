@@ -7,6 +7,38 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+// Shown when the server does not answer: see web/shell/away.html.
+const AWAY_PAGE = __AWAY_PAGE__;
+// What answers in place of a stopped program: a proxy such as Tailscale Serve, or the program as it closes.
+const AWAY = { 502: 'stopped', 503: 'stopped', 504: 'silent' };
+// A computer that sleeps refuses nothing, and a browser waits a minute or longer for its answer.
+const PATIENCE_MS = 10000;
+
+function awayPage(why = '') {
+  return new Response(AWAY_PAGE.replace('data-away=""', `data-away="${why}"`), {
+    status: 503,
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Content-Security-Policy':
+        "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+    },
+  });
+}
+
+// Only opening the app itself. Every other request goes to the network as if this file were not here.
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  if (request.mode !== 'navigate' || request.destination !== 'document' || request.method !== 'GET') return;
+  if (new URL(request.url).pathname.startsWith('/api/')) return;
+  event.respondWith(
+    Promise.race([
+      fetch(request).then((answer) => (AWAY[answer.status] ? awayPage(AWAY[answer.status]) : answer), () => awayPage()),
+      new Promise((done) => setTimeout(done, PATIENCE_MS)).then(() => awayPage('silent')),
+    ])
+  );
+});
+
 self.addEventListener('push', (event) => {
   if (!event.data) return;
   let data = { title: __BRAND_NAME__, body: 'An item needs your decision.', url: '/' };

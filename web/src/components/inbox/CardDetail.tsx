@@ -8,7 +8,6 @@ import { isOperatorTurn } from '@/components/composer/reply-matching';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { JumpToLatest } from '@/components/chat/JumpToLatest';
 import { OptimisticChatRows } from '@/components/chat/OptimisticChatRows';
-import { useOnlineStatus } from '@/components/composer/ComposerEdgeBanners';
 import { DraftConfirmBar } from '@/components/composer/DraftConfirmBar';
 import { LaterActivityNotice } from '@/components/composer/LaterActivityNotice';
 import { PromptComposer, type PromptComposerHandle } from '@/components/composer/PromptComposer';
@@ -68,6 +67,7 @@ import {
 import { openThread, type Source } from '@/lib/environments-api';
 import { pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
+import { useCanReach } from '@/lib/reach';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, InboxCard, Priority, ThreadMessageItem, TrackerItem } from '@/lib/types';
 import { getUrgencyLevel } from '@/lib/urgency';
@@ -199,10 +199,8 @@ export interface CardDetailProps {
   onBusyChange?: (busy: boolean) => void;
   /** On a phone: back to the queue. */
   onBack?: () => void;
-  sseDisconnected?: boolean;
   providerCatalog?: ProviderCatalogEntry[];
   onRefreshCatalog?: (force?: boolean) => void;
-  onRetryConnection?: () => void;
   /** Suggests connecting a tool the card mentions, once, until it is connected or dismissed. */
   connectorNudges?: ConnectorNudges | null;
   onOpenComms?: (id: string) => void;
@@ -260,10 +258,8 @@ export function CardDetail({
   onOpenTidyingPlan,
   onBusyChange,
   onBack,
-  sseDisconnected = false,
   providerCatalog = [],
   onRefreshCatalog,
-  onRetryConnection,
   connectorNudges = null,
   onOpenComms,
   onOpenConnectors,
@@ -282,7 +278,7 @@ export function CardDetail({
   );
   const level = getUrgencyLevel(card, nowMs);
   const actions = useActionFeedback();
-  const online = useOnlineStatus();
+  const online = useCanReach();
   const toastLink = useMemo(() => cardToastRef(card), [card]);
   const runtimeRequest = useMemo(
     () => (card.metadata.environment ? null : parseT3RuntimeRequest(card.metadata)),
@@ -1979,11 +1975,9 @@ export function CardDetail({
               snapshot={snapshot}
               onSnapshot={onSnapshot}
               keysEnabled={keysEnabled}
-              sseDisconnected={sseDisconnected}
               providerCatalog={providerCatalog}
               onRefreshCatalog={onRefreshCatalog}
               onOpenHealth={onOpenHealth}
-              onRetryConnection={onRetryConnection}
               placeholder={
                 !open
                   ? undefined

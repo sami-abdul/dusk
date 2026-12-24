@@ -205,6 +205,8 @@ export async function collectT3RuntimeRequests(config: RuntimeConfig): Promise<R
   let previousLastId: string | undefined;
   for (let offset = 0; ; offset += PAGE_SIZE) {
     // Keep the query independent of the normal thread age and message limits.
+    // CROSS JOIN keeps SQLite on each thread's own steps. T3 keeps no statistics about its tables, and
+    // without them SQLite would read every step of every thread, two seconds on a T3 with months of use.
     const result = await runT3Sql<RuntimeRow>(config, `SELECT
         t.thread_id, t.title AS thread_title, i.turn_item_id, i.type, i.status,
         json_extract(i.payload_json, '$.requestId') AS request_id,
@@ -218,7 +220,7 @@ export async function collectT3RuntimeRequests(config: RuntimeConfig): Promise<R
         json_extract(i.payload_json, '$.requestKind') AS request_kind,
         json_extract(i.payload_json, '$.questions') AS questions_json
       FROM orchestration_v2_projection_threads t
-      JOIN orchestration_v2_projection_turn_items i ON i.thread_id = t.thread_id
+      CROSS JOIN orchestration_v2_projection_turn_items i ON i.thread_id = t.thread_id
       WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
         AND NOT ${SETTLED_THREAD_SQL}
         AND json_extract(t.payload_json, '$.createdBy') = 'user'
