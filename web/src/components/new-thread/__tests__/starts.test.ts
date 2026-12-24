@@ -159,7 +159,11 @@ describe('a start whose window is closed', () => {
     request.mockRejectedValue(new NoAnswerError(new TypeError('Failed to fetch')));
     await send(start(), () => {});
     expect(toast.warning).toHaveBeenCalledWith('It is not known whether the thread started', { description: expect.stringMatching(/Open the new thread window to go on\.$/) });
-    expect(pendingStart()).toMatchObject({ id: 'ws-1', running: false, twice: false, why: expect.any(String) });
+    expect(pendingStart()).toMatchObject({ id: 'ws-1', running: false, twice: false, why: 'Dusk is not running.' });
+    // The browser calls a request off when its page is left, which looks the same. The next page cannot tell the two apart.
+    forgetRunningForTest();
+    expect(pendingStart()).toMatchObject({ id: 'ws-1', running: false });
+    expect(pendingStart()?.why).toBeUndefined();
   });
 
   it('tells an open window in place of a notice', async () => {

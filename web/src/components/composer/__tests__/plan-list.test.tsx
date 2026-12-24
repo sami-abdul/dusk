@@ -247,7 +247,7 @@ describe('the button that opens the list', () => {
     expect(show({ t3Default })).toContain('title="Studio Claude · Studio Claude Model · High"');
     const html = show({ t3Default, mode: 'inline' });
     expect(row('claude_work', html).html).toContain('lucide-check');
-    expect(html).toMatch(/<button type="button" aria-pressed="true"[^>]*>T3&#x27;s default/);
-    expect(show({ t3Default: { ...t3Default, picked: false }, mode: 'inline' })).toMatch(/aria-pressed="false"[^>]*>T3&#x27;s default/);
+    expect(html).toMatch(/<button type="button" aria-pressed="true"[^>]*><span[^>]*>T3&#x27;s default/);
+    expect(show({ t3Default: { ...t3Default, picked: false }, mode: 'inline' })).toMatch(/aria-pressed="false"[^>]*><span[^>]*>T3&#x27;s default/);
   });
 });

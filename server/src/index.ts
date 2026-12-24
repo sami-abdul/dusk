@@ -3,7 +3,7 @@ import { T3_ASKS } from './t3-host/adapter.js';
 import { REWORDED } from './t3-host/asks.js';
 import { scoped, whyClosed } from './t3-host/linked-cards.js';
 import { closedByThread, linkedSource, type LinkedSource } from './t3-host/linked-source.js';
-import type { NewThread } from './t3-host/new-thread.js';
+import { refusalOf, type NewThread } from './t3-host/new-thread.js';
 import { replyIds, startIds, type ReplyIds } from './t3-host/reply-ids.js';
 import { HostError, UnknownOutcome } from './t3-host/types.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
@@ -4014,13 +4014,14 @@ export async function createApp(opts?: {
       if (startRequestKey) inFlightThreadStartRequests.delete(startRequestKey);
     }
     if (!res.ok || !res.threadId) {
-      const preDelivery = res.failedBeforeDelivery === true && !res.timedOut &&
+      const refusal = refusalOf(res.stderr, body, project.title ?? 'that project');
+      const preDelivery = (res.failedBeforeDelivery === true || refusal !== null) && !res.timedOut &&
         !res.threadId && !extractDispatchedMessageId(res.stdout) && !parseStartedThreadOutput(res.stdout).threadId;
       recordFailedAttempt(startRequestKey, preDelivery);
       return reply
         .code(res.timedOut ? 504 : 502)
         .send({
-          error: res.stderr || 'T3 did not say which thread it started.',
+          error: refusal ?? (res.stderr || 'T3 did not say which thread it started.'),
           ...(preDelivery ? { dispatchFailedBeforeDelivery: true } : {}),
         });
     }

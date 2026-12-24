@@ -67,10 +67,10 @@ export const wholeList = z.object({
   kind: z.literal('snapshot'), snapshot: shell.extend({ eventLogId: id.optional(), threads: z.array(listRow) }),
   resolvedRepositoryIdentityRoots: z.undefined(),
 });
-/** What T3 learned about the repositories behind some projects. It has the list's kind, and names no threads. */
+/** What T3 learned about the repositories behind some projects. It has the list's kind, and names those projects alone and no threads. */
 export const repositoryDetails = z.object({
   kind: z.literal('snapshot'), snapshot: shell.extend({ threads: z.array(z.never()) }), resolvedRepositoryIdentityRoots: z.array(id),
-});
+}).refine(({ snapshot, resolvedRepositoryIdentityRoots: read }) => snapshot.projects.every((one) => read.includes(one.workspaceRoot)), 'names a project whose repository it did not read');
 const listChange = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('thread.updated'), sequence: count, location: z.literal('active'), thread: listRow }),
   z.object({ kind: z.literal('thread.removed'), sequence: count, location: z.literal('active'), threadId: id }),

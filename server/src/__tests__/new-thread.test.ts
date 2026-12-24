@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { T3Project } from '@dusk/shared/types';
@@ -236,6 +236,17 @@ describe('The projects a thread can start in', () => {
     await vi.waitFor(() => expect(titles()).toEqual(['website']), PATIENT);
   });
 
+  it('stay whole while T3 reads the repository of one of them', async () => {
+    const studio = await machine('studio');
+    studio.project(own('garden', 'Garden shop'));
+    const { projects } = await dusk([studio]);
+    studio.readRepositories();
+    // The next change says that all before it has come.
+    studio.project({ id: 'garden', title: 'The garden shop' });
+    await vi.waitFor(() => expect(projects().map((one) => one.title)).toContain('The garden shop'), PATIENT);
+    expect(projects()).toHaveLength(2);
+  });
+
   it('leave out the archived, those of the exclusion list and those of a hidden workspace', async () => {
     const studio = await machine('studio');
     studio.project({ ...own('old', 'Old shop'), archivedAt: date });
@@ -353,6 +364,50 @@ describe('A start on another machine', () => {
     vi.spyOn(inbox.store, 'assertWritable').mockImplementationOnce(() => { signIns.end(id); return reserve(); });
     expect(await inbox.start({}, randomUUID(), { cookie: signIns.cookie(secret, asked) })).toEqual({ status: 409, error: SIGNED_OUT, dispatchFailedBeforeDelivery: true });
     expect(studio.state.started).toEqual([]);
+  });
+});
+
+describe('A start through the t3 command of this computer', () => {
+  /** Dusk without a connection to T3 here: it reads the history, and its `t3` command does what `command` says. */
+  async function alone(command: string) {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'new-thread-cli-'));
+    cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+    const script = (name: string, text: string) => {
+      const file = path.join(root, name);
+      writeFileSync(file, `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+      return file;
+    };
+    const [ran, t3DataDir] = [path.join(root, 'ran'), path.join(root, 'userdata')];
+    mkdirSync(t3DataDir);
+    writeFileSync(path.join(t3DataDir, 'environment-id'), 'laptop');
+    const inbox = await dusk([], {
+      reads: true, t3DataDir, t3HistoryBin: script('reader', `printf '[{"project_id":"project-1","title":"Garden shop"}]'`),
+      t3CliBin: script('t3', `cat > /dev/null; echo "$1 $2" >> ${ran}\n${command}`),
+    });
+    return { ...inbox, starts: () => (existsSync(ran) ? readFileSync(ran, 'utf8').split('\n').filter((line) => line === 'thread start').length : 0),
+      send: (body: object, press: string) => inbox.start({ environmentId: undefined, ...body }, press) };
+  }
+
+  it.each([
+    ['has no plan set', 'Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.', {}, 'T3 has no plan set for Garden shop. Pick one.'],
+    ['is not running', 'No running T3 Code server uses /home/dana/.t3/userdata. Start T3 Code, then retry.', {}, 'T3 is not running. Open it, then try again.'],
+    ['does not know the branch', 'Base ref "spring" does not resolve to a commit in project "Garden shop" (/home/dana/code/garden-shop). No thread was created. Pass another baseRef.',
+      { worktree: 'spring' }, 'Garden shop has no branch or commit “spring”. Pick another one to start from.'],
+  ])('says so when T3 %s, and the same press goes on once that is put right', async (_what, said, body, error) => {
+    const inbox = await alone(`echo '${said}' >&2; exit 1`);
+    const press = randomUUID();
+    for (const times of [1, 2]) {
+      expect(await inbox.send(body, press)).toEqual({ status: 502, error, dispatchFailedBeforeDelivery: true });
+      expect(inbox.starts()).toBe(times);
+    }
+  });
+
+  it('is not known to have failed when T3 says something else', async () => {
+    const inbox = await alone(`echo 'Something new went wrong.' >&2; exit 1`);
+    const press = randomUUID();
+    expect(await inbox.send({}, press)).toEqual({ status: 502, error: 'Something new went wrong.' });
+    expect((await inbox.send({}, press)).status).toBe(409);
+    expect(inbox.starts()).toBe(1);
   });
 });
 

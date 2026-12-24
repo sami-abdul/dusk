@@ -46,7 +46,7 @@ export interface PendingStart {
   project: string;
   machine: string | null;
   running: boolean;
-  /** Why the outcome is not known. Missing when the page was loaded again before the answer came. */
+  /** Why the outcome is not known. Missing when the page was loaded again since. */
   why?: string;
   /** The `t3` command was called for it before, and the server does not call it a second time. */
   twice?: boolean;
@@ -89,14 +89,17 @@ export const clearDraft = (scope: string) => clearScopedDraft(draftKey(scope));
 
 /** The start this page waits for now. */
 let runningId: string | null = null;
+/** Why this page does not know how a start ended. It is not kept, because a page that is being left fails as one without a connection does. */
+let unclear: Pick<PendingStart, 'id' | 'why'> | null = null;
 
 export function pendingStart(): PendingStart | null {
   const kept = read<PendingStart>(PENDING_START_KEY);
-  return kept?.id && kept.form ? { ...(kept as PendingStart), running: kept.id === runningId } : null;
+  if (!kept?.id || !kept.form) return null;
+  return { ...(kept as PendingStart), running: kept.id === runningId, why: unclear?.id === kept.id ? unclear.why : undefined };
 }
 
 export const forgetPendingStart = () => clearScopedDraft(PENDING_START_KEY);
-const keepPendingStart = (start: PendingStart) => writeScopedDraft(PENDING_START_KEY, JSON.stringify(start), VERSION);
+const keepPendingStart = (start: PendingStart) => writeScopedDraft(PENDING_START_KEY, JSON.stringify({ ...start, why: undefined }), VERSION);
 
 /**
  * One text out of two for the same window, the older one first. When both have a title, the newer one goes
@@ -170,6 +173,7 @@ export function readOutcomes(reader: Reader): () => void {
 /** Forgets what this page knows of a running start, as loading it again does. */
 export function forgetRunningForTest(): void {
   runningId = null;
+  unclear = null;
   readers.clear();
 }
 
@@ -207,6 +211,7 @@ export async function send(start: PendingStart, onSnapshot: (state: DashboardSna
     return;
   }
   const open: PendingStart = { ...start, running: false, why, twice };
+  unclear = open;
   keepPendingStart(open);
   if (!tell({ kind: 'unknown', start: open })) {
     toast.warning('It is not known whether the thread started', { description: `${why} Open the new thread window to go on.` });

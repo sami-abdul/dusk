@@ -381,13 +381,15 @@ export class RpcClient {
     if (!item) return this.unread();
     switch (item.kind) {
       case 'snapshot': {
-        this.projects(item.snapshot?.projects);
-        const rows = item.snapshot?.threads;
-        // Repository details never stand for the list. Only a connection's first message is taken as
-        // the list when it carries threads too, as T3's own client does.
+        const { threads: rows, projects } = item.snapshot ?? {};
+        // Repository details never stand for the list, and name only the projects they are about. Only a
+        // connection's first message is taken as the list when it carries threads too, as T3's own client does.
         const details = item.resolvedRepositoryIdentityRoots !== undefined;
         if (!rows || (details && this.shellReady)) return;
-        if (!details || rows.length) return this.list(rows);
+        if (!details || rows.length) {
+          this.projects(projects);
+          return this.list(rows);
+        }
         // Details came before any list. They still say that T3 answers.
         this.shellReady = true;
         return;
@@ -426,7 +428,7 @@ export class RpcClient {
     }
   }
 
-  /** Takes T3's projects, which come whole in every list, also in one that only brings details of their repositories. */
+  /** Takes T3's projects, which come whole with its list. */
   private projects(raw: unknown) {
     if (!Array.isArray(raw)) return;
     this.options.onEvent({ type: 'projects', projects: raw.flatMap((row) => project.safeParse(row).data ?? []) });

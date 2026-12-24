@@ -423,7 +423,7 @@ const PILL_TRIGGER =
   'inline-flex h-7 max-w-full min-w-11 items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface)] px-2.5 text-[12px] leading-[16px] text-[var(--ink-secondary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
 
 const FIELD_TRIGGER =
-  'flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-raised)] px-2.5 text-[13px] text-[var(--ink)] outline-none transition-colors hover:border-[var(--brand)]/55 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-60 pointer-coarse:h-11';
+  'flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-raised)] px-2.5 text-[13px] text-[var(--ink)] outline-none transition-colors hover:border-[var(--brand)]/55 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-60 pointer-coarse:h-11 pointer-coarse:text-[16px]';
 
 /** What stands for the plan while T3 has the choice and nobody knows what it takes. */
 const T3_DEFAULT = "T3's default";
@@ -594,6 +594,16 @@ export function ModelEffortPicker({
     setPopoverStyle({ top, left, maxWidth: width, maxHeight });
   }, [mode, open, align, side]);
 
+  // A pick may bring a line to the page around the button, which moves it. The list goes along, and only then:
+  // while a person looks through the plans it stays where it is, whatever height it has.
+  const triggerTop = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const top = open ? triggerRef.current?.getBoundingClientRect().top ?? null : null;
+    const moved = triggerTop.current !== null && top !== null && top !== triggerTop.current;
+    triggerTop.current = top;
+    if (moved) updatePopoverPosition();
+  });
+
   useLayoutEffect(() => {
     if (mode !== 'popover' || !open) return;
     updatePopoverPosition();
@@ -761,7 +771,7 @@ export function ModelEffortPicker({
         className="flex shrink-0 flex-row gap-1 overflow-x-auto border-b border-[var(--hairline)] bg-[var(--surface-subtle)] p-1.5 sm:max-h-[300px] sm:w-[188px] sm:flex-col sm:overflow-x-visible sm:overflow-y-auto sm:border-r sm:border-b-0"
       >
         {entries.length === 0 ? (
-          <span className="px-1.5 py-2 text-[11px] text-[var(--ink-tertiary)]">No plans</span>
+          <span className="px-1.5 py-2 text-[12px] text-[var(--ink-tertiary)]">No plans</span>
         ) : (
           entries.map((entry) => {
             const active = activeEntry?.providerId === entry.providerId;
@@ -789,7 +799,7 @@ export function ModelEffortPicker({
                   <span className="block truncate text-[12px] leading-[16px]">{entry.label}</span>
                   {/* One line, so the list keeps its height when these words come. */}
                   {words && (
-                    <span className={cn('block truncate text-[11px] leading-[15px]', words.tone === 'ok' ? 'text-[var(--ok-ink)]' : 'text-[var(--u-high-ink)]')}>
+                    <span className={cn('block truncate text-[12px] leading-[15px]', words.tone === 'ok' ? 'text-[var(--ok-ink)]' : 'text-[var(--u-high-ink)]')}>
                       {words.line}
                     </span>
                   )}
@@ -817,7 +827,7 @@ export function ModelEffortPicker({
               {activeEntry?.label ?? 'Models'}
             </span>
             {openWords?.tone === 'none' && (
-              <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--u-high-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--u-high-ink)]">
+              <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--u-high-soft)] px-1.5 py-0.5 text-[12px] leading-[16px] font-medium text-[var(--u-high-ink)]">
                 {openWords.text}
               </span>
             )}
@@ -830,14 +840,16 @@ export function ModelEffortPicker({
                 t3Default.onPick();
                 if (closeOnSelect && mode === 'popover') setOpen(false);
               }}
-              className={cn(
-                'shrink-0 rounded-md px-1.5 py-0.5 text-[12px] leading-[16px] outline-none transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand)] pointer-coarse:-my-2 pointer-coarse:h-11 pointer-coarse:px-3',
+              className="group flex shrink-0 items-center rounded-md outline-none focus-visible:outline-2 focus-visible:outline-[var(--brand)] pointer-coarse:-my-3 pointer-coarse:h-11"
+            >
+              <span className={cn(
+                'rounded-md px-1.5 py-0.5 text-[12px] leading-[16px] transition-colors',
                 t3Default.picked
                   ? 'bg-[var(--brand-soft)] font-medium text-[var(--brand-ink)]'
-                  : 'text-[var(--ink-secondary)] hover:bg-[var(--hover)] hover:text-[var(--ink)]'
-              )}
-            >
-              {T3_DEFAULT}
+                  : 'text-[var(--ink-secondary)] group-hover:bg-[var(--hover)] group-hover:text-[var(--ink)]'
+              )}>
+                {T3_DEFAULT}
+              </span>
             </button>
           )}
         </div>
@@ -903,7 +915,7 @@ export function ModelEffortPicker({
                       {m.label || m.id}
                     </div>
                     {m.description && (
-                      <div className="truncate text-[11px] leading-[15px] text-[var(--ink-tertiary)]">
+                      <div className="truncate text-[12px] leading-[15px] text-[var(--ink-tertiary)]">
                         {m.description}
                       </div>
                     )}
@@ -927,7 +939,7 @@ export function ModelEffortPicker({
         data-picker-effort
         className="flex shrink-0 flex-col bg-[var(--surface)] sm:w-[158px]"
       >
-        <div className="border-b border-[var(--hairline)] px-3 py-2 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 600' }}>
+        <div className="border-b border-[var(--hairline)] px-3 py-2 text-[12px] leading-[16px] text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 600' }}>
           {effortOption?.label ?? 'Thinking Level'}
         </div>
         {effortOption ? (
@@ -957,7 +969,7 @@ export function ModelEffortPicker({
                   <span className="min-w-0 truncate">
                     <span className="block truncate">{choice.label}</span>
                     {choice.description && (
-                      <span className="hidden truncate text-[10.5px] font-normal text-[var(--ink-tertiary)] sm:block">
+                      <span className="hidden truncate font-normal text-[var(--ink-tertiary)] sm:block">
                         {choice.description}
                       </span>
                     )}
@@ -974,7 +986,7 @@ export function ModelEffortPicker({
             })}
           </div>
         ) : (
-          <div className="px-3 py-4 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
+          <div className="px-3 py-4 text-[12px] leading-[16px] text-[var(--ink-tertiary)]">
             Default reasoning for this model.
           </div>
         )}
@@ -1050,8 +1062,8 @@ export function ModelEffortPicker({
 
           {effortBadgeLabel && (
             <span className={cn(
-              'hidden shrink-0 rounded-full bg-[var(--surface-subtle)] px-1.5 py-0.5 leading-none font-medium text-[var(--ink-tertiary)] sm:inline-flex',
-              pill ? 'text-[10px]' : 'text-[12px]'
+              'shrink-0 rounded-full bg-[var(--surface-subtle)] px-1.5 py-0.5 leading-none font-medium text-[var(--ink-tertiary)]',
+              pill ? 'hidden text-[10px] sm:inline-flex' : 'inline-flex text-[12px]'
             )}>
               {effortBadgeLabel}
             </span>

@@ -155,16 +155,23 @@ export const pickedPlan = ({ provider, model, options = {} }: NonNullable<NewThr
 });
 
 /**
- * Why T3 did not start the thread, in words the person can act on. T3's own sentence names the project's folder, so
- * it is only read, and what it is about is said with the words the person gave.
+ * What T3 says when it made no thread, in words the person can act on, or null for a sentence that is not known here.
+ * T3's own names folders, so it is only read, and what it is about is said with the words the person gave.
  */
-export function whyNotStarted(said: string | undefined, { worktree, branch }: NewThread, project: string, machine: string): string {
-  if (/^Base ref /.test(said ?? '')) return `${project} on ${machine} has no branch or commit “${worktree}”. Pick another one to start from.`;
-  if (/^Branch .* already exists/.test(said ?? '')) return `${project} on ${machine} already has a branch “${branch}”. Pick another name.`;
-  if (/^Branch .* cannot be created/.test(said ?? '')) return `${project} on ${machine} has a branch that “${branch}” cannot stand beside. Pick another name.`;
-  if (/^Project .* is not a Git repository/.test(said ?? '') || /^Git cannot use the repository/.test(said ?? '')) {
-    return `Git cannot give ${project} on ${machine} a worktree. Start the thread in the project's folder.`;
+export function refusalOf(said: string, { worktree, branch }: Pick<NewThread, 'worktree' | 'branch'>, project: string): string | null {
+  if (/^Base ref /.test(said)) return `${project} has no branch or commit “${worktree}”. Pick another one to start from.`;
+  if (/^Branch .* already exists/.test(said)) return `${project} already has a branch “${branch}”. Pick another name.`;
+  if (/^Branch .* cannot be created/.test(said)) return `${project} has a branch that “${branch}” cannot stand beside. Pick another name.`;
+  if (/^Project .* is not a Git repository/.test(said) || /^Git cannot use the repository/.test(said)) {
+    return `Git cannot give ${project} a worktree. Start the thread in the project's folder.`;
   }
-  if (/^Provider instance .* is disabled/.test(said ?? '')) return `That plan is turned off for ${project} on ${machine}. Pick another one.`;
-  return `T3 on ${machine} could not start the thread. Try again, or start it in T3.`;
+  if (/^Provider instance .* is disabled/.test(said)) return `That plan is turned off for ${project}. Pick another one.`;
+  // Only the `t3` command says these. A start over a connection names its plan.
+  if (/^Pass modelSelection\b/.test(said)) return `T3 has no plan set for ${project}. Pick one.`;
+  if (/^No running T3 Code server\b/.test(said)) return 'T3 is not running. Open it, then try again.';
+  return null;
 }
+
+/** Why T3 on a machine did not start the thread. */
+export const whyNotStarted = (said: string | undefined, asked: NewThread, project: string, machine: string): string =>
+  refusalOf(said ?? '', asked, `${project} on ${machine}`) ?? `T3 on ${machine} could not start the thread. Try again, or start it in T3.`;

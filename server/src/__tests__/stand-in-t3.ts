@@ -224,8 +224,6 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     loses: null as 'answer' | 'command' | null,
     /** The branches of its projects. The first is checked out. Without any there is no commit yet, and T3 checks no base then. */
     branches: ['main', 'spring-sale'],
-    /** Its agents, with their plans and models. */
-    plans: [catalog] as Fields[],
     /** What a new thread starts with. A new T3 is set like this. */
     settings: { defaultModelSelection: null, fallbackModelSelection: null, defaultRuntimeMode: 'full-access', defaultThreadEnvMode: null,
       newWorktreesStartFromOrigin: true, projectSettingsOverrides: {}, projectSettingsFolded: true } as Fields,
@@ -513,10 +511,12 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
   }
   const list = (options: Fields): Fields => ({ kind: 'snapshot', snapshot: { schemaVersion: 2, snapshotSequence: sequence, eventLogId: 'events-1',
     archivedThreads: [], projects: [...projects.values()], threads: shortened([...threads.values()].filter((one) => one.place === 'list').map(rowOf), options) } });
-  /** T3 learned about the repositories. It says so to everybody with the list open, in a list that names no thread. */
-  const readRepositories = () => tell(SHELL, undefined, { kind: 'snapshot',
-    resolvedRepositoryIdentityRoots: [...projects.values()].map((one) => one.workspaceRoot),
-    snapshot: { schemaVersion: 2, snapshotSequence: sequence, archivedThreads: [], projects: [...projects.values()], threads: [] } });
+  /**
+   * T3 learned about the repositories. It says so to everybody with the list open, for each project as it is done with it,
+   * in a list that names that project alone and no thread.
+   */
+  const readRepositories = () => tell(SHELL, undefined, ...[...projects.values()].map((one) => ({ kind: 'snapshot', resolvedRepositoryIdentityRoots: [one.workspaceRoot],
+    snapshot: { schemaVersion: 2, snapshotSequence: sequence, archivedThreads: [], projects: [one], threads: [] } })));
 
   /** What the agent will do in the next turn of a thread. Until a test writes that down, it goes on working. */
   const scripts = new Map<string, AgentStep[]>();
