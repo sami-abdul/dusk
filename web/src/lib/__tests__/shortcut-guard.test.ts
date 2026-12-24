@@ -62,6 +62,13 @@ describe('global shortcuts when the field a person types in goes away', () => {
     expect(press('j')).toBe(true);
   });
 
+  it('does not wait for a field nobody can type in, such as the one a copy goes through', () => {
+    const copied = { ...reply, readOnly: true, closest: () => copied as unknown };
+    send('focusin', { target: copied });
+    copied.isConnected = false;
+    expect(press('j')).toBe(true);
+  });
+
   it('holds back the rest of a sentence, and lets go two seconds after its last key', () => {
     write();
     reply.isConnected = false;

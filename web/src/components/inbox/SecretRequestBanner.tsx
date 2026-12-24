@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { InTheBrowser } from '@/components/inbox/InTheBrowser';
 import { ToneBadge } from '@/components/ToneBadge';
 import { formatRelativeTime, safeHttpUrl } from '@/lib/api';
+import { copyText } from '@/lib/copy-text';
 import { useOpenInT3 } from '@/lib/open-in-t3';
 import type { T3ApprovalRequest, T3RuntimeRequest, T3SecretRequest } from '@/lib/pr11-types';
 
@@ -118,15 +119,10 @@ function SecretRequestCard({
 
   const copyCode = useCallback(async () => {
     if (!request.deviceCode) return;
-    try {
-      await navigator.clipboard.writeText(request.deviceCode);
-      setCopyFailed(false);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setCopied(false);
-      setCopyFailed(true);
-    }
+    const worked = await copyText(request.deviceCode);
+    setCopyFailed(!worked);
+    setCopied(worked);
+    if (worked) window.setTimeout(() => setCopied(false), 2000);
   }, [request.deviceCode]);
 
   return (
@@ -177,7 +173,7 @@ function SecretRequestCard({
                   </span>
                 ) : copyFailed ? (
                   <span role="alert" className="font-sans text-[11px] font-medium tracking-normal text-[var(--u-urgent-ink)]">
-                    Copy blocked — select code manually
+                    Not copied. Type it in yourself.
                   </span>
                 ) : (
                   <Copy className="size-3.5 text-[var(--ink-tertiary)]" aria-hidden />

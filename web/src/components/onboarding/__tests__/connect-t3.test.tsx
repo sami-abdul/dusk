@@ -16,7 +16,7 @@ import { PairMachine } from '../PairMachine';
 import { SampleInboxStep } from '../SampleInboxStep';
 import { T3SetupMap } from '../T3SetupMap';
 import { TidyingStep } from '../TidyingStep';
-import { codexPick, linkedMachine, machine, scanResult, setupMap, stateDto } from './fixtures';
+import { codexPick, linkedMachine, machine, pushStatus, scanResult, setupMap, stateDto } from './fixtures';
 import { byAttr, byType, call, click, findAll, hasAttr, key, mount, press, reply, settle, stubWindow, target, type, unmountAll, type Mounted } from './harness';
 
 const ready: Partial<MachineConnection> = { state: 'ready', route: null, fix: 'press' };
@@ -441,7 +441,8 @@ describe('step 2 in setup', () => {
       throw new Error(`Unexpected request ${name}`);
     });
     const flow = await mount(() => OnboardingFlow({
-      mode, state: stateDto({ status: 'in_progress', currentStep: 2 }), dark: false, onToggleTheme: () => {}, onDone: () => {},
+      mode, state: stateDto({ status: 'in_progress', currentStep: 2 }), pushStatus: pushStatus(),
+      dark: false, onToggleTheme: () => {}, onDone: () => {},
     }));
     await settle();
     return { ...kept, flow, presses: () => kept.calls.filter((c) => c.startsWith('connect')) };
