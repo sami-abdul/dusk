@@ -152,7 +152,8 @@ describe('A question an agent asks in plain words', () => {
     await vi.waitFor(() => expect(d.environments.threadLists()).toMatchObject([{ unread: 0 }]));
     const cards = d.store.listCards().filter((card) => card.threadId);
     expect(cards.map((card) => card.threadTitle).sort()).toEqual(['Lamp', 'Logo', 'New start page']);
-    expect(d.asks()).toEqual({ 'lamp/request-1': 'open', 'logo/logo-ask': 'open', 'page/request-1': 'open' });
+    expect(d.asks()).toEqual({ 'lamp/request-1': 'open', 'logo/logo-ask': 'open', 'logo/logo-more': 'behind_another_ask',
+      'page/request-1': 'open', 'page/page-ask': 'behind_another_ask' });
     // The person let the agent run its command, which says nothing to its question.
     tell(t3, ...thread);
     await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'page/request-1': 't3_request_completed', 'page/page-ask': 'open' }), { timeout: 5000 });
@@ -192,7 +193,7 @@ describe('A question an agent asks in plain words', () => {
     await open(d, 'page');
     await vi.waitFor(() => expect(d.environments.threadLists()).toMatchObject([{ unread: 0 }]));
     await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
-    expect(d.asks()).toEqual({ 'page/request-1': 'open' });
+    expect(d.asks()).toEqual({ 'page/request-1': 'open', 'page/page-1-1': 'behind_another_ask' });
     await move(d, await byThread(d, 'New start page'), 'done');
     expect(d.asks()).toEqual({ 'page/request-1': 'open', 'page/page-1-1': 'open' });
     expect(await byThread(d, 'New start page')).toMatchObject({ status: 'open', askMessageId: 'page-1-1' });
@@ -221,15 +222,14 @@ describe('A question an agent asks in plain words', () => {
   it('has its turn when the person puts away the card of its own run, which failed after it, but an offer has not', async () => {
     const t3 = await anotherMachine();
     hold(t3, ran('page', 'New start page', { says: [QUESTION], status: 'failed' }));
-    hold(t3, ran('total', 'Shipping cost', { says: [OFFER], status: 'failed' }));
+    hold(t3, ran('total', 'Shipping cost', { says: [OFFER] }, { by: BY_ITSELF[0][1], says: ['I look at the links.'], status: 'failed' }));
     const d = await dusk(t3);
     await open(d, 'page', 'total');
-    const failed = { 'page/failed:run:page:1': 'open', 'total/failed:run:total:1': 'open' };
-    await vi.waitFor(() => expect(d.environments.threadLists()).toMatchObject([{ unread: 0 }]));
-    expect(d.asks()).toEqual(failed);
+    const failed = { 'page/failed:run:page:1': 'open', 'total/failed:run:total:2': 'open' };
+    await vi.waitFor(() => expect(d.asks()).toEqual({ ...failed, 'page/page-1-1': 'behind_another_ask', 'total/total-1-1': 'behind_another_ask' }));
     const card = await byThread(d, 'New start page');
     for (const one of [card, await byThread(d, 'Shipping cost')]) await move(d, one, 'done');
-    expect(d.asks()).toEqual({ ...failed, 'page/page-1-1': 'open' });
+    expect(d.asks()).toEqual({ ...failed, 'page/page-1-1': 'open', 'total/total-1-1': 'behind_another_ask' });
     expect(await d.cards()).toEqual(['page']);
     expect(await byThread(d, 'New start page')).toMatchObject({ kind: 'decision', askMessageId: 'page-1-1' });
     // Both stay when the person wants the first one back.
@@ -238,6 +238,30 @@ describe('A question an agent asks in plain words', () => {
     await vi.waitFor(() => expect(t3.state.sockets).toBe(2), { timeout: 5000 });
     await later();
     expect(await d.cards()).toEqual(['page', 'page']);
+  });
+
+  it('has its turn after an approval only once T3 says what the agent wrote since', async () => {
+    const t3 = await anotherMachine();
+    const [by, approval] = [BY_ITSELF[0][1], { id: 'request-1', kind: 'command', status: 'pending', createdAt: at(4) }];
+    const [row, messages, runs] = ran('page', 'New start page', ASKED, { by, status: 'running' });
+    hold(t3, [row, messages, runs]);
+    t3.hold({ ...row, pendingRuntimeRequest: approval }, messages, [approval]);
+    const d = await dusk(t3);
+    await vi.waitFor(() => expect(d.asks()).toEqual({ 'page/request-1': 'open', 'page/page-1-1': 'behind_another_ask' }), { timeout: 5000 });
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+    // The person lets the agent go on there, and it ends with something else that it needs.
+    const now = ran('page', 'New start page', ASKED, { by, says: [NEEDS('Choose the logo')] });
+    hold(t3, now);
+    t3.state.readPieces = 2;
+    t3.send(t3.updated(now[0]));
+    await open(d);
+    await later();
+    expect([await d.cards(), d.asks()]).toEqual([[], { 'page/request-1': 't3_request_completed', 'page/page-1-1': 'behind_another_ask' }]);
+    t3.piece();
+    t3.piece();
+    await open(d, 'page');
+    expect(d.asks()).toEqual({ 'page/request-1': 't3_request_completed', 'page/page-1-1': 'superseded_in_t3', 'page/page-2-1': 'open' });
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(2));
   });
 
   it('comes back with its thread only once T3 says what that holds, when the agent works there', async () => {
@@ -313,7 +337,7 @@ describe('A question an agent asks in plain words', () => {
     const failed = status === 'failed';
     await open(d, 'other', 'page', ...(failed ? ['log'] : []));
     expect(d.asks()).toEqual({ 'other/other-1-1': 'open',
-      ...(failed ? { 'page/failed:run:page:1': 'open', 'log/failed:run:log:1': 'open' } : { 'page/page-1-1': 'open' }) });
+      ...(failed ? { 'page/failed:run:page:1': 'open', 'page/page-1-1': 'behind_another_ask', 'log/failed:run:log:1': 'open' } : { 'page/page-1-1': 'open' }) });
   });
 
   it('stays the same card over a restart, and one the person put away stays away', async () => {
@@ -422,7 +446,7 @@ describe('What an agent does after its question', () => {
     hold(t3, ran('total', 'Shipping cost', { says: [OFFER] }, failed));
     const d = await dusk(t3);
     await open(d, 'page', 'page', 'total');
-    expect(d.asks()).toEqual({ 'page/page-1-1': 'open', 'page/failed:run:page:2': 'open', 'total/failed:run:total:2': 'open' });
+    expect(d.asks()).toEqual({ 'page/page-1-1': 'open', 'page/failed:run:page:2': 'open', 'total/total-1-1': 'behind_another_ask', 'total/failed:run:total:2': 'open' });
     await vi.waitFor(() => expect(alertWords().map(({ title }) => title)).toEqual(['[Urgent] Studio: 3 cards need you']));
   });
 
@@ -666,7 +690,8 @@ describe('What an agent does after its question', () => {
     await d.shows('New start page');
     await vi.waitFor(() => expect(d.environments.threadLists()).toMatchObject([{ unread: 0 }]));
     await later();
-    expect([await d.cards(), d.asks()]).toEqual([['page'], { 'page/page-1-1': 'open' }]);
+    const waiting = [['page'], { 'page/page-1-1': 'open', 'page/page-2-1': 'behind_another_ask' }];
+    expect([await d.cards(), d.asks()]).toEqual(waiting);
     // So it is when its thread was archived meanwhile.
     t3.send({ kind: 'thread.removed', sequence: ++t3.state.sequence, location: 'active', threadId: 'page' });
     await open(d);
@@ -674,7 +699,7 @@ describe('What an agent does after its question', () => {
     await open(d, 'page');
     await vi.waitFor(() => expect(d.environments.threadLists()).toMatchObject([{ unread: 0 }]));
     await later();
-    expect([await d.cards(), d.asks()]).toEqual([['page'], { 'page/page-1-1': 'open' }]);
+    expect([await d.cards(), d.asks()]).toEqual(waiting);
     // The person has dealt with the logo elsewhere. Nobody told them yet that the agent asks something else.
     const logo = await byThread(d, 'New start page');
     await move(d, logo, 'done');
@@ -686,6 +711,25 @@ describe('What an agent does after its question', () => {
     await vi.waitFor(() => expect(t3.state.sockets).toBe(3), { timeout: 5000 });
     await later();
     expect([await d.cards(), d.asks()]).toEqual([['page', 'page'], { 'page/page-1-1': 'open', 'page/page-2-1': 'open' }]);
+  });
+
+  it('is kept while it waits there, and has its turn also when T3 does not send it any more by then', async () => {
+    const t3 = await anotherMachine();
+    const by = BY_ITSELF[0][1];
+    const asked: Run[] = [{ says: [NEEDS('Choose the logo')] }, { by, says: [QUESTION] }];
+    hold(t3, ran('page', 'New start page', ...asked));
+    const before = await dusk(t3, ruleSince(0));
+    await vi.waitFor(() => expect(before.asks()).toEqual({ 'page/page-1-1': 'open', 'page/page-2-1': 'behind_another_ask' }), { timeout: 5000 });
+    await before.close();
+    // The agent goes on by itself for so long that a read holds neither of the two.
+    const [row, messages, runs] = ran('page', 'New start page', ...asked, { by, says: ['All links work.'] });
+    hold(t3, [row, messages.slice(-2), runs.slice(-1)]);
+    const d = await dusk(t3, before.dbPath);
+    await d.shows('New start page');
+    await vi.waitFor(() => expect(d.environments.threadLists()).toMatchObject([{ unread: 0 }]));
+    await move(d, await byThread(d, 'New start page'), 'done');
+    expect(await byThread(d, 'New start page')).toMatchObject({ status: 'open', askMessageId: 'page-2-1', body: QUESTION });
+    await vi.waitFor(() => expect(d.alerts).toEqual([expect.stringContaining('page-2-1')]));
   });
 
   it('is dealt with by the answer to the card of older closing lines, also while T3 has yet to show that answer', async () => {
@@ -700,14 +744,13 @@ describe('What an agent does after its question', () => {
     t3.send(t3.updated(now[0]));
     d.environments.cardsMoved();
     await later();
-    const answered = { 'page/page-1-1': 'answered_in_dusk' };
-    expect([await d.cards(), d.asks(), d.alerts.length]).toEqual([[], answered, 1]);
+    expect([await d.cards(), d.asks(), d.alerts.length]).toEqual([[], { 'page/page-1-1': 'answered_in_dusk', 'page/page-2-1': 'behind_another_ask' }, 1]);
     const [{ messageId, text }] = t3.state.commands;
     hold(t3, ran('page', 'New start page', ...asked, { by: { id: messageId, text }, says: ['It is the round one now.'] }));
     t3.drop();
     await vi.waitFor(() => expect(t3.state.sockets).toBe(2), { timeout: 5000 });
     await later();
-    expect([await d.cards(), d.asks(), d.alerts.length]).toEqual([[], answered, 1]);
+    expect([await d.cards(), d.asks(), d.alerts.length]).toEqual([[], { 'page/page-1-1': 'answered_in_dusk', 'page/page-2-1': 'answered_in_t3' }, 1]);
   });
 
   it('comes at once when the agent asks it after the person put the card of older closing lines away', async () => {
@@ -817,6 +860,38 @@ describe('What an agent does after its question', () => {
     expect(d.alerts).toHaveLength(1);
     expect(await d.answer('page', 'Then publish it.')).toEqual([200, undefined]);
     expect([await d.cards(), t3.state.answers.length]).toEqual([[], 2]);
+  });
+
+  it.each([['T3', 'answered_in_t3'], ['the Inbox', 'answered_in_dusk']])('stays when they ask back about it, although older closing lines that they answered in %s look open again until T3 shows that', async (_, answered) => {
+    const t3 = await anotherMachine();
+    const runs: Run[] = [{ says: [NEEDS('Choose the logo')] }, { says: ['It is the round one now.'] }, { by: BY_ITSELF[0][1], says: [QUESTION] }];
+    /** The thread after these runs, of which T3 sends the newest ones only. */
+    const goOn = (sent: number, ...all: Run[]) => {
+      const [row, messages, list] = ran('page', 'New start page', ...all);
+      const kept = list.slice(-sent);
+      hold(t3, [row, messages.filter(({ runId }) => kept.some(({ id }) => id === runId)), kept]);
+      t3.send(t3.updated(row));
+    };
+    hold(t3, ran('page', 'New start page', runs[0]));
+    const d = await dusk(t3, ruleSince(0));
+    await open(d, 'page');
+    if (answered === 'answered_in_dusk') expect(await d.answer('page', 'The round one.')).toEqual([200, undefined]);
+    // When Dusk hears of the thread again, a read holds nothing of that answer.
+    goOn(1, ...runs);
+    const asks = { 'page/page-1-1': answered, 'page/page-3-1': 'open' };
+    await vi.waitFor(() => expect(d.asks()).toEqual(asks), { timeout: 5000 });
+    expect(await d.answer('page', 'What does it cost?')).toEqual([200, undefined]);
+    d.environments.cardsMoved();
+    const { messageId, text } = t3.state.commands.at(-1)!;
+    t3.state.slowToTell = true;
+    goOn(2, ...runs, { by: { id: messageId, text }, status: 'running' });
+    await later();
+    expect([await d.cards(), d.asks()]).toEqual([['page'], asks]);
+    t3.state.slowToTell = false;
+    t3.drop();
+    await vi.waitFor(() => expect(t3.state.sockets).toBe(2), { timeout: 5000 });
+    await later();
+    expect([await d.cards(), d.asks()]).toEqual([['page'], asks]);
   });
 
   it('puts what the agent asks in its reply in the place of that question', async () => {

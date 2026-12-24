@@ -870,19 +870,7 @@ export class EnvironmentAggregator {
       // Closing lines that closed with their thread open again below, with a full read that shows the thread is back.
       const others = [...found.filter((ask) => ask.kind !== 'plain' && !answers.has(ask)),
         ...open.filter((ask) => ask.kind === 'closing' && (ask.status === 'open' || (fresh && isNewest(ask))))];
-      const asked = question && (state.evidence.marks.find((m) => m.id === question.askId) ?? { runId: null, at: time(question.askAt) });
-      // One card for one stop, for as long as that card is on the list. A run that failed later is a stop of its own, so
-      // the question stays next to it. What that run asked itself is on its card. An offer waits until a run got through.
-      const onlyFailed = (ask: AskInput) => ask.kind === 'failed' || (tellsOfFailure(ask) && !ask.content.items.length);
-      const isLaterFailure = (ask: AskInput) => onlyFailed(ask) && !onRun(asked!, ask.kind === 'failed' ? latest : resolveRun(failedRunOf(ask), runs));
-      const holds = question?.content.offer && others.some(onlyFailed);
-      const inFront = question ? others.filter((ask) =>
-        !isLaterFailure(ask) && !stored.some((s) => s.id === ask.id && s.reopenedAt) && !isPutAway(ask.id)) : [];
-      const isUp = !holds && !inFront.length;
-      // What T3 asks itself is in front of closing lines too.
-      held.waitsBehind = (inFront[0] ?? found.find((ask) => ask.kind === 'request' && !isPutAway(ask.id)))?.id ?? null;
-      const live = found.filter((ask) => (ask.kind === 'plain' ? isUp && ask.id === question?.id : others.includes(ask)));
-      for (const ask of live) {
+      const record = (ask: AskInput) => {
         // A full read may open again an ask that an inference closed: a closing block, or the
         // agent's own report on a failed run that is still the thread's latest word. A run's
         // placeholder, once its report replaced it, never opens again. An ask a person answered opens
@@ -890,6 +878,31 @@ export class EnvironmentAggregator {
         // inbox after the ask, and the read lists that very message before it.
         const reopen = fresh && (ask.kind === 'closing' || ask.kind === 'plain' || (ask.kind === 'failed' && !isPlaceholder(ask)));
         this.asks.record(ask, reopen, first(ask.askId));
+      };
+      for (const ask of others) if (found.includes(ask)) record(ask);
+      const known = stored.find((ask) => ask.id === question?.id);
+      // Whether an ask has a card on the list, or gets it now. An answer to one from here is also for the question that
+      // was known by then. T3 says so as soon as it shows that answer, so until then the ask counts for that question.
+      const hasCard = ({ id }: AskInput) => {
+        const ask = this.asks.get(id)!;
+        return stands(ask) ? !isPutAway(id) : Boolean(known) && ask.resolutionNote === 'answered_in_dusk' && time(ask.resolvedAt) >= time(known!.createdAt);
+      };
+      const asked = question && (state.evidence.marks.find((m) => m.id === question.askId) ?? { runId: null, at: time(question.askAt) });
+      // One card for one stop, for as long as that card is on the list. A run that failed later is a stop of its own, so
+      // the question stays next to it. What that run asked itself is on its card. An offer waits until a run got through.
+      const onlyFailed = (ask: AskInput) => ask.kind === 'failed' || (tellsOfFailure(ask) && !ask.content.items.length);
+      const isLaterFailure = (ask: AskInput) => onlyFailed(ask) && !onRun(asked!, ask.kind === 'failed' ? latest : resolveRun(failedRunOf(ask), runs));
+      const inFront = question ? others.filter((ask) => !isLaterFailure(ask) && !stored.some((s) => s.id === ask.id && s.reopenedAt) && hasCard(ask)) : [];
+      const isUp = !inFront.length && !(question?.content.offer && others.some(onlyFailed));
+      // What T3 asks itself is in front of closing lines too.
+      held.waitsBehind = (inFront[0] ?? found.find((ask) => ask.kind === 'request' && !isPutAway(ask.id)))?.id ?? null;
+      // A run whose last messages are not here yet may have dealt with a question that has no card.
+      const isSure = !held.behind.size || known?.status === 'open';
+      const live = found.filter((ask) => (ask.kind === 'plain' ? isUp && isSure && ask.id === question?.id : others.includes(ask)));
+      if (question && isSure && (isUp ? live.includes(question) : !known)) {
+        record(question);
+        // One that waits is kept as well: by the time it has its turn, T3 may not send it any more.
+        if (!isUp) this.asks.resolve(question.id, BEHIND);
       }
       const current = new Set(live.map((ask) => ask.id));
       const failing = live.filter((ask) => tellsOfFailure(ask) || ask.content.runFailed);
