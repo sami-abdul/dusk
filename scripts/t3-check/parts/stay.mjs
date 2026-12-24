@@ -76,15 +76,21 @@ export async function run({ report, rig, scene, minutes, out }) {
 
     for (const machine of BOTH) {
       const [name, words] = machine === 'laptop' ? ['Hang up the sign', 'Hang it over the door.'] : ['Hang up the flag', 'Hang it at the back.'];
-      await report.point(`A card of ${WHERE[machine]} stays while its agent works on for long, and takes an answer`, async () => {
-        await scene.add(machine, name, [
+      // One is answered when the turn is over, the other in the middle of it. T3 leaves the ask out of a read both times.
+      const early = machine === 'studio';
+      await report.point(`A card of ${WHERE[machine]} stays while its agent works on for long, and takes an answer${early ? ' meanwhile' : ' after that'}`, async () => {
+        const id = await scene.add(machine, name, [
           { say: `The nails are here.\n\n${closing('NEEDS YOU', 'Say where it goes', 'it waits')}` }, { say: 'I sweep the floor meanwhile.' }, ...LONG_WORK,
-        ], { alerts: 1 });
-        // The turn is over. Dusk reads the thread once more, and T3 leaves the ask out.
+          ...(early ? [{ wait: 20_000 }] : []),
+        ], { alerts: 1, wait: !early });
         await sleep(5000);
         await scene.shows(name, 'card', 5);
         await scene.alerted([name]);
-        return answer(machine, name, words, `long-${machine}`);
+        const took = await answer(machine, name, words, `long-${machine}`);
+        const { runs, messages } = await (await rig.client(machine)).thread(id);
+        const answeredAt = messages.find((one) => one.role === 'user' && one.text.includes(words)).createdAt;
+        check((answeredAt < runs[0].completedAt) === early, `The answer came at ${answeredAt}, and the work ended at ${runs[0].completedAt}.`);
+        return took;
       });
     }
 

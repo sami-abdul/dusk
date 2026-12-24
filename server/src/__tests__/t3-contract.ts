@@ -784,15 +784,28 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
     },
   },
   {
-    name: 'has the newest message of either side in a read, however many steps came after them',
+    name: 'has the newest message of either side in a read, however many steps came after them, also while the turn runs',
     check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
       const { open } = t3.threads;
       const { stream } = await follow(line, open);
-      await t3.script(open, [...says('Which chairs go?'), { wait: 20 }, ...says('I put the lamps away meanwhile.'), ...LONG_WORK]);
+      await t3.script(open, [...says('Which chairs go?'), { wait: 20 }, ...says('I put the lamps away meanwhile.'), ...LONG_WORK, { wait: 1000 }]);
       const sent = message(open, 'Clear the shelves, please.');
       await line.value(COMMAND, sent);
-      const run = await over(line, stream, sent.messageId);
-      const { messages, runs } = fits(threadRead, await line.value(THREAD, readOf(open)), 'a long thread');
+      const read = async () => fits(threadRead, await line.value(THREAD, readOf(open)), 'a long thread');
+      // The last look before the end of the turn comes after all that work.
+      let during: Json;
+      let isOver = false;
+      const look = async () => {
+        while (!isOver) {
+          const now = await read();
+          if ((LIVE_STATES as readonly string[]).includes(now.runs.at(-1)!.status)) during = now;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      };
+      const [run] = await Promise.all([over(line, stream, sent.messageId).finally(() => { isOver = true; }), look()]);
+      assert.ok(during?.messages.some((one: Json) => one.runId === run.id && one.role === 'assistant' && !one.streaming),
+        'what the agent finished last is in a read while its turn runs');
+      const { messages, runs } = await read();
       const newest = (role: string) => messages.filter((one) => one.role === role).reduce((a, b) => (b.createdAt > a.createdAt ? b : a));
       assert.deepEqual([newest('user').id, newest('assistant').text, runs.at(-1)!.id], [sent.messageId, 'I put the lamps away meanwhile.', run.id]);
     }),
@@ -803,8 +816,10 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       const { open } = t3.threads;
       const { rows, stream } = await follow(line, open);
       const turns: Json[] = [];
-      for (const [text, answer] of [['Keep the blue one, please.', 'Kept.'], ['Throw the red one away.', 'It is gone.'], ['And the green one.', 'Gone too.']]) {
-        await t3.script(open, says(answer));
+      // The last one has more steps than T3 looks at, and still leaves the one that stands in sight.
+      for (const [text, ...steps] of [['Keep the blue one, please.', ...says('Kept.')], ['Throw the red one away.', ...says('It is gone.')],
+        ['And the green one.', ...says('Gone too.'), ...LONG_WORK]] as [string, ...AgentStep[]][]) {
+        await t3.script(open, steps);
         const sent = message(open, text);
         await line.value(COMMAND, sent);
         turns.push(await over(line, stream, sent.messageId));

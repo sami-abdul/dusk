@@ -30,6 +30,10 @@ The card of an ask of a paired T3 SHALL stay, and take an answer, until somebody
 - **WHEN** an agent asks for something, says one more thing, uses 80 tools and ends its turn
 - **THEN** the card is still there, also after a restart of the server, and an answer reaches the thread once, with the ask quoted in it
 
+#### Scenario: An answer in the middle of that work
+- **WHEN** a person answers such an ask while the agent still works on
+- **THEN** the answer goes out with the ask quoted in it, and the agent has it after its turn
+
 #### Scenario: Another turn after that
 - **WHEN** another agent then writes to the thread, and its own agent answers that
 - **THEN** the card is still there
