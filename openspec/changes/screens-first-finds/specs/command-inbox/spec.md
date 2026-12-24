@@ -49,3 +49,7 @@ Every control that the keyboard can reach SHALL show a ring while the keyboard i
 #### Scenario: Through the side bar by Tab
 - **WHEN** the person moves through the side bar with Tab
 - **THEN** each entry shows a ring as the keyboard comes to it
+
+#### Scenario: On the chosen row
+- **WHEN** the keyboard comes to the row that is chosen in the side bar, in the inbox or in Comms
+- **THEN** its ring shows above the colour that marks the row as chosen

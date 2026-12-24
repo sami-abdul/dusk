@@ -214,7 +214,7 @@ function NavItem({
       onClick={onClick}
       aria-current={active ? 'page' : undefined}
       data-nav={id}
-      className={`relative flex min-w-0 outline-none transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--brand)] ${
+      className={`focus-ring-on-top relative flex min-w-0 transition-colors ${
         row
           ? 'h-[30px] w-full items-center gap-2.5 rounded-lg px-2 text-[13px]'
           : 'h-12 w-full flex-col items-center justify-center gap-0.5 rounded-xl text-[10.5px]'

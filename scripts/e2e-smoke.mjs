@@ -471,13 +471,18 @@ async function main() {
       await cdp.selectTab('Closed', '[data-inbox-queue]');
       await waitText('Completed staging verification', 'done card');
       check(!(await js(tabRing)), 'a tab clicked with the mouse keeps no focus ring');
-      const ringOf = `(() => {
-        const { outlineStyle, outlineWidth } = getComputedStyle(document.activeElement);
-        return [document.activeElement.dataset.nav, outlineStyle !== 'none' && parseFloat(outlineWidth) >= 2];
+      // A row with a plate in it draws its ring on a layer of its own, because the plate would cover the row's.
+      const ringOf = (layer) => `(() => {
+        const { outlineStyle, outlineWidth } = getComputedStyle(document.activeElement, ${q(layer)});
+        return outlineStyle !== 'none' && parseFloat(outlineWidth) >= 2;
       })()`;
-      await js(`(document.querySelector('[data-nav="inbox"]').focus(), true)`);
-      await cdp.press('Tab');
-      equal(await js(ringOf), ['workstreams', true], 'an entry of the side bar shows its ring when Tab comes to it');
+      await js(`(document.querySelector('[data-nav="workstreams"]').focus(), true)`);
+      await cdp.press('Tab', { shift: true });
+      equal(await js(`[document.activeElement.dataset.nav, ${ringOf('::after')}]`), ['inbox', true], 'the open entry of the side bar shows its ring when Tab comes to it');
+      for (const [sel, layer] of [['[data-queue-row]', '::after'], ['[data-workspace]', '']]) {
+        await js(`(document.querySelector('${sel}').focus(), true)`);
+        check(await js(ringOf(layer)), `${sel} shows its ring`);
+      }
       await blurActive();
       await cdp.selectTab('Open', '[data-inbox-queue]');
       await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'open queue again');

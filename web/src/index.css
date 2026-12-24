@@ -684,6 +684,22 @@ html[data-focus-from='pointer'] [role='tablist'] > [class*='--focus-ring'] {
   --tw-outline-style: solid;
 }
 
+/* The ring of a row that carries a coloured plate, such as the chosen row of a list. The plate lies over the
+   row's own ring, so this one is a layer above both. */
+@utility focus-ring-on-top {
+  outline-style: none;
+  &:focus-visible::after {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    border-radius: inherit;
+    outline: 2px solid var(--brand);
+    outline-offset: -2px;
+    pointer-events: none;
+    content: '';
+  }
+}
+
 /* From here down to the message prose: copied from Fluid Functionalism by the shadcn CLI, as the
    styles of its components. */
 @layer base {
