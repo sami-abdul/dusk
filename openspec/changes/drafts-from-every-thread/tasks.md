@@ -22,7 +22,7 @@
 - [x] 3.5 Memory of the marks measured with 1,000 threads of 10 turns, against what the marks of `main` take:
   - With 400 characters in each message of a person, 22.7 MB against 18.3 MB. With 2,000 characters, 49.9 MB against 28.3 MB.
   - With every text at the limit of 24,000 characters, 394 MB against 128 MB. No real thread looks like that.
-- [x] 3.6 Long messages and threads are read in bounded time: over the link the newest 400,000 characters of a thread, and for both ways at most the newest 500 drafts of a thread wait
+- [x] 3.6 Long messages and threads are read in bounded time: over the link the newest 400,000 characters of a thread, and for both ways at most the newest 500 drafts of a thread at once
 
 ## 4. Cards and counts
 

@@ -38,20 +38,33 @@ function draftIdFor(threadId: string, messageId: string | null | undefined, { co
   return 'draft_' + crypto.createHash('sha1').update(key).digest('hex').slice(0, 20);
 }
 
+/** Of one message, person and channel, so many stored drafts are held against the words of one. Nobody gets more in one message. */
+const MAX_COPIES = 50;
+
 /**
  * Names the drafts of one thread. A draft this inbox has already keeps its name when the words now come
  * with a part masked, or without the mask they had, and its words are those with less of them masked.
  * `stored` gives the thread's drafts, and is asked once, only when the thread has a draft at all.
  */
 export function draftNames(threadId: string, stored: (threadId: string) => readonly StoredDraft[] = () => []): NameDraft {
-  let rows: readonly StoredDraft[] | null = null;
-  const byId = new Map<string, StoredDraft>();
+  let byId: Map<string, StoredDraft> | null = null;
+  const copies = new Map<string, StoredDraft[]>();
+  const place = (messageId: string | null | undefined, one: Addressed) => `${messageId}\n${whom(one)}`;
   return (messageId, draft) => {
     const id = draftIdFor(threadId, messageId, draft);
-    if (!rows) for (const row of (rows = stored(threadId))) byId.set(row.id, row);
+    if (!byId) {
+      byId = new Map();
+      for (const row of stored(threadId)) {
+        byId.set(row.id, row);
+        const here = place(row.sourceMessageId, row);
+        const others = copies.get(here);
+        if (!others) copies.set(here, [row]);
+        else if (others.length < MAX_COPIES) others.push(row);
+      }
+    }
     // `raw` is what an older version stored.
-    const row = byId.get(id) ?? rows.find((r) => r.sourceMessageId === messageId && forSame(r, draft) &&
-      (sameWords(r.fullText, draft.body) || sameWords(r.fullText, draft.raw)));
+    const row = byId.get(id) ?? copies.get(place(messageId, draft))?.find((r) =>
+      sameWords(r.fullText, draft.body) || sameWords(r.fullText, draft.raw));
     if (!row) return { id, words: draft.body };
     return { id: row.id, words: maskCount(row.fullText) < maskCount(draft.body) ? row.fullText : draft.body };
   };
@@ -93,11 +106,11 @@ const isName = (word: string) => word !== 'The' && (word !== word.toLowerCase() 
  */
 export function asksAbout(ask: string, { contact, channel }: { contact: string; channel: string }): boolean {
   const words = (text: string): string[] => text.normalize('NFKC').match(/\p{L}[\p{L}\p{M}\p{N}]+/gu) ?? [];
-  const asked = words(ask);
-  const inAnyCase = asked.map((word) => word.toLowerCase());
+  const asked = new Set(words(ask));
+  const inAnyCase = new Set([...asked].map((word) => word.toLowerCase()));
   return /\bdrafts?\b|\bsend(?:ing)?\b(?!\s+(?:me|us)\b)/i.test(ask) ||
-    words(contact).some((word) => isName(word) && asked.includes(word)) ||
-    words(normalizeCommsChannel(channel)).some((word) => (isName(word) || word.length > 3) && inAnyCase.includes(word.toLowerCase()));
+    words(contact).some((word) => isName(word) && asked.has(word)) ||
+    words(normalizeCommsChannel(channel)).some((word) => (isName(word) || word.length > 3) && inAnyCase.has(word.toLowerCase()));
 }
 
 /** The drafts with a note that lies before the messages which were read. `matchDispatchedReplies` says where a note is. */
@@ -117,8 +130,8 @@ export interface DraftThread {
   workspace: string;
 }
 
-/** So many drafts of one thread wait at most: the newest. More than that is no agent at work, and nobody could go through them. */
-export const MAX_WAITING = 500;
+/** So many drafts of a thread are filed at once at most, its newest. Those that wait already stay, however many they are. */
+export const MAX_AT_ONCE = 500;
 
 /** A message as every way of reading brings it. */
 export type DraftMessage = ThreadEvalMessage & { is_streaming?: number | boolean; msg_updated_at?: string | null };
@@ -198,7 +211,7 @@ export function waitingDrafts(
       });
     }
     for (const place of latest.keys()) {
-      if (latest.size <= MAX_WAITING) break;
+      if (latest.size <= MAX_AT_ONCE) break;
       latest.delete(place);
     }
   }

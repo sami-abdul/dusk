@@ -30,9 +30,9 @@ The link already keeps marks of the newest messages of a thread, up to 200, for 
 
 `linked-drafts.ts` looks at a thread once T3 has sent its messages, and again when a finished message, the title or the runs changed. It leaves out messages of runs that were rolled back or still wait in the queue, as the reader does. It then asks the shared evaluator what the person answered and what the agent finished, and files and retires rows exactly as the sync does for the reader. When a draft could not be stored, the next check looks at its thread again.
 
-Both ways read long messages and threads in bounded time. Over the link the drafts of a thread are read from its newest messages, as many as fit in 400,000 characters, each counted as long as the collector leaves it. What was said before them counts as far back, so a draft there waits until the agent is done. An ordinary thread does not come near this, since the marks hold 200 messages at most. Rejected: leaving out a thread that is too long, because its newest draft is the one a person waits for.
+Both ways read long messages and threads in bounded time. Over the link the drafts of a thread are read from its newest messages, as many as fit in 400,000 characters, each counted as long as the collector leaves it. What was said before them counts as far back, so a draft there waits until the agent is done. When T3 says that such a message was taken back, or it holds no draft any more, its draft goes by the rules of every other one that is gone. An ordinary thread does not come near this, since the marks hold 200 messages at most. Rejected: leaving out a thread that is too long, because its newest draft is the one a person waits for.
 
-For both ways at most the newest 500 drafts of one thread wait. More than that is no agent at work, and nobody could go through them.
+For both ways one look at a thread files at most its newest 500 drafts. Those that wait already stay, so a thread that is read as it grows keeps all of them. Rejected: putting the oldest away once more than 500 wait, because a draft would then be gone without a word.
 
 The reader looks at threads of the last 14 days, and at older ones with something open. The link does the same, so an old thread does not fill Comms on the first connection.
 

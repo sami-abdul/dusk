@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { READER_BOUNDS } from '../adapters/t3-history.js';
 import { extractDraftBlocks } from '../collectors/t3.js';
-import { asksAbout } from '../collectors/thread-drafts.js';
+import { asksAbout, draftNames } from '../collectors/thread-drafts.js';
 import { Store } from '../db.js';
 import { emptyEvidence, markOf } from '../t3-host/asks.js';
 import { LinkedDrafts } from '../t3-host/linked-drafts.js';
@@ -616,17 +616,22 @@ describe('A thread that is hard to read', () => {
     onTestFinished(() => store.db.close());
     const drafts = new LinkedDrafts({ ...contexts('er$'), t3EnvironmentId: 'this-device' } as unknown as RuntimeConfig, store, () => true);
     const evidence = emptyEvidence();
+    const takenBack = new Set<string>();
     const says = (...all: Says[]) => {
       for (const [role, text] of all) {
         const minute = evidence.marks.length;
         evidence.marks.push(markOf(said(`hard-${minute}`, role, text, minute)));
       }
-      drafts.look('studio', { row: { id: 'hard', title: 'Hard', updatedAt: at(0) }, evidence, read: true, queue: new Set(), takenBack: new Set() });
+      drafts.look('studio', { row: { id: 'hard', title: 'Hard', updatedAt: at(0) }, evidence, read: true, queue: new Set(), takenBack });
     };
+    /** A person takes everything back that was said so far. */
+    const takesAllBack = () => { for (const mark of evidence.marks) takenBack.add(mark.id); };
     const waits = () => store.threadDrafts('@studio/hard').filter((d) => d.state === 'pending_review').map((d) => d.fullText);
-    return { says, waits };
+    return { says, takesAllBack, waits };
   };
   const times = <T>(count: number, make: (i: number) => T) => Array.from({ length: count }, (_, i) => make(i));
+  /** Words that no two texts of a test have in the same order. */
+  const names = (count: number, i: number) => times(count, (n) => `Name${(n * 7 + i) % 9973}`).join(' ');
 
   it.each<[string, () => unknown]>([
     ['answers with thousands of dots', () => link().says(...times(4, (i): Says[] =>
@@ -636,6 +641,13 @@ describe('A thread that is hard to read', () => {
     ['a long question in each message', () => link().says(...times(100, (i): Says =>
       ['assistant', `${draft(`Guest ${i}`, 'word '.repeat(4_400))}\n\n${ASKS(`Send number ${i}`)}`]))],
     ['thousands of closing words in a draft', () => extractDraftBlocks(draft('Dana Reyes', 'RUNNING\nstill\n'.repeat(15_000)))],
+    ['a very long name and a very long question in each message', () => link().says(...times(100, (i): Says =>
+      ['assistant', `${draft(names(200, i), 'Hello there')}\n\n${ASKS(names(200, i + 5_000).toLowerCase())}`]))],
+    ['thousands of drafts that came with a masked part before', () => {
+      const name = draftNames('hard', () => times(3_000, (n) =>
+        ({ id: `row-${n}`, sourceMessageId: 'one', contact: `Guest ${2_999 - n}`, channel: 'WhatsApp', fullText: `Here: [masked:url] ${2_999 - n}` })));
+      return extractDraftBlocks(times(800, (n) => draft(`Guest ${n}`, `Here: https://example.com ${n}`)).join('\n\n')).map((d) => name('one', d));
+    }],
   ])('does not hold the server up: %s', (_, read) => {
     // Only the work of the processor counts, not what else the computer does meanwhile.
     const before = process.cpuUsage();
@@ -644,18 +656,35 @@ describe('A thread that is hard to read', () => {
     expect((user + system) / 1000).toBeLessThan(1_500);
   });
 
-  it('keeps no more than the newest 500 drafts', () => {
-    const { says, waits } = link();
-    for (const i of [0, 1, 2]) says(['assistant', times(200, (n) => draft(`Guest ${n}`, `Number ${i * 200 + n}`)).join('\n\n')]);
-    expect(waits().sort()).toEqual(times(500, (n) => `Number ${n + 100}`).sort());
+  it('files no more than the newest 500 drafts at once, and drops none that it has', () => {
+    const all = [0, 1, 2].map((i): Says => ['assistant', times(200, (n) => draft(`Guest ${i * 200 + n}`, `Number ${i * 200 + n}`)).join('\n\n')]);
+    const atOnce = link();
+    atOnce.says(...all);
+    expect(atOnce.waits().sort()).toEqual(times(500, (n) => `Number ${n + 100}`).sort());
+    const asTheyCome = link();
+    for (const one of all) asTheyCome.says(one);
+    expect(asTheyCome.waits().sort()).toEqual(times(600, (n) => `Number ${n}`).sort());
   });
 
+  /** A draft that waits, and then more words than are read of a thread. */
+  const farOn = () => {
+    const thread = link();
+    thread.says(['assistant', HELLO]);
+    for (let i = 0; i < 20; i++) thread.says(['assistant', `${'word '.repeat(4_600)}\n\n${draft('Omar Lindt', `Number ${i}`)}`]);
+    return thread;
+  };
+
   it('keeps a draft that waits before the part that is read, until the agent is done', () => {
-    const { says, waits } = link();
-    says(['assistant', HELLO]);
-    for (let i = 0; i < 20; i++) says(['assistant', `${'word '.repeat(4_600)}\n\n${draft('Omar Lindt', `Number ${i}`)}`]);
+    const { says, waits } = farOn();
     expect(waits().sort()).toEqual(['Hi Dana, the new header is live.', ...times(20, (i) => `Number ${i}`)].sort());
     says(['assistant', DONE]);
     expect(waits()).toEqual([]);
+  });
+
+  it('lets a newer draft take the place of one that was taken back before the part that is read', () => {
+    const { says, takesAllBack, waits } = farOn();
+    takesAllBack();
+    says(['assistant', `${draft('Dana Reyes', 'Hi Dana, the header is blue now.')}\n\n${ASKS('Send it')}`]);
+    expect(waits().filter((words) => words.includes('Dana'))).toEqual(['Hi Dana, the header is blue now.']);
   });
 });

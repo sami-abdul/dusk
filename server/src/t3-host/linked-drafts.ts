@@ -90,7 +90,12 @@ export class LinkedDrafts {
     const looks = waiting.length > 0 || (recent && marks.some((m) => m.draft));
     if (looks) {
       const newest = newestOf(evidence.marks);
-      const farBack = waiting.filter((d) => d.sourceMessageId && !newest.some((m) => m.id === d.sourceMessageId));
+      // A message that is still known, and was taken back or holds no draft any more, is not far back but gone.
+      const known = new Map(evidence.marks.map((m) => [m.id, m]));
+      const farBack = waiting.filter(({ sourceMessageId }) => {
+        const own = sourceMessageId && known.get(sourceMessageId);
+        return own ? own.draft && counts(own) && !newest.includes(own) : sourceMessageId;
+      });
       try {
         this.file({ threadId, threadLink: `t3-thread://v2/${environmentId}/${row.id}`, workspace: classifyWorkspace(this.config, row.title) },
           thread, newest.filter(counts), stored, farBack);

@@ -51,15 +51,19 @@ Both ways of reading SHALL decide alike which drafts still wait. A draft that th
 - **THEN** a draft in that thread is not filed
 
 ### Requirement: Long threads are read in bounded time
-Dusk SHALL read a message or a thread of any length without holding up everything else it does. Over a machine's connection it SHALL read the drafts of a thread from the newest 400,000 characters of it, and a draft from before them SHALL wait until the agent is done. At most the newest 500 drafts of one thread SHALL wait.
+Dusk SHALL read a message or a thread of any length without holding up everything else it does. Over a machine's connection it SHALL read the drafts of a thread from the newest 400,000 characters of it, and a draft from before them SHALL wait until the agent is done. One look at a thread SHALL file at most its newest 500 drafts, and SHALL drop none that waits already.
 
 #### Scenario: A thread with very long messages
 - **WHEN** a draft waits in a thread of a linked machine, and the agent writes 400,000 more characters
 - **THEN** the draft stays in Comms until the agent says DONE
 
 #### Scenario: Hundreds of drafts in one thread
-- **WHEN** an agent writes 600 drafts in one thread
+- **WHEN** a thread has 600 drafts for 600 people before Dusk first reads it
 - **THEN** Comms shows the newest 500 of them
+
+#### Scenario: Hundreds of drafts, one after the other
+- **WHEN** an agent writes 600 drafts for 600 people while Dusk reads along
+- **THEN** Comms shows all of them until the agent says DONE
 
 ### Requirement: One draft counts once
 Dusk SHALL keep one row for one draft, also when the history reader and the link both bring it, one after the other or in turns, and also when one of them shows parts of it masked. Words without a mask SHALL NOT be replaced by masked ones.
