@@ -342,6 +342,7 @@ export const automationTaskConfigSchema = z.object({
   lastSummary: nullableText,
   lastError: nullableText,
   lastDurationMs: nullableNumber,
+  waitsFor: z.string().optional(),
 }) satisfies z.ZodType<AutomationTaskConfig>;
 
 export const automationRunRecordSchema = z.object({
