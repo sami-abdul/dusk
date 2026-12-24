@@ -756,6 +756,18 @@ describe('the list of machines', () => {
     expect(await show({ scanning: true })).toContain('Looking through Tailscale…');
   });
 
+  it('says where a missing computer is linked, once T3 here is open and has named those it links to', async () => {
+    const says = async (over: Partial<Machines>) => (await mount(() => T3SetupMap({ machines: machines(over), live: true }))).markup()
+      .includes('A computer is missing? Link it in T3: Settings, Environments, Linked environments. It shows up here by itself.');
+    for (const open of [here, newHere, withState(newHere, working), withState(here, readOnly)]) expect(await says({ machines: [open, studio] })).toBe(true);
+    // Another thing comes first: T3 is asked for them, it has to be opened, or it has to be got.
+    expect(await says({ looking: true })).toBe(false);
+    for (const shut of [withState(newHere, asleep), withState(here, closed), withState(newHere, { state: 'absent', fix: null })]) {
+      expect(await says({ machines: [shut, studio] })).toBe(false);
+    }
+    expect(await says({ machines: null })).toBe(false);
+  });
+
   it('offers the look through Tailscale only where Tailscale is on', async () => {
     const show = async (tailscale: boolean) => (await mount(() => T3SetupMap({ machines: machines({ tailscale }), live: true }))).markup();
     expect(await show(true)).toContain('Look for more through Tailscale');

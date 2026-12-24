@@ -617,8 +617,13 @@ describe('Where a code goes', () => {
     const pair = () => dusk.call('POST', '/pair', { mode: 'direct', link: TAILSCALE + '/pair#token=' + studio.code });
     expect(await pair()).toEqual({ status: 502, body: { error: 'T3 did not answer. Check that the machine is on and T3 is open there, then try again.' } });
     d.onTailscale.mockReturnValue(new Set());
+    const off = 'That address is on Tailscale, which does not run on this device. Turn it on or install it, then try again.';
     expect(await pair()).toEqual({ status: 503, body: { repeat: true,
-      error: 'That address is on Tailscale, which does not run on this device. Turn it on or install it, then try again.' } });
+      error: `${off} Or link that machine in T3 here, under Settings, Environments. That works over T3 Connect too.` } });
+    // Without a T3 here nothing could link to it.
+    rmSync(d.dir, { recursive: true });
+    rmSync(d.cli);
+    expect((await pair()).body.error).toBe(off);
     // The network leads there another way, and the machine proves itself over https.
     await d.net.lead(TAILSCALE, studio);
     expect((await pair()).status).toBe(200);
@@ -626,8 +631,7 @@ describe('Where a code goes', () => {
 
   describe('in a link that works only on the machine it was made on', () => {
     const CLOSED = 1024;
-    const elsewhere = `Link that machine in T3 here, under Settings, Environments, and ${BRAND.name} lists it. ` +
-      'Or turn on Tailscale HTTPS there, under Settings, Sharing & access, and make a new link.';
+    const elsewhere = 'Link that machine in T3 here, under Settings, Environments, and it shows up by itself, also over T3 Connect.';
     const says = `This link only works on the machine it was made on. ${elsewhere}`;
     /** What the server answers to such a link, for a machine's row or for none. */
     const answer = async (dusk: Awaited<ReturnType<Awaited<ReturnType<typeof desk>>['open']>>, link: string, environmentId?: string) => {
@@ -743,7 +747,7 @@ describe('A machine that cannot be connected says why', () => {
     ['whose link has ended', { status: 'expired' },
       { state: 'refused', reason: 'The link to it in T3 has ended. Link it again there, or pair it with a link.', fix: 'link' }],
     ['with no address that can be used', { urls: ['http://192.168.1.20:3773'] },
-      { state: 'refused', reason: `T3 has no address for it that ${BRAND.name} can use. Turn on Tailscale on both machines, then pair it with a link.`, fix: 'link' }],
+      { state: 'refused', reason: `T3 has no address for it that ${BRAND.name} can use. Turn on T3 Connect there and link it again in T3, or turn on Tailscale on both machines and pair it with a link.`, fix: 'link' }],
   ];
   it.each(cases)('one %s', async (_name, { asleep, hereOff, hereOld, ...link }, expected) => {
     const d = await desk();

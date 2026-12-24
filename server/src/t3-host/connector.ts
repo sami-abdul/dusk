@@ -31,7 +31,7 @@ export const SAY = {
   off: 'Turned off in Connections.',
   history: 'Its threads show, but cannot be answered yet. Open T3, then try again.',
   narrow: 'T3 links to it with limited access. In T3, link it again with full access, or pair it with a link.',
-  address: `T3 has no address for it that ${BRAND.name} can use. Turn on Tailscale on both machines, then pair it with a link.`,
+  address: `T3 has no address for it that ${BRAND.name} can use. Turn on T3 Connect there and link it again in T3, or turn on Tailscale on both machines and pair it with a link.`,
   expired: 'The link to it in T3 has ended. Link it again there, or pair it with a link.',
   local: 'Needs T3 open on this device.',
   code: 'T3 did not accept its own code. Try again.',
