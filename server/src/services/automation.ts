@@ -448,7 +448,10 @@ export class AutomationService {
     Object.assign(this.state, options);
     // The operator picked a plan: the note about Dusk's own pick no longer applies, and nothing
     // waits for a pick.
-    if (changedProvider) this.state.providerNote = null;
+    if (changedProvider) {
+      this.state.providerNote = null;
+      this.comms?.summaries.forgetFailures();
+    }
     if (plan?.provider && plan.model) {
       this.picks.byProfile.set(opts.profile!, plan);
       this.picks.newest = opts.profile!;

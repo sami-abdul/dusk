@@ -255,7 +255,7 @@ export class CommsSummaries {
     return row?.summary_json ? JSON.parse(row.summary_json) as KeptSummary : null;
   }
 
-  /** Null says that a plan gave no usable answer about these messages, so none is asked again. */
+  /** Null says that the plan gave no usable answer about these messages, so it is not asked again. */
   keep({ state, chats }: Covered, summary: KeptSummary | null): void {
     this.store.db.prepare('INSERT OR REPLACE INTO comms_summaries (state, item_ids, summary_json) VALUES (?, ?, ?)')
       .run(state, JSON.stringify(chats.map(({ item }) => item.id)), summary && JSON.stringify(summary));
@@ -272,9 +272,9 @@ export class CommsSummaries {
     return !this.store.db.prepare('SELECT 1 FROM comms_summaries WHERE state = ?').get(state);
   }
 
-  /** When a call about them last failed, or -Infinity. */
+  /** When a call about them last failed, or 0. */
   lastFailure({ state }: Covered): number {
-    return this.failedAt.get(state) ?? -Infinity;
+    return this.failedAt.get(state) ?? 0;
   }
 
   /** Whether a call about them failed so short ago that a run by the clock leaves them alone. */
@@ -284,6 +284,12 @@ export class CommsSummaries {
 
   failed({ state }: Covered, now: number): void {
     this.failedAt.set(state, now);
+  }
+
+  /** Forgets what a plan did not answer or not in a way that is of use, so that another plan is asked. */
+  forgetFailures(): void {
+    this.store.db.prepare('DELETE FROM comms_summaries WHERE summary_json IS NULL').run();
+    this.failedAt.clear();
   }
 
   /** When something was sent in the last 24 hours, whatever came of it. */
@@ -322,9 +328,9 @@ export interface Plan {
 
 /**
  * Writes a summary for the people who wait and have none for their messages as they are now, the newest
- * first. Its result names nobody.
+ * first and those that failed before last. Its result names nobody, and says why somebody still has none.
  */
-export async function summarizeWhoWaits(comms: AboutDeps, { name, ask, permit, byHand, mayRead, signal }: Plan): Promise<{ summary: string; did?: string; stopped?: string; error?: string }> {
+export async function summarizeWhoWaits(comms: AboutDeps, { name, ask, permit, byHand, mayRead, signal }: Plan): Promise<{ summary: string; did: string; stopped: string; error?: string }> {
   const { store, people, summaries, linkedWork, hiddenGroups } = comms;
   const start = Date.now();
   const itemOf = (itemId: string) => {
@@ -342,21 +348,20 @@ export async function summarizeWhoWaits(comms: AboutDeps, { name, ask, permit, b
   summaries.keepOnly([...waiting, ...whoWaits()].map(({ covered }) => covered.state));
   let calls = 0;
   let written = 0;
-  const did = () => (written === 0 ? '' : `Wrote ${written} ${written === 1 ? 'summary' : 'summaries'} of who waits.`);
-  const report = () => did() || 'No new summary.';
-  const missing = waiting.filter(({ details: { person }, covered }) => mayRead(person) && summaries.isMissing(covered));
-  const due = missing.filter(({ covered }) => !summaries.rests(covered, start));
-  // The one that failed longest ago comes first, so one that fails each time holds up no other.
-  const resting = missing.filter(({ covered }) => summaries.rests(covered, start))
+  let unwritten = '';
+  const end = (stopped = '') => {
+    const did = written === 0 ? '' : `Wrote ${written} ${written === 1 ? 'summary' : 'summaries'} of who waits.`;
+    return { summary: `${did || 'No new summary.'} ${stopped}`.trim(), did, stopped };
+  };
+  const due = waiting
+    .filter(({ details: { person }, covered }) => mayRead(person) && summaries.isMissing(covered) && (byHand || !summaries.rests(covered, start)))
+    // Of those that failed, the one longest ago comes first, so one that fails each time holds up no other.
     .sort((a, b) => summaries.lastFailure(a.covered) - summaries.lastFailure(b.covered));
-  for (const { details: { person }, covered } of byHand ? [...due, ...resting] : due) {
-    if (calls === CALLS_A_RUN || Date.now() - start > RUN_MS) break;
+  for (const { details: { person }, covered } of due) {
     const stop = permit();
-    if (stop) return { summary: `${report()} ${stop}`, did: did(), stopped: stop };
-    if (summaries.isDayFull(Date.now())) {
-      const full = `No more for now: ${CALLS_A_DAY} a day is the limit.`;
-      return { summary: `${report()} ${full}`, did: did(), stopped: full };
-    }
+    if (stop) return end(stop);
+    if (summaries.isDayFull(Date.now())) return end(`No more for now: ${CALLS_A_DAY} a day is the limit.`);
+    if (calls === CALLS_A_RUN || Date.now() - start > RUN_MS) return end('The next run goes on with the others.');
     // Null once they wrote again, were answered, hidden or taken out.
     const asBefore = () => {
       const now = mayRead(person) ? look(person.id, hiddenGroups()) : null;
@@ -370,18 +375,22 @@ export async function summarizeWhoWaits(comms: AboutDeps, { name, ask, permit, b
       calls++;
       summaries.countCall(Date.now());
     }
-    if (signal.aborted) return { summary: report(), did: did(), error: INTERRUPTED };
-    // Nothing went out. Another plan may take them all, so the next run looks again.
-    if (!result.ok && result.tooLong) continue;
+    if (signal.aborted) return { ...end(), error: INTERRUPTED };
+    if (!result.ok && result.tooLong) {
+      // Nothing went out. Another plan may take them all, so the next run looks again.
+      unwritten = 'Somebody wrote more than this plan takes.';
+      continue;
+    }
     if (!result.ok && !result.unusable && !result.refused) {
       // Most likely it is the plan and not these messages. The next run tells: it starts with somebody else.
       if (result.sent) summaries.failed(covered, Date.now());
-      return { summary: report(), did: did(), error: result.error };
+      return { ...end(), error: result.error };
     }
     // An answer about messages that are not the newest any more is of no use.
     if ((!result.ok && result.refused) || !asBefore()) continue;
     summaries.keep(covered, result.ok ? toSummary(result.data, name, Date.now()) : null);
     if (result.ok) written++;
+    else unwritten = result.error;
   }
-  return { summary: report(), did: did() };
+  return end(unwritten);
 }
