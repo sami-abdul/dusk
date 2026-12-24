@@ -39,11 +39,15 @@ describe('early boot recovery', () => {
     vi.useFakeTimers();
     const html = readFileSync(new URL('../../../index.html', import.meta.url), 'utf8');
     const script = html.match(/<script>([^]*?ci:mounted[^]*?)<\/script>/)![1];
-    const fallback = html.match(/<template id="boot-failure">([^]*?)<\/template>/)![1];
+    const message = (id: string) => html.match(new RegExp(`<template id="${id}">([^]*?)</template>`))![1];
     const button = { onclick: () => {} };
-    const root = { hasChildNodes: () => false, appendChild: vi.fn(), querySelector: () => button };
+    let shown = '';
+    const root = {
+      replaceChildren: (text: string) => { shown = text; },
+      querySelector: () => (shown.includes('<button') ? button : null),
+    };
     const document = {
-      getElementById: (key: string) => key === 'root' ? root : { content: { cloneNode: () => fallback } },
+      getElementById: (key: string) => key === 'root' ? root : { content: { cloneNode: () => message(key) } },
       removeEventListener: vi.fn(),
     };
     const events = new Map<string, (event: unknown) => void>();
@@ -54,25 +58,46 @@ describe('early boot recovery', () => {
       setTimeout, clearTimeout, location: { reload },
     };
     runInNewContext(script, { document, window });
-    return { events, root, button, reload };
+    return { window, events, shown: () => shown, button, reload };
   }
 
-  it.each(['entry', 'vendor', 'timeout'])('shows a working reload button on %s failure', (reason) => {
-    const { events, root, button, reload } = boot();
-    if (reason === 'timeout') vi.runAllTimers();
-    else events.get('error')!({ target: reason === 'entry' ? { tagName: 'SCRIPT' } : { tagName: 'LINK', rel: 'modulepreload' } });
-    expect(root.appendChild).toHaveBeenCalledWith(expect.stringContaining('role="status"'));
-    expect(root.appendChild).toHaveBeenCalledWith(expect.stringContaining('data-chunk-reload'));
+  it.each(['entry', 'vendor', 'late entry', 'start'])('shows a working reload button on %s failure', (reason) => {
+    const { window, events, shown, button, reload } = boot();
+    if (reason === 'late entry') vi.runAllTimers();
+    const target = { vendor: { tagName: 'LINK', rel: 'modulepreload' }, start: window }[reason] ?? { tagName: 'SCRIPT' };
+    events.get('error')!({ target });
+    vi.runAllTimers();
+    expect(shown()).toContain('role="status"');
+    expect(shown()).toContain('could not load');
+    button.onclick();
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it('says after eight seconds that it is still loading, not that it failed', () => {
+    const { shown } = boot();
+    vi.advanceTimersByTime(7_900);
+    expect(shown()).toBe('');
+    vi.advanceTimersByTime(200);
+    expect(shown()).toContain('is still loading');
+    expect(shown()).not.toMatch(/could not load|<button/);
+  });
+
+  it('offers to reload once the loading takes longer than usual, and says it is still loading', () => {
+    const { shown, button, reload } = boot();
+    vi.advanceTimersByTime(29_000);
+    expect(shown()).not.toContain('<button');
+    vi.advanceTimersByTime(1_000);
+    expect(shown()).toMatch(/is still loading[^]*<button/);
     button.onclick();
     expect(reload).toHaveBeenCalledOnce();
   });
 
   it('disarms the timer and capture listener when React mounts', () => {
-    const { events, root } = boot();
+    const { events, shown } = boot();
     events.get('ci:mounted')!({});
     expect(events.has('error')).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
-    expect(root.appendChild).not.toHaveBeenCalled();
+    expect(shown()).toBe('');
   });
 });
 

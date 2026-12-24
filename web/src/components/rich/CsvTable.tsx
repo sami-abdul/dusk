@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsItem } from '@/components/ui/tabs';
 import { api } from '@/lib/api';
+import { useAgainWhenBack } from '@/lib/away';
 import { cn } from '@/lib/utils';
 import { CodeFrame } from './CodeFrame';
 import { CopyAction } from './CopyAction';
@@ -76,6 +77,8 @@ export default function CsvTable({
 }) {
   const [retryNonce, setRetryNonce] = useState(0);
   const source = useTableText(text, path, retryNonce);
+  const retry = () => setRetryNonce((n) => n + 1);
+  useAgainWhenBack(source.status === 'error', retry);
   const raw = source.status === 'ready' ? source.text : '';
   const isTsv = (lang ?? '').toLowerCase() === 'tsv' || /\.tsv$/i.test(path ?? '');
   const table = useMemo(() => parseDelimited(raw, isTsv ? '\t' : undefined), [raw, isTsv]);
@@ -142,7 +145,7 @@ export default function CsvTable({
               size="compact"
               leadingIcon={RotateCw}
               data-retry-csv
-              onClick={() => setRetryNonce((n) => n + 1)}
+              onClick={retry}
             >
               Retry
             </Button>
