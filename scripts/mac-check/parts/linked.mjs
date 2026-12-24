@@ -8,7 +8,7 @@ import { answerCard, goToStep, installBrowsers, openPage, realFaults, walkScreen
 import { takeAway } from '../lib/commands.mjs';
 import { cardOf, cards, holds, machine, machineIs, thisMac } from '../lib/inbox.mjs';
 import { everyProcess, holdStill } from '../lib/processes.mjs';
-import { check, closes } from '../lib/report.mjs';
+import { allBack, check, closes } from '../lib/report.mjs';
 import { closeBothT3, linkT3, openBothT3 } from '../lib/second-t3.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 
@@ -169,12 +169,28 @@ export default async function run(report, { repo, out, home, temp }) {
     check(await cardOf(threads[name], 45), `The ask "${name}" did not reach the inbox.`);
     return `a new ask reached the inbox ${((Date.now() - from) / 1000).toFixed(1)} s after it was started`;
   };
-  /** What an open card says while the conversation of its thread cannot be read, and what the person wrote in it. */
+  /** Opens the question of the second machine. The page then asks that machine for the conversation. */
+  const openQuestion = async () => {
+    const card = await cardOf(threads.question);
+    check(card, 'The question of the second machine has no card.');
+    await page.goto(`${BASE}/?view=inbox&card=${encodeURIComponent(card.id)}`, { waitUntil: 'domcontentloaded' });
+  };
+  /** What the open card says while its conversation cannot be read. */
   const note = () => page.locator('[data-thread-state="error"]');
-  const asked = () => page.locator('[data-chat-side="out"]');
+  /** Waits until the open page has that conversation. From then on it has to have every one it asks for. */
+  const isRead = async () => {
+    const from = Date.now();
+    await page.waitForFunction(() => !document.querySelector('[data-thread-state="error"]')
+      && [...document.querySelectorAll('[data-chat-side="out"]')].some((one) => one.textContent.includes('Add a report for March.')), null, { timeout: 40_000 }).catch(async () => {
+      await shot('conversation-missing');
+      throw new Error(`The page does not have the conversation of the second machine. On the screen:\n${await words()}`);
+    });
+    allBack();
+    return (Date.now() - from) / 1000;
+  };
   /** Does `work` while one T3 is closed, and opens it again whatever comes of it, since the later points need it. */
   const whileClosed = async (server, work) => {
-    closes();
+    closes(server.id);
     await server.stop();
     const [looked] = await Promise.allSettled([work()]);
     const [opened] = await Promise.allSettled([server.start()]);
@@ -184,12 +200,8 @@ export default async function run(report, { repo, out, home, temp }) {
   };
 
   await report.point('The second T3 stops and starts again', async () => {
-    const card = await cardOf(threads.question);
-    check(card, 'The question of the second machine has no card.');
-    // On this card before and after, so the page asks for no other conversation of that machine meanwhile.
-    const open = () => page.goto(`${BASE}/?view=inbox&card=${encodeURIComponent(card.id)}`, { waitUntil: 'domcontentloaded' });
-    await open();
-    await asked().first().waitFor({ timeout: 20_000 });
+    await openQuestion();
+    await isRead();
     let said;
     let noticed;
     let told;
@@ -198,24 +210,22 @@ export default async function run(report, { repo, out, home, temp }) {
       for (let i = 0; i < 240 && (said = (await machine(isStudio))?.status) === 'online'; i++) await sleep(250);
       noticed = (Date.now() - from) / 1000;
       check(said !== 'online', `${APP} still shows it as online a minute after it stopped.`);
-      await open();
+      await openQuestion();
       told = await note().innerText({ timeout: 20_000 }).catch(() => '');
       await shot('7-second-gone');
       check(/cannot be reached right now/.test(told), `The open card does not say that its machine is away, but "${told}". On the screen:\n${await words()}`);
       await staysFor(5);
     });
     const back = await machineIs(isStudio, 'online', 180);
-    const since = Date.now();
-    await asked().first().waitFor({ timeout: 30_000 }).catch(() => {});
-    await note().waitFor({ state: 'detached', timeout: 10_000 }).catch(() => {});
-    const read = (Date.now() - since) / 1000;
+    const read = await isRead();
     await shot('7-second-back');
-    check((await asked().count()) > 0 && (await note().count()) === 0, `The open card has no conversation although its machine is back. On the screen:\n${await words()}`);
     await staysFor(15);
     return `${APP} showed "${said}" after ${noticed.toFixed(1)} s and kept every thread and card. T3 answered after ${answered.toFixed(1)} s, ${APP} was back ${back.toFixed(1)} s later. The open card said "${told.split('\n')[0]}" and had its conversation ${read.toFixed(1)} s after that. ${await newAsk(studio, 'Shorten the welcome mail')}`;
   }, { needs: there });
 
   await report.point("This Mac's T3 quits, and the second machine stays", async () => {
+    await openQuestion();
+    await isRead();
     let said;
     await whileClosed(laptop, async () => {
       await sleep(5000);
@@ -229,18 +239,22 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: there });
 
   await report.point(`${APP} restarts, and both machines come back`, async () => {
+    await openQuestion();
+    await isRead();
     closes();
     await terminal.interrupt();
     await startDusk();
     const first = await machineIs(thisMac, 'online', 60);
     const second = await machineIs(isStudio, 'online', 60);
     const seconds = await complete();
+    await isRead();
     await staysFor(15);
     return `This Mac after ${first.toFixed(1)} s, the second one ${second.toFixed(1)} s later, all threads and cards ${seconds.toFixed(1)} s after that. ${await newAsk(studio, 'Fix the date on the receipt')}`;
   }, { needs: there });
 
   await report.point('This Mac sleeps for three minutes and wakes', async () => {
-    await page.goto(`${BASE}/?view=inbox`, { waitUntil: 'domcontentloaded' });
+    await openQuestion();
+    await isRead();
     await page.waitForTimeout(2500);
     // What the page says on top of everything while it gets no answer, and when.
     await page.evaluate(() => {
@@ -279,6 +293,7 @@ export default async function run(report, { repo, out, home, temp }) {
     laptop.disconnect();
     const here = await newAsk(laptop, 'Rename the export file');
     const back = since();
+    await isRead();
     await staysFor(20);
     await shot('9-after-sleep');
     const said = (await page.evaluate(() => window.saidOnTop)).map(([at, text]) => `${((at - woke) / 1000).toFixed(1)} s: ${text || 'nothing more'}`);

@@ -13,15 +13,19 @@ export function check(truth, message) {
 }
 
 let trying = '';
-let closing = false;
+let closed = null;
 /** The point that is tried at this moment, so that a fault a page meets can name it. */
 export const pointNow = () => trying;
-/** Whether that point has closed something the page needs. */
-export const closedNow = () => closing;
-/** Says so: Dusk, a T3 or this whole Mac is away for a while, from here to the end of the point. */
-export const closes = () => {
-  closing = true;
+/** Said before the check closes the T3 of a machine, or without one Dusk or this whole Mac. */
+export const closes = (machine = 'all') => {
+  closed = machine;
 };
+/** Said when all of it is back. Every point begins that way. */
+export const allBack = () => {
+  closed = null;
+};
+/** Whether the check itself keeps this machine from answering now. */
+export const isClosed = (machine) => closed === 'all' || closed === machine;
 
 export class Report {
   constructor(part, out) {
@@ -50,7 +54,7 @@ export class Report {
    */
   async point(title, work, { needs = [] } = {}) {
     trying = title;
-    closing = false;
+    allBack();
     const started = Date.now();
     const point = { title, state: 'ok', saw: '' };
     const missing = [needs].flat().filter((name) => this.points.find((p) => p.title === name)?.state !== 'ok');

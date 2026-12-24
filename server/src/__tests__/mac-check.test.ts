@@ -19,7 +19,7 @@ const { BY_ITSELF, PARTS } = await load('machines.mjs');
 const { readResults, statusName } = await load('results.mjs');
 const { download, insist, installWith } = await load('outside.mjs');
 const { openPage, realFaults } = await load('browsers.mjs');
-const { closes, Report } = await load('report.mjs');
+const { allBack, closes, Report } = await load('report.mjs');
 const { runWatched } = await load('watched.mjs');
 const plan = (...args: string[]) => execFileSync(process.execPath, [path.join(folder, 'plan.mjs'), ...args], { encoding: 'utf8', env: {} });
 
@@ -239,37 +239,48 @@ describe('the parts of the Mac check', () => {
     fs.rmSync(folder, { recursive: true });
   });
 
-  it('forgive a conversation that a page missed while they had something closed, once the page has it', async () => {
+  it('forgive what a page missed of a machine they had closed, once it reads that machine again', async () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-page-'));
     const page = Object.assign(new EventEmitter(), { url: () => 'http://127.0.0.1:8470/' });
     const { faults } = await openPage({ newContext: async () => ({ newPage: async () => page }) });
-    const url = (asked: string) => () => `http://127.0.0.1:8470${asked}`;
-    const answers = (status: number, asked: string) => page.emit('response', { status: () => status, url: url(asked), request: () => ({ method: () => 'GET' }) });
-    const notLoaded = (asked: string) => page.emit('console', { type: () => 'error', text: () => 'Failed to load resource: 503', location: () => ({ url: url(asked)() }) });
+    const answers = (status: number, asked: string) => {
+      const url = `http://127.0.0.1:8470${asked}`;
+      page.emit('request', { url: () => url });
+      page.emit('response', { status: () => status, url: () => url, request: () => ({ method: () => 'GET' }) });
+      if (status >= 400) page.emit('console', { type: () => 'error', text: () => `Failed to load resource: ${status}`, location: () => ({ url }) });
+    };
+    const messages = (machine: string, thread: string) => `/api/threads/%40${machine}%2F${thread}/messages`;
     const report = new Report('A part', folder);
-    const thread = '/api/threads/%40studio%2Flaunch/messages';
 
-    await report.point('It restarts', () => {
+    await report.point('Its T3 is closed', () => {
+      closes('studio');
+      answers(503, `${messages('studio', 'one')}?limit=16`);
+      answers(502, messages('studio', 'two'));
+      for (const asked of [messages('laptop', 'one'), '/api/snapshot']) {
+        answers(503, asked);
+        answers(200, asked);
+      }
+    });
+    const others = [`503 GET ${messages('laptop', 'one')}, in "Its T3 is closed"`, '503 GET /api/snapshot, in "Its T3 is closed"'];
+    expect(realFaults(faults)).toEqual([
+      `503 GET ${messages('studio', 'one')} while the check had it closed, in "Its T3 is closed"`,
+      `502 GET ${messages('studio', 'two')} while the check had it closed, in "Its T3 is closed"`,
+      ...others,
+    ]);
+    answers(200, messages('studio', 'three'));
+    expect(realFaults(faults)).toEqual(others);
+    expect(faults).toHaveLength(4);
+
+    await report.point('All is back', () => {
       closes();
-      answers(503, `${thread}?limit=16`);
-      // The console says it once more.
-      notLoaded(`${thread}?limit=16`);
-      answers(200, `${thread}?limit=16&before=older`);
-      answers(503, '/api/snapshot');
-      answers(200, '/api/snapshot');
+      allBack();
+      answers(503, messages('studio', 'one'));
+      answers(200, messages('studio', 'one'));
     });
-    const other = '503 GET /api/snapshot, in "It restarts"';
-    expect(realFaults(faults)).toEqual([`503 GET ${thread} while something was closed, in "It restarts"`, other]);
-    answers(200, `${thread}?limit=16`);
-    expect(realFaults(faults)).toEqual([other]);
-
-    await report.point('Nothing is closed', () => {
-      answers(503, thread);
-      answers(200, thread);
-      // Chrome asks for this by itself, and only its console tells.
-      notLoaded('/icon.svg');
-    });
-    expect(realFaults(faults)).toEqual([other, `503 GET ${thread}, in "Nothing is closed"`, 'console: Failed to load resource: 503 at /icon.svg, in "Nothing is closed"']);
+    expect(realFaults(faults)).toEqual([...others, `503 GET ${messages('studio', 'one')}, in "All is back"`]);
+    // Chrome asks for an icon by itself, and only its console tells.
+    page.emit('console', { type: () => 'error', text: () => 'Failed to load resource: 404', location: () => ({ url: 'http://127.0.0.1:8470/icon.svg' }) });
+    expect(faults.at(-1)).toBe('console: Failed to load resource: 404 at http://127.0.0.1:8470/icon.svg, in "All is back"');
     fs.rmSync(folder, { recursive: true });
   });
 
