@@ -145,6 +145,12 @@ describe('What goes to T3', () => {
     const said = (projectSettingsOverrides: unknown) => newThreadSettings.safeParse({ defaultRuntimeMode: 'full-access', projectSettingsOverrides }).data;
     expect(launch(said({ shop: { defaultRuntimeMode: { mode: 'approval-required' } } })!)).toBeNull();
     expect(launch(said({ shop: { defaultRuntimeMode: null } })!)?.runtimeMode).toBe('full-access');
+    // Nothing that is set for the project can be read. For no other project does that count.
+    for (const unread of ['approval-required', ['approval-required'], true]) {
+      expect(launch(said({ shop: unread })!)).toBeNull();
+      expect(launch(said({ garden: unread })!)?.runtimeMode).toBe('full-access');
+    }
+    expect(launch(said({ shop: null })!)?.runtimeMode).toBe('full-access');
     expect(said('all')).toBeUndefined();
   });
 

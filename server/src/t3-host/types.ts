@@ -151,9 +151,9 @@ const newThreadChoices = z.object({
   newWorktreesStartFromOrigin: z.boolean().optional().catch(undefined),
 });
 export type NewThreadChoices = z.infer<typeof newThreadChoices>;
-/** The part of T3's settings that a new thread takes, with what is set for single projects, by their ID. When that cannot be read, none of it counts. */
+/** The part of T3's settings that a new thread takes, with what is set for single projects, by their ID. What cannot be read for one of them may ask for less freedom, so none starts there. */
 export const newThreadSettings = newThreadChoices.extend({
-  projectSettingsOverrides: z.record(z.string(), newThreadChoices.catch({})).nullish(),
+  projectSettingsOverrides: z.record(z.string(), newThreadChoices.nullish().catch({ defaultRuntimeMode: '' })).nullish(),
   /** The projects' own rows say nothing more: T3 has moved what they said into the settings above. */
   projectSettingsFolded: z.boolean().optional().catch(undefined),
 });
