@@ -8,7 +8,8 @@ Someone who is new opens Settings in the first ten minutes. The first page speak
 - Settings calls it tidying, as setup does. The four things that tidying does each say what happens: "Clear old asks", "Clear answered conversations", "Watch tools and sign-ins", "Summarize who waits".
 - A run says what it did in the same words: "Cleared 2 old asks." in place of "Closed 2 superseded or resolved cards." What an earlier version stored is shown in today's words.
 - The first tab of Settings is called "General". It holds alerts and workspaces too, which "Automation & Rules" did not say.
-- Command-K offers "Settings" with what is in it, and "Open recent activity" says what that shows.
+- Command-K offers "Settings" with what is in it, and "Open recent activity" says what that shows. "Check everything now" replaces "Sync all connectors & threads now" there and "Sync now" in the side bar, as Health and Connections already say "Check now".
+- With every workspace hidden the filter by workspace says "None visible", no longer "All visible".
 - Two sentences that were not true: a press on "Tidy now" while tidying runs already said that it failed, and with tidying turned off the summaries asked for a plan that was picked.
 
 What tidying does, what hiding a workspace does, and the setting `context` in `workspaces.json` stay as they are.
@@ -22,7 +23,7 @@ What tidying does, what hiding a workspace does, and the setting `context` in `w
 
 ## Impact
 
-- `web/src/components/AutomationSettingsView.tsx`, `settings/ContextsSection.tsx`, `settings/AllContextsHidden.tsx`, `workstreams/ContextPicker.tsx`, `WorkstreamsView.tsx`, `CommandPalette.tsx`: words.
+- `web/src/components/AutomationSettingsView.tsx`, `settings/ContextsSection.tsx`, `settings/AllContextsHidden.tsx`, `workstreams/ContextPicker.tsx`, `WorkstreamsView.tsx`, `CommandPalette.tsx`, `App.tsx`: words.
 - `web/src/lib/pr11-api.ts`: a second copy of the old task names goes.
 - `server/src/services/automation.ts`: the names, the results of a run, and stored words.
 - `server/src/contexts/`: one message.

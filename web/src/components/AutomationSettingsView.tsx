@@ -61,7 +61,7 @@ const AboutSection = lazyPart(() =>
 export { SETTINGS_SECTIONS, type SettingsSectionId } from '@/lib/location-links';
 
 const SECTION_DESCRIPTIONS: Record<SettingsSectionId, string> = {
-  general: 'Alerts, what your inbox shows, and the tidying that runs by itself.',
+  general: 'Alerts, your phone, what your inbox shows, and the tidying that runs by itself.',
   connections: 'Manage the machines that feed your inbox.',
   connectors: 'What needs you in these tools shows up in your inbox.',
   about: 'Which version runs, how to update it, and the work of others in it.',

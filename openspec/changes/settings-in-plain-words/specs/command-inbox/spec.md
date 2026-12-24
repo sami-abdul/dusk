@@ -33,10 +33,10 @@ The app SHALL call an area of work a workspace wherever it names one, and SHALL 
 - **THEN** the run says that tidying is off, and does not ask for a plan
 
 ### Requirement: Command-K Names Settings By What Is In It
-Command-K SHALL offer Settings by that name with what its first page holds, and SHALL find it by the words on that page as well as by the words an earlier version used.
+Command-K SHALL offer Settings by that name with what its first page holds, and SHALL find it by the words on that page, by the names of its other pages, and by the words an earlier version used. Reading every source again SHALL be called "Check everything now", both in Command-K and on the button in the side bar.
 
 #### Scenario: Looking for alerts
-- **WHEN** the person types "alerts", "workspaces" or "tidying"
+- **WHEN** the person types "alerts", "phone", "workspaces", "tidying" or "connectors"
 - **THEN** Command-K offers "Settings"
 
 #### Scenario: An old habit

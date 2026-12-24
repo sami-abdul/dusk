@@ -69,17 +69,21 @@ describe('the command palette', () => {
     ['activity log', 'act_history'],
     ['activity history', 'act_history'],
     ['open recent', 'act_history'],
-    ['sync all connectors & threads', 'act_sync'],
+    ['check everything', 'act_sync'],
+    ['sync', 'act_sync'],
     ['refresh now', 'act_sync'],
     ['automation cleanup', 'act_settings'],
     ['automation & cleanup', 'act_settings'],
     ['settings', 'act_settings'],
     ['alerts', 'act_settings'],
     ['quiet hours', 'act_settings'],
+    ['phone', 'act_settings'],
+    ['sign out', 'act_settings'],
     ['workspaces', 'act_settings'],
     ['tidying plan', 'act_settings'],
     ['issues', 'nav_workstreams'],
-    ['connectors', 'act_sync'],
+    ['connectors', 'act_settings'],
+    ['machines', 'act_settings'],
   ])('finds a command by "%s"', async (words, id) => {
     await open([site]);
     await typeWords(words);
@@ -88,10 +92,10 @@ describe('the command palette', () => {
 
   // Enter takes the first line.
   it.each([
-    ['thread', ['act_new_workstream', 'Repair the threads', 'act_sync']],
-    ['thread n', ['act_new_workstream', 'act_sync']],
-    ['connectors', ['Check the connectors', 'act_sync']],
+    ['thread', ['act_new_workstream', 'Repair the threads']],
+    ['connectors', ['act_settings', 'Check the connectors']],
     ['open recent', ['act_history', 'Close or open recent tabs']],
+    ['recent', ['Close or open recent tabs', 'act_history']],
   ])('puts a command that only mentions "%s" below what the words stand for', async (words, ids) => {
     await open([site], ['Repair the threads', 'Check the connectors', 'Close or open recent tabs']);
     await typeWords(words);
@@ -106,13 +110,13 @@ describe('the command palette', () => {
 
   it('names what is behind a command in plain words', async () => {
     await open([]);
-    expect(shown().act_settings).toMatchObject({ label: 'Settings', sublabel: 'Alerts, workspaces, and the plan that tidies your inbox' });
+    expect(shown().act_settings).toMatchObject({ label: 'Settings', sublabel: 'Alerts, your phone, workspaces, and the plan that tidies your inbox' });
     expect(shown().act_history).toMatchObject({ label: 'Open recent activity', sublabel: 'What you sent, changed and closed' });
+    expect(shown().act_sync).toMatchObject({ label: 'Check everything now', sublabel: 'Read T3, your trackers and your messages again' });
   });
 
-  it('describes a sync and Workstreams without a tool that only some computers have', async () => {
+  it('describes Workstreams without a tool that only some computers have', async () => {
     await open([]);
-    expect(shown().act_sync.sublabel).toBe('Read T3, your trackers and your messages again');
     await typeWords('issues');
     expect(shown().nav_workstreams.sublabel).toBe('Browse issues from your trackers and pull request reviews');
   });

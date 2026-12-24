@@ -906,8 +906,8 @@ export function App() {
               <History />
             </Button>
           </Tooltip>
-          <Tooltip content="Sync now">
-            <Button type="button" size="icon-compact" variant="ghost" aria-label="Sync now" disabled={syncing} onClick={() => void handleSync()}>
+          <Tooltip content="Check everything now">
+            <Button type="button" size="icon-compact" variant="ghost" aria-label="Check everything now" disabled={syncing} onClick={() => void handleSync()}>
               <RefreshCw className={syncing ? 'motion-safe:animate-spin' : ''} />
             </Button>
           </Tooltip>

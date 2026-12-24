@@ -169,10 +169,10 @@ export function CommandPalette({
     };
 
     // Actions
-    command('sync refresh now', {
+    command('check everything sync refresh now', {
       id: 'act_sync',
       group: 'Action',
-      label: 'Sync all connectors & threads now',
+      label: 'Check everything now',
       sublabel: 'Read T3, your trackers and your messages again',
       icon: RefreshCw,
       onSelect: () => {
@@ -226,11 +226,11 @@ export function CommandPalette({
     }
 
     // The second half is what earlier versions called these.
-    command('settings general alerts quiet hours workspaces tidying plan schedule contexts automation cleanup maintenance rules', {
+    command('settings general alerts quiet hours phones browsers signed in out workspaces tidying plan schedule machines connections connectors about contexts automation cleanup maintenance rules', {
       id: 'act_settings',
       group: 'Navigation',
       label: 'Settings',
-      sublabel: 'Alerts, workspaces, and the plan that tidies your inbox',
+      sublabel: 'Alerts, your phone, workspaces, and the plan that tidies your inbox',
       icon: Settings,
       onSelect: () => {
         onNavigate('settings');
