@@ -81,6 +81,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     detailsAfterList: true,
     /** The first message of a connection, when a test sets it. */
     firstMessage: null as object | null,
+    /** T3 is slow to say what it holds of a thread that Dusk asks to follow. */
+    slowToTell: false,
     /** A thread's own list of its runs, when it says more than the thread's row. */
     runs: new Map<string, object[]>(),
     /** What Dusk asked for with the thread list, on each connection. */
@@ -180,6 +182,7 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
       if (tag === 'orchestration.subscribeThread') {
         streams.set(payload.threadId, frame.id);
         state.subscribed.push(payload.threadId);
+        if (state.slowToTell) return;
         return void chunk(payload.threadId, { kind: 'snapshot', snapshotSequence: state.sequence, projection: projection(payload.threadId) });
       }
       if (tag === 'orchestration.getThreadProjection') {
@@ -315,6 +318,8 @@ export function ownHistory(id = 'studio') {
           .run(m.id, row.id, m.role, m.createdAt, m.updatedAt, JSON.stringify({ createdBy: m.createdBy, text: m.text }));
       }
     },
+    /** Changes T3's database itself, as another version of T3 does. */
+    change: (sql: string) => db.exec(sql),
     /** The reader stops reading, or reads again. */
     breaks: () => writeFileSync(path.join(dir, 'broken'), ''),
     works: () => rmSync(path.join(dir, 'broken'), { force: true }),

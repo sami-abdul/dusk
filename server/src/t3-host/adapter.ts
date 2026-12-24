@@ -479,9 +479,9 @@ export class T3HostAdapter {
       ? 'degraded' : 'connecting';
   }
 
-  /** When T3 last said something of its threads over the connection. Null while there is none. */
-  get spokeAt(): number | null {
-    return this.connected && this.client?.ready ? this.client.spokeAt : null;
+  /** When T3 last said something of its threads, and over which connection. Null while there is none. */
+  get spoke(): { at: number; connection: number } | null {
+    return this.connected && this.client?.ready ? { at: this.client.spokeAt, connection: this.client.connection } : null;
   }
 
   /** Whether T3 tells over the connection what happens in a thread at work. */

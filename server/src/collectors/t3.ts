@@ -3646,6 +3646,8 @@ const INACTIVE_TURN_STATUSES = new Set(['deleted', 'rolled_back', 'cancelled', '
 export interface ThreadTimelineResult {
   messages: ThreadMessageItem[];
   activeRun: ActiveRunInfo | null;
+  /** T3's runs or steps could not be read, so it may not say that an agent works, or that a message was deleted. */
+  partial?: boolean;
 }
 
 export async function collectActiveRunsByThread(config: RuntimeConfig): Promise<{
@@ -3730,12 +3732,14 @@ export async function getThreadTimelineMessagesWithMeta(
   const safeLimit = Math.max(1, Math.min(40, Math.floor(limit)));
   const messages: ThreadMessageItem[] = [];
   let activeRun: ActiveRunInfo | null | undefined;
+  let partial = false;
   // Filtered projection rows do not consume a place on the page. Advance by the
   // last raw row even when an entire batch consists of deleted turns.
   while (messages.length < safeLimit) {
     const batch = await readTimelineBatch(config, threadId, safeLimit, beforeIso, beforeId);
     if (!batch) return null;
     if (activeRun === undefined) activeRun = batch.activeRun;
+    partial ||= batch.partial;
     messages.push(...batch.messages.slice(0, safeLimit - messages.length));
     if (messages.length === safeLimit || !batch.next) break;
     const next = batch.next;
@@ -3744,7 +3748,7 @@ export async function getThreadTimelineMessagesWithMeta(
     beforeIso = next.created_at;
     beforeId = next.message_id;
   }
-  return { messages: messages.reverse(), activeRun: activeRun ?? null };
+  return { messages: messages.reverse(), activeRun: activeRun ?? null, partial };
 }
 
 async function readTimelineBatch(
@@ -4027,6 +4031,7 @@ async function readTimelineBatch(
   return {
     messages: kept,
     activeRun,
+    partial: Boolean(runsRes.error || turnItemsRes.error || presenceRes.error),
     next: res.rows.length === fetchLimit ? res.rows.at(-1) : undefined,
   };
 }

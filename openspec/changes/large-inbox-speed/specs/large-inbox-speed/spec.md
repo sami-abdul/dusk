@@ -42,6 +42,10 @@ On a host with a reader for T3's history, the server SHALL start it only after T
 - **WHEN** the paired link is away, or T3 writes for two seconds without a word on it
 - **THEN** the conversation is read from T3's history each time the page asks after T3 wrote, as on a computer without that link
 
+#### Scenario: An open conversation could not be read whole
+- **WHEN** the reader fails, or cannot say whether an agent works, or the paired link does not hold the thread of a closed card
+- **THEN** nobody gets that answer a second time, and the page asks again as soon as T3 writes anything
+
 #### Scenario: T3 updates itself
 - **WHEN** T3 comes back with newer tables
 - **THEN** the next read takes the messages of every thread, and a T3 whose numbers went away is read without them in the same pass, with no alert about the reader

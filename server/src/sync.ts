@@ -33,6 +33,7 @@ import {
   withT3KeptReads,
   type T3CollectionResult,
   type ThreadAskEvalResult,
+  type ThreadTimelineResult,
 } from './collectors/t3.js';
 import {
   collectT3RuntimeRequests,
@@ -48,6 +49,7 @@ import { AccountReads, type FiledAccount } from './linked-accounts/account-reads
 import type { LinkedAccountsProvider, ToolReads } from './linked-accounts/index.js';
 import { classifyWorkspace, fallbackWorkspaceId, T3_PROFILE_MISMATCH, t3ProfileState } from './config.js';
 import type { Store } from './db.js';
+import { KeptConversations } from './kept-conversations.js';
 import { quietHoursToPkt } from './onboarding/quiet-hours.js';
 import { immediateHealthCards, resolveRecoveredHealth } from './services/automation.js';
 import { reconcileCards } from './services/card-dedup.js';
@@ -127,11 +129,15 @@ export class SyncEngine {
   /** The workspace of a paired machine's thread key, such as `@machine/thread`, when it is known. */
   environmentThreadWorkspace?: (key: string) => string | null;
   /**
-   * What this computer's T3 last said of each of its threads over the link: a number that changes with everything
+   * What this computer's T3 last said of each of its threads over the link: a name that changes with everything
    * their conversations show, or null for a thread the link does not hold. Null as a whole while there is no link
    * or it is silent, so T3 may have changed without a word.
    */
-  environmentNews?: () => ((threadId: string) => number | null) | null;
+  environmentNews?: () => ((threadId: string) => string | null) | null;
+  /** The conversations of this computer's threads that pages have open. */
+  readonly conversations = new KeptConversations<ThreadTimelineResult, 'excluded' | 'unavailable' | 'failed'>((threadId) => ({
+    files: t3FilesAtRest(this.config), news: this.environmentNews?.()?.(threadId) ?? null,
+  }));
   /** WhatsApp on the Mac: the chats the user chose, as Comms conversations. */
   whatsapp?: Pick<WhatsAppIntake, 'collect' | 'keepChosen'>;
   /** Accounts linked in Settings, Connectors. Their items and sign-in alerts reach Needs You. */
@@ -276,11 +282,11 @@ export class SyncEngine {
 
   /**
    * Tells open pages which conversations changed with T3's database. The link to this computer's T3 has said it of
-   * the threads it holds, so only other threads with a card are in question. Without the link any thread is.
+   * the threads it holds, so only those it says nothing of are in question. Without the link any thread is.
    */
   private tellConversations(threadIds: string[], dbChanged: boolean, updatedAt = new Date().toISOString()): void {
     const newsOf = dbChanged ? this.environmentNews?.() : null;
-    if (newsOf) threadIds = [...new Set([...threadIds, ...this.store.listOpenT3ThreadIds().filter((id) => newsOf(id) === null)])];
+    if (newsOf) threadIds = [...new Set([...threadIds, ...this.conversations.doubtful(newsOf)])];
     if (threadIds.length > 0 || (dbChanged && !newsOf)) this.emitTimelineUpdated({ threadIds, dbChanged, updatedAt });
   }
 

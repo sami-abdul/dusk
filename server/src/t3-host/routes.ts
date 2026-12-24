@@ -170,18 +170,18 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   }
 
   /**
-   * What this computer's T3 last said of each of its threads, by a number that is another one after every news.
-   * Null while T3 may have more to say than came: the link is away, or silent although T3 writes, or T3 does
-   * not tell what a thread at work does.
+   * What this computer's T3 last said of each of its threads, by a name that is another one after every news and
+   * on every connection. Null while T3 may have more to say than came: the link is away, or silent although T3
+   * writes, or T3 does not tell what a thread at work does.
    */
   sync.environmentNews = () => {
     const adapter = localAdapter();
-    const spokeAt = adapter?.spokeAt ?? null;
-    const writtenAt = spokeAt === null ? null : t3WrittenAt(config);
-    if (spokeAt === null || writtenAt === null || writtenAt >= spokeAt + SILENT_MS) return null;
+    const spoke = adapter?.spoke;
+    const writtenAt = spoke ? t3WrittenAt(config) : null;
+    if (!adapter || !spoke || writtenAt === null || writtenAt >= spoke.at + SILENT_MS) return null;
     return (threadId) => {
       const thread = aggregate.lookup(config.t3EnvironmentId, threadId);
-      return thread && (!thread.row.activeRunId || adapter!.follows(threadId)) ? thread.news : null;
+      return thread && (!thread.row.activeRunId || adapter.follows(threadId)) ? `${spoke.connection}/${thread.news}` : null;
     };
   };
 

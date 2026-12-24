@@ -59,14 +59,12 @@ import {
   t3DraftCheck,
   type DispatchedReplyRecord,
   type DraftCheck,
-  type ThreadTimelineResult,
   extractDraftBlocks,
   findOwnT3Message,
   getT3DbChangeSignature,
   getThreadSingleMessage,
   getThreadTimelineMessages,
   getThreadTimelineMessagesWithMeta,
-  t3FilesAtRest,
   hashReplyText,
   isAuthFollowUp,
   isExplicitAuthCompletion,
@@ -87,7 +85,6 @@ import {
   normalizeRuntimeQuestions,
 } from './collectors/t3-runtime-requests.js';
 import { restoreTimelineLinks } from './collectors/t3-sign-in-links.js';
-import { KeptConversations } from './kept-conversations.js';
 import { unsortable } from './collectors/signed-in-trackers.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
 import { applyStartingWorkspaces, fallbackWorkspaceId, STARTING_WORKSPACES_KEY, isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileOnDisk, t3ProfileProblem } from './config.js';
@@ -470,8 +467,10 @@ function extractDispatchedMessageId(stdout: string): string | null {
   return null;
 }
 
+/** Says which messages on a page the person sent from here. Calls `missing` when earlier ones it needs cannot be read. */
 async function attributeTimelinePage(
-  config: RuntimeConfig, threadId: string, page: ThreadMessageItem[], limit: number, receipts: DispatchedReplyRecord[]
+  config: RuntimeConfig, threadId: string, page: ThreadMessageItem[], limit: number, receipts: DispatchedReplyRecord[],
+  missing: () => void
 ): Promise<ThreadMessageItem[]> {
   if (!receipts.length || page.length < limit) return markOperatorMessages(page, receipts);
   const exactIds = new Set(receipts.map((r) => r.messageId).filter(Boolean));
@@ -496,6 +495,7 @@ async function attributeTimelinePage(
   while (Date.parse(history[0].createdAt) >= floor) {
     const { createdAt, id } = history[0];
     const batch = await getThreadTimelineMessagesWithMeta(config, threadId, 40, createdAt, id);
+    if (!batch || batch.partial) missing();
     if (!batch || batch.messages.some((m) => m.id === id)) {
       // An incomplete window still permits exact-ID attribution.
       return markOperatorMessages(page, receipts.filter((r) => r.messageId));
@@ -3840,9 +3840,6 @@ export async function createApp(opts?: {
     return { ok: true, threadId: res.threadId, threadLink, snapshot };
   });
 
-  const conversations = new KeptConversations<ThreadTimelineResult>((threadId) => ({
-    files: t3FilesAtRest(config), news: sync.environmentNews?.()?.(threadId) ?? null,
-  }));
   app.get('/api/threads/:threadId/messages', async (req, reply) => {
     const { threadId } = req.params as { threadId: string };
     if (!isValidThreadId(threadId)) {
@@ -3861,7 +3858,7 @@ export async function createApp(opts?: {
       (!beforeIso || typeof beforeId !== 'string' || !isValidMessageId(beforeId));
     const receipts = store.getRecentDispatchedReplies(null, threadId).get(threadId) ?? [];
     const which = JSON.stringify([limit, beforeIso, beforeId, receipts]);
-    const conversation = await conversations.get(threadId, which, async () => {
+    const conversation = await sync.conversations.get(threadId, which, async (missing) => {
       // Both reads in one start of the history reader. Nothing of the messages leaves before the policy is known.
       const [exclusion, timeline] = await Promise.all([
         checkThreadExclusionStatus(config, threadId),
@@ -3869,8 +3866,10 @@ export async function createApp(opts?: {
       ]);
       if (exclusion !== 'allowed') return exclusion;
       if (!timeline) return 'failed';
-      const messages = await attributeTimelinePage(config, threadId, timeline.messages, limit, receipts);
-      return { messages: await restoreTimelineLinks(config, threadId, messages), activeRun: timeline.activeRun };
+      const { activeRun, partial, messages } = timeline;
+      if (partial) missing();
+      const attributed = await attributeTimelinePage(config, threadId, messages, limit, receipts, missing);
+      return { messages: await restoreTimelineLinks(config, threadId, attributed, missing), activeRun };
     });
     if (conversation === 'unavailable') {
       return reply.code(503).send({
