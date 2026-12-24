@@ -26,10 +26,10 @@ export function missingT3Words({ state, asked }: MissingT3, there: string | null
   return { title: 'T3 Code is opening', copy: `${BRAND.name} connects as soon as it answers. That can take a minute the first time.` };
 }
 
-/** The line under the title once a T3 on another computer is connected, and this one has none. */
-export const elsewhereCopy = (machines: readonly SetupMapMachine[]) => {
-  const there = machines.filter((machine) => machine.paired);
-  return `${BRAND.name} shows what needs you in T3 on ${there.length === 1 ? there[0].label : 'those machines'}. This computer needs no T3 Code for that.`;
+/** The line under the title once a T3 on another computer is connected, and this one has none. `there` is as above. */
+export const elsewhereCopy = (machines: readonly SetupMapMachine[], there: string | null) => {
+  const paired = machines.filter((machine) => machine.paired);
+  return `${BRAND.name} shows what needs you in T3 on ${paired.length === 1 ? paired[0].label : 'those machines'}. ${there ?? 'This computer'} needs no T3 Code for that.`;
 };
 
 /** How many of the three lines are over. */

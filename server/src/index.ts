@@ -2357,8 +2357,10 @@ export async function createApp(opts?: {
   }
   // Setup without a T3 has no step for the plan. Once this computer's first T3 is connected and has looked at its plans,
   // Needs You asks for one. Somebody who just got T3 signs in there later, so what is offered follows each list T3 sends.
+  // Whoever turned tidying off, or runs it by hand alone, is asked by the press.
   environments.onFirstPlans((plans) => {
-    if (!setupOver() || automation.settings.provider || plans.some(unread)) return;
+    const { enabled, intervalMinutes, provider } = automation.settings;
+    if (!setupOver() || !enabled || !intervalMinutes || provider || plans.some(unread)) return;
     void automation.choosePlan().then(() => sync.announce()).catch(() => {});
   });
   let automationInterval: NodeJS.Timeout | undefined;

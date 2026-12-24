@@ -7,7 +7,7 @@ import { CONNECT_COPY, ConnectT3Step } from '../ConnectT3Step';
 import { TIDYING_STEP, TOOLS_STEP } from '../flow-state';
 import { MissingT3Card, missingT3Words } from '../MissingT3';
 import { OnboardingFlow } from '../OnboardingFlow';
-import type { OnboardingMode } from '../onboarding-types';
+import { ONBOARDING_STEPS, type OnboardingMode } from '../onboarding-types';
 import { PairMachine } from '../PairMachine';
 import { SampleInboxStep } from '../SampleInboxStep';
 import { StepLayout } from '../StepLayout';
@@ -74,8 +74,8 @@ async function say(t3: T3InstallState, ...machines: SetupMapMachine[]) {
   await later(MACHINES_RECHECK_MS);
 }
 
-async function setup(mode: OnboardingMode = 'first-run') {
-  const flow = await mount(() => OnboardingFlow({ mode, state: saved(), pushStatus: pushStatus(), dark: false, onToggleTheme: () => {}, onDone: () => {} }));
+async function setup(mode: OnboardingMode = 'first-run', state = saved()) {
+  const flow = await mount(() => OnboardingFlow({ mode, state, pushStatus: pushStatus(), dark: false, onToggleTheme: () => {}, onDone: () => {} }));
   await settle();
   return flow;
 }
@@ -145,6 +145,18 @@ describe('step 2 without a T3 on this computer', () => {
     expect(connected()).toHaveLength(2);
   });
 
+  it('connects one that is closed and opened again, also after it was refused', async () => {
+    const flow = await setup();
+    answer = () => setupMap([refused], false, false, 'ready');
+    await say('ready', here());
+    expect(connected()).toHaveLength(1);
+    // It has answered before, so it is not opening now, and the list says how it stands.
+    await say('ready', closed);
+    expect(shows(flow)).toEqual([null, 'Try again', 'Go on without connecting']);
+    await say('ready', here());
+    expect(connected()).toEqual([['env-here'], ['env-here']]);
+  });
+
   it('waits a minute for a T3 that was opened, and then says what is wrong with it', async () => {
     const flow = await setup();
     await say('ready', closed);
@@ -175,6 +187,17 @@ describe('step 2 without a T3 on this computer', () => {
     expect(connected()).toEqual([]);
   });
 
+  it('promises nothing to somebody whose T3 came before the screen was there', async () => {
+    const flow = await setup('first-run', { ...saved(), currentStep: savedStep(ONBOARDING_STEPS[0].id) });
+    // Setup read the machines as it opened, and T3 came while somebody looked at the first screen.
+    map = setupMap([here()]);
+    await call(byType(flow.view(), SampleInboxStep).onContinue);
+    await settle();
+    expect([at(flow), ...shows(flow)]).toEqual([2, null, 'Connect this device', 'Go on without connecting']);
+    await later(MACHINES_RECHECK_MS);
+    expect(connected()).toEqual([]);
+  });
+
   it('shows the list once a T3 on another computer is connected, and asks for none here', async () => {
     const flow = await setup();
     await say('not_installed', none, theirs);
@@ -184,6 +207,26 @@ describe('step 2 without a T3 on this computer', () => {
     expect(markup()).toContain('1 of 1 connected');
     await call(step(flow).onContinue);
     expect(at(flow)).toBe(TOOLS_STEP);
+  });
+
+  it('goes on with that one while T3 opens here too, which is connected by itself', async () => {
+    const flow = await setup();
+    await say('not_installed', none, theirs);
+    await say('ready', closed, theirs);
+    expect(shows(flow)).toEqual([null, 'Continue', null]);
+    const rows = findAll((await mount(() => T3SetupMap({ machines: step(flow).machines, live: true }))).view(), ({ type }) => type === 'li');
+    expect(rows.map(({ props: { 'data-state': state } }) => state)).toEqual(['connecting', 'connected']);
+    await say('ready', here(), theirs);
+    expect(connected()).toEqual([['env-here']]);
+    expect(shows(flow)).toEqual([null, 'Continue', null]);
+
+    // One that never answers is what the list always says of it.
+    map = setupMap([none], false, false, 'not_installed');
+    const other = await setup();
+    await say('not_installed', none, theirs);
+    await say('ready', closed, theirs);
+    await later(OPENING_MS);
+    expect(shows(other)).toEqual([null, 'Try again', 'Go on without this device']);
   });
 
   it('goes to a later screen again by its mark, for somebody who went on without T3 before', async () => {
@@ -267,6 +310,9 @@ describe('what the screen says while there is no T3', () => {
     Object.assign(win.location, { hostname: 'phone.example' });
     expect((await mount(() => ConnectT3Step(props({ machines: machines({ machines: null }), hostName: 'build-host' })))).markup())
       .toContain('T3 Code belongs on build-host,');
+    // The one that needs no T3 is not the phone.
+    expect((await mount(() => ConnectT3Step(props({ missing: null, machines: machines({ machines: [none, theirs] }) })))).markup())
+      .toContain(`${BRAND.name} shows what needs you in T3 on Studio. Laptop needs no T3 Code for that.`);
   });
 
   it('takes a pairing link of another computer right there, and says where that comes from', async () => {

@@ -41,7 +41,8 @@ export interface Machines {
   pair: (request: PairRequest) => Promise<string>;
 }
 
-const connecting: MachineConnection = { state: 'connecting', route: null, reason: null, fix: null };
+/** A machine that is being connected, as its row shows it. */
+export const CONNECTING: MachineConnection = { state: 'connecting', route: null, reason: null, fix: null };
 
 const hidden = () => typeof document !== 'undefined' && document.hidden;
 
@@ -162,7 +163,7 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
   }, [reload]);
 
   const machines = useMemo(() => (map && pressed.length
-    ? map.machines.map((m) => (pressed.includes(m.environmentId) ? { ...m, connection: connecting } : m))
+    ? map.machines.map((m) => (pressed.includes(m.environmentId) ? { ...m, connection: CONNECTING } : m))
     : map?.machines ?? null), [map, pressed]);
   return { machines, pressed, looking: map?.looking ?? false, tailscale: looked || (map?.tailscale ?? false), lost, t3: map?.t3, note: note?.words ?? null, scanning, connect, scan, reload, pair };
 }

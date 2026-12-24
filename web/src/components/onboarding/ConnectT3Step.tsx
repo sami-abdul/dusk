@@ -51,7 +51,7 @@ export function ConnectT3Step({ live, machines, plan, missing, hostName, touch, 
   const name = here?.label ?? hostName;
   const there = onDuskComputer() ? null : name ?? null;
   const { title, copy } = missing ? missingT3Words(missing, there) : {
-    title: 'Connect your T3', copy: here && isAbsent(here) && machines.machines ? elsewhereCopy(machines.machines) : CONNECT_COPY,
+    title: 'Connect your T3', copy: here && isAbsent(here) && machines.machines ? elsewhereCopy(machines.machines, there) : CONNECT_COPY,
   };
   // The screen changes by itself as T3 comes, with nothing pressed, so what it says then is said aloud too.
   const words = `${title}. ${copy}`;

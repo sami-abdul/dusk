@@ -61,6 +61,8 @@ async function withoutT3() {
   const snapshot = () => get<DashboardSnapshot>('/api/snapshot');
   const post = (url: string, payload: Record<string, unknown> = {}) => app.inject({ method: 'POST', url, payload });
   const press = (id: string) => post('/api/environments/connect', { environmentIds: [id] });
+  /** The person changes how tidying runs, in Settings. */
+  const tidying = (payload: Record<string, unknown>) => app.inject({ method: 'PATCH', url: '/api/automation/settings', payload });
   /** The person leaves setup: at its end, or with Skip. */
   const leave = async (how: { skipped?: true } = {}) => {
     const { state } = await get<{ state: { version: number } }>('/api/onboarding/state');
@@ -77,7 +79,7 @@ async function withoutT3() {
   };
   const t3 = async () => (await snapshot()).t3!;
   const asked = () => store.listCards('open').filter((card) => card.source === 'health').map((card) => card.title);
-  return { laptop, map, post, press, install, open, leave, snapshot, t3, asked, check: environments.checkLocal, plans: environments.localLimitsSent, sync };
+  return { laptop, map, post, press, tidying, install, open, leave, snapshot, t3, asked, check: environments.checkLocal, plans: environments.localLimitsSent, sync };
 }
 
 describe('A T3 that comes after this app', () => {
@@ -170,6 +172,22 @@ describe('A T3 that comes after this app', () => {
     // Its last word counts, until there is a pick.
     await names({ ...codex, auth: { status: 'unauthenticated' } });
     expect(await looked()).toEqual(['Give tidying a plan']);
+  });
+
+  it.each([['turned tidying off', { enabled: false }], ['runs it by hand alone', { intervalMinutes: 0 }]])('asks for no plan of somebody who %s', async (_, how) => {
+    const d = await withoutT3();
+    const looks = vi.spyOn(AutomationService.prototype, 'choosePlan');
+    // The end of setup looks for a plan once.
+    await d.leave();
+    await vi.waitFor(() => expect(looks).toHaveBeenCalledOnce(), PATIENT);
+    looks.mockClear();
+    expect((await d.tidying(how)).statusCode).toBe(200);
+    d.install();
+    d.open();
+    await d.check();
+    await vi.waitFor(() => expect(d.plans()).not.toBeNull(), PATIENT);
+    expect(looks).not.toHaveBeenCalled();
+    expect(d.asked()).toEqual([]);
   });
 
   it('leaves the Inbox with nothing to come in until a tool is connected, and every open page hears of each change at once', async () => {

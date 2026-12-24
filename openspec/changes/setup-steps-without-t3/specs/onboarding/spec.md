@@ -30,6 +30,10 @@ While no T3 is set up on the computer that Dusk runs on, setup SHALL leave out t
 - **WHEN** T3 is set up on this computer and does not run
 - **THEN** setup asks for the plan, and the screens after the connect screen say that this device is not connected
 
+#### Scenario: T3 was connected and is gone
+- **WHEN** a setup continues on a computer whose T3 was connected before and is not there any more
+- **THEN** it has the screen for the plan and the same warning, because something that was there is missing
+
 ### Requirement: The Workstreams Step Without T3
 While no T3 is set up on this computer, the Workstreams step SHALL NOT speak of a plan that is missing and SHALL NOT offer to pick one. When there is no work yet it SHALL name only the tools that can bring some, and no thread to start in T3. What it counts is the person's own work alone.
 

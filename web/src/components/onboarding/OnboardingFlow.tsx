@@ -5,11 +5,11 @@ import { BRAND, T3_DOWNLOAD } from '@dusk/shared';
 import { DuskLogo } from '@/components/DuskLogo';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
-import { useMachines } from '@/hooks/use-machines';
+import { CONNECTING, useMachines } from '@/hooks/use-machines';
 import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { useTouchPrimary } from '@/hooks/use-touch-primary';
 import { useAgainWhenBack } from '@/lib/away';
-import { isConnecting, isRead } from '@/lib/machines';
+import { isAbsent, isConnecting, isRead } from '@/lib/machines';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot } from '@/lib/types';
 import { agreedPlan } from '../tidying/plans';
@@ -396,14 +396,17 @@ export function OnboardingFlow({
   // machine it can, and setup moves on by itself once they are all connected. Nothing but the button
   // that says so goes on without one. The later screens look too, for a machine that wakes up by then.
   const machines = useMachines(flow.step >= 2);
-  // The list of machines has the newest word on T3 here. Whatever goes on in this very moment goes by it too.
-  const hasT3 = isSetUp(machines.t3 ?? state?.environment.t3);
+  const thisDevice = machines.machines?.find((m) => m.source === 'this_device');
+  // The list of machines has the newest word on T3 here, and knows one that was here before and is gone from one that never
+  // was. Whatever goes on in this very moment goes by it too.
+  const hasT3 = thisDevice ? !isAbsent(thisDevice) : isSetUp(machines.t3 ?? state?.environment.t3);
   useEffect(() => {
     flowRef.current = { ...flowRef.current, hasT3 };
     dispatch({ type: 't3', hasT3 });
   }, [hasT3]);
-  const { missing, ask } = useMissingT3({ machines, t3: machines.t3 ?? state?.environment.t3, open: flow.step === 2, live: firstRun });
-  const plan = !firstRun ? REPLAY_PLAN : missing ? waitPlan(missing) : connectPlan(machines);
+  const { missing, beside, ask } = useMissingT3({ machines, t3: machines.t3 ?? state?.environment.t3, open: flow.step === 2, live: firstRun });
+  const plan = !firstRun ? REPLAY_PLAN : missing ? waitPlan(missing)
+    : connectPlan(beside ? { ...machines, machines: machines.machines!.filter((m) => m !== thisDevice) } : machines);
   const connectRef = useRef({ machines, plan, missing });
   connectRef.current = { machines, plan, missing };
   /** Set while the main button connects machines: setup goes on once they are, to the next step or to the one that was pressed. */
@@ -438,7 +441,6 @@ export function OnboardingFlow({
   // Start reading T3 on the connect screen, so the plans are there when the next one opens. A first run
   // whose own device is not connected waits, because its T3 has the plans. When it connects later, or
   // again after it was away, they are read again, on whatever screen. Without a T3 there are none to read.
-  const thisDevice = machines.machines?.find((m) => m.source === 'this_device');
   const connected = machines.machines ? Boolean(thisDevice && thisDevice.connection.route !== null) : null;
   const waitsForDevice = firstRun && flow.step === 2 && !(thisDevice && isRead(thisDevice));
   /** Whether this device was connected as the plans were last read. At first whether it was as setup opened. */
@@ -619,7 +621,7 @@ export function OnboardingFlow({
       screen = (
         <ConnectT3Step
           live={firstRun}
-          machines={machines}
+          machines={beside ? { ...machines, machines: machines.machines!.map((m) => (m === thisDevice ? { ...m, connection: CONNECTING } : m)) } : machines}
           plan={plan}
           missing={missing}
           hostName={state?.environment.hostLabel}

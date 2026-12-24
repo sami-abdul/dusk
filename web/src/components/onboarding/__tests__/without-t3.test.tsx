@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MACHINES_RECHECK_MS } from '@/hooks/use-machines';
 import { ConnectorsStep } from '../ConnectorsStep';
 import { ConnectT3Step } from '../ConnectT3Step';
-import { TIDYING_STEP, TOOLS_STEP, WORK_STEP } from '../flow-state';
+import { initialFlowState, TIDYING_STEP, TOOLS_STEP, WORK_STEP } from '../flow-state';
 import { OnboardingFlow, UNPAIRED_NOTE } from '../OnboardingFlow';
 import { ONBOARDING_STEPS, type OnboardingFinish, type OnboardingMode, type OnboardingStateDto } from '../onboarding-types';
 import { QuietHoursMobileStep } from '../QuietHoursMobileStep';
@@ -95,6 +95,23 @@ async function walkTo(flow: Mounted, place: number) {
 }
 
 describe('setup without a T3 on this computer', () => {
+  it('goes on with six screens and its warning when the T3 that was connected here is gone', async () => {
+    const gone = machine({ connection: { state: 'asleep', route: null, reason: 'T3 Code is not installed on this machine.', fix: 'press' } });
+    map = setupMap([gone], false, false, 'not_installed');
+    const flow = await open(saved(TOOLS_STEP));
+    expect([at(flow), count(flow)]).toEqual([TOOLS_STEP, '4 of 6']);
+    expect(flow.markup()).toContain(UNPAIRED_NOTE);
+  });
+
+  it('says on the screen for the plan that T3 has gone from it, and goes on', async () => {
+    const maintenance = { candidates: [], inUse: null, profile: 'local', notes: [], noT3: true as const };
+    const { prefs, pick, elsewhere } = initialFlowState(saved(1).preferences);
+    const screen = await mount(() => TidyingStep({ flow: { scan: { status: 'ready', stale: false, result: scanResult({ maintenance }) } as never, prefs, pick, elsewhere },
+      touch: false, onPick: vi.fn(), onCheckAgain: vi.fn(), onContinue: vi.fn(), onBack: vi.fn() }));
+    expect(screen.markup()).toContain('No plan to pick yet');
+    expect(screen.markup()).toContain('Pick a plan later');
+  });
+
   it('has five screens, reads no plan, and warns on none of them', async () => {
     const flow = await open();
     for (const [i, place] of LEFT.entries()) {
