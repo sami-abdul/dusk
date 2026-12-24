@@ -16,4 +16,4 @@
 - [x] 3.1 Tests: nothing is left after a removal, an update keeps the packages, a copy from before goes on outside and says so
 - [x] 3.2 The checks of the real commands, on Linux and on a Mac, let nothing of pnpm or npm pass in the home folder
 - [x] 3.3 An install, an update and a removal on a clean computer without pnpm, and the home folder after it
-- [ ] 3.4 The same with an own pnpm 10, 11 and 12
+- [x] 3.4 The same with an own pnpm 10, 11 and 12
