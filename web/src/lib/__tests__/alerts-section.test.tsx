@@ -632,7 +632,7 @@ describe('alerts in this browser', () => {
   });
 
   it.each<[keyof typeof AGENTS, object, string]>([
-    ['mac', {}, 'allow notifications from this browser in the settings of this Mac. A Focus hides alerts too.'],
+    ['mac', { location: { hostname: 'dusk.example.com' } }, 'allow notifications from “dusk.example.com” in System Settings, under Notifications. A Focus hides alerts too.'],
     ['macFirefox', {}, 'your Mac may ask about this browser in the top right corner of the screen. Press Options there and choose Allow.'],
     ['macFirefox', home, `your Mac may ask about ${BRAND.name} in the top right corner of the screen.`],
     ['iphone', home, `allow notifications from ${BRAND.name} in the settings of this iPhone. A Focus hides alerts too.`],

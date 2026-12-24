@@ -38,7 +38,7 @@ Whether your computers, your tools and your plans work, and how much is left of 
 
 Your browser or phone gets an alert when an agent waits for your answer, when a message is ready for you to send, and when you need to sign in again. It also gets one when an agent stopped with an error or Dusk can no longer read one of your tools. An agent that finished a step never sends one.
 
-They are off in a browser until you turn them on there, on the last screen of setup or in **Settings**. Your browser asks for permission, and a test alert comes by itself. When your browser refuses, the page says what to do.
+They are off in a browser until you turn them on there, on the last screen of setup or in **Settings**. Your browser asks for permission, and a test alert comes by itself. A Mac also asks for itself the first time, in the top right corner of the screen. When your browser refuses, the page says what to do.
 
 In **Settings** you also choose between these two kinds and set your quiet hours. In those only urgent cards alert you, and the others wait until the quiet hours end.
 

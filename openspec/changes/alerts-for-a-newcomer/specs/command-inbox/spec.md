@@ -8,6 +8,10 @@ In setup, in Settings and on a phone, one press SHALL lead to the browser's own 
 - **THEN** alerts are on in this browser, and a test alert comes with no further press
 - **AND** the page says that it reached this browser, and where to allow notifications for a person who did not see it
 
+#### Scenario: A Mac asks for itself
+- **WHEN** the test alert reached Chrome, Edge or Firefox on a Mac, and macOS asks whether that browser may show notifications
+- **THEN** the page says that this question stands in the top right corner of the screen, and how to answer it
+
 #### Scenario: The first sign-up takes long
 - **WHEN** the browser takes half a minute to sign up with its push service, as a new one can
 - **THEN** the page says that the browser signs up and that the first time takes long
