@@ -190,7 +190,7 @@ describe('a DONE closes only the card it answers, on a linked machine too', { ti
     await waits(inbox, t3.askId, 1);
     t3.otherAgent('Upload it.');
     t3.fails();
-    await vi.waitFor(async () => expect((await inbox.linked()).sort()).toEqual([COLOUR, 'Run failed']), { timeout: 5000 });
+    await vi.waitFor(async () => expect((await inbox.linked()).sort()).toEqual([COLOUR, 'The run stopped']), { timeout: 5000 });
     const failed = inbox.store.listCards('open').find((card) => card.kind === 'failed_run')!;
     expect(await post(inbox, failed, 'reply', { message: 'Try again.', clientRequestId: randomUUID() })).toMatchObject({ status: 200, ok: true });
     t3.agent(DONE);
@@ -273,7 +273,7 @@ describe.each([
     t3.state.works = true;
     t3.person('Build the app.');
     t3.fails();
-    await first.shows('Run failed');
+    await first.shows('The run stopped');
     const [{ id }] = first.store.listCards('open');
     const card = (inbox: Inbox) => inbox.store.getCardById(id)!;
     const press = async (inbox: Inbox, route: string, body: object) => {
