@@ -259,6 +259,7 @@ function QueueList({
   activeCardId,
   hidden,
   selectMode,
+  nothingIn,
   row,
 }: {
   /** Where the scroll position is kept. Null while a filter narrows the list: it starts at its top. */
@@ -270,6 +271,7 @@ function QueueList({
   /** On a tablet the open card stands in place of the list. */
   hidden: boolean;
   selectMode: boolean;
+  nothingIn: ReactNode;
   row: (card: InboxCard, index: number, registerItem: RegisterItem) => ReactNode;
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -356,9 +358,11 @@ function QueueList({
       className="min-h-0 flex-1 overflow-y-auto px-2 pb-3"
     >
       {cards.length === 0 ? (
-        <p data-queue-empty className="px-4 py-10 text-center text-[13px] text-[var(--ink-tertiary)]">
-          No {statusTab} cards in this view.
-        </p>
+        nothingIn || (
+          <p data-queue-empty className="px-4 py-10 text-center text-[13px] text-[var(--ink-tertiary)]">
+            No {statusTab} cards in this view.
+          </p>
+        )
       ) : (
         <div
           ref={listRef}
@@ -422,6 +426,8 @@ export interface InboxQueueProps {
   selectedIds: Set<string>;
   selectedCount: number;
   batchBusy: boolean;
+  /** Stands in place of an empty list when no card can come in. */
+  nothingIn?: ReactNode;
   onToggleSelectMode: () => void;
   onToggleSelected: (id: string) => void;
   onSelectAll: (all: boolean) => void;
@@ -449,6 +455,7 @@ export function InboxQueue({
   selectedIds,
   selectedCount,
   batchBusy,
+  nothingIn,
   onToggleSelectMode,
   onToggleSelected,
   onSelectAll,
@@ -675,6 +682,7 @@ export function InboxQueue({
           activeCardId={activeCardId}
           hidden={hiddenOnMobile}
           selectMode={selectMode}
+          nothingIn={nothingIn}
           row={row}
         />
       </LayoutGroup>

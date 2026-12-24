@@ -1,8 +1,11 @@
 import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, CheckCheck } from 'lucide-react';
+import { AlertCircle } from 'lucide-react';
+import { BRAND } from '@dusk/shared';
 import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
+import { nothingComesIn, offlineLine } from '@/components/health/t3-words';
 import { CardDetail } from '@/components/inbox/CardDetail';
+import { EmptyInbox, type EmptyInboxWords } from '@/components/inbox/EmptyInbox';
 import { InboxQueue, type QueueStatusTab } from '@/components/inbox/InboxQueue';
 import {
   lastShown,
@@ -53,6 +56,8 @@ interface InboxViewProps {
   connectorNudges?: ConnectorNudges | null;
   onOpenComms?: (id: string) => void;
   onOpenConnectors?: (toolId: string) => void;
+  /** Opens the part of Settings where it is fixed that nothing comes in from T3. */
+  onOpenSettings?: (place: 'connections') => void;
   /** On a phone an open card lies over the whole screen, so the bars behind it take no focus. */
   onCover?: (covered: boolean) => void;
 }
@@ -64,10 +69,10 @@ function tabOf(card: InboxCard): QueueStatusTab {
   return card.status === 'open' ? 'open' : card.status === 'snoozed' ? 'later' : 'closed';
 }
 
-const EMPTY_COPY: Record<QueueStatusTab, { title: string; line: string }> = {
-  open: { title: "You're caught up", line: 'Nothing waits on your decision right now.' },
-  later: { title: 'Nothing snoozed', line: 'Snoozed items return here until their reminder arrives.' },
-  closed: { title: 'Nothing closed', line: 'Completed and hidden cards appear here.' },
+const EMPTY_COPY: Record<QueueStatusTab, EmptyInboxWords> = {
+  open: { kind: 'clear', title: "You're caught up", line: 'Nothing waits on your decision right now.' },
+  later: { kind: 'clear', title: 'Nothing snoozed', line: 'Snoozed items return here until their reminder arrives.' },
+  closed: { kind: 'clear', title: 'Nothing closed', line: 'Completed and hidden cards appear here.' },
 };
 
 export interface BatchRestoreRunResult {
@@ -445,6 +450,7 @@ export function InboxView({
   connectorNudges = null,
   onOpenComms,
   onOpenConnectors,
+  onOpenSettings,
   onCover,
 }: InboxViewProps) {
   // After a reload the card that was on the screen opens again, in its tab. Not when the workspace was
@@ -826,15 +832,21 @@ export function InboxView({
         snapshot.t3Coverage.threadsOmitted > 0 ||
         snapshot.t3Coverage.messageWindowsTruncated > 0)
   );
-  const partialOpenEmpty = statusTab === 'open' && !queueQuery.trim() && coverageIncomplete;
-  const empty = queueQuery.trim()
-    ? { title: 'No matching cards', line: 'Try clearing or widening your queue filter.' }
-    : partialOpenEmpty
-      ? {
-          title: 'No more loaded requests right now.',
-          line: 'Older activity was omitted above — check T3 directly to make sure nothing older is still waiting.',
-        }
-      : EMPTY_COPY[statusTab];
+  // An empty open list means "caught up" only as far as the server can read T3.
+  const nothingIn = statusTab === 'open' && !queueQuery.trim() ? nothingComesIn(snapshot.t3) : null;
+  const emptyWords = (): EmptyInboxWords => {
+    if (queueQuery.trim()) return { kind: 'clear', title: 'No matching cards', line: 'Try clearing or widening your queue filter.' };
+    if (statusTab !== 'open') return EMPTY_COPY[statusTab];
+    if (nothingIn) return nothingIn;
+    if (coverageIncomplete) {
+      return {
+        kind: 'partial', title: `Nothing waits in what ${BRAND.name} read`,
+        line: 'An older question may still wait in T3. The line above says what was left out.',
+      };
+    }
+    const { line, ...open } = EMPTY_COPY.open;
+    return { ...open, line: [line, offlineLine(snapshot.t3)].filter(Boolean).join(' ') };
+  };
 
   return (
     <div ref={rootRef} data-inbox-view className="flex h-full min-h-0 flex-col">
@@ -867,6 +879,8 @@ export function InboxView({
         selectedIds={selectedIds}
         selectedCount={selectedVisibleIds.length}
         batchBusy={batchBusy}
+        // Below this width the list is all there is to see.
+        nothingIn={nothingIn && !isLargeViewport ? <EmptyInbox words={nothingIn} onFix={onOpenSettings} /> : null}
         onToggleSelectMode={() => {
           setSelectMode((on) => !on);
           setSelectedIds(new Set());
@@ -950,11 +964,7 @@ export function InboxView({
             onOpenConnectors={onOpenConnectors}
           />
         ) : (
-          <div
-            data-inbox-empty
-            data-inbox-empty-partial={partialOpenEmpty ? 'true' : undefined}
-            className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center"
-          >
+          <EmptyInbox words={emptyWords()} onFix={onOpenSettings}>
             {mobileDetailOpen && (
               <button
                 type="button"
@@ -964,24 +974,7 @@ export function InboxView({
                 Back to Needs you
               </button>
             )}
-            <div
-              className={`mx-auto mb-4 flex size-11 items-center justify-center rounded-2xl ${
-                partialOpenEmpty
-                  ? 'bg-[var(--u-high-soft)] text-[var(--u-high-ink)]'
-                  : 'bg-[var(--ok-soft)] text-[var(--ok-ink)]'
-              }`}
-            >
-              {partialOpenEmpty ? (
-                <AlertCircle className="size-5" aria-hidden />
-              ) : (
-                <CheckCheck className="size-5" aria-hidden />
-              )}
-            </div>
-            <h2 className="text-[19px] leading-[26px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
-              {empty.title}
-            </h2>
-            <p className="mt-1 max-w-xs text-[13px] leading-[19px] text-[var(--ink-secondary)]">{empty.line}</p>
-          </div>
+          </EmptyInbox>
         )}
       </section>
       </div>

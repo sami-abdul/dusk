@@ -3306,9 +3306,9 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
       { incomplete: true, threadsScanned: 20, threadsOmitted: 0, messageWindowsTruncated: 2, asksOmitted: 0 },
     ]) {
       const html = renderEmptyInbox(partial);
-      expect(html).toContain('data-inbox-empty-partial="true"');
-      expect(html).toContain('No more loaded requests right now.');
-      expect(html).toMatch(/older activity was omitted above.*check t3 directly/i);
+      expect(html).toContain('data-inbox-empty="partial"');
+      expect(html).toContain(`Nothing waits in what ${BRAND.name} read`);
+      expect(html).toContain('An older question may still wait in T3.');
       expect(html).not.toContain("You&#x27;re caught up");
       expect(html).not.toContain("You're caught up");
       expect(html).not.toContain('Nothing waits on your decision right now.');
@@ -3322,7 +3322,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
       messageWindowsTruncated: 0,
       asksOmitted: 0,
     });
-    expect(completeHtml).not.toContain('data-inbox-empty-partial="true"');
+    expect(completeHtml).toContain('data-inbox-empty="clear"');
     expect(completeHtml).toMatch(/You(?:&#x27;|')re caught up/);
     expect(completeHtml).toContain('Nothing waits on your decision right now.');
 

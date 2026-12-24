@@ -16,7 +16,7 @@ import { AuthError, HostError, MACHINE_SCOPES, routeOrder, type AuthSession, typ
  */
 
 /** What a machine's row says, and what puts it right. */
-const SAY = {
+export const SAY = {
   asleep: 'Asleep or offline. Wake it, then try again.',
   tailscaleOff: 'Tailscale is off on this device. Turn it on, or turn on T3 Connect on that machine.',
   readOnly: 'It can be read, but not answered.',

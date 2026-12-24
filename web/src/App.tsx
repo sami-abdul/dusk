@@ -285,16 +285,14 @@ export function App() {
       setToolToConnect(null);
     }
   }, [view]);
-  const openTidyingPlan = useCallback(() => {
-    setSettingsSection('general');
-    setSettingsFocus('tidying-plan');
-    setView('settings');
-  }, []);
-  const openConnectors = useCallback((toolId: string | null) => {
-    setSettingsSection('connectors');
+  const openSettingsAt = useCallback((place: SettingsSectionId | 'tidying-plan', toolId: string | null = null) => {
+    setSettingsSection(place === 'tidying-plan' ? 'general' : place);
+    setSettingsFocus(place === 'tidying-plan' ? place : null);
     setToolToConnect(toolId);
     setView('settings');
   }, []);
+  const openTidyingPlan = useCallback(() => openSettingsAt('tidying-plan'), [openSettingsAt]);
+  const openConnectors = useCallback((toolId: string | null) => openSettingsAt('connectors', toolId), [openSettingsAt]);
   const [providerCatalog, setProviderCatalog] = useState<ProviderCatalogEntry[]>([]);
   // The T3 profile the catalog was read under, so Settings can tell when its plans are out of date.
   const [providerCatalogProfile, setProviderCatalogProfile] = useState<string | null>(null);
@@ -1276,6 +1274,7 @@ export function App() {
                 connectorNudges={connectorNudges}
                 onOpenComms={handleJumpToComms}
                 onOpenConnectors={openConnectors}
+                onOpenSettings={openSettingsAt}
                 onCover={setBarsCovered}
               />
             ) : view === 'workstreams' ? (

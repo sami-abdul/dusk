@@ -4,7 +4,7 @@
  */
 
 import type {
-  CommsItem, DashboardSnapshot, HealthCheck, InboxCard, SubscriptionStatus, Workstream,
+  CommsItem, DashboardSnapshot, HealthCheck, InboxCard, MachineHealth, SubscriptionStatus, T3Health, Workstream,
 } from './types.js';
 
 export type UrgencyLevel = 'urgent' | 'high' | 'normal' | 'low';
@@ -306,6 +306,30 @@ export function isPendingDraft(item: Pick<CommsItem, 'direction' | 'state'>): bo
 export type BadgeTone = 'crimson' | 'amber' | 'cobalt';
 
 export type HealthSeverity = 'urgent' | 'high' | 'ok';
+
+/**
+ * What is wrong with T3, one entry for each thing the person can do something about: it is not
+ * connected, it runs another profile, it does not answer on this computer, or a machine must be
+ * connected again. Another machine that is only offline is no fault: a laptop that sleeps is normal.
+ */
+export type T3Fault =
+  | { kind: 'missing' | 'other_profile' }
+  | { kind: 'silent' | 'refused'; machine: MachineHealth };
+
+export function t3Faults(t3: T3Health | undefined): T3Fault[] {
+  if (!t3) return [];
+  const faults: T3Fault[] = [];
+  // With another profile this computer's own machine cannot answer, and none may be left.
+  if (t3.otherProfile) faults.push({ kind: 'other_profile' });
+  else if (t3.state === 'missing') faults.push({ kind: 'missing' });
+  for (const machine of t3.machines) {
+    if (machine.thisDevice && (t3.otherProfile || !machine.silent)) continue;
+    if (machine.state === 'refused') faults.push({ kind: 'refused', machine });
+    // With its history read, its threads still show. None can be answered until it is back.
+    else if (machine.thisDevice && (machine.state === 'asleep' || machine.state === 'history')) faults.push({ kind: 'silent', machine });
+  }
+  return faults;
+}
 
 export interface ActionableHealthSummary {
   /** Connectors in `broken` state (critical). */

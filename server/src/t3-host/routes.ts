@@ -6,7 +6,7 @@ import type {
   EnvironmentDisconnected, EnvironmentPaired, EnvironmentView, LinkedEnvironment, MachineKind, ReplyFailure, SetupMap,
 } from '@dusk/shared/types';
 import { dispatchToT3Thread, type T3Dispatch } from '../actions/t3-dispatch.js';
-import { historyReadWithin, localHistoryReadable } from '../adapters/t3-history.js';
+import { historyReadWithin, localHistoryReadable, t3HistoryAvailable } from '../adapters/t3-history.js';
 import { t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
 import { endT3Session, listT3Links, t3SessionId } from '../adapters/t3-links.js';
 import { checkLocalHistory } from '../collectors/t3.js';
@@ -19,6 +19,7 @@ import { EnvironmentAggregator, listState } from './aggregator.js';
 import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
 import { Connector } from './connector.js';
 import { scoped } from './linked-cards.js';
+import { t3Health } from './machine-health.js';
 import { replyIds, type ReplyIds } from './reply-ids.js';
 import { MOST_LINKS, readPeerLinks } from './rpc-client.js';
 import { EnvironmentStore } from './store.js';
@@ -115,6 +116,13 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   sync.environmentShows = (card) => aggregate.shows(card);
   sync.environmentAlerts = () => aggregate.refused();
   sync.environmentThreadWorkspace = (key) => aggregate.workspaceOf(key);
+  /** The checks that a start or a finished setup asked for. While one runs, a T3 that is not there may still turn up. */
+  let looking = 0;
+  sync.environmentHealth = () => t3Health({
+    machines: [...hosts.values()].map((adapter) => (
+      { view: { ...adapter.publicView(), connection: connector.paired(adapter) }, downMs: adapter.downMs })),
+    looking: looking > 0, readsHistory: t3HistoryAvailable(config), otherProfile: t3ProfileState(config) === 'mismatch',
+  });
   aggregate.onOpened = (card) => sync.notifyCards([card]);
   aggregate.onChanged = () => publish(config.t3EnvironmentId);
 
@@ -677,14 +685,22 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
    * added. A pass that ends after the server began closing does nothing more.
    */
   async function checkPass(force: boolean) {
-    const readerMatters = localAdapter() !== undefined || (Boolean(deps.autoRegister?.()) && !disconnected());
-    // The syncs read through the same reader. While that works, a check of its own says nothing new.
-    const readLately = !force && !aggregate.isWaitingForReader && historyReadWithin(config, READER_TRUSTED_MS);
-    await Promise.all([refresh(), readerMatters && !readLately && checkReader()]);
-    if (closing.signal.aborted) return;
-    if (!readerMatters || readLately) aggregate.check();
-    if (!force) void refreshLinks();
-    await registerLocal(force);
+    if (force) looking++;
+    try {
+      const readerMatters = localAdapter() !== undefined || (Boolean(deps.autoRegister?.()) && !disconnected());
+      // The syncs read through the same reader. While that works, a check of its own says nothing new.
+      const readLately = !force && !aggregate.isWaitingForReader && historyReadWithin(config, READER_TRUSTED_MS);
+      await Promise.all([refresh(), readerMatters && !readLately && checkReader()]);
+      if (closing.signal.aborted) return;
+      if (!readerMatters || readLately) aggregate.check();
+      if (!force) void refreshLinks();
+      await registerLocal(force);
+    } finally {
+      if (force) {
+        looking--;
+        sync.announce();
+      }
+    }
   }
   void checkPass(true).catch(() => undefined);
   asks.prune();
