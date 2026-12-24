@@ -81,6 +81,16 @@ export interface InboxCard {
   fingerprint: string;
   kind: CardKind;
   workspace: string;
+  /**
+   * The group it stands in, as on the Workstreams page. Null when it stands in none, so that only All shows
+   * it. Only a server from before the groups leaves it out.
+   */
+  groupId?: string | null;
+  /**
+   * The group of each due task that it counts, by the ID of the task. With tasks of several groups it stands in none
+   * and shows under each of those.
+   */
+  taskGroups?: Record<string, string | null>;
   priority: Priority;
   basePriority: Priority;
   manualPriorityOverride?: boolean;
@@ -150,6 +160,8 @@ export interface TimelineUpdatedEvent {
 export interface Workstream {
   id: string;
   workspace: string;
+  /** The group it stands in, as on `InboxCard`. */
+  groupId?: string | null;
   title: string;
   threadId: string;
   threadLink: string;
@@ -217,6 +229,8 @@ export interface CommsItem {
   };
   id: string;
   workspace: string;
+  /** The group it stands in, as on `InboxCard`. */
+  groupId?: string | null;
   channel: string;
   direction: 'inbound' | 'outbound_draft' | 'waiting_external';
   state: 'needs_reply' | 'pending_review' | 'approved' | 'waiting' | 'archived';
@@ -278,6 +292,8 @@ export interface TrackerItem {
   id: string;
   source: 'linear' | 'plane';
   workspace: string;
+  /** The group it stands in, as on `InboxCard`. */
+  groupId?: string | null;
   issueKey: string;
   title: string;
   stateName: string;
@@ -298,6 +314,8 @@ export interface TrackerItem {
 export interface PreferenceRule {
   id: string;
   workspace?: string | null;
+  /** The group of the card that it was made from. A hidden group's rule is hidden too, since it can name what it is about. */
+  groupId?: string | null;
   ruleType: 'boost' | 'demote' | 'suppress';
   matchField: 'thread_id' | 'source' | 'sender' | 'keyword' | 'kind';
   matchValue: string;
@@ -342,6 +360,8 @@ export interface T3Project {
   id: string;
   title: string;
   workspace: string;
+  /** The group it stands in, as on `InboxCard`. */
+  groupId?: string | null;
   /** The plan and the model T3 would pick for a new thread, or null when that is not known. */
   defaultProvider: string | null;
   defaultModel: string | null;
@@ -368,6 +388,8 @@ export interface AutomationTaskConfig {
   lastSummary: string | null;
   lastError: string | null;
   lastDurationMs: number | null;
+  /** Set while it can do nothing: what it waits for, in words that stand where a result would. It is not run until then. */
+  waitsFor?: string;
 }
 
 export interface AutomationRunRecord {

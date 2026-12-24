@@ -57,7 +57,7 @@ function QueueRow({
   selected: boolean;
   selectMode: boolean;
   checked: boolean;
-  /** Shown when the queue mixes workspaces. */
+  /** The group it stands in, shown when the queue mixes groups. */
   workspaceLabel: string | null;
   outboxBadge: CardOutboxBadge | null;
   registerItem: RegisterItem;
@@ -109,7 +109,7 @@ function QueueRow({
       data-card-id={card.id}
       data-urgency={open ? level : undefined}
       className={cn(
-        'relative flex w-full scroll-my-2 gap-2.5 rounded-xl py-2.5 pr-3 pl-2.5 text-left outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--brand)]',
+        'relative flex w-full scroll-my-2 gap-2.5 rounded-xl py-2.5 pr-3 pl-2.5 text-left focus-ring-on-top',
         // The first row of a group brings the group's heading into view with it.
         '[[data-queue-section]+&]:scroll-mt-10',
         (selected || checked) && 'z-10'
@@ -232,7 +232,7 @@ function QueueRow({
 const SECTION_TONE: Record<string, SectionTone> = { urgent: 'urgent', due: 'high', waiting: 'muted' };
 
 /**
- * The cards of one tab in one workspace, narrowed down by a filter. Another list is another
+ * The cards of one tab in one group, narrowed down by a filter. Another list is another
  * `QueueList`, so it is there at once instead of moving its rows out of the last one.
  */
 function QueueList({

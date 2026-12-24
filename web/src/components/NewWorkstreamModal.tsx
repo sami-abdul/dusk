@@ -19,6 +19,8 @@ import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import { subscribeBlockedChunkReload } from '@/lib/chunk-recovery';
 import { whyNoRecording } from '@/lib/dictation';
+import { followGroups } from '@/lib/draft-store';
+import { groupNamer } from '@/lib/groups';
 import type { ModelEffortSelection, ProviderCatalogEntry } from '@/lib/pr11-types';
 import { unreachable, useCanReach } from '@/lib/reach';
 import { spring } from '@/lib/springs';
@@ -38,7 +40,7 @@ const FIELD = cn(
 );
 
 interface Shown {
-  /** The workspace the window was opened for. Its text is kept under it. */
+  /** The filter the window was opened under, a group or `all`. Its text is kept under it. */
   scope: string;
   form: ThreadForm;
   pending: PendingStart | null;
@@ -46,7 +48,7 @@ interface Shown {
   refusal: string | null;
 }
 
-/** What an opening shows. A start that is not settled comes first, whatever workspace is in view, and never the text kept for that one. */
+/** What an opening shows. A start that is not settled comes first, whatever group is in view, and never the text kept for that one. */
 function opening(workspaceFilter: string): Shown {
   const pending = pendingStart();
   const scope = pending?.scope ?? workspaceFilter;
@@ -154,7 +156,7 @@ export function NewWorkstreamModal({
     field?.setSelectionRange(field.value.length, field.value.length);
   }
 
-  // The words of a recording belong to the workspace it was spoken in, with what was picked there, wherever the
+  // The words of a recording belong to the group it was spoken in, with what was picked there, wherever the
   // person has gone by the time they are written down.
   const recorded = useRef(new Map<string, ThreadForm>());
   const takeWords = (words: string, from = scope) => {
@@ -181,9 +183,11 @@ export function NewWorkstreamModal({
   }, [noWords, clearError]);
   const speaking = voice.recording || voice.transcribing;
 
-  // Only an opening reads what is kept. The workspace in view may change behind an open window, such as by a notice.
+  // Only an opening reads what is kept. The group in view may change behind an open window, such as by a notice.
   useLayoutEffect(() => {
     if (!open) return;
+    // A start that was refused since the last news left its text where its group was before.
+    followGroups(snapshot);
     const next = opening(workspaceFilter);
     show(next);
     const { title, useWorktree, worktreeRef, branchName } = next.form;
@@ -235,7 +239,7 @@ export function NewWorkstreamModal({
   const problem = !canReach ? `${unreachable()} Your text stays here until ${BRAND.name} answers again.`
     : !place ? 'No machine is connected. Connect one in Settings, Connections.'
     : place.closed ? place.closed.line
-    : gone ? 'That project is gone from T3. Pick another one.'
+    : gone ? 'That project is not in the list any more. Pick another one.'
     : !project && hasText(form) ? 'Pick a project.'
     : over > 0 ? `The message is ${over.toLocaleString()} ${over === 1 ? 'character' : 'characters'} too long. Shorten it before you start.`
     : badName ? `A branch cannot be named “${badName}”. Use letters, digits and . _ / - only.`
@@ -285,8 +289,7 @@ export function NewWorkstreamModal({
     });
   };
 
-  const several = snapshot.workspaces.length > 1;
-  const labelOf = (id: string) => snapshot.workspaces.find((workspace) => workspace.id === id)?.label ?? id;
+  const groupOf = useMemo(() => groupNamer(snapshot), [snapshot]);
 
   return (
     <AnimatePresence>
@@ -358,9 +361,10 @@ export function NewWorkstreamModal({
                       {!project && (pending
                         ? <option value={target.projectId}>{pending.project}</option>
                         : <option value="" disabled>Pick a project</option>)}
-                      {place?.projects.map(({ id, title, workspace }) => (
-                        <option key={id} value={id}>{several ? `${title} (${labelOf(workspace)})` : title}</option>
-                      ))}
+                      {place?.projects.map((one) => {
+                        const group = groupOf(one);
+                        return <option key={one.id} value={one.id}>{group ? `${one.title} (${group})` : one.title}</option>;
+                      })}
                     </select>
                   </Labelled>
                   <div className={cn('min-w-0', places.length > 1 && 'sm:col-span-2')}>

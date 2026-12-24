@@ -1,4 +1,5 @@
 import type { CardQuestion } from '@dusk/shared/t3-asks';
+import { groupByNow, readGroups, resolveFilter } from './groups';
 import { holdsFiles, holdsUnstored } from './outgoing';
 import type { CommsItem, DashboardSnapshot, InboxCard } from './types';
 
@@ -205,6 +206,38 @@ export function preserveRetiredWorkspaceDrafts(previous: DashboardSnapshot, next
       scopedDraftKey(old.workspace, 'comms-typed', typedSlotOf(old)),
       scopedDraftKey(item.workspace, 'comms-typed', typedSlotOf(item))
     );
+  }
+}
+
+const NEW_THREAD = ['new-workstream', 'modal'] as const;
+/** The text of a new thread is kept for the filter it was typed under, a group or `all`. */
+export const newThreadKey = (filter = 'all'): string => scopedDraftKey(filter === 'all' ? 'global' : filter, ...NEW_THREAD);
+/** The start of a thread that T3 has not confirmed yet. */
+export const PENDING_START_KEY = scopedDraftKey('global', 'new-workstream', 'pending-launch');
+
+/** Where the text of that start is kept. The start deletes it there once T3 has the thread. */
+function startingTextKey(): string | null {
+  try {
+    const { scope, payload } = JSON.parse(readDraftRecord(PENDING_START_KEY)?.value ?? '');
+    // The window before this one kept it in `payload`.
+    return newThreadKey(scope ?? payload?.workspace);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Takes the texts of new threads along when the filter they were typed under is another one by now. Where a text waits
+ * already, the other stays put until that one is gone. So does one of a hidden group, which is there again with its group,
+ * and one that is on its way to T3.
+ */
+export function followGroups(snapshot: DashboardSnapshot): void {
+  const [start, end] = scopedDraftKey('|', ...NEW_THREAD).split('|') as [string, string];
+  const starting = startingTextKey();
+  for (const key of collectScopedDraftKeys(start)) {
+    if (!key.endsWith(end) || key === starting) continue;
+    const filter = key.slice(start.length, -end.length);
+    if (!groupByNow(readGroups(snapshot), filter)?.hidden) moveScopedDraft(key, newThreadKey(resolveFilter(filter, snapshot)));
   }
 }
 
