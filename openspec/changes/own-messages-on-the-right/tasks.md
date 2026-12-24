@@ -1,0 +1,24 @@
+## 1. Who the person is
+
+- [x] 1.1 Name and address of the signed-in accounts, from the checks that are made anyway, gone when the account is disconnected
+- [x] 1.2 What the person says about a name, kept for every conversation
+
+## 2. Whose message it is
+
+- [x] 2.1 A longer name that begins with a known full name, unless somebody else in the conversation could be the person
+- [x] 2.2 The comments and the mails of a shared inbox each by themselves
+- [x] 2.3 The address in the settings decides about mail, and the address of an account only adds
+- [x] 2.4 Mark every message where it comes in: the vault, WhatsApp and the connected accounts
+- [x] 2.5 Mark the stored ones again when something of this changes, and leave alone what was put away or settled
+
+## 3. The page
+
+- [x] 3.1 "This is me" on a name, with Undo, and "This is not me" on one that Dusk took for the person's
+- [x] 3.2 The same in the panel for a chat that shows no names
+- [x] 3.3 Read older conversations again that the page had read by themselves
+
+## 4. Checks
+
+- [x] 4.1 Tests for each rule that fail without it
+- [x] 4.2 `docs/features.md` and `docs/settings.md`
+- [ ] 4.3 Pictures at three sizes, light and dark

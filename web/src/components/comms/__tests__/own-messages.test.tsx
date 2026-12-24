@@ -92,7 +92,7 @@ describe('"This is me"', () => {
     expect([say.mock.lastCall, onChanged.mock.lastCall]).toEqual([['Rob H.', true], [marked]]);
     const [title, options] = vi.mocked(toast).mock.lastCall!;
     expect([title, options!.description]).toEqual(['This is you', 'In every conversation, messages from Rob H. now stand on the right.']);
-    await act(async () => options!.action!.onAction());
+    await act(async () => options!.action!.onAction!({} as never, {} as never));
     expect([say.mock.lastCall, onChanged.mock.lastCall]).toEqual([['Rob H.', null], [before]]);
     expect(toast).toHaveBeenCalledOnce();
 

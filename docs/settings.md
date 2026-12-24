@@ -68,7 +68,7 @@ A GitHub account that you connect there adds the open pull requests that wait on
 | `linearTeams`, `linearProjects`, `linearInitiatives` | an entry of `workspaces` | Linear teams, projects or initiatives that belong to it |
 | `githubRepos`, `githubOrgs` | an entry of `workspaces` | Repositories, as `owner/name`, or organizations whose open pull requests belong to it |
 
-`operatorEmail` and `operatorNames` also say which messages in your [vault](#optional-tools) are yours. With `operatorEmail` set, mail there counts as yours only when it came from that address. The list in `operatorNames` takes the place of `me` and `you`, as some files call you, so keep these two in it.
+`operatorEmail` and `operatorNames` also say which messages in [Comms](features.md#comms) are yours, next to the names Dusk learns by itself. A full name fits a longer one that begins with it. With `operatorEmail` set, mail counts as yours only when it came from that address or from an account you connected. The list in `operatorNames` takes the place of `me` and `you`, as some files in a [vault](#optional-tools) call you, so keep these two in it.
 
 The lists for Plane and Linear take names, keys or IDs. An item that no list names goes to the first entry that uses its tracker and has no such list. Dusk reads each source at most every two minutes while the screen is open.
 

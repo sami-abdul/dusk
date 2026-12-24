@@ -1,0 +1,54 @@
+## ADDED Requirements
+
+### Requirement: The Person's Own Messages Are Known as Theirs
+Comms SHALL show every message that the person sent on the right, whatever way it went, and the list SHALL say "You:" before it. A message of theirs SHALL never make a conversation wait for them.
+
+A message is the person's own when the tool says so, when it came from an address of an account they are signed in with, or when it is signed with a full name of theirs. Their names are those in the settings and those of the accounts they are signed in with. A full name SHALL also fit a longer one that begins with it. It SHALL fit nobody where two people in that conversation could be the person, and one word alone SHALL never fit a longer name. The comments and the mails of a shared inbox are looked at separately, because a tool can take their names from two places.
+
+Where the settings hold an address of the person, that address SHALL decide about mail, and a name alone SHALL not. What a machine sends in the person's name SHALL not count as theirs.
+
+#### Scenario: A tool adds a family name
+- **WHEN** the settings say "Robin Hale" and a teammate's inbox shows comments by "Robin Hale Moreno"
+- **THEN** these comments stand on the right, and a question in them waits for nobody here
+
+#### Scenario: Two could be the person
+- **WHEN** "Robin Hale Moreno" and "Robin Hale Lopez" both write in one conversation and the settings say "Robin Hale"
+- **THEN** both stay on the left
+
+#### Scenario: A new computer
+- **WHEN** the settings hold no name and the person connects an account that is in the name of Robin Hale
+- **THEN** messages by Robin Hale stand on the right in every conversation, also in those that were stored before
+- **AND** they no longer do once that account is disconnected
+
+#### Scenario: Another address
+- **WHEN** the settings hold the address robin@studio.example and a mail by "Robin Hale" came from another address
+- **THEN** that mail stands on the left
+
+### Requirement: The Person Can Say Whose a Name Is
+A press on the name of a message in Comms SHALL offer "This is me". On a message that Dusk took for the person's own because of its name, that name SHALL show, and a press on it SHALL offer "This is not me". What the person says SHALL count in every conversation, for that name alone, before everything that Dusk works out from names. The confirmation SHALL offer Undo, which brings back what counted before.
+
+Where a conversation shows no names, because one person writes there and nobody answered, the panel about that person SHALL offer "This is me".
+
+#### Scenario: A nickname
+- **WHEN** the person presses "Rob H." in a group and then "This is me"
+- **THEN** all messages by "Rob H." stand on the right, also in other conversations
+- **AND** conversations that only waited because of them no longer wait
+
+#### Scenario: Undo
+- **WHEN** they press Undo after that
+- **THEN** every message is back on the side where it was
+
+#### Scenario: A relative of the same name
+- **WHEN** Dusk took "Robin Hale Moreno" for the person and they press "This is not me"
+- **THEN** these messages stand on the left, and a question in them waits for the person again
+
+### Requirement: Stored Conversations Follow
+When it becomes known better who the person is, Dusk SHALL mark all stored conversations again and judge anew whose turn it is. A conversation that the person archived, or that was settled, SHALL stay so.
+
+#### Scenario: After the update
+- **WHEN** Dusk starts with this rule for the first time and a stored conversation waits because of the person's own question
+- **THEN** it no longer waits, without a new message
+
+#### Scenario: Put away before
+- **WHEN** a conversation that the person archived holds messages that change sides
+- **THEN** it stays archived, also after the next sync
