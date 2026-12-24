@@ -10,12 +10,14 @@
 
 ## 2. One page and one reply path
 
-- [ ] 2.1 Show every card with `CardDetail`, with the conversation read over the link
+- [x] 2.1 Show every card with `CardDetail`, with the conversation read over the link
 - [ ] 2.2 Send replies, choices and defaults of linked cards through the card routes
 - [ ] 2.3 Say sent, not sent or not known yet, and offer the same answer again
 - [ ] 2.4 Say what a sleeping machine or a read-only link cannot do, and keep typed text
 - [ ] 2.5 Answer an ask that is older than the messages T3 still lists
-- [ ] 2.6 Leave out what works only on this computer: model, lane, files
+- [ ] 2.6 Leave out what works only on this computer: model and lane
+- [x] 2.7 Show a file that an agent of another machine names as its path, with the name of that machine
+- [ ] 2.8 Give linked cards the reply box of every other card: an answer for each question, the default, dictation, files and the queue
 
 ## 3. Questions and approvals
 

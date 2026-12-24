@@ -157,6 +157,26 @@ describe('The conversation of a thread on another machine', () => {
     }
   });
 
+  it('hides the tokens and keys in what was said, near and far back and on the card, and leaves links and words', async () => {
+    const some = 'a1B2'.repeat(10);
+    const hidden = ['ghp_' + some, 'sk-' + 'proj-' + some, 'xoxb-' + some, 'AKIA' + 'A1B2'.repeat(4), 'eyJ' + [some, some, some].join('.'),
+      `-----BEGIN ${'PRIVATE'} KEY-----\n${some}\n-----END ${'PRIVATE'} KEY-----`];
+    const kept = [`https://files.example/report?token=${'ghp_' + some}`, 'task-list-of-2026-with-many-words', 'pk_orders_of_2026_by_customer', some.toLowerCase()];
+    const words = [...hidden, ...kept].map((word) => `It is "${word}" now.`).join('\n');
+    const shown = [...hidden.map(() => '[masked:token]'), ...kept].map((word) => `It is "${word}" now.`).join('\n');
+    const t3 = await anotherMachine();
+    const { messages } = hold(t3, 'launch', 2);
+    messages[0].text = words;
+    messages.push(said('ask', 'assistant', `${words}\n\n${NEEDS('Keep them?')}`, 4));
+    t3.state.window = 3;
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+
+    const { messages: all } = await readBack(d, '@studio/launch');
+    expect([all[0].text, all.at(-1)!.text]).toEqual([shown, `${shown}\n\n${NEEDS('Keep them?')}`]);
+    expect((await d.board())['Launch the site'].body).toContain(shown);
+  });
+
   it('has no gap when much was said since the last look', async () => {
     const t3 = await anotherMachine();
     const { messages: before } = hold(t3, 'launch', 4);
@@ -339,9 +359,13 @@ describe('The conversation of a thread on this computer', () => {
     expect(texts(read)).toEqual(texts(messages));
     expect(t3.state.talk).toEqual([]);
     own.breaks();
-    await d.environments.checkLocal();
-    expect(await whole()).toEqual(read);
-    expect(t3.state.talk).not.toEqual([]);
+    // The first read that fails is how Dusk learns of it, and the next check of the reader looks for itself.
+    for (const learn of [async () => {}, () => d.environments.checkLocal()]) {
+      await learn();
+      t3.state.talk.length = 0;
+      expect(await whole()).toEqual(read);
+      expect(t3.state.talk).not.toEqual([]);
+    }
     t3.state.talk.length = 0;
     own.works();
     await d.environments.checkLocal();

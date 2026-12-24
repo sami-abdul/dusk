@@ -151,7 +151,18 @@ describe('the card of a paired machine', () => {
     expect(askOf(html)[0]).toContain('Input requested in T3');
     expect(html.slice(html.indexOf('data-linked-reply'))).toMatch(/Answer this one in T3\..*href="https:\/\/app\.t3\.codes\/threads\/studio\/colours".*Open in T3/s);
     expect(html).not.toContain('<textarea');
+    expect(html).not.toContain('data-runtime-request');
     expect(actions(html)).toEqual(['done', 'snooze', 'priority', 'hide']);
+  });
+
+  it('leaves a draft in the words of its agent, with the box to answer it', () => {
+    const body = 'The answer is ready.\n\n**Draft for Dana Reyes, email**\nThursday works.\n\nNEEDS YOU\nNeeds operator: Send it to Dana Reyes.\nDefault: wait';
+    const draft = { draftBody: 'Thursday works.', draftContact: 'Dana Reyes', draftChannel: 'email' };
+    const html = markup(linkedCard({ kind: 'outbound_draft', body }, {}, draft));
+    expect(askOf(html)[0]).toContain('Draft for Dana Reyes, email Thursday works.');
+    expect(html).not.toMatch(/data-draft-editor|data-draft-confirm/);
+    expect(html).toContain('Reply to Studio');
+    expect(markup({ ...linkedCard({ kind: 'outbound_draft', body }), metadata: draft })).toMatch(/data-draft-editor.*data-draft-confirm/s);
   });
 
   it('says that its machine is out of reach, keeps what was read, and reads on once it is back', async () => {

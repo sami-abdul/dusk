@@ -50,12 +50,25 @@ export const dispatchPayload = z.object({
 }).strict();
 export type Dispatch = z.infer<typeof dispatchPayload>;
 
+/** The forms in which services write their tokens and keys, each long enough to be no word, and a private key. */
+const TOKENS = new RegExp(String.raw`https?://\S+|-----BEGIN [A-Z ]*PRIVATE KEY-----[^]*?-----END [A-Z ]*PRIVATE KEY-----|\b(?:` + [
+  String.raw`gh[pousr]_[A-Za-z0-9]{30,}`, String.raw`github_pat_\w{22,}`, String.raw`glpat-[\w-]{20,}`, String.raw`npm_[A-Za-z0-9]{36}`,
+  String.raw`sk-(?=[\w-]*\d)[\w-]{20,}`, String.raw`[prs]k_(?:live|test)_[A-Za-z0-9]{16,}`, String.raw`xox[abposr]-[\w-]{10,}`,
+  String.raw`AIza[\w-]{35}`, String.raw`ya29\.[\w-]{20,}`, String.raw`(?:AKIA|ASIA)[A-Z0-9]{16}`, String.raw`lin_(?:api|oauth)_[A-Za-z0-9]{20,}`,
+  String.raw`plane_api_[A-Za-z0-9]{20,}`, String.raw`eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]+`,
+].join('|') + ')', 'g');
+/**
+ * What was said in a thread. Tokens and keys in it are hidden, as T3's history reader does for this computer. A link
+ * keeps what it carries, since it leads nowhere without.
+ */
+const spoken = z.string().transform((text) => text.replace(TOKENS, (found) => (found.startsWith('http') ? found : '[masked:token]')));
+
 // Pick fields at the wire boundary. Server config also contains private paths and account metadata.
 export const pending = z.object({
   id: threadId, kind: z.string().max(100), createdAt: z.string(), userOnly: z.boolean().optional(),
 });
 export const message = z.object({
-  id: threadId, text: z.string(), role: z.enum(['user', 'assistant', 'system']), updatedAt: z.string(),
+  id: threadId, text: spoken, role: z.enum(['user', 'assistant', 'system']), updatedAt: z.string(),
   createdAt: z.string().optional(), createdBy: z.string().optional(), runId: z.string().nullish(),
   streaming: z.boolean().optional(),
   // T3 lists messages with one of these from anywhere in the thread, also from before its newest part.
@@ -109,7 +122,7 @@ export type Projection = z.infer<typeof projection>;
 /** One entry of a thread: something that was said, or a tool, a note or a checkpoint between that. */
 const entry = z.object({ item: z.object({
   type: z.string(), status: z.string().nullish(), messageId: threadId.nullish(), runId: z.string().nullish(),
-  createdBy: z.string().nullish(), text: z.string().nullish(),
+  createdBy: z.string().nullish(), text: spoken.nullish(),
   startedAt: z.string().nullish(), completedAt: z.string().nullish(), updatedAt: z.string(),
 }) });
 const entries = z.array(z.unknown()).transform((items) => items.flatMap((item) => entry.safeParse(item).data?.item ?? []));

@@ -3615,12 +3615,14 @@ export async function createApp(opts?: {
 
   app.get('/api/threads/:threadId/messages', async (req, reply) => {
     const { threadId } = req.params as { threadId: string };
-    const overLink = readOverLink(threadId);
+    let overLink = readOverLink(threadId);
     if (!overLink && !isValidThreadId(threadId)) {
       return reply.code(400).send({ error: 'Invalid thread identifier' });
     }
     const msgExclusion = overLink ? 'allowed' : await checkThreadExclusionStatus(config, threadId);
-    if (msgExclusion === 'unavailable') {
+    // A read is often the first to find that the history reader stopped. The link has the same conversation, and its own check.
+    if (msgExclusion === 'unavailable' && environments.localConnected()) overLink = true;
+    else if (msgExclusion === 'unavailable') {
       return reply.code(503).send({
         error: 'Could not verify thread policy right now because T3 history is unavailable. Retry shortly.',
       });
@@ -3640,22 +3642,21 @@ export async function createApp(opts?: {
     if (beforeId !== undefined && (!beforeIso || typeof beforeId !== 'string' || !isValidMessageId(beforeId))) {
       return reply.code(400).send({ error: 'Invalid thread history cursor' });
     }
-    if (overLink) {
+    const timeline = overLink ? null : await getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId);
+    if (timeline === null && !overLink && !environments.localConnected()) {
+      // The CLI does not redact credentials. Never use its full text as a timeline fallback.
+      return reply.code(502).send({ error: 'Failed to load thread messages' });
+    }
+    reply.header('Cache-Control', 'private, no-store');
+    if (timeline === null) {
       const { messages, activeRun } = await environments.conversation(threadId)
         .page(limit, beforeIso ? { createdAt: beforeIso, id: beforeId ?? '' } : undefined);
       // Answers to a thread of this computer are kept under its own ID, whichever way the page names it.
       const own = '@' + config.t3EnvironmentId + '/';
       const stored = threadId.startsWith(own) ? threadId.slice(own.length) : threadId;
       const receipts = (store.getRecentDispatchedReplies(null, stored).get(stored) ?? []).filter((r) => r.messageId);
-      reply.header('Cache-Control', 'private, no-store');
       return { ok: true, threadId, messages: markOperatorMessages(messages, receipts), activeRun };
     }
-    const timeline = await getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId);
-    if (timeline === null) {
-      // The CLI does not redact credentials. Never use its full text as a timeline fallback.
-      return reply.code(502).send({ error: 'Failed to load thread messages' });
-    }
-    reply.header('Cache-Control', 'private, no-store');
     const receipts = store.getRecentDispatchedReplies(null, threadId).get(threadId) ?? [];
     const messages = await attributeTimelinePage(config, threadId, timeline.messages, limit, receipts);
     return {

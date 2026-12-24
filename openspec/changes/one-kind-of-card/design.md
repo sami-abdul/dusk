@@ -20,6 +20,21 @@ They part at the store. Everything after it follows from that.
 
 Rejected: a second table for what a person did to a linked ask. Every route, list, alert and rule would need a second version, which is the fault we have now. Rejected for now: the history reader's rule of several open asks per thread for linked threads. A linked thread shows the latest one, as today.
 
+## The conversation of a linked card
+
+Every card opens in the same view. The two routes that give a page the messages of a thread look at its name. `@machine/thread` is read over that machine's link. A thread of this computer is read over its link too while the history reader fails, from the first read that fails.
+
+- The newest messages come in one read. T3 also offers a longer list that leaves messages out. Dusk asks for the one without holes. What was said before comes in T3's own parts, as far back as the person goes.
+- Both ways give the same lines: the same ones left out, such as a message that was taken back, in the same order, with the same cut for a very long one and its whole text on request.
+- Both ways hide the tokens and keys in a message. Over a link Dusk knows them by the form their service gives them. That counts for the text of a card as well.
+- The last eight conversations of a machine are kept in memory, never on disk, so that going back does not start over. T3 is asked for the newest messages at most once a second, however many pages look.
+- T3 says when a thread changes, and a page that shows it reads again.
+- While the machine cannot be reached, the card keeps what it has, says so and reads on once the machine is back.
+
+A path that an agent of another machine names stays a path, with the name of the machine that has the file. On this computer the same path can be another file. The agents of this computer's own T3 name files that are here, so those show, with or without the history reader.
+
+Rejected: a copy of the conversation in Dusk's database, because it would put the words of every thread on the disk a second time.
+
 ## Same ask or new ask
 
 - A row found by the message it came from is the same ask. What the person did stays: done, snoozed, hidden, priority. It opens again only when the thread had closed it, never when the person had.

@@ -38,6 +38,37 @@ An ask of this computer SHALL stay one card while the history reader stops, come
 - **WHEN** this computer is paired, its history reader has failed for a while, and a person answers a card that the reader filed
 - **THEN** the answer goes out over the link, and a reply that was half typed before is still in the box
 
+### Requirement: The Conversation of Every Card
+A card SHALL open with the conversation of its thread and with its ask marked, whatever machine it came from. The conversation SHALL be the same whichever way Dusk reads it: the same messages, in the same order, back to the first one. It SHALL follow the thread while the card is open. The card SHALL say what it cannot reach or show.
+
+#### Scenario: Linked card is opened
+- **WHEN** a person opens a card of a paired machine
+- **THEN** it shows the conversation with the ask marked, with its tables, code and links, and it has the buttons of every other card
+
+#### Scenario: Long conversation
+- **WHEN** a person goes back through a conversation that T3 gives in many parts
+- **THEN** every message of the thread shows once and in order, up to the first one
+
+#### Scenario: Message taken back
+- **WHEN** a person takes back a message in T3 before the agent began with it
+- **THEN** the conversation does not show it
+
+#### Scenario: Agent writes while the card is open
+- **WHEN** the agent of an open card works or writes
+- **THEN** the card shows that without a reload, and what the person has typed stays
+
+#### Scenario: Machine asleep
+- **WHEN** the machine of an open card cannot be reached
+- **THEN** the card keeps the ask and the messages it has, says that this machine cannot be reached, and goes on by itself once it is back
+
+#### Scenario: Token in a message
+- **WHEN** a message holds a token or a key in the form its service gives it
+- **THEN** the card and the conversation say that a token is hidden there
+
+#### Scenario: File on another machine
+- **WHEN** an agent of another machine names a picture or a file by its path
+- **THEN** the card shows the path and the machine that has it, and no file of this computer
+
 ### Requirement: What a Person Does to a Card Stays
 Done, Snooze, Later, Hide, Priority and Undo SHALL work on every card, alone and with Select, whatever machine it came from and whether that machine can be reached. News from the machine about the same ask SHALL NOT undo them. A new ask on the thread SHALL show.
 
