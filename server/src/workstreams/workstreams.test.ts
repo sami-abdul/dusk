@@ -168,6 +168,22 @@ describe('tracker workstreams', () => {
     expect(rows[0].issues).toHaveLength(count);
   });
 
+  it('remembers the project of an issue whose row is a team, and tells no window', async () => {
+    const teams = { ...config, workspaces: [{ ...config.workspaces[1], linearTeams: ['APP'] }] };
+    const [row] = await readLinear(teams, readKey(), linearFetch);
+    expect(row.issues.map(({ issueKey, within }) => [issueKey, within?.scope, within?.entity.name, within?.parent]))
+      .toEqual([['APP-31', 'linearProjects', 'Invoices', 'Billing'], ['APP-32', undefined, undefined, undefined]]);
+    const app = Fastify();
+    registerTrackerWorkstreamsRoutes(app, {
+      config: teams, runGh: async () => noPrs(), request: linearFetch, readKey: (_file, names) => names.includes('CUSTOM_LINEAR') ? readKey() : null,
+      contexts: { assignWorkstream: vi.fn(), placeWorkstreams: rows => rows.map(one => ({ ...one, contextId: 'b', contextLabel: 'Tools' })) },
+    });
+    const { body } = await app.inject({ url: '/api/workstreams/tracker' });
+    expect(body).toContain('APP-31');
+    expect(body).not.toMatch(/within|Invoices/);
+    await app.close();
+  });
+
   it('keeps an exact repository mapping isolated from a broader organization mapping', async () => {
     const rows = await readLinear(config, readKey(), linearFetch);
     const scoped = { ...config, workspaces: [

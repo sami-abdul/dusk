@@ -107,7 +107,7 @@ export const alertSettingsPatchSchema = z
 
 /** What the person agreed to on the tidying step: the plan on its button and the T3 profile it was read under. */
 export const maintenanceConsentSchema = z
-  .object({ plan: maintenanceModelConfigSchema, profile: z.string().trim().min(1).max(200) })
+  .object({ plan: maintenanceModelConfigSchema, profile: z.string().trim().min(1).max(200), sorting: z.literal(true).optional() })
   .strict() satisfies z.ZodType<MaintenanceConsent>;
 
 /**
