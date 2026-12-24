@@ -1417,9 +1417,12 @@ export class Store {
     resolvedAt: string | null;
     resolutionNote: string | null;
     snoozedUntil: string | null;
+    /** The message of the person that closed it with their own words. */
+    said: string | null;
   }[] {
     const rows = this.db.prepare(
-      `SELECT fingerprint, thread_id, status, ask_created_at, ask_message_id, resolved_at, resolution_note, snoozed_until, updated_at
+      `SELECT fingerprint, thread_id, status, ask_created_at, ask_message_id, resolved_at, resolution_note, snoozed_until, updated_at,
+         CASE WHEN status = 'done' AND instr(metadata_json, '"closedByWords"') > 0 THEN json_extract(metadata_json, '$.closedByWords.said') END AS said
        FROM cards WHERE status IN ('done', 'hidden', 'snoozed') AND ${threadId ? 'thread_id = ?' : "COALESCE(thread_id, '') != ''"}
          AND NOT (status = 'done' AND COALESCE(resolution_note, '') IN ('settled_in_t3', 'capped_by_per_thread_limit'))
          AND (instr(metadata_json, '"t3RuntimeRequest"') = 0
@@ -1438,6 +1441,7 @@ export class Store {
       resolvedAt: text(r.resolved_at),
       resolutionNote: text(r.resolution_note),
       snoozedUntil: text(r.snoozed_until),
+      said: text(r.said),
     }));
   }
 
@@ -1452,9 +1456,9 @@ export class Store {
       if (ofThread) ofThread.push(mark);
       else marks.set(threadId, [mark]);
     };
-    for (const { threadId, status, fingerprint, askMessageId, closedAt, resolutionNote } of closed) {
+    for (const { threadId, status, fingerprint, askMessageId, closedAt, resolutionNote, said } of closed) {
       if (status === 'snoozed') continue;
-      note(threadId, { fingerprint, askMessageId, at: closedAt, open: false, thisMessageOnly: resolutionNote === 'pr_closed' });
+      note(threadId, { fingerprint, askMessageId, at: closedAt, open: false, thisMessageOnly: resolutionNote === 'pr_closed', ...(said ? { said } : {}) });
     }
     for (const card of [...this.listCards('open'), ...this.listCards('snoozed')]) {
       if (!card.threadId || !card.reopenedAt) continue;
@@ -2397,14 +2401,13 @@ export class Store {
   /**
    * The person closed or reopened these cards by hand. Their drafts go with them. What is open again keeps
    * the time: from now on only an answer or something newer from the agent closes it, so each step of a
-   * sync that closes a card looks at this time.
+   * sync that closes a card looks at this time. `since` is an earlier one, for words that turned out to leave it open.
    */
-  movedByHand(cardIds: readonly string[]): void {
+  movedByHand(cardIds: readonly string[], since = new Date().toISOString()): void {
     this.moveDraftsWithCards(cardIds);
-    const now = new Date().toISOString();
-    const note = this.db.prepare("UPDATE cards SET reopened_at = ? WHERE id = ? AND status IN ('open', 'snoozed')");
+    const note = this.db.prepare("UPDATE cards SET reopened_at = MAX(COALESCE(reopened_at, ''), ?) WHERE id = ? AND status IN ('open', 'snoozed')");
     for (const id of cardIds) {
-      const draftId = note.run(now, id).changes ? this.getCardById(id)!.metadata.draftId : null;
+      const draftId = note.run(since, id).changes ? this.getCardById(id)!.metadata.draftId : null;
       // A sync that is reading now does not know of it yet.
       if (typeof draftId === 'string') this.holdDraft(draftId, SYNC_READS_MS);
     }

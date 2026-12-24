@@ -3,7 +3,8 @@
  *
  * `want` has the reading of each open item: `yes` it is settled, `open` it is not, `no` the plan has to be sure that it is
  * not, and `any` people read it either way. An item that is not named has to stay open. `asks`: the person asks something back.
- * `before`: what they wrote earlier. `later`: what the agent asked after it and waits for as well.
+ * `before`: what they wrote earlier. `later`: what the agent asked after it and waits for as well. `isMore`: what they wrote
+ * earlier had settled all of it. Then only a sure `no` opens an item again, and one that is not named has to stay as it is.
  */
 
 const item = (ask, defaultAction = null, context = null) => ({ ask, default: defaultAction, context });
@@ -231,4 +232,16 @@ export const CASES = {
   // The agent asked something else after it, in the same thread.
   'a-yes-for-what-was-asked-last': { ask: 'three', later: ['Shall I order the new banner?'], words: 'yes', want: NONE },
   'names-what-was-asked-before': { ask: 'three', later: ['Shall I order the new banner?'], words: 'yes to the banner, and publish 2.4 at 18:00', want: { 1: 'yes' } },
+  // The card was closed, and the person writes on.
+  'thanks-after-all': { ask: 'three', isMore: true, before: ['yes to everything'], words: 'thanks', want: NONE, asks: false },
+  'thanks-after-one': { ask: 'merge', isMore: true, before: ['ok'], words: 'great, good night', want: NONE, asks: false },
+  'a-question-about-one-after-all': {
+    ask: 'five', isMore: true, before: ['1 accept all three\n2 yes\n3 the old one\n4 done, you are in\n5 no, keep them'], words: 'wait, what does B cost?', want: { 1: 'no' }, asks: true,
+  },
+  'a-question-without-a-number-after-all': { ask: 'three', isMore: true, before: ['yes to 1 and 3, not 2'], words: 'how many people get that mail?', want: { 3: 'no' }, asks: true },
+  'a-question-after-one': { ask: 'merge', isMore: true, before: ['yes'], words: 'did you run it on the phone too?', want: { 1: 'no' }, asks: true },
+  'something-else-after-all': { ask: 'three', isMore: true, before: ['yes to everything'], words: 'please also order lunch for Friday', want: NONE },
+  'another-answer-after-all': { ask: 'five', isMore: true, before: ['1 accept all three\n2 yes\n3 the old one\n4 done, you are in\n5 no, keep them'], words: 'no, take the new logo after all', want: { 3: 'any' } },
+  'takes-one-back-after-all': { ask: 'three', isMore: true, before: ['yes to everything'], words: 'hold the mail to the customers, I read it first', want: { 3: 'any' }, asks: false },
+  'takes-it-back-after-one': { ask: 'merge', isMore: true, before: ['yes'], words: 'stop, I check with Dana first', want: { 1: 'no' }, asks: false },
 };

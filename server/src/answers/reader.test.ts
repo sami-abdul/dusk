@@ -131,6 +131,66 @@ it('takes back what a message settled that never got to the agent, and counts it
   expect(asked).toHaveLength(1);
 });
 
+it('opens a card that two messages had closed when the agent never gets the first of them', async () => {
+  const { answers, says, file, now, folded, store } = reader();
+  const cards = [file('ask-1'), file('ask-2', { threadId: 'thread-2' })];
+  for (const card of cards) {
+    const [first, second] = [wrote('accept all of them'), wrote('send it, and I am signed in')];
+    answers.look(card, [first]);
+    says({ 1: 'accept all of them' });
+    await soon(() => expect(folded(card)).toHaveLength(1));
+    if (card === cards[0]) {
+      answers.look(card, [first, second]);
+      says({ 2: 'send it', 3: 'I am signed in' });
+      await soon(() => expect(now(card).status).toBe('done'));
+    } else {
+      store.updateCardStatus(card.id, 'done', { resolutionNote: 'marked_done_in_inbox' });
+    }
+    answers.gone(card.threadId!, first.messageId);
+  }
+  expect(now(cards[0])).toMatchObject({ status: 'open', resolutionNote: null });
+  expect(now(cards[0]).metadata.closedByWords).toBeUndefined();
+  expect(folded(cards[0])).toEqual(['send it', 'I am signed in']);
+  // The person closed this one by hand, whatever became of what they had written.
+  expect(now(cards[1])).toMatchObject({ status: 'done', resolutionNote: 'marked_done_in_inbox' });
+});
+
+it('leaves a card closed that the person closed by hand before the rules came to their words', async () => {
+  const { answers, says, heard, file, now, store } = reader({ waitMs: 20 });
+  const card = file('ask-1');
+  const at = new Date().toISOString();
+  const close = vi.fn();
+  const words = answers.begin(card, 'one moment', at, { closes: true, close });
+  words.sent('words-1', at);
+  store.updateCardStatus(card.id, 'done', { resolutionNote: 'marked_done_in_inbox', resolvedAt: new Date(Date.now() + 1).toISOString() });
+  await soon(() => expect(close).toHaveBeenCalled());
+  says({});
+  await soon(() => expect(heard).toHaveLength(2));
+  expect(now(card)).toMatchObject({ status: 'done', resolutionNote: 'marked_done_in_inbox' });
+});
+
+it('tells the plan what had closed a card when the person writes on, also after a start', async () => {
+  const { answers, asked, says, file, now, store } = reader();
+  const card = file('ask-1');
+  const first = wrote('all of it');
+  answers.look(card, [first]);
+  says({ 1: 'all of it', 2: 'all of it' });
+  await soon(() => expect(Object.keys((now(card).metadata.answeredDecisions as StoredAnsweredDecisionsState).items)).toHaveLength(2));
+  answers.look(card, [first, wrote('and I am signed in now')]);
+  expect(asked[1].question).toMatchObject({ before: ['all of it'], isMore: false });
+  says({ 3: 'I am signed in' });
+  await soon(() => expect(now(card).status).toBe('done'));
+
+  const [rule, at] = [{ closes: false, close: () => {} }, new Date(Date.now() + 5).toISOString()];
+  answers.begin(now(card), 'what does B cost?', at, rule);
+  expect(asked[2].question).toMatchObject({ before: ['all of it', 'and I am signed in now'], isMore: true });
+  const reads = plan();
+  const later = new AnswerReader({ store, canRead: () => true, read: reads.readAnswer, isBusy: () => false, answered: () => {}, changed: () => {} });
+  open.push(later);
+  later.begin(now(card), 'what does B cost?', at, rule);
+  expect(reads.asked[0].question).toMatchObject({ before: ['all of it', 'I am signed in', 'and I am signed in now'], isMore: true, items: [{ number: 1 }, { number: 2 }, { number: 3 }] });
+});
+
 it('tells the plan what the agent asked after it, for words that were typed in T3', () => {
   const { answers, asked, file, store } = reader();
   const [older, newer] = [file('ask-1'), file('ask-2', { askCreatedAt: '2026-12-01T09:05:00.000Z', items: [], summary: 'Order the banner?', kind: 'decision' })];

@@ -234,13 +234,13 @@ describe('The person goes on while their words are read, or after they closed th
 describe('A card of a linked computer', () => {
   const ASKS = ['The contract is ready.', '', 'NEEDS YOU', 'Needs operator: 1. Accept A, B and C 2. Send it to Dana Reyes? 3. Sign in to the shop once',
     'Default: 1. none 2. I keep it 3. none'].join('\n');
-  async function studio() {
-    const t3 = await fakeT3('studio', '', ASKS);
+  async function studio(asks = ASKS, count = 3) {
+    const t3 = await fakeT3('studio', '', asks);
     const reads = plan();
     const inbox = await startInbox(t3, { readAnswer: reads.readAnswer });
     const card = await vi.waitFor(() => {
       const found = inbox.store.getCardByAsk('@studio/thread-1', t3.askId);
-      expect(found?.items).toHaveLength(3);
+      expect(found?.items).toHaveLength(count);
       return found!;
     }, { timeout: 5000 });
     return { t3, inbox, reads, ...about(inbox, card.id) };
@@ -268,6 +268,42 @@ describe('A card of a linked computer', () => {
     expect((await undo()).json()).toMatchObject({ restoredCount: 1 });
     await inbox.shows('Send it to Dana Reyes?');
     expect(answered()).toEqual([[1, 'words', 'accept on all']]);
+  });
+
+  it('opens it again, on the link too, for a question back after the words that closed it', async () => {
+    const { t3, inbox, reads, reply, now, answered } = await studio();
+    await reply('all of it, I am signed in too', { markDone: false });
+    reads.says({ 1: 'all of it', 2: 'all of it', 3: 'I am signed in too' });
+    await soon(() => expect(now().status).toBe('done'));
+    await inbox.shows();
+    await reply('wait, what does B cost?');
+    const { question, answer } = reads.asked.at(-1)!;
+    answer({ asksBack: true, items: question.items.map(({ number }) => ({ number, settled: number === 1 ? 'no' : 'unsure', words: '' })) });
+    await soon(() => expect(now().status).toBe('open'));
+    await inbox.shows('Accept A, B and C');
+    expect(answered().map(([number]) => number)).toEqual([2, 3]);
+    // T3 shows both messages by now, and neither answers it.
+    t3.agent('One moment.');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(now().status).toBe('open');
+    expect(await reply('fine, accept on all')).toMatchObject({ status: 200 });
+    reads.says({ 1: 'accept on all' });
+    await soon(() => expect(now().status).toBe('done'));
+    await inbox.shows();
+  });
+
+  it('opens one with a single item again when the plan is sure that nothing was settled', async () => {
+    const { t3, inbox, reads, reply, now } = await studio('Done.\n\nNEEDS YOU\nNeeds operator: Merge the branch?\nDefault: I leave it open', 1);
+    await inbox.shows('Merge the branch?');
+    expect(await reply('I look at it tonight')).toMatchObject({ status: 200, keptOpen: false });
+    expect(now().status).toBe('done');
+    await inbox.shows();
+    reads.says({});
+    await soon(() => expect(now().status).toBe('open'));
+    await inbox.shows('Merge the branch?');
+    t3.agent('Fine.');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(now().status).toBe('open');
   });
 
   it('reads an answer that T3 had when the connection broke', async () => {

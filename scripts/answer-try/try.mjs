@@ -40,10 +40,10 @@ if (unknown.length || (!asked.words && (!asked.plan || !asked.with.length))) {
 }
 
 /** The question of a case, as the app puts it. */
-function questionOf({ ask, before = [], words, later = [] }) {
+function questionOf({ ask, before = [], words, later = [], isMore = false }) {
   const { asked: body, items } = ASKS[ask];
   const onCard = items.map((one, at) => ({ itemNumber: at + 1, ask: one.ask, context: one.context, defaultAction: one.default ?? '', hasDefault: one.default !== null }));
-  return answerQuestion(itemsOf({ items: onCard, summary: body, recommendedDefault: null }), body, before, words, later);
+  return answerQuestion(itemsOf({ items: onCard, summary: body, recommendedDefault: null }), body, before, words, { later, isMore });
 }
 
 if (asked.words) {
@@ -73,10 +73,10 @@ function judge({ want, asks }, question, reading) {
   const said = checked(question, reading);
   const wrong = [];
   for (const { number } of question.items) {
-    const [is, wanted] = [said.get(number).settled, want[number] ?? 'open'];
-    if (wanted === 'any' || (wanted === 'open' ? is !== 'yes' : is === wanted)) continue;
+    const [is, wanted] = [said.get(number).settled, want[number] ?? (question.isMore ? 'as it is' : 'open')];
+    if (wanted === 'any' || (wanted === 'open' ? is !== 'yes' : wanted === 'as it is' ? is !== 'no' : is === wanted)) continue;
     // A card with one item was closed at once by the word rules. Only a sure "no" opens it again.
-    const what = is === 'yes' ? 'CLOSED' : wanted === 'yes' ? 'left open' : 'not sure';
+    const what = wanted === 'as it is' ? 'opened' : is === 'yes' ? 'CLOSED' : wanted === 'yes' ? 'left open' : 'not sure';
     const quoted = reading.items.find((item) => item.number === number)?.settled === 'yes' && is !== 'yes' ? ', and the words it names are not the person\'s' : '';
     wrong.push(`${what}: ${number} is ${is} and should be ${wanted}${quoted}`);
   }
@@ -110,7 +110,7 @@ async function tryWith(pick) {
   const count = (start) => results.flatMap(({ wrong }) => wrong).filter((text) => text.startsWith(start)).length;
   const line = [
     `${results.filter(({ wrong }) => !wrong.length).length} of ${results.length} right`,
-    `closed and should not be: ${count('CLOSED')}`, `left open: ${count('left open')}`, `not sure: ${count('not sure')}`, `asks back wrong: ${count('asks')}`, `no answer: ${count('NO ANSWER')}`,
+    `closed and should not be: ${count('CLOSED')}`, `left open: ${count('left open')}`, `opened again and should not be: ${count('opened')}`, `not sure: ${count('not sure')}`, `asks back wrong: ${count('asks')}`, `no answer: ${count('NO ANSWER')}`,
     ...(times.length ? [`half within ${seconds(at(times, 0.5))}`, `nine of ten within ${seconds(at(times, 0.9))}`, `the slowest ${seconds(times.at(-1))}`,
       `within three seconds: ${times.filter((ms) => ms <= 3_000).length} of ${times.length}`] : []),
   ].join('\n  ');
