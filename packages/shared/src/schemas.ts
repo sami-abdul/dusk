@@ -10,8 +10,9 @@ import { commsPersonSchema } from './contracts/comms.schema.js';
 import { contextVisibilityStateSchema } from './contracts/contexts.schema.js';
 import { alertRefusalSchema, alertSettingsSchema } from './contracts/onboarding.schema.js';
 import { workstreamsUpdatedEventSchema } from './contracts/workstreams.schema.js';
+import type { StateChanges } from './state-changes.js';
 import {
-  HOST_CAPABILITY_NAMES,
+  HOST_CAPABILITY_NAMES, REPLY_MAX_CHARS,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState,
   type AutomationTaskConfig, type CommsItem, type CommsMessage, type DashboardSnapshot, type HealthCheck,
   type HealthResponse, type HostCapabilities, type InboxCard, type LiveEventMap, type LiveEventName,
@@ -231,6 +232,7 @@ export const commsItemSchema = z.object({
   sourceMessageId: nullableText.optional(),
   lastInboundAt: nullableText.optional(),
   lastActivityAt: nullableText.optional(),
+  keyAt: z.string().optional(),
   waitReason: z.enum([
     'operator_replied', 'automated', 'acknowledged', 'call', 'unparsed',
     'archive_backfill', 'bridge_stub', 'handled_by_team', 'resolved_by_reconciler',
@@ -426,9 +428,22 @@ export const timelineUpdatedEventSchema = z.object({
   updatedAt: z.string(),
 }) satisfies z.ZodType<TimelineUpdatedEvent>;
 
+export const stateChangesSchema = z.object({
+  from: z.string(),
+  to: z.string(),
+  fields: z.record(z.string(), z.unknown()).optional(),
+  gone: z.array(z.string()).optional(),
+  lists: z.record(z.string(), z.object({
+    put: z.array(z.tuple([z.number(), z.unknown()])),
+    gone: z.array(z.string()).optional(),
+    order: z.array(z.string()).optional(),
+  })).optional(),
+}) satisfies z.ZodType<StateChanges>;
+
 /** One schema per server-sent event on `GET /api/events`. */
 export const liveEventSchemas = {
   snapshot: dashboardSnapshotSchema,
+  changes: stateChangesSchema,
   timeline_updated: timelineUpdatedEventSchema,
   workstreams_updated: workstreamsUpdatedEventSchema,
   catalog: z.object({ providers: z.array(z.unknown()) }),
@@ -479,7 +494,7 @@ export type CardExpectations = z.output<typeof cardExpectations>;
 
 /** `POST /api/cards/:id/reply`. */
 export const cardReplyRequestSchema = z.object({
-  message: z.string().max(8000).trim().min(1),
+  message: z.string().max(REPLY_MAX_CHARS).trim().min(1),
   clientRequestId: z.string().trim().min(1).max(200).optional(),
   markDone: z.boolean().optional().default(true),
   confirmSent: z.boolean().optional().default(false),
@@ -542,6 +557,8 @@ export const cardDecideRequestSchema = z.object({
 
 /** `POST /api/cards/:id/take-default`. The body is optional. */
 export const takeDefaultRequestSchema = z.object({
+  /** The person looked in the thread and did not find an earlier try. */
+  confirmNotDelivered: z.boolean().optional(),
   expectedAskMessageId: askMessageId.optional(),
   expectedItems: z
     .array(
@@ -562,6 +579,7 @@ export const takeDefaultRequestSchema = z.object({
 export const cardStatusRequestSchema = cardExpectations.extend({
   status: cardStatus,
   expectedResolutionNote: z.string().nullable().optional(),
+  expectedSnoozedUntil: z.string().max(128).nullable().optional(),
   snoozedUntil: z.string().datetime().nullable().optional(),
   note: z.string().max(1000).nullable().optional(),
   rememberRule: z

@@ -1,7 +1,8 @@
 import { pr11Api } from './pr11-api';
 import { NoAnswerError, reach } from './reach';
-import type { DecisionSelection, HealthResponse } from '@dusk/shared';
+import type { DecisionSelection, HealthResponse, ReplyFailure } from '@dusk/shared';
 import { BRAND, LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
+import { namesState, newestState, noteState, withWholeState } from './known-state';
 import type { ActiveRunInfo, CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
 
 let unauthorizedHandler: (() => void) | null = null;
@@ -21,6 +22,8 @@ export class ApiError extends Error {
    * Nothing was sent. Repeating the request with `sendAnyway: laterActivity.messageId` sends it.
    */
   laterActivity?: DraftLaterActivity;
+  /** What the server says of a reply or a decision that did not go through. Missing when the answer was not its own. */
+  outcome?: Omit<ReplyFailure, 'error'>;
   constructor(
     message: string,
     readonly status: number,
@@ -251,16 +254,53 @@ export function assertStartThreadResult<
   return data as T & { ok: true; threadId: string };
 }
 
-export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
+/** What to tell a person whose reply failed. Without an answer it may be through, and the same request is taken once. */
+export function replyFailure(error: unknown): ReplyFailure {
+  if (error instanceof ApiError && error.outcome) return { error: error.message, ...error.outcome };
+  const why = error instanceof NoAnswerError ? error.message : 'The connection broke before an answer came.';
+  return { error: why, repeat: true, mayHaveArrived: true };
+}
+
+/** The same answer, which calls `onPart` for each part of it that comes. */
+function inParts(res: Response, onPart: () => void): Response {
+  if (!res.body) return res;
+  const parts = new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
+    transform(part, on) {
+      onPart();
+      on.enqueue(part);
+    },
+  });
+  return new Response(res.body.pipeThrough(parts), res);
+}
+
+/** What a good answer holds, for a page that asked with the state `known`. A state in it comes out whole. */
+export async function readAnswer<T>(res: Response, known: DashboardSnapshot | null): Promise<T> {
+  let answer: unknown;
+  try {
+    answer = withWholeState(await res.json(), known);
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    throw new ApiError('Incomplete or malformed response from server', res.status, false, false);
+  }
+  const state = (answer as { snapshot?: unknown } | null)?.snapshot ?? answer;
+  if (isValidDashboardSnapshot(state)) noteState(state);
+  return answer as T;
+}
+
+/** `onPart` is called when the server answers and for each part of the answer that comes. */
+export async function apiFetch<T>(url: string, init?: RequestInit, onPart?: () => void): Promise<T> {
+  const known = newestState();
   const res = await reach(url, {
     credentials: 'same-origin',
     ...init,
     headers: {
       // A request that says it carries JSON and brings no body is refused by the server.
       ...(typeof init?.body === 'string' ? { 'Content-Type': 'application/json' } : {}),
+      ...namesState(known),
       ...(init?.headers ?? {}),
     },
   });
+  onPart?.();
   const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
   if (!res.ok) {
     if (res.status === 401 && !url.startsWith('/api/auth/session')) {
@@ -273,6 +313,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
     let retryable = true;
     let messageId: string | undefined;
     let laterActivity: DraftLaterActivity | undefined;
+    let outcome: ApiError['outcome'];
     if (contentType.includes('application/json')) {
       try {
         const err = (await res.json()) as {
@@ -283,7 +324,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
           messageId?: string;
           code?: string;
           laterActivity?: unknown;
-        };
+        } & Partial<ReplyFailure>;
         if (err && typeof err === 'object' && typeof err.error === 'string' && err.error.trim()) {
           msg = err.error;
           isServerJsonError = res.status !== 504;
@@ -291,6 +332,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
           uncertainConfirmation = err.uncertainConfirmation === true;
           if (err.retryable === false) retryable = false;
           if (typeof err.messageId === 'string' && err.messageId) messageId = err.messageId;
+          outcome = { repeat: err.repeat === true, mayHaveArrived: err.mayHaveArrived === true };
           if (err.code === LATER_ACTIVITY_CODE) {
             laterActivity = readDraftLaterActivity(err.laterActivity) ?? undefined;
           }
@@ -301,13 +343,10 @@ export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
     }
     const error = new ApiError(msg, res.status, isServerJsonError, dispatchFailedBeforeDelivery, uncertainConfirmation, messageId, retryable);
     if (laterActivity) error.laterActivity = laterActivity;
+    error.outcome = outcome;
     throw error;
   }
-  try {
-    return (await res.json()) as T;
-  } catch {
-    throw new ApiError('Incomplete or malformed response from server', res.status, false, false);
-  }
+  return readAnswer(onPart ? inParts(res, onPart) : res, known);
 }
 
 export type { DecisionChoice, DecisionSelection } from '@dusk/shared';
@@ -387,8 +426,8 @@ export const api = {
     }),
   /** Answers without a sign-in, so the page can ask it why everything else is refused. */
   getHealth: (signal?: AbortSignal) => apiFetch<HealthResponse>('/api/health', { signal }),
-  getSnapshot: (signal?: AbortSignal) =>
-    apiFetch<DashboardSnapshot>('/api/snapshot', signal ? { signal } : undefined).then(
+  getSnapshot: (signal?: AbortSignal, onPart?: () => void) =>
+    apiFetch<DashboardSnapshot>('/api/snapshot', signal ? { signal } : undefined, onPart).then(
       assertSnapshotResult
     ),
   /** With `everything`, T3's threads are read again even where T3 says nothing changed. */
@@ -504,6 +543,8 @@ export const api = {
       expectedStatus?: CardStatus;
       expectedUpdatedAt?: string | null;
       expectedAskMessageId?: string | null;
+      expectedResolutionNote?: string | null;
+      expectedSnoozedUntil?: string | null;
       rememberRule?: {
         matchField: 'thread_id' | 'source' | 'sender' | 'keyword' | 'kind';
         matchValue: string;

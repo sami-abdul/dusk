@@ -5,7 +5,8 @@
  *   pnpm build && node scripts/measure-speed.mjs
  *
  * Options:
- *   --reader <file>     also read T3's history with this `t3-history`, as a host with the kit does
+ *   --reader <file>     also read T3's history with this `t3-history`, as a host with the kit does, or
+ *                       with the test rig's small one: --reader own
  *   --root <folder>     measure another build, such as an older one, instead of this checkout
  *   --template <file>   an empty history database made by a real T3, to measure on its own tables
  *   --seconds <n>       how long each quiet or busy stretch is measured (60)
@@ -13,6 +14,7 @@
  *   --serve             measure nothing: keep the made-up inbox running, to look at it in a browser
  *   --day-passes <n>    how many passes stand in for a day of use (400)
  *   --profile <folder>  write a processor profile of each stretch there
+ *   --node <flags>      start the server with these flags of Node.js, such as --max-old-space-size=512
  *   --out <file>        write the numbers as JSON
  *
  * Processor time is read from Linux's /proc and counts the programs the server starts. 100% is one
@@ -37,12 +39,14 @@ const { values: options } = parseArgs({
     reader: { type: 'string' }, root: { type: 'string', default: REPO_ROOT }, template: { type: 'string' },
     seconds: { type: 'string', default: '60' }, only: { type: 'string', default: 'idle,busy,page,day' },
     'day-passes': { type: 'string', default: '400' }, profile: { type: 'string' }, out: { type: 'string' },
-    serve: { type: 'boolean', default: false },
+    serve: { type: 'boolean', default: false }, node: { type: 'string', default: '' },
   },
 });
 const SECONDS = Number(options.seconds);
 /** A page that connects gets one full read of T3 first. That is measured as a sync, not as a stretch. */
 const SETTLE_MS = 15_000;
+/** The phone's address in the made-up tailnet. Dusk compresses what it sends there. */
+const PHONE = '100.64.0.2';
 const STRETCHES = new Set(options.only.split(','));
 const root = path.resolve(options.root);
 const results = {};
@@ -70,7 +74,8 @@ function residentBytes(pid) {
 
 /** Starts the server under test and waits until it listens. `cleanups` ends it, from its first moment on. */
 async function startServer(settingsFile, home, line, cleanups) {
-  const child = spawn(process.execPath, [path.join(import.meta.dirname, 'lib', 'large-inbox-server.mjs'), settingsFile], {
+  const flags = options.node.split(' ').filter(Boolean);
+  const child = spawn(process.execPath, [...flags, path.join(import.meta.dirname, 'lib', 'large-inbox-server.mjs'), settingsFile], {
     env: { HOME: home, PATH: path.join(home, 'bin'), COMMAND_INBOX_CONFIG: path.join(home, 'none.json'), TZ: 'UTC' },
     // After a kill of this script it still writes to its folder for a moment, so it holds the line too.
     stdio: ['ignore', 'pipe', 'pipe', 'ipc', line], cwd: home,
@@ -120,7 +125,7 @@ async function startServer(settingsFile, home, line, cleanups) {
 function listen(baseUrl, { stall = false } = {}) {
   const seen = { events: {}, bytes: {}, largest: {}, total: 0 };
   let rest = '';
-  const request = http.get(`${baseUrl}/api/events`, { headers: { Accept: 'text/event-stream' } });
+  const request = http.get(`${baseUrl}/api/events?changes=1`, { headers: { Accept: 'text/event-stream' } });
   request.on('error', () => {});
   request.on('response', (response) => {
     if (stall) return response.pause();
@@ -173,6 +178,15 @@ async function run(dir, line, cleanups, stopped) {
   cleanups.push(async () => standIn.stop());
   fs.writeFileSync(path.join(data, 'environment-id'), MACHINE_ID);
   fs.writeFileSync(path.join(data, 'server-runtime.json'), JSON.stringify({ port: standIn.port }));
+  let reader = options.reader ? path.resolve(options.reader) : path.join(home, 'no-reader');
+  if (options.reader === 'own') {
+    reader = path.join(home, 'bin', 't3-history');
+    const program = path.join(REPO_ROOT, 'scripts', 't3-rig', 'machine', 't3-history.mjs');
+    fs.writeFileSync(reader, `#!/bin/sh\nexec '${process.execPath}' --disable-warning=ExperimentalWarning '${program}' "$@"\n`, { mode: 0o755 });
+  }
+  const device = (ID, address) => ({ ID, UserID: 1, TailscaleIPs: [address], Online: true });
+  const tailnet = JSON.stringify({ Self: device('laptop', '100.64.0.1'), Peer: { phone: device('phone', PHONE) }, User: { 1: { LoginName: 'dana@team.example' } } });
+  fs.writeFileSync(path.join(home, 'bin', 'tailscale'), `#!/bin/sh\nprintf %s '${tailnet}'\n`, { mode: 0o755 });
   if (options.reader) {
     writeHistoryDatabase(history, inbox, now, LARGE, options.template ?? null);
     note('history database, MB', mb(fs.statSync(history).size));
@@ -201,7 +215,7 @@ async function run(dir, line, cleanups, stopped) {
     root, dbPath, uploadsDir: path.join(dir, 'uploads'),
     config: {
       port, host: '127.0.0.1', tailscaleUrl: baseUrl, apiToken: null, t3EnvironmentId: MACHINE_ID, t3DataDir: data,
-      t3HistoryBin: options.reader ? path.resolve(options.reader) : path.join(home, 'no-reader'), t3CliBin: path.join(home, 'no-t3'),
+      t3HistoryBin: reader, t3CliBin: path.join(home, 'no-t3'),
       t3WatchEntry: path.join(home, 'no-watch.js'), wattsonDir: path.join(dir, 'kit'), vaultDir: path.join(dir, 'vault'),
       linearEnvFile: path.join(home, 'no-linear.env'), planeEnvFile: path.join(home, 'no-plane.env'), operatorNames: ['Operator'],
       operatorEmail: 'operator@team.example', excludeThreadTitlePatterns: [], prReviewerRules: [], mediaRoots: [path.join(dir, 'uploads')],
@@ -311,7 +325,8 @@ async function run(dir, line, cleanups, stopped) {
   note('memory at the end, MB', { now: mb(residentBytes(server.pid).now), peak: mb(residentBytes(server.pid).peak) });
 }
 
-const REPLY_BOX = '[data-composer-input] textarea';
+/** Where a person answers a card, and one that came over the link to a machine, whose answer goes out after a second look. */
+const REPLY_BOX = '[data-composer-input] textarea, article label > textarea';
 
 /**
  * Counts what a person feels: the time from each press until the frame that answers it, including
@@ -371,9 +386,11 @@ async function measurePage(baseUrl, work, server, cleanups) {
     await open('laptop again');
     await open('phone over a slow link', async () => {
       await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+      await cdp.send('Network.setExtraHTTPHeaders', { headers: { 'X-Forwarded-For': PHONE } });
       await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 60, downloadThroughput: 1_250_000, uploadThroughput: 625_000 });
       await cdp.send('Emulation.setCPUThrottlingRate', { rate: 3 });
     });
+    await cdp.send('Network.setExtraHTTPHeaders', { headers: {} });
     await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
     await cdp.setViewport({ width: 1440, height: 900 });
@@ -421,9 +438,12 @@ async function measurePage(baseUrl, work, server, cleanups) {
       note(`typing ${letters.length} letters, ${when}`, { lost: letters.length - typed.length, 'middle letter ms': typing.middle, 'slowest letter ms': typing.slowest, 'longest task ms': typing.longest });
       // The reply is sent: the box empties and the thread shows the words at once, the card closes when T3 has them.
       const open = await js(`document.querySelectorAll('[data-queue-row]').length`);
+      const twice = !(await js(`Boolean(document.querySelector('[data-composer-input]'))`));
+      if (twice) await cdp.clickText('Review reply');
       const sentAt = await js('performance.now()');
-      await cdp.press('Enter');
-      await cdp.waitFor(`document.querySelector('${REPLY_BOX}')?.value === ''`, 'the reply to leave the box', 20_000);
+      if (twice) await cdp.clickText('Confirm and send');
+      else await cdp.press('Enter');
+      await cdp.waitFor(`!document.querySelector('${REPLY_BOX}')?.value`, 'the reply to leave the box', 20_000);
       const left = await js('performance.now()');
       await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length < ${open}`, 'the answered card to close', 60_000);
       const closed = await js('performance.now()');
@@ -437,16 +457,19 @@ async function measurePage(baseUrl, work, server, cleanups) {
     await busy;
     const metrics = async () => Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map((m) => [m.name, m.value]));
     await cdp.send('Performance.enable');
-    const quietBefore = await metrics();
-    await sleep(20_000);
-    const quietAfter = await metrics();
-    note('page left open, T3 quiet', { 'core %': round(((quietAfter.TaskDuration - quietBefore.TaskDuration) / 20) * 100), 'memory MB': mb(quietAfter.JSHeapUsedSize) });
-    const running = work(20);
-    const busyBefore = await metrics();
-    await sleep(18_000);
-    const busyAfter = await metrics();
-    note('page left open, agents at work', { 'core %': round(((busyAfter.TaskDuration - busyBefore.TaskDuration) / 18) * 100), 'memory MB': mb(busyAfter.JSHeapUsedSize) });
-    await running;
+    // A card is open, so the server keeps up with its conversation too.
+    const leftOpen = async (when, during) => {
+      const [before, serverBefore, started] = [await metrics(), processorSeconds(server.pid), performance.now()];
+      await during();
+      const [after, serverAfter, seconds] = [await metrics(), processorSeconds(server.pid), (performance.now() - started) / 1000];
+      const share = (from, to) => round(((to - from) / seconds) * 100);
+      note(`page left open, ${when}`, {
+        'core %': share(before.TaskDuration, after.TaskDuration), 'memory MB': mb(after.JSHeapUsedSize),
+        'server %': share(serverBefore.own, serverAfter.own), 'programs %': share(serverBefore.started, serverAfter.started),
+      });
+    };
+    await leftOpen('T3 quiet', () => sleep(20_000));
+    await leftOpen('agents at work', () => work(30));
     note('page errors', browser.pageErrors.length);
   } finally {
     await close();
@@ -457,6 +480,7 @@ async function measurePage(baseUrl, work, server, cleanups) {
 async function measureDay(baseUrl, server, standIn, work) {
   const passes = Number(options['day-passes']);
   const samples = [];
+  const before = processorSeconds(server.pid);
   const stuck = listen(baseUrl, { stall: true });
   for (let i = 0; i < 20; i++) {
     const page = listen(baseUrl);
@@ -470,8 +494,9 @@ async function measureDay(baseUrl, server, standIn, work) {
     samples.push(mb(residentBytes(server.pid).now));
   }
   stuck.close();
+  const after = processorSeconds(server.pid);
   const { heapUsed, external, arrayBuffers } = await server.ask('memory', { collect: true });
-  note('a day of use, memory MB', { samples, peak: mb(residentBytes(server.pid).peak), 'in use': mb(heapUsed), 'outside the heap': mb(external + arrayBuffers) });
+  note('a day of use, memory MB', { samples, peak: mb(residentBytes(server.pid).peak), 'in use': mb(heapUsed), 'outside the heap': mb(external + arrayBuffers), 'server s': round(after.own - before.own) });
 }
 
 await main();

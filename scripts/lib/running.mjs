@@ -4,10 +4,10 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
-import { APP } from './product.mjs';
+import { APP, command } from './product.mjs';
 import { run, tail } from './shell.mjs';
 import { Stop } from './talk.mjs';
-import { isAlive, readJson, writeWhole } from './versions.mjs';
+import { isAlive, places, readJson, writeWhole } from './versions.mjs';
 
 // The same names as in keep-running.sh, so tests can put stand-ins in place of the real programs.
 export const MAC = (process.env.KEEP_RUNNING_OS ?? os.type()) === 'Darwin';
@@ -138,6 +138,53 @@ export const readNote = (p) => {
   return note && Number.isInteger(note.pid) && isAlive(note.pid) ? note : null;
 };
 
+/**
+ * The folder of another copy that runs on this computer at a port, or null. A copy from before the note stays
+ * unnamed, and so does one that was started as `node server/dist/start.js`, whose command names no folder.
+ */
+async function copyAt(port, root) {
+  // Without `ww` a Mac cuts long lines off.
+  const lines = (await run('ps', ['-axww', '-o', 'args=']).catch(() => '')).split('\n');
+  const folders = new Set(lines.filter((line) => /\/server\/dist\/(start|index)\.js/.test(line)).flatMap(foldersOf));
+  const portOf = (folder) => {
+    // Null for a note that is not there, and for an address no URL can hold. A URL leaves out port 80.
+    const url = URL.parse(readNote(places(folder))?.url ?? '');
+    return url && Number(url.port || 80);
+  };
+  // Compared on the disk, because a Mac opens `~/Dusk` as `~/dusk` too, and both names stay as they were typed.
+  const isOther = (folder) => {
+    try {
+      const [at, own] = [folder, root].map((one) => fs.statSync(one));
+      return at.dev !== own.dev || at.ino !== own.ino;
+    } catch {
+      // The folder of another person on this computer, whose note nobody else can read either.
+      return false;
+    }
+  };
+  return [...folders].find((folder) => folder && isOther(folder) && portOf(folder) === port) ?? null;
+}
+
+/** How a person stops the copy in another folder. */
+function howToStop(folder) {
+  const inTerminal = 'press Ctrl+C in the terminal the other one runs in.';
+  const parent = readNote(places(folder))?.parent;
+  const isInTerminal = Boolean(parent && isAlive(parent));
+  const [service] = servicesOf(folder);
+  // Without a parent it can also run under something this does not know, such as a service of the whole system.
+  if (!service) return isInTerminal ? inTerminal : 'stop the other one, with Ctrl+C in its terminal or in the program that started it.';
+  // It can have a login service and run in a terminal all the same. The service goes first, or it would take over.
+  const then = isInTerminal ? `\nThen ${inTerminal}` : '';
+  // `keep-running.sh` leaves a service alone that it did not write.
+  if (!service.ours) return `stop the login service ${service.name}, which someone made by hand. Its file is\n  ${service.file}${then}`;
+  return `run: ${command(folder, `keep-running.sh uninstall${service.name === NAME ? '' : ` --name ${service.name}`}`)}${then}`;
+}
+
+/** What a person reads when a copy in another folder has the port, or null. Asked before anything is changed. */
+export async function otherCopyAt(port, root, what = 'the copy in this folder could not start', wish = 'To use this one instead') {
+  const folder = await copyAt(port, root);
+  return folder && `${APP} already runs from ${folder}, at port ${port}, so ${what}. Nothing was changed.\n${wish}, first ${howToStop(folder)}`;
+}
+
 /** Whether any program has the inbox open. Asking takes the whole file for a moment, which no one else then has. */
 async function inboxInUse(p) {
   if (!fs.existsSync(p.inbox)) return false;
@@ -226,6 +273,8 @@ export async function quit(p, runner) {
   if (runner.kind === 'terminal') process.kill(runner.parent, 'SIGTERM');
   else await keepRunning(p.root, 'uninstall', runner.name);
   if (!(await until(async () => !(await inboxInUse(p)), WAIT))) throw new Error(`${APP} was told to stop, and a program still has its inbox open.`);
+  // What runs in the terminal ends a moment after the server, and until then it counts as able to start it.
+  if (runner.kind === 'terminal') await until(() => !isAlive(runner.parent), WAIT);
 }
 
 /** Starts the server the way it ran. The terminal it ran in goes on with it. */
@@ -254,15 +303,15 @@ export function letGo(p) {
 
 // ---- Does it answer ----
 
-function get(url, file) {
+/** The server answers to the name of this computer whatever address it listens on. */
+function get(url, file, name = '127.0.0.1') {
   return new Promise((resolve, reject) => {
     const { hostname, port } = new URL(url);
     const request = http.get({
       host: hostname.replace(/^\[|\]$/g, ''), port, path: file, signal: AbortSignal.timeout(5000),
       // Without the proxy that this shell may name, which cannot reach this computer.
       agent: false,
-      // The server answers to this name whatever address it listens on.
-      headers: { host: `127.0.0.1:${port}` },
+      headers: { host: `${name}:${port}` },
     }, (response) => {
       let body = '';
       response.setEncoding('utf8').on('data', (part) => (body += part)).on('error', reject)
@@ -283,6 +332,9 @@ export async function answers(url, build) {
     return false;
   }
 }
+
+/** Whether the server that answers at `url` lets in other devices that open it at `address`. */
+export const opensAt = (url, address) => get(url, '/api/health', new URL(address).hostname).then(() => true, () => false);
 
 /**
  * Waits until the server answers with the build that was started, and still does a moment later, so

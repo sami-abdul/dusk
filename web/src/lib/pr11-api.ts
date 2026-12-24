@@ -4,7 +4,9 @@ import {
   assertStartThreadResult,
   isValidDashboardSnapshot,
   notifyUnauthorized,
+  readAnswer,
 } from './api';
+import { namesState, newestState } from './known-state';
 import { reach } from './reach';
 import type {
   AutomationRunRecord,
@@ -16,14 +18,19 @@ import type {
   ProviderCatalogEntry,
 } from './pr11-types';
 import type { DashboardSnapshot } from './types';
-import type { TidyingPlans } from '@dusk/shared';
+import type { MaintenanceModelCandidate, TidyingPlans } from '@dusk/shared';
+
+/** How much is left in a plan, and whether it can run now. */
+export type PlanQuota = MaintenanceModelCandidate['quota'];
 
 async function pr11Fetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const known = newestState();
   const res = await reach(url, {
     credentials: 'same-origin',
     ...init,
     headers: {
       ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+      ...namesState(known),
       ...(init?.headers ?? {}),
     },
   });
@@ -72,11 +79,7 @@ async function pr11Fetch<T>(url: string, init?: RequestInit): Promise<T> {
       messageId
     );
   }
-  try {
-    return (await res.json()) as T;
-  } catch {
-    throw new ApiError('Incomplete or malformed response from server', res.status, false, false);
-  }
+  return readAnswer(res, known);
 }
 
 const VALID_RUN_STATUSES = new Set<AutomationRunStatus>([
@@ -101,6 +104,16 @@ function isNullableString(value: unknown): boolean {
 
 function isDuration(value: unknown): boolean {
   return value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0);
+}
+
+function isPlanQuota(value: unknown): value is PlanQuota {
+  return (
+    isRecord(value) &&
+    typeof value.healthy === 'boolean' &&
+    typeof value.exhausted === 'boolean' &&
+    (value.headroomPct === null || typeof value.headroomPct === 'number') &&
+    isNullableString(value.note)
+  );
 }
 
 function isTask(value: unknown): value is AutomationTaskConfig {
@@ -597,6 +610,16 @@ export const pr11Api = {
       throw new ApiError('Unexpected list of plans', 200, false);
     }
     return plans as unknown as TidyingPlans;
+  },
+
+  /** The room in every plan T3 names, as it says now, by the plan's ID. Empty while T3 does not answer. */
+  getPlanRooms: async (): Promise<Record<string, PlanQuota>> => {
+    const raw = await pr11Fetch<unknown>('/api/providers/room');
+    const rooms = isRecord(raw) ? raw.rooms : null;
+    if (!isRecord(rooms) || !Object.values(rooms).every(isPlanQuota)) {
+      throw new ApiError('Unexpected room of the plans', 200, false);
+    }
+    return rooms as Record<string, PlanQuota>;
   },
 
   updateAutomationSettings: async (

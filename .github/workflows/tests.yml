@@ -9,6 +9,11 @@
 # red. Set this repository variable to `true` for a normal red run:
 #   gh variable set FAILED_TESTS_FAIL_THE_RUN --body true
 #
+# A push to main runs nothing when a commit with the same files has passed. While the repository variable
+# MERGE_LINE is `true`, the same goes for a push that only brings main into a branch that has passed. That is
+# for a repository where something tests every branch together with main before it lands. Its own pushes say
+# `for the merge line` in the message, and always run in full. The rules are in scripts/ci/look.mjs.
+#
 # Nothing here starts for a fork's pull request, or while the repository is private.
 name: tests
 
@@ -23,9 +28,47 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Only a push to main and a merge are looked at first: they may repeat what has been tested. Every other push
+  # starts at once, and so does a run that somebody starts again.
+  look:
+    if: >-
+      ${{ github.event.repository.visibility == 'public' && github.run_attempt == 1 &&
+      (github.ref == 'refs/heads/main' || vars.MERGE_LINE == 'true' &&
+      startsWith(github.event.head_commit.message, 'Merge ') &&
+      !contains(github.event.head_commit.message, 'for the merge line')) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+      statuses: write
+    outputs:
+      needed: ${{ steps.look.outputs.needed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+          fetch-depth: 0
+      - id: look
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          STATUS_NAME: dusk/tests
+          # What a run on main puts aside for every branch.
+          STORE: pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
+        run: node scripts/ci/look.mjs answer.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.look.outputs.needed == 'no'
+        with:
+          name: answer
+          path: answer.json
+          retention-days: 7
+
   part:
     name: ${{ matrix.name }}
-    if: github.event.repository.visibility == 'public'
+    needs: look
+    if: ${{ !cancelled() && needs.look.outputs.needed != 'no' && github.event.repository.visibility == 'public' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}
@@ -69,8 +112,8 @@ jobs:
           retention-days: 7
 
   answer:
-    needs: part
-    if: ${{ !cancelled() && github.event.repository.visibility == 'public' }}
+    needs: [look, part]
+    if: ${{ !cancelled() && needs.look.outputs.needed != 'no' && github.event.repository.visibility == 'public' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}

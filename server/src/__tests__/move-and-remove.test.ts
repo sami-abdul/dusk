@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it as test, type TestContext } from 'vitest';
@@ -138,6 +138,15 @@ describe('Moving', () => {
     expect(await refused('server/inside')).toContain('is in the folder that moves.');
     expect(await refused('../nowhere/small')).toBe(`There is no folder ${product.home}/nowhere. Make it first, or name another one.\n`);
     expect(await product.run(other, 'move', '../third', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('is not installed here yet') });
+    // While another copy has the port, the login service could not start again, neither there nor here.
+    const copy = path.join(product.home, 'copy');
+    for (const part of ['server/dist', 'data']) fs.mkdirSync(path.join(copy, part), { recursive: true });
+    const running = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', path.join(copy, 'server/dist/start.js')]);
+    t.onTestFinished(() => void running.kill());
+    fs.writeFileSync(path.join(copy, 'data/running.json'), JSON.stringify({ pid: running.pid, url: `http://127.0.0.1:${product.port}` }));
+    expect(await refused('../moved')).toBe(`Small already runs from ${copy}, at port ${product.port}, so this copy could not start from its new folder. ` +
+      'Nothing was changed.\nTo move this one, first stop the other one, with Ctrl+C in its terminal or in the program that started it.\n');
+    running.kill();
 
     const to = path.join(product.home, 'apps/my small');
     expect(await product.works(folder, 'move', '../linked/my small', '--yes')).toContain(`Small is in ${to} now and runs at http://127.0.0.1:${product.port}.`);
@@ -356,5 +365,48 @@ describe('Removing', () => {
     expect(read(product.home, copy, 'settings-command-inbox/workspaces.json')).toBe(settings);
     expect(fs.lstatSync(path.join(product.home, copy, 'settings-command-inbox/linear.env')).isFile()).toBe(true);
     expect(read(product.home, copy, 'settings-command-inbox/linear.env')).toContain('made-up');
+  });
+});
+
+describe('The address for other devices', () => {
+  it('goes into the settings, and the server starts again with it', async (t) => {
+    const product = await begin(t, 'Linux');
+    const folder = product.get('archive');
+    await product.works(folder, 'install', '--yes');
+    const settings = () => JSON.parse(read(product.home, SETTINGS)) as object;
+    const before = settings();
+    const { pid } = product.running(folder)!;
+
+    expect(await product.run(folder, 'address', 'ftp://laptop')).toMatchObject({ code: 2, out: expect.stringContaining('An address looks like this: https://laptop.example.ts.net') });
+    expect((await product.run(folder, 'address')).code).toBe(2);
+    expect(settings()).toEqual(before);
+
+    // As Tailscale prints it, and as people type it.
+    for (const typed of ['https://laptop.example.ts.net/', 'laptop.example.ts.net']) {
+      expect(await product.works(folder, 'address', typed)).toContain('Small opens at https://laptop.example.ts.net now.');
+      expect(settings()).toEqual({ ...before, tailscaleUrl: 'https://laptop.example.ts.net' });
+    }
+    // The server's own port, which has no certificate. This server listens on 127.0.0.1 alone, so nobody can open it there.
+    expect(await product.run(folder, 'address', `laptop.example:${product.port}`))
+      .toMatchObject({ code: 1, out: expect.stringContaining('but Small listens only on this computer') });
+    expect(settings()).toEqual({ ...before, tailscaleUrl: `http://laptop.example:${product.port}` });
+    expect(product.running(folder)!.pid).not.toBe(pid);
+    expect(await product.answers()).toBe(true);
+
+    // This terminal names settings that the login service knows nothing of.
+    const mine = path.join(product.home, 'mine.json');
+    fs.writeFileSync(mine, JSON.stringify(before));
+    product.terminal.COMMAND_INBOX_CONFIG = mine;
+    expect(await product.run(folder, 'address', 'https://studio.example.ts.net'))
+      .toMatchObject({ code: 1, out: expect.stringContaining(`The address is saved in ${mine}, but Small does not use it.`) });
+    expect(await product.answers()).toBe(true);
+  });
+
+  it('is kept for the next start when nothing runs', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('git');
+    await product.works(folder, 'install', '--yes');
+    expect(await product.works(folder, 'address', 'https://laptop.example.ts.net')).toContain('Start it with: sh scripts/start.sh');
+    expect(read(product.home, SETTINGS)).toContain('"tailscaleUrl": "https://laptop.example.ts.net"');
   });
 });

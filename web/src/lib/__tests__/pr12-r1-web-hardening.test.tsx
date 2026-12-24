@@ -86,6 +86,7 @@ import {
   createThreadTimelineController,
 } from '@/components/inbox/useThreadTimeline';
 import { PendingModalOverlay, ViewSkeleton } from '@/components/LoadingSkeleton';
+import { mount } from '@/components/onboarding/__tests__/harness';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { CopyAction } from '@/components/rich/CopyAction';
 import { ImageGallery } from '@/components/rich/ImageCard';
@@ -1338,7 +1339,7 @@ describe('PR #12 Round 1 Pass 2 — Opus & Peer QA hardening (items 1–6)', () 
     const openedSources: FakeEventSource[] = [];
     const disconnectedEvents: boolean[] = [];
     const fetchSnapshotSpy = vi.fn();
-    const appliedSnapshots: string[] = [];
+    const appliedSnapshots: unknown[] = [];
 
     expect(SSE_HEARTBEAT_WATCHDOG_MS).toBeGreaterThanOrEqual(30_000);
     expect(SSE_HEARTBEAT_WATCHDOG_MS).toBeLessThanOrEqual(40_000);
@@ -1346,14 +1347,13 @@ describe('PR #12 Round 1 Pass 2 — Opus & Peer QA hardening (items 1–6)', () 
     const { stop } = startManagedSseStream({
       url: '/api/events',
       watchdogMs: SSE_HEARTBEAT_WATCHDOG_MS,
-      closedReadyState: 2,
       createEventSource: (url) => {
         const src = new FakeEventSource(url);
         openedSources.push(src);
         return src;
       },
-      onSnapshotData: (raw) => {
-        appliedSnapshots.push(raw);
+      onState: (state) => {
+        appliedSnapshots.push(state);
         return true;
       },
       onFetchSnapshot: fetchSnapshotSpy,
@@ -1361,7 +1361,9 @@ describe('PR #12 Round 1 Pass 2 — Opus & Peer QA hardening (items 1–6)', () 
     });
 
     try {
+      await vi.advanceTimersByTimeAsync(0);
       expect(openedSources).toHaveLength(1);
+      expect(fetchSnapshotSpy).toHaveBeenCalledTimes(1);
       // Healthy 15s heartbeats keep the watchdog reset well past 35s
       vi.advanceTimersByTime(15_000);
       openedSources[0].emit('heartbeat', '{"ts":1}');
@@ -1371,16 +1373,16 @@ describe('PR #12 Round 1 Pass 2 — Opus & Peer QA hardening (items 1–6)', () 
       openedSources[0].emit('message', 'ping');
       expect(openedSources).toHaveLength(1);
       expect(openedSources[0].closed).toBe(false);
-      expect(fetchSnapshotSpy).not.toHaveBeenCalled();
+      expect(fetchSnapshotSpy).toHaveBeenCalledTimes(1);
       expect(disconnectedEvents.every((d) => d === false)).toBe(true);
 
       // Stream goes silently dark for 35s -> watchdog fires, surfaces Reconnecting,
-      // closes stalled EventSource, opens a fresh one, and fetches /api/snapshot
-      vi.advanceTimersByTime(SSE_HEARTBEAT_WATCHDOG_MS);
+      // closes stalled EventSource, fetches /api/snapshot, and opens a fresh one
+      await vi.advanceTimersByTimeAsync(SSE_HEARTBEAT_WATCHDOG_MS);
       expect(disconnectedEvents.at(-1)).toBe(true);
       expect(openedSources[0].closed).toBe(true);
       expect(openedSources).toHaveLength(2);
-      expect(fetchSnapshotSpy).toHaveBeenCalledTimes(1);
+      expect(fetchSnapshotSpy).toHaveBeenCalledTimes(2);
       // Unsent draft survives stall recovery untouched
       expect(readScopedDraft(draftKey, 'hash-v1')?.value).toBe('Unsent draft kept across SSE stall');
 
@@ -1467,11 +1469,8 @@ describe('PR #12 Round 1 Pass 2 — Opus & Peer QA hardening (items 1–6)', () 
     });
 
     const undoGuard = buildUndoCardStatusGuard(card1, 'done', doneRes.snapshot);
-    expect(undoGuard).toEqual({
-      expectedStatus: 'done',
-      expectedUpdatedAt: '2026-12-20T04:12:00.000Z',
-      expectedAskMessageId: 'ask-guard-1',
-    });
+    // It names no ask, since the agent may ask again before the person presses Undo.
+    expect(undoGuard).toEqual({ expectedStatus: 'done', expectedResolutionNote: null, expectedSnoozedUntil: null });
 
     // Simulate another tab snoozing card1 before Undo -> server responds 409 Conflict
     fetchMock.mockResolvedValueOnce(
@@ -1484,12 +1483,7 @@ describe('PR #12 Round 1 Pass 2 — Opus & Peer QA hardening (items 1–6)', () 
       status: 409,
       message: 'Card was modified in another tab.',
     });
-    expect(requestAt(1).body).toMatchObject({
-      status: 'open',
-      expectedStatus: 'done',
-      expectedUpdatedAt: '2026-12-20T04:12:00.000Z',
-      expectedAskMessageId: 'ask-guard-1',
-    });
+    expect(requestAt(1).body).toEqual({ status: 'open', expectedStatus: 'done', expectedResolutionNote: null, expectedSnoozedUntil: null });
 
     // 2. Batch status passes expectedCardStates map matching Lane 1 contract
     const expectedCardStates = buildExpectedCardStates(['c-guard-1', 'c-guard-2'], snap.cards);
@@ -2179,29 +2173,27 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       .mockRejectedValueOnce(new ApiError('Item 1 was already answered in another tab.', 409, true, true));
     const snapSpy = vi.spyOn(api, 'getSnapshot').mockResolvedValueOnce(refreshedSnap);
 
-    writeCardDraft(
-      decisionDraftStorageKey(cardBefore.id),
-      JSON.stringify({
-        askMessageId: 'ask-stale-1',
-        rows: {
-          '0': {
-            choice: 'default',
-            text: '',
-            baseAnsweredAt: null,
-            baseDefaultAction: 'Deploy at 18:00 PKT',
-            baseAsk: 'Approve staging deploy window',
-          },
-          '1': {
-            choice: 'override',
-            text: 'Keep beta region',
-            baseAnsweredAt: null,
-            baseAsk: 'Select region for worker pool',
-          },
+    const staged = JSON.stringify({
+      askMessageId: 'ask-stale-1',
+      rows: {
+        '0': {
+          choice: 'default',
+          text: '',
+          baseAnsweredAt: null,
+          baseDefaultAction: 'Deploy at 18:00 PKT',
+          baseAsk: 'Approve staging deploy window',
         },
-        reopened: [],
-        note: 'Mixed case note',
-      })
-    );
+        '1': {
+          choice: 'override',
+          text: 'Keep beta region',
+          baseAnsweredAt: null,
+          baseAsk: 'Select region for worker pool',
+        },
+      },
+      reopened: [],
+      note: 'Mixed case note',
+    });
+    writeCardDraft(decisionDraftStorageKey(cardBefore.id), staged);
 
     let reply!: CardReplyState;
     function Harness() {
@@ -2249,6 +2241,23 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       baseContext: '',
     });
     expect(savedAfter409.note).toBe('Mixed case note');
+
+    // The same when the person has left the card before the answer came. Another ask after that keeps the text
+    // with the number of its question.
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    writeCardDraft(decisionDraftStorageKey(cardBefore.id), staged);
+    decideSpy.mockRejectedValueOnce(new ApiError('Item 1 was already answered in another tab.', 409, true, true));
+    snapSpy.mockResolvedValueOnce(refreshedSnap);
+    const page = await mount(() => {
+      reply = useCardReply({ card: cardBefore, decision: useDecisionDraft(cardBefore), onSnapshot });
+      return null;
+    });
+    const sending = reply.submit();
+    await page.unmount();
+    expect(await sending).toBe(false);
+    await vi.waitFor(() => expect(onSnapshot).toHaveBeenCalledTimes(2));
+    expect(parseStoredDraft(entries.get(decisionDraftStorageKey(cardBefore.id)) ?? null, 'ask-stale-2').note)
+      .toBe('2. Keep beta region\nMixed case note');
   });
 
   it('5. preserves baseAnsweredAt across live SSE updates and reloads so stale reopened drafts warn, block blind send, and still send T1', async () => {
@@ -5506,7 +5515,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     await act(async () => root.unmount());
   });
 
-  it('8. continue-typing (P1): shortcut-guard suppresses global shortcuts after focused editable unmounts until intentional pointerdown/focus/Escape', () => {
+  it('8. continue-typing (P1): shortcut-guard holds the keys when the focused field goes away, and a click, new focus or Escape ends that at once', () => {
     const docListeners = new Map<string, Set<EventListener>>();
     const mockDoc = {
       activeElement: null as unknown,
@@ -5547,7 +5556,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
       // Card A unmounts externally (textarea disconnects without firing blur)
       cardATextarea.isConnected = false;
       expect(isShortcutSuppressedAfterInvoluntaryBlur()).toBe(true);
-      // Stays latched on subsequent keystrokes (e, p, x, 1-5, ?, d, r)
+      // The next key is held back too. When it ends by itself: shortcut-guard.test.ts.
       expect(isShortcutSuppressedAfterInvoluntaryBlur()).toBe(true);
 
       // Intentional click (pointerdown) clears lock so shortcuts work again

@@ -163,7 +163,7 @@ describe('A card of a paired machine', () => {
     t3.drop();
     await vi.waitFor(async () => expect(await d.cards()).toEqual([]), { timeout: 5000 });
     expect(await d.board()).toMatchObject({
-      'Answered here': { status: 'done', resolutionNote: 'answered_in_dusk', environmentName: 'Studio' },
+      'Answered here': { status: 'done', resolutionNote: 'Take the photo.', environmentName: 'Studio' },
       'Answered there': { status: 'done', resolutionNote: 'answered_in_t3', environmentName: 'Studio' },
       'Went on': { status: 'done', resolutionNote: 'superseded_in_t3', environmentName: 'Studio' },
     });
@@ -200,15 +200,19 @@ describe('A card of a paired machine', () => {
     const d = await dusk(t3);
     await have(d, 'Header');
     const { id } = (await d.board()).Header;
-    await press(d, { id } as InboxCard, 'hidden');
+    await press(d, { id } as InboxCard, 'hidden', { note: 'hidden_by_operator' });
+    // What the page sends with Undo: how its own press left the card, and no ask.
+    const undo = { expectedStatus: 'hidden', expectedResolutionNote: 'hidden_by_operator' };
     t3.hold({ ...row, updatedAt: at(5) }, [
       ...messages, said('header-go', 'user', 'Go on.', 4), said('header-again', 'assistant', NEEDS('Choose the header'), 5)]);
     t3.drop();
     await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'header/header-again': 'open' }), { timeout: 5000 });
     expect((await d.board()).Header).toMatchObject({ id, status: 'hidden' });
-    await press(d, { id } as InboxCard, 'open');
+    expect((await press(d, { id } as InboxCard, 'open', undo)).status).toBe(200);
     await d.environments.checkLocal();
     expect((await d.board()).Header).toMatchObject({ id, status: 'open', askMessageId: 'header-again' });
+    // A second press, or an Undo of a card that came back by itself, finds it open.
+    expect((await press(d, { id } as InboxCard, 'open', undo)).status).toBe(200);
     expect(await d.answer('header', 'Take the photo.')).toEqual([200, undefined]);
     expect(stored(d)).toHaveLength(1);
     expect(d.alerts).toEqual([id]);
@@ -245,21 +249,6 @@ describe('A card of a paired machine', () => {
     await vi.waitFor(() => expect(t3.state.reads.concat(t3.state.subscribed)).toContain('nothing'));
     await d.shows('Nothing needed');
     expect(Object.keys(await d.board())).toEqual(['Something needed']);
-  });
-
-  it('is not answered through the routes of this computer\'s own T3', async () => {
-    const t3 = await anotherMachine();
-    t3.hold(...waiting('header', 'Website header'));
-    const d = await dusk(t3);
-    await have(d, 'Website header');
-    const { id } = (await d.board())['Website header'];
-    for (const [route, body] of [['reply', { message: 'Take the photo.' }], ['decide', { decisions: [{ index: 0, choice: 'approve' }] }],
-      ['take-default', {}]] as const) {
-      const refused = await d.call('POST', `/cards/${encodeURIComponent(id)}/${route}`, { clientRequestId: crypto.randomUUID(), ...body });
-      expect([route, refused.status]).toEqual([route, 409]);
-    }
-    expect(t3.state.answers).toEqual([]);
-    expect((await d.board())['Website header'].status).toBe('open');
   });
 
   it('stays while the history reader of this computer reads its own threads, even one with the same ID', async () => {
@@ -462,7 +451,7 @@ describe('A report that says FAILED on a run that ended well', () => {
     expect(shown(there)).toEqual(shown(here));
     await vi.waitFor(() => expect(d.alerts).toEqual([there.id]));
     expect(await d.answer('pages', 'You have access now.')).toEqual([200, undefined]);
-    expect((await d.board())[TITLE]).toMatchObject({ status: 'done', resolutionNote: 'answered_in_dusk' });
+    expect((await d.board())[TITLE]).toMatchObject({ status: 'done', resolutionNote: 'You have access now.' });
   });
 
   it.each([
@@ -1051,8 +1040,8 @@ describe('This computer, while its history reader stops and comes back', () => {
     await press(d, before.Hidden, 'open');
     await check(d);
     for (const [id, title] of [['open', 'Open'], ['hidden', 'Hidden']]) {
-      expect(await d.answer(id, 'Take the photo.', 'studio')).toEqual([200, undefined]);
-      expect((await d.board())[title]).toMatchObject({ id: before[title].id, status: 'done', resolutionNote: 'answered_in_dusk' });
+      expect(await d.answer(id, 'Take the photo.')).toEqual([200, undefined]);
+      expect((await d.board())[title]).toMatchObject({ id: before[title].id, status: 'done', resolutionNote: 'Take the photo.' });
     }
     expect(t3.state.answers).toEqual(['open: Take the photo.', 'hidden: Take the photo.']);
     expect(stored(d)).toHaveLength(2);
@@ -1206,54 +1195,46 @@ describe('This computer, while its history reader stops and comes back', () => {
   });
 
   /** A card of this computer, and T3 as it takes the next answer: it has it, and says so once `over` is called. */
-  const answering = async (config: object = {}) => {
+  const answering = async () => {
     const ask = waiting('open', 'Open', NEEDS('Choose the header').replace('wait', 'use the plain one'));
     const parts = await studio(ask);
     const dbPath = database();
     pair(dbPath, { local: parts.t3 });
-    const d = await dusk(null, dbPath, { ...parts.history.config, ...config });
+    const d = await dusk(null, dbPath, parts.history.config);
+    await vi.waitFor(async () => expect((await d.feed()).environments).toMatchObject([{ status: 'online' }]), { timeout: 5000 });
     await check(d);
     let over = () => {};
     parts.t3.state.says = new Promise((resolve) => { over = resolve; });
     return { ...parts, d, ask, card: (await d.board()).Open, over };
   };
   type Answer = [route: string, body: object];
-  const linkedReply = (): Answer => ['/environments/studio/reply', { environmentId: 'studio', threadId: 'open',
-    cardId: '@studio/open/open-ask', text: 'Take the photo.', requestId: '00000000-0000-4000-8000-000000000001', confirmed: true }];
-  const ownReply = (card: InboxCard, clientRequestId = 'r-1'): Answer => [`/cards/${card.id}/reply`,
+  const reply = (card: InboxCard, clientRequestId = 'r-1'): Answer => [`/cards/${card.id}/reply`,
     { message: 'Take the photo.', clientRequestId, expectedAskMessageId: card.askMessageId }];
   const decision = (card: InboxCard, clientRequestId = 'r-1'): Answer => [`/cards/${card.id}/decide`, { clientRequestId,
     decisions: [{ index: 0, choice: 'default', expectedAsk: card.items[0].ask }] }];
+  const byDefault = (card: InboxCard): Answer => [`/cards/${card.id}/take-default`, { expectedAskMessageId: card.askMessageId }];
 
   it('sends one answer to a card when the reader comes back or goes while it is on its way', async () => {
-    for (const second of [ownReply, decision]) {
-      const { t3, history, d, card, over } = await answering();
-      history.breaks();
-      await check(d);
-      const first = d.call('POST', ...linkedReply());
-      await vi.waitFor(() => expect(t3.state.answers).toHaveLength(1));
-      // The full card opens in the place of the linked one, with what was typed still in its box.
-      history.works();
-      await check(d);
-      expect(linkedSource((await d.board()).Open)).toBeNull();
-      const again = d.call('POST', ...second(card, 'r-2'));
-      await later();
-      over();
-      expect((await first).status).toBe(200);
-      expect(t3.state.answers).toEqual(['open: Take the photo.']);
-      expect(await again).toMatchObject({ status: 409, body: { error: expect.stringContaining('already in flight') } });
+    for (const goes of ['over the link', 'by itself']) {
+      for (const second of [reply, decision]) {
+        const { t3, history, d, card, over } = await answering();
+        const linked = goes === 'over the link';
+        if (linked) history.breaks();
+        await check(d);
+        const first = d.call('POST', ...reply(card));
+        await vi.waitFor(() => expect(t3.state.answers).toHaveLength(1));
+        // The same card is now the other reader's, with what was typed still in its box.
+        if (linked) history.works(); else history.breaks();
+        await check(d);
+        expect(linkedSource((await d.board()).Open) === null).toBe(linked);
+        const again = d.call('POST', ...second(card, 'r-2'));
+        await later();
+        over();
+        expect((await first).status).toBe(200);
+        expect(t3.state.answers).toEqual(['open: Take the photo.']);
+        expect(await again).toMatchObject({ status: 409, body: { error: expect.stringContaining('already in flight') } });
+      }
     }
-    const { t3, history, d, card, over } = await answering();
-    const first = d.call('POST', ...ownReply(card));
-    await vi.waitFor(() => expect(t3.state.answers).toHaveLength(1));
-    history.breaks();
-    await check(d);
-    const again = d.call('POST', ...linkedReply());
-    await later();
-    over();
-    expect((await first).status).toBe(200);
-    expect(t3.state.answers).toHaveLength(1);
-    expect(await again).toMatchObject({ status: 503, body: { error: 'Another answer is on its way to this thread.' } });
   });
 
   describe('opens a question again that the agent asks once more before the answer to it is written down', () => {
@@ -1274,12 +1255,13 @@ describe('This computer, while its history reader stops and comes back', () => {
       expect(stored(d)).toHaveLength(1);
     };
 
+    const answers = [['a reply', reply], ['a decision', decision], ['the default', byDefault]] as const;
     for (const by of ['the reader', 'the link'] as const) {
       const look = async (d: Dusk, { t3, history }: Pick<Answering, 't3' | 'history'>) => {
         if (by === 'the link') { history.breaks(); t3.drop(); }
         await check(d);
       };
-      for (const [how, press] of [['a reply', ownReply], ['a decision', decision]] as const) {
+      for (const [how, press] of answers) {
         it(`${how}, read by ${by}`, async () => {
           const { d, card, over, ...parts } = await answering();
           const answer = d.call('POST', ...press(card));
@@ -1307,43 +1289,50 @@ describe('This computer, while its history reader stops and comes back', () => {
           await isAskedAgain(d, card);
         });
       }
-
-      it(`the default, read by ${by}`, async () => {
-        const dir = path.dirname(database());
-        const [cli, out, end] = ['t3', 'went-out', 'over'].map((name) => path.join(dir, name));
-        writeFileSync(cli, `#!/bin/sh\ncat > /dev/null\ntouch '${out}'\nwhile [ ! -e '${end}' ]; do sleep 0.02; done\necho '{"messageId":"open-default"}'\n`, { mode: 0o755 });
-        const { d, card, ...parts } = await answering({ t3CliBin: cli });
-        const answer = d.call('POST', `/cards/${card.id}/take-default`, {});
-        await vi.waitFor(() => expect(existsSync(out)).toBe(true), { timeout: 5000 });
-        await asksAgain(parts, { threadId: 'open', messageId: 'open-default', text: 'Go with your default.' });
-        writeFileSync(end, '');
-        expect((await answer).status).toBe(200);
-        await look(d, parts);
-        await isAskedAgain(d, card);
-      });
     }
+
+    it('the default through the `t3` command, which this computer uses without a link', async () => {
+      const dir = path.dirname(database());
+      const [cli, out, end] = ['t3', 'went-out', 'over'].map((name) => path.join(dir, name));
+      writeFileSync(cli, `#!/bin/sh\ncat > /dev/null\ntouch '${out}'\nwhile [ ! -e '${end}' ]; do sleep 0.02; done\necho '{"messageId":"open-default"}'\n`, { mode: 0o755 });
+      const ask = waiting('open', 'Open', NEEDS('Choose the header').replace('wait', 'use the plain one'));
+      const parts = await studio(ask);
+      const d = await dusk(null, database(), { ...parts.history.config, t3CliBin: cli });
+      await check(d);
+      const card = (await d.board()).Open;
+      const answer = d.call('POST', ...byDefault(card));
+      await vi.waitFor(() => expect(existsSync(out)).toBe(true), { timeout: 5000 });
+      await asksAgain({ ...parts, ask }, { threadId: 'open', messageId: 'open-default', text: 'Go with your default.' });
+      writeFileSync(end, '');
+      expect((await answer).status).toBe(200);
+      expect((await d.board()).Open.status).toBe('done');
+      await check(d);
+      await isAskedAgain(d, card);
+    });
 
     it('a reply that broke off, which the reader finds in the thread by itself', async () => {
       const { d, card, ...parts } = await answering();
       parts.t3.state.says = null;
-      expect((await d.call('POST', ...ownReply(card))).status).toBe(503);
+      expect((await d.call('POST', ...reply(card))).status).toBe(503);
       await asksAgain(parts);
       await check(d);
       await isAskedAgain(d, card);
     });
 
-    it('a reply over the link', async () => {
-      const { d, card, over, history, t3, ...parts } = await answering();
-      history.breaks();
-      await check(d);
-      const answer = d.call('POST', ...linkedReply());
-      await vi.waitFor(() => expect(t3.state.answers).toHaveLength(1));
-      await asksAgain({ t3, ...parts });
-      over();
-      expect((await answer).status).toBe(200);
-      t3.drop();
-      await isAskedAgain(d, card);
-    });
+    for (const [how, press] of answers) {
+      it(`${how} over the link`, async () => {
+        const { d, card, over, history, t3, ...parts } = await answering();
+        history.breaks();
+        await check(d);
+        const answer = d.call('POST', ...press(card));
+        await vi.waitFor(() => expect(t3.state.answers).toHaveLength(1));
+        await asksAgain({ t3, ...parts });
+        over();
+        expect((await answer).status).toBe(200);
+        t3.drop();
+        await isAskedAgain(d, card);
+      });
+    }
   });
 
   it('closes a card answered while the reader was away, files a new ask once, and neither changes when the reader is back', async () => {

@@ -3,7 +3,7 @@ import { CommandToRun } from '@/components/restart/StartByHand';
 import { ToneBadge } from '@/components/ToneBadge';
 import type { DashboardSnapshot } from '@/lib/types';
 
-/** The README's command under "Dictation". */
+/** The command in `docs/features.md` under "Dictation". */
 export const PREPARE_DICTATION = 'uv run --project voice voice/transcribe.py --prepare';
 
 /** Whether answers can be spoken, and how to set that up when they cannot. */

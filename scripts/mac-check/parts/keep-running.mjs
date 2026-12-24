@@ -238,6 +238,16 @@ export default async function run(report, { repo, out, home, temp }) {
     return `${service}\nRestart from its own page, in Terminal: ${restarted}`;
   }, { needs: 'Remove and install right away, ten times' });
 
+  await report.point(`Closing the Terminal window stops ${APP}`, async () => {
+    const window = await openWindow('closed');
+    const started = await window.start('node scripts/start.mjs', ADDRESS);
+    await window.close();
+    check(started.ready, started.output);
+    const seconds = await waitFor(false, { seconds: 15 });
+    check(seconds !== null, 'It still answers 15 seconds after the window was closed.');
+    return `it stopped ${after(seconds)}`;
+  }, { needs: BUILT });
+
   await report.point('A folder with a space in its name', async () => {
     await terminal.run(UNINSTALL, { timeoutMs: 90_000 });
     const spaced = path.join(home, 'My Apps', `${APP} & inbox`);
@@ -282,6 +292,27 @@ export default async function run(report, { repo, out, home, temp }) {
     } finally {
       await window.close();
       await terminal.run(UNINSTALL, { timeoutMs: 90_000 });
+    }
+  }, { needs: BUILT });
+
+  await report.point('Install while a copy in another folder has the port', async () => {
+    const other = path.join(home, 'Other copy');
+    // The same files once more, which take no room on this disk.
+    const copied = spawnSync('cp', ['-cR', folder, other], { encoding: 'utf8' });
+    check(copied.status === 0, copied.stderr);
+    const window = await openWindow('other-copy', other);
+    // The way a person starts it, which also names the folder in the list of what runs.
+    const started = await window.start('sh scripts/start.sh', ADDRESS);
+    try {
+      check(started.ready, started.output);
+      const installed = await terminal.run(INSTALL, { timeoutMs: 90_000 });
+      check(installed.status === 1 && installed.output.includes(`already runs from ${other}`), said(installed));
+      check(!fs.existsSync(plist) && job() === null, `It made the service all the same.\n${said(installed)}`);
+      return said(installed);
+    } finally {
+      await window.interrupt();
+      await window.close();
+      fs.rmSync(other, { recursive: true, force: true });
     }
   }, { needs: BUILT });
   await terminal.close();

@@ -90,6 +90,21 @@ Before an update switches versions, and before the inbox is replaced or removed,
 - **WHEN** the inbox is damaged, so a login service starts Dusk again and again, and the person runs `start-over.sh`
 - **THEN** Dusk runs with an empty inbox, and the damaged one is in `backups/`
 
+### Requirement: The Address For Other Devices
+`address.sh <address>` SHALL keep the address at which a phone or another computer opens Dusk in the settings, with everything else in them as it was, and SHALL start Dusk again in the way it runs. It SHALL take an address with or without `https://` and with a page after it. For anything a browser cannot open it SHALL change nothing, and say what an address looks like.
+
+#### Scenario: Tailscale's address
+- **WHEN** a person runs `address.sh` with the address that Tailscale printed
+- **THEN** Dusk answers a browser that opens it under that name, and its other settings are as they were
+
+#### Scenario: An address on the network while Dusk listens only here
+- **WHEN** they name the server's own port at this computer's address on the network, and Dusk listens only on 127.0.0.1
+- **THEN** the address is saved, and the command says that no other device can open it and which page says how to change that
+
+#### Scenario: Not an address
+- **WHEN** what they typed is no web address
+- **THEN** nothing is changed, and one line shows an example
+
 ### Requirement: Moving
 `move.sh <folder>` SHALL move Dusk with its inbox to another folder on the same computer, let a service that `keep-running.sh` wrote start it from there, and put it back when it does not answer from the new place. To another disk it SHALL copy the folder, and delete the old one only when Dusk answers from the new one. It SHALL refuse, before it changes anything, a folder that exists, one inside the folder that moves, one where the system lets no login service work, and a copy that a service made by hand starts.
 
@@ -135,6 +150,10 @@ Starting, building and the commands above SHALL answer each of these with one li
 - **WHEN** a person runs `install.sh` in a second folder while the login service starts Dusk from the first
 - **THEN** it names the first folder and the command that brings that copy to the version in this one
 
+#### Scenario: Another copy has the port
+- **WHEN** Dusk runs from one folder, and a person installs a copy in another folder with the same port, sets up its login service, or moves a copy that has one
+- **THEN** it names the first folder and how to stop that copy, and changes nothing
+
 #### Scenario: Port in use by Dusk
 - **WHEN** `pnpm start` runs while Dusk already answers on that port
 - **THEN** the line says Dusk is already running and at which address
@@ -144,8 +163,12 @@ Starting, building and the commands above SHALL answer each of these with one li
 - **THEN** the line names the command to run, with no stack trace
 
 ### Requirement: Starting In A Terminal
-`scripts/start.sh` and `pnpm start` SHALL run the version that install, update or a build by hand put in place last, until the person stops it, and SHALL end with the server's own code. While an update holds it, the terminal SHALL wait and then go on with the version the update asks for. When the update itself is gone, it SHALL start what is in place.
+`scripts/start.sh` and `pnpm start` SHALL run the version that install, update or a build by hand put in place last, until the person stops it, and SHALL end with the server's own code. A stop SHALL end the server after ten seconds even when closing never finishes. While an update holds it, the terminal SHALL wait and then go on with the version the update asks for. When the update itself is gone, it SHALL start what is in place.
 
 #### Scenario: The update is cut off
 - **WHEN** an update that stopped Dusk in a terminal is killed before it starts the next version
 - **THEN** the terminal starts the version in place by itself
+
+#### Scenario: Closing never finishes
+- **WHEN** a person presses Ctrl+C and something the server waits for never ends
+- **THEN** the server says so and ends after ten seconds, and the inbox is whole

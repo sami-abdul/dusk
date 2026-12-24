@@ -551,7 +551,7 @@ describe('spoken answers', () => {
     const off = renderToStaticMarkup(<VoiceSection available={false} />);
     expect(off).toContain('Not set up');
     expect(off).toContain(PREPARE_DICTATION);
-    // The check on a real Mac runs the README's command, so the page has to name the same one.
-    expect(readFileSync(new URL('../../../../README.md', import.meta.url), 'utf8')).toContain(`\n${PREPARE_DICTATION}\n`);
+    // The README leads to the page that names the same one.
+    expect(readFileSync(new URL('../../../../docs/features.md', import.meta.url), 'utf8')).toContain(`\n${PREPARE_DICTATION}\n`);
   });
 });

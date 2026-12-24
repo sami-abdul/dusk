@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { stateName } from '@dusk/shared/state-changes';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../index.js';
 import { PushService } from '../services/push.js';
@@ -405,6 +406,14 @@ describe('snapshot of a hidden context', () => {
     expect(hidden.recentAudit.map((entry) => entry.targetId)).toEqual(['alpha-done']);
   });
 
+  it('lists what happened in the same millisecond newest first, as without one', async () => {
+    for (const id of ['first', 'second', 'third']) addAudit('system', id);
+    server.store.db.exec("UPDATE audit_log SET created_at = '2026-01-01T00:00:00.000Z'");
+    const listed = (snap: DashboardSnapshot) => snap.recentAudit.map((entry) => entry.targetId);
+    expect(listed(await snapshot())).toEqual(['third', 'second', 'first']);
+    expect(listed(await setHidden('Studio', true))).toEqual(['third', 'second', 'first']);
+  });
+
   it('keeps host alerts in view while any context is', async () => {
     addCard('expired-sign-in', 'services', { kind: 'auth_grant', sourceRef: 'health:sub-auth:slot' });
     addAudit('card', 'expired-sign-in');
@@ -464,6 +473,8 @@ describe('tracker issues a hidden context claims', () => {
 
     // The hidden context still holds its own issue and card, ready for when it is shown.
     const everything = await snapshot('?includeHidden=1');
+    // No page can name it as the state it has, or these rows would stay on that page.
+    expect(stateName(everything)).toBeNull();
     expect(everything.trackers.map((t) => [t.issueKey, t.workspace]).sort()).toEqual([['INV-1', 'services'], ['WEB-1', 'alpha']]);
     expect(everything.cards.filter((c) => c.kind === 'tracker_triage').map((c) => c.workspace).sort()).toEqual(['alpha', 'services']);
   });
