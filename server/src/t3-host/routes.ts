@@ -296,6 +296,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       // Without a stream event, something about the machine itself changed, such as what it links to.
       if (!event && host.id === config.t3EnvironmentId) shareLinks();
       publish(host.id, event);
+      if (firstT3 && host.id === config.t3EnvironmentId) tellPlans(hosts.get(host.id)?.sentLimits);
     }, () => aggregate.threads(host.id));
     hosts.set(host.id, adapter);
     aggregate.attach(adapter);
@@ -578,7 +579,17 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     return placeholder;
   }
 
-  let onFirstT3: (() => void) | undefined;
+  /** Whether this inbox got its T3 on this device in this run, who hears of that T3's plans then, and the last list told. */
+  let firstT3 = false;
+  let onFirstPlans: ((plans: readonly T3ProviderLimits[]) => void) | undefined;
+  let told: readonly T3ProviderLimits[] | undefined;
+  /** `sent` is the list of that T3, once it is connected. */
+  function tellPlans(sent: readonly T3ProviderLimits[] | null | undefined) {
+    if (!sent || sent === told) return;
+    told = sent;
+    onFirstPlans?.(sent);
+  }
+
   /**
    * Binds this inbox to this device's T3 profile at its first local pairing: once this device is
    * stored under the ID T3's own folder names. A configured ID never binds, nor does the placeholder.
@@ -588,7 +599,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     if (!hosts.get(id)?.host.routes.some((r) => r.kind === 'local')) return;
     sessions.bind(id);
     config.t3BoundEnvironmentId = config.t3EnvironmentId = sessions.profile() ?? id;
-    onFirstT3?.();
+    firstT3 = true;
   }
 
   /**
@@ -1178,8 +1189,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     },
     /** The same as that T3 sent it last by itself, without asking. */
     localLimitsSent: () => hosts.get(config.t3EnvironmentId)?.sentLimits ?? null,
-    /** Tells once that this inbox got its T3 on this computer, for what waited for one. */
-    onFirstT3(listener: () => void) { onFirstT3 = listener; },
+    /** Tells of each list of plans that the T3 on this device sends, in the run in which this inbox got that T3. */
+    onFirstPlans(listener: (plans: readonly T3ProviderLimits[]) => void) { onFirstPlans = listener; },
     /** Adds this device now if this install may, such as right after setup is completed. */
     registerLocal: () => checkPass(true),
     /** The check the 15-second refresh runs for this device, which keeps to the waits between tries. */

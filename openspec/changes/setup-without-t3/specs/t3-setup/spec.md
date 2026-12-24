@@ -94,4 +94,5 @@ Once setup is finished, a T3 that comes to this computer SHALL be connected by i
 #### Scenario: T3 comes later
 - **WHEN** setup was finished without T3, and the person installs and opens T3 Code a day later
 - **THEN** Dusk connects this computer without a press and one notice says so
-- **AND** once that T3 has a plan with room, one card asks which plan does the tidying
+- **AND** as soon as that T3 names a plan with room, also when somebody signs in to one there only later, one card asks which plan does the tidying
+- **AND** nothing is asked while T3 has yet to look at its plans

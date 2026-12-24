@@ -274,11 +274,22 @@ describe('what the screen says while there is no T3', () => {
     const toggles = () => findAll(screen.view(), ({ props: { 'data-onb-pair-toggle': toggle } }) => toggle !== undefined);
     expect(toggles()).toHaveLength(1);
     expect(screen.markup()).toContain('My T3 is on another computer');
-    await click(toggles()[0].props);
+    const link = { isConnected: true, focus: vi.fn() };
+    const next = { focus: vi.fn() };
+    vi.stubGlobal('document', { activeElement: {}, body: {}, querySelector: (name: string) => (name === '[data-onb-pair-toggle]' ? next : null) });
+    const open = () => call(toggles()[0].props.onClick, { currentTarget: link });
+    await open();
     expect(byType(screen.view(), PairMachine)).toMatchObject({ elsewhere: true });
     expect(screen.markup()).toMatch(/In T3 on that computer, open Settings, Sharing &amp; access, .*run <code>t3 pair<\/code> in its terminal\. Paste the link here\./s);
-    await call(byType(screen.view(), PairMachine).onClose);
+    const close = () => call(byType(screen.view(), PairMachine).onClose);
+    await close();
     expect(hasAttr(screen.view(), 'data-onb-pair-panel')).toBe(false);
+    // The keyboard is back at the link that opened it, or at the one in its place once T3 came meanwhile.
+    expect([link.focus.mock.calls.length, next.focus.mock.calls.length]).toEqual([1, 0]);
+    await open();
+    link.isConnected = false;
+    await close();
+    expect([link.focus.mock.calls.length, next.focus.mock.calls.length]).toEqual([1, 1]);
   });
 
   it('offers that too while T3 is closed here, next to the usual way, and nothing in a replay', async () => {

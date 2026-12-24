@@ -5,7 +5,7 @@ import { REWORDED } from './t3-host/asks.js';
 import { scoped, whyClosed } from './t3-host/linked-cards.js';
 import { closedByThread, linkedSource, type LinkedSource } from './t3-host/linked-source.js';
 import { refusalOf, type NewThread } from './t3-host/new-thread.js';
-import type { T3ProviderLimits } from './t3-host/provider-limits.js';
+import { unread, type T3ProviderLimits } from './t3-host/provider-limits.js';
 import { asksTheSame, choicesFor, choseTheSame, howItEnded, maskIn, questionOf, told, type KeptQuestion } from './t3-host/questions.js';
 import { replyIds, startIds, type ReplyIds } from './t3-host/reply-ids.js';
 import { HostError, textHash, threadId as t3Id, UnknownOutcome } from './t3-host/types.js';
@@ -2275,12 +2275,11 @@ export async function createApp(opts?: {
       void automation.choosePlan().then(() => sync.announce()).catch(() => {});
     }, UPGRADE_PICK_DELAY_MS).unref();
   }
-  // Setup without a T3 has no step for the plan. Once this computer's first T3 is connected, Needs You asks for one.
-  environments.onFirstT3(() => {
-    if (!setupOver()) return;
-    void environments.settled(MACHINE_SETTLE_MS)
-      .then(() => (automation.settings.provider ? undefined : automation.choosePlan()))
-      .then(() => sync.announce()).catch(() => {});
+  // Setup without a T3 has no step for the plan. Once this computer's first T3 is connected and has looked at its plans,
+  // Needs You asks for one. Somebody who just got T3 signs in there later, so what is offered follows each list T3 sends.
+  environments.onFirstPlans((plans) => {
+    if (!setupOver() || automation.settings.provider || plans.some(unread)) return;
+    void automation.choosePlan().then(() => sync.announce()).catch(() => {});
   });
   let automationInterval: NodeJS.Timeout | undefined;
   let scheduledRun: Promise<void> | undefined;

@@ -5,10 +5,12 @@ import { getActionableHealthSummary } from '@dusk/shared/sorting';
 import type { SetupMap } from '@dusk/shared/types';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../index.js';
+import { AutomationService } from '../services/automation.js';
 import { SAY } from '../t3-host/connector.js';
 import { SILENT_MS } from '../t3-host/machine-health.js';
 import type { DashboardSnapshot } from '../types.js';
 import { date, installCommand, standInT3 } from './stand-in-t3.js';
+import { SETTINGS } from './t3-contract.js';
 
 /*
  * T3 comes to a computer where this app runs already: first its command, and its folder once it was opened. The server
@@ -28,7 +30,7 @@ const PATIENT = { timeout: 8_000 };
 const codex = {
   instanceId: 'codex', driver: 'codex', displayName: 'Codex', enabled: true, installed: true, version: '0.161.0', status: 'ready',
   auth: { status: 'authenticated', type: 'chatgpt' }, models: [{ slug: 'gpt-5.6-mini', name: 'GPT-5.6 Mini', isCustom: false }],
-  skills: [], slashCommands: [],
+  skills: [], slashCommands: [], checkedAt: date,
 };
 
 /** A computer with this app and no T3, and what installing and opening T3 leaves there. */
@@ -75,7 +77,7 @@ async function withoutT3() {
   };
   const t3 = async () => (await snapshot()).t3!;
   const asked = () => store.listCards('open').filter((card) => card.source === 'health').map((card) => card.title);
-  return { laptop, map, post, press, install, open, leave, snapshot, t3, asked, check: environments.checkLocal, sync };
+  return { laptop, map, post, press, install, open, leave, snapshot, t3, asked, check: environments.checkLocal, plans: environments.localLimitsSent, sync };
 }
 
 describe('A T3 that comes after this app', () => {
@@ -132,6 +134,42 @@ describe('A T3 that comes after this app', () => {
     await d.check();
     await vi.waitFor(async () => expect(await d.t3()).toMatchObject({ state: 'connected', machines: [{ name: 'Laptop', thisDevice: true }] }), PATIENT);
     await vi.waitFor(() => expect(d.asked()).toEqual(['Pick a plan for tidying']), PATIENT);
+  });
+
+  it('has its plans asked for as it names them, since somebody who just got T3 signs in there later', async () => {
+    const d = await withoutT3();
+    const looks = vi.spyOn(AutomationService.prototype, 'choosePlan');
+    /** What the Inbox asks for once the plans were gone through again. */
+    const looked = async () => {
+      await vi.waitFor(() => expect(looks).toHaveBeenCalled(), PATIENT);
+      await Promise.all(looks.mock.results.map(({ value }) => value));
+      looks.mockClear();
+      return d.asked();
+    };
+    const names = async (plan: object) => {
+      const before = d.plans();
+      d.laptop.update(SETTINGS, { type: 'providerStatuses', payload: { providers: [plan] } });
+      await vi.waitFor(() => expect(d.plans()).not.toBe(before), PATIENT);
+    };
+    // What T3 says of each plan until it has looked at it.
+    const unread = { ...codex, installed: false, status: 'warning', auth: { status: 'unknown' }, models: [] };
+    d.laptop.state.plans = [unread] as unknown as typeof d.laptop.state.plans;
+    await d.leave();
+    expect(await looked()).toEqual([]);
+    d.install();
+    d.open();
+    await d.check();
+    await vi.waitFor(() => expect(d.plans()).not.toBeNull(), PATIENT);
+    await names({ ...unread, version: '0.162.0' });
+    expect(looks).not.toHaveBeenCalled();
+
+    await names({ ...codex, auth: { status: 'unauthenticated' } });
+    expect(await looked()).toEqual(['Give tidying a plan']);
+    await names(codex);
+    expect(await looked()).toEqual(['Pick a plan for tidying']);
+    // Its last word counts, until there is a pick.
+    await names({ ...codex, auth: { status: 'unauthenticated' } });
+    expect(await looked()).toEqual(['Give tidying a plan']);
   });
 
   it('leaves the Inbox with nothing to come in until a tool is connected, and every open page hears of each change at once', async () => {
