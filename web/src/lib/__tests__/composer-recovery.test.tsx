@@ -213,10 +213,10 @@ describe('unsent composer work', () => {
     const file = new File(['report'], 'report.txt');
     const upload = () => getStagedCardAttachments('one')?.uploads[fileKey(file)];
     setStagedCardAttachments('one', { ask: 'old', files: [file], uploads: { [fileKey(file)]: { status: 'uploading' } }, lane: 'max' });
-    updateStagedUpload('one', file, { status: 'ready', path: 'example' });
+    updateStagedUpload(file, { status: 'ready', path: 'example' });
     expect(upload()?.status).toBe('ready');
     setStagedCardAttachments('one', { ask: 'new', files: [], uploads: {}, lane: 'min' });
-    updateStagedUpload('one', file, { status: 'error', message: 'Lost connection' });
+    updateStagedUpload(file, { status: 'error', message: 'Lost connection' });
     expect(getStagedCardAttachments('one')).toMatchObject({ lane: 'min', uploads: {}, files: [] });
   });
 });
