@@ -200,16 +200,22 @@ describe('Connections', () => {
     expect(elsewhere).not.toContain('Keep showing its threads');
   });
 
-  it('says what the server says about this device, and when the server does not answer', async () => {
+  it('says what the server says about this device, and when it does not say how the machines stand', async () => {
     const reason = 'This T3 is not the one Dusk was set up with.';
     state = { machines: [machine({ connection: { state: 'refused', route: null, reason, fix: null } })], list: listOf() };
     const screen = await open('list');
     expect(screen.markup()).toContain(reason);
+    // No answer came at all, which the line on top of the page says. Here only the press says how it ended.
     http.mockImplementation(async () => { throw new TypeError('fetch failed'); });
     await act(async () => listRows(screen).controls.run(async () => { throw new TypeError('fetch failed'); }));
     await settle();
-    expect(screen.markup()).toContain('Dusk does not answer.');
+    expect(screen.markup()).toContain('Dusk did not answer. Try again.');
+    expect(screen.markup()).not.toContain('Dusk does not answer.');
     expect(screen.markup()).not.toContain('fetch failed');
+    http.mockImplementation(async () => json({ error: 'It broke.' }, 500));
+    await act(async () => listRows(screen).controls.run(async () => undefined));
+    await settle();
+    expect(screen.markup()).toContain('Dusk does not answer.');
   });
 
   it('finds a machine by name in both views', async () => {
