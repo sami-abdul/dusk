@@ -214,18 +214,30 @@ describe('a DONE closes only the card it answers', { timeout: 60_000 }, () => {
       expect(open()).toEqual([VENUE, MENU]);
     });
 
-  it('keeps every card whatever start of the reader runs out of time, and goes on once there is time', async () => {
+  it('keeps every card and every agent at work whatever start of the reader runs out of time, and goes on once there is time', async () => {
     for (const ask of THREE) await agent.asks(ask);
+    t3.seedThread('th-2');
+    t3.seedRun('run-2', 'th-2', 'running', new Date(last).toISOString(), null);
+    t3.projection.prepare("INSERT INTO orchestration_v2_projection_subagents VALUES ('th-2', 'helper', '{}', 'running', ?)").run(new Date(last).toISOString());
     await start();
     const read = vi.mocked(history.runReader).getMockImplementation()!;
     /** Reads what the agent said while `late` starts run out of time. Returns how many starts there were. */
     const syncWhile = async (late: (start: number) => boolean) => {
       let starts = 0;
-      vi.mocked(history.runReader).mockImplementation(async (...asked) =>
-        (late(starts++) ? { code: null, stdout: '', stderr: '', failure: 'timeout' } : read(...asked)));
+      let alone = false;
+      vi.mocked(history.runReader).mockImplementation(async (...asked) => {
+        if (!late(starts++)) return read(...asked);
+        alone ||= !asked[1].at(-1)!.includes(' AS read,');
+        return { code: null, stdout: '', stderr: '', failure: 'timeout' };
+      });
       await say('assistant', 'Still at it.');
       await sync();
       expect(open()).toEqual(THREE);
+      // One question that runs out of time alone fails as it always did.
+      if (!alone) {
+        expect(server.store.listWorkstreams().find(({ threadId }) => threadId === 'th-2')).toMatchObject({ status: 'running', runningWorkersCount: 1 });
+        expect(server.store.getCardById('auto-health:t3:history-reader')?.status).not.toBe('open');
+      }
       return starts;
     };
     const usual = await syncWhile(() => false);

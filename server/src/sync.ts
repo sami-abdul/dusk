@@ -1815,12 +1815,15 @@ export class SyncEngine {
     }
     // A read that failed keeps nothing, so the next pass reads everything.
     if (t3Res.t3Error || runtime.error) this.t3Kept.reset();
-    if (t3Res.t3Error) {
+    if (t3Res.t3Error && !t3Res.late) {
       // Without the reader nothing here reads T3 history, so there is no partial coverage to report.
       if (t3HistoryAvailable(this.config)) this.store.setMeta('t3_coverage', JSON.stringify(t3Res.coverage));
       else this.store.deleteMeta('t3_coverage');
     }
-    const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h, this.adapters);
+    // A pass that ran out of time counted no runs, so the counts of the last one stay.
+    const runs24h = !t3Res.late ? t3Res.providerRuns24h
+      : new Map(this.store.listSubscriptions().map((sub) => [sub.providerId, { runs: sub.runs24h, failed: sub.failedRuns24h }]));
+    const healthRes = await collectHealthAndUsage(this.config, runs24h, this.adapters);
     const gone = longUnread(this.store, healthRes.failedSourcePrefixes);
     if (gone.size > 0) {
       healthRes.failedSourcePrefixes = healthRes.failedSourcePrefixes.filter((source) => !gone.has(source));
@@ -1851,7 +1854,7 @@ export class SyncEngine {
     await this.closeInactive(t3Res, [...this.store.listOpenT3ThreadIds(), ...runtime.cards.map((card) => card.threadId)]);
     // Without the history reader there is nothing to repair: T3 is read through its own interface.
     const historyReader = t3HistoryAvailable(this.config);
-    if (runtime.error && historyReader) {
+    if (runtime.error && historyReader && !runtime.late) {
       extraHealth.push({
         id: 't3:runtime-requests', category: 'connector', name: 'T3 requests', state: 'degraded',
         summary: runtime.error, detail: null, repairHint: 'Check the T3 history reader.',
@@ -1862,7 +1865,7 @@ export class SyncEngine {
       this.retryRequestLookup(await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds));
     }
 
-    if (t3Res.t3Error && historyReader) {
+    if (t3Res.t3Error && historyReader && !t3Res.late) {
       const check: HealthCheck = {
         id: 't3:history-reader',
         category: 'connector',

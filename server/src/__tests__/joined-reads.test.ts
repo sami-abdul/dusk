@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as history from '../adapters/t3-history.js';
 import { outOfTime, readTogether, type Row, type T3Answer } from '../collectors/t3-joined-reads.js';
-import { collectFromT3, getThreadTimelineMessagesWithMeta, readT3ChangeMark } from '../collectors/t3.js';
+import { collectActiveRunsByThread, collectFromT3, forgetKeptThreads, getThreadTimelineMessagesWithMeta, readT3ChangeMark } from '../collectors/t3.js';
 import { collectT3RuntimeRequests } from '../collectors/t3-runtime-requests.js';
 import { loadConfig } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
@@ -193,87 +193,103 @@ describe('the reads of one moment', () => {
   });
 
   describe('on a busy computer', () => {
-    const LATE = outOfTime().error;
     const SIX = [1, 2, 3, 4, 5, 6];
     /**
      * Asks six questions of one moment, of which the fourth speaks of all. The computer needs `seconds`
-     * for each and for ever for one that `never` finds, and a start ends after twelve. Gives what each
-     * question got and how many each start had.
+     * for each and for ever for one that `never` finds, and a start ends after twelve. Gives how many each
+     * start had, and for each question its number when it was answered, `?` when it ran out of time and the
+     * next moment gets further, `-` when there is no more to gain, and `!` when it failed for another reason.
      */
-    function busy(seconds: number, never = /^$/) {
+    function busy(seconds: number, { never = /^$/, maxRows = 1 } = {}) {
       const config = server();
       const computer = { seconds };
       let clock = 0;
       let running = 0;
       vi.spyOn(performance, 'now').mockImplementation(() => clock);
       const warned = vi.spyOn(console, 'warn').mockReturnValue();
-      const slow = async (query: string, maxRows: number) => {
+      const slow = async (query: string, rows: number) => {
         const questions = query.match(/ AS read,/g)?.length ?? 1;
         running += 1;
-        expect(running).toBe(1);
+        // One after the other, unless the rows of all are too many for one start.
+        if (maxRows === 1) expect(running).toBe(1);
         await new Promise((resolve) => setImmediate(resolve));
         running -= 1;
         const needs = never.test(query) ? Infinity : questions * computer.seconds;
-        const late = needs > 12;
         clock += Math.min(needs, 12) * 1000;
-        const answer = await ask(query, maxRows);
-        return late ? outOfTime() : answer;
+        const answer = await ask(query, rows);
+        return needs > 12 ? outOfTime() : answer;
       };
       const moment = async () => {
         starts = [];
-        const got = await Promise.all(SIX.map((n) =>
-          together(config, { query: `SELECT ${n} AS n${n}`, columns: [`n${n}`], maxRows: 1, ofAll: n === 4 }, slow)));
-        return { got, sizes: starts.map((query) => query.match(/ AS read,/g)?.length ?? 1) };
+        const got = await Promise.all(SIX.map(async (n) => {
+          const answer = await readTogether(config, { query: `SELECT ${n} AS n${n}`, columns: [`n${n}`], maxRows, ofAll: n === 4 }, slow);
+          if (!answer || answer.error === null) return answer ? answer.rows[0][`n${n}`] : ' ';
+          if (answer.late) return '?';
+          return answer.error === outOfTime().error ? '-' : '!';
+        }));
+        return { got: got.join(''), sizes: starts.map((query) => query.match(/ AS read,/g)?.length ?? 1) };
       };
       return { computer, moment, warned };
     }
-    const answered = (...late: number[]) => SIX.map((n) => (late.includes(n) ? LATE : [{ [`n${n}`]: n }]));
 
     it('go in two starts, one after the other, until both are quick', async () => {
       const { computer, moment, warned } = busy(2.5);
-      expect(await moment()).toEqual({ got: answered(), sizes: [6, 3, 3] });
+      expect(await moment()).toEqual({ got: '123456', sizes: [6, 3, 3] });
       expect(warned).toHaveBeenCalledTimes(1);
       // What speaks of all of them was read first, so it is no newer than any of them.
       expect(starts[1]).toContain('SELECT 4 AS n4');
-      expect(await moment()).toEqual({ got: answered(), sizes: [3, 3] });
+      expect(await moment()).toEqual({ got: '123456', sizes: [3, 3] });
       expect(starts[0]).toContain('SELECT 4 AS n4');
       computer.seconds = 1;
       expect((await moment()).sizes).toEqual([3, 3]);
       computer.seconds = 0.5;
       expect((await moment()).sizes).toEqual([3, 3]);
-      expect(await moment()).toEqual({ got: answered(), sizes: [6] });
+      expect(await moment()).toEqual({ got: '123456', sizes: [6] });
       expect(warned).toHaveBeenCalledTimes(1);
     });
 
     it('go in smaller parts from one moment to the next, and in one start again once the computer has time', async () => {
       const { computer, moment } = busy(7);
-      expect(await moment()).toEqual({ got: answered(...SIX), sizes: [6, 3] });
-      expect(await moment()).toEqual({ got: answered(3, 5, 6), sizes: [2, 1, 1, 1, 3] });
-      expect(await moment()).toEqual({ got: answered(), sizes: [1, 1, 1, 2, 1, 1, 1] });
-      expect(await moment()).toEqual({ got: answered(), sizes: [1, 1, 1, 1, 1, 1] });
+      expect(await moment()).toEqual({ got: '??????', sizes: [6, 3] });
+      expect(await moment()).toEqual({ got: '12?4??', sizes: [2, 1, 1, 1, 3] });
+      expect(await moment()).toEqual({ got: '123456', sizes: [1, 1, 1, 2, 1, 1, 1] });
+      expect(await moment()).toEqual({ got: '123456', sizes: [1, 1, 1, 1, 1, 1] });
       computer.seconds = 0.5;
       expect((await moment()).sizes).toEqual([1, 1, 1, 1, 1, 1]);
-      expect(await moment()).toEqual({ got: answered(), sizes: [6] });
+      expect(await moment()).toEqual({ got: '123456', sizes: [6] });
     });
 
-    it('wait for two starts at most when there is time for none', async () => {
-      const { moment } = busy(13);
-      for (let n = 0; n < 5; n += 1) {
-        const { got, sizes } = await moment();
-        expect(got).toEqual(answered(...SIX));
-        expect(sizes).toHaveLength(2);
-      }
+    it('wait for two starts at most when there is time for none, and say so once nothing is left to gain', async () => {
+      const { computer, moment } = busy(13);
+      const moments = [];
+      for (let n = 0; n < 12; n += 1) moments.push(await moment());
+      for (const { sizes } of moments) expect(sizes).toHaveLength(2);
+      expect(moments[0].got).toBe('??????');
+      expect(moments.at(-1)).toEqual({ got: '------', sizes: [1, 1] });
+      computer.seconds = 0.5;
+      expect(await moment()).toEqual({ got: '123456', sizes: [1, 1, 1, 1, 1, 1] });
     });
 
-    it('get their answers beside one that never ends, once it goes alone', async () => {
-      const { moment } = busy(0.5, /AS n5/);
-      const tries = [await moment(), await moment(), await moment()];
-      expect(tries.map(({ got }) => got.filter((answer) => answer === LATE).length)).toEqual([3, 2, 1]);
+    it.each([
+      ['one that never ends', /AS n5/, '1234-6', [5, 1]],
+      ['two that never end', /AS n[25]/, '1-34-6', [4, 1, 1]],
+      ['three that never end', /AS n[256]/, '1-34--', [3, 1, 1]],
+      ['the one that speaks of all of them and never ends', /AS n4/, '123-56', [1, 1, 1, 3]],
+    ])('get their answers beside %s, which is asked again and again', async (_what, never, got, sizes) => {
+      const { moment } = busy(0.5, { never });
+      for (let n = 0; n < 4; n += 1) await moment();
+      const asked = new Set<string>();
       for (let n = 0; n < 3; n += 1) {
-        const { got, sizes } = await moment();
-        expect(got).toEqual(answered(5));
-        expect(sizes.length).toBeLessThan(5);
+        expect(await moment()).toEqual({ got, sizes });
+        for (const query of starts) if (never.test(query)) asked.add(query);
       }
+      expect(asked.size).toBe(got.match(/-/g)!.length);
+    });
+
+    it('share the time of their moment when they need several starts', async () => {
+      const { moment } = busy(7, { maxRows: 400 });
+      // These go to the reader at the same time, and the first that ends still gets one half.
+      expect(await moment()).toEqual({ got: '??? ??', sizes: [2, 2, 2, 1] });
     });
 
     it('are not asked twice when one that went alone cannot be answered', async () => {
@@ -281,12 +297,11 @@ describe('the reads of one moment', () => {
       await moment();
       await moment();
       failing = 'AS n6';
-      const got = answered().with(5, 'failed');
-      expect(await moment()).toEqual({ got, sizes: [1, 1, 1, 2, 1, 1, 1] });
+      expect(await moment()).toEqual({ got: '12345!', sizes: [1, 1, 1, 2, 1, 1, 1] });
       // The ones that work go together again. The others stay apart while one of them fails.
       computer.seconds = 0.5;
       await moment();
-      expect(await moment()).toEqual({ got, sizes: [3, 2, 1] });
+      expect(await moment()).toEqual({ got: '12345!', sizes: [3, 2, 1] });
     });
   });
 });
@@ -339,6 +354,87 @@ describe('a pass over a large inbox', () => {
     });
     expect(await pass({ ...config })).toEqual(together);
     expect(sizes).toEqual([6, 3, 3, 3, 1, 2]);
+  });
+
+  /** Lets the starts that `late` picks run out of time, by their number and how many questions they have. */
+  const runOut = (late: (start: number, questions: number) => boolean) => {
+    vi.spyOn(console, 'warn').mockReturnValue();
+    const read = vi.mocked(history.runReader).getMockImplementation()!;
+    let start = -1;
+    vi.mocked(history.runReader).mockImplementation(async (...asked) => {
+      start += 1;
+      return late(start, asked[1].at(-1)!.match(/ AS read,/g)?.length ?? 1) ? { code: null, stdout: '', stderr: '', failure: 'timeout' } : read(...asked);
+    });
+    return { again: () => { start = -1; }, started: () => start + 1 };
+  };
+
+  it('finds all of it or nothing when a start for several questions runs out of time, and gets further the next time', async () => {
+    const config = server();
+    await pass(config);
+    const usual = await pass({ ...config });
+    let late = [-1, -1];
+    let alone = false;
+    const { again, started } = runOut((start, questions) => {
+      if (!late.includes(start)) return false;
+      alone ||= questions === 1;
+      return true;
+    });
+    let nothing = 0;
+    for (const first of [0, 1, 2]) {
+      for (const next of [1, 2]) {
+        again();
+        late = [first, first + next];
+        alone = false;
+        const busy = { ...config };
+        const { history: found, requests } = await pass(busy);
+        // One question that ran out of time alone fails as it always did.
+        if (alone) continue;
+        if (found.t3Error) {
+          nothing += 1;
+          expect(found).toMatchObject({ t3Error: outOfTime().error, late: true, cards: [], workstreams: [], projectsOk: false });
+          // A pass whose first questions lacked the time asks no more of a busy computer.
+          if (first === 0) expect(started()).toBe(next + 1);
+        } else expect(found).toEqual(usual.history);
+        if (requests.error) expect(requests).toMatchObject({ late: true, cards: [] });
+        else expect(requests).toEqual(usual.requests);
+        late = [-1, -1];
+        expect(await pass(busy)).toEqual(usual);
+      }
+    }
+    expect(nothing).toBeGreaterThan(2);
+  });
+
+  it('goes on without a question that ran out of time alone', async () => {
+    const config = server();
+    await pass(config);
+    const usual = await pass({ ...config });
+    const again = { ...config };
+    forgetKeptThreads(again);
+    // Whether T3 numbers its changes. Without an answer the threads are read as if it did not.
+    runOut((start, questions) => start === 0 && questions === 1);
+    const { history: found } = await pass(again);
+    expect([found.t3Error, found.late]).toEqual([null, undefined]);
+    expect(found.cards).toEqual(usual.history.cards);
+  });
+
+  it('does not show an open thread without what there was no time for', async () => {
+    const { id } = inbox.threads.find(({ state }) => state === 'running')!;
+    const usual = await getThreadTimelineMessagesWithMeta(server(), id);
+    const config = server();
+    runOut((start) => start === 0 || start === 2);
+    expect(await getThreadTimelineMessagesWithMeta(config, id)).toBeNull();
+    expect(await getThreadTimelineMessagesWithMeta(config, id)).toEqual(usual);
+  });
+
+  it('knows an older T3 by the words of the reader, however long that took', async () => {
+    const { now } = performance;
+    let lost = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => now.call(performance) + lost);
+    vi.mocked(history.runReader).mockImplementation(async () => {
+      lost += 12_000;
+      return { code: 2, stdout: '', stderr: 'no such column: run_id', failure: null };
+    });
+    expect((await collectActiveRunsByThread(server())).runsMetadataError).toBeNull();
   });
 
   it('notes at once that a start failed, so a check of the reader meanwhile looks for itself', async () => {

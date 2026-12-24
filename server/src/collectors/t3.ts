@@ -3161,6 +3161,8 @@ export class T3KeptReads {
 }
 
 const keptReadScope = new AsyncLocalStorage<T3KeptReads | null>();
+/** A pass over T3's history, and whether the reader ran out of time before all of it was read. */
+const passScope = new AsyncLocalStorage<{ late: boolean }>();
 
 /** Runs `fn` with its T3 history reads answered from `kept` where it holds them, and kept there. */
 export function withT3KeptReads<T>(kept: T3KeptReads | null, fn: () => Promise<T>): Promise<T> {
@@ -3220,7 +3222,9 @@ async function runT3SqlDetailed<T>(
   const keptRows = kept?.get(keptKey);
   if (keptRows) return { rows: keptRows as T[], error: null, stderr: '' };
   const together = columns && await readWithOthers(config, { query, columns, maxRows: clampedMaxRows }, ms);
-  const answer = together || await startReader(config, query, clampedMaxRows, ms);
+  const answer = together || { ...await startReader(config, query, clampedMaxRows, ms), late: false };
+  const pass = passScope.getStore();
+  if (pass && answer.late) pass.late = true;
   if (answer.error === null) {
     kept?.set(keptKey, answer.rows);
   } else {
@@ -3255,7 +3259,7 @@ async function startReader(config: RuntimeConfig, query: string, maxRows: number
   // A silent exit 1 with empty stdout ("") is an execution error, never zero rows.
   if (run.code === 1 && !stderr && run.stdout.trim() === '[]') return { rows: [], error: null, stderr: '' };
   // At its own limit the reader ends with an error in its own words, so the clock tells.
-  if (performance.now() - started >= seconds * 1000) return outOfTime();
+  if (performance.now() - started >= seconds * 1000) return { ...outOfTime(), stderr };
   // Errors can include a CLI command or a fragment of the response.
   return failed('t3-history sql failed', stderr);
 }
@@ -3298,9 +3302,9 @@ export async function runT3Sql<T>(
   query: string,
   maxRows = 400,
   columns?: readonly (keyof T & string)[]
-): Promise<{ rows: T[]; error: string | null }> {
-  const res = await runT3SqlDetailed<T>(config, query, maxRows, { columns });
-  return { rows: res.rows, error: res.error };
+): Promise<Omit<T3Answer<T>, 'stderr'>> {
+  const { rows, error, late } = await runT3SqlDetailed<T>(config, query, maxRows, { columns });
+  return { rows, error, late };
 }
 
 function isLegacyRunsSchemaError(stderr: string): boolean {
@@ -3896,7 +3900,7 @@ async function readTimelineBatch(
       1, ['present']
     ),
   ]);
-  if (res.error) return null;
+  if (res.error || [runsRes, turnItemsRes, presenceRes].some(({ late }) => late)) return null;
 
   const runsByRunId = new Map<string, RawRunMetaRow>();
   const runsByUserMsgId = new Map<string, RawRunMetaRow[]>();
@@ -4327,6 +4331,8 @@ export interface T3CollectionResult {
   readWhole?: ReadonlySet<string>;
   metadataUnavailable?: boolean;
   t3Error: string | null;
+  /** The reader only ran out of time. The next pass gets further, so there is nothing to tell a person yet. */
+  late?: boolean;
 }
 
 export interface LocallyClosedCardMeta {
@@ -7252,8 +7258,11 @@ async function filterInactiveAndQueuedT3Messages(
  * reader as broken and keeps every stored card, and never throws.
  */
 export async function collectFromT3(...args: Parameters<typeof readT3History>): Promise<T3CollectionResult> {
+  const pass = { late: false };
   try {
-    return await readT3History(...args);
+    const result = await passScope.run(pass, () => readT3History(...args));
+    // A pass that lacks a part would show agents at rest and helpers gone, so it changes nothing. The next one gets further.
+    return pass.late ? { ...failedRead(result.coverage, result.pullRequestsByThread, outOfTime().error!), late: true } : result;
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return failedRead({ incomplete: true, threadsScanned: 0, threadsOmitted: 0, messageWindowsTruncated: 0, asksOmitted: 0 },
@@ -7464,7 +7473,8 @@ async function readT3History(
     // T3 updated itself and has other tables now. The threads can still be read without the numbers.
     if (numbered && /no such (?:table|column)/i.test(failure.stderr)) failure = await readThreads(NO_T3_NUMBERS);
   }
-  if (failure) return failedRead(coverage, pullRequestsByThread, failure.error);
+  // What follows would only ask a busy computer for more.
+  if (failure || passScope.getStore()?.late) return failedRead(coverage, pullRequestsByThread, failure?.error ?? outOfTime().error!);
   // What is read from here on is as new as the numbers in the list, unless a kept answer stands for it.
   const keptReads = keptReadScope.getStore();
   const reusedBefore = keptReads?.reused;
