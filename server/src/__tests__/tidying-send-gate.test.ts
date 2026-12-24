@@ -221,7 +221,7 @@ describe('review round 1', () => {
       models: [{ id: 'm', label: 'm', options: [] }], quota: { healthy: true, headroomPct: 50, exhausted: false, note: null, source: 't3' } };
     auto = new AutomationService(store, config(), () => ({}) as never, { candidates: async () => {
       auto.update({ provider: 'first', model: 'm' }, { profile: t3ProfileOnDisk(config()) });
-      return { candidates: [candidate], notes: [] };
+      return { candidates: [candidate], leftOut: [], notes: [] };
     } } as never);
     waitingChat(store, 'a');
     await auto.run('reconcile_comms');
@@ -250,7 +250,7 @@ describe('offers that go out of date', () => {
       models: [{ id: 'm', label: 'm', options: [] }], quota: { healthy: true, headroomPct: 50, exhausted: false, note: null, source: 't3' },
     });
     let candidates = [candidate('first')];
-    const auto = new AutomationService(store, config(), () => ({}) as never, { candidates: async () => ({ candidates, notes: [] }) } as never);
+    const auto = new AutomationService(store, config(), () => ({}) as never, { candidates: async () => ({ candidates, leftOut: [], notes: [] }) } as never);
     await auto.choosePlan();
     expect(auto.settings.suggestedPlan?.provider).toBe('first');
     candidates = [];
