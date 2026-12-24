@@ -4,6 +4,7 @@ import { InlineMediaSkeleton } from '@/components/LoadingSkeleton';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsItem } from '@/components/ui/tabs';
 import { api } from '@/lib/api';
+import { useAgainWhenBack } from '@/lib/away';
 import { cn } from '@/lib/utils';
 import { CodeFrame } from './CodeFrame';
 import { TABLE_FRAME, TABLE_TOOLBAR } from './tableStyles';
@@ -62,6 +63,8 @@ export default function HtmlPreview({
 }) {
   const [retryNonce, setRetryNonce] = useState(0);
   const source = useHtmlSource(code, path, retryNonce);
+  const retry = () => setRetryNonce((n) => n + 1);
+  useAgainWhenBack(source.status === 'error', retry);
   const html = source.status === 'ready' ? source.code : '';
   // A whole page opens on the preview. A fragment opens on its code: a lone tag previews as
   // very little, and the code is what the reader came for.
@@ -98,7 +101,7 @@ export default function HtmlPreview({
               size="compact"
               leadingIcon={RotateCw}
               data-retry-html
-              onClick={() => setRetryNonce((n) => n + 1)}
+              onClick={retry}
             >
               Retry
             </Button>

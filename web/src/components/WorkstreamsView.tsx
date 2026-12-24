@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { ViewSkeleton } from '@/components/LoadingSkeleton';
 import { formatRelativeTime } from '@/lib/api';
+import { useAgainWhenBack } from '@/lib/away';
 import { subscribeWorkstreamsUpdated } from '@/lib/live-events';
 import { assignContext, fetchWorkstreams, type Tracker, type TrackerSnapshot } from '@/lib/workstreams-api';
 import type { AssignContext } from './workstreams/ContextPicker';
@@ -49,6 +50,9 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
       }
     }
   }, []);
+
+  // Also when nothing failed: what the server said of the trackers meanwhile never reached this page.
+  useAgainWhenBack(true, () => void load(false, true));
 
   // The server reads the trackers on its own schedule and says so on the live stream, so this view
   // fetches only what the server already holds.
