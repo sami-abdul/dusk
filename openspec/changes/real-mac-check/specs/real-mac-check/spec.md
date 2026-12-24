@@ -23,7 +23,7 @@ The check SHALL report every point on its own and go on after a failure. Points 
 - **THEN** the result names that part as failed with the points it had reported and the reason, and the parts after it run on the same Mac
 
 ### Requirement: Quiet, Safe And Public Runs
-A run SHALL end green and publish its outcome as the commit status `dusk/mac`, unless the repository's setting asks for red runs. It SHALL use no secret and no account, SHALL give a fork nothing, SHALL use only GitHub's own actions pinned to a commit, and SHALL NOT run in a private repository. It SHALL NOT store T3's program in the repository, a cache or a result.
+A run SHALL end green and publish its outcome as the commit status `dusk/mac`, unless the repository's setting asks for red runs. It SHALL use no secret and no account, SHALL give a fork nothing, SHALL use only GitHub's own actions pinned to a commit, and SHALL NOT run in a private repository. It SHALL NOT store T3's program in the repository, a cache or a result. A run that a change on `main` starts SHALL leave two of the account's five Macs free, and SHALL have a status of its own.
 
 #### Scenario: A point fails
 - **WHEN** a point fails and the setting for red runs is off
@@ -32,6 +32,11 @@ A run SHALL end green and publish its outcome as the commit status `dusk/mac`, u
 #### Scenario: No Mac is free
 - **WHEN** a job of the run has waited 13 minutes for a Mac
 - **THEN** the run is cancelled before GitHub ends it as failed, and its parts count as without a result
+
+#### Scenario: A run is stopped
+- **WHEN** a run is cancelled and no point has failed until then
+- **THEN** the commit status stays open and says that the check was stopped, how many points were ok, and how many parts have no answer
+- **AND** a part that only used up its own time counts as failed
 
 ### Requirement: One Command To Check Again
 One command SHALL start the check for a branch, wait for it and print each failed point. It SHALL start a part again, at most twice, when GitHub had no Mac for it.
@@ -50,6 +55,10 @@ With T3 for Mac open, the check SHALL install Dusk from an archive in a folder w
 #### Scenario: The README names another command
 - **WHEN** the README changes the command for one of these steps
 - **THEN** the check runs the new one, and names the step as failed when the README has no command for it
+
+#### Scenario: Safari has unpacked the file
+- **WHEN** a person loads the file with Safari, which leaves `dusk.tar` of `dusk.tar.gz` in Downloads
+- **THEN** the README's lines for installing and for updating from a file work as they are written
 
 ### Requirement: Two Machines
 With T3 for Mac linked to a second T3, the check SHALL connect that second machine, read its threads, answer one of them, and restart each of the programs. It SHALL hold every program of the Mac still for three minutes while the second machine goes on.

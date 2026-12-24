@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Tidying Has Its Own Step
-Setup SHALL ask for the plan that runs tidying on its own step, right after the import step. The step SHALL show the sentence "Dusk clears asks that no longer need you. Pick the plan that runs this." with the product's name, and one card per plan with its logo, its name, the model and effort that would run, and the room left in words and as a bar. With two or more plans listed, the first plan in the order tidying tries them SHALL be marked Recommended while it can run and its room is known. The plan tidying runs on now SHALL be marked as in use. The model and effort SHALL be changed behind "Change model" on the picked card.
+Setup SHALL ask for the plan that runs tidying on its own step, right after the connect step. The step SHALL show the sentence "Dusk clears asks that no longer need you. Pick the plan that runs this." with the product's name, and one card per plan with its logo, its name, the model and effort that would run, and the room left in words and as a bar. With two or more plans listed, the first plan in the order tidying tries them SHALL be marked Recommended while it can run and its room is known. The plan tidying runs on now SHALL be marked as in use. The model and effort SHALL be changed behind "Change model" on the picked card.
 
 #### Scenario: Nothing picked in advance
 - **WHEN** the step opens in a run of setup in which no plan was agreed to, a replay of a finished setup included
@@ -15,8 +15,8 @@ Setup SHALL ask for the plan that runs tidying on its own step, right after the 
 - **WHEN** plans are listed, none is picked, and the person presses Enter, holds Enter or presses a later step's dash
 - **THEN** the step stays and nothing is recorded
 
-#### Scenario: Double-click on Import
-- **WHEN** the person double-clicks Import, presses Enter twice there or holds it down
+#### Scenario: Double-click on the button before it
+- **WHEN** the person double-clicks the connect step's button, presses Enter twice there or holds it down
 - **THEN** setup stops on the tidying step with nothing picked
 
 #### Scenario: Back after agreeing
@@ -86,10 +86,10 @@ When T3 has no plan that can run tidying, the step SHALL say so and where to add
 - **THEN** its card has the model, sign-in state and room that T3 reports
 
 ### Requirement: Earlier Setups Fit The New Steps
-A setup in progress that an earlier build saved past the import step SHALL resume on the tidying step, once, with its other choices kept and without the plan that build had picked for the person. A finished or skipped setup SHALL stay finished or skipped and SHALL NOT open again on its own. A new run of a finished setup SHALL start without the earlier agreement to a plan, and the plan in use SHALL stay in force until the person agrees to one.
+A setup in progress that a build with five screens saved past the import step SHALL resume on the tidying step, once, with its other choices kept and without the plan that build had picked for the person. A finished or skipped setup SHALL stay finished or skipped and SHALL NOT open again on its own. A new run of a finished setup SHALL start without the earlier agreement to a plan, and the plan in use SHALL stay in force until the person agrees to one.
 
 #### Scenario: Left on the tools screen
-- **WHEN** an earlier build saved a setup on its fourth screen, the tools screen, and this build starts
+- **WHEN** a build with five screens saved a setup on its fourth screen, the tools screen, and this build starts
 - **THEN** setup opens on the tidying step with the quiet hours and alerts the person chose, and no plan is picked
 
 #### Scenario: Finished before
@@ -180,10 +180,15 @@ A part of setup that scrolls SHALL end with the last thing a person can see in i
 - **WHEN** setup shows two columns, only the middle of a step's card scrolls, text for screen readers stands at its end, and the person turns the wheel over the card's title
 - **THEN** nothing moves, and over the middle of the card the wheel scrolls up to its last line
 
+## RENAMED Requirements
+
+- FROM: `### Requirement: Plain Words on Screens One and Three`
+- TO: `### Requirement: Plain Words on the First and the Import Screen`
+
 ## MODIFIED Requirements
 
-### Requirement: Plain Words on Screens One and Three
-Screen 1 SHALL explain under its title that Dusk reads the operator's T3 threads and pulls out every ask that needs them, which waits until they answer. Screen 3 SHALL say what to do on that screen and nothing about tidying, and SHALL NOT show a read-only pill. It SHALL say in one line how many threads it leaves out and why, with the threads agents started described as such. Once a read has ended and no thread came in, its title SHALL say that there is nothing to import yet, and its button SHALL go on without the word Import. A sample SHALL be marked as one.
+### Requirement: Plain Words on the First and the Import Screen
+Screen 1 SHALL explain under its title that Dusk reads the operator's T3 threads and pulls out every ask that needs them, which waits until they answer. The import screen SHALL say what to do on that screen and nothing about tidying, and SHALL NOT show a read-only pill. It SHALL say in one line how many threads it leaves out and why, with the threads agents started described as such. Once a read has ended and no thread came in, its title SHALL say that there is nothing to import yet, and its button SHALL go on without the word Import. A sample SHALL be marked as one.
 
 #### Scenario: First screen
 - **WHEN** the sample inbox opens

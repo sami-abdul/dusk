@@ -1409,7 +1409,8 @@ export function CardDetail({
             type="button"
             size="compact"
             variant="secondary"
-            onClick={timeline.error === 'earlier' ? loadEarlier : () => void timeline.refresh()}
+            loading={timeline.retrying}
+            onClick={timeline.error === 'earlier' ? loadEarlier : () => void timeline.retry()}
           >
             Retry
           </Button>
