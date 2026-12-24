@@ -1647,12 +1647,14 @@ export async function createApp(opts?: {
     if (sent) store.finalizeDispatchedReply(sent.id, null);
     const card = store.getCardById(cardId);
     const keptOpen = card?.status === 'open';
+    const askSuperseded = Boolean(card && sent && (itemsChanged || (card.askMessageId ?? null) !== sent.askMessageId));
     if (!wentOut(key) && reserveRequest(key, { retryUncertain: true })) {
       recordOutcome(key, 'confirmed');
       // The earlier try never heard that T3 took it, so nothing has told of it yet.
       store.recordAudit({
         action: { reply: 't3_reply', decide: 'card_decide', default: 'take_default' }[kind], targetType: 'card', targetId: cardId,
-        summary: sentFrom[kind](card),
+        // A card that is open or shows another ask by now has the title of that one, which nobody answered.
+        summary: sentFrom[askSuperseded || keptOpen ? 'reply' : kind](card),
         detail: card?.kind === 'auth_grant' ? null : message.slice(0, 240),
       });
       if (sent) sync.emitTimelineUpdated({ threadIds: [sent.threadId], dbChanged: true, updatedAt: new Date().toISOString() });
@@ -1661,7 +1663,7 @@ export async function createApp(opts?: {
       ok: true,
       keptOpen,
       allResolved: !keptOpen,
-      askSuperseded: Boolean(card && sent && (itemsChanged || (card.askMessageId ?? null) !== sent.askMessageId)),
+      askSuperseded,
       dispatchedMessage: message,
       messageId: sent?.messageId ?? messageId,
       snapshot: sync.emitSnapshot(),
@@ -3290,7 +3292,7 @@ export async function createApp(opts?: {
         action: 'card_decide',
         targetType: 'card',
         targetId: card.id,
-        summary: stillSameAsk && !resolvedNow ? `Answered in part: ${card.title}` : sentFrom.decide(card),
+        summary: resolvedNow || (!stillSameAsk && composed.allResolved) ? sentFrom.decide(card) : `Answered in part: ${card.title}`,
         detail: composed.message.slice(0, 280),
       });
 
