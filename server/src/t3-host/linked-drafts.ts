@@ -12,6 +12,19 @@ import type { ShellThread } from './types.js';
 /** A thread older than this is read only while a draft of it waits, as the history reader does. */
 const RECENT_MS = 14 * 24 * 3600 * 1000;
 
+/**
+ * So many characters of a thread are read at most, its newest: what was said before them counts as far
+ * back. Each two questions of a thread are held against each other with all that was said around them, so
+ * a long thread of nothing but questions would keep the server busy for many seconds.
+ */
+export const MAX_CHARS = 400_000;
+
+/** The newest messages whose words fit in `MAX_CHARS`. Of a very long message only a part is read. */
+function newestOf(marks: readonly MessageMark[]): readonly MessageMark[] {
+  let left = MAX_CHARS;
+  return marks.slice(marks.findLastIndex((m) => (left -= Math.min(m.text?.length ?? 0, 24_000)) < 0) + 1);
+}
+
 /** A machine's thread, as far as its drafts go. */
 export interface ThreadWithDrafts {
   row: Pick<ShellThread, 'id' | 'title' | 'updatedAt'>;
@@ -62,7 +75,8 @@ export class LinkedDrafts {
     const { row, evidence } = thread;
     const out = (m: MessageMark) => thread.takenBack.has(m.id) || (m.runId !== null && (thread.takenBack.has(m.runId) || thread.queue.has(m.runId)));
     // A person's message can have no words, such as a picture alone.
-    const marks = evidence.marks.filter((m) => m.text !== null && !out(m));
+    const counts = (m: MessageMark) => m.text !== null && !out(m);
+    const marks = evidence.marks.filter(counts);
     const key = scoped(environmentId, row.id);
     const says = createHash('sha1').update(JSON.stringify([row.title, ...marks.map((m) => m.id + m.updatedAt)])).digest('base64');
     if (this.seen.get(key) === says && !this.again.has(key)) return false;
@@ -75,10 +89,11 @@ export class LinkedDrafts {
     const recent = Date.now() - time(row.updatedAt) < RECENT_MS;
     const looks = waiting.length > 0 || (recent && marks.some((m) => m.draft));
     if (looks) {
-      const farBack = waiting.filter((d) => d.sourceMessageId && !evidence.marks.some((m) => m.id === d.sourceMessageId));
+      const newest = newestOf(evidence.marks);
+      const farBack = waiting.filter((d) => d.sourceMessageId && !newest.some((m) => m.id === d.sourceMessageId));
       try {
         this.file({ threadId, threadLink: `t3-thread://v2/${environmentId}/${row.id}`, workspace: classifyWorkspace(this.config, row.title) },
-          thread, marks, stored, farBack);
+          thread, newest.filter(counts), stored, farBack);
       } catch (error) {
         this.again.add(key);
         console.warn('[comms] the drafts of a paired machine\'s thread could not be stored:', (error as Error).message);

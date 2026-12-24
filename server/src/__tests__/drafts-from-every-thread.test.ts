@@ -1,9 +1,12 @@
 import { rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { READER_BOUNDS } from '../adapters/t3-history.js';
+import { extractDraftBlocks } from '../collectors/t3.js';
 import { asksAbout } from '../collectors/thread-drafts.js';
 import { Store } from '../db.js';
+import { emptyEvidence, markOf } from '../t3-host/asks.js';
+import { LinkedDrafts } from '../t3-host/linked-drafts.js';
 import { EnvironmentStore } from '../t3-host/store.js';
 import type { CommsItem, RuntimeConfig } from '../types.js';
 import {
@@ -603,5 +606,56 @@ describe('The drafts of a machine', () => {
     const next = await dusk(null, dbPath, history.config);
     expect((await next.feed()).environments).toMatchObject([{ environmentId: 'studio' }]);
     expect((await words(next)).sort()).toEqual(BOTH);
+  });
+});
+
+describe('A thread that is hard to read', () => {
+  /** A thread of another machine. Whenever something is said there, the link files its drafts. */
+  const link = () => {
+    const store = new Store(':memory:');
+    onTestFinished(() => store.db.close());
+    const drafts = new LinkedDrafts({ ...contexts('er$'), t3EnvironmentId: 'this-device' } as unknown as RuntimeConfig, store, () => true);
+    const evidence = emptyEvidence();
+    const says = (...all: Says[]) => {
+      for (const [role, text] of all) {
+        const minute = evidence.marks.length;
+        evidence.marks.push(markOf(said(`hard-${minute}`, role, text, minute)));
+      }
+      drafts.look('studio', { row: { id: 'hard', title: 'Hard', updatedAt: at(0) }, evidence, read: true, queue: new Set(), takenBack: new Set() });
+    };
+    const waits = () => store.threadDrafts('@studio/hard').filter((d) => d.state === 'pending_review').map((d) => d.fullText);
+    return { says, waits };
+  };
+  const times = <T>(count: number, make: (i: number) => T) => Array.from({ length: count }, (_, i) => make(i));
+
+  it.each<[string, () => unknown]>([
+    ['answers with thousands of dots', () => link().says(...times(4, (i): Says[] =>
+      [['assistant', `${HELLO}\n\n${ASKS(`Send number ${i}`)}`], ['user', `${'.'.repeat(23_000)} yes`]]).flat())],
+    ['hundreds of drafts in each message', () => link().says(...times(15, (i): Says =>
+      ['assistant', times(300, (n) => draft(`Guest ${n}`, `Number ${i} of ${n}`)).join('\n\n')]))],
+    ['a long question in each message', () => link().says(...times(100, (i): Says =>
+      ['assistant', `${draft(`Guest ${i}`, 'word '.repeat(4_400))}\n\n${ASKS(`Send number ${i}`)}`]))],
+    ['thousands of closing words in a draft', () => extractDraftBlocks(draft('Dana Reyes', 'RUNNING\nstill\n'.repeat(15_000)))],
+  ])('does not hold the server up: %s', (_, read) => {
+    // Only the work of the processor counts, not what else the computer does meanwhile.
+    const before = process.cpuUsage();
+    read();
+    const { user, system } = process.cpuUsage(before);
+    expect((user + system) / 1000).toBeLessThan(1_500);
+  });
+
+  it('keeps no more than the newest 500 drafts', () => {
+    const { says, waits } = link();
+    for (const i of [0, 1, 2]) says(['assistant', times(200, (n) => draft(`Guest ${n}`, `Number ${i * 200 + n}`)).join('\n\n')]);
+    expect(waits().sort()).toEqual(times(500, (n) => `Number ${n + 100}`).sort());
+  });
+
+  it('keeps a draft that waits before the part that is read, until the agent is done', () => {
+    const { says, waits } = link();
+    says(['assistant', HELLO]);
+    for (let i = 0; i < 20; i++) says(['assistant', `${'word '.repeat(4_600)}\n\n${draft('Omar Lindt', `Number ${i}`)}`]);
+    expect(waits().sort()).toEqual(['Hi Dana, the new header is live.', ...times(20, (i) => `Number ${i}`)].sort());
+    says(['assistant', DONE]);
+    expect(waits()).toEqual([]);
   });
 });

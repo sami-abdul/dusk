@@ -20,14 +20,14 @@ export type StoredDraft = Pick<CommsItem, 'id' | 'sourceMessageId' | 'contact' |
 /** The name and the words of a draft in a message. */
 export type NameDraft = (messageId: string | null | undefined, draft: DraftBlock) => { id: string; words: string };
 
-export const sameContact = (a: string, b: string) =>
-  a.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ') === b.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
-export const sameChannel = (a: string, b: string) =>
-  normalizeCommsChannel(a).toLowerCase() === normalizeCommsChannel(b).toLowerCase();
+type Addressed = { contact: string; channel: string };
+
+/** Who a draft is for: the person and the channel, however they are written. */
+const whom = ({ contact, channel }: Addressed) =>
+  `${contact.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ')}\n${normalizeCommsChannel(channel).toLowerCase()}`;
 
 /** Whether two drafts are for the same person on the same channel. */
-const forSame = (a: { contact: string; channel: string }, b: { contact: string; channel: string }) =>
-  sameContact(a.contact, b.contact) && sameChannel(a.channel, b.channel);
+const forSame = (a: Addressed, b: Addressed) => whom(a) === whom(b);
 
 /**
  * The ID of a draft in the inbox: the same words for the same person in the same message are the same draft.
@@ -45,11 +45,12 @@ function draftIdFor(threadId: string, messageId: string | null | undefined, { co
  */
 export function draftNames(threadId: string, stored: (threadId: string) => readonly StoredDraft[] = () => []): NameDraft {
   let rows: readonly StoredDraft[] | null = null;
+  const byId = new Map<string, StoredDraft>();
   return (messageId, draft) => {
     const id = draftIdFor(threadId, messageId, draft);
-    rows ??= stored(threadId);
+    if (!rows) for (const row of (rows = stored(threadId))) byId.set(row.id, row);
     // `raw` is what an older version stored.
-    const row = rows.find((r) => r.id === id) ?? rows.find((r) => r.sourceMessageId === messageId && forSame(r, draft) &&
+    const row = byId.get(id) ?? rows.find((r) => r.sourceMessageId === messageId && forSame(r, draft) &&
       (sameWords(r.fullText, draft.body) || sameWords(r.fullText, draft.raw)));
     if (!row) return { id, words: draft.body };
     return { id: row.id, words: maskCount(row.fullText) < maskCount(draft.body) ? row.fullText : draft.body };
@@ -68,12 +69,20 @@ export function draftFacts(messageId: string | null, drafts: readonly DraftBlock
 const INSTEAD =
   /\b(?:discard|replace|supersede|ignore)\b[^.\n]{0,40}\b(?:old|previous|earlier|prior)\b[^.\n]{0,20}\bdraft\b|\buse\s+this\s+(?:one|draft)\s+instead\b/i;
 
+/** The drafts of a message, as older ones are held against them: who they are for, and whether it says to use them instead. */
+export interface NewerDrafts {
+  whom: ReadonlySet<string>;
+  instead: boolean;
+}
+export const newerDrafts = (text: string, drafts: readonly DraftBlock[]): NewerDrafts =>
+  ({ whom: new Set(drafts.map(whom)), instead: drafts.length > 0 && INSTEAD.test(text) });
+
 /**
  * Whether a message takes an older draft back: it has one for the same person on the same channel, and
  * says to use that instead, or the agent had a note about the older one, such as a change it was asked for.
  */
-export const takesBack = (text: string, drafts: readonly DraftBlock[], older: { id: string; contact: string; channel: string },
-  noted: ReadonlySet<string>) => drafts.some((d) => forSame(d, older)) && (noted.has(older.id) || INSTEAD.test(text));
+export const takesBack = (newer: NewerDrafts, older: Addressed & { id: string }, noted: ReadonlySet<string>) =>
+  (newer.instead || noted.has(older.id)) && newer.whom.has(whom(older));
 
 /** Whether a word can be a name. Its capital tells: "Will" and "Ek" of "Will van Ek", and any word in a script without capitals. */
 const isName = (word: string) => word !== 'The' && (word !== word.toLowerCase() || word === word.toUpperCase());
@@ -108,6 +117,9 @@ export interface DraftThread {
   workspace: string;
 }
 
+/** So many drafts of one thread wait at most: the newest. More than that is no agent at work, and nobody could go through them. */
+export const MAX_WAITING = 500;
+
 /** A message as every way of reading brings it. */
 export type DraftMessage = ThreadEvalMessage & { is_streaming?: number | boolean; msg_updated_at?: string | null };
 
@@ -134,8 +146,12 @@ export function waitingDrafts(
    * by its own name.
    */
   const latest = new Map<string, CommsItem>();
-  const put = (item: CommsItem) => latest.set(
-    `${item.contact.trim().toLowerCase()}::${item.channel.toLowerCase()}::${item.askKey ? `ask:${item.askKey}` : `id:${item.id}`}`, item);
+  const put = (item: CommsItem) => {
+    const place = `${item.contact.trim().toLowerCase()}::${item.channel.toLowerCase()}::${item.askKey ? `ask:${item.askKey}` : `id:${item.id}`}`;
+    // The one that was put last stands last, so the first is the oldest.
+    latest.delete(place);
+    latest.set(place, item);
+  };
   let lookedBack = false;
   /** The drafts the agent got a note about so far, such as a change it was asked for. */
   const noted = notedBefore(notes);
@@ -151,13 +167,14 @@ export function waitingDrafts(
     if (!drafts.length) continue;
 
     if (!lookedBack) {
-      for (const item of farBack()) {
+      for (const item of [...farBack()].sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
         const writtenMs = Date.parse(item.createdAt);
         if (!(latestDoneMs > writtenMs || lastHumanMs > writtenMs)) put(item);
       }
       lookedBack = true;
     }
-    for (const [place, older] of [...latest]) if (takesBack(msg.text, drafts, older, noted)) latest.delete(place);
+    const newer = newerDrafts(msg.text, drafts);
+    for (const [place, older] of latest) if (takesBack(newer, older, noted)) latest.delete(place);
     const askKey = askKeyOf(msg.text, msg.created_at);
     for (const dr of drafts) {
       const { id, words } = name(msg.message_id, dr);
@@ -179,6 +196,10 @@ export function waitingDrafts(
         createdAt: msg.created_at,
         updatedAt: msg.created_at,
       });
+    }
+    for (const place of latest.keys()) {
+      if (latest.size <= MAX_WAITING) break;
+      latest.delete(place);
     }
   }
   // A finished draft leaves only now, so that no older version of it counts as the newest.
@@ -215,7 +236,8 @@ const EXCERPT_CHARS = 160;
 
 function excerptOf(text: string): string {
   const flat = text.replace(/\s+/g, ' ').trim();
-  const chars = Array.from(flat);
+  // One character can take two places, and nothing past the excerpt is looked at.
+  const chars = Array.from(flat.slice(0, 4 * EXCERPT_CHARS));
   return chars.length <= EXCERPT_CHARS ? flat : `${chars.slice(0, EXCERPT_CHARS - 1).join('')}\u2026`;
 }
 

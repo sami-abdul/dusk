@@ -12,8 +12,8 @@ import { normalizeCommsChannel } from '../db.js';
 import { closingCard, readClosingAsk } from './closing-card.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import {
-  asksAbout, draftFacts, draftNames, holdsDraft, judgeDraft, notedBefore, takesBack, waitingDrafts, LATER_CANDIDATES,
-  type CheckedDraft, type DraftCheck, type LaterMessage, type NameDraft,
+  asksAbout, draftFacts, draftNames, holdsDraft, judgeDraft, newerDrafts, notedBefore, takesBack, waitingDrafts, LATER_CANDIDATES,
+  type CheckedDraft, type DraftCheck, type LaterMessage, type NameDraft, type NewerDrafts,
 } from './thread-drafts.js';
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { readTogether, type Row } from './t3-joined-reads.js';
@@ -2438,11 +2438,16 @@ export function withoutClosingLines(draft: string, endsMessage = false): string 
   const lines = draft.replace(FENCED_CODE, (code) => code.replace(/[^\n]/g, 'x')).split('\n');
   let end = lines.length;
   let asks = false;
+  /** Nothing is written between this line and `end`. */
+  let bare = true;
   for (let i = end - 1; i >= 0; i--) {
     const asksHere = ASKS_LINE.test(lines[i]);
-    if (!asksHere && !(STATE_LINE.test(lines[i]) &&
-      (asks || (endsMessage && end === lines.length) || lines.slice(i + 1, end).every((l) => !l.trim())))) continue;
+    if (!asksHere && !(STATE_LINE.test(lines[i]) && (asks || bare || (endsMessage && end === lines.length)))) {
+      bare &&= !lines[i].trim();
+      continue;
+    }
     asks = asksHere;
+    bare = true;
     end = i;
   }
   return draft.split('\n').slice(0, end).join('\n').trim();
@@ -4646,6 +4651,16 @@ function extractGrantTimeTag(text: string): string | null {
   return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
 }
 
+const draftsByAsk = new WeakMap<EvaluatedThreadAsk, { text: string; drafts: DraftBlock[] }>();
+/** The drafts in the message of an ask. Each two asks of a thread are compared, so they are looked for once. */
+function draftsOf(ask: EvaluatedThreadAsk): DraftBlock[] {
+  const known = draftsByAsk.get(ask);
+  if (known?.text === ask.bodyText) return known.drafts;
+  const drafts = extractDraftBlocks(ask.bodyText);
+  draftsByAsk.set(ask, { text: ask.bodyText, drafts });
+  return drafts;
+}
+
 function supersedesOpenAskInThread(older: EvaluatedThreadAsk, newer: EvaluatedThreadAsk): boolean {
   const oldAccount = older.isAuthAsk ? extractGrantAccount(older.askText, older.bodyText) : null;
   const newAccount = newer.isAuthAsk ? extractGrantAccount(newer.askText, newer.bodyText) : null;
@@ -4747,7 +4762,7 @@ function supersedesOpenAskInThread(older: EvaluatedThreadAsk, newer: EvaluatedTh
     ) {
       const signInUrlScope = (text: string): string[] => {
         const urls = [...text.matchAll(/https?:\/\/[^\s)]+/gi)].map((m) =>
-          m[0].replace(/[.,!?;:)'"`*\]>]+$/g, '')
+          m[0].replace(/(?<![.,!?;:)'"`*\]>])[.,!?;:)'"`*\]>]+$/, '')
         );
         return urls
           .map((raw) => {
@@ -4823,8 +4838,8 @@ function supersedesOpenAskInThread(older: EvaluatedThreadAsk, newer: EvaluatedTh
 
   // 3. Same-recipient outbound_draft revision on the same thread (e.g. operator requested a shorter update)
   if (older.kind === 'outbound_draft' && newer.kind === 'outbound_draft') {
-    const oldDrafts = extractDraftBlocks(older.bodyText);
-    const newDrafts = extractDraftBlocks(newer.bodyText);
+    const oldDrafts = draftsOf(older);
+    const newDrafts = draftsOf(newer);
     if (oldDrafts.length === 1 && newDrafts.length === 1) {
       const sameTarget =
         oldDrafts[0].contact.trim().toLowerCase() === newDrafts[0].contact.trim().toLowerCase() &&
@@ -5124,15 +5139,15 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   let answersDraftNote = false;
   let hadDoneToNote = false;
   const holdsUnansweredDraft = (ask: EvaluatedThreadAsk): boolean =>
-    extractDraftBlocks(ask.bodyText).map((d) => nameDraft(ask.messageId, d).id)
+    draftsOf(ask).map((d) => nameDraft(ask.messageId, d).id)
       .some((id) => !notedDraftIds.has(id) && !answeredDraftIds.has(id));
   /** Whether an ask is about one draft and nothing else, and message `i` takes that back without asking the same again. */
-  const endsWithDraft = (ask: EvaluatedThreadAsk, i: number, newer: readonly DraftBlock[]): boolean => {
-    const about = extractDraftBlocks(ask.bodyText);
+  const endsWithDraft = (ask: EvaluatedThreadAsk, i: number, newer: NewerDrafts): boolean => {
+    const about = draftsOf(ask);
     const asks = ask.block?.items.length ?? ask.askText.split('\n').length;
     return about.length === 1 && asks < 2 && !ask.isAuthAsk && asksAbout(ask.askText, about[0]) &&
       timelineAskByIdx.get(i)?.dedupKey !== ask.dedupKey &&
-      takesBack(messages[i].text!, newer, { ...about[0], id: nameDraft(ask.messageId, about[0]).id }, notedDraftIds);
+      takesBack(newer, { ...about[0], id: nameDraft(ask.messageId, about[0]).id }, notedDraftIds);
   };
   let latestResolvedProgressHumanIdx = -1;
   let latestResolvedProgressRunningIdx = -1;
@@ -5224,7 +5239,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
           }
           if (scopedHeaderMatchesSingle) {
             const evalBody = scopedHeaderMatch ? strippedReplyBody : msgText;
-            const cleanCmd = stripReplyEnvelope(evalBody).replace(/[.!]+$/, '').trim();
+            const cleanCmd = stripReplyEnvelope(evalBody).replace(/(?<![.!])[.!]+$/, '').trim();
             const exactQuotedCmd =
               cleanCmd.length >= 2 &&
               cleanCmd.length <= 40 &&
@@ -5265,7 +5280,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
               const target = targetAsks[0];
               const exactQuotedCmd =
                 Boolean(strippedReplyBody) &&
-                new RegExp(`["“]${escapeRegExp(strippedReplyBody.replace(/[.!]+$/, '').trim())}["”]`, 'i').test(
+                new RegExp(`["“]${escapeRegExp(strippedReplyBody.replace(/(?<![.!])[.!]+$/, '').trim())}["”]`, 'i').test(
                   target.askText
                 );
               const answered = target.isAuthAsk
@@ -5468,10 +5483,10 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     // standalone or accompanied by a new question on a different topic. A newer draft does the same to
     // the ask about the draft it takes back.
     const cancelsAll = openAsks.length > 0 && EXPLICIT_PREVIOUS_ASK_CANCEL_RE.test(msg.text);
-    const newDrafts = openAsks.length > 0 ? extractDraftBlocks(msg.text) : [];
-    if (cancelsAll || newDrafts.length > 0) {
+    const newer = newerDrafts(msg.text, openAsks.length > 0 ? extractDraftBlocks(msg.text) : []);
+    if (cancelsAll || newer.whom.size > 0) {
       for (const prev of [...openAsks]) {
-        if (prev.msgIdx < i && (cancelsAll || endsWithDraft(prev, i, newDrafts))) {
+        if (prev.msgIdx < i && (cancelsAll || endsWithDraft(prev, i, newer))) {
           if (!cancelsAll) prev.endedWithDraft = true;
           resolveAsk(prev, msg.created_at);
           const prevCycleIdx = cycleAsks.indexOf(prev);
