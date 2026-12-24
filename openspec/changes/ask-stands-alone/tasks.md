@@ -52,5 +52,5 @@
 - [x] 8.3 No press turns into sending under a pointer when a button answered the other question
 - [x] 8.4 The pause after "The ask changed" runs from what is shown
 - [x] 8.5 "Send this answer" and Send take the place of a message that was stopped
-- [ ] 8.6 An agent's own "not now" does not stand beside "Not now"
-- [ ] 8.7 A running recording counts as something in the reply box
+- [x] 8.6 An agent's own "not now" does not stand beside "Not now"
+- [x] 8.7 A running recording counts as something in the reply box

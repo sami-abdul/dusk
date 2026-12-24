@@ -983,6 +983,14 @@ describe('a question that the plan read', () => {
     expect([choicesFor(offer), proposalLine(offer).lead]).toEqual([['offered', 'override'], 'An offer of the agent. Nothing waits for it.']);
   });
 
+  it('leaves the answer "not now" to the button of that name, and keeps it on an offer, which has no such button', () => {
+    const answers = [{ label: 'now', says: 'now', ...ANSWERS }, { label: 'not now', says: '"Not now."', ...ANSWERS }, { label: 'on Friday', says: 'not now, on Friday', ...ANSWERS }];
+    const [asks, offers] = rowsOf([read('Shall I send the texts now?', { answers }), read('Translate them as well?', { kind: 'offer', answers })]);
+    expect([asks, offers].map((row) => [names(row), choicesFor(row).includes('hold')])).toEqual([[['now', 'on Friday'], true], [['now', 'not now', 'on Friday'], false]]);
+    // The server goes by the place of an answer in the message.
+    expect(asks.presses.map(answerKey)).toEqual(['offered:0', 'offered:2']);
+  });
+
   it('asks once more where the plan or the rules say so, and for a yes that no plan has read', () => {
     const [outside, unsure, here] = rowsOf([
       read('Do the texts go live?', { answers: [{ label: 'Accept all', says: 'accept all', effect: 'outside', confirm: true }] }),

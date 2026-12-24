@@ -9,6 +9,7 @@ import {
 import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
 import { api, type DecisionSelection } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
+import { useWordsToCome } from '@/lib/dictation';
 import {
   fileKey,
   getStagedCardAttachments,
@@ -264,6 +265,8 @@ export function useCardReply({
 
   const note = decision.draft.note;
   const hasNote = note.trim().length > 0;
+  /** What the person dictates here comes into the box in a moment, and belongs to what they send. */
+  const speaks = useWordsToCome(card.id);
   const open = card.status === 'open';
   /** The longest message that can go out. A note beside answers has less room. */
   const maxCharsWith = (answers: number) => (answers === 0 ? REPLY_MAX_CHARS : MAX_REPLY_CHARS);
@@ -356,6 +359,13 @@ export function useCardReply({
       cardToast.warning(decision.problems[0].message, toastLink);
       return false;
     }
+    if (speaks) {
+      cardToast.warning('Your recording is not text yet', {
+        ...toastLink,
+        description: 'Nothing was sent. Wait for its words or discard it, then send again.',
+      });
+      return false;
+    }
     if (missing.length > 0) {
       cardToast.warning('Reattach or remove the missing files before sending.', toastLink);
       return false;
@@ -407,8 +417,9 @@ export function useCardReply({
     note,
     setNote: decision.setNote,
     hasNote,
+    speaks,
     /** Something is in the box besides answers. */
-    dirty: hasNote || files.length > 0 || missing.length > 0 || lane !== null,
+    dirty: hasNote || speaks || files.length > 0 || missing.length > 0 || lane !== null,
     maxChars,
     files,
     setFiles,

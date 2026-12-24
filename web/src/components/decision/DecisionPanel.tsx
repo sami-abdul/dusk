@@ -57,6 +57,8 @@ export interface DecisionPanelProps {
   disabled: boolean;
   /** The composer holds text that will ride along as a note. */
   hasNote: boolean;
+  /** The person dictates something for the composer, and its words are still to come. */
+  speaks?: boolean;
   /** Files attached in the composer that will ride along. */
   fileCount: number;
   /** The lane picked in the composer, which will ride along too. */
@@ -118,6 +120,7 @@ export function DecisionPanel({
   reading = false,
   disabled,
   hasNote,
+  speaks = false,
   fileCount,
   lane = null,
   previewText,
@@ -204,7 +207,7 @@ export function DecisionPanel({
   // Words of the person's own can stand in a row whose field is closed again. They must not be lost at one press.
   const written = inView.some((row) => holdsWork(draft.rows[String(row.index)]));
   // What stands in the composer would go out with any answer, so nothing goes at one press then: Send shows all of it first.
-  const composerDirty = hasNote || fileCount > 0 || lane !== null;
+  const composerDirty = hasNote || speaks || fileCount > 0 || lane !== null;
   const safeUnset = useMemo(
     () => (reads ? [] : safeDefaultRows(inView, draft).filter(({ index }) => !(draft.rows[String(index)] ?? EMPTY_ROW).choice && !lines.has(index))),
     [inView, draft, reads, lines]

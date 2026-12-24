@@ -13,6 +13,7 @@ import { CardDetail } from '@/components/inbox/CardDetail';
 import { byType, mount, unmountAll } from '@/components/onboarding/__tests__/harness';
 import { api, ApiError } from '@/lib/api';
 import { cardToast } from '@/lib/cardToast';
+import { speaksAt } from '@/lib/dictation';
 import { clearAllScopedDrafts } from '@/lib/draft-store';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { outgoing, take } from '@/lib/outgoing';
@@ -220,6 +221,32 @@ describe('the defaults, taken at one press', () => {
       expect(html).not.toContain('data-approve-defaults');
       expect(html).toContain('data-safe-defaults');
     }
+  });
+
+  it('stages it too while the person dictates for the reply box, and Send waits for the words and takes them along', async () => {
+    const warn = vi.spyOn(cardToast, 'warning').mockReturnValue('warn');
+    const one = asked('ask-voice', [question('Which colour for the header?', 1)]);
+    const decide = vi.spyOn(api, 'decideCard').mockResolvedValue({ ok: true, messageId: 'm1', askSuperseded: false, allResolved: true, dispatchedMessage: '', snapshot: snapshotOf(one) });
+    await open(one);
+    const goesAtOnce = async () => {
+      const { atOnce } = byType((await mount(() => DecisionPanel(questions()))).view(), DecisionRow);
+      await unmountAll();
+      return atOnce;
+    };
+    expect(await goesAtOnce()).toBe(true);
+    let written = () => {};
+    await act(async () => { written = speaksAt(one.id); });
+    expect(await goesAtOnce()).toBe(false);
+    await act(async () => questions().state.setChoice(0, 'default'));
+    await act(async () => questions().onSend());
+    expect([warn.mock.calls.map(([title]) => title), outgoing()]).toEqual([['Your recording is not text yet'], []]);
+    await act(async () => {
+      written();
+      composer().setNote('And tell Dana.');
+    });
+    await act(async () => questions().onSend());
+    await act(async () => vi.waitFor(() => expect(decide).toHaveBeenCalledTimes(1), { interval: 1 }));
+    expect(decide.mock.calls[0][1]).toMatchObject({ note: 'And tell Dana.', decisions: [{ index: 0, choice: 'default' }] });
   });
 
   it('drops a stopped multi-question default once another question is answered elsewhere, and never bypasses Not confirmed or a lane', async () => {

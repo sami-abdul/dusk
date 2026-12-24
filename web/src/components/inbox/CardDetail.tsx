@@ -909,6 +909,7 @@ export function CardDetail({
       state={decision}
       disabled={reply.missingFiles.length > 0}
       hasNote={reply.hasNote}
+      speaks={reply.speaks}
       fileCount={reply.files.length}
       lane={reply.lane}
       previewText={reply.previewText}

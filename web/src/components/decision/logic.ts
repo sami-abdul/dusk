@@ -315,7 +315,12 @@ export function rowContextText(row: Partial<Pick<RowModel, 'context'>>): string 
 /** The words of an answer as far as they count: `"Yes."` and `yes` are the same. */
 const bare = (words: string): string => words.toLowerCase().replace(/["'\u2018-\u201f\u00ab\u00bb]/g, '').replace(/\s+/g, ' ').replace(/[\s.,;:!]+$/, '').trim();
 
-/** The answers that the plan read in the message, the default first. One that says the same as the default has no button of its own. */
+/** Whether "Not now" stands on a question. Nothing waits for an offer, so there is nothing to put off. */
+const putsOff = (reading: AskItem | undefined): boolean => reading?.kind !== 'offer';
+/** Whether an answer of the agent is what that button does. */
+const saysNotNow = ({ says }: AskItem['answers'][number]): boolean => bare(says) === 'not now';
+
+/** The answers that the plan read in the message, the default first. One that says the same as the default or as "Not now" has no button of its own. */
 function readPresses(reading: AskItem): Press[] {
   const { answers, brings, missing } = reading;
   const byDefault = reading.default;
@@ -332,7 +337,7 @@ function readPresses(reading: AskItem): Press[] {
     byDefault !== null && confirm === byDefault.confirm && (asDefault === true || bare(says) === bare(byDefault.does));
   return [
     ...(byDefault ? [press('default', APPROVE_DEFAULT)] : []),
-    ...answers.flatMap((answer, place) => (again(answer) ? [] : [press(place, answer.label, brings.some(({ what }) => what === 'message') ? answer.sent : undefined)])),
+    ...answers.flatMap((answer, place) => (again(answer) || (putsOff(reading) && saysNotNow(answer)) ? [] : [press(place, answer.label, brings.some(({ what }) => what === 'message') ? answer.sent : undefined)])),
     ...(missing ? [press('missing', `Ask for the ${BROUGHT_NAMES[missing.what]}`)] : []),
   ];
 }
@@ -409,9 +414,9 @@ export function buildRowModels(card: Pick<InboxCard, 'kind' | 'askMessageId' | '
   });
 }
 
-/** The choices a row offers, in display order. Only what the server will accept. Nothing waits for an offer, so there is nothing to put off. */
+/** The choices a row offers, in display order. Only what the server will accept. */
 export const choicesFor = ({ presses, reading }: Pick<RowModel, 'presses' | 'reading'>): DecisionChoice[] =>
-  [...presses.map(({ choice }) => choice), 'override', ...(reading?.kind === 'offer' ? [] : ['hold' as const])];
+  [...presses.map(({ choice }) => choice), 'override', ...(putsOff(reading) ? ['hold' as const] : [])];
 
 /** Not now. The person comes back to it on this day, such as "2026-12-29", or says none. */
 export interface NotNow {

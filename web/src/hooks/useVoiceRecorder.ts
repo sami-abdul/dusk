@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useUnsentWork } from '@/lib/chunk-recovery';
-import { microphoneWords, useWriting, writeDown } from '@/lib/dictation';
+import { microphoneWords, speaksAt, useWriting, writeDown } from '@/lib/dictation';
 import { emptyLevels, pushLevel, rmsLevel } from '@/lib/voice-levels';
 
 const METER_INTERVAL_MS = 60;
@@ -21,6 +21,8 @@ interface ActiveTake {
   discard: boolean;
   place: string;
   targetKey?: string;
+  /** Says that nobody speaks any more. */
+  over?: () => void;
 }
 
 /** What became of a recording: its words, or why there are none. */
@@ -212,6 +214,7 @@ export function useVoiceRecorder(onTranscript: (text: string) => void, options: 
         if (ev.data.size > 0) take.chunks.push(ev.data);
       };
       recorder.onstop = async () => {
+        take.over?.();
         // Release ONLY this take's own stream and meter; never disturb a newer take's stream.
         if (activeTakeRef.current?.id === take.id) {
           activeTakeRef.current = null;
@@ -240,6 +243,7 @@ export function useVoiceRecorder(onTranscript: (text: string) => void, options: 
         else onBackgroundTranscriptRef.current?.(outcome.words, outcome.targetKey);
       };
       recorder.start();
+      take.over = speaksAt(place);
       activeTakeRef.current = take;
       startMeter(stream);
       setRecording(true);

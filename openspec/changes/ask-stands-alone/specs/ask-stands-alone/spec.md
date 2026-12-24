@@ -28,7 +28,7 @@ A card SHALL show each thing that an agent asks in a box of its own: what is ask
 - **AND** then the changed text stands in the box of the question, closed, as what "Done" will tell the agent, and "Change the text" opens it as the person left it
 
 ### Requirement: One Press for the Only Question
-With one question in view a press on an answer SHALL send it, and its button SHALL say where the answer stands when it did not go out. It SHALL only choose the answer when the reply box holds text, a file or a lane, and when it is a yes to a question that no plan has read. With several questions a press SHALL choose, and one Send SHALL take all chosen answers along in one message. The words for the agent SHALL stand on the card before they go out, unless the button says all of them. While a pointer, a finger or the focus is at the questions, no press SHALL turn from choosing into sending.
+With one question in view a press on an answer SHALL send it, and its button SHALL say where the answer stands when it did not go out. It SHALL only choose the answer when the reply box holds text, a file or a lane, while the person dictates something for that box, and when it is a yes to a question that no plan has read. Send SHALL wait until dictated words are text, and SHALL say so. With several questions a press SHALL choose, and one Send SHALL take all chosen answers along in one message. The words for the agent SHALL stand on the card before they go out, unless the button says all of them. While a pointer, a finger or the focus is at the questions, no press SHALL turn from choosing into sending.
 
 #### Scenario: One question
 - **WHEN** a card asks one thing and the person presses "Browser"
@@ -37,6 +37,11 @@ With one question in view a press on an answer SHALL send it, and its button SHA
 #### Scenario: Something stands in the reply box
 - **WHEN** the person has written a note and presses "Browser"
 - **THEN** the answer is chosen, and Send shows what goes out with it
+
+#### Scenario: A recording still runs
+- **WHEN** the person dictates a note and presses "Browser" before its words are in the reply box
+- **THEN** the answer is chosen, and Send sends nothing until the words are there or the recording is discarded
+- **AND** then both go out in one message
 
 #### Scenario: Several questions
 - **WHEN** a card asks three things and the person presses an answer in two of them
@@ -72,12 +77,16 @@ An answer that reaches a person, money or an access, that cannot be taken back, 
 - **THEN** nothing is chosen, and the keyboard is on the button that opened it
 
 ### Requirement: Not Now Asks Until When
-"Not now" SHALL ask until when, in a menu with tomorrow, Monday, a day to pick and "Without a day", and SHALL say there what it does. On a Sunday the menu SHALL name that Monday once, as tomorrow. The menu SHALL offer only days after today and within a year. A press that waited for a computer SHALL still go out on its day, and SHALL be refused once that day is over. The question SHALL stay open, stand under that day in Needs you, and show the day with Undo, which gives it its old day back. The agent SHALL get the day in words, and that it is not to act on this yet. No DONE of the agent SHALL close such a question before the person has answered it or the agent asks the same anew. "Without a day" SHALL take an earlier day off. Where the message with that day never got to the agent, the day SHALL go with it. An offer that nothing waits for has nothing to put off.
+"Not now" SHALL ask until when, in a menu with tomorrow, Monday, a day to pick and "Without a day", and SHALL say there what it does. On a Sunday the menu SHALL name that Monday once, as tomorrow. The menu SHALL offer only days after today and within a year. A press that waited for a computer SHALL still go out on its day, and SHALL be refused once that day is over. The question SHALL stay open, stand under that day in Needs you, and show the day with Undo, which gives it its old day back. The agent SHALL get the day in words, and that it is not to act on this yet. No DONE of the agent SHALL close such a question before the person has answered it or the agent asks the same anew. "Without a day" SHALL take an earlier day off. Where the message with that day never got to the agent, the day SHALL go with it. An offer that nothing waits for has nothing to put off. Where the agent's own answer is "not now", this button SHALL stand for it, and there SHALL be no second one.
 
 #### Scenario: Until Tuesday
 - **WHEN** the person presses "Not now" on Friday, picks 29 December, and one question is in view
 - **THEN** the agent reads "Not now, I come back to this on Tuesday 29 December. Do not act on this yet."
 - **AND** the question says "Moved to Tue 29 Dec" with Undo, and its card stands under that day
+
+#### Scenario: The agent asks "now or not now"
+- **WHEN** a message says "Reply “now” or “not now”"
+- **THEN** the question has the button "now" and one "Not now", which asks until when and leaves the question open
 
 #### Scenario: Chosen among several
 - **WHEN** a card asks three things and the person puts one of them off to Monday
