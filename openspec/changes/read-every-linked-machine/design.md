@@ -6,7 +6,7 @@ T3 0.1.17 and 0.1.18 take two options for that list. `omitIdleSubagents` leaves 
 
 ## Decisions
 
-- **The machines are a list of their own in the answer.** Workspaces can be renamed and merged, and a machine without threads has none. Rejected: a state on each workspace.
+- **The machines are a list of their own in the answer.** So a machine without threads has a line too, with the reason. Rejected: a state on each group of threads.
 - **A fifth state, `signed_out`.** A machine that no longer takes its pairing stays away until the person pairs it again, while an offline one comes back by itself. Rejected: counting both as offline.
 - **A machine that sent its list and then went away keeps its number.** Those threads are in the total, so the numbers of all machines add up to it.
 - **A scan with a machine still sending is not kept.** An ordinary read a moment later would otherwise miss that machine for twenty seconds. The kept scan also ends when a machine changes its state.

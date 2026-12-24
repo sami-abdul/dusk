@@ -196,7 +196,6 @@ export function preferencesPatch(prefs: OnboardingPreferences): OnboardingPrefer
     maintenanceConsent: prefs.maintenanceConsent,
     quietHours: { ...prefs.quietHours },
     alerts: { ...prefs.alerts },
-    workspaceOverrides: prefs.workspaceOverrides.map((o) => ({ ...o })),
   };
 }
 
@@ -227,8 +226,8 @@ export function errorMessage(err: unknown, fallback: string): string {
 }
 
 /** Choices kept as objects, which another window can change one key at a time. */
-const NESTED_CHOICES = new Set<string>(['quietHours', 'alerts']);
-const PREFERENCE_KEYS: readonly (keyof OnboardingPreferences)[] = ['quietHours', 'alerts', 'workspaceOverrides'];
+const NESTED_CHOICES = ['quietHours', 'alerts'] as const;
+const isNested = (key: string) => NESTED_CHOICES.some((nested) => nested === key);
 /** The tidying plan and the agreement to it. One without the other means nothing, so they travel as one. */
 const PLAN_KEYS = ['maintenanceModel', 'maintenanceConsent'] as const;
 
@@ -243,15 +242,10 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 export function newerChoices(base: OnboardingStateDto | undefined, current: OnboardingStateDto): OnboardingPreferencesPatch {
   if (!base) return preferencesPatch(current.preferences);
   const out: Record<string, unknown> = {};
-  for (const key of PREFERENCE_KEYS) {
-    const before: unknown = base.preferences[key];
-    const now: unknown = current.preferences[key];
-    if (same(before, now)) continue;
-    if (NESTED_CHOICES.has(key) && isObject(before) && isObject(now)) {
-      out[key] = Object.fromEntries(Object.entries(now).filter(([sub, value]) => !same(before[sub], value)));
-    } else {
-      out[key] = now;
-    }
+  for (const key of NESTED_CHOICES) {
+    const before: Record<string, unknown> = { ...base.preferences[key] };
+    const changed = Object.entries(current.preferences[key]).filter(([sub, value]) => !same(before[sub], value));
+    if (changed.length > 0) out[key] = Object.fromEntries(changed);
   }
   if (PLAN_KEYS.some((key) => !same(base.preferences[key], current.preferences[key]))) {
     for (const key of PLAN_KEYS) out[key] = current.preferences[key];
@@ -280,7 +274,7 @@ export function rebasePatch(
       out[key] = value;
     } else if (!(key in newer)) {
       out[key] = value;
-    } else if (NESTED_CHOICES.has(key) && isObject(value) && isObject(newer[key])) {
+    } else if (isNested(key) && isObject(value) && isObject(newer[key])) {
       const changed = newer[key] as Record<string, unknown>;
       const kept = Object.fromEntries(Object.entries(value).filter(([sub]) => !(sub in changed)));
       if (Object.keys(kept).length > 0) out[key] = kept;

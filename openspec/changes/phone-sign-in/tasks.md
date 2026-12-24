@@ -7,6 +7,7 @@
 - [x] 1.5 The list and signing out, which ends streams and alerts and keeps the device out
 - [x] 1.6 The phone's code as a link, or what is missing; the old phone routes are gone
 - [x] 1.7 The rule is asked again right before a request acts, and a request has five minutes to arrive
+- [x] 1.8 It is asked once more before a file, a key or a machine is stored
 
 ## 2. Pages
 

@@ -38,7 +38,7 @@ export function ContextPicker({ row, contexts, onAssign }: {
             <button
               type="button"
               data-context-picker
-              aria-label={'Context: ' + label}
+              aria-label={'Workspace: ' + label}
               aria-busy={pending !== undefined || undefined}
               className="relative inline-flex h-5 min-w-0 cursor-pointer items-center gap-1 rounded-lg border border-hairline-strong bg-surface pr-1.5 pl-2 text-[11px] leading-[14px] font-medium text-ink-secondary transition-colors duration-100 after:absolute after:-inset-x-1 after:-inset-y-2.5 hover:border-brand hover:text-ink data-[state=open]:border-brand data-[state=open]:text-ink"
             >
@@ -48,7 +48,7 @@ export function ContextPicker({ row, contexts, onAssign }: {
           }
         />
         <DropdownContent className="w-60" collisionPadding={12} checkedIndex={index < 0 ? undefined : index}>
-          <DropdownLabel>Context of this workstream</DropdownLabel>
+          <DropdownLabel>Workspace</DropdownLabel>
           {contexts.map((context, i) => (
             <MenuItem
               key={context.contextId}

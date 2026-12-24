@@ -1,10 +1,9 @@
 import { z } from 'zod';
 import {
-  INSTALL_KINDS, ONBOARDING_STATUSES, ONBOARDING_STEP_COUNT, findMergeCycle,
-  normalizeClusterLabel,
+  INSTALL_KINDS, ONBOARDING_STATUSES, ONBOARDING_STEP_COUNT,
   type AlertPreferences, type AlertSettingsPatch, type MaintenanceConsent, type MaintenanceModelConfig, type OnboardingCompleteInput,
   type OnboardingPreferences, type OnboardingPreferencesPatch, type OnboardingStatePatch, type QuietHoursConfig,
-  type ScanPreviewRequest, type WorkspaceClusterOverride,
+  type ScanPreviewRequest,
 } from '@dusk/shared/types';
 import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
 import { EFFORT_PATTERN } from '../services/automation-llm.js';
@@ -14,13 +13,13 @@ import { EFFORT_PATTERN } from '../services/automation-llm.js';
  * file holds the server's request validation, and `satisfies` keeps each schema equal to its type.
  */
 export {
-  ONBOARDING_STEP_COUNT, ONBOARDING_STEP_IDS, defaultOnboardingPreferences, findMergeCycle,
+  ONBOARDING_STEP_COUNT, ONBOARDING_STEP_IDS, defaultOnboardingPreferences,
 } from '@dusk/shared/types';
 export type {
   AlertPreferences, AlertSettings, AlertSettingsPatch, InstallKind, MaintenanceModelCandidate, MaintenanceModelConfig,
   OnboardingCompleteInput, OnboardingPreferences, OnboardingPreferencesPatch,
   OnboardingStateDto, OnboardingStatePatch, OnboardingStatus, OnboardingStepId, QuietHoursConfig,
-  ScanPreviewRequest, ScanPreviewResult, TidyingPlans, WorkspaceCluster, WorkspaceClusterOverride,
+  ScanPreviewRequest, ScanPreviewResult, TidyingPlans,
 } from '@dusk/shared/types';
 
 export const onboardingStatusSchema = z.enum(ONBOARDING_STATUSES);
@@ -106,49 +105,6 @@ export const alertSettingsPatchSchema = z
   })
   .strict() satisfies z.ZodType<AlertSettingsPatch>;
 
-const CLUSTER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,95}$/;
-const clusterId = z.string().regex(CLUSTER_ID_RE, 'Invalid workspace id');
-
-// The label shows in the sidebar. Collapse whitespace and refuse control characters.
-const clusterLabel = z
-  .string()
-  .transform(normalizeClusterLabel)
-  .pipe(
-    z
-      .string()
-      .min(1, 'A workspace name cannot be empty.')
-      .max(40, 'Keep workspace names to 40 characters.')
-      .refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value), 'Workspace names cannot hold control characters.')
-  );
-
-/** Rename a detected workspace cluster, merge it into another cluster, or both. */
-export const workspaceClusterOverrideSchema = z
-  .object({
-    clusterId,
-    label: clusterLabel.optional(),
-    mergeInto: clusterId.optional(),
-  })
-  .strict()
-  .refine((o) => o.label !== undefined || o.mergeInto !== undefined, 'Give a new name or a workspace to merge into.')
-  .refine((o) => o.mergeInto !== o.clusterId, 'A workspace cannot merge into itself.') satisfies z.ZodType<WorkspaceClusterOverride>;
-
-export const workspaceOverridesSchema = z
-  .array(workspaceClusterOverrideSchema)
-  .max(100, 'Too many workspace changes.')
-  .superRefine((list, ctx) => {
-    const ids = new Set<string>();
-    for (const o of list) {
-      if (ids.has(o.clusterId)) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Workspace ${o.clusterId} appears twice.` });
-        return;
-      }
-      ids.add(o.clusterId);
-    }
-    if (findMergeCycle(list)) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'These merges loop back on themselves.' });
-    }
-  });
-
 /** What the person agreed to on the tidying step: the plan on its button and the T3 profile it was read under. */
 export const maintenanceConsentSchema = z
   .object({ plan: maintenanceModelConfigSchema, profile: z.string().trim().min(1).max(200) })
@@ -169,7 +125,6 @@ export const onboardingPreferencesSchema = z
     maintenanceConsent: maintenanceConsentSchema.nullable(),
     quietHours: quietHoursConfigSchema,
     alerts: alertPreferencesSchema,
-    workspaceOverrides: workspaceOverridesSchema,
   })
   .strict() satisfies z.ZodType<OnboardingPreferences>;
 
@@ -183,7 +138,6 @@ export const onboardingPreferencesPatchSchema = z
     maintenanceConsent: consentPatchSchema.optional(),
     quietHours: quietHoursConfigSchema.partial().strict().optional(),
     alerts: alertPreferencesSchema.partial().strict().optional(),
-    workspaceOverrides: workspaceOverridesSchema.optional(),
   })
   .strict() satisfies z.ZodType<OnboardingPreferencesPatch>;
 
@@ -210,8 +164,6 @@ export const onboardingCompleteSchema = z
 
 export const scanPreviewRequestSchema = z
   .object({
-    /** Overrides to preview without saving them (preview mode never writes). */
-    workspaceOverrides: workspaceOverridesSchema.optional(),
     /** Skip the short-lived scan cache. */
     refresh: z.boolean().optional(),
     /** Ask T3 for the plans again too, as when the person presses "Check again". */

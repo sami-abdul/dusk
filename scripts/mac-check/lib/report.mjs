@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-/** Thrown by a point that cannot be tried on this machine. It is not a fault. */
+/** Thrown by a point that cannot be tried on this machine, or not yet. It is not a fault. */
 export class Skip extends Error {}
 
 export function check(truth, message) {
@@ -19,6 +19,18 @@ export class Report {
     this.points = [];
     this.finished = false;
     fs.mkdirSync(out, { recursive: true });
+  }
+
+  /** What a part has reported to this folder. One that was stopped is not `finished`, and can be gone on with. */
+  static goOn(out) {
+    let before = {};
+    try {
+      before = JSON.parse(fs.readFileSync(path.join(out, 'result.json'), 'utf8'));
+    } catch {
+      // It was stopped before its first point, or while it wrote.
+    }
+    const report = new Report(before.part ?? path.basename(out), out);
+    return Object.assign(report, { points: before.points ?? [], finished: before.finished ?? false });
   }
 
   /**

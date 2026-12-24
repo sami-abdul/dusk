@@ -1,4 +1,5 @@
 import { isHostAlert } from '@dusk/shared/alerts';
+import { BRAND } from '@dusk/shared/brand';
 import { workspaceContextName } from '../config.js';
 import type { Store } from '../db.js';
 import type {
@@ -61,7 +62,7 @@ export function filterCardsForView(
 class UnknownContextError extends Error {
   readonly statusCode = 400;
   constructor(id: string) {
-    super(`Unknown context: ${id}`);
+    super(`${BRAND.name} has no workspace "${id}" any more. Reload the page.`);
   }
 }
 
