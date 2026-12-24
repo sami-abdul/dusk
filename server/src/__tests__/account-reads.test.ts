@@ -594,6 +594,27 @@ describe('what else a round of reads keeps right', () => {
       await bench.tick();
       expect(cards()).toEqual([['1 2'], []]);
       expect(bench.store.getCardById(id)?.status).toBe('open');
+      // The card that gave up its task stays closed when this one is closed.
+      await press(id, { status: 'done' });
+      await after(1);
+      expect([cards(), closed(id)]).toEqual([[[], []], ['done', '1 2']]);
+    }, 20_000);
+
+    it.each(['done', 'hidden', 'snoozed'] as const)('keeps a task whose time came before, when it is %s', async (status) => {
+      await putOff(3);
+      await due(1, 2);
+      await after(4);
+      expect(cards()).toEqual([['1 2'], []]);
+      await (status === 'snoozed' ? putOff(72) : putAway({ status }));
+      await after(1);
+      expect(cards()).toEqual([[], status === 'snoozed' ? ['1 2'] : []]);
+    }, 20_000);
+
+    it('makes room for the next day, also when the time at which it was closed cannot be read', async () => {
+      const id = await putAway({ status: 'done' });
+      bench.store.db.prepare(`UPDATE cards SET resolved_at = 'x' WHERE id = ?`).run(id);
+      await after(24);
+      expect(cards()).toEqual([['1'], []]);
     }, 20_000);
 
     it.each([['on that day', 0], ['days later', 48]])('stays closed for the day when the person closes it %s', async (_when, hours) => {

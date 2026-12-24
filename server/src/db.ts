@@ -843,9 +843,10 @@ export class Store {
         }
 
         // The daily triage fingerprint includes the workspace. Reuse the card when the source
-        // is offline so the same cached issues do not open a second card after a split. One that the
-        // person put off stays as it is beside that one. A card none of whose items has an owner any
-        // more is closed, not handed to another context.
+        // is offline so the same cached issues do not open a second card after a split. Only an open
+        // card there takes its place, as one that the person put away takes nothing. One that the person
+        // put off stays as it is beside that one. A card none of whose items has an owner any more is
+        // closed, not handed to another context.
         const itemIds = JSON.parse(String(row.metadata_json)).trackerItemIds;
         const first = (Array.isArray(itemIds) ? itemIds : [])
           .map((id: unknown) => this.getTrackerItemById(String(id)))
@@ -857,7 +858,7 @@ export class Store {
         const workspace = first.workspace;
         const { cards: there, next } = this.triageCardsOf(workspace, todayPkt);
         const isPutOff = row.status === 'snoozed' && !(Date.parse(String(row.snoozed_until)) <= Date.now());
-        if (there.length > 0 && !isPutOff) {
+        if (there.some(({ status }) => status === 'open') && !isPutOff) {
           moveCard.run(workspace, row.id);
           this.updateCardStatus(String(row.id), 'done', { resolutionNote: 'superseded_duplicate' });
         } else {

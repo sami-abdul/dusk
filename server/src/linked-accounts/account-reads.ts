@@ -263,7 +263,7 @@ export class AccountReads {
     // One that is snoozed without a time waits for the person.
     const isAway = ({ status, snoozedUntil, resolvedAt, resolutionNote }: InboxCard) =>
       status === 'snoozed' ? !(Date.parse(snoozedUntil ?? '') <= Date.parse(nowIso))
-      : status !== 'open' && !CLOSED_BY_ITSELF.has(resolutionNote ?? '') && personToday(new Date(resolvedAt ?? 0)) === today;
+      : status !== 'open' && !CLOSED_BY_ITSELF.has(resolutionNote ?? '') && personToday(new Date(Date.parse(resolvedAt ?? '') || 0)) === today;
     const todays = new Map<string, { card: InboxCard | null; fingerprint: string }>();
     /** The card of today that takes what is due in a workspace. Null when there is none yet, or the person put each one away. */
     const taking = (workspace: string) => {
@@ -277,7 +277,11 @@ export class AccountReads {
     };
     const isOn = (card: InboxCard | null, { id, workspace }: TrackerItem) =>
       card?.workspace === workspace && Array.isArray(card.metadata.trackerItemIds) && card.metadata.trackerItemIds.includes(id);
-    const onTodaysCard = (item: TrackerItem) => isOn(taking(item.workspace).card, item);
+    // One that closed by itself still lists what it had, such as tasks that went to another card since.
+    const onTodaysCard = (item: TrackerItem) => {
+      const { card } = taking(item.workspace);
+      return card?.status !== 'done' && isOn(card, item);
+    };
     const due = store.listTrackerItems().filter((item) => item.ownerBucket === 'me' && (item.isOverdue || item.isDueToday));
     // What the person changes themselves is for today again when it was only put off.
     const keeps = (card: InboxCard, item: TrackerItem) => isOn(card, item) && !onTodaysCard(item) && !(item.id === changed && card.status === 'snoozed');

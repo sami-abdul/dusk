@@ -370,6 +370,25 @@ describe('stored tracker rows of a retired workspace', () => {
     }
   });
 
+  it('leaves the card of the day open beside one that the person put away in the workspace it goes to', () => {
+    const store = new Store(path.join(dir, 'inbox.sqlite'));
+    try {
+      store.replaceTrackerItems('linear', [item('now'), item('later', { workspace: 'visible' })]);
+      store.upsertCard({
+        ...triage('card-later', ['later']), workspace: 'visible', fingerprint: store.triageCardsOf('visible', today).next,
+        status: 'snoozed', snoozedUntil: new Date(Date.now() + 86_400_000).toISOString(),
+      });
+      store.upsertCard(triage('card-now', ['now']));
+
+      store.remapRetiredWorkspaces(runtime([visible]), today);
+
+      expect(store.triageCardsOf('visible', today).cards.map(({ id, status }) => [id, status]))
+        .toEqual([['card-later', 'snoozed'], ['card-now', 'open']]);
+    } finally {
+      store.close();
+    }
+  });
+
   it('moves a rule about a thread by the name of the thread, and leaves other rules where they are', () => {
     const store = new Store(path.join(dir, 'inbox.sqlite'));
     try {
