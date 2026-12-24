@@ -129,7 +129,7 @@ describe('what the person says of a message', () => {
     await act(async () => view.now().say(asked, 'not_about_it', 'Gift cards'));
     await settle();
     expect([links(view), vi.mocked(toast.success).mock.calls]).toEqual([['named certain'], [
-      ['Taken off “Gift cards”', { id: 'workstreams', duration: 9_000, description: undefined, action: { label: 'Undo', onAction: expect.any(Function) } }],
+      ['Taken off “Gift cards”', { id: 'workstreams', duration: 9_000, description: undefined, action: { label: 'Undo', onAction: expect.any(Function) }, onDismiss: expect.any(Function) }],
     ]]);
     read.mockResolvedValue(some);
     await act(async () => void beside.undo!());
@@ -160,7 +160,7 @@ describe('what the person says of a message', () => {
     await settle();
     expect([links(view), beside.undo]).toEqual([['named certain', 'asked proposed'], null]);
     expect(vi.mocked(toast.error).mock.calls).toEqual([
-      ['This could not be kept', { id: 'workstreams', description: 'This message is no longer here. Reload to see what is.', action: undefined }],
+      ['This could not be kept', { id: 'workstreams', description: 'This message is no longer here. Reload to see what is.', action: undefined, onDismiss: expect.any(Function) }],
     ]);
   });
 });
