@@ -1,7 +1,7 @@
-import { act } from 'react';
+import { act, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PairRequest, SetupMapMachine } from '@dusk/shared';
+import { REPLY_MAX_CHARS, type PairRequest, type SetupMapMachine } from '@dusk/shared';
 import { AddEnvironmentModal } from '@/components/environments/AddEnvironmentModal';
 import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
 import { EnvironmentsListView, MachineButton, type Controls } from '@/components/environments/EnvironmentsListView';
@@ -15,9 +15,10 @@ import {
 } from '@/components/onboarding/__tests__/harness';
 import { Tabs } from '@/components/ui/tabs';
 import { MACHINES_MOVING_MS } from '@/hooks/use-machines';
-import { writeCardDraft } from '@/lib/draft-store';
+import { clearAllScopedDrafts, hasUnsentComposerInput, writeCardDraft } from '@/lib/draft-store';
 import type { MachineList, Machine, Source } from '@/lib/environments-api';
 import { FluidProvider } from '@/lib/fluid-provider';
+import { unreachable } from '@/lib/reach';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 
 const route = { health: 'healthy', mode: 'rpc', successes: 3, latencyMs: 12, checkedAt: null, lastSuccessAt: null } as const;
@@ -320,18 +321,25 @@ describe('a card from another machine', () => {
   const askCard = (source: Partial<Source> = {}, change: object = {}) => ({
     id: '@workstation-alpha/shared/first-ask', title: 'Colours of the sh', threadTitle: 'Colours of the shop', summary: 'Choose a colour', body: 'Choose a colour',
     threadLink: 't3-thread://v2/workstation-alpha/shared', status: 'open' as const, priority: 'high' as const, askMessageId: 'second-ask', items: [],
+    kind: 'decision' as const, workspace: 'work',
     updatedAt: '2026-12-01T09:00:00.000Z', snoozedUntil: null, resolutionNote: null, metadata: { environment: {
       environmentId: 'workstation-alpha', threadId: 'shared', askId: 'second-ask', environmentName: 'Studio', linkOut: 'web', ...source } },
     ...change,
   }) as unknown as InboxCard;
 
-  it('keeps stale, read-only and user-only requests out of the reply flow', () => {
+  /** The server's answer once a card was changed or answered, with the card as it is then. */
+  const taken = (card: object) => {
+    const none = ['workspaces', 'workstreams', 'projects', 'comms', 'health', 'subscriptions', 'trackers', 'rules', 'recentAudit'];
+    return { ok: true, snapshot: { ...Object.fromEntries(none.map((list) => [list, []])), counts: {}, pushStatus: {}, voiceStatus: {},
+      syncedAt: '2026-12-01T09:05:00.000Z', cards: [{ ...card, updatedAt: '2026-12-01T09:05:00.000Z' }] } };
+  };
+  it('takes a reply also while the machine is away, and none to a request that T3 has to answer', () => {
     const detail = (source: Partial<Source>) => render(<EnvironmentCard onBack={() => {}} onSnapshot={() => {}} card={askCard(source)} />);
     expect(detail({})).toContain('Review reply');
     expect(detail({})).toContain('https://app.t3.codes/threads/workstation-alpha/shared');
     expect(detail({})).toContain('>Colours of the shop</h2>');
     expect(detail({ stale: true })).toContain('Out of date');
-    expect(detail({ stale: true })).not.toContain('<textarea');
+    expect(detail({ stale: true })).toContain('<textarea');
     expect(detail({ request: true })).not.toContain('<textarea');
     expect(detail({ signIn: true })).toContain('Manage connections');
     const readOnly = detail({ readOnly: true });
@@ -344,9 +352,16 @@ describe('a card from another machine', () => {
   describe('the buttons of a paired machine\'s card', () => {
     afterEach(async () => {
       await unmountAll();
+      clearAllScopedDrafts();
       vi.restoreAllMocks();
       vi.unstubAllGlobals();
     });
+    /** What a browser keeps for a tab. */
+    const storage = () => {
+      const kept = new Map<string, string>();
+      return { get length() { return kept.size; }, key: (at: number) => [...kept.keys()][at] ?? null, getItem: (key: string) => kept.get(key) ?? null,
+        setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key) };
+    };
     const buttons = (html: string) => [...html.matchAll(/data-action="(\w+)"/g)].map((match) => match[1]);
     const detail = (source: Partial<Source>, change: object = {}) =>
       render(<EnvironmentCard onBack={() => {}} onSnapshot={() => {}} card={askCard(source, change)} />);
@@ -377,20 +392,19 @@ describe('a card from another machine', () => {
         expect(ended(note)).not.toContain('Reopen');
         expect(ended(note)).not.toContain('<textarea');
       }
+      // What a person answered stays as they wrote it.
+      expect(detail({}, { status: 'done', resolutionNote: 'Use snake_case, and keep max_items.' })).toContain('Done · Use snake_case, and keep max_items.');
     });
 
     it('change the card by its own ID as it is shown, and Undo takes that back', async () => {
       vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
       stubWindow();
       const card = askCard();
-      const after = { ...card, workspace: 'work', kind: 'decision', items: [], status: 'done', updatedAt: '2026-12-01T09:05:00.000Z' };
-      const empty = ['workspaces', 'workstreams', 'projects', 'comms', 'health', 'subscriptions', 'trackers', 'rules', 'recentAudit'];
-      const snapshot = { ...Object.fromEntries(empty.map((list) => [list, []])), counts: {}, pushStatus: {}, voiceStatus: {},
-        syncedAt: after.updatedAt, cards: [after] };
+      const { ok, snapshot } = taken({ ...card, status: 'done', resolutionNote: 'marked_done_in_inbox' });
       const sent: [string, unknown][] = [];
       vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
         sent.push([decodeURIComponent(url), JSON.parse(String(init.body))]);
-        return json({ ok: true, snapshot });
+        return json({ ok, snapshot });
       });
       const told = vi.spyOn(toastModule, 'toast').mockReturnValue('toast-1');
       const shown = vi.fn();
@@ -404,52 +418,172 @@ describe('a card from another machine', () => {
       const { action } = told.mock.calls[0][1] as unknown as { action: { label: string; onAction(): Promise<void> } };
       expect([told.mock.calls[0][0], action.label]).toEqual(['Marked done', 'Undo']);
       await action.onAction();
+      // It names no ask: the agent may have asked again by now, and the card then comes back with that ask.
       expect(sent[1]).toEqual(['/api/cards/@workstation-alpha/shared/first-ask/status', {
-        status: 'open', expectedStatus: 'done', expectedUpdatedAt: after.updatedAt, expectedAskMessageId: 'second-ask' }]);
+        status: 'open', expectedStatus: 'done', expectedResolutionNote: 'marked_done_in_inbox', expectedSnoozedUntil: null }]);
     });
 
-    it('send a reply for the ask the card shows, which may be newer than the card', async () => {
+    /** A card on the page. The server gives the answers in turn, and `sent` holds what the page asked of it. */
+    const opened = async (answers: (Response | Error)[], first = askCard()) => {
       vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-      stubWindow();
+      stubWindow({ sessionStorage: storage() });
       const sent: Record<string, unknown>[] = [];
-      vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
-        sent.push(JSON.parse(String(init.body)));
-        return json({ ok: true });
+      vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        sent.push({ url: decodeURIComponent(url), ...JSON.parse(String(init.body)) });
+        const answer = answers.shift();
+        if (answer instanceof Error) throw answer;
+        return answer;
       });
       const told = vi.spyOn(toastModule.toast, 'success').mockReturnValue('toast-1');
-      const page = await mount(() => EnvironmentCard({ card: askCard(), onBack: () => {}, onSnapshot: () => {} }));
-      await type(findAll(page.view(), (el) => el.type === 'textarea')[0].props, 'Blue, please.');
-      const press = (label: string) => click(findAll(page.view(), (el) => el.props.children === label && Boolean(el.props.onClick))[0].props);
-      await press('Review reply');
-      await press('Confirm and send');
-      expect(sent).toMatchObject([{ cardId: '@workstation-alpha/shared/second-ask', threadId: 'shared', text: 'Blue, please.', confirmed: true }]);
+      const shown = vi.fn();
+      const now = { card: first, redraw: () => {} };
+      const open = () => mount(() => {
+        const [, count] = useState(0);
+        now.redraw = () => count((n) => n + 1);
+        return EnvironmentCard({ card: now.card, onBack: () => {}, onSnapshot: shown });
+      });
+      return { sent, told, shown, now, open, page: await open() };
+    };
+    const box = (page: Mounted) => findAll(page.view(), (el) => el.type === 'textarea')[0]?.props;
+    const button = (page: Mounted, label: string) => findAll(page.view(), (el) => el.props.children === label && Boolean(el.props.onClick))[0]?.props;
+    const send = async (page: Mounted, last = 'Confirm and send') => {
+      await click(button(page, 'Review reply'));
+      await click(button(page, last));
+    };
+
+    it('send a reply as every other card does, for the ask the card shows, which may be newer than the card', async () => {
+      const answered = taken({ ...askCard(), status: 'done' });
+      const { page, sent, told, shown } = await opened([json(answered)]);
+      await type(box(page), ' Blue, please. ');
+      await send(page);
+      expect(sent).toEqual([expect.objectContaining({ url: '/api/cards/@workstation-alpha/shared/first-ask/reply',
+        message: 'Blue, please.', expectedAskMessageId: 'second-ask', markDone: true, clientRequestId: expect.any(String) })]);
+      expect(shown).toHaveBeenCalledWith(answered.snapshot);
       // The card closes and the next one opens, so the notice is what the person sees.
       expect(told.mock.calls.map(([title]) => title)).toEqual(['Reply sent to Studio']);
     });
 
     it('keep a half-typed reply, and one that did not go out, when the card leaves the page, and not one that was sent', async () => {
-      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-      stubWindow();
-      const answers = [json({ error: 'T3 is not answering right now.' }, 503), json({ ok: true })];
-      vi.stubGlobal('fetch', async () => answers.shift());
-      vi.spyOn(toastModule.toast, 'success').mockReturnValue('toast-1');
-      const open = () => mount(() => EnvironmentCard({ card: askCard(), onBack: () => {}, onSnapshot: () => {} }));
-      const box = (page: Awaited<ReturnType<typeof open>>) => findAll(page.view(), (el) => el.type === 'textarea')[0].props;
-      const send = async (page: Awaited<ReturnType<typeof open>>) => {
-        for (const label of ['Review reply', 'Confirm and send']) {
-          await click(findAll(page.view(), (el) => el.props.children === label && Boolean(el.props.onClick))[0].props);
-        }
-      };
-      await type(box(await open()), 'Blue, pl');
+      const { page, sent, open } = await opened([
+        json({ error: 'Studio is offline.', repeat: true, mayHaveArrived: false }, 503), json(taken({ ...askCard(), status: 'done' }))]);
+      await type(box(page), 'Blue, pl');
       await unmountAll();
       for (const left of ['Blue, pl', '']) {
-        const page = await open();
-        expect(box(page).value).toBe('Blue, pl');
-        await send(page);
+        const again = await open();
+        expect(box(again).value).toBe('Blue, pl');
+        await send(again);
         await unmountAll();
         expect(box(await open()).value).toBe(left);
         await unmountAll();
       }
+      // The second try is the same message to T3, which takes it once.
+      expect(sent[1]).toEqual(sent[0]);
+    });
+
+    it('keep a half-typed reply in its box when the machine takes no more replies from here', async () => {
+      const { page, now } = await opened([]);
+      await type(box(page), 'Blue, pl');
+      now.card = askCard({ readOnly: true });
+      await act(async () => now.redraw());
+      expect(box(page).value).toBe('Blue, pl');
+      await type(box(page), '');
+      expect(box(page)).toBeUndefined();
+      expect(page.markup()).toContain('Studio can be read, but not answered from here.');
+    });
+
+    it('say what became of a reply that did not go through, with its text still in the box', async () => {
+      const once = 'You can send it again. It arrives only once.';
+      const failed = (status: number, error: string, repeat: boolean, mayHaveArrived: boolean) => json({ error, repeat, mayHaveArrived }, status);
+      for (const [answer, title, says] of [
+        [failed(503, 'Studio is offline.', true, false), 'Not sent', 'Studio is offline. ' + once],
+        [failed(503, 'T3 did not answer in time.', true, true), 'Not known yet whether it arrived', 'T3 did not answer in time. ' + once],
+        [new TypeError('Failed to fetch'), 'Not known yet whether it arrived', `${unreachable()} ${once}`],
+        [new Response('<html>Bad gateway</html>', { status: 502 }), 'Not known yet whether it arrived', `${unreachable()} ${once}`],
+        [new Response('{"ok":', { status: 200 }), 'Not known yet whether it arrived', 'The connection broke before an answer came. ' + once],
+        [failed(409, 'This card was already answered.', false, false), 'Not sent', 'This card was already answered.'],
+        [failed(409, 'This card was already answered.', false, true), 'It may have arrived. Look in T3 before you send it again.', 'This card was already answered.'],
+      ] as [Response | Error, string, string][]) {
+        const { page, told, shown } = await opened([answer]);
+        await type(box(page), 'Blue, please.');
+        await send(page);
+        const notice = render(findAll(page.view(), (el) => (el.type as { name?: string }).name === 'NotSent')[0]);
+        expect(notice.replace(/<svg.*?<\/svg>/g, '').replace(/<[^>]+>/g, '|').split('|').filter(Boolean).join(' ')).toBe(title + ' ' + says);
+        expect(box(page).value).toBe('Blue, please.');
+        expect(button(page, 'Send again')).toBeDefined();
+        expect([told, shown].map((fn) => fn.mock.calls.length)).toEqual([0, 0]);
+        await click(button(page, 'Edit'));
+        expect(hasUnsentComposerInput()).toBe(true);
+        await type(box(page), '');
+        expect(findAll(page.view(), (el) => (el.type as { name?: string }).name === 'NotSent')).toEqual([]);
+        // An emptied box is no unsent work, whatever became of the reply.
+        expect(hasUnsentComposerInput()).toBe(false);
+        await unmountAll();
+        vi.restoreAllMocks();
+      }
+    });
+
+    it('send the same words for the same ask as one message, and other words or another ask as a new one', async () => {
+      const away = () => json({ error: 'Studio is offline.', repeat: true, mayHaveArrived: false }, 503);
+      const { page, sent, now } = await opened([away(), away(), away(), away()]);
+      await type(box(page), 'Blue');
+      await send(page);
+      await click(button(page, 'Send again'));
+      await click(button(page, 'Edit'));
+      await type(box(page), 'Blue, please.');
+      await send(page);
+      await click(button(page, 'Edit'));
+      now.card = askCard({ askId: 'third-ask' }, { askMessageId: 'third-ask' });
+      await type(box(page), 'Blue, please.');
+      await send(page);
+      const [first, again, edited, newer] = sent.map(({ clientRequestId }) => clientRequestId);
+      expect(again).toBe(first);
+      expect(new Set([first, edited, newer]).size).toBe(3);
+      expect(sent.map(({ expectedAskMessageId }) => expectedAskMessageId)).toEqual(['second-ask', 'second-ask', 'second-ask', 'third-ask']);
+    });
+
+    it('keep a card open after a question back, with an empty box for the answer', async () => {
+      const card = askCard();
+      const { page, sent, now } = await opened([json({ ...taken(card), keptOpen: true }), json(taken({ ...card, status: 'done' }))], card);
+      await type(box(page), 'Which blue?');
+      await send(page);
+      now.card = { ...card, updatedAt: '2026-12-01T09:05:00.000Z' };
+      expect(page.markup()).toContain('Sent to Studio. This card stays open.');
+      expect(box(page).value).toBe('');
+      await type(box(page), 'The dark one.');
+      expect(page.markup()).not.toContain('This card stays open.');
+      await send(page);
+      expect(sent.map(({ message }) => message)).toEqual(['Which blue?', 'The dark one.']);
+      expect(sent[1].clientRequestId).not.toBe(sent[0].clientRequestId);
+      expect(page.markup()).toContain('Reply sent to Studio.');
+    });
+
+    it('takes text for a newer ask as written for that ask when it came while the reply was on its way', async () => {
+      let arrives = (_: Response) => {};
+      const { page, sent, now, open } = await opened([new Promise<Response>((resolve) => { arrives = resolve; }) as never]);
+      await type(box(page), 'Blue');
+      await send(page);
+      expect(sent).toHaveLength(1);
+      now.card = askCard({ askId: 'third-ask' }, { askMessageId: 'third-ask' });
+      await act(async () => now.redraw());
+      await act(async () => arrives(json(taken(now.card))));
+      await vi.waitFor(() => expect(box(page).value).toBe(''));
+      await type(box(page), 'Large');
+      await unmountAll();
+      const again = await open();
+      expect(box(again).value).toBe('Large');
+      expect(again.markup()).not.toContain('The ask changed');
+    });
+
+    it('say how much too long a reply is, and take one that just fits', async () => {
+      const { page } = await opened([]);
+      await type(box(page), 'x'.repeat(REPLY_MAX_CHARS + 1200) + ' ');
+      expect(page.markup()).toContain((1200).toLocaleString() + ' characters too long.');
+      expect(button(page, 'Review reply').disabled).toBe(true);
+      await type(box(page), 'x'.repeat(REPLY_MAX_CHARS + 1));
+      expect(page.markup()).toMatch(/>\s*1 character too long\./);
+      await type(box(page), 'x'.repeat(REPLY_MAX_CHARS) + '\n');
+      expect(page.markup()).not.toContain('too long');
+      expect(button(page, 'Review reply').disabled).toBe(false);
     });
 
     it('share a half-typed reply with the full card, which shows the same card while this computer\'s history can be read', async () => {
@@ -489,32 +623,72 @@ describe('a card from another machine', () => {
     });
 
     it('review a reply again, with its text kept, when another ask takes over the card, and after a sent one', async () => {
-      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-      stubWindow();
-      const sent: Record<string, unknown>[] = [];
-      vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
-        sent.push(JSON.parse(String(init.body)));
-        return json({ ok: true });
-      });
-      let card = askCard();
-      const page = await mount(() => EnvironmentCard({ card, onBack: () => {}, onSnapshot: () => {} }));
-      const box = () => findAll(page.view(), (el) => el.type === 'textarea')[0]?.props;
-      const press = (label: string) => click(findAll(page.view(), (el) => el.props.children === label && Boolean(el.props.onClick))[0].props);
-      await type(box(), 'Blue');
-      await press('Review reply');
-      card = askCard({ askId: 'third-ask' });
-      await type(box(), 'Blue, please.');
-      expect(page.markup()).toContain('Review reply');
-      expect(page.markup()).toContain('Blue, please.');
-      await press('Review reply');
-      const change = box();
-      await press('Confirm and send');
-      expect(sent).toMatchObject([{ cardId: '@workstation-alpha/shared/third-ask' }]);
+      const newest = (askId: string) => askCard({ askId }, { askMessageId: askId });
+      const { page, sent, now } = await opened([json(taken({ ...newest('third-ask'), status: 'done' }))]);
+      await type(box(page), 'Blue');
+      await click(button(page, 'Review reply'));
+      now.card = newest('third-ask');
+      await click(button(page, 'Edit'));
+      expect(box(page).value).toBe('Blue');
+      expect(page.markup()).toContain('The ask changed. Check your text before you send it.');
+      await type(box(page), 'Blue, please.');
+      expect(page.markup()).not.toContain('The ask changed');
+      await click(button(page, 'Review reply'));
+      const change = box(page);
+      await click(button(page, 'Confirm and send'));
+      expect(sent).toMatchObject([{ message: 'Blue, please.', expectedAskMessageId: 'third-ask' }]);
       expect(page.markup()).toContain('Reply sent to Studio.');
-      card = askCard({ askId: 'fourth-ask' });
+      now.card = newest('fourth-ask');
       await type(change, '');
       expect(page.markup()).not.toContain('Reply sent');
-      expect(box().value).toBe('');
+      expect(box(page).value).toBe('');
+    });
+
+    it('review a reply again, with its text kept, when the agent changes the question itself, and say which one it answers', async () => {
+      const asks = (defaultAction: string) => askCard({}, { body: 'Choose a colour. I would ' + defaultAction,
+        items: [{ ask: 'Choose a colour', defaultAction, reversible: true, deadlinePkt: null }] });
+      const { page, sent, now } = await opened([json({ error: 'T3 did not answer in time.', repeat: true, mayHaveArrived: true }, 503),
+        json(taken({ ...asks('use green'), status: 'done' }))], asks('use blue'));
+      await type(box(page), 'Yes');
+      await click(button(page, 'Review reply'));
+      now.card = asks('use red');
+      await act(async () => now.redraw());
+      expect(button(page, 'Confirm and send')).toBeUndefined();
+      expect(box(page)).toMatchObject({ value: 'Yes', readOnly: false });
+      expect(page.markup()).toContain('The ask changed. Check your text before you send it.');
+      await send(page);
+      expect(page.markup()).not.toContain('The ask changed');
+      // What became of the last try is still said when the question changes after it.
+      now.card = asks('use green');
+      await act(async () => now.redraw());
+      expect(page.markup()).toContain('Not known yet whether it arrived');
+      expect(page.markup()).toContain('The ask changed. Check your text before you send it.');
+      await send(page, 'Send again');
+      expect(sent.map(({ expectedItems }) => expectedItems)).toEqual(['use red', 'use green']
+        .map((defaultAction) => [expect.objectContaining({ ask: 'Choose a colour', defaultAction })]));
+      expect(page.markup()).toContain('Reply sent to Studio.');
+    });
+
+    it.each([
+      ['may have arrived', true, 'The ask changed, and your last reply may already have reached the agent. Check the thread before you send it.'],
+      ['did not go out', false, 'The ask changed. Check your text before you send it.'],
+    ])('keep a reply that %s, and promise nothing of it, when another ask takes over the card meanwhile', async (_what, mayHaveArrived, says) => {
+      const { page, now, open, sent } = await opened([json({ error: 'T3 did not answer in time.', repeat: true, mayHaveArrived }, 503),
+        json(taken({ ...askCard(), status: 'done' }))]);
+      await type(box(page), 'Blue');
+      await send(page);
+      expect(page.markup()).toContain('It arrives only once.');
+      now.card = askCard({ askId: 'third-ask' }, { askMessageId: 'third-ask' });
+      await click(button(page, 'Edit'));
+      await unmountAll();
+      // The same once the person comes back to the card.
+      const again = await open();
+      expect(box(again).value).toBe('Blue');
+      expect(again.markup()).toContain(says);
+      expect(again.markup()).not.toMatch(/Not sent|Not known yet|only once/);
+      await send(again);
+      expect(sent[1]).toMatchObject({ message: 'Blue', expectedAskMessageId: 'third-ask' });
+      expect(sent[1].clientRequestId).not.toBe(sent[0].clientRequestId);
     });
   });
 });

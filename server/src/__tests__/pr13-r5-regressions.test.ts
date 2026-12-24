@@ -8,7 +8,7 @@ import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import type { T3HostAdapter } from '../t3-host/adapter.js';
 import { EnvironmentAggregator } from '../t3-host/aggregator.js';
-import { EnvironmentAskStore, stillOpenIn } from '../t3-host/asks.js';
+import { EnvironmentAskStore, closedIn } from '../t3-host/asks.js';
 import type { Message, ShellThread } from '../t3-host/types.js';
 import type { RuntimeConfig } from '../types.js';
 
@@ -84,13 +84,13 @@ describe('Paired-machine asks after Codex R5', () => {
 
       const messages = [report, said('answer', 'user', 'Retry with the cache cleared.', minute)];
       // The check a reply makes against that read finds the run answered too.
-      expect(stillOpenIn(asks.get(cardId(placeholder))!, messages)).toBe(false);
+      expect(closedIn(asks.get(cardId(placeholder))!, messages)).not.toBeNull();
       aggregate.update(ENV, { type: 'projection', threadId: THREAD, projection: { messages, runtimeRequests: [], runs: failedRuns } });
       expect(open()).toEqual([]);
       expect(asks.get(cardId(placeholder))).toMatchObject({ status: 'done', resolutionNote: 'answered_in_t3' });
       expect(asks.get(cardId('failed-report'))).toBeNull();
       expect(aggregate.feed().cards).toEqual([]);
-      expect(aggregate.replyTarget(ENV, THREAD, cardId(placeholder))).toBeNull();
+      expect(aggregate.closedAsk({ environmentId: ENV, threadId: THREAD, askId: placeholder })).not.toBeNull();
     });
   }
 
@@ -105,8 +105,8 @@ describe('Paired-machine asks after Codex R5', () => {
     const messages = [report, said('retry', 'user', 'Retry.', 4)];
     aggregate.update(ENV, { type: 'projection', threadId: THREAD, projection: { messages, runtimeRequests: [], runs: [] } });
     expect(open()).toEqual([placeholder]);
-    expect(stillOpenIn(asks.get(cardId(placeholder))!, messages)).toBe(true);
-    expect(aggregate.replyTarget(ENV, THREAD, cardId(placeholder))).not.toBeNull();
+    expect(closedIn(asks.get(cardId(placeholder))!, messages)).toBeNull();
+    expect(aggregate.closedAsk({ environmentId: ENV, threadId: THREAD, askId: placeholder })).toBeNull();
   });
 
   it('keeps the newer open FAILED report through two restarts whose thread list names no run and a pruned read of an older one', () => {
@@ -162,12 +162,12 @@ describe('Paired-machine asks after Codex R5', () => {
 
     // T3's full read lists the message first: it answered nothing, and the thread waits on the ask.
     const messages = [note, q];
-    expect(stillOpenIn(asks.get(cardId('q'))!, messages)).toBe(true);
+    expect(closedIn(asks.get(cardId('q'))!, messages)).toBeNull();
     aggregate.update(ENV, { type: 'projection', threadId: THREAD, projection: { messages, runtimeRequests: [], runs: [] } });
     expect(open()).toEqual(['q']);
     expect(asks.get(cardId('q'))).toMatchObject({ status: 'open', resolutionNote: null, resolvedAt: null });
     expect(aggregate.feed().cards.map((c) => c.id)).toEqual([cardId('q')]);
-    expect(aggregate.replyTarget(ENV, THREAD, cardId('q'))).not.toBeNull();
+    expect(aggregate.closedAsk({ environmentId: ENV, threadId: THREAD, askId: 'q' })).toBeNull();
 
     // The same message sent again keeps T3's order, so it closes nothing.
     aggregate.update(ENV, { type: 'message.updated', threadId: THREAD, message: note });
