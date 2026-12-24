@@ -109,6 +109,11 @@ class Reader {
     const isAlone = pointed.length + left.length === 1;
     const several = !isAlone || this.rules.length > 1;
     const made = new Map(pointed.map((one) => [one, this.item(one.item, one.place, several, isAlone)]));
+    for (const [{ place }, item] of made) {
+      // A time in the sentence that asks for another item belongs to that one.
+      const isElsewhere = pointed.some((other) => other.place.words === item.needed?.quote && other.place.words !== place.words);
+      if (isElsewhere) Object.assign(item, { needed: null, deadlinePkt: null, deadlineAt: null });
+    }
     this.keepOfRules(pointed.map((one) => ({ one, item: made.get(one)! })), holders);
     const read = [
       ...pointed.map((one) => ({ item: made.get(one)!, at: this.order(one.place) })),
@@ -309,9 +314,10 @@ class Reader {
     return this.asked.sent.find(rule.ask).some((span) => touches(span, place)) || own.includes(words) || words.includes(own);
   }
 
-  /** Whether an item that the plan gives for an ask of the rules can be that one: at its words, or in a later message that speaks of the same. */
+  /** Whether an item that the plan gives for an ask of the rules can be that one: at its words, which the rules shorten, or in a later message that speaks of the same. */
   private means({ item, place }: Read, rule: NeedsOperatorItem): boolean {
-    return this.own(item.lines).some((one) => this.holds(one, rule)) || (place.message !== this.asked && sharesWord(place.words, rule.ask));
+    return this.own(item.lines, true).some((one) => this.holds(one, rule) || (one.message === this.asked && holdsMost(one.words, rule.ask))) ||
+      (place.message !== this.asked && sharesWord(place.words, rule.ask));
   }
 
   /** An ask of the rules that waits no more, as the plan says. Nothing when the words that should have settled it do not hold. */
@@ -326,12 +332,13 @@ class Reader {
   private keepOfRules(read: { one: Read; item: NeedsOperatorItem }[], holders: readonly Read[][]) {
     const itemsOf = (index: number) => read.filter(({ one }) => holders[index].includes(one));
     const isKnown = this.rules.map((rule, index) => !rule.hasDefault || holdsAll(itemsOf(index).map(({ item }) => item.reading!.default?.does ?? ''), plainWords(rule.defaultAction)));
-    /** One sentence can hold two asks of the rules, and only one of them names the time. */
-    const isDue = (index: number, one: Read) => {
-      const { deadlineAt, deadlinePkt } = this.rules[index];
-      const names = ({ place }: Read) => Boolean(deadlinePkt) && loose(place.words).text.includes(loose(deadlinePkt!).text);
-      return Boolean(deadlineAt) && (names(one) || !holders[index].some(names));
-    };
+    /** One ask of the rules can be two items, and only one of them is due then: the one that names the time, or for which the plan read one. */
+    const due = this.rules.map(({ deadlineAt, deadlinePkt }, index) => {
+      if (!deadlineAt) return [];
+      const named = holders[index].filter(({ place }) => deadlinePkt && loose(place.words).text.includes(loose(deadlinePkt).text));
+      const timed = read.filter(({ one, item }) => holders[index].includes(one) && item.needed).map(({ one }) => one);
+      return named.length ? named : timed.length ? timed : holders[index];
+    });
     for (const { one, item } of read) {
       const mine = this.rules.flatMap((rule, index) => (holders[index].includes(one) ? [{ rule, index }] : []));
       const reading = item.reading!;
@@ -344,7 +351,7 @@ class Reader {
         const each = acting.map(({ rule }) => defaultOfRule(rule)!);
         Object.assign(item, withDefault(Object.assign(reading, { default: byItself(each.map(({ does }) => does).join(' '), heaviest([...each, reading.default ?? { effect: 'none' as const }].map(({ effect }) => effect))) })));
       }
-      const [first] = mine.filter(({ index }) => isDue(index, one)).map(({ rule }) => rule).sort((a, b) => Date.parse(a.deadlineAt!) - Date.parse(b.deadlineAt!));
+      const [first] = mine.filter(({ index }) => due[index].includes(one)).map(({ rule }) => rule).sort((a, b) => Date.parse(a.deadlineAt!) - Date.parse(b.deadlineAt!));
       if (first) Object.assign(item, untilOfRule(first, item.needed ?? null));
     }
   }
@@ -523,6 +530,12 @@ const FILLER = new Set(('shall should would could will must might does have been
 function sharesWord(one: string, other: string): boolean {
   const [ones, others] = [one, other].map((text) => new Set(loose(text).text.match(/[\p{L}\p{N}]{4,}|\d+/gu)?.filter((word) => !FILLER.has(word))));
   return [...ones].some((word) => others.has(word));
+}
+
+/** Whether nearly all words of the second text stand in the first one: "Send Nora the text" in "Send Nora the text above". */
+function holdsMost(text: string, words: string): boolean {
+  const [all, wanted] = [text, plainWords(words)].map((one): string[] => loose(one).text.match(/[\p{L}\p{N}]+/gu) ?? []);
+  return wanted.length > 2 && wanted.filter((word) => all.includes(word)).length >= wanted.length * 0.8;
 }
 
 const askFor = ({ what, to }: { what: keyof typeof BROUGHT_NAMES; to: string | null }): string => {

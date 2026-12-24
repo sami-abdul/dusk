@@ -86,10 +86,15 @@ export function neededBy({ is, day: given, time }: GivenNeed, { at: writtenAt, .
   const written = Date.parse(writtenAt ?? '');
   const day = dateOf(given, is, written);
   if (!day) return null;
-  const isNear = /^(?:today|tomorrow)$/i.test(given.trim());
-  const moment = momentIn(isNear ? given.trim() : day, time, words.quote, writtenAt ?? undefined);
-  // "By 18:00" can stand a minute after it. "By midnight" is the end of that day, not its start.
-  const at = moment && !(Date.parse(moment) < written - 30 * 60_000) ? moment : null;
+  const near = /^(?:today|tomorrow)$/i.exec(given.trim())?.[0];
+  const momentOn = (one: string) => {
+    const moment = momentIn(one, time, words.quote, writtenAt ?? undefined);
+    // "By 18:00" can stand a minute after it. "By midnight" is the end of that day, not its start.
+    return moment && !(Date.parse(moment) < written - 30 * 60_000) ? moment : null;
+  };
+  // "By 18:00", written in the evening, is tomorrow, unless the words say "today".
+  const isNextDay = /^today$/i.test(near ?? '') && !/\b(?:today|tonight|heute)\b/i.test(words.quote);
+  const at = momentOn(near ?? day) ?? (isNextDay ? momentOn('tomorrow') : null);
   const need = { is, day: at ? dayAt(Date.parse(at)) : day, at, ...words };
   if (Number.isFinite(written) && (need.day < dayAt(written) || Date.parse(need.day) > Date.parse(dayAt(written)) + 366 * DAY_MS)) return null;
   return need;

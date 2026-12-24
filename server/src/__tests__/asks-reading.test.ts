@@ -320,6 +320,13 @@ describe('what the rules found in the message', () => {
     expect(asks('I still wait')).toEqual(['May I pay back the 240 EUR?', 'Shall it go on?']);
   });
 
+  it('is the one that the plan points at, also where the rules shortened it', () => {
+    const thread = conversation('> Hi Nora, all is ready.\n\nNeeds operator: send Nora the text above and reply "sent".');
+    const rules = [rule('Send Nora the text and reply "sent".')];
+    expect(read(thread, (at) => [item(at('Needs operator'), { kind: 'do', guesses: [1] })], { rules }).items).toHaveLength(1);
+    expect(read(thread, (at) => [item(at('Needs operator'), { kind: 'do', guesses: [1] })], { rules: [rule('Send Lena the bill and reply "paid".')] }).items).toHaveLength(2);
+  });
+
   it('is no other matter that begins with the same word', () => {
     const pay = rule('Shall I pay back the 240 EUR?', { hasDefault: true, defaultAction: 'I pay it back at 18:00.' });
     const thread = conversation('Shall I pay back the 240 EUR?\nDefault: I pay it back at 18:00.', 'Shall I thank Lena?');
@@ -391,6 +398,10 @@ describe('what the rules found in the message', () => {
     const { items } = read(conversation('Shall I renew it by today 18:00? Shall I tell Lena?'), (at) => [item(at('renew it'), { guesses: [1] }), item(at('tell Lena'), { guesses: [1] })],
       { rules: [rule('Shall I renew it by today 18:00? Shall I tell Lena?', until)] });
     expect(items.map(({ deadlineAt }) => deadlineAt)).toEqual([until.deadlineAt, null]);
+    // The words of the time stand apart, so the one for which the plan read a time is due.
+    const apart = read(conversation('Shall I tell Lena? Today\'s mail has to go by 18:00.'), (at) => [item(at('Shall I tell'), { guesses: [1] }), item(at('Today\'s mail'), { guesses: [1], needed: when(at('Today\'s mail'), 'tomorrow', '18:00') })],
+      { rules: [rule('Shall I tell Lena? Today\'s mail has to go by 18:00.', { deadlinePkt: 'Today 18:00', deadlineAt: '2026-12-25T13:00:00.000Z' })] }).items;
+    expect(apart.map(({ deadlineAt }) => deadlineAt)).toEqual([null, '2026-12-25T13:00:00.000Z']);
   });
 });
 
@@ -531,6 +542,9 @@ describe('when the person is needed', () => {
     expect(needed(conversation(`${asked} I need it by Tuesday.`), (at) => when(at('I need it'), 'Tue'))).toMatchObject({ deadlineAt: '2026-12-29T18:59:00.000Z' });
     // 17:00 in New York is three in the morning in Karachi.
     expect(needed(conversation(`${asked} I need it by Tuesday, 5 pm ET.`), (at) => when(at('I need it'), 'Tue', '17:00 ET')).needed).toMatchObject({ day: '2026-12-30' });
+    // At seven in the evening "by 18:00" is tomorrow, and "by 18:00 today" is over.
+    expect(needed(conversation(`${asked} I need it by 18:00.`), (at) => when(at('I need it'), 'today', '18:00')).needed).toMatchObject({ day: '2026-12-25', at: '2026-12-25T13:00:00.000Z' });
+    expect(needed(conversation(`${asked} I need it by 18:00 today.`), (at) => when(at('I need it'), 'today', '18:00')).needed).toMatchObject({ day: '2026-12-24', at: null });
     // "By midnight" is the end of today, not its start.
     expect(needed(conversation(`${asked} I need it by 00:00 today.`), (at) => when(at('I need it'), 'today', '00:00')).needed).toMatchObject({ day: '2026-12-24', at: null });
   });
@@ -566,6 +580,12 @@ describe('when the person is needed', () => {
     }
     // The hour of another day is not that of this one.
     expect(needed(thread, (at) => when(at('I need it'), 'today'), { rules: [rule(asked, { deadlinePkt: 'tomorrow 18:00', deadlineAt: '2026-12-25T13:00:00.000Z' })] })).toMatchObject({ needed: { at: null } });
+  });
+
+  it('is not the time that stands in the sentence of another item', () => {
+    const { items } = read(conversation('Reply "browser" or "email". The update to Nora has to go by 20:30 today.'), (at) => ['Reply "browser"', 'The update'].map((ask) => item(at(ask), { needed: when(at('The update'), 'today', '20:30') })));
+    expect(items.map((one) => one.needed?.at ?? null)).toEqual([null, '2026-12-24T15:30:00.000Z']);
+    expect(items[0]).toMatchObject({ deadlinePkt: null, deadlineAt: null });
   });
 
   it('is told for later, when nothing waits now, and not twice', () => {
