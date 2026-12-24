@@ -18,7 +18,7 @@ import { computerName } from '../this-computer.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
 import { answerQuestion } from './answer-question.js';
 import { T3HostAdapter, cannotAnswer, discoverLocal, localCredential, localCredentialProblem, readLinked, type Linked } from './adapter.js';
-import { EnvironmentAggregator, listState } from './aggregator.js';
+import { EnvironmentAggregator, listState, threadOf } from './aggregator.js';
 import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
 import { ConnectOffers } from './connect-offers.js';
 import { Connector, hasTailscale, onTailscale } from './connector.js';
@@ -169,9 +169,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   let flush: NodeJS.Timeout | undefined;
   const changed = new Set<string>();
   function publish(id: string, event?: StreamEvent) {
-    const threadId = !event ? undefined : 'threadId' in event ? event.threadId : event.type === 'thread.updated' ? event.thread.id : undefined;
+    const threadId = threadOf(event);
     const before = threadId && aggregate.lookup(id, threadId)?.news;
-    if (event) aggregate.update(id, event);
+    const forCards = event ? aggregate.update(id, event) : null;
+    if (forCards && id === config.t3EnvironmentId) sync.environmentChanged(forCards === 'certain');
     if (deps.listening && !deps.listening()) return;
     const unnamed = event?.type === 'snapshot' || (event?.type === 'conversation.updated' && !threadId);
     if (unnamed || (id === config.t3EnvironmentId && threadId && aggregate.lookup(id, threadId)?.news !== before)) {
@@ -233,6 +234,22 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const thread = aggregate.lookup(config.t3EnvironmentId, threadId);
       return thread && (!thread.row.activeRunId || adapter.follows(threadId)) ? `${spoke.connection}/${silences}/${thread.news}` : null;
     };
+  };
+
+  /**
+   * With the link away or silent, the history reader goes by its own pace. So it does while T3 does not tell what a
+   * thread at work does, or has not answered yet what an agent said last, and until it has shown or closed an ask that
+   * the link knows of. T3 may also have written something that it has no word for. That is known when it says nothing
+   * for a while after it.
+   */
+  sync.environmentTells = () => {
+    const adapter = localAdapter();
+    const spokeAt = adapter?.spoke?.at;
+    if (!sync.environmentNews!() || spokeAt === undefined || adapter!.catchingUp || aggregate.isWaitingForReader) return 0;
+    for (const [threadId, { row }] of aggregate.threads(config.t3EnvironmentId)) {
+      if (row.activeRunId && !adapter!.follows(threadId)) return 0;
+    }
+    return t3WrittenAt(config)! > spokeAt ? Math.max(0, spokeAt + SILENT_MS - Date.now()) : Infinity;
   };
 
   function attach(host: Environment) {

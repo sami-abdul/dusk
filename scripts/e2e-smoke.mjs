@@ -864,6 +864,21 @@ async function main() {
       await closeWindow();
       await cdp.waitFor(`!document.querySelector('[aria-label="Command palette"]')`, 'palette closed');
 
+      await cdp.press('k', { meta: true });
+      await cdp.waitFor(`Boolean(document.querySelector('[aria-label="Command palette"]'))`, 'palette open again');
+      await cdp.type('staging verification');
+      await until(`document.querySelector('[data-palette-result]')?.innerText.includes('Closed')`, 'search finds a closed card and says so');
+      await cdp.press('Enter');
+      await until(`(() => {
+        const row = document.querySelector('[data-queue-row][aria-current="true"]');
+        return Boolean(row?.innerText.includes('Completed staging verification')) &&
+          row.dataset.cardId === document.querySelector('[data-card-detail]')?.dataset.cardId;
+      })()`, 'Enter opens it in Closed');
+      // Until it is gone, the closing window takes the press that is meant for the tab.
+      await cdp.waitFor(`!document.querySelector('[aria-label="Command palette"]')`, 'palette closed by Enter');
+      await cdp.selectTab('Open', '[data-inbox-queue]');
+      await until(`document.querySelector('[data-card-detail]')?.dataset.cardId === ${q(CARD.draft)}`, 'back in Open the draft is open again');
+
       await cdp.click('[aria-label="Recent activity"]', 'Recent activity');
       await waitText('Synthetic E2E audit entry', 'activity entry');
       for (const entry of ['Requested revision on draft for Contact C', 'Put 5 cards back where they were']) {

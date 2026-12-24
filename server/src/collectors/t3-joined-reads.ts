@@ -16,6 +16,8 @@ interface Read {
   columns: readonly string[];
   /** Its answer ends after this many rows. */
   maxRows: number;
+  /** It says something of all the reads of its moment, so it is answered only when one start answers them all. */
+  ofAll?: boolean;
 }
 type Waiting = Read & { answer: (rows: Row[] | null) => void };
 /** Starts the reader for one query. Null when that failed. */
@@ -40,7 +42,8 @@ export function readTogether(config: RuntimeConfig, read: Read, ask: Ask): Promi
     // Runs when every promise that can go on now has gone on, so all reads of this moment are here.
     queueMicrotask(() => process.nextTick(() => {
       waiting.delete(config);
-      for (const group of grouped(reads)) void answerAll(config, group, ask);
+      const groups = grouped(reads);
+      for (const group of groups) void answerAll(config, group, ask, groups.length === 1);
     }));
   });
 }
@@ -59,7 +62,7 @@ function grouped(reads: readonly Waiting[]): Waiting[][] {
   return groups.map((group) => group.reads);
 }
 
-async function answerAll(config: RuntimeConfig, reads: readonly Waiting[], ask: Ask): Promise<void> {
+async function answerAll(config: RuntimeConfig, reads: readonly Waiting[], ask: Ask, all: boolean): Promise<void> {
   let answers: Row[][] | null = null;
   const kind = reads.map(({ columns }) => columns.join()).join('; ');
   const failed = apart.get(config) ?? new Map<string, { until: number; failures: number }>();
@@ -74,7 +77,7 @@ async function answerAll(config: RuntimeConfig, reads: readonly Waiting[], ask: 
       console.warn(`[t3] The history reader did not answer ${reads.length} questions in one start. It is asked each one alone for ${minutes} min.`);
     }
   }
-  reads.forEach(({ answer }, at) => answer(answers?.[at] ?? null));
+  reads.forEach(({ answer, ofAll }, at) => answer(ofAll && !all ? null : answers?.[at] ?? null));
 }
 
 /** One query for all, whose rows say which read they answer. */
