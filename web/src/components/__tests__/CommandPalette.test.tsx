@@ -29,6 +29,7 @@ const typeWords = (value: string) => act(async () => {
 });
 
 const onSelectCard = vi.fn();
+const onOpenSettings = vi.fn();
 const card = (id: string, status: InboxCard['status'], more: Partial<InboxCard> = {}) => ({
   id, status, workspace: 'work', kind: 'decision', title: id, summary: id, body: '', items: [], metadata: {}, priority: 'normal', dueAt: null,
   sender: null, threadId: null, threadTitle: null, askMessageId: null, updatedAt: '2026-12-24T09:00:00.000Z', ...more,
@@ -45,7 +46,7 @@ async function open(projects: DashboardSnapshot['projects'], threads: string[] =
     setOpen = change;
     tree = CommandPalette({
       open, snapshot, onClose: nothing, onNavigate: nothing, onSelectCard, onSelectComms: nothing,
-      onSyncNow: nothing, onOpenActivity: nothing, onNewWorkstream: nothing,
+      onSyncNow: nothing, onOpenActivity: nothing, onNewWorkstream: nothing, onOpenSettings, onShowShortcuts: nothing, onToggleTheme: nothing,
     });
     return null;
   }
@@ -125,20 +126,28 @@ describe('the command palette', () => {
     ['check everything', 'act_sync'],
     ['sync', 'act_sync'],
     ['refresh now', 'act_sync'],
-    ['automation cleanup', 'act_settings'],
-    ['automation & cleanup', 'act_settings'],
-    ['reconcile', 'act_settings'],
-    ['priority & noise rules', 'act_settings'],
+    ['needs you', 'screen:inbox'],
+    ['inbox', 'screen:inbox'],
+    ['issues', 'screen:workstreams'],
+    ['comms', 'screen:comms'],
+    ['health', 'screen:health'],
     ['settings', 'act_settings'],
-    ['alerts', 'act_settings'],
-    ['quiet hours', 'act_settings'],
-    ['phone', 'act_settings'],
-    ['sign out', 'act_settings'],
-    ['workspaces', 'act_settings'],
-    ['tidying plan', 'act_settings'],
-    ['issues', 'nav_workstreams'],
-    ['connectors', 'act_settings'],
-    ['machines', 'act_settings'],
+    ['alerts', 'settings:alerts'],
+    ['quiet hours', 'settings:alerts'],
+    ['phone', 'settings:signed-in'],
+    ['sign out', 'settings:signed-in'],
+    ['workspaces', 'settings:workspaces'],
+    ['tidying plan', 'settings:tidying'],
+    ['automation & cleanup', 'settings:tidying'],
+    ['reconcile', 'settings:tidying'],
+    ['priority & noise rules', 'settings:rules'],
+    ['dictation', 'settings:voice'],
+    ['machines', 'settings:connections'],
+    ['connectors', 'settings:connectors'],
+    ['setup', 'settings:setup'],
+    ['about', 'settings:about'],
+    ['dark mode', 'act_theme'],
+    ['shortcuts', 'act_shortcuts'],
   ])('finds a command by "%s"', async (words, id) => {
     await open([site]);
     await typeWords(words);
@@ -148,7 +157,7 @@ describe('the command palette', () => {
   // Enter takes the first line.
   it.each([
     ['thread', ['act_new_workstream', 'Repair the threads']],
-    ['connectors', ['act_settings', 'Check the connectors']],
+    ['connectors', ['settings:connectors', 'Check the connectors']],
     ['open recent', ['act_history', 'Close or open recent tabs']],
     ['recent', ['Close or open recent tabs', 'act_history']],
   ])('puts a command that only mentions "%s" below what the words stand for', async (words, ids) => {
@@ -173,7 +182,7 @@ describe('the command palette', () => {
   it('describes Workstreams without a tool that only some computers have', async () => {
     await open([]);
     await typeWords('issues');
-    expect(shown().nav_workstreams.sublabel).toBe('Browse issues from your trackers and pull request reviews');
+    expect(shown()['screen:workstreams'].sublabel).toBe('Browse issues from your trackers and pull request reviews');
   });
 
   it('finds snoozed and closed cards once words are typed, says where they are, and opens them', async () => {
@@ -181,7 +190,7 @@ describe('the command palette', () => {
       card('Round the tax up?', 'open'), card('Pay the tax bill', 'snoozed'), card('Tax rounding', 'done'), card('Old tax note', 'hidden'),
     ];
     await open([], [], { cards });
-    expect(Object.values(shown()).map(({ group }) => group)).toEqual(['Action', 'Action', 'Navigation', 'Needs you']);
+    expect(Object.values(shown()).map(({ group }) => group)).toEqual(['Action', 'Action', 'Screen', 'Needs you']);
     await typeWords('tax');
     expect(Object.values(shown()).map(({ label, group }) => [label, group])).toEqual([
       ['Round the tax up?', 'Needs you'], ['Pay the tax bill', 'Later'], ['Tax rounding', 'Closed'], ['Old tax note', 'Closed'],
@@ -239,6 +248,44 @@ describe('the command palette', () => {
     const [entry] = healthEntries(getActionableHealthSummary({ health, subscriptions: [] } as unknown as DashboardSnapshot));
     expect(Object.values(shown()).filter(({ group }) => group === 'Health').map(({ label, sublabel }) => [label, sublabel])).toEqual([[entry.title, entry.line]]);
     expect(entry.line).not.toContain('500');
+  });
+
+  it('opens Settings at the part whose words were typed', async () => {
+    await open([]);
+    await typeWords('quiet hours');
+    shown()['settings:alerts'].onSelect();
+    expect(onOpenSettings).toHaveBeenLastCalledWith('alerts');
+  });
+
+  it('finds a machine and a tool by name, below what is about them, and opens the row of the tool', async () => {
+    const studio = { id: 'env-studio', name: 'Studio', state: 'connected', route: 'lan', reason: null, silent: false, thisDevice: false, lastSuccessAt: null };
+    const t3 = { state: 'connected', otherProfile: false, machines: [studio] } as unknown as DashboardSnapshot['t3'];
+    const cards = [card('Restart the build', 'open', { body: 'On Studio, from GitHub' })];
+    await open([], [], { t3, cards });
+    await typeWords('studio');
+    expect(Object.values(shown()).map(({ label, group, sublabel }) => [label, group, sublabel]).slice(1))
+      .toEqual([['Studio', 'Machine', 'Connected · Settings, Connections']]);
+    await typeWords('github');
+    expect(Object.keys(shown())).toEqual(['Restart the build', 'tool:github']);
+    shown()['tool:github'].onSelect();
+    expect(onOpenSettings).toHaveBeenLastCalledWith('connectors', 'github');
+  });
+
+  it('finds a command by one letter only when its name begins with it', async () => {
+    await open([], ['Save the drafts']);
+    await typeWords('s');
+    expect(Object.keys(shown())).toEqual(['act_settings', 'settings:voice', 'act_theme', 'Save the drafts', 'tool:slack']);
+  });
+
+  it('says how many hits it leaves out', async () => {
+    const leftOut = () => inside(tree).filter(({ role }) => role === 'status').map(({ children }) => Children.toArray(children).join(''));
+    await open([], [], { cards: Array.from({ length: 40 }, (_, i) => card(`Invoice ${i}`, 'open')) });
+    expect(leftOut()).toEqual([]);
+    await typeWords('invoice');
+    expect(Object.keys(shown())).toHaveLength(14);
+    expect(leftOut()).toEqual(['26 more. Add a word to narrow it down.']);
+    await typeWords('invoice 39');
+    expect(leftOut()).toEqual([]);
   });
 
   it('opens the first hit with Enter, but not with the Enter that ends a word in an input method', async () => {

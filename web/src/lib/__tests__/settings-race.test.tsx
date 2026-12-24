@@ -754,7 +754,7 @@ describe('the plan the Settings page saves', () => {
   it('brings the plans into view once, not again after another tab', async () => {
     http.mockImplementation(async () => Response.json({ settings: initial }));
     function Capture() {
-      view = AutomationSettingsView({ snapshot, onSnapshot, focusTidyingPlan: true });
+      view = AutomationSettingsView({ snapshot, onSnapshot, part: 'tidying-plan' });
       return null;
     }
     root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);

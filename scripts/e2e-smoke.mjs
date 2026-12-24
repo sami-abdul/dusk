@@ -914,12 +914,28 @@ async function main() {
       await cdp.press('?');
       await cdp.waitFor(`Boolean(document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]'))`, 'shortcuts open');
       const guide = await text('[role="dialog"][aria-label="Keyboard shortcuts"]');
-      for (const label of ['Put the caret in the reply', 'Dictate while held', 'Next card', 'Search and commands']) {
+      for (const label of ['Write a reply', 'Dictate while held', 'Next card', 'Search, and go to any place', process.platform === 'darwin' ? '⌘K' : 'Ctrl+K']) {
         check(guide.includes(label), `the guide lists "${label}"`);
       }
       check(!guide.includes('Use every safe default'), 'the guide leaves out the keys for decisions on a draft card');
       await closeWindow();
       await cdp.waitFor(`!document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]')`, 'shortcuts closed');
+
+      // Once from another screen and once from Settings itself.
+      for (const [words, mark] of [['quiet hours', 'data-settings-alerts'], ['microphone', 'data-settings-voice']]) {
+        await cdp.press('k', { meta: true });
+        await cdp.waitFor(`Boolean(document.querySelector('[aria-label="Command palette"]'))`, 'palette open');
+        await cdp.type(words);
+        await until(`document.querySelector('[data-palette-result]')?.innerText.includes('Settings')`, `search finds the part of Settings by "${words}"`);
+        await cdp.press('Enter');
+        await until(`(() => {
+          const view = document.querySelector('[data-settings-view]')?.getBoundingClientRect();
+          const part = document.activeElement;
+          const { top } = part.getBoundingClientRect();
+          return Boolean(view) && part.hasAttribute(${q(mark)}) && top >= view.top && top < view.bottom - 60;
+        })()`, 'and Settings opens at it, with the keyboard there');
+        await cdp.waitFor(`!document.querySelector('[aria-label="Command palette"]')`, 'palette closed');
+      }
     });
 
     // ── 11. Workstreams and Health ──

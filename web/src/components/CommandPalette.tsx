@@ -1,4 +1,4 @@
-import { getActionableHealthSummary, isPutAway, sortOpenCards, THREAD_STATES } from '@dusk/shared';
+import { BRAND, getActionableHealthSummary, isPutAway, OFFERED_TOOLS, sortOpenCards, THREAD_STATES } from '@dusk/shared';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -8,17 +8,22 @@ import {
   EyeOff,
   History,
   Inbox,
+  Keyboard,
   MessageSquare,
+  Moon,
+  Network,
+  Plug,
   Plus,
   RefreshCw,
   Search,
   Server,
   Settings,
+  Sun,
   X,
 } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { Kbd } from '@/components/FluidLabel';
-import { healthEntries } from '@/components/health/health-words';
+import { healthEntries, machineWords } from '@/components/health/health-words';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { pendingStart, readDraft } from '@/components/new-thread/starts';
 import { SignalMeter } from '@/components/SignalMeter';
@@ -31,7 +36,9 @@ import { formatRelativeTime } from '@/lib/api';
 import { cardHeadline, cardSource, URGENCY_TONE } from '@/lib/card-kinds';
 import { cardText, issuesOf } from '@/lib/card-search';
 import type { Source } from '@/lib/environments-api';
+import type { SettingsPlace } from '@/lib/location-links';
 import { spring } from '@/lib/springs';
+import { themeWords } from '@/lib/theme';
 import type { CardStatus, DashboardSnapshot, InboxCard, Workstream } from '@/lib/types';
 import { getUrgencyLevel, getUrgencyStyle, type UrgencyLevel } from '@/lib/urgency';
 
@@ -45,6 +52,41 @@ const CARD_PLACE: Record<CardStatus, { group: string; icon: typeof Inbox }> = {
   done: { group: 'Closed', icon: CheckCheck },
   hidden: { group: 'Closed', icon: EyeOff },
 };
+
+interface Place<To> {
+  to: To;
+  label: string;
+  line: string;
+  /** What a person may type for it, also the names it had in earlier versions. */
+  keys: string;
+}
+
+const SCREENS: (Place<'inbox' | 'workstreams' | 'comms' | 'health'> & { icon: typeof Inbox })[] = [
+  { to: 'inbox', label: 'Needs you', line: 'The cards that wait for your answer', keys: 'needs inbox cards', icon: Inbox },
+  {
+    to: 'workstreams', label: 'Workstreams', line: 'Browse issues from your trackers and pull request reviews',
+    keys: 'workstreams plane linear issues reviews', icon: Activity,
+  },
+  { to: 'comms', label: 'Comms', line: 'The people who wrote to you, and your drafts', keys: 'comms messages people mail drafts', icon: MessageSquare },
+  { to: 'health', label: 'Health', line: 'How your machines, tools and plans are doing', keys: 'health status checks plans usage limits', icon: Server },
+];
+
+/** The parts of Settings by the names they have there. */
+const SETTINGS_PLACES: Place<SettingsPlace>[] = [
+  { to: 'alerts', label: 'Alerts', line: 'Where and when you are alerted, and the quiet hours', keys: 'alerts notifications push quiet hours' },
+  { to: 'signed-in', label: 'Phones and browsers', line: 'Add a phone, or sign one out', keys: 'phones browsers devices signed in out' },
+  { to: 'workspaces', label: 'Workspaces', line: 'Which ones you see', keys: 'workspaces contexts show hide' },
+  {
+    to: 'tidying', label: 'Tidying', line: 'What clears your inbox by itself, how often and with which plan',
+    keys: 'tidying plan schedule automation cleanup reconcile maintenance',
+  },
+  { to: 'rules', label: 'Rules for cards', line: 'Which cards are urgent and which stay hidden', keys: 'rules cards priority noise hide' },
+  { to: 'voice', label: 'Speak your answers', line: 'Set up dictation', keys: 'speak voice dictation microphone' },
+  { to: 'connections', label: 'Connections', line: 'The machines that feed your inbox', keys: 'connections connect machines computers t3 environments tailscale pair' },
+  { to: 'connectors', label: 'Connectors', line: 'What needs you in GitHub, Slack and your other tools', keys: 'connectors connect tools accounts sign in' },
+  { to: 'setup', label: `${BRAND.name} setup`, line: 'Replay the tour, or run setup again', keys: 'setup tour replay welcome' },
+  { to: 'about', label: `About ${BRAND.name}`, line: 'Which version runs, and how to update it', keys: 'about version update licenses notices' },
+];
 
 /**
  * The first lines of each group. Every group shows `least`, so many hits of one kind never hide another.
@@ -148,18 +190,27 @@ export function CommandPalette({
   onSyncNow,
   onOpenActivity,
   onNewWorkstream,
+  onOpenSettings,
+  onShowShortcuts,
+  dark = false,
+  onToggleTheme,
 }: {
   open: boolean;
   onClose: () => void;
   snapshot: DashboardSnapshot;
   workspaceFilter?: string;
-  onNavigate: (view: 'inbox' | 'workstreams' | 'comms' | 'health' | 'settings') => void;
+  onNavigate: (view: 'inbox' | 'workstreams' | 'comms' | 'health') => void;
   onSelectCard: (id: string) => void;
   onSelectWorkstream?: (ws: Workstream) => void;
   onSelectComms: (id: string) => void;
   onSyncNow: () => void;
   onOpenActivity?: () => void;
   onNewWorkstream?: () => void;
+  /** Opens Settings at a part, or at the row of a tool. */
+  onOpenSettings: (place: SettingsPlace, toolId?: string) => void;
+  onShowShortcuts?: () => void;
+  dark?: boolean;
+  onToggleTheme?: () => void;
 }) {
   const touch = useFinger();
   const [query, setQuery] = useState('');
@@ -183,22 +234,25 @@ export function CommandPalette({
     }
   }, [open]);
 
-  const results = useMemo<PaletteResult[]>(() => {
+  const { results, leftOut } = useMemo(() => {
     const q = query.trim().toLowerCase();
     const out: PaletteResult[] = [];
 
     const typed = wordsOf(q);
     const mentioned: PaletteResult[] = [];
+    const allBegin = (text: string) => typed.length > 0 && typed.every((word) => wordsOf(text).some((one) => one.startsWith(word)));
     /**
      * A command is found by its keys and by the words of its name. Enter takes the first line, so a command
      * that only mentions a typed word, as "Open recent activity" does "recent", stands below the cards and threads.
+     * A single letter begins too many of the keys, so it finds a command by the start of its name alone.
      */
     const command = (keys: string, item: PaletteResult) => {
-      const allBegin = (text: string) =>
-        typed.every((word) => wordsOf(text).some((one) => one.startsWith(word)));
-      if (q && !typed.length) return;
-      if (allBegin(keys) || item.label.toLowerCase().startsWith(q)) out.push(item);
-      else if (allBegin(`${item.label} ${keys}`)) mentioned.push(item);
+      if (item.label.toLowerCase().startsWith(q) || (q.length > 1 && allBegin(keys))) out.push(item);
+      else if (q.length > 1 && allBegin(`${item.label} ${keys}`)) mentioned.push(item);
+    };
+    const pick = (run: () => void) => () => {
+      run();
+      onClose();
     };
 
     // Actions
@@ -208,24 +262,13 @@ export function CommandPalette({
       label: 'Check everything now',
       sublabel: 'Read T3, your trackers and your messages again',
       icon: RefreshCw,
-      onSelect: () => {
-        onSyncNow();
-        onClose();
-      },
+      onSelect: pick(onSyncNow),
     });
 
     if (q) {
-      command('workstreams plane linear issues reviews', {
-        id: 'nav_workstreams',
-        group: 'Navigation',
-        label: 'Workstreams',
-        sublabel: 'Browse issues from your trackers and pull request reviews',
-        icon: Activity,
-        onSelect: () => {
-          onNavigate('workstreams');
-          onClose();
-        },
-      });
+      for (const { to, label, line, keys, icon } of SCREENS) {
+        command(keys, { id: `screen:${to}`, group: 'Screen', label, sublabel: line, icon, onSelect: pick(() => onNavigate(to)) });
+      }
     }
 
     // This is the only way into the window. With no project to start in, it still says why a machine takes no thread, and
@@ -244,10 +287,7 @@ export function CommandPalette({
         label: 'Start a new thread',
         sublabel: line,
         icon: Plus,
-        onSelect: () => {
-          onNewWorkstream();
-          onClose();
-        },
+        onSelect: pick(onNewWorkstream),
       });
     }
 
@@ -258,25 +298,34 @@ export function CommandPalette({
         label: 'Open recent activity',
         sublabel: 'What you sent, changed and closed',
         icon: History,
-        onSelect: () => {
-          onOpenActivity();
-          onClose();
-        },
+        onSelect: pick(onOpenActivity),
       });
     }
 
-    // The second half is what earlier versions called these.
-    command('settings general alerts quiet hours phones browsers signed in out workspaces tidying plan schedule priority noise rules speak voice machines connections connectors about contexts automation cleanup reconcile maintenance', {
+    command('settings general', {
       id: 'act_settings',
-      group: 'Navigation',
+      group: 'Screen',
       label: 'Settings',
       sublabel: 'Alerts, your phone, workspaces, and the plan that tidies your inbox',
       icon: Settings,
-      onSelect: () => {
-        onNavigate('settings');
-        onClose();
-      },
+      onSelect: pick(() => onOpenSettings('general')),
     });
+
+    if (q) {
+      for (const { to, label, line, keys } of SETTINGS_PLACES) {
+        command(keys, { id: `settings:${to}`, group: 'Settings', label, sublabel: line, icon: Settings, onSelect: pick(() => onOpenSettings(to)) });
+      }
+      if (onToggleTheme) {
+        command('dark light mode theme night colors colours', {
+          id: 'act_theme', group: 'Action', label: themeWords(dark), sublabel: 'In this browser', icon: dark ? Sun : Moon, onSelect: pick(onToggleTheme),
+        });
+      }
+      if (onShowShortcuts && !touch) {
+        command('keyboard shortcuts keys hotkeys', {
+          id: 'act_shortcuts', group: 'Action', label: 'Keyboard shortcuts', sublabel: 'What each key does', icon: Keyboard, onSelect: pick(onShowShortcuts),
+        });
+      }
+    }
 
     const wsLabels = new Map(snapshot.workspaces.map((ws) => [ws.id, ws.label]));
     const wsName = (ws: string) => wsLabels.get(ws) ?? ws;
@@ -307,10 +356,7 @@ export function CommandPalette({
             label: cardHeadline(c),
             sublabel: withWsLabel(c.workspace, issue ? `${issue.issueKey} · ${issue.title}` : cardSource(c)),
             urgency: c.status === 'open' ? getUrgencyLevel(c) : undefined,
-            onSelect: () => {
-              onSelectCard(c.id);
-              onClose();
-            },
+            onSelect: pick(() => onSelectCard(c.id)),
           };
         });
     };
@@ -331,14 +377,7 @@ export function CommandPalette({
             machine, stale ? 'Out of date' : THREAD_STATES[w.status], w.lastActivityAt && formatRelativeTime(w.lastActivityAt),
           ].filter(Boolean).join(' · ')),
           icon: Activity,
-          onSelect: () => {
-            if (onSelectWorkstream) {
-              onSelectWorkstream(w);
-            } else {
-              onNavigate('inbox');
-            }
-            onClose();
-          },
+          onSelect: pick(() => (onSelectWorkstream ? onSelectWorkstream(w) : onNavigate('inbox'))),
         });
       }
     }
@@ -363,10 +402,7 @@ export function CommandPalette({
           label: cm.contact,
           sublabel: withWsLabel(cm.workspace, cm.preview),
           icon: MessageSquare,
-          onSelect: () => {
-            onSelectComms(cm.id);
-            onClose();
-          },
+          onSelect: pick(() => onSelectComms(cm.id)),
         });
         if (!q && messages.length >= 20) break;
       }
@@ -381,21 +417,43 @@ export function CommandPalette({
         label: title,
         sublabel: line,
         icon: Server,
-        onSelect: () => {
-          onNavigate('health');
-          onClose();
-        },
+        onSelect: pick(() => onNavigate('health')),
       }));
+
+    // Machines and tools stand after what is about them, because their names are mostly typed for that.
+    const named: PaletteResult[] = [
+      ...(snapshot.t3?.machines ?? []).filter(({ name }) => allBegin(name)).map((machine): PaletteResult => ({
+        id: `machine:${machine.id}`,
+        group: 'Machine',
+        label: machine.name,
+        sublabel: `${machineWords(machine, { otherProfile: snapshot.t3?.otherProfile }).state} · Settings, Connections`,
+        icon: Network,
+        onSelect: pick(() => onOpenSettings('connections')),
+      })),
+      ...Object.entries(OFFERED_TOOLS).filter(([, name]) => allBegin(name)).map(([id, name]): PaletteResult => ({
+        id: `tool:${id}`,
+        group: 'Tool',
+        label: name,
+        sublabel: 'Settings, Connectors',
+        icon: Plug,
+        onSelect: pick(() => onOpenSettings('connectors', id)),
+      })),
+    ];
 
     // What waits comes first and what is over comes last. Cards in Later and Closed show once words are typed.
     const later = q ? cardsThatAre('snoozed') : [];
     const groups = [
       out, hitsOf(sortOpenCards(cardsThatAre('open'))), hitsOf(later.filter(hasItInItsName)), threads, hitsOf(later.filter((c) => !hasItInItsName(c))),
-      messages, health, hitsOf(q ? cardsThatAre('done', 'hidden') : []),
+      messages, health, named, hitsOf(q ? cardsThatAre('done', 'hidden') : []),
     ];
-    return [...firstOf(groups, 14 - mentioned.length, q ? 2 : 0), ...mentioned];
+    const lines = [...firstOf(groups, 14 - mentioned.length, q ? 2 : 0), ...mentioned];
+    // Without typed words the list is only a start, and leaves nothing out.
+    return { results: lines, leftOut: q ? groups.flat().length + mentioned.length - lines.length : 0 };
     // A start or a text is kept while this is closed.
-  }, [open, query, snapshot, workspaceFilter, onNavigate, onSelectCard, onSelectWorkstream, onSelectComms, onSyncNow, onOpenActivity, onNewWorkstream, onClose]);
+  }, [
+    open, query, snapshot, workspaceFilter, touch, dark, onNavigate, onSelectCard, onSelectWorkstream, onSelectComms, onSyncNow, onOpenActivity,
+    onNewWorkstream, onOpenSettings, onShowShortcuts, onToggleTheme, onClose,
+  ]);
 
   const resolvedIndex = useMemo(() => {
     if (results.length === 0) return -1;
@@ -567,6 +625,11 @@ export function CommandPalette({
                 )}
               </div>
             </div>
+            {leftOut > 0 && (
+              <p role="status" className="border-t border-[var(--hairline)] px-4 py-2 text-xs text-[var(--ink-tertiary)]">
+                {leftOut} more. Add a word to narrow it down.
+              </p>
+            )}
           </motion.div>
         </motion.div>
       )}

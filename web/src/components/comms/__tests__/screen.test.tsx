@@ -296,7 +296,7 @@ it('finds whoever was answered in the search over everything, and nobody who was
   for (const shown of [snapshot, cut]) {
     const markup = renderToStaticMarkup(
       <FluidProvider>
-        <CommandPalette open snapshot={shown} onClose={nothing} onNavigate={nothing} onSelectCard={nothing} onSelectComms={nothing} onSyncNow={nothing} />
+        <CommandPalette open snapshot={shown} onClose={nothing} onNavigate={nothing} onSelectCard={nothing} onSelectComms={nothing} onSyncNow={nothing} onOpenSettings={nothing} />
       </FluidProvider>
     );
     expect(['answered', 'answered-before', 'put-away'].filter((id) => markup.includes(`data-palette-result="${id}"`))).toEqual(['answered']);

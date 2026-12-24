@@ -4194,6 +4194,7 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
           onSelectCard={() => {}}
           onSelectComms={() => {}}
           onSyncNow={() => {}}
+          onOpenSettings={() => {}}
         />
       </FluidProvider>
     );
@@ -4350,6 +4351,7 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
           onSelectCard={() => {}}
           onSelectComms={() => {}}
           onSyncNow={() => {}}
+          onOpenSettings={() => {}}
           onOpenActivity={() => {}}
         />
       </FluidProvider>
@@ -5073,6 +5075,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
         onSelectCard,
         onSelectComms: () => {},
         onSyncNow: () => {},
+        onOpenSettings: () => {},
       });
       return null;
     }
