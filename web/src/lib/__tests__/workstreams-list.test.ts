@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { FoundWorkstream } from '@/lib/types';
+import type { FoundWorkstream, WorkstreamNeed } from '@/lib/types';
 import {
-  contentsOf, countWork, firstToShow, groupsNamed, listWork, orderOf, otherPlaces, otherWork, partShown, partsOf, partWith, pillsInOrder, placesInOrder, pullsWith,
-  pullTurn, rowsInOrder, shownWork, takeIn, type ListedWork, type WorkSection,
+  contentsOf, countWork, firstToShow, groupsNamed, listWork, needAlone, needsIn, orderOf, otherPlaces, otherWork, partShown, partsOf, partWith, pillsInOrder, placesInOrder,
+  pullsWith, pullTurn, rowsInOrder, shownWork, takeIn, type ListedWork, type WorkSection,
 } from '@/lib/workstreams-list';
 import { group, need, NOW, piece, pill, place, pull, row, stands, task, waitsOn } from './work-builders';
 
@@ -70,6 +70,56 @@ describe('which workstreams stand on the page', () => {
     const pinned = rows.map((one) => (one.id === 'archive' ? { ...one, pinned: true } : one));
     expect(firstToShow(list({}, shownWork({ groups, workstreams: pinned })), NOW)).toBe('shop');
     expect(firstToShow([], NOW)).toBeNull();
+  });
+});
+
+describe('when the person is needed', () => {
+  const on = (day: number, more: Partial<WorkstreamNeed> = {}) => need('File the grant', { day: `2026-12-${day}`, ...more });
+  const at = (day: number, hours: number) => on(day, { at: new Date(2026, 11, day, hours).toISOString() });
+  const dated = [
+    row('moves', 'north'), row('undated', 'north', { nextNeeded: need('Look at it') }), row('tuesday', 'north', { nextNeeded: on(29) }), row('friday', 'harbor', { nextNeeded: on(25) }),
+    row('evening', 'north', { standing: 'needs_you', nextNeeded: at(24, 20) }), row('noon', 'harbor', { standing: 'needs_you', nextNeeded: at(24, 13) }), row('late', 'harbor', { standing: 'needs_you', nextNeeded: on(21) }),
+    row('ready', 'north', { standing: 'done', finished: [piece('flow', 'The booking flow')] }), row('rests', 'harbor', { standing: 'quiet', nextNeeded: on(29) }), row('sleeps', 'harbor', { standing: 'quiet' }),
+  ];
+  const shown = shownWork({ groups: [groups[0], { ...groups[1], nextNeeded: on(25, { what: 'Renew the certificate' }) }], workstreams: dated });
+  const byDay = (more: Partial<ListedWork> = {}, of = shown) => list({ tab: 'needs_you', ...more }, of)
+    .map(({ name, standing, count, rows: its, groups: whole }) => [name, standing, count, ...its.map(({ row: { id } }) => id), ...whole.map(({ id }) => `+${id}`)].join(' '));
+
+  it('puts the tab under one heading for each day, the first need first, and none of an empty day', () => {
+    expect(byDay()).toEqual(['Overdue overdue 1 late', 'Today today 2 noon evening', 'Tomorrow later 2 friday +harbor', 'Tue 29 Dec later 2 tuesday rests', 'No date no_date 1 undated']);
+  });
+
+  it('counts in the tab only what needs them today, with what is in no workstream', () => {
+    expect(countWork(shown, NOW)).toEqual({ all: 10, needs_you: 3, done: 1, moving: 4, waiting: 0 });
+    expect(countWork({ ...shown, groups: [{ ...groups[1], nextNeeded: on(24) }] }, NOW).needs_you).toBe(4);
+  });
+
+  it('leaves the groups as they are, puts the first need first in each, with what is finished before a later day, and folds no row that has one', () => {
+    expect(names(list({}, shown))).toEqual(['north evening ready tuesday undated moves', 'harbor late noon friday rests (sleeps)']);
+  });
+
+  it('moves up by itself at midnight, but not while the list keeps its places', () => {
+    const [tomorrow, order] = [{ nowMs: NOW + 86_400_000 }, orderOf(list({ tab: 'needs_you' }, shown))];
+    expect(byDay(tomorrow).slice(0, 2)).toEqual(['Overdue overdue 3 late noon evening', 'Today today 2 friday +harbor']);
+    expect(byDay({ ...tomorrow, order }).slice(0, 3)).toEqual(['Overdue overdue 1 late', 'Today today 3 noon evening +harbor', 'Tomorrow later 1 friday']);
+  });
+
+  it('keeps the heading of the first one there and finds a row by what it needs the person for', () => {
+    expect([firstToShow(list({}, shown), NOW), firstToShow(list({ tab: 'needs_you' }, shown), NOW)]).toEqual(['late', 'late']);
+    expect(byDay({ query: 'certificate' })).toEqual(['Tomorrow later 1 +harbor']);
+    expect(names(list({ query: 'grant tuesday' }, shown))).toEqual(['north tuesday']);
+  });
+
+  it('begins with a line of its own what stands in no question, review or task, and counts that', () => {
+    const wait = { on: 'you', kind: 'late' as const, text: 'Return policy page', ref: 'NW-131', since: null, url: null, about: 'task:nw-131' };
+    const alone = (one: WorkstreamNeed | null, waits: (typeof wait)[] | null = [wait]) => {
+      const [its, detail] = [{ asks: 1, nextNeeded: one }, waits ? { waits } : undefined];
+      return [needAlone(its, detail)?.what ?? null, needsIn(its, detail)];
+    };
+    expect(alone(on(29))).toEqual(['File the grant', 3]);
+    expect([alone(on(29, { card: 'card-1' })), alone(on(29, { about: 'task:nw-131' })), alone(null)]).toEqual([[null, 2], [null, 2], [null, 2]]);
+    // Its task went meanwhile, so nothing else there says it. Until all of it is read, nobody knows
+    expect([alone(on(29, { about: 'task:nw-131' }), []), alone(on(29, { about: 'task:nw-131' }), null)]).toEqual([['File the grant', 2], [null, 1]]);
   });
 });
 

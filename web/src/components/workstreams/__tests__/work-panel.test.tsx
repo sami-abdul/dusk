@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { find, installBrowser, mount, press, wordsOf } from '@/components/comms/__tests__/harness';
-import { NOW, detailOf, fromApp, group, piece, question, row } from '@/lib/__tests__/work-builders';
+import { NOW, detailOf, fromApp, group, need, piece, question, row, stands } from '@/lib/__tests__/work-builders';
 import type { FinishedWork, WorkstreamWait } from '@/lib/types';
 import type { PanelPart } from '@/lib/workstreams-list';
 import { GroupPanel } from '../GroupPanel';
@@ -11,10 +11,12 @@ import { WorkDoneFoot, type WorkDoneFootProps } from '../WorkDoneFoot';
 import { WorkPanel } from '../WorkPanel';
 
 const nothing = () => {};
-const review: WorkstreamWait = { on: 'you', kind: 'review', text: 'Checkout in one step', ref: '#214', since: null, url: null, about: null };
-const shop = row('shop', 'north', { standing: 'needs_you', counts: { threads: 1, tasks: 0, pullRequests: 2 } });
-const panel = (waits: WorkstreamWait[], part: PanelPart | null = null, of = shop) => (): ReactNode =>
-  WorkPanel({ row: of, detail: detailOf(of, { waits }), failed: false, onRetry: nothing, nowMs: NOW, part, onPart: nothing });
+const review: WorkstreamWait = { on: 'you', kind: 'review', text: 'Checkout in one step', ref: '#214', since: null, url: null, about: 'pull:214' };
+const shop = row('shop', 'north', { standing: 'needs_you', nextNeeded: need('Checkout in one step', { now: true, about: 'pull:214' }), counts: { threads: 1, tasks: 0, pullRequests: 2 } });
+const panel = (waits: WorkstreamWait[], part: PanelPart | null = null) => (): ReactNode => {
+  const of = waits.length > 0 ? shop : stands(shop, 'moving');
+  return WorkPanel({ row: of, detail: detailOf(of, { waits }), failed: false, onRetry: nothing, nowMs: NOW, part, onPart: nothing });
+};
 
 let view: Awaited<ReturnType<typeof mount<ReactNode>>>;
 const noneLeft = () => find(view.now(), (_, type) => type === NoneLeft);
@@ -44,7 +46,7 @@ it('says that nothing is left once the last thing is done, and goes on to the ne
 });
 
 it('says nothing about it where nothing ever needed the person', async () => {
-  view = await mount(panel([], null, { ...shop, standing: 'moving' }));
+  view = await mount(panel([]));
   expect(seen()).toEqual(['pulls', false]);
 });
 
@@ -67,7 +69,8 @@ describe('what an agent finished', () => {
   const onPart = vi.fn();
   const onLeave = vi.fn();
   const done = (finished: FinishedWork[], cards: ReturnType<typeof question>[] = [], part: PanelPart | null = null, left?: string) => (): ReactNode => {
-    const of = row('shop', 'north', { standing: cards.length > 0 ? 'needs_you' : 'done', finished });
+    const asks = cards[0] && { standing: 'needs_you' as const, apart: 'done' as const, nextNeeded: need('Which day?', { now: true, card: cards[0].id }) };
+    const of = row('shop', 'north', { standing: 'done', finished, ...asks });
     return WorkPanel({ row: of, detail: undefined, failed: false, onRetry: nothing, nowMs: NOW, part, onPart, cards, asks: fromApp(cards), onGood: good, onLeave, left });
   };
   const parts = () => find(view.now(), (props) => props.parts !== undefined)!;

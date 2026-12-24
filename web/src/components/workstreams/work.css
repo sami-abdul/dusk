@@ -288,17 +288,17 @@ button.work-nextup:focus-visible { outline: 2px solid var(--brand); outline-offs
 .work-fold > svg { flex: none; width: 16px; transition: rotate 0.16s; }
 .work-fold[aria-expanded="true"] > svg { rotate: 90deg; }
 [data-work-folds] .work-fold { gap: 6px; }
-[data-work-folds] .work-fold:is([data-work-loose], [data-work-group-found]) { gap: 12px; padding-left: 34px; }
+[data-work-folds] .work-fold:is([data-work-loose], [data-work-group-found], [data-work-group-need]) { gap: 12px; padding-left: 34px; }
 /* When it needs the person stands where a row has it, before the room of the pull requests and of the time */
 .work-fold-need { position: relative; }
-.work-fold-need > .work-need { position: absolute; z-index: 2; top: 6px; right: 112px; width: 216px; margin: 0; }
+.work-fold-need > .work-need { position: absolute; z-index: 2; top: 6px; right: 104px; width: 216px; margin: 0; }
 .work-fold-need > .work-fold { padding-right: 332px; }
 .work-fold-need .work-need-what { display: none; }
 .work-fold b { color: var(--ink-secondary); font-variation-settings: "wght" 500; font-weight: 400; }
 
 /* A list with less room, beside a panel that can be written in: where it stands has a line of its own, and what comes next is left to the panel */
 @container work-list (min-width: 600px) and (max-width: 879.9px) {
-  .work-row { grid-template: "mark who need pulls end" auto ". lines need . ." auto / 16px minmax(0, 1fr) clamp(150px, 26cqw, 200px) 46px minmax(34px, auto); row-gap: 1px; }
+  .work-row { grid-template: "mark who need pulls end" auto ". lines need . ." 1fr / 16px minmax(0, 1fr) clamp(150px, 26cqw, 200px) 46px minmax(34px, auto); row-gap: 1px; }
   .work-who { display: flex; align-items: baseline; gap: 8px; }
   .work-next:not([data-work-found], [data-work-told]) { display: none; }
   .work-status { color: var(--ink-secondary); }

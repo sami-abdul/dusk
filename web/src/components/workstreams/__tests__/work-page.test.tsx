@@ -1,7 +1,7 @@
 import type { ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { NOW, ago, answer, detailOf, fromApp, group, piece, pill, place, pull, question, row, task, waitsOn } from '@/lib/__tests__/work-builders';
+import { NOW, ago, answer, detailOf, fromApp, group, need, piece, pill, place, pull, question, row, stands, task, waitsOn } from '@/lib/__tests__/work-builders';
 import type { WorkstreamsAnswer } from '@/lib/types';
 import { GroupPanel } from '../GroupPanel';
 import { WorkItems } from '../WorkItems';
@@ -24,7 +24,7 @@ const panelOf = (props: Partial<ComponentProps<typeof WorkPanel>> & Pick<Compone
 const groups = [group('north', 'Northwind', { loose: { tasks: 120, pullRequests: 125 } }), group('harbor', 'Harbor Studio'), group('old', 'Old projects', { hidden: true })];
 const shop = row('shop', 'north', {
   name: 'Online shop', standing: 'needs_you', status: 'Two reviews wait for you.', next: { text: 'Review the checkout', url: 'https://example.com/pull/214' },
-  asks: 2, askCards: ['card-1', 'card-2'], movedAt: ago(3),
+  asks: 2, askCards: ['card-1', 'card-2'], nextNeeded: need('Which day should it go live?', { now: true, card: 'card-1' }), movedAt: ago(3),
 });
 const some = answer(groups, [
   shop, row('stores', 'north', { name: 'Store finder', standing: 'quiet' }), row('prices', 'north', { name: 'Price list', standing: 'quiet' }),
@@ -35,16 +35,16 @@ const some = answer(groups, [
 beforeEach(() => forgetWorkPageForTest());
 
 describe('the list', () => {
-  it('says how a workstream stands, what comes next, and both people who hold one up in full', () => {
+  it('says how a workstream stands, what comes next, when it needs the person, and both people who hold one up in full', () => {
     const html = rowOf(page(some), 'shop');
-    expect(html).toContain('|Online shop|');
-    expect(html).toContain('|Needs you|');
-    expect(html).toContain('|Two reviews wait for you.|Next|Review the checkout|');
+    expect(html).toContain('|Online shop|Two reviews wait for you.|Next|Review the checkout|Needs you now|:|Which day should it go live?|');
+    expect(rowOf(page(some), 'talk')).toContain('|Moving|');
+    expect(rowOf(page(some), 'talk')).toContain('|Nothing for you|');
     expect(html).not.toContain('Waits on');
     expect(html).toContain('|3h|');
     const halted = row('menu', 'north', { name: 'Menu', standing: 'waiting', status: 'Everything waits for two reviews.', waitsOn: ['Theo', 'Tamara'] });
     // Theo and Tamara start with the same letter
-    expect(rowOf(page(answer(groups, [halted])), 'menu')).toContain('|Waiting|Everything waits for two reviews.|Th|Ta|Waits on Theo and Tamara|');
+    expect(rowOf(page(answer(groups, [halted])), 'menu')).toContain('|Menu|Th|Ta|Waits on Theo and Tamara|Everything waits for two reviews.|Nothing for you|');
   });
 
   it('has an arrow for the tasks and a button for the pull requests, each only where there are some', () => {
@@ -197,7 +197,7 @@ describe('what stands above and in place of the list', () => {
 
 describe('the panel', () => {
   it('begins with the group and with what the person wrote, and with what a tool says until then', () => {
-    const about = { ...shop, asks: 0, standing: 'moving' as const, status: 'Theo reviews the checkout.', about: 'The shop where people order coffee.' };
+    const about = { ...stands(shop, 'moving'), asks: 0, status: 'Theo reviews the checkout.', about: 'The shop where people order coffee.' };
     const before = page(answer(groups, [about]));
     expect(text(before)).toContain('|Online shop|Northwind|The shop where people order coffee.|Add context|Theo reviews the checkout.|');
     const after = text(page(answer(groups, [{ ...about, context: 'The new shop.\nTheo reviews.' }])));
@@ -231,6 +231,23 @@ describe('the panel', () => {
     expect(about).toContain('|Next step|Review the checkout|');
   });
 
+  it('names what an agent needs them for on a later day, and puts the review or the task of the row first', () => {
+    const grant = need('File the grant', { day: '2026-12-29', at: new Date(2026, 11, 29, 8).toISOString(), url: 'https://example.com/grant' });
+    const later = { ...stands(busy, 'moving'), asks: 0, nextNeeded: grant };
+    const alone = panelOf({ row: later, detail: detailOf(later) });
+    expect([tabsIn(alone), shownIn(alone)]).toEqual([['needs', 'pulls', 'about'], 'needs']);
+    expect(text(alone)).toContain('|Needs you 1|');
+    expect(text(alone)).toContain('|File the grant|Needs you Tue 29 Dec, 08:00|');
+    expect(alone).toContain('href="https://example.com/grant"');
+    const task = { ...later, nextNeeded: need('Return policy page', { day: '2026-12-22', about: 'task:nw-131' }) };
+    const listed = panelOf({ row: task, detail: detailOf(task, { waits: [...waits] }), needed: 'task:nw-131' });
+    expect(text(listed)).toContain('|Needs you 2|');
+    expect(text(listed)).toMatch(/\|Return policy page\|.*\|Checkout in one step\|/);
+    // The one that the person came for is marked, and nothing is where they came for no single one
+    expect(listed.match(/data-work-asked/g)).toHaveLength(1);
+    expect(panelOf({ row: task, detail: detailOf(task, { waits: [...waits] }) })).not.toContain('data-work-asked');
+  });
+
   it('has the question itself in it, which is the card of Needs you, and no list where it is the only one', () => {
     const [one] = cards;
     const html = panelOf({ row: busy, cards: [one], asks: fromApp([one]) });
@@ -246,15 +263,16 @@ describe('the panel', () => {
   });
 
   it('begins with the pull requests when nothing needs the person, has no switch where there is only one thing to see, and never shows an empty part', () => {
-    expect(shownIn(panelOf({ row: { ...busy, asks: 0, standing: 'moving' } }))).toBe('pulls');
+    const free = { ...stands(busy, 'moving'), asks: 0 };
+    expect(shownIn(panelOf({ row: free }))).toBe('pulls');
     const quiet = row('stores', 'north', { standing: 'quiet' });
     expect([tabsIn(panelOf({ row: quiet })), shownIn(panelOf({ row: quiet }))]).toEqual([[], 'about']);
-    const merged = panelOf({ row: { ...busy, asks: 0, standing: 'moving', counts: { threads: 1, tasks: 2, pullRequests: 0 } }, part: 'pulls' });
+    const merged = panelOf({ row: { ...free, counts: { threads: 1, tasks: 2, pullRequests: 0 } }, part: 'pulls' });
     expect([tabsIn(merged), shownIn(merged)]).toEqual([[], 'about']);
   });
 
   it('goes by the row until it has read what waits there', () => {
-    const late = { ...busy, asks: 0 };
+    const late = { ...busy, asks: 0, nextNeeded: need('Return policy page', { day: '2026-12-22', about: 'task:nw-131' }) };
     const html = panelOf({ row: late, detail: undefined });
     expect([tabsIn(html), shownIn(html)]).toEqual([['needs', 'pulls', 'about'], 'needs']);
     expect(html).toContain('aria-label="Reading what waits"');
@@ -336,7 +354,7 @@ describe('what an agent finished', () => {
 
   it('stands in the row with how to look at it, right after what needs the person, and has a tab with its number', () => {
     const html = page(answer(groups, [row('gifts', 'north'), booked, shop]));
-    expect(rowOf(html, 'booked')).toContain('|Booking|Done|The booking flow|Next|Open it on a phone.|');
+    expect(rowOf(html, 'booked')).toContain('|Booking|Done|The booking flow|Ready for you|:|Open it on a phone.|');
     expect(html).toMatch(/<time[^>]*title="Done [^"]*">5h<\/time>/);
     expect([...html.matchAll(/data-work-row="(\w+)"/g)].map(([, id]) => id)).toEqual(['shop', 'booked', 'gifts']);
     const tabs = [...html.matchAll(/<button[^>]*data-tab="[^>]*>/g)].map(([tab]) => [/data-tab="(\w+)"/.exec(tab)![1], /data-done="(\d+)"/.exec(tab)?.[1] ?? null]);

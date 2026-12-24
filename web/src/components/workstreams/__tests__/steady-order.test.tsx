@@ -1,10 +1,10 @@
 import { act } from 'react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installBrowser, mount } from '@/components/comms/__tests__/harness';
 import { NOW, group, row } from '@/lib/__tests__/work-builders';
 import type { FoundWorkstream } from '@/lib/types';
 import { listWork, orderOf, shownWork, type WorkOrder } from '@/lib/workstreams-list';
-import { AWAY_MS, useReturns, useSteadyOrder } from '../useSteadyOrder';
+import { AWAY_MS, useListClock, useReturns, useSteadyOrder } from '../useSteadyOrder';
 
 const groups = [group('north', 'Northwind'), group('harbor', 'Harbor Studio')];
 const before = [row('shop', 'north', { standing: 'needs_you' }), row('prices', 'north'), row('archive', 'harbor')];
@@ -76,4 +76,39 @@ it('does so by itself once nobody has touched the page for some minutes', async 
   expect(view.now()).toBe(kept);
   await view.again(list(after, { nowMs: NOW + 2 * AWAY_MS }));
   expect(view.now()).toBe(anew);
+});
+
+describe('the clock of the list', () => {
+  /** What the browser says of the list: whether the mouse, a finger or the focus is on it. */
+  let onIt: boolean;
+  const clock = (nowMs: number) => function Clock() {
+    const element = { matches: () => onIt } as unknown as HTMLElement;
+    return String((useListClock(nowMs, useReturns(nowMs), { current: element }) - NOW) / 60_000);
+  };
+
+  it('goes on while nobody has a hand on the list, and stands still under one', async () => {
+    onIt = false;
+    view = await mount(clock(NOW));
+    await view.again(clock(NOW + 60_000));
+    expect(view.now()).toBe('1');
+    onIt = true;
+    await view.again(clock(NOW + 120_000));
+    expect(view.now()).toBe('1');
+    onIt = false;
+    await view.again(clock(NOW + 180_000));
+    expect(view.now()).toBe('3');
+  });
+
+  it('goes on under a hand that was left there, such as over night, and when the person comes back', async () => {
+    onIt = true;
+    view = await mount(clock(NOW));
+    await view.again(clock(NOW + AWAY_MS - 1));
+    expect(view.now()).toBe('0');
+    await view.again(clock(NOW + AWAY_MS));
+    expect(view.now()).toBe('5');
+    await view.again(clock(NOW + AWAY_MS + 60_000));
+    expect(view.now()).toBe('5');
+    await act(async () => heard.get('visibilitychange')!());
+    expect(view.now()).toBe('6');
+  });
 });

@@ -93,11 +93,11 @@ export function forgetWorkPageForTest(tab: WorkTab = 'all'): void {
 
 const same = (a: Chosen | null, b: Chosen | null) => a?.kind === b?.kind && a?.id === b?.id;
 const LINES = '[data-work-row], [data-work-loose]';
-const UNDER_MOUSE = '[data-work-row]:hover, [data-work-group-line]:hover, [data-work-group-found]:hover, [data-work-loose]:hover, [data-work-foot]:hover';
+const UNDER_MOUSE = '[data-work-row]:hover, [data-work-group-line]:hover, [data-work-group-found]:hover, [data-work-group-need]:hover, [data-work-loose]:hover, [data-work-foot]:hover';
 /** The mouse has to rest on a row before what it holds is read. Crossing the list reads nothing. */
 const REST_MS = 90;
 const lineOf = (list: HTMLElement | null, { kind, id }: Chosen) =>
-  list?.querySelector<HTMLElement>(kind === 'work' ? `[data-work-row="${CSS.escape(id)}"]` : `[data-work-group-line="${CSS.escape(id)}"]`) ?? null;
+  list?.querySelector<HTMLElement>((kind === 'work' ? ['row'] : ['group-line', 'group-need']).map((line) => `[data-work-${line}="${CSS.escape(id)}"]`).join()) ?? null;
 /** The room that the foot of the list got so that nothing moves under the mouse. */
 const roomUnder = (foot: HTMLElement) => parseFloat(foot.style.paddingBottom) || 0;
 /** Takes it away again as far as it is out of sight. */
@@ -109,11 +109,14 @@ const giveBackRoom = (list: HTMLElement) => {
 };
 /** The one whose line has the focus in it. */
 const focusedLine = (): Chosen | null => {
-  const line = document.activeElement?.closest<HTMLElement>('[data-work-row], [data-work-group-line]')?.dataset;
-  return line?.workRow ? { kind: 'work', id: line.workRow } : line?.workGroupLine ? { kind: 'group', id: line.workGroupLine } : null;
+  const line = document.activeElement?.closest<HTMLElement>('[data-work-row], [data-work-group-line], [data-work-group-need]')?.dataset;
+  const group = line?.workGroupLine ?? line?.workGroupNeed;
+  return line?.workRow ? { kind: 'work', id: line.workRow } : group ? { kind: 'group', id: group } : null;
 };
-const focusLine = (list: HTMLElement | null, one: Chosen) =>
-  lineOf(list, one)?.querySelector<HTMLElement>('.work-name, .work-group-name')?.focus({ preventScroll: true });
+const focusLine = (list: HTMLElement | null, one: Chosen) => {
+  const line = lineOf(list, one);
+  (line?.querySelector<HTMLElement>('.work-name, .work-group-name') ?? line)?.focus({ preventScroll: true });
+};
 
 export interface WorkstreamsPageProps extends WorkJump {
   work: Omit<FoundWork, 'answer'> & { answer: WorkstreamsAnswer };
@@ -543,8 +546,9 @@ export function WorkstreamsPage({
     if (covered || listed.length === 0) return;
     const from = aimed();
     const at = listed.findIndex(({ id }) => from?.kind === 'work' && id === from.id);
-    // The name of a group stands above its first row
-    const above = from?.kind === 'group' ? rowsInOrder(sections.slice(0, Math.max(0, sections.findIndex(({ id }) => id === from.id))), quiet).length : from ? stood.current : 0;
+    // The name of a group stands above its first row, and on a day its line stands below them
+    const part = sections.findIndex(({ id, groups }) => from?.kind === 'group' && (id === from.id || groups.some((group) => group.id === from.id)));
+    const above = from?.kind === 'group' ? rowsInOrder(sections.slice(0, sections[part]?.kind === 'day' ? part + 1 : Math.max(0, part)), quiet).length : from ? stood.current : 0;
     // The first press on a page where nobody chose anything goes to the first row
     const to = at >= 0 ? at + by : by < 0 ? above - 1 : above;
     goTo(listed[Math.max(0, Math.min(listed.length - 1, to))].id);
@@ -732,6 +736,15 @@ export function WorkstreamsPage({
     choose(one, { of: one.id, part: need ? 'needs' : 'done' });
     setNeeded(need);
     if (!wide) showSide();
+  };
+  /** The line over the list also names what this tab or this search leaves out. */
+  const openNext = (one: Chosen) => {
+    if (!phone && !lineOf(listRef.current, one)) {
+      setQuery('');
+      setTab('needs_you');
+    }
+    openNeed(one);
+    if (!phone) setArriving(true);
   };
   /** Goes into the question that is open there, or to the words about what is finished. False when neither waits. */
   const answerIn = (one: Chosen, own: FoundWorkstream | undefined): boolean => {
@@ -934,7 +947,7 @@ export function WorkstreamsPage({
     <WorkNotes answer={answer} failed={work.failed} listed={!nothing} onReadAgain={work.again} onSort={work.sort} onOpenPlan={onOpenPlan} onOpenConnectors={onOpenConnectors} />
   );
   /** It stays in sight while the list scrolls. A phone has no room for that. */
-  const nextUp = !nothing && <NextUp next={nextLineOf(shown, nowMs)} onPress={openNeed} />;
+  const nextUp = !nothing && <NextUp next={nextLineOf(shown, listMs)} onPress={openNext} />;
   const unsorted = looking || nothing ? 0 : answer.unsorted;
   // Once nothing is listed the field of the search is gone, so what was typed in it holds nothing back
   const foot = (tab === 'all' || allAway) && (nothing || !searched) && (unsorted > 0 || gone.length > 0 || hiddenGroups.length > 0) && (
@@ -1026,7 +1039,7 @@ export function WorkstreamsPage({
               unfolded={quiet}
               unsent={unsent}
               moving={moving}
-              nowMs={nowMs}
+              nowMs={listMs}
               hoverRef={hoverRef}
               held={menu?.from === 'row' ? menu : null}
               naming={naming?.from === 'row' ? naming : null}
