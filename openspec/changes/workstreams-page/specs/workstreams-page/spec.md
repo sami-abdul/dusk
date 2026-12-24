@@ -181,11 +181,15 @@ The workstreams of a hidden group SHALL NOT show in the list, the counts or the 
 - **THEN** its workstreams leave the page at once, and the foot of the page has the way back
 
 ### Requirement: Where The List Comes From
-The page SHALL say above the list, and only then, that no plan sorted it and why, that the last sort failed, that the threads of a machine have not arrived, or that a tool waits for a new sign-in. Each line SHALL offer the step that helps, where there is one. While the list is being sorted, the bar above it SHALL say so where nothing moves by it. The page SHALL say when the list was last checked, and offer to check again. Things that came since the last sort SHALL be counted at the foot with a way to sort them. As long as nothing was looked for yet, the page SHALL show the board of tracker projects.
+The page SHALL say above the list, and only then, that no plan sorted it and why, that the last sort failed, that the threads of a machine have not arrived, or that a tool waits for a new sign-in. Each line SHALL offer the step that helps, where there is one, and SHALL show all of its words however long the list is. While the list is being sorted, the bar above it SHALL say so where nothing moves by it. The page SHALL say when the list was last checked, and offer to check again. Things that came since the last sort SHALL be counted at the foot with a way to sort them. As long as nothing was looked for yet, the page SHALL show the board of tracker projects.
 
 #### Scenario: Without a plan
 - **WHEN** no plan is picked
 - **THEN** a line says why the list is sorted by rules, and leads to the plans
+
+#### Scenario: A long list on a phone
+- **WHEN** a line above the list takes three rows of text, and the list is longer than the screen
+- **THEN** the line is as high as its text, and the list scrolls with it
 
 #### Scenario: Sorting again
 - **WHEN** a look begins while the person reads the list
