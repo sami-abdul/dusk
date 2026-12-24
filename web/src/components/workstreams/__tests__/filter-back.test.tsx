@@ -1,0 +1,143 @@
+import { act } from 'react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { find, installBrowser, mount, press } from '@/components/comms/__tests__/harness';
+import { toast } from '@/components/liquid-glass/glass-toast';
+import { NOW, answer, group, row } from '@/lib/__tests__/work-builders';
+import * as api from '@/lib/found-workstreams-api';
+import { resolveFilter } from '@/lib/groups';
+import type { DashboardSnapshot, WorkstreamsChanged } from '@/lib/types';
+import { WorkstreamsPage } from '../WorkstreamsPage';
+
+vi.mock('@/lib/found-workstreams-api');
+vi.mock('@/components/liquid-glass/glass-toast', () => ({ toast: { success: vi.fn(), error: vi.fn(), dismiss: vi.fn() } }));
+
+const list = answer([group('north', 'Northwind'), group('acme', 'Acme'), group('harbor', 'Harbor')], [row('shop', 'north'), row('pier', 'harbor')]);
+/** The live state, with Harbor hidden or not. */
+const state = (hidden: boolean) => ({
+  contextVisibility: { contexts: list.groups.map(({ id, name }) => ({ contextId: id, label: name, workspaceIds: [], hidden: hidden && id === 'harbor' })) },
+}) as unknown as DashboardSnapshot;
+
+/** The app around the page: its filter, and the state that reached it last. */
+let filter: string;
+let now: DashboardSnapshot;
+let view: Awaited<ReturnType<typeof mount<ReturnType<typeof page>>>>;
+const onWorkspaceFilter = (next: string) => { filter = resolveFilter(next, now); };
+const change = async (send: () => Promise<WorkstreamsChanged>, also?: (changed: WorkstreamsChanged) => void) => {
+  const changed = await send();
+  also?.(changed);
+  return changed;
+};
+const work = { answer: list, round: 1, failed: false, reading: false, checking: false, asking: false, again: vi.fn(), checkNow: vi.fn(), sort: vi.fn(), change };
+const commit = { current: null };
+const page = () => WorkstreamsPage({ work, commit, workspaceFilter: filter, contexts: now.contextVisibility!.contexts, nowMs: NOW, onWorkspaceFilter });
+/** Draws until the filter that the page asked for is in it. */
+const draw = async () => {
+  for (let before = ''; before !== filter;) {
+    before = filter;
+    await view.again(page);
+  }
+};
+const arrives = (hidden: boolean) => {
+  now = state(hidden);
+  filter = resolveFilter(filter, now);
+  return draw();
+};
+const choose = (group: string) => {
+  onWorkspaceFilter(group);
+  return draw();
+};
+const hide = async (id = 'harbor') => {
+  await press(find(view.now(), (props) => 'onAct' in props && 'menu' in props), 'onAct', { kind: 'group', id, from: 'row' }, { do: 'hide' });
+  await draw();
+};
+/** The press in the note, which stays when the page is left. */
+const undo = async () => {
+  await press({ ...vi.mocked(toast.success).mock.calls.at(-1)![1]!.action }, 'onAction');
+  await act(async () => void (await Promise.resolve()));
+  if (view.now()) await draw();
+};
+
+beforeEach(async () => {
+  installBrowser();
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { activeElement: null, querySelector: () => null }));
+  vi.stubGlobal('cancelAnimationFrame', () => {});
+  vi.clearAllMocks();
+  // What stands in a workstream is of no matter here, so it is never told
+  for (const read of [api.readFoundWorkstream, api.readWorkGroup]) vi.mocked(read).mockReturnValue(new Promise<never>(() => {}));
+  vi.mocked(api.changeWorkGroup).mockResolvedValue({ ...list, undo: 'token' });
+  vi.mocked(api.undoWorkstreams).mockResolvedValue(list);
+  [filter, now] = ['harbor', state(false)];
+  view = await mount(page);
+});
+afterEach(async () => {
+  await view.unmount();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+it('goes to All when its group is hidden, and back as soon as the live state shows the group again', async () => {
+  await hide();
+  expect(filter).toBe('all');
+  await arrives(true);
+  await undo();
+  expect(filter).toBe('all');
+  await arrives(false);
+  expect(filter).toBe('harbor');
+});
+
+it('ends on the group also when Undo is quicker than the state that hides it', async () => {
+  await hide();
+  await undo();
+  expect(filter).toBe('harbor');
+  await arrives(true);
+  expect(filter).toBe('all');
+  await arrives(false);
+  expect(filter).toBe('harbor');
+});
+
+it('goes back when the server refuses to hide the group', async () => {
+  vi.mocked(api.changeWorkGroup).mockRejectedValue(new Error('No answer'));
+  await hide();
+  await draw();
+  expect(filter).toBe('harbor');
+});
+
+it.each(['pointerdown', 'keydown'])('stays on All when a %s comes first', async (event) => {
+  await hide();
+  await arrives(true);
+  await undo();
+  await act(async () => void window.dispatchEvent(Object.assign(new Event(event), { key: 'Shift' })));
+  await arrives(false);
+  expect(filter).toBe('all');
+});
+
+it('stays on All after ten seconds, and once the person was on another group or page', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  await hide();
+  await arrives(true);
+  await undo();
+  await act(async () => void vi.advanceTimersByTime(10_000));
+  await arrives(false);
+  expect(filter).toBe('all');
+
+  await choose('harbor');
+  await hide();
+  await choose('north');
+  await choose('all');
+  await undo();
+  expect(filter).toBe('all');
+
+  await choose('harbor');
+  await hide();
+  await view.unmount();
+  await press({ ...vi.mocked(toast.success).mock.calls.at(-1)![1]!.action }, 'onAction');
+  expect(filter).toBe('all');
+  view = await mount(page);
+});
+
+it.each(['all', 'north'])('leaves the filter on %s when another group is hidden', async (chosen) => {
+  await choose(chosen);
+  await hide();
+  await undo();
+  expect(filter).toBe(chosen);
+});

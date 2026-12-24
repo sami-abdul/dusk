@@ -29,7 +29,12 @@ export function useChosenInSight(chosen: string | undefined, options: readonly u
     if (!row) return;
     const sizes = new ResizeObserver(bring);
     for (const part of [row, ...row.children]) sizes.observe(part);
-    return () => sizes.disconnect();
+    // While the row was still on its way, a change in it looked like a finger
+    row.addEventListener('scrollend', bring);
+    return () => {
+      sizes.disconnect();
+      row.removeEventListener('scrollend', bring);
+    };
   }, [row, bring]);
   return setRow;
 }

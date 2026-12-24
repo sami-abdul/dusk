@@ -6,13 +6,15 @@ import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { useChosenInSight } from '../useChosenInSight';
 
 /** A row on a phone, 370 px wide, with 1,000 px of groups in it. The chosen one stands `at` px from its start. */
-class Row {
+class Row extends EventTarget {
   scrollLeft = 0;
   clientWidth = 370;
   scrollWidth = 1000;
   children = [{}];
   moves: [number, string][] = [];
-  constructor(public at: number | null, public wide = 80) {}
+  constructor(public at: number | null, public wide = 80) {
+    super();
+  }
   getBoundingClientRect = () => ({ left: 10, width: this.clientWidth });
   querySelector = (_: string) => (this.at === null ? null : { getBoundingClientRect: () => ({ left: 10 + this.at! - this.scrollLeft, width: this.wide }) });
   scrollTo = ({ left, behavior }: { left: number; behavior: string }) => {
@@ -80,6 +82,19 @@ it('keeps it there when others come and go, until a finger moves the row', async
   expect([row.scrollLeft, row.moves.length]).toEqual([90, 3]);
   await drawn('north');
   expect(row.moves.at(-1)).toEqual([355, 'auto']);
+});
+
+it('ends on the chosen one when the row changes while it is on its way there', async () => {
+  const row = new Row(20);
+  await open(row);
+  row.at = 700;
+  await drawn('north');
+  // Half way, a group before it gets a longer name
+  Object.assign(row, { scrollLeft: 300, at: 760, scrollWidth: 1060 });
+  await drawn('north');
+  row.scrollLeft = 555;
+  row.dispatchEvent(new Event('scrollend'));
+  expect(row.moves).toEqual([[555, 'auto'], [615, 'instant']]);
 });
 
 it('goes there again when the phone is turned, and when the row was out of the page', async () => {
