@@ -121,7 +121,7 @@ describe('the sample inbox card', () => {
     });
   const spaceEvent = () => ({ key: ' ', code: 'Space', repeat: false, metaKey: false, ctrlKey: false, altKey: false, target: null, preventDefault: vi.fn() });
 
-  it('takes the defaults with a celebration, then moves on to the voice card', async () => {
+  it('approves the defaults with a celebration, then moves on to the voice card', async () => {
     vi.useFakeTimers();
     const card = await mountDemo();
     await click(byAttr(card.view(), 'data-demo-card', 'approve'));

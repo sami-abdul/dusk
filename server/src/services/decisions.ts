@@ -353,7 +353,7 @@ export function validateAndComposeDecisions(
         };
       }
       if (!hasRealDefault && d.choice === 'default') {
-        return { ok: false, status: 400, error: `Question ${itemNum} has no default to take.` };
+        return { ok: false, status: 400, error: `Question ${itemNum} has no default to approve.` };
       }
       if (d.choice === 'default' && !effectiveReversible) {
         return {
