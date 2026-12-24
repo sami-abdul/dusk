@@ -63,6 +63,7 @@ export function WorkNotes({ answer: { finding, tools }, failed, onReadAgain, onS
           {note ?? `Without a plan, ${BRAND.name} can only sort by repository and project.`}
         </Note>
       )}
+      {!looking && tools.reading && <Note name="still-reading" kind="busy">{`${names(tools.reading)} ${tools.reading.length > 1 ? 'are' : 'is'} still being read. That work is missing here.`}</Note>}
       {missing.length > 0 && <Note name="missing" kind="plain">{`The threads of ${listWords(missing)} have not arrived yet. That work is missing here.`}</Note>}
       {signedOut.map((tool) => (
         <Note key={tool} name={`signed-out-${tool}`} kind="warn" action="Sign in" onAction={onOpenConnectors && (() => onOpenConnectors(tool))}>

@@ -1,5 +1,5 @@
 import { issueGroups, unsortable, type SignedInTracker } from '../collectors/signed-in-trackers.js';
-import { dropOddIssue, isEntity, isText, UNNAMED_MEMBER } from '../collectors/tracker-answers.js';
+import { dropOddIssue, isEntity, isText, LINEAR_FINISHED, PLANE_REQUEST_MS, UNNAMED_MEMBER } from '../collectors/tracker-answers.js';
 import { TrackerAccessChangedError } from '../collectors/tracker-credentials.js';
 import {
   claimedGroups, planeModuleClaimed, planeModuleIssueId, planeModuleRefs, planeProjectWanted, resolveTrackerOwners,
@@ -37,11 +37,12 @@ type Named = TrackerEntity;
 
 /**
  * What one read of a tracker brought. `unreadable` counts the open issues that came without something a
- * row needs. `partial` says that a part of the lists did not come, and `fault` why.
+ * row needs. `partial` says that a part of the lists did not come, and `fault` why. The server's own rounds
+ * leave the tracker alone for `restMs` from the start of the read, so that they stay within its limit.
  */
-export interface TrackerRead { rows: SourceWorkstream[]; unreadable: number; partial: boolean; fault?: unknown }
+export interface TrackerRead { rows: SourceWorkstream[]; unreadable: number; partial: boolean; fault?: unknown; restMs?: number }
 
-/** The most pages one read follows. A tracker that needs more is reported unavailable, not cut short. */
+/** The most pages of one list that are read. */
 export const PAGE_LIMIT = 100;
 
 export function streamFor(ws: TrackerWorkspace, tracker: SourceWorkstream['tracker'], id: string, title: string, parent?: string): SourceWorkstream {
@@ -82,7 +83,7 @@ class Groups {
 }
 
 function category(value: string): StateGroup {
-  if (value === 'canceled') return 'cancelled';
+  if (value === 'canceled' || value === 'duplicate') return 'cancelled';
   if (value === 'triage') return 'backlog';
   if (['backlog', 'started', 'completed', 'cancelled'].includes(value)) return value as StateGroup;
   return 'unstarted';
@@ -173,9 +174,14 @@ const isLinearIssue = ({ identifier, title, state, team, project }: LinearIssue)
 /** Where an issue without a link of its own leads. */
 const LINEAR_HOME = 'https://linear.app/';
 
+/** So many issues, the newest change first, are read whatever their state. Of a longer list only the open ones are, too. */
+export const LINEAR_RECENT_PAGES = 20;
+/** Linear counts what a request costs, and a page of issues costs about a 1,800th of what a person may use in an hour. This is a third of it. */
+const LINEAR_REQUEST_MS = 6_000;
+
 const linearQuery = `
-  query TrackerIssues($after: String) {
-    issues(first: 50, after: $after, orderBy: updatedAt) {
+  query TrackerIssues($after: String, $filter: IssueFilter) {
+    issues(first: 50, after: $after, orderBy: updatedAt, filter: $filter) {
       nodes {
         id identifier title priority priorityLabel url updatedAt dueDate
         state { name type color }
@@ -194,7 +200,9 @@ export async function readLinear(config: TrackerConfig, key: string, request: ty
   const initiativesDecide = selectorsUse(config.workspaces, 'linear', 'linearInitiatives');
   let unreadable = 0;
   const leaveOut = (issue: unknown) => { if (isOpen(rec(rec(issue).state).type)) unreadable++; };
+  let sent = 0;
   async function query<T>(query: string, variables: Record<string, unknown>): Promise<T> {
+    sent++;
     const response = await request('https://api.linear.app/graphql', {
       method: 'POST', headers: { Authorization: key, 'Content-Type': 'application/json' },
       body: JSON.stringify({ query, variables }), redirect: 'error', signal: AbortSignal.timeout(15_000),
@@ -239,22 +247,27 @@ export async function readLinear(config: TrackerConfig, key: string, request: ty
     }
   }
 
-  const seen = new Set<string>();
-  const repeated = samePageGuard();
   const issues = new Map<string, LinearIssue>();
-  let after: string | null = null;
-  let pages = 0;
-  do {
-    if (++pages > PAGE_LIMIT) throw new TrackerReadError('Linear pagination exceeded the page limit', 'linear_page_limit');
-    const data: { issues?: Connection<LinearIssue> } = await query(linearQuery, { after });
-    const page = linearPage(data.issues);
-    repeated(idsOf(page.nodes));
-    for (const issue of page.nodes) {
-      if (!isText(issue?.id)) leaveOut(issue);
-      else if (!issues.has(issue.id)) issues.set(issue.id, issue);
+  /** Takes in a list of issues, page by page, and says whether that was all of it. */
+  async function take(mostPages: number, filter?: object): Promise<boolean> {
+    const seen = new Set<string>();
+    const repeated = samePageGuard();
+    let after: string | null = null;
+    for (let pages = 0; pages < mostPages; pages++) {
+      const data: { issues?: Connection<LinearIssue> } = await query(linearQuery, { after, filter });
+      const page = linearPage(data.issues);
+      repeated(idsOf(page.nodes));
+      for (const issue of page.nodes) {
+        if (!isText(issue?.id)) leaveOut(issue);
+        else if (!issues.has(issue.id)) issues.set(issue.id, issue);
+      }
+      if (!page.more) return true;
+      after = advance(page.next, seen);
     }
-    after = page.more ? advance(page.next, seen) : null;
-  } while (after);
+    return false;
+  }
+  const partial = !await take(LINEAR_RECENT_PAGES) && !await take(PAGE_LIMIT, { state: { type: { nin: LINEAR_FINISHED } } });
+  if (partial && !issues.size) throw new TrackerReadError('Linear pagination exceeded the page limit', 'linear_page_limit');
 
   const initiativeCache = new Map<string, Awaited<ReturnType<typeof related>>>();
   for (const issue of issues.values()) {
@@ -285,7 +298,7 @@ export async function readLinear(config: TrackerConfig, key: string, request: ty
       updatedAt: isText(updatedAt) ? updatedAt : null, dueDate: dayOf(issue.dueDate), pullRequests: [],
     }, scopes, project ? 'linearProjects' : 'linearTeams');
   }
-  return { rows: groups.list(), unreadable, partial: false };
+  return { rows: groups.list(), unreadable, partial, restMs: sent * LINEAR_REQUEST_MS };
 }
 
 /**
@@ -646,5 +659,5 @@ export async function readPlane(
   }
   // When no project can be read, it is not one of them that is at fault.
   if (fault && !hasRead) throw fault;
-  return { rows: groups.list(), unreadable, partial, ...(partial ? { fault } : {}) };
+  return { rows: groups.list(), unreadable, partial, ...(partial ? { fault } : {}), restMs: sent * PLANE_REQUEST_MS };
 }

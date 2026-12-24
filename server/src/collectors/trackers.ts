@@ -5,7 +5,7 @@ import { askedWaitMs, USUAL_WAIT_MS } from '../connectors/sign-in/http.js';
 import { CUT_SHORT_WORDS, LESS_OFTEN, lessOftenWords, missingWords } from '../connectors/sign-in/words.js';
 import { list, rec } from '../linked-accounts/ask.js';
 import { nextPlanePage, type PlaneNextPage, type PlanePageInfo } from './plane-pages.js';
-import { dropOddIssue, isEntity, isText, UNNAMED_MEMBER } from './tracker-answers.js';
+import { dropOddIssue, isEntity, isText, LINEAR_FINISHED, PLANE_REQUEST_MS, UNNAMED_MEMBER } from './tracker-answers.js';
 import { readTrackerFileKey, TrackerAccessChangedError, trackerAccessGuard, trackerDisconnected } from './tracker-credentials.js';
 import {
   planeModuleClaimed, planeModuleIssueId, planeModuleRefs, planeProjectWanted, selectorsUse, trackerItemWorkspace,
@@ -321,6 +321,7 @@ export async function collectLinearTrackers(
     ? 'initiatives(first: 10) { nodes { id name } pageInfo { hasNextPage endCursor } }'
     : '';
 
+  const open = `state: { type: { nin: ${JSON.stringify(LINEAR_FINISHED)} } }`;
   const issueFields = `
     id
     identifier
@@ -340,7 +341,7 @@ export async function collectLinearTrackers(
       viewer { id name }
       myIssues: issues(
         first: 100
-        filter: { assignee: { isMe: { eq: true } }, state: { type: { nin: ["completed", "canceled"] } } }
+        filter: { assignee: { isMe: { eq: true } }, ${open} }
         orderBy: updatedAt
       ) {
         nodes { ${issueFields} }
@@ -348,7 +349,7 @@ export async function collectLinearTrackers(
       }
       teamIssues: issues(
         first: 100
-        filter: { state: { type: { nin: ["completed", "canceled"] } } }
+        filter: { ${open} }
         orderBy: updatedAt
       ) {
         nodes { ${issueFields} }
@@ -362,7 +363,7 @@ export async function collectLinearTrackers(
       myIssues: issues(
         first: 100
         after: $after
-        filter: { assignee: { isMe: { eq: true } }, state: { type: { nin: ["completed", "canceled"] } } }
+        filter: { assignee: { isMe: { eq: true } }, ${open} }
         orderBy: updatedAt
       ) {
         nodes { ${issueFields} }
@@ -581,8 +582,6 @@ function planeAccount(
   return trackerAccountStamp(config, 'plane', access.fileKey, access.fileKey ? null : linked, [access.baseUrl, access.workspace]);
 }
 
-/** Plane takes 60 requests a minute for one key, which Workstreams uses too. The reads of the timer aim at a third of that. */
-const PLANE_REQUEST_MS = 3_000;
 /** The timer reads twice a minute, so few requests need no rest. */
 const TIMER_MS = 30_000;
 /** Nobody should wait longer than that for what is new there. */

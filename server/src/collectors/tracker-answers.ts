@@ -15,6 +15,12 @@ export const isEntity = (value: unknown): value is TrackerEntity =>
 /** Somebody who has a task and whose name the tracker does not say. */
 export const UNNAMED_MEMBER = 'Member';
 
+/** The kinds of state in which Linear has nothing left to do. */
+export const LINEAR_FINISHED = ['completed', 'canceled', 'duplicate'];
+
+/** Plane takes 60 requests a minute for one key. The timers of the Inbox and of Workstreams each aim at a third of that. */
+export const PLANE_REQUEST_MS = 3_000;
+
 /**
  * Linear can send its lists and an error beside them, whose path says what it is about. When that is
  * one issue, all but its ID goes, so it counts as odd and never as an issue without a project. False

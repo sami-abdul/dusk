@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readEnvValue, readTrackerFileKey, trackerAccessGuard } from '../collectors/tracker-credentials.js';
-import type { SignedInTracker } from '../collectors/signed-in-trackers.js';
+import { readEnvValue, readTrackerFileKey, TrackerAccessChangedError, trackerAccessGuard } from '../collectors/tracker-credentials.js';
 import type { LinkedTrackerAccess } from '../collectors/trackers.js';
 import type { LinkedGitHub } from '../linked-accounts/types.js';
 import type { Tracker, TrackerSnapshot, WorkstreamSource } from '../types.js';
@@ -26,24 +25,32 @@ export interface TrackerDependencies {
   plane?: PlaneReadOptions;
   /** Reports a source that could not be read. Nothing secret is passed to it. */
   warn?: (message: string, details: Record<string, unknown>) => void;
-  /** Called when a source failed with nothing cached, with the time until it should be read again. */
+  /** Called when a source failed that has nothing to show yet, with the time until it should be read again. */
   retrySoon?: (delayMs: number) => void;
-  /** Called after each read of the trackers, also one that gave up. */
+  /** Called after each read, also one that gave up. */
   onRead?: () => void;
+  /** Called when a source has been read that nobody waited for any longer. */
+  onLate?: (syncedAt: string | null) => void;
 }
 
 export const CACHE_MS = 120_000;
 /**
- * A source that fails before it has ever been read is asked again this soon. Caching that failure for
- * the whole CACHE_MS would leave its rows off the board for two minutes after every start.
+ * A source that fails before it has ever been read is asked again this soon. Leaving it alone for the whole
+ * CACHE_MS would leave its rows off the board for two minutes after every start.
  */
 export const COLD_RETRY_MS = 15_000;
 /** How long the last whole list of a tracker stands in for one that was cut short, as in Needs You. */
 export const WHOLE_LIST_MS = 15 * 60_000;
 /** The longest a tracker's own `Retry-After` holds back that early read. */
 export const MAX_COLD_RETRY_MS = 60_000;
+/** The longest the server's rounds leave a source alone after a long read, so nobody waits longer for what is new there. */
+export const LONGEST_REST_MS = 10 * 60_000;
+/** How long whoever asks waits for the slowest source. What comes later is told when it is there. */
+export const MOMENT_MS = 5_000;
 /** How many times one request reads again when the accounts change under it. */
 const MAX_READS_PER_GET = 3;
+/** The least time until a source is asked again, also when a timer rang a little early. */
+const SOONEST_RETRY_MS = 1_000;
 
 const SAFE_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
 
@@ -69,308 +76,293 @@ function retryAfterOf(err: unknown): number {
 
 export type SourceSnapshot = Omit<TrackerSnapshot, 'workstreams'> & { workstreams: SourceWorkstream[] };
 
-/**
- * One source's answer: rows of its own from a tracker, or pull requests still to be placed from GitHub.
- */
+/** One source's answer: rows of its own from a tracker, or pull requests still to be placed from GitHub. */
 interface SourceRead extends Partial<Omit<TrackerRead, 'rows'>> { rows: SourceWorkstream[]; prs?: GitHubPr[] }
 
 /**
- * The account that each source of the last read was asked with, by a name that holds no secret, and whether that read has
- * an answer of it, if an old one. GitHub is there without an account too, for its CLI.
+ * The account that each source was asked with, by a name that holds no secret, and whether there is an answer of it, if
+ * an old one. One that nobody asked yet is not there. GitHub is there without an account too, for its CLI.
  */
 export type AskedSources = ReadonlyMap<WorkstreamSource, { account: string; hasAnswered: boolean }>;
+
+/** What is read on its own, one read at a time, so that a slow one holds up no other. */
+interface Line {
+  /** Reads it and keeps what came. Never fails. */
+  load: () => Promise<void>;
+  running?: Promise<void>;
+  /** Whoever asked went on without the read that is running, so its end is told. */
+  isLate?: boolean;
+  /** Whether the last try brought everything. Null before the first. */
+  isWhole: boolean | null;
+  /** It failed and has nothing to show, so the server asks it again soon. */
+  isCold: boolean;
+  /** Until then an opened page needs nothing newer. */
+  freshUntil: number;
+  /** Until then only a press of the person asks it again. */
+  restsUntil: number;
+}
+const untried = { isWhole: null, isCold: false, freshUntil: 0, restsUntil: 0 };
+
+/** Linear, Plane or GitHub with the account it is read with now. Another account is another one of these. */
+interface Source extends Line {
+  account: string;
+  /** It waits for a new sign-in or key. What was read with the account before stays. */
+  waits: boolean;
+  /** The last good read. */
+  kept?: SourceRead & { at: number };
+}
 
 export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
   const { config, request = fetch, readKey = readEnvValue, now = Date.now } = deps;
   const warn = deps.warn ?? ((message, details) => console.warn('[workstreams] ' + message, details));
+  let sources: ReadonlyMap<WorkstreamSource, Source> = new Map();
+  /** The pull requests that the GitHub CLI sees, beside those of a connected account. */
+  const cli: Line & { prs: GitHubPr[]; whole: ReadonlySet<string> } = {
+    ...untried, prs: [], whole: new Set(),
+    async load() {
+      const { prs, whole, partial } = await readGitHub(config, deps.runGh, cli.prs);
+      Object.assign(cli, { prs, whole, isWhole: !partial, freshUntil: now() + CACHE_MS });
+      snapshot = undefined;
+    },
+  };
+  /** Without a source there is nothing that the GitHub CLI could add to. */
+  const lines = (): Line[] => (sources.size ? [...sources.values(), cli] : []);
+  /** Where the person sends the items of the connected GitHub account. */
+  let route: LinkedGitHub['route'] | undefined;
+  /** What all of them brought, put together. Gone as soon as one of them has news. */
   let snapshot: SourceSnapshot | undefined;
-  let expiresAt = 0;
-  /** Until when a source that failed with nothing cached is left alone, as its tracker asked. */
-  let coolUntil = 0;
-  let pending: Promise<SourceSnapshot> | undefined;
-  /** The last good read of each source, and the account it was read with. */
-  const previous = new Map<WorkstreamSource, SourceRead & { at: number; account: string }>();
-  let previousPrs: GitHubPr[] = [];
 
   /**
-   * Which key each source reads with now, and a name for that account that holds no secret: the
-   * linked account's generation, which every connect and Disconnect moves on, and a hash of the key.
+   * What there is to read now: each source with the account it reads with, by a name that holds no secret, and its
+   * read. That name is the linked account's generation, which every connect and Disconnect moves on, and a hash of the
+   * key. One that waits for a new sign-in or key has no read.
    */
-  function chooseKeys() {
-    const enabled = (tracker: Tracker) => config.workspaces.some(ws => ws.trackerSources?.includes(tracker));
+  function choose() {
+    const found = new Map<WorkstreamSource, { account: string; read: ((before?: SourceRead) => Promise<SourceRead>) | null }>();
     let linked: ReturnType<NonNullable<TrackerDependencies['linkedAccess']>> = null;
     try {
       linked = deps.linkedAccess?.() ?? null;
     } catch {
       // A token store that cannot be read leaves the settings files only.
     }
-    // A tracker the person disconnected in Connectors has its settings-file key ignored.
-    const planeFileKey = readTrackerFileKey(config, 'plane', readKey);
-    // A linked key goes as its own headers: an API key or an OAuth bearer token.
-    const linkedPlaneHeaders = linked?.plane?.headers && Object.keys(linked.plane.headers).length ? linked.plane.headers : null;
-    let plane: { key: string | Record<string, string>; config: TrackerConfig } | null = null;
-    if (enabled('plane') && planeFileKey && config.planeBaseUrl && config.planeWorkspaceSlug) {
-      plane = { key: planeFileKey, config };
-    } else if (enabled('plane') && !planeFileKey && linkedPlaneHeaders) {
-      // A linked key carries its own workspace and address; the config's fill in what it leaves out.
-      const planeConfig = {
-        ...config,
-        planeBaseUrl: linked?.plane?.baseUrl || config.planeBaseUrl || 'https://api.plane.so',
-        planeWorkspaceSlug: linked?.plane?.workspace || config.planeWorkspaceSlug,
-      };
-      if (planeConfig.planeWorkspaceSlug) plane = { key: { ...linkedPlaneHeaders }, config: planeConfig };
-    }
-    const linearFileKey = enabled('linear') ? readTrackerFileKey(config, 'linear', readKey) : null;
-    const linear = enabled('linear') && (linearFileKey || linked?.linear?.authorization || null);
-    const github = linked?.github ?? null;
-    const accounts = new Map<WorkstreamSource, string>();
     const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
     // A linked account is its generation, so a refreshed sign-in token is still the same account.
     const linkedId = (generation: number | undefined, key: unknown) =>
       generation === undefined ? 'linked:' + hash(key) : `linked:${generation}`;
-    if (plane) {
-      const where = [plane.config.planeBaseUrl, plane.config.planeWorkspaceSlug];
-      accounts.set('plane', planeFileKey
-        ? 'file:' + hash([plane.key, ...where])
-        : linkedId(linked?.plane?.generation, plane.key) + ':' + hash(where));
-    }
-    if (linear) {
-      accounts.set('linear', linearFileKey ? 'file:' + hash(linear) : linkedId(linked?.linear?.generation, linear));
-    }
-    // Its rows go where the person sends the account's items, so another choice there reads as another account.
-    if (github) accounts.set('github', linkedId(github.generation, null) + ':' + hash(github.route));
-    // What each read pins its requests to: the file's key, or the linked key's generation.
-    const pins = new Map<Tracker, { fromFile: boolean; key: string | null; generation?: number }>();
-    if (plane) pins.set('plane', planeFileKey ? { fromFile: true, key: planeFileKey } : { fromFile: false, key: null, generation: linked?.plane?.generation });
-    if (linear) pins.set('linear', linearFileKey ? { fromFile: true, key: linearFileKey } : { fromFile: false, key: null, generation: linked?.linear?.generation });
-    // A browser sign-in has no key to choose. It reads by itself, and only for its own account.
-    const signedIn = new Map<Tracker, SignedInTracker>();
-    // An account that waits for a new sign-in or key keeps the rows read with it, as in Needs You.
-    const signedOut = new Set<WorkstreamSource>();
-    if (github && !github.ask) signedOut.add('github');
     for (const tracker of ['plane', 'linear'] as const) {
-      const access = linked?.[tracker];
-      if (!access || !enabled(tracker) || (tracker === 'plane' ? planeFileKey : linearFileKey)) continue;
-      const account = linkedId(access.generation, null);
-      const readWith = previous.get(tracker)?.account;
-      if (access.signedIn) {
-        signedIn.set(tracker, access.signedIn);
-        accounts.set(tracker, account);
-      } else if (access.waiting) {
-        signedOut.add(tracker);
-        accounts.set(tracker, readWith?.startsWith(account + ':') ? readWith : account);
+      if (!config.workspaces.some(ws => ws.trackerSources?.includes(tracker))) continue;
+      // A tracker the person disconnected in Connectors has its settings-file key ignored.
+      const fileKey = readTrackerFileKey(config, tracker, readKey);
+      const access = fileKey ? null : linked?.[tracker];
+      const generation = access?.generation;
+      const account = linkedId(generation, null);
+      if (access?.signedIn) {
+        // A browser sign-in has no key to choose. It reads by itself, and only for its own account.
+        const { signedIn } = access;
+        found.set(tracker, { account, read: () => readSignedIn(config, tracker, signedIn) });
+        continue;
       }
+      // An account that waits for a new sign-in or key keeps the rows read with it, as in Needs You.
+      if (access?.waiting) {
+        const readWith = sources.get(tracker)?.account;
+        found.set(tracker, { account: readWith?.startsWith(account + ':') ? readWith : account, read: null });
+        continue;
+      }
+      // Every request of a read, retries included, goes out only while the account it started with is
+      // still the one connected; a Disconnect or a new account stops the read at its next request.
+      const pinned = () => trackerAccessGuard(config, tracker, { fromFile: Boolean(fileKey), key: fileKey, generation }, readKey, request).fetch;
+      if (tracker === 'linear') {
+        const key = fileKey || access?.authorization;
+        if (key) found.set(tracker, { account: fileKey ? 'file:' + hash(key) : linkedId(generation, key), read: () => readLinear(config, key, pinned()) });
+        continue;
+      }
+      // A linked key goes as its own headers: an API key or an OAuth bearer token. It carries its own
+      // workspace and address; the config's fill in what it leaves out.
+      const headers = access?.headers && Object.keys(access.headers).length ? { ...access.headers } : null;
+      const key = fileKey || headers;
+      const planeBaseUrl = access?.baseUrl || config.planeBaseUrl || (fileKey ? '' : 'https://api.plane.so');
+      const planeWorkspaceSlug = access?.workspace || config.planeWorkspaceSlug;
+      if (!key || !planeBaseUrl || !planeWorkspaceSlug) continue;
+      const where = [planeBaseUrl, planeWorkspaceSlug];
+      found.set(tracker, {
+        account: fileKey ? 'file:' + hash([key, ...where]) : linkedId(generation, key) + ':' + hash(where),
+        read: () => readPlane({ ...config, planeBaseUrl, planeWorkspaceSlug }, key, pinned(), deps.plane),
+      });
     }
-    return { plane, linear, github, accounts, pins, signedIn, signedOut };
+    const github = linked?.github;
+    route = github?.route;
+    if (github) {
+      const { ask } = github;
+      // Its rows go where the person sends the account's items, so another choice there reads as another account.
+      found.set('github', {
+        account: linkedId(github.generation, null) + ':' + hash(github.route),
+        read: ask ? async (before) => ({ rows: [], prs: await readWaiting(ask, config, before?.prs) }) : null,
+      });
+    }
+    return found;
   }
 
-  async function refresh(): Promise<{ result: SourceSnapshot; asked?: AskedSources; cold: boolean; retryMs: number; stale: boolean }> {
-    const sources = new Map<WorkstreamSource, () => Promise<SourceRead>>();
-    const { plane, linear, github: account, accounts, pins, signedIn, signedOut } = chooseKeys();
-    // Every request of a read, retries included, goes out only while the account it started with is
-    // still the one connected; a Disconnect or a new account stops the read at its next request.
-    const pinned = (tracker: Tracker) => trackerAccessGuard(config, tracker as 'linear' | 'plane', pins.get(tracker)!, readKey, request).fetch;
-    if (plane) {
-      const read = plane;
-      sources.set('plane', () => readPlane(read.config, read.key, pinned('plane'), deps.plane));
+  /** Goes by the accounts as they are now. What another account brought, or a source no longer read, is never shown again. */
+  function tune(): void {
+    const next = new Map<WorkstreamSource, Source>();
+    for (const [name, { account, read }] of choose()) {
+      const known = sources.get(name);
+      const waits = !read;
+      const one: Source = known?.account === account ? known : { ...untried, account, waits, load: async () => undefined };
+      // One that goes again has not been tried with its new sign-in.
+      if (one.waits && !waits) Object.assign(one, untried);
+      if (one !== known || one.waits !== waits) snapshot = undefined;
+      Object.assign(one, { waits, load: () => load(name, one, read) });
+      next.set(name, one);
     }
-    if (linear) sources.set('linear', () => readLinear(config, linear, pinned('linear')));
-    const ask = account?.ask;
-    if (ask) {
-      sources.set('github', async () => ({ rows: [], prs: await readWaiting(ask, config, previous.get('github')?.prs) }));
-    }
-    for (const [tracker, read] of signedIn) sources.set(tracker, () => readSignedIn(config, tracker, read));
-    for (const tracker of signedOut) {
-      sources.set(tracker, () => Promise.reject(new TrackerReadError('The account waits for a new sign-in', 'signed_out')));
-    }
-    const configured = [...sources.keys()];
-    // Rows read with another account, or a source no longer read, are never shown again.
-    for (const [tracker, cached] of previous) {
-      if (!sources.has(tracker) || cached.account !== accounts.get(tracker)) previous.delete(tracker);
-    }
-    if (!configured.length) {
-      previousPrs = [];
-      return { result: { configured, workstreams: [], syncedAt: null, unavailable: [] }, cold: false, retryMs: CACHE_MS, stale: false };
-    }
+    if (next.size !== sources.size) snapshot = undefined;
+    sources = next;
+  }
 
-    const unavailable: TrackerSnapshot['unavailable'] = [];
-    const [results, github] = await Promise.all([
-      Promise.allSettled([...sources.values()].map(load => load())),
-      readGitHub(config, deps.runGh, previousPrs),
-    ]);
-    // An account disconnected or replaced during the read: nothing it read is kept or returned, and
-    // the caller reads again with the account there now.
-    const accountsNow = chooseKeys().accounts;
-    if (configured.some((tracker) => accountsNow.get(tracker) !== accounts.get(tracker)) ||
-        [...accountsNow.keys()].some((tracker) => !accounts.has(tracker))) {
-      return { result: { configured, workstreams: [], syncedAt: null, unavailable: [] }, cold: false, retryMs: CACHE_MS, stale: true };
+  async function load(name: WorkstreamSource, one: Source, read: ((before?: SourceRead) => Promise<SourceRead>) | null): Promise<void> {
+    const began = now();
+    try {
+      // Asking again changes nothing for one that waits for the person, and its own row says so.
+      if (!read) throw new TrackerReadError('The account waits for a new sign-in', 'signed_out');
+      const { fault, restMs = 0, ...brought } = await read(one.kept);
+      const { kept } = one;
+      // An issue that a list cut short leaves out may still be open, so the last whole list stands a while.
+      if (!brought.partial || !kept || kept.partial || now() - kept.at >= WHOLE_LIST_MS) one.kept = { ...brought, at: now() };
+      const restsUntil = Math.min(began + restMs, now() + LONGEST_REST_MS);
+      Object.assign(one, { isWhole: !brought.partial, isCold: false, freshUntil: now() + CACHE_MS, restsUntil });
+      if (fault) warn('Tracker source read in part', { tracker: name, reason: reasonOf(fault) });
+    } catch (err) {
+      // Not a word of an account that is gone. The one there now has not been tried.
+      if (err instanceof TrackerAccessChangedError || sources.get(name) !== one) return;
+      const isCold = Boolean(read) && !one.kept;
+      const askedMs = retryAfterOf(err);
+      const waitMs = isCold ? Math.max(COLD_RETRY_MS, Math.min(askedMs, MAX_COLD_RETRY_MS)) : askedMs;
+      Object.assign(one, { isWhole: false, isCold, freshUntil: now() + (isCold ? waitMs : CACHE_MS), restsUntil: now() + waitMs });
+      if (read) warn('Tracker source unavailable', { tracker: name, cachedRows: !isCold, reason: reasonOf(err) });
+    } finally {
+      snapshot = undefined;
     }
-    const workstreams: SourceWorkstream[] = [];
-    const waiting: GitHubPr[] = [];
-    const unreadable: Partial<Record<WorkstreamSource, number>> = {};
-    const readAt = new Map<WorkstreamSource, number>();
-    let cold = false;
-    let asked = 0;
-    results.forEach((result, index) => {
-      const tracker = configured[index];
-      if (result.status === 'fulfilled') {
-        const { fault, ...read } = result.value;
-        const { partial } = read;
-        const before = previous.get(tracker);
-        if (partial) unavailable.push(tracker);
-        if (fault) warn('Tracker source read in part', { tracker, reason: reasonOf(fault) });
-        // An issue that a list cut short leaves out may still be open, so the last whole list stands a while.
-        if (!partial || !before || before.partial || now() - before.at >= WHOLE_LIST_MS) {
-          previous.set(tracker, { ...read, at: now(), account: accounts.get(tracker)! });
-        }
-      } else {
-        unavailable.push(tracker);
-        // Asking again changes nothing for one that waits for the person, and its own row says so.
-        if (!signedOut.has(tracker)) {
-          // The other sources still show. One with nothing cached shows nothing, so it is asked again soon.
-          if (!previous.has(tracker)) cold = true;
-          asked = Math.max(asked, retryAfterOf(result.reason));
-          warn('Tracker source unavailable', { tracker, cachedRows: previous.has(tracker), reason: reasonOf(result.reason) });
-        }
-      }
-      const cached = previous.get(tracker);
-      if (cached) {
-        readAt.set(tracker, cached.at);
-        workstreams.push(...structuredClone(cached.rows));
-        waiting.push(...cached.prs ?? []);
-        if (cached.unreadable) unreadable[tracker] = cached.unreadable;
-      }
-    });
-    if (github.partial && !unavailable.includes('github')) unavailable.push('github');
-    previousPrs = github.prs;
+  }
+
+  /** What every source brought last, with the pull requests at their issues. */
+  function compose(): SourceSnapshot {
+    if (!sources.size) return { configured: [], workstreams: [], syncedAt: null, unavailable: [] };
+    const all = [...sources];
+    const those = (which: (one: Source) => unknown) => all.flatMap(([name, one]) => (which(one) ? name : []));
+    const signedOut = those(({ waits }) => waits);
+    const unavailable = those(({ waits, isWhole }) => waits || isWhole === false);
+    const reading = those(({ isLate, kept }) => isLate && !kept);
+    if (cli.isWhole === false && !unavailable.includes('github')) unavailable.push('github');
+    const workstreams = all.flatMap(([, { kept }]) => structuredClone(kept?.rows ?? []));
+    const unreadable = Object.fromEntries(all.flatMap(([name, { kept }]) => (kept?.unreadable ? [[name, kept.unreadable]] : [])));
     // One that both name is listed once, as the account knows it. Only the GitHub CLI has the names of its teams.
-    const prs = new Map(github.prs.map(pr => [pr.url, pr]));
-    for (const pr of waiting) {
+    const prs = new Map(cli.prs.map(pr => [pr.url, pr]));
+    for (const pr of sources.get('github')?.kept?.prs ?? []) {
       // What an account brought before it began to wait is old, and the GitHub CLI has just read this repository.
-      if (signedOut.has('github') && github.whole.has(repoKey(pr.repository))) continue;
+      if (signedOut.includes('github') && cli.whole.has(repoKey(pr.repository))) continue;
       const teams = prs.get(pr.url)?.reviewRequests?.filter(({ teamName }) => teamName);
       prs.set(pr.url, { ...pr, reviewRequests: pr.reviewRequests?.flatMap(one => one.teamName && teams?.length ? teams : one) });
     }
     attachReviews(workstreams, [...prs.values()], config, deps.workspaceForRepo,
-      repository => account ? deps.workspaceForAccount?.(repository, account.route) : undefined);
+      repository => route ? deps.workspaceForAccount?.(repository, route) : undefined);
     workstreams.sort((a, b) => a.workspaceLabel.localeCompare(b.workspaceLabel) || a.title.localeCompare(b.title));
     // One that waits for the person is not read any more. Its age would stand for all while the others go on.
-    const going = [...readAt].filter(([tracker]) => !signedOut.has(tracker));
-    const times = (going.length ? going : [...readAt]).map(([, at]) => at);
-    // Without where it reads, which one that waits for a new key no longer says.
-    const nameOf = (account = '') => account.split(':').slice(0, 2).join(':');
-    // One repository that the GitHub CLI may not read is no silence of GitHub.
-    const cli = { account: 'cli', hasAnswered: github.whole.size > 0 || !github.partial };
+    const read = all.flatMap(([, { kept, waits }]) => (kept ? { at: kept.at, waits } : []));
+    const going = read.filter(({ waits }) => !waits);
+    const times = (going.length ? going : read).map(({ at }) => at);
     return {
-      result: {
-        configured, unavailable, workstreams, ...(signedOut.size ? { signedOut: [...signedOut] } : {}),
-        ...(Object.keys(unreadable).length ? { unreadable } : {}),
-        syncedAt: times.length ? new Date(Math.min(...times)).toISOString() : null,
-      },
-      asked: new Map([['github', cli], ...configured.map((tracker) => [tracker, { account: nameOf(accounts.get(tracker)), hasAnswered: readAt.has(tracker) }] as const)]),
-      cold,
-      // Every source is read again together, so a longer wait a tracker asked for holds them all back.
-      retryMs: cold ? Math.max(COLD_RETRY_MS, Math.min(asked, MAX_COLD_RETRY_MS)) : CACHE_MS,
-      stale: false,
+      configured: those(() => true), unavailable, workstreams, ...(signedOut.length ? { signedOut } : {}),
+      ...(reading.length ? { reading } : {}), ...(Object.keys(unreadable).length ? { unreadable } : {}),
+      syncedAt: times.length ? new Date(Math.min(...times)).toISOString() : null,
     };
   }
 
-  /** Bumped when the keys change, so a read that started before keeps none of its result. */
-  let generation = 0;
-  /** The accounts the snapshot was read with, and the reload it belongs to. */
-  let snapshotAccounts = '';
-  let snapshotGeneration = -1;
-  let snapshotAsked: AskedSources = new Map();
-  const keyOf = (accounts: Map<WorkstreamSource, string>) => JSON.stringify([...accounts].sort());
-  /**
-   * The last read, unless the accounts it was read with are no longer the ones in use. One that began to wait
-   * for a new sign-in since is named at once, and not at the next read.
-   */
-  function current(): SourceSnapshot | undefined {
-    if (!snapshot || snapshotGeneration !== generation) return undefined;
-    const { accounts, signedOut } = chooseKeys();
-    if (snapshotAccounts !== keyOf(accounts)) return undefined;
-    const { signedOut: known = [], unavailable } = snapshot;
-    const since = [...signedOut].filter(tracker => !known.includes(tracker));
-    return since.length
-      ? { ...snapshot, signedOut: [...known, ...since], unavailable: [...new Set([...unavailable, ...since])] }
-      : snapshot;
-  }
-  /** What can be said without a read: what is connected, and which of it waits for a new sign-in. */
-  function unread(): SourceSnapshot {
-    const { accounts, signedOut } = chooseKeys();
-    const waiting = [...signedOut];
-    return {
-      configured: [...accounts.keys()], workstreams: [], syncedAt: null, unavailable: waiting,
-      ...(waiting.length ? { signedOut: waiting } : {}),
-    };
+  /** What is held now, without a read. An account that began to wait since is named at once. */
+  function current(): SourceSnapshot {
+    tune();
+    return snapshot ??= compose();
   }
 
-  function get(force = false) {
-    if (pending) return pending;
-    const kept = !force && now() < expiresAt ? current() : undefined;
-    if (kept) return Promise.resolve(kept);
-    pending = (async () => {
-      // A read whose keys changed before it finished is thrown away and read again, so neither the
-      // cache nor anyone waiting on this read gets the old account's rows. After a few changes in a
-      // row it answers with nothing rather than keep reading.
-      for (let attempt = 0; attempt < MAX_READS_PER_GET; attempt++) {
-        const startedIn = generation;
-        const startedWith = keyOf(chooseKeys().accounts);
-        const { result, asked = new Map(), cold, retryMs, stale } = await refresh();
-        if (stale || startedIn !== generation) continue;
-        snapshot = result;
-        snapshotAsked = asked;
-        snapshotAccounts = startedWith;
-        snapshotGeneration = startedIn;
-        expiresAt = now() + retryMs;
-        coolUntil = cold ? expiresAt : 0;
-        if (cold) deps.retrySoon?.(retryMs);
-        deps.onRead?.();
-        return result;
-      }
-      // Whatever was kept belongs to accounts that changed since, so it goes too.
+  function ask(one: Line): void {
+    one.running ??= one.load().finally(() => {
+      const wasLate = one.isLate;
+      Object.assign(one, { running: undefined, isLate: false });
+      if (!wasLate) return;
+      const { syncedAt } = current();
+      // The account may be gone by now, and then there is no news.
+      if (!lines().includes(one)) return;
+      told();
+      deps.onLate?.(syncedAt);
+    });
+  }
+
+  /** Waits for what is being read, but not long for a slow one. */
+  async function moment(): Promise<void> {
+    const going = lines().filter(({ running, isLate }) => running && !isLate);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const enough = new Promise(resolve => { timer = setTimeout(resolve, MOMENT_MS).unref(); });
+    await Promise.race([enough, Promise.all(going.map(({ running }) => running))]);
+    clearTimeout(timer);
+    for (const one of going) if (one.running) {
+      one.isLate = true;
       snapshot = undefined;
-      expiresAt = 0;
-      deps.onRead?.();
-      const configured = [...chooseKeys().accounts.keys()];
-      return { configured, workstreams: [], syncedAt: null, unavailable: configured };
-    })().finally(() => { pending = undefined; });
-    return pending;
+    }
   }
 
-  /**
-   * Reads again with the keys as they are now, as after a Disconnect. A read already running started
-   * with the old keys, so its result is not kept; this waits for it and then reads afresh.
-   */
-  function reload(): Promise<SourceSnapshot> {
-    generation++;
-    expiresAt = 0;
-    const running = pending;
-    if (!running) return get(true);
-    // The running read sees the new generation and reads again itself, so its answer is used as it is
-    // unless it finished before the bump.
-    return running.then(
-      (result) => (current() ? result : get(true)),
-      () => get(true)
-    );
+  /** Whoever goes by the rows looks again, and a source that has nothing to show yet is asked again soon. */
+  function told(): void {
+    deps.onRead?.();
+    const soonest = Math.min(...lines().filter(({ isCold }) => isCold).map(({ restsUntil }) => restsUntil));
+    if (Number.isFinite(soonest)) deps.retrySoon?.(Math.max(SOONEST_RETRY_MS, soonest - now()));
   }
 
+  /** Reads what `wants` picks, and answers with what is there a moment later. `always`: it is told also when nothing was due. */
+  async function read(wants: (one: Line) => boolean, always = false): Promise<SourceSnapshot> {
+    tune();
+    let due = lines().filter(one => wants(one) && !(one.running && one.isLate));
+    if (!due.length && !always) return current();
+    // An account that changes under its read is read again, so nobody gets the old one's rows, but not for ever.
+    for (let round = 0; due.length && round < MAX_READS_PER_GET; round++) {
+      due.forEach(ask);
+      await moment();
+      tune();
+      due = [...sources.values()].filter(({ isWhole, running }) => isWhole === null && !running);
+    }
+    for (const one of due) Object.assign(one, { isWhole: false, isCold: true, restsUntil: now() + COLD_RETRY_MS });
+    if (due.length) snapshot = undefined;
+    told();
+    return current();
+  }
+
+  /** The tracker's own name for the account, without where it reads, which one that waits for a new key no longer says. */
+  const nameOf = (account: string) => account.split(':').slice(0, 2).join(':');
   return {
-    get,
-    reload,
+    /** The last read of each source, read again where that is too old. A person's press reads them all. */
+    get: (force = false) => read(force ? () => true : one => now() >= Math.max(one.freshUntil, one.restsUntil)),
+    /** The server's own round. It leaves out what still rests after a long read or a failure. */
+    round: () => read(one => now() >= one.restsUntil),
+    /** Asks the sources again that failed and have nothing to show yet. */
+    retry: () => read(one => one.isCold && now() >= one.restsUntil, true),
+    /** Reads what an account that was connected, repaired or taken away has changed. */
+    reload: () => read(one => !one.isWhole, true),
     /** The last read, however old. Asks the trackers only when there has been none. */
-    latest: async () => current() ?? get(),
-    /** The same without asking. */
-    held: () => current() ?? unread(),
-    /** Whom the held rows are from. Nobody before the first read, nor while an account that was just connected is asked. */
-    asked: (): AskedSources => (current() ? snapshotAsked : new Map()),
+    latest: async () => ([...sources.values()].some(({ isWhole }) => isWhole !== null) ? current() : read(() => true)),
+    /** The same without asking. Before the first read it says what is connected, and which of it waits for a new sign-in. */
+    held: current,
+    /** Whom the held rows are from. */
+    asked: (): AskedSources => {
+      tune();
+      const asked = new Map<WorkstreamSource, { account: string; hasAnswered: boolean }>();
+      // One repository that the GitHub CLI may not read is no silence of GitHub.
+      if (sources.size && cli.isWhole !== null) asked.set('github', { account: 'cli', hasAnswered: cli.whole.size > 0 || cli.isWhole });
+      for (const [name, { account, isWhole, kept }] of sources) {
+        if (isWhole !== null || kept) asked.set(name, { account: nameOf(account), hasAnswered: Boolean(kept) });
+      }
+      return asked;
+    },
     /** The logins that GitHub knows the person by, as far as the last reads said. */
-    logins: () => [...new Set([...previousPrs, ...previous.get('github')?.prs ?? []].flatMap(({ viewerLogin }) => viewerLogin?.trim() || []))],
-    /**
-     * Whether a source that failed with nothing cached is still waiting out its retry. Only a
-     * person's refresh asks the trackers before then; the server's own schedule waits.
-     */
-    coolingDown: () => now() < coolUntil,
+    logins: () => [...new Set([...sources.size ? cli.prs : [], ...sources.get('github')?.kept?.prs ?? []].flatMap(({ viewerLogin }) => viewerLogin?.trim() || []))],
+    /** Whether a source that has nothing to show yet waits to be asked again. */
+    coolingDown: () => lines().some(({ isCold }) => isCold),
   };
 }

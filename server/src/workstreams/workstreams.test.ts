@@ -8,7 +8,7 @@ import { attachReviews, describePr, MERGE_STATE_MS, readGitHub, type GitHubPr } 
 import { registerTrackerWorkstreamsRoutes } from './routes.js';
 import { CACHE_MS, COLD_RETRY_MS, createTrackerWorkstreamsService, MAX_COLD_RETRY_MS } from './service.js';
 import {
-  PAGE_LIMIT, PLANE_MAX_WAIT_MS, PLANE_PACE_MS, PLANE_RATE_RETRIES, PLANE_WAIT_BUDGET_MS,
+  LINEAR_RECENT_PAGES, PAGE_LIMIT, PLANE_MAX_WAIT_MS, PLANE_PACE_MS, PLANE_RATE_RETRIES, PLANE_WAIT_BUDGET_MS,
   readLinear as readLinearSource, readPlane as readPlaneSource,
   retryAfterMs, streamFor,
   type PlaneReadOptions, type TrackerConfig,
@@ -804,7 +804,7 @@ describe('Linear reads that used to stop short', () => {
       return Response.json({ data: { issues: { nodes: [], pageInfo: { hasNextPage: true, endCursor: 'c' + calls } } } });
     };
     await expect(readLinear(config, readKey(), endless)).rejects.toThrow('Linear pagination exceeded the page limit');
-    expect(calls).toBe(PAGE_LIMIT);
+    expect(calls).toBe(LINEAR_RECENT_PAGES + PAGE_LIMIT);
   });
 });
 
@@ -1282,7 +1282,7 @@ describe('Workstreams after a failed read', () => {
     expect(service.asked().get('linear')).toEqual({ account: 'linked:3', hasAnswered: true });
     generation = 4;
     expect(service.held()).toMatchObject({ configured: ['linear'], workstreams: [], syncedAt: null });
-    expect(service.asked().size).toBe(0);
+    expect([...service.asked().keys()]).toEqual(['github']);
     // A read that gives up because the account keeps changing took that list away too.
     request.mockImplementation(async (url, init) => {
       generation++;

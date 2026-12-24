@@ -35,17 +35,20 @@ export function registerTrackerWorkstreamsRoutes(
       retry = setTimeout(() => { retry = undefined; scheduled?.(true); }, delayMs);
       retry.unref?.();
     },
+    // Its rows may be as old as before for a window, which goes by the oldest read of all.
+    onLate: (syncedAt) => broadcast?.({ changed: [], syncedAt, reload: true }),
   });
   const url = '/api/workstreams/tracker';
-  /** Reads the trackers. A read that leaves no source waiting out a cold failure drops the early retry. */
-  async function read(force = false): Promise<SourceSnapshot> {
-    const snapshot = await tracker.get(force);
+  /** A read that leaves no source waiting out a cold failure drops the early retry. */
+  async function settled(pending: Promise<SourceSnapshot>): Promise<SourceSnapshot> {
+    const snapshot = await pending;
     if (!tracker.coolingDown()) {
       clearTimeout(retry);
       retry = undefined;
     }
     return snapshot;
   }
+  const read = (force = false) => settled(tracker.get(force));
 
   // Contexts are added after the read, so a new choice shows without asking the trackers again.
   async function respond(reply: FastifyReply, pending: Promise<SourceSnapshot>): Promise<TrackerSnapshot> {
@@ -90,11 +93,8 @@ export function registerTrackerWorkstreamsRoutes(
     let told = '';
     scheduled = (due = false) => {
       if (running || !listening?.()) return;
-      // A tracker that failed with nothing cached asked to be left alone for a while. The schedule
-      // waits for the retry set for when that wait ends, so a Retry-After is never cut short.
-      if (!due && tracker.coolingDown()) return;
       running = true;
-      read(true)
+      settled(due ? tracker.retry() : tracker.round())
         .then(({ syncedAt, signedOut = [] }) => {
           // One that begins to wait leaves the read time as it was, so windows are asked to read again.
           const waits = signedOut.join();
