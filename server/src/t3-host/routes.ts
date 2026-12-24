@@ -24,8 +24,10 @@ import type { Conversation } from './conversation.js';
 import { scoped, shownAsk, whyClosed } from './linked-cards.js';
 import type { LinkedSource } from './linked-source.js';
 import { SILENT_MS as AWAY_MS, t3Health } from './machine-health.js';
+import type { NewThread } from './new-thread.js';
 import { PlanChecks } from './plan-checks.js';
-import type { ReplyIds } from './reply-ids.js';
+import type { T3ProviderLimits } from './provider-limits.js';
+import type { ReplyIds, StartIds } from './reply-ids.js';
 import { MOST_LINKS, readPeerLinks } from './rpc-client.js';
 import { EnvironmentStore } from './store.js';
 import { buildSetupMap, scanTailnet, tailnetOrigins, TAILNET_PROBE_MS, type FoundServer } from './setup-map.js';
@@ -1204,6 +1206,30 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         if (error instanceof UnknownOutcome) throw error;
         if (!(error instanceof HostError)) throw new HostError(`Could not send to ${name}.`, 502);
         throw error.status === 503 ? unreachable(name) : error;
+      }
+    },
+    /** Every plan of a machine as its T3 last named them, and whether it is there to say so now. Null for a machine that is not in Connections. */
+    machinePlans(environmentId: string): { plans: readonly T3ProviderLimits[]; now: boolean } | null {
+      const adapter = hosts.get(environmentId);
+      return adapter ? { plans: adapter.sentLimits ?? aggregate.lastPlans(environmentId), now: adapter.sentLimits !== null } : null;
+    },
+    /**
+     * Starts a thread on a machine over its connection, and says in which project and what T3 calls it there. `offers`
+     * says whether these plans have the picked one. It fails with an `UnknownOutcome` when the thread may have started.
+     * After any other error with a 503 the same start may go through a little later.
+     */
+    async startThread(environmentId: string, asked: NewThread, ids: StartIds, offers: (plans: readonly T3ProviderLimits[]) => boolean) {
+      const adapter = hosts.get(environmentId);
+      if (!adapter) throw new HostError('That machine is no longer in Connections.', 409);
+      const { name } = adapter.host;
+      const project = aggregate.project(environmentId, asked.projectId);
+      // Before its list is here, nothing is known of the project.
+      if (!project && adapter.status !== 'online') throw unreachable(name);
+      if (!project) throw new HostError(`${name} no longer has that project. Pick another one.`, 404);
+      try {
+        return { machine: name, project: project.title, threadId: await adapter.startThread(asked, ids, project, offers) };
+      } catch (error) {
+        throw error instanceof HostError && !(error instanceof UnknownOutcome) && error.status === 503 ? unreachable(name) : error;
       }
     },
     /** A person closed or opened cards by hand, so the asks of linked ones follow. */
