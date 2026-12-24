@@ -66,3 +66,5 @@ try {
 }
 fs.writeFileSync(path.join(now, 'said.txt'), said.join('\n'));
 tell(`STEP=${number}\n`);
+// `open` lives until a person has answered what macOS asks about a new app, and it would hold this program too.
+process.exit(0);

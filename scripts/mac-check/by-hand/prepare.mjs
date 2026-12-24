@@ -36,8 +36,9 @@ await step('Icons', () => {
   const { status, stderr } = spawnSync('launchctl', ['bootout', service], { encoding: 'utf8', timeout: 60_000 });
   return `its service ended with an error ${crashes} times, and ${status === 0 ? 'is off now' : `could not be switched off: ${stderr.trim()}`}`;
 });
-await step('A screen of 1600 x 900', () => {
-  hand(temp, 'size', 1600, 900);
+await step('A screen with room for two windows', () => {
+  // An Intel Mac of GitHub's has 1920 x 1080 and nothing else. The other kind begins with 1024 x 768.
+  if (process.arch === 'arm64') hand(temp, 'size', 1600, 900);
 });
 await step('New Terminal windows are zsh, as on a new Mac', () => {
   execFileSync('sudo', ['dscl', '.', '-create', `/Users/${os.userInfo().username}`, 'UserShell', '/bin/zsh']);
