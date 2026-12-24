@@ -1127,7 +1127,7 @@ export function useCardReply({
               description:
                 message && !/^HTTP 409$/i.test(message)
                   ? `${message} Loaded the latest answers and kept your remaining draft.`
-                  : 'Another tab or sync already answered or updated one or more items. Nothing was sent.',
+                  : 'One or more items were answered or changed meanwhile. Nothing was sent.',
             });
           } else {
             cardToast.error('This card changed', { ...toastLink, description: message });
