@@ -4,10 +4,13 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CommandPalette } from '@/components/CommandPalette';
 import { CommsView } from '@/components/CommsView';
+import { useCommsKeys } from '@/components/comms/useCommsKeys';
 import { AboutPanel } from '@/components/comms/AboutPanel';
 import { ConversationColumn, type ConversationColumnProps } from '@/components/comms/ConversationColumn';
+import { PersonRow } from '@/components/comms/PersonRow';
 import { PeopleColumn, type PeopleColumnProps } from '@/components/comms/PeopleColumn';
 import { LostConversationPane, Nobody, NoRows } from '@/components/comms/states';
+import { api } from '@/lib/api';
 import { computeRailBadges } from '@/lib/badges';
 import { aboutFromPage } from '@/lib/comms-about';
 import { commsApi } from '@/lib/comms-api';
@@ -262,6 +265,192 @@ describe('the Comms screen', () => {
       await screen.unmount();
       vi.useRealTimers();
     });
+  });
+
+  it('shows Dismiss on waiting rows on pointer screens and on the Your turn line everywhere, without crowding phone rows', () => {
+    const desktop = drawn([dana, mira], { initialTab: 'all' });
+    const rowButtons = desktop.markup.match(/data-comms-dismiss="row"/g) ?? [];
+    expect(rowButtons).toHaveLength(1);
+    expect(desktop.markup).toContain('aria-label="Dismiss Dana Reyes"');
+    expect(desktop.markup).not.toContain('aria-label="Dismiss Mira Holt"');
+    expect(desktop.markup).toContain('data-comms-dismiss="conversation"');
+
+    // On a phone, rows stay uncrowded while the open conversation's "Your turn" line keeps Dismiss
+    const phoneList = drawn([dana, mira], { phone: true });
+    expect(phoneList.markup).not.toContain('data-comms-dismiss="row"');
+    const phoneDetail = drawn([dana, mira], { phone: true, jumpRequest: { commsId: 'dana', nonce: 1 }, selectedId: 'dana' });
+    expect(phoneDetail.markup).toContain('data-comms-dismiss="conversation"');
+  });
+
+  it('hides row Dismiss, Your turn, and waiting time under All when a group or channel filter leaves only resting conversations for that person', async () => {
+    // Group filter within one workspace: Dana waits in studio (2 days ago), rests in northwind (1h ago)
+    const danaStudioWait = chat({
+      id: 'dana-st',
+      workspace: 'studio',
+      groupId: 'studio',
+      contact: 'Dana Reyes',
+      lines: [[2 * DAY, 'them', 'Does Thursday work?'], [30, 'them', 'Checking in again.']],
+    });
+    const danaNorthwind = chat({
+      id: 'dana-nw',
+      workspace: 'studio',
+      groupId: 'northwind',
+      contact: 'Dana Reyes',
+      channel: 'Email',
+      subject: 'Invoice',
+      lines: [[HOUR, 'me', 'Sent it over.']],
+    });
+    const byGroup = drawn([danaStudioWait, danaNorthwind], { initialTab: 'all', workspaceFilter: 'northwind' });
+    expect(byGroup.markup).toContain('Dana Reyes');
+    expect(byGroup.markup).not.toContain('data-comms-dismiss="row"');
+    expect(byGroup.markup).not.toContain('data-turn="you"');
+    expect(byGroup.markup).not.toContain('data-row-waits');
+    expect(byGroup.markup).toContain('data-turn="them"');
+    expect(byGroup.markup).toContain('data-next="them"');
+    expect(byGroup.markup).toContain('data-attention="quiet"');
+
+    // Channel filter: Dana waits on WhatsApp (2 days ago), rests on Email (1h ago)
+    installBrowser();
+    const danaQuietMail = chat({ id: 'dana-mail-q', contact: 'Dana Reyes', channel: 'Email', subject: 'Invoice', lines: [[HOUR, 'me', 'Sent it over.']] });
+    const dir = directoryOf([danaStudioWait, danaQuietMail]);
+    const filteredRow = renderToStaticMarkup(
+      <PersonRow
+        hit={{ person: dir.people[0]!, found: null }}
+        index={0}
+        selected={false}
+        nowMs={NOW}
+        query=""
+        sort="newest"
+        inNeedsYou={new Set()}
+        groupLabel={null}
+        group="all"
+        channel="Email"
+        items={dir.items}
+        registerItem={() => {}}
+        onOpen={() => {}}
+      />
+    );
+    expect(filteredRow).not.toContain('data-turn="you"');
+    expect(filteredRow).not.toContain('data-row-waits');
+    expect(filteredRow).not.toContain('data-comms-dismiss="row"');
+    expect(filteredRow).toContain('data-turn="them"');
+    expect(filteredRow).toContain('data-next="them"');
+
+    const screen = await mount(() =>
+      CommsView({ snapshot: snapshotOf([danaStudioWait, danaQuietMail]), workspaceFilter: 'all', initialTab: 'all', onSnapshot: () => {}, nowMs: NOW })
+    );
+    const list = () => find(screen.now(), (_, kind) => kind === PeopleColumn) as unknown as PeopleColumnProps;
+    expect(list().canDismiss!(list().hits[0]!.person)).toBe(true);
+    await act(async () => list().onChannel('Email'));
+    expect(list().hits.map(({ person }) => person.name)).toEqual(['Dana Reyes']);
+    expect(list().canDismiss!(list().hits[0]!.person)).toBe(false);
+    await screen.unmount();
+  });
+
+  it('dismisses the focused row in two-column mode when E is pressed on somebody else', async () => {
+    installBrowser();
+    const miraWaiting = chat({ id: 'mira-w', contact: 'Mira Holt', lines: [[20, 'them', 'Can you look?']] });
+    const confirm = vi.spyOn(api, 'confirmComms').mockResolvedValue({
+      ok: true,
+      snapshot: snapshotOf([dana, { ...miraWaiting, state: 'waiting', waitReason: 'dismissed' }]),
+    });
+    const fakeFocusedRow = {
+      dataset: { personId: 'person_mira-w' },
+      closest(selector: string) {
+        return selector.includes('[data-comms-row]') ? this : null;
+      },
+    };
+    vi.stubGlobal('Element', class {});
+    vi.stubGlobal('HTMLElement', class {});
+    vi.stubGlobal('document', {
+      activeElement: fakeFocusedRow,
+      querySelector: () => null,
+      addEventListener() {},
+      removeEventListener() {},
+    });
+    const screen = await mount(() =>
+      CommsView({ snapshot: snapshotOf([dana, miraWaiting]), workspaceFilter: 'all', onSnapshot: () => {}, nowMs: NOW })
+    );
+    // Resolve Mira's actual personId from the rendered directory so activeElement matches her row
+    const peopleProps = find(screen.now(), (_, kind) => kind === PeopleColumn) as unknown as PeopleColumnProps;
+    const miraId = peopleProps.hits.find(({ person }) => person.name === 'Mira Holt')!.person.id;
+    fakeFocusedRow.dataset.personId = miraId;
+    await act(async () => {
+      window.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), {
+        key: 'e', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, repeat: false,
+      }));
+    });
+    expect(confirm).toHaveBeenCalledWith('mira-w', 'dismiss', undefined, expect.anything());
+    await screen.unmount();
+    confirm.mockRestore();
+  });
+
+  it('does not dismiss the hidden conversation when E is pressed over a LostConversationPane', async () => {
+    installBrowser();
+    const confirm = vi.spyOn(api, 'confirmComms').mockResolvedValue({
+      ok: true,
+      snapshot: snapshotOf([dana]),
+    });
+    vi.stubGlobal('Element', class {});
+    vi.stubGlobal('HTMLElement', class {});
+    vi.stubGlobal('document', {
+      activeElement: null,
+      querySelector: () => null,
+      addEventListener() {},
+      removeEventListener() {},
+    });
+    const archivedMira = closed('mira-old', 'Mira Holt', 30, false);
+    const screen = await mount(() =>
+      CommsView({
+        snapshot: snapshotOf([dana, archivedMira]),
+        workspaceFilter: 'all',
+        jumpRequest: { commsId: 'mira-old', nonce: 1 },
+        onSnapshot: () => {},
+        nowMs: NOW,
+      })
+    );
+    await act(async () => {
+      window.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), {
+        key: 'e', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, repeat: false,
+      }));
+    });
+    expect(confirm).not.toHaveBeenCalled();
+    await screen.unmount();
+    confirm.mockRestore();
+  });
+
+  it('binds E in Comms to dismiss what waits, ignoring repeat presses', async () => {
+    installBrowser();
+    vi.stubGlobal('Element', class {});
+    vi.stubGlobal('HTMLElement', class {});
+    vi.stubGlobal('document', { querySelector: () => null, addEventListener() {}, removeEventListener() {} });
+    const onDismiss = vi.fn(() => true);
+    const listRef = { current: null };
+    const detailRef = { current: null };
+    const hook = await mount(() => {
+      useCommsKeys({ step: null, dismiss: onDismiss, listRef, detailRef });
+      return null;
+    });
+    const fire = (init: Partial<KeyboardEvent>) => {
+      const event = Object.assign(new Event('keydown', { cancelable: true }), {
+        key: '',
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        repeat: false,
+        ...init,
+      });
+      window.dispatchEvent(event);
+      return event;
+    };
+    expect(fire({ key: 'e' }).defaultPrevented).toBe(true);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(fire({ key: 'e', repeat: true }).defaultPrevented).toBe(true);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(fire({ key: 'e', shiftKey: true }).defaultPrevented).toBe(false);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    await hook.unmount();
   });
 
   it('draws three hundred people at once in little markup', () => {

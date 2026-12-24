@@ -25,6 +25,7 @@ import { askTextHash, matchesDraftBodyHash, normalizeDraftReceiptBodyHash } from
 import { DRAFT_BLOCK, draftIdsOf } from '@dusk/shared/drafts';
 import type { DraftCheckAnswer } from '@dusk/shared/later-activity';
 import { isCut } from '@dusk/shared/long-text';
+import { isOnItsWay } from '@dusk/shared/sorting';
 import { answersFor, answersMark, readQuestions, type T3Answers, type T3Drafts, type ToldAnswer } from '@dusk/shared/t3-asks';
 import { consentFor, KEEP_NOTHING_HEADER, type ReplyFailure } from '@dusk/shared/types';
 import {
@@ -176,6 +177,7 @@ import { registerSignInRoutes, SIGN_IN_OPEN_ROUTE, SIGN_IN_RETURN_ROUTE } from '
 import {
   createLinkedAccountsProvider, linkedItemWorkspace, ToolReads, type LinkedAccountsOptions, type LinkedAccountsProvider,
 } from './linked-accounts/index.js';
+import { createOutgoingReplies } from './linked-accounts/outgoing.js';
 import { createReplyDelivery } from './linked-accounts/reply.js';
 import { DATA_DIR, forgetRunning, localUrl, noteRunning, startParent, StartProblem } from './start-checks.js';
 import { SyncEngine } from './sync.js';
@@ -5010,8 +5012,20 @@ export async function createApp(opts?: {
     try {
       const item = store.getCommsById(id);
       if (!item) return reply.code(404).send({ error: 'Comms item not found' });
+      if (body.action === 'archive' && isOnItsWay(item.linkedReply?.outgoing)) {
+        return reply.code(409).send({ error: 'Your reply is on its way there. Take it back first, or wait until it is out.', dispatchFailedBeforeDelivery: true });
+      }
 
       const isDraft = item.direction === 'outbound_draft';
+      if (body.action === 'dismiss' || body.action === 'undismiss') {
+        if (item.direction !== 'inbound') {
+          return reply.code(409).send({
+            error: body.action === 'dismiss'
+              ? 'Only incoming conversations can be dismissed.'
+              : 'This conversation cannot be put back.',
+          });
+        }
+      }
       // A draft that a sync or the operator archived can still go out. One the agent knows was sent cannot.
       const refuseClosed = (): boolean => {
         if (isDraft ? item.state !== 'approved' : item.state === 'pending_review') return false;
@@ -5068,6 +5082,40 @@ export async function createApp(opts?: {
       if (inboundChanged(item) || (body.expectedEventId !== undefined &&
           (item.sourceMessageId ?? null) !== body.expectedEventId)) {
         return reply.code(409).send({ error: 'A newer message arrived. Review the conversation first.' });
+      }
+      if (body.action === 'dismiss' || body.action === 'undismiss') {
+        if (body.action === 'dismiss' && item.state !== 'needs_reply') {
+          return reply.code(409).send({ error: 'This conversation is no longer waiting on you.' });
+        }
+        if (body.action === 'undismiss' && (item.state !== 'waiting' || item.waitReason !== 'dismissed')) {
+          return reply.code(409).send({ error: 'This conversation changed and could not be put back.' });
+        }
+        let changed = false;
+        try {
+          changed = body.action === 'dismiss'
+            ? store.resolveCommsEvent(item, 'dismissed')
+            : store.restoreDismissedCommsEvent(item);
+        } catch (err) {
+          return reply.code(500).send({
+            error: 'Failed to save conversation state.',
+            detail: err instanceof Error ? err.message : String(err),
+          });
+        }
+        if (!changed) {
+          return reply.code(409).send({ error: 'This conversation changed. Review the latest version.' });
+        }
+        try {
+          store.recordAudit({
+            action: `comms_${body.action}`,
+            targetType: 'comms',
+            targetId: item.id,
+            summary: `${body.action === 'dismiss' ? 'Dismissed' : 'Back in Waiting on you'}: ${item.contact}`,
+            detail: item.channel,
+          });
+        } catch (err) {
+          console.warn('[comms/confirm] recordAudit warning:', err);
+        }
+        return { ok: true, snapshot: sync.emitSnapshot() };
       }
       // Enforce exclusion policy BEFORE inspecting or touching any uncertain confirmation receipt
       // so an excluded thread or policy lookup failure can never clear duplicate protection.
@@ -5776,7 +5824,15 @@ export async function createApp(opts?: {
   };
   oauthCallbackCorrelated = (connectorId, state, cookie) =>
     connectorRuntime.oauthManager.matchesCorrelation(connectorId, state, cookie);
-  connectorRuntime.deliverReply = createReplyDelivery(store, connectorRuntime, opts?.linkedAccounts?.http);
+  const delivery = createReplyDelivery(store, connectorRuntime, opts?.linkedAccounts?.http);
+  connectorRuntime.deliverReply = delivery.deliver;
+  const outgoing = createOutgoingReplies({
+    store, delivery, changed: () => sync.emitSnapshot(), undoMs: opts?.linkedAccounts?.undoMs,
+  });
+  connectorRuntime.outgoing = outgoing;
+  // Only once the page can reach the server, so that an Undo from before a restart is in time. A server that cannot
+  // listen, because another one runs here, leaves that one's replies alone.
+  app.addHook('onListen', async () => outgoing.resume());
   registerConnectorRoutes(app, connectorRuntime);
   registerSignInRoutes(app, connectorRuntime.signIn);
   registerAccessRoutes(app, {
@@ -5851,6 +5907,7 @@ export async function createApp(opts?: {
 
   // Fastify waits for open connections before onClose, including hijacked SSE streams.
   app.addHook('preClose', async () => {
+    outgoing.stop();
     answers.close();
     // The pass running ends after its T3 read, and every history reader this server started stops now.
     sync.halt();
@@ -5871,6 +5928,7 @@ export async function createApp(opts?: {
   app.addHook('onClose', async () => {
     automation.close();
     await scheduledRun;
+    await outgoing.settled();
     await sync.close();
     await connectorRuntime.signIn.sessions.close();
     voice.close();
