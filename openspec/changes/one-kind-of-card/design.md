@@ -58,6 +58,21 @@ Rows are named by the machine and not by the route, so two routes give one card.
 
 The card says one of three things: sent, not sent, or not known yet. "Not known yet" is what a link that broke in the middle gives. It offers the same answer again under the same message ID, so T3 never holds it twice. A card has one answer on its way at a time, whichever way it goes. An answer is checked against the ask it was typed for. An ask that is older than the messages T3 still lists is checked by asking T3 for the thread itself, so it can be answered too.
 
+## What T3 itself asks
+
+A question that an agent asks with T3's own form is a request in T3, not a message. It has its own ID, its questions, and a state: open, answered, run out or taken back. T3 gives its words with the thread that Dusk already watches, so reading them costs nothing more.
+
+- **One set of rules.** What counts as a complete answer, and what T3 gets for it, is one pure function in `packages/shared`. It follows T3's own page: a pick sends the choice's value, or its label when it has none, several picks go as a list, an own answer takes the place of the picks. The page uses it for its button, and the server for the command.
+- **The page sends places, not values.** It says which choices of the list were picked, and the person's own words. The server finds T3's values in what T3 asks at that moment. So a token that the card hides cannot spoil an answer, and the page cannot make up a value.
+- **Asked again right before it leaves.** The card carries T3's ID of the request and a hash over all that is shown and sent. The server reads the request from T3 again and sends only when it still waits and the hash is the same.
+- **One answer for each request.** It is written down with the ask before it leaves, under the name that T3 gets for it. While nobody knows whether it arrived, every page shows it and offers that one again. T3 takes one name once. A refusal by T3 removes the note, so the person can answer again.
+- **T3 says how it ended.** T3 keeps the answers it got. When they are the ones that were written down, the card was answered here, otherwise in T3. Without them the card says only that T3 no longer asks.
+- **A card waits for its words.** T3's list names a request a moment before its words are there. The card and its alert wait some seconds for them. When they do not come, or are of a kind Dusk does not know, the card says that the agent asks something in T3 and opens it.
+- **Nothing leaves by itself.** A question that could not be answered keeps what was chosen, on that page. No default, no deadline and no tidying ever answers it.
+- **This computer.** When it is paired with itself, the same way is used, also for the cards of the history reader. Without the link the same form goes through the `t3` command.
+
+Rejected: sending the values from the page, because the card hides tokens, and a hidden one would go to the agent. Rejected: the queue that keeps a reply until the machine is back, because a question can be answered by somebody else or run out in the meantime, and the person should see that first.
+
 ## What a link cannot do
 
 | | What the card says and offers |
