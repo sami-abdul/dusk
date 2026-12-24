@@ -276,10 +276,13 @@ export function App() {
   }, []);
   // Set when a card asks Settings to open on the tidying plan picker; cleared on leaving Settings.
   const [settingsFocus, setSettingsFocus] = useState<'tidying-plan' | null>(null);
+  // The tool a suggestion in the inbox named, for Settings to open at its row.
+  const [toolToConnect, setToolToConnect] = useState<string | null>(null);
   useEffect(() => {
     if (view !== 'settings') {
       setSettingsSection('general');
       setSettingsFocus(null);
+      setToolToConnect(null);
     }
   }, [view]);
   const openTidyingPlan = useCallback(() => {
@@ -287,8 +290,9 @@ export function App() {
     setSettingsFocus('tidying-plan');
     setView('settings');
   }, []);
-  const openConnectors = useCallback(() => {
+  const openConnectors = useCallback((toolId: string | null) => {
     setSettingsSection('connectors');
+    setToolToConnect(toolId);
     setView('settings');
   }, []);
   const [providerCatalog, setProviderCatalog] = useState<ProviderCatalogEntry[]>([]);
@@ -1280,7 +1284,7 @@ export function App() {
                   <WorkstreamsView
                     workspaceFilter={workspaceFilter}
                     contexts={snapshot.contextVisibility?.contexts}
-                    onOpenConnectors={openConnectors}
+                    onOpenConnectors={() => openConnectors(null)}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1301,7 +1305,7 @@ export function App() {
                     syncing={syncing}
                     onSync={() => void handleSync()}
                     onWorkspaceFilter={setWorkspaceFilter}
-                    onOpenConnectors={openConnectors}
+                    onOpenConnectors={() => openConnectors(null)}
                     onLeave={() => setView('inbox')}
                     onCover={setBarsCovered}
                   />
@@ -1328,6 +1332,7 @@ export function App() {
                     key={settingsSection}
                     initialSection={settingsSection}
                     focusTidyingPlan={settingsFocus === 'tidying-plan'}
+                    openTool={toolToConnect}
                     snapshot={snapshot}
                     providerCatalogProfile={providerCatalogProfile}
                     onRefreshCatalog={refreshProviderCatalog}

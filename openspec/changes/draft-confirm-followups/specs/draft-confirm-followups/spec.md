@@ -58,7 +58,7 @@ When the operator asks for a change that T3 already has for the same draft, the 
 - **THEN** the second page shows the earlier request and nothing is posted
 
 ### Requirement: A Question Can Be Answered
-A draft the operator was asked about, or whose note was not sent or got no answer, SHALL stay as it is for 30 minutes, also when the agent finished or wrote a newer draft. Its Inbox card SHALL stay as well, unless the newer draft came with the same ask and took the card over. A note that goes through SHALL end this. The draft SHALL still close when its own message changes. A draft that was archived SHALL be confirmed or sent back through the same check as a pending one. Only a draft already confirmed SHALL be refused for its state.
+A draft the operator was asked about, whose note was not sent or got no answer, or whose answered card they opened again, SHALL stay as it is for 30 minutes, also when the agent finished or wrote a newer draft. Its Inbox card SHALL stay as well, unless the newer draft came with the same ask and took the card over. A note that goes through SHALL end this. The draft SHALL still close when its own message changes. A draft that was archived SHALL be confirmed or sent back through the same check as a pending one. Only a draft already confirmed SHALL be refused for its state.
 
 #### Scenario: The agent finished just before the confirm
 - **WHEN** the operator is asked because the agent wrote DONE, and a sync then runs
@@ -69,7 +69,7 @@ A draft the operator was asked about, or whose note was not sent or got no answe
 - **THEN** the server asks, and the answer sends
 
 ### Requirement: A Draft And Its Card Move Together
-When the operator archives a draft in Comms, the Inbox card that shows it SHALL close, unless that card asks for something else as well. When the operator marks that card done or hides it, alone or in a batch, the draft SHALL be archived. When the card is opened again or the action is undone, the draft SHALL come back. A confirmed draft SHALL stay confirmed. Another draft of the same message SHALL NOT change. A newer draft SHALL show on an open card, also when it has the same ask and the agent wrote it before the operator answered the older one.
+When the operator archives a draft in Comms, the Inbox card that shows it SHALL close, unless that card asks for something else as well. When the operator marks that card done or hides it, alone or in a batch, the draft SHALL be archived. When the card is opened again or the action is undone, the draft SHALL come back. A confirmed draft SHALL stay confirmed. Another draft of the same message SHALL NOT change. A newer draft SHALL show on an open card, also when it has the same ask and the agent wrote it before the operator answered the older one. When it was already confirmed or archived in Comms, it SHALL NOT open a card that was closed after it was written.
 
 #### Scenario: Archived in Comms
 - **WHEN** the operator archives a draft in Comms
@@ -87,8 +87,12 @@ When the operator archives a draft in Comms, the Inbox card that shows it SHALL 
 - **WHEN** the agent writes a newer draft with the same ask, and the operator confirms or archives the older one before the next sync
 - **THEN** the newer draft waits in Comms and on an open card
 
+#### Scenario: Dealt with while the card was snoozed
+- **WHEN** the card of an older version is snoozed, the operator confirms the newer one in Comms and then marks the card done
+- **THEN** the card stays closed
+
 ### Requirement: Done Counts For The Draft It Answers
-A DONE from the agent that answers a note about a draft SHALL leave open every draft of the thread that the operator has not confirmed or sent back, and its card. It SHALL close the other asks and the drafts that had a note. A DONE that answers any other message SHALL close them all, as before.
+A DONE from the agent that answers a note about a draft SHALL leave open every draft of the thread that the operator has not answered, and its card. A note answers a draft, and so does a reply in other words that closed its Inbox card, for the draft the card showed then and until the operator opens the card again. A reply that leaves the card open does not. The DONE SHALL close the other asks and the answered drafts. A sync SHALL NOT file an older version that such a draft replaced, either with the same ask or because its message says to discard the earlier draft. An older version kept for a question SHALL close when its time is over. A DONE that answers a reply to one of several asks SHALL close the drafts that were answered on their cards, and nothing else. A DONE that answers any other message SHALL close them all, as before.
 
 #### Scenario: One of two confirmed
 - **WHEN** the operator confirms one of two drafts and the agent answers DONE
@@ -105,6 +109,38 @@ A DONE from the agent that answers a note about a draft SHALL leave open every d
 #### Scenario: Sent back, then confirmed
 - **WHEN** the operator sends a draft back, confirms its new version, and the agent answers DONE
 - **THEN** neither version waits in Comms or in the Inbox
+
+#### Scenario: Answered in other words, then confirmed
+- **WHEN** the operator answers the card of a draft with "Make it shorter", confirms the new version, which has another ask, and the agent answers DONE
+- **THEN** neither version waits in Comms or in the Inbox
+
+#### Scenario: The card shows another draft by then
+- **WHEN** the operator answers the card of a draft in other words, the agent writes one for someone else with the same ask, the operator confirms that one, and the agent answers DONE
+- **THEN** neither draft waits in Comms or in the Inbox
+
+#### Scenario: Two of three answered in other words
+- **WHEN** three drafts wait, the operator answers the cards of two in other words, and the agent answers DONE
+- **THEN** these two close, and the third and its card still wait
+
+#### Scenario: A question back
+- **WHEN** the operator asks something back on the card of a draft, confirms another draft, and the agent answers DONE
+- **THEN** the first draft and its card still wait
+
+#### Scenario: Opened again after the answer
+- **WHEN** the operator answers the card of a draft in other words, confirms another draft, the agent answers DONE, and the operator opens the card again, also while a sync is reading
+- **THEN** the first draft and its card wait again
+
+#### Scenario: An older draft with another ask
+- **WHEN** two drafts with different asks wait for one person and channel, the operator confirms the newer one, and the agent answers DONE
+- **THEN** the older one still waits, also when a sync can no longer read its message
+
+#### Scenario: Written twice before a sync
+- **WHEN** a sync reads a draft together with its newer version, the operator confirms the newer one, and the agent answers DONE
+- **THEN** no version waits in Comms
+
+#### Scenario: The older version was under question
+- **WHEN** the operator was asked about the older of two versions, confirms the newer one, and the agent answers DONE
+- **THEN** the older one closes when its 30 minutes are over
 
 ### Requirement: A Draft Ends Where The Agent Closes Its Message
 The text of a draft SHALL end before the lines that close the agent's message: the state word NEEDS YOU, DONE, RUNNING or FAILED on its own line, the `Needs operator:` line, and what follows. The agent's message SHALL be shown whole. A state word among the draft's own words SHALL stay when more of the draft follows it. A draft stored with the closing lines SHALL lose them when the server starts, and SHALL keep its ID and its state.

@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runGhApi } from '../adapters/gh-api.js';
-import { linkedItemCard, type GhApi } from '../linked-accounts/index.js';
+import { ConnectorHealthMonitor, ConnectorStore, EncryptedTokenStore } from '../connectors/index.js';
+import { linkedHealthCheck, linkedItemCard, signInAlertCard, type GhApi } from '../linked-accounts/index.js';
 import { personToday } from '../person-time.js';
 import { accountsBench, type AccountsBench } from './fakes/bench.js';
 import { make, SERVICE_IDS } from './fakes/services.js';
@@ -182,25 +183,32 @@ describe('each connected account is read on its own', () => {
     expect(bench.openCards()).toEqual([]);
   });
 
-  it('asks for a new sign-in to Gmail, which no reader reads yet, and stops asking once it is disconnected', async () => {
+  it('asks for no new sign-in to Gmail, which Dusk does not read, and takes back what an older version asked', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     bench = await accountsBench({ connectors: {
       env: { DUSK_OAUTH_GMAIL_CLIENT_ID: 'made-up' },
       oauthTransport: { postForm: async () => ({ status: 200, body: JSON.stringify({ access_token: 'key-gmail', expires_in: 3600 }) }) },
     } });
     await bench.signIn('gmail');
-    await bench.tick();
-    expect(bench.openCards()).toEqual([]);
     vi.setSystemTime(Date.now() + 3601_000);
+    // What an older version left when the sign-in ran out.
+    const at = new Date().toISOString();
+    new ConnectorHealthMonitor({
+      connectorStore: new ConnectorStore(bench.store.db), tokenStore: new EncryptedTokenStore({ vaultDir: path.join(bench.root, 'connectors') }),
+    }).fileRecoveryAlert('gmail', 'token_expired');
+    bench.store.putHealthChecks(['linked:gmail'], [linkedHealthCheck('gmail', 'broken', 'Gmail session expired.', at)]);
+    bench.store.upsertCard({ ...signInAlertCard('gmail', 'Gmail session expired.', 'work', at), id: 'auto-health:linked:gmail' });
+    expect(bench.openCards()).toEqual(['Sign in to Gmail']);
     await bench.tick();
-    expect(await bench.until(() => bench.openCards().length > 0)).toBe(true);
-    expect([bench.openCards(), bench.health('linked:gmail')?.state]).toEqual([['Sign in to Gmail account'], 'broken']);
-    await bench.disconnect('gmail');
     expect(await bench.until(() => bench.openCards().length === 0)).toBe(true);
     expect(bench.health('linked:gmail')).toBeUndefined();
+    const overview = (await bench.app.inject({ method: 'GET', url: '/api/connectors' })).json();
+    expect(overview.healthAlerts).toEqual([]);
+    expect(overview.connectors.find((c: { id: string }) => c.id === 'gmail')).toMatchObject({ status: 'expired', readable: false });
   });
 
-  it('renews a Gmail sign-in that ran out instead of asking for a new one', async () => {
+  // With the last renewal at hand, removing the account also ends the sign-in at Google.
+  it('goes on renewing a Gmail sign-in that an older version stored', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const asked: string[] = [];
     bench = await accountsBench({ connectors: {

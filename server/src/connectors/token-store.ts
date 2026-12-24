@@ -2,13 +2,15 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { inspect } from 'node:util';
-import type { StoredOAuthToken, TokenMetadataSummary } from './types.js';
+import type { StoredAppRegistration, StoredOAuthToken, TokenMetadataSummary } from './types.js';
 
 const VAULT_VERSION = 1;
 const VAULT_ALG = 'aes-256-gcm';
 const VAULT_AAD = Buffer.from('dusk-connectors-vault:v1', 'utf8');
 const KEY_BYTES = 32;
 const IV_BYTES = 12;
+/** Registrations are kept in the same vault as sign-ins, under keys no connector has. */
+const REGISTRATION_PREFIX = 'registration:';
 
 interface EncryptedVaultEnvelope {
   v: 1;
@@ -221,6 +223,8 @@ export class EncryptedTokenStore {
   readonly vaultDir: string | null;
   readonly vaultPath: string | null;
   readonly keyPath: string | null;
+  /** Told about a stored sign-in once another one took its place. `next` is null when it was deleted. */
+  onReplaced?: (previous: StoredOAuthToken, next: StoredOAuthToken | null) => void;
   private injectedMasterKey: Buffer | null;
   private cachedMasterKey: Buffer | null = null;
   private memoryEnvelope: EncryptedVaultEnvelope | null = null;
@@ -411,7 +415,10 @@ export class EncryptedTokenStore {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new Error('Invalid connector token vault payload');
     }
-    return parsed as Record<string, StoredOAuthToken>;
+    // Older versions stored a made-up account for a tool this computer could not sign in to. It is no
+    // account, so nothing here sees it, and the next save leaves it out.
+    const records = Object.entries(parsed as Record<string, StoredOAuthToken>);
+    return Object.fromEntries(records.filter(([, record]) => String(record?.authMode) !== 'local_demo'));
   }
 
   private loadAll(): Record<string, StoredOAuthToken> {
@@ -452,12 +459,15 @@ export class EncryptedTokenStore {
     }
     // Under the vault lock the key is settled before the vault is read, so another start's sign-in
     // is in what is read here, and the save keeps it.
-    this.withVaultLock(() => {
+    const previous = this.withVaultLock(() => {
       this.resolveMasterKey(!this.vaultPath || !this.vaultPresent());
       const all = this.loadAll();
+      const before = all[token.connectorId];
       all[token.connectorId] = { ...token };
       this.saveAll(all);
+      return before;
     });
+    if (previous) this.onReplaced?.(previous, token);
   }
 
   /**
@@ -476,17 +486,37 @@ export class EncryptedTokenStore {
   }
 
   deleteToken(connectorId: string): boolean {
-    return this.withVaultLock(() => {
+    const previous = this.withVaultLock(() => {
       const all = this.loadAll();
-      if (!(connectorId in all)) return false;
+      const before = all[connectorId];
+      if (!before) return null;
       delete all[connectorId];
       this.saveAll(all);
-      return true;
+      return before;
     });
+    if (previous) this.onReplaced?.(previous, null);
+    return previous !== null;
   }
 
   listConnectorIds(): string[] {
-    return Object.keys(this.loadAll());
+    return Object.keys(this.loadAll()).filter((key) => !key.startsWith(REGISTRATION_PREFIX));
+  }
+
+  /** This install's registration with a service. It outlives a Disconnect, so it is made only once. */
+  getRegistration(name: string): StoredAppRegistration | null {
+    const record = this.loadAll()[REGISTRATION_PREFIX + name] as unknown as StoredAppRegistration | undefined;
+    return record ? { ...record } : null;
+  }
+
+  /** Stores a registration, or forgets it when given null. */
+  setRegistration(name: string, registration: StoredAppRegistration | null): void {
+    this.withVaultLock(() => {
+      this.resolveMasterKey(!this.vaultPath || !this.vaultPresent());
+      const all = this.loadAll();
+      if (registration) all[REGISTRATION_PREFIX + name] = { ...registration } as unknown as StoredOAuthToken;
+      else delete all[REGISTRATION_PREFIX + name];
+      this.saveAll(all);
+    });
   }
 
   /**

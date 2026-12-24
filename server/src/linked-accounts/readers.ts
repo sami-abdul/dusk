@@ -124,11 +124,14 @@ const GITLAB_ACTIONS: Record<string, string> = {
   marked: 'To do',
 };
 
+/** What a to-do asks for, in the words of its card. */
+export const gitlabReason = (action: string) => (Object.hasOwn(GITLAB_ACTIONS, action) ? GITLAB_ACTIONS[action] : 'To do');
+
 /**
  * The host, lower case, and the path a site's address names, or the address itself when it does not
  * parse. A path keeps its case: GitLab paths are case sensitive, so /A and /a are two servers.
  */
-function siteOf(address: string): string {
+export function siteOf(address: string): string {
   try {
     const url = new URL(address);
     return url.host.toLowerCase() + url.pathname.replace(/\/+$/, '');
@@ -173,7 +176,7 @@ export const readGitLab: LinkedReader = async (cred, ctx) => {
         externalId: `${server}/todo-${id}`,
         legacyExternalId: `todo-${id}`,
         legacyExternalIds: [`${lowerSiteOf(base)}/todo-${id}`],
-        reason: GITLAB_ACTIONS[action] ?? 'To do',
+        reason: gitlabReason(action),
         title,
         where: str(rec(row.project).path_with_namespace),
         url: str(row.target_url),
@@ -190,7 +193,7 @@ export const readGitLab: LinkedReader = async (cred, ctx) => {
 };
 
 /** Issues assigned to the user that are due by tomorrow or marked highest or high. */
-const JIRA_JQL =
+export const JIRA_JQL =
   'assignee = currentUser() AND statusCategory != Done AND (duedate <= endOfDay("+1d") OR priority in (Highest, High)) ORDER BY updated DESC';
 
 export const readJira: LinkedReader = async (cred, ctx) => {

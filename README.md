@@ -298,9 +298,17 @@ Hiding a context takes its cards, conversations, workstreams, tracker items, act
 
 A workstream belongs to its workspace's context until you pick another one from the menu on its row. The choice is kept in the database and survives a restart. It applies to the Workstreams tab only, so cards and conversations still follow their workspace. Pick the context marked default to undo it.
 
+### Linear, Jira, Plane and GitLab
+
+Press Connect in setup or under Settings, Connectors, and sign in on the company's own page. You make no key and register no app. Dusk registers itself with the company the first time, only reads, and renews the sign-in by itself.
+
+If you open Dusk from a phone or another computer, Jira and Plane end on a page that does not open there. The panel says so before you press and takes the address of that page.
+
+A key still works, behind "Use a key instead". Use one for Plane or GitLab on your own server, to change an issue from Dusk, or to see finished issues in Workstreams.
+
 ### Workstreams
 
-The Workstreams tab reads Plane and Linear with the keys in the settings files, or else with the accounts you connected in Settings, Connectors. The pull requests of the repositories in `workspaces.json` come through the `gh` command's own sign-in.
+The Workstreams tab reads Plane and Linear with the account you connect in Settings, Connectors. Until you connect one there, it uses the key in the settings file. The pull requests of the repositories in `workspaces.json` come through the `gh` command's own sign-in.
 
 A GitHub account connected in Connectors adds the open pull requests that wait on you. Those are the reviews asked of you or your team, and your own once they have changes requested, failing checks or a merge conflict, or are approved or ready to merge. Of each kind it looks at the 50 that changed last. One that names a listed issue goes under that issue. The others go to the project their repository belongs to, or else get a row for the repository.
 

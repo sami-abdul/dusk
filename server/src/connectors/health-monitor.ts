@@ -5,7 +5,7 @@ import type { ConnectorHealthEventRow, ConnectorProbeResult, ConnectorRecoveryAl
 
 import { BRAND } from '@dusk/shared/brand';
 import { ghSignIn, ghTrouble, type GhSignIn } from '../adapters/gh-cli.js';
-import { apiKeyService, apiKeyVerdict } from './api-keys.js';
+import { apiKeyService, apiKeyVerdict, isSetupService } from './api-keys.js';
 
 const DEFAULT_PROBE_TIMEOUT_MS = 6_000;
 const MAX_PROBE_BODY_BYTES = 64 * 1024;
@@ -124,6 +124,14 @@ export interface ConnectorHealthMonitorOptions {
   ghSignIn?: () => Promise<GhSignIn>;
   /** Whether Dusk's own settings file still holds a key, for a service connected through it. */
   settingsFileHasKey?: (serviceId: 'linear' | 'plane') => boolean;
+  /** Asks a service whether a browser sign-in still works. */
+  checkSignIn?: (connectorId: string, generation: number) => Promise<SignInCheck>;
+}
+
+/** How a browser sign-in stands at its service, with a sentence for the person. */
+export interface SignInCheck {
+  state: 'ok' | 'signed_out' | 'failed';
+  words: string;
 }
 
 export function recoveryAlertFingerprint(connectorId: string): string {
@@ -147,10 +155,12 @@ export class ConnectorHealthMonitor {
     this.onRecoveryAlertResolved = opts.onRecoveryAlertResolved;
     this.ghSignIn = opts.ghSignIn ?? (() => ghSignIn());
     this.settingsFileHasKey = opts.settingsFileHasKey ?? (() => false);
+    this.checkSignIn = opts.checkSignIn;
   }
 
   private readonly ghSignIn: () => Promise<GhSignIn>;
   private readonly settingsFileHasKey: (serviceId: 'linear' | 'plane') => boolean;
+  private readonly checkSignIn: ConnectorHealthMonitorOptions['checkSignIn'];
 
   /** A connection that keeps no token: through the GitHub CLI, or a key in Dusk's own settings file. */
   private tokenlessMode(connectorId: string): 'gh_cli' | 'settings_file' | null {
@@ -247,6 +257,17 @@ export class ConnectorHealthMonitor {
     return true;
   }
 
+  /** The account answered a read, which is as good as a check: one that failed before is over. */
+  clearFailedCheck(connectorId: string, generation: number): void {
+    if (this.connectorStore.getConnector(connectorId)?.status !== 'error') return;
+    if (this.connectorStore.getGeneration(connectorId) !== generation) return;
+    const nowIso = new Date(this.now()).toISOString();
+    this.connectorStore.upsertConnector({
+      id: connectorId, tier: 'tier_b', status: 'connected',
+      lastProbeAt: nowIso, lastProbeOk: true, lastProbeLatencyMs: null, lastProbeError: null, updatedAt: nowIso,
+    });
+  }
+
   /**
    * Automatically clears any active recovery alert card once a connector re-authenticates
    * or is explicitly disconnected by the user.
@@ -318,8 +339,13 @@ export class ConnectorHealthMonitor {
     return { status: 'connected', alertCard: null };
   }
 
-  /** Checks one connector's stored sign-in, as `scanAllConnectors` does for each. Null when it has none. */
+  /** Checks one connector's stored sign-in, as `scanAllConnectors` does for each. Null when it has none, or none that is read. */
   scanConnector(connectorId: string): 'connected' | 'disconnected' | 'expired' | null {
+    // Nobody has to sign in again to a tool Dusk does not read. An older version may have asked for it.
+    if (!isSetupService(connectorId)) {
+      this.clearRecoveryAlert(connectorId, false);
+      return null;
+    }
     const state = this.connectorStore.getConnector(connectorId);
     const hasToken = this.tokenStore.hasToken(connectorId);
     if (!hasToken && (!state || state.status === 'disconnected' || state.status === 'disabled')) return null;
@@ -466,37 +492,28 @@ export class ConnectorHealthMonitor {
       };
     }
 
-    if (token.authMode === 'local_demo') {
-      const latencyMs = Math.max(1, this.now() - startMs);
+    if (token.authMode === 'remote_oauth') {
+      // The session goes only to the address it was made for, which this monitor does not know.
+      const answer = await this.checkSignIn?.(entry.id, generation).catch((): SignInCheck => ({ state: 'failed', words: `${entry.name} could not be checked.` }))
+        ?? { state: 'failed' as const, words: `${entry.name} could not be checked.` };
+      const latencyMs = Math.max(0, this.now() - startMs);
+      const stale = disconnectedMeanwhile(latencyMs);
+      if (stale) return stale;
+      if (answer.state === 'signed_out') {
+        const { card } = this.fileRecoveryAlert(entry.id, 'token_revoked', answer.words);
+        return { connectorId: entry.id, ok: false, status: 'expired', latencyMs, checkedAt, summary: card.summary, needsReconnect: true, alertCard: card };
+      }
+      const ok = answer.state === 'ok';
+      const status = ok ? 'connected' : 'error';
       this.connectorStore.upsertConnector({
-        id: entry.id,
-        tier: 'tier_b',
-        status: 'connected',
-        lastProbeAt: checkedAt,
-        lastProbeOk: true,
-        lastProbeLatencyMs: latencyMs,
-        lastProbeError: null,
-        updatedAt: checkedAt,
+        id: entry.id, tier: 'tier_b', status, lastProbeAt: checkedAt, lastProbeOk: ok, lastProbeLatencyMs: latencyMs,
+        lastProbeError: ok ? null : answer.words, updatedAt: checkedAt,
       });
       this.connectorStore.recordHealthEvent({
-        connectorId: entry.id,
-        eventType: 'probe_ok',
-        status: 'ok',
-        summary: `${entry.name} local demo session verified (encrypted vault healthy).`,
-        latencyMs,
-        createdAt: checkedAt,
+        connectorId: entry.id, eventType: ok ? 'probe_ok' : 'probe_failed', status: ok ? 'ok' : 'degraded', summary: answer.words, latencyMs, createdAt: checkedAt,
       });
-      this.clearRecoveryAlert(entry.id, false);
-      return {
-        connectorId: entry.id,
-        ok: true,
-        status: 'connected',
-        latencyMs,
-        checkedAt,
-        summary: `${entry.name} local demo session healthy.`,
-        needsReconnect: false,
-        alertCard: null,
-      };
+      if (ok) this.clearRecoveryAlert(entry.id, false);
+      return { connectorId: entry.id, ok, status, latencyMs, checkedAt, summary: answer.words, needsReconnect: false, alertCard: null };
     }
 
     try {

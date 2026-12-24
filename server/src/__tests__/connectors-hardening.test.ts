@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
 import { OAUTH_COMPLETE_CHANNEL, OAUTH_COMPLETE_MESSAGE_TYPE } from '@dusk/shared/types';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../index.js';
@@ -7,16 +6,12 @@ import {
   CONNECTOR_CATALOG,
   ConnectorHealthMonitor,
   ConnectorStore,
-  createConnectorRuntime,
   createDefaultHealthProbeTransport,
   createDefaultOAuthHttpTransport,
-  createPairedT3McpProvider,
   EncryptedTokenStore,
   getConnectorCatalogEntry,
   OAuthPkceManager,
   previewMcpImport,
-  sanitizeT3EndpointSummary,
-  T3McpReuseService,
   validateRemoteMcpUrl,
   type HealthProbeResponse,
   type OAuthHttpResponse,
@@ -254,6 +249,23 @@ describe('OAuth grants stay inside the consented scopes', () => {
     expect(err3).toMatchObject({ code: 'TOKEN_EXCHANGE_FAILED', details: { providerError: 'other' } });
     expect(err3.message).not.toMatch(/weird|attacker/);
   });
+
+  it('a session whose end lies beyond every calendar is kept as one with no known end, and can be renewed', async () => {
+    const { connectorStore, tokenStore } = stores();
+    let given = 'lin_first';
+    const { transport } = scriptedTransport(() => ({
+      status: 200, body: JSON.stringify({ access_token: given, refresh_token: 'lin_ref', scope: 'read', expires_in: 1e300 }),
+    }));
+    const oauth = new OAuthPkceManager({
+      tokenStore, connectorStore, allowedOrigins: new Set([ORIGIN]), env: { DUSK_OAUTH_LINEAR_CLIENT_ID: 'lin' }, transport,
+    });
+    const { state } = oauth.startAuthorization({ connectorId: 'linear', redirectUri: redirectFor('linear') });
+    await oauth.handleCallback({ connectorId: 'linear', code: 'c', state });
+    expect(tokenStore.getToken('linear')).toMatchObject({ accessToken: 'lin_first', expiresAt: null });
+    given = 'lin_second';
+    await oauth.refreshToken('linear');
+    expect(tokenStore.getToken('linear')).toMatchObject({ accessToken: 'lin_second', expiresAt: null });
+  });
 });
 
 describe('Disconnecting a connector', () => {
@@ -264,7 +276,7 @@ describe('Disconnecting a connector', () => {
       tokenStore,
       connectorStore,
       allowedOrigins: new Set([ORIGIN]),
-      env: { DUSK_OAUTH_LINEAR_CLIENT_ID: 'lin' },
+      env: { DUSK_OAUTH_LINEAR_CLIENT_ID: 'lin', DUSK_OAUTH_JIRA_CLIENT_ID: 'jira' },
       transport,
     });
     const a = oauth.startAuthorization({ connectorId: 'linear', redirectUri: redirectFor('linear') });
@@ -423,8 +435,7 @@ describe('The OAuth callback on a host with an access token', () => {
       // The state and its cookie work once.
       expect((await callback(state, { cookie })).statusCode).toBe(401);
 
-      // An authenticated session still completes a callback without the cookie, for example the
-      // demo flow the Connectors view finishes with a same-origin fetch.
+      // An authenticated session still completes a callback without the cookie.
       const second = await start();
       const withSession = await app.inject({
         method: 'GET',
@@ -440,18 +451,22 @@ describe('The OAuth callback on a host with an access token', () => {
 
 describe('The OAuth callback page', () => {
   it('announces completion on the shared BroadcastChannel, since the popup has no opener', async () => {
-    const { app } = await createApp({ dbPath: ':memory:', disableTimer: true });
+    const script = scriptedTransport(() => ({ status: 200, body: JSON.stringify({ ok: true, access_token: 'slack_made_up' }) }));
+    const { app } = await createApp({
+      dbPath: ':memory:',
+      disableTimer: true,
+      connectors: { env: { DUSK_OAUTH_SLACK_CLIENT_ID: 'slack-client' }, oauthTransport: script.transport },
+    });
     try {
       const started = (await app.inject({
         method: 'POST',
         url: '/api/connectors/slack/oauth/start',
         payload: { redirectUri: `${ORIGIN}/api/connectors/slack/oauth/callback` },
-      })).json() as { authorizationUrl: string; redirectUri: string };
+      })).json() as { state: string; redirectUri: string };
       expect(started.redirectUri).toBe(`${ORIGIN}/api/connectors/slack/oauth/callback`);
-      const url = new URL(started.authorizationUrl);
       const page = await app.inject({
         method: 'GET',
-        url: `${url.pathname}${url.search}`,
+        url: `/api/connectors/slack/oauth/callback?code=c&state=${encodeURIComponent(started.state)}`,
         headers: { accept: 'text/html', 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate' },
       });
       expect(page.statusCode).toBe(200);
@@ -475,9 +490,9 @@ describe('The OAuth callback page', () => {
 });
 
 describe('Requests that carry a credential never follow a redirect', () => {
-  it('sets redirect: error on token exchange, health probes and the paired T3 bridge', async () => {
+  it('sets redirect: error on token exchange and health probes', async () => {
     const fetchSpy = vi.fn(async (..._args: unknown[]) =>
-      new Response(JSON.stringify({ servers: [] }), { status: 200, headers: { 'content-type': 'application/json' } })
+      new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
     );
     vi.stubGlobal('fetch', fetchSpy);
     await createDefaultOAuthHttpTransport().postForm('https://provider.example/token', { grant_type: 'x' });
@@ -487,8 +502,7 @@ describe('Requests that carry a credential never follow a redirect', () => {
       headers: { Authorization: 'Bearer t' },
       timeoutMs: 1000,
     });
-    await createPairedT3McpProvider({ t3ApiBaseUrl: 'http://127.0.0.1:3773', authHeader: 'Bearer b' }).listRegisteredServers();
-    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
     for (const call of fetchSpy.mock.calls) expect(call[1]).toMatchObject({ redirect: 'error' });
   });
 });
@@ -606,14 +620,14 @@ describe('Imported and listed MCP addresses keep no credential', () => {
     expect(validateRemoteMcpUrl('https://mcp.example.org/v1/sse?region=eu')).toBe('https://mcp.example.org/v1/sse?region=eu');
   });
 
-  it('summarizes paired T3 endpoints the same way', () => {
-    expect(sanitizeT3EndpointSummary('https://u:p@mcp.example.org/mcp/sk-ak-SECRETPATHKEY1234567890/sse?k=v', 'http')).toBe(
-      'https://mcp.example.org/mcp'
-    );
-    expect(sanitizeT3EndpointSummary('https://mcp.example.org/v1/token/plainvalue', 'sse')).toBe('https://mcp.example.org/v1');
-    expect(sanitizeT3EndpointSummary('/opt/tools/ghp_SECRETTOKEN1234567890abcdef --flag', 'stdio')).toBe('stdio');
-    expect(sanitizeT3EndpointSummary('mcp.example.org/sse?token=plainvalue', 'unknown')).toBe('sse');
-    expect(sanitizeT3EndpointSummary('/usr/local/bin/npx -y server', 'stdio')).toBe('npx');
+  it('keeps no more of a command than its own name, and none of one that looks like a token', () => {
+    const preview = previewMcpImport(JSON.stringify({
+      mcpServers: {
+        token: { command: '/opt/tools/ghp_SECRETTOKEN1234567890abcdef --flag' },
+        runner: { command: '/usr/local/bin/npx -y server' },
+      },
+    }));
+    expect(preview.servers.map((s) => s.endpoint)).toEqual(['stdio-mcp', 'npx']);
   });
 });
 
@@ -701,16 +715,6 @@ describe('The outbound send guard', () => {
       expect(unlinked.statusCode).toBe(409);
       expect(unlinked.json()).toMatchObject({ code: 'CONNECTOR_NOT_LINKED' });
 
-      // A local demo connection is not a linked account either.
-      await link('slack');
-      const demo = await app.inject({
-        method: 'POST',
-        url: '/api/connectors/slack/send/confirm-token',
-        payload: message,
-      });
-      expect(demo.statusCode).toBe(409);
-      expect(String((demo.json() as { error: string }).error)).toMatch(/demo/i);
-
       await link('missive');
       const token = await confirmToken();
       // No initiator is not a human initiator. The token is checked only after that, so it survives.
@@ -750,50 +754,5 @@ describe('The outbound send guard', () => {
     } finally {
       await app.close();
     }
-  });
-});
-
-describe('Paired T3 MCP reuse', () => {
-  it('reports every pick as failed while the bridge is unreachable', async () => {
-    const store = new ConnectorStore(':memory:');
-    const service = new T3McpReuseService(store, {
-      listRegisteredServers: async () => ({ available: false, servers: [], error: 'offline' }),
-    });
-    expect(await service.reuseServers(['linear', 'plane', 'linear'])).toEqual(['linear', 'plane']);
-  });
-
-  it('reads the bridge address and token from the service environment at startup', async () => {
-    const fetchSpy = vi.fn(async (..._args: unknown[]) =>
-      new Response(JSON.stringify({ servers: [{ name: 'linear', type: 'http', url: 'https://mcp.linear.app/sse' }] }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      })
-    );
-    vi.stubGlobal('fetch', fetchSpy);
-    const runtime = createConnectorRuntime({
-      db: new DatabaseSync(':memory:'),
-      vaultDir: null,
-      allowedOrigins: new Set([ORIGIN]),
-      defaultOrigin: ORIGIN,
-      env: { T3_MCP_BRIDGE_URL: 'http://127.0.0.1:3773', T3_MCP_BRIDGE_TOKEN: 'bridge-secret' },
-    });
-    const bridge = await runtime.t3McpReuse.listServers();
-    expect(bridge.available).toBe(true);
-    expect(bridge.servers.map((s) => s.name)).toEqual(['linear']);
-    expect(fetchSpy).toHaveBeenCalledWith(
-      'http://127.0.0.1:3773/api/mcp/servers',
-      expect.objectContaining({ redirect: 'error', headers: expect.objectContaining({ Authorization: 'Bearer bridge-secret' }) })
-    );
-
-    fetchSpy.mockClear();
-    const unset = createConnectorRuntime({
-      db: new DatabaseSync(':memory:'),
-      vaultDir: null,
-      allowedOrigins: new Set([ORIGIN]),
-      defaultOrigin: ORIGIN,
-      env: {},
-    });
-    expect((await unset.t3McpReuse.listServers()).available).toBe(false);
-    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
