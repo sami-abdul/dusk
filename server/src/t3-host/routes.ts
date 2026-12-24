@@ -20,6 +20,7 @@ import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
 import { Connector } from './connector.js';
 import { scoped, shownAsk, whyClosed } from './linked-cards.js';
 import type { LinkedSource } from './linked-source.js';
+import { PlanChecks } from './plan-checks.js';
 import type { ReplyIds } from './reply-ids.js';
 import { MOST_LINKS, readPeerLinks } from './rpc-client.js';
 import { EnvironmentStore } from './store.js';
@@ -116,6 +117,9 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   sync.environmentShows = (card) => aggregate.shows(card);
   sync.environmentAlerts = () => aggregate.refused();
   sync.environmentThreadWorkspace = (key) => aggregate.workspaceOf(key);
+  const planChecks = new PlanChecks(deps.store, config);
+  sync.environmentPlans = (subscriptions) => planChecks.read(aggregate.plans(), subscriptions);
+  sync.environmentCheckPlan = async (machine, plan) => get({ id: machine }).refreshPlan(plan);
   aggregate.onOpened = (card) => sync.notifyCards([card]);
   aggregate.onChanged = () => publish(config.t3EnvironmentId);
 

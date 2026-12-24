@@ -3549,9 +3549,11 @@ export async function createApp(opts?: {
     looked.catch((err) => console.warn(`[alerts] ${checkId} could not be checked:`, err));
     let timer: NodeJS.Timeout | undefined;
     const ended = await Promise.race([
-      looked,
+      // A machine that is not connected says so in words for the person.
+      looked.catch((err) => (err instanceof HostError ? err : Promise.reject(err))),
       new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), CHECK_WAIT_MS); }),
     ]).finally(() => clearTimeout(timer));
+    if (ended instanceof HostError) return reply.code(ended.status).send({ error: ended.message });
     const works = store.getCardById(id)?.resolutionNote === 'recovered_automatically';
     return {
       state: works ? 'works' : ended ? 'same' : 'checking',

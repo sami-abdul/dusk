@@ -629,6 +629,14 @@ export class T3HostAdapter {
     return this.client.providerLimits();
   }
 
+  /** Has this machine's T3 look again at how one plan stands. What it finds comes with its list of plans. */
+  async refreshPlan(instanceId: string): Promise<void> {
+    if (!this.client?.ready || !this.connected) {
+      throw new HostError(`${this.host.name} is not connected, so ${BRAND.name} cannot check now.`, 503);
+    }
+    await this.client.refreshPlan(instanceId);
+  }
+
   async timeline(id: string) {
     if (this.status === 'compatibility' && await checkThreadExclusionStatus(this.config, id) === 'allowed') {
       return (await getThreadTimelineMessagesWithMeta(this.config, id))?.messages ?? [];
