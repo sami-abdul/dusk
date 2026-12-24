@@ -159,6 +159,8 @@ import { inspectT3Result, pendingRequestIdentity, T3McpClient, type T3McpTranspo
 import { sortingPlan, watchSorter } from './services/sorting-plan.js';
 import { VoiceBusyError, VoiceService } from './services/voice.js';
 import { LivePages } from './live-pages.js';
+import { KnownPulls } from './pulls/known-pulls.js';
+import { PullStore } from './pulls/store.js';
 import {
   createConnectorRuntime,
   oauthCorrelationCookieName,
@@ -1470,9 +1472,23 @@ export async function createApp(opts?: {
     return has === undefined ? payload : pages.answer(payload, has);
   });
   sync.subscribeTimeline((event) => pages.send('timeline_updated', event));
+  const knownPulls: KnownPulls = new KnownPulls({
+    config, store: new PullStore(store),
+    follows: (environmentId, id) => environments.followsPull(environmentId, id),
+    account: () => {
+      const accounts = sync.linkedAccounts;
+      // One whose sign-in ran out for a moment is still connected.
+      return accounts?.trackerAccess().github ?? (accounts?.linked('github') === false ? null : undefined);
+    },
+    logins: () => trackerWorkstreams.logins(),
+    listening: () => pages.size > 0,
+    // Who brings a GitHub CLI for the board, as tests do, has no other one run beside it.
+    ghApi: opts?.trackerDeps?.runGh && (async () => null),
+    warn: (details) => app.log.warn(details, 'GitHub did not say how pull requests stand'),
+  });
   const environments = registerEnvironmentRoutes(app, {
     config, dbPath, store, sync, disableTimer: opts?.disableTimer, listening: () => pages.size > 0,
-    autoRegister: t3Consented, setupOver,
+    autoRegister: t3Consented, setupOver, pulls: knownPulls,
   });
   // Each list names the T3 profile it was read under, so a page knows when its plans are out of date.
   const broadcastCatalog = (providers: ProviderCatalogEntry[]) => {
@@ -2286,6 +2302,7 @@ export async function createApp(opts?: {
     listening: () => pages.size > 0,
     refreshMs: opts?.disableTimer ? 0 : WORKSTREAMS_REFRESH_MS,
     onRead: () => foundWorkstreams.noticed(),
+    onPulls: (open) => knownPulls.takeBoard(open),
     ...opts?.trackerDeps,
   });
   const foundWorkstreams = new FoundWorkstreams({
@@ -5497,6 +5514,7 @@ export async function createApp(opts?: {
   }
   const inWorkstreams = (id: string): id is WorkstreamSource => ['linear', 'plane', 'github'].includes(id);
   const refreshWorkstreams = (disconnected?: WorkstreamSource) => {
+    knownPulls.accountChanged();
     trackerWorkstreams.refreshNow(disconnected).catch((err) => app.log.warn({ err }, 'Workstreams read after an account change failed'));
   };
   // What the person does with an account is followed by a read of it at once, not at the next timed one.
@@ -5691,6 +5709,7 @@ export async function createApp(opts?: {
     // The pass running ends after its T3 read, and every history reader this server started stops now.
     sync.halt();
     foundWorkstreams.stop();
+    knownPulls.close();
     stopReaders(config);
     pages.close({ updating: isBeingUpdated(folderOf(REPO_ROOT)) });
     // A press that waits for Tailscale holds its connection open.
@@ -5714,7 +5733,7 @@ export async function createApp(opts?: {
     store.close();
   });
 
-  return { app, store, sync, push, config, environments };
+  return { app, store, sync, push, config, environments, pulls: knownPulls };
 }
 
 /** How long the process may live on after an orderly close before it ends itself. */

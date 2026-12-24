@@ -6,6 +6,7 @@ import { classifyWorkspace, isExcludedThreadTitle } from '../config.js';
 import type { GroupOf } from '../contexts/grouping.js';
 import { cardsForView, isHidden, outsideHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
+import type { KnownPulls } from '../pulls/known-pulls.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, T3Project, Workstream } from '../types.js';
 import type { T3HostAdapter } from './adapter.js';
 import { alertInfo, isHostAlert, type AlertInfo } from '@dusk/shared/alerts';
@@ -32,7 +33,7 @@ import {
   says, type Failure, type ForCards, type NewThreadSettings, type Project, type Projection, type Provider, type QuestionItem, type Run,
   type RuntimeRequest, type ShellThread, type SignIn, type StreamEvent,
 } from './types.js';
-import type { MachineWork, WorkList } from './work-list.js';
+import type { MachineWork, WorkList, WorkThread } from './work-list.js';
 
 type Pending = NonNullable<ShellThread['pendingRuntimeRequest']>;
 type Why = Pick<Failure, 'runId' | 'reason' | 'limitEndsAt'>;
@@ -724,6 +725,8 @@ export class EnvironmentAggregator {
   untold?: (environmentId: string) => readonly InboxCard[];
   /** Called when cards changed with no news from a machine, so the inbox is sent again. */
   onChanged?: () => void;
+  /** Hears how the T3 of each machine sees the pull requests on its threads. */
+  pulls?: Pick<KnownPulls, 'hear' | 'forget'>;
   /** Called when T3 no longer waits for an answer to a question and did not say how that ended. */
   onUnclear?: (environmentId: string, threadId: string, requestId: string, itemId: string | null) => void;
   /** Called for a sign-in of which T3 named only the ID, to hear what it asks for or how it ended. Fails when T3 did not say. */
@@ -778,7 +781,8 @@ export class EnvironmentAggregator {
   attach(adapter: T3HostAdapter) {
     const prior = this.hosts.get(adapter.host.id);
     // One that is paired again counts as heard, so its work has to stay until the new connection sends its list.
-    if (prior && prior.adapter !== adapter) adapter.work.goOnFrom(prior.adapter.work);
+    if (prior && prior.adapter !== adapter && adapter.work && prior.adapter.work) adapter.work.goOnFrom(prior.adapter.work);
+    if (adapter.work) adapter.work.onPulls = (sights) => this.pulls?.hear(adapter.host.id, sights);
     this.hosts.set(adapter.host.id, { adapter, threads: prior?.threads ?? new Map(), providers: prior?.providers ?? [],
       projects: prior?.projects ?? new Map(), plans: prior?.plans ?? [], settings: prior?.settings ?? null,
       plansAt: prior?.plansAt ?? 0, heardAt: prior?.heardAt ?? -Infinity, listed: prior?.listed ?? false, back: prior?.back });
@@ -798,6 +802,7 @@ export class EnvironmentAggregator {
   /** A machine taken out of Connections takes its cards off the list, and its drafts out of Comms. Closed says why. */
   remove(id: string) {
     this.cards.remove(id);
+    this.pulls?.forget(id);
     this.drafts.leave(id);
     clearTimeout(this.hosts.get(id)?.back?.ends);
     this.hosts.delete(id);
@@ -1538,6 +1543,19 @@ export class EnvironmentAggregator {
   /** Another text as soon as `workLists` says something else. */
   workStamp(): string {
     return JSON.stringify([...this.hosts.values()].map(({ adapter: { host, work }, listed }) => [host.id, host.name, host.enabled, listed, work.revision]));
+  }
+
+  /** One thread of those lists, with the name of its machine, without a look at the others. */
+  workThread(environmentId: string, id: string): { thread: WorkThread; machine: string } | null {
+    const adapter = this.hosts.get(environmentId)?.adapter;
+    const thread = adapter?.host.enabled ? adapter.work.thread(id) : null;
+    return thread && { thread, machine: adapter!.host.name };
+  }
+
+  /** Whether this machine is connected and its T3 looks at this pull request again and again. */
+  followsPull(environmentId: string, id: string): boolean {
+    const adapter = this.hosts.get(environmentId)?.adapter;
+    return adapter !== undefined && adapter.host.enabled && adapter.connectedSince !== null && adapter.work.follows(id);
   }
 
   /** What a thread is called and the project that it is in, as its machine says now. */
