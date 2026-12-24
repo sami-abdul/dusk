@@ -26,6 +26,13 @@ async function underTest(): Promise<T3UnderTest> {
     script: async (threadId, steps) => t3.script(threadId, steps),
     answer: async (threadId, text) => t3.answer(threadId, text),
     readRepositories: async () => { t3.readRepositories(); },
+    oldWork: async () => {
+      const settledAt = (minute: number) => new Date(Date.parse(date) + minute * 60_000).toISOString();
+      t3.add({ id: 'sorted', settledAt: settledAt(0) });
+      t3.add({ id: 'helper', settledAt: settledAt(0), lineage: { parentThreadId: 'sorted', relationshipToParent: 'subagent', rootThreadId: 'sorted' } });
+      for (let i = 1; i <= 26; i++) t3.add({ id: `settled-${i}`, settledAt: settledAt(i) });
+      return { settled: 'settled-1', subagent: 'helper' };
+    },
   };
 }
 

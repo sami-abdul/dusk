@@ -40,6 +40,20 @@ export async function run({ report, rig, scene, dusk }) {
       await sleep(REPOSITORIES_AFTER);
       await (await rig.client(machine)).list();
     },
+    oldWork: async () => {
+      const [title, project] = ['Sort the old lists', 'Old work'];
+      const root = await rig.thread(machine, { title, project, steps: [
+        { tool: 'delegate_task', input: { task: 'Sort the lists from before 2020.' }, script: [{ say: `They are sorted.\n\n${closing('DONE')}` }] },
+        { say: `All of them are sorted.\n\n${closing('DONE')}` },
+      ] });
+      // The subagent ends after the thread that started it, which T3 then wakes once more.
+      await rig.quiet(machine);
+      const subagent = (await (await rig.client(machine)).list()).threads.find((one) => one.lineage.parentThreadId === root).id;
+      const lists = [];
+      for (let i = 1; i <= 26; i++) lists.push(await rig.thread(machine, { title: `List ${i}`, project, text: null }));
+      for (const id of [root, ...lists]) await rig.mark(machine, id, 'settled');
+      return { settled: lists[0], subagent };
+    },
   });
 
   await Promise.all(rig.machines.map((machine) => report.point(`The T3 of ${WHERE[machine]} does all that ${APP} relies on`, async () => {
