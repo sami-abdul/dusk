@@ -171,8 +171,8 @@ export function send(message: Omit<Outgoing, 'id' | 'at' | 'tries' | 'nextAt'>, 
   const id = newTryId();
   for (const old of [...files.keys()]) if (!find(old)) files.delete(old);
   if (attached.length > 0) files.set(id, attached);
-  // A clock that was set back must not change the order.
-  const at = Math.max(Date.now(), (outgoing().at(-1)?.at ?? 0) + 1);
+  // It stands below all of them, those that T3 has taken too, also when the clock was set back or shows the same moment.
+  const at = Math.max(Date.now(), ...[...outgoing(), ...arrived()].map((earlier) => earlier.at + 1));
   keep({ ...message, id, at, tries: 0, nextAt: 0 });
   return id;
 }

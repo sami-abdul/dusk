@@ -27,6 +27,10 @@ Text a person typed for an Inbox card SHALL be either in that card's reply box o
 - **WHEN** a page from before this change holds a message that did not go out, and is loaded again after the update
 - **THEN** the message is under the conversation, says that Dusk was updated, and goes out only after the person edited it
 
+#### Scenario: Two messages of the same moment
+- **WHEN** T3 has taken a message that the conversation does not show yet, and the person's next one carries the same time
+- **THEN** the next one stands below it
+
 #### Scenario: Remove by mistake
 - **WHEN** a person removes a message that waits and presses Undo
 - **THEN** it is back in its place and goes out as before
