@@ -945,12 +945,13 @@ export class Rig {
     await this.settled(machine, threadId, runs.at(-1).ordinal - 1);
   }
 
-  /** Goes back in a thread to before its last turn, as a person does there to write something else. The files stay as they are. */
-  async goBack(machine, threadId, seconds = 30) {
+  /** Goes back in a thread to before its last turns, as a person does there to write something else. The files stay as they are. */
+  async goBack(machine, threadId, turns = 1, seconds = 30) {
     const client = await this.client(machine);
     for (const until = Date.now() + seconds * 1000; Date.now() < until; await sleep(200)) {
       const { runs, checkpoints } = await client.call('orchestration.getThreadProjection', { threadId, fields: ['runs', 'checkpoints'] });
-      const [before, last] = [null, ...runs.filter((one) => one.status !== 'rolled_back').map((one) => one.id)].slice(-2);
+      const standing = [null, ...runs.filter((one) => one.status !== 'rolled_back').map((one) => one.id)];
+      const [before, last] = [standing.at(-1 - turns), standing.at(-1)];
       const point = checkpoints.findLast((one) => one.runId === before);
       // T3 keeps the files as they are after each turn, a moment after its end, and goes back only from there.
       if (!last || !point || !checkpoints.some((one) => one.runId === last)) continue;

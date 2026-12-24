@@ -38,7 +38,7 @@ Point T3_RIG_PROGRAM at T3's program for Linux, or at a folder of versions, or g
                               a person writes in the thread, in T3
   answer <machine> <thread> <allow|deny|"answer">
                               a person answers its approval or question, in T3
-  back <machine> <thread>     a person goes back to before its last turn, in T3
+  back <machine> <thread> [2] a person goes back to before its last turn, or its last two, in T3
   mark <machine> <thread> <settled|archived|snoozed|unsettled|unarchived|unsnoozed|deleted>
 
   fill <machine> [5000]       gives the machine that many threads, as after months of work
@@ -198,9 +198,10 @@ const commands = {
     const on = machine(name);
     await rig.answer(on, (await rig.find(on, wanted)).id, text);
   },
-  back: async (rig, name, wanted) => {
+  back: async (rig, name, wanted, turns = '1') => {
     const on = machine(name);
-    await rig.goBack(on, (await rig.find(on, wanted)).id);
+    if (!/^[1-9]\d*$/.test(turns)) throw new RigError(`"${turns}" is no number of turns.`);
+    await rig.goBack(on, (await rig.find(on, wanted)).id, Number(turns));
   },
   mark: async (rig, name, wanted, state) => {
     const on = machine(name);

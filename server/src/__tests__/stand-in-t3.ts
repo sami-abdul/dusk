@@ -729,11 +729,13 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     script(threadId: string, steps: AgentStep[]) { scripts.set(threadId, steps); },
     /** A person answers the question that a thread waits on, in T3 itself. */
     answer(threadId: string, text: string) { questions.get(threadId)!(text); },
-    /** A person goes back in a thread to before its last turn. */
-    goBack(threadId: string) {
+    /** A person goes back in a thread to before its last turns. T3 ends all of them at that moment. */
+    goBack(threadId: string, turns: number) {
       const held = threads.get(threadId)!;
       const completedAt = next(held);
-      happened(held, 'run.updated', { id: held.runs.findLast(({ status }) => status !== UNDONE)!.id, status: UNDONE, completedAt });
+      for (const { id } of held.runs.filter(({ status }) => status !== UNDONE).slice(-turns)) {
+        happened(held, 'run.updated', { id, status: UNDONE, completedAt });
+      }
       inList(held, completedAt);
     },
     /** Adds a thread to the list, before anybody asks for that. */

@@ -35,5 +35,5 @@ The card of an ask of a paired T3 SHALL stay, and take an answer, until somebody
 - **THEN** the card is still there
 
 #### Scenario: A person goes back
-- **WHEN** a person goes back in T3 to before the turn of an ask
+- **WHEN** a person goes back in T3 to before the turn of an ask, also when other turns followed that one
 - **THEN** its card closes, and an answer from a page that still shows it is refused

@@ -572,6 +572,8 @@ export interface MessageMark {
 export interface ThreadEvidence {
   /** The messages seen, oldest first. */
   marks: MessageMark[];
+  /** What the agent wrote after the first of these times, up to the second, is undone: a person went back in the thread. */
+  undone: { after: number; until: number };
   /** When a person last wrote in the thread, as T3's thread list reports it. */
   humanAt: number;
   /** How new that is: when the thread last changed, by the same list. */
@@ -599,8 +601,8 @@ export function newestOf(messages: readonly { updatedAt: string }[]): number {
 }
 
 /**
- * The messages of a read, oldest first. T3 looks at the 75 newest items of a thread, where a message is one and so
- * is each use of a tool. Behind their messages it lists a few from before that, such as the one that started a long
+ * The messages of a read, oldest first. T3 looks at the 75 newest items of a thread at most, where a message is one and
+ * so is each use of a tool. Behind their messages it lists a few from before that, such as the one that started a long
  * turn. Here those come first. T3 does not say that it left any out in between, so a message that a read does not
  * hold can still be in the thread.
  */
@@ -617,7 +619,7 @@ export function inOrder({ messages, runs }: { messages: readonly Message[]; runs
 }
 
 export function emptyEvidence(): ThreadEvidence {
-  return { marks: [], humanAt: -Infinity, listedAt: -Infinity };
+  return { marks: [], undone: { after: Infinity, until: -Infinity }, humanAt: -Infinity, listedAt: -Infinity };
 }
 
 export function markOf(message: Message): MessageMark {
@@ -691,22 +693,47 @@ export function noteMessage(evidence: ThreadEvidence, message: Message): void {
 /**
  * The messages of a read, oldest first. They replace those of the same IDs, except by a copy older than the
  * one held already. One that T3 left out, or that arrived since, keeps its place behind the message it
- * followed. Every message T3 sent is read before the oldest are dropped, so an ask that a long run of
- * progress followed is still found. `limit` is how many marks to keep.
+ * followed. A person's message of its very moment that is new goes ahead of it: only an order that T3 gave
+ * makes that an answer. Every message T3 sent is read before the oldest are dropped, so an ask that a long run
+ * of progress followed is still found. `limit` is how many marks to keep.
  */
 export function noteWindow(evidence: ThreadEvidence, messages: readonly Message[], limit = MAX_MARKS): void {
   const marks = messages.map(markOf);
+  const seen = new Set(evidence.marks.map((m) => m.id));
   let place = 0;
   for (const known of evidence.marks) {
     const at = marks.findIndex((m) => m.id === known.id);
-    if (at < 0) marks.splice(place++, 0, known);
-    else {
+    if (at < 0) {
+      place = Math.max(place, marks.findLastIndex((m) => m.human && m.at === known.at && !seen.has(m.id)) + 1);
+      marks.splice(place++, 0, known);
+    } else {
       if (time(known.updatedAt) > time(marks[at].updatedAt)) marks[at] = known;
       place = at + 1;
     }
   }
-  evidence.marks = chronological(marks);
+  evidence.marks = chronological(marks).filter((m) => !(m.agent && isUndone(evidence, m.writtenAt)));
   keepLatest(evidence, limit);
+}
+
+/** What T3 says of a run once a person went back in the thread to before it. The agent knows nothing of it any more. */
+const UNDONE = 'rolled_back';
+const isUndone = ({ undone }: ThreadEvidence, at: string) => time(at) > undone.after && time(at) <= undone.until;
+
+/**
+ * Takes in a read of the thread, and returns its messages, oldest first. T3 deletes none when a person goes back:
+ * the runs that are undone end at that moment, and a read names only the newest of them, until another run begins.
+ * The last run that stands is always there too, so all that the agent wrote between the ends of those two is undone.
+ */
+export function noteRead(evidence: ThreadEvidence, { messages, runs }: { messages: readonly Message[]; runs: readonly RunMark[] },
+  limit = MAX_MARKS): readonly Message[] {
+  const newest = runs.at(-1);
+  const stands = runs.findLast(({ status }) => status !== UNDONE);
+  if (newest?.status === UNDONE && (!stands || stands.completedAt)) {
+    evidence.undone = { after: time(stands?.completedAt), until: time(newest.completedAt) };
+  }
+  const said = inOrder({ messages, runs });
+  noteWindow(evidence, said, limit);
+  return said;
 }
 
 /** What T3's list says of a thread: when a person last wrote in it, and when it last changed. */
@@ -802,10 +829,10 @@ export function laterHuman(marks: readonly MessageMark[],
 
 /** What a failed-run ask says of its run. */
 type RunOf = Pick<AskContent, 'runId' | 'runStartedAt'>;
-/** A run as T3 lists it, by its ID and the time it started, with how it goes or how it ended when that is known. */
-export interface RunStart { id: string; startedAt?: string | null; status?: string }
+/** A run as T3 lists it, by its ID and the time it started. */
+export interface RunStart { id: string; startedAt?: string | null }
 /** A run as T3's thread projection lists it. */
-export interface RunMark extends RunStart { status: string }
+export interface RunMark extends RunStart { status: string; completedAt?: string | null }
 /** A run as an ask knows it: T3's ID for it, when it started, or both. */
 export interface RunRef { id: string | null; startedAt: string | null }
 
@@ -815,26 +842,6 @@ export function failedRunOf(ask: { content?: RunOf }): RunRef {
 }
 
 const sameTime = (a: string | null | undefined, b: string | null | undefined) => Number.isFinite(time(a)) && time(a) === time(b);
-
-/** What T3 says of a run once a person went back in the thread to before it. The agent knows nothing of it any more. */
-const UNDONE = 'rolled_back';
-
-/**
- * What a thread shows without what its agent wrote in runs that are undone. T3 deletes no message, and its next
- * read can still hold some of those.
- */
-export function withoutUndone(evidence: ThreadEvidence, runs: Iterable<RunStart>): ThreadEvidence {
-  const undone = new Set([...runs].filter(({ status }) => status === UNDONE).map(({ id }) => id));
-  const marks = evidence.marks.filter((m) => !(m.agent && m.runId && undone.has(m.runId)));
-  return marks.length < evidence.marks.length ? { ...evidence, marks } : evidence;
-}
-
-/** Whether the run that a message was written in, the last one to start before it, is undone. */
-function isUndone(at: string, runs: Iterable<RunStart>): boolean {
-  const run = [...runs].filter(({ startedAt }) => startedAt && time(startedAt) <= time(at))
-    .reduce<RunStart | null>((last, next) => (last && time(last.startedAt) > time(next.startedAt) ? last : next), null);
-  return run?.status === UNDONE;
-}
 
 /** Fills in, from a list of T3's runs, the half of a run an ask does not know: its start from its ID, or its ID from its start. */
 export function resolveRun(run: RunRef, runs: Iterable<RunStart>): RunRef {
@@ -916,7 +923,8 @@ function reportOnRun(evidence: ThreadEvidence, run: RunRef): number {
 
 /** Why an ask closed, with how, as far as the messages show. */
 export type Closed = Closure & { note: string };
-type Closable = Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { kind: 'closing' | 'failed'; content?: RunOf; closure?: Closure | null };
+type Closable = Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { kind: 'closing' | 'failed'; content?: RunOf & Pick<AskContent, 'writtenAt'>;
+  closure?: Closure | null };
 
 /**
  * Why a stored closing-block or failed-run ask is closed, and how, or null while nothing shows that it
@@ -983,7 +991,7 @@ export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed =
       if (mark.human && mark.at > askAt) return answered(mark, askAt, null);
       if (!mark.streaming && mark.closing && mark.at >= askAt) return { note: 'superseded_in_t3' };
     }
-    if (isUndone(ask.askAt, runs)) return { note: 'superseded_in_t3' };
+    if (isUndone(evidence, ask.content?.writtenAt ?? ask.askAt)) return { note: 'superseded_in_t3' };
   }
   return humanAt > askAt ? answered(null, askAt, null) : null;
 }
@@ -1027,14 +1035,12 @@ export const REWORDED = 'reworded_in_t3';
  * person wrote since, and only once it is as new as that message: `known` is what this inbox holds of the
  * thread. `asides` are our own messages there that answered nothing.
  */
-export function closedIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { content?: RunOf & { body?: string } }, messages: readonly Message[],
-  runs: readonly RunStart[] = [], known: ThreadEvidence = emptyEvidence(), asides: readonly Aside[] = [], bare = false): string | null {
+export function closedIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { content?: RunOf & Partial<Pick<AskContent, 'body' | 'writtenAt'>> }, messages: readonly Message[],
+  runs: readonly RunMark[] = [], known: ThreadEvidence = emptyEvidence(), asides: readonly Aside[] = [], bare = false): string | null {
   // A question or an approval of T3's own is answered in T3.
   if (ask.kind === 'request') return NOT_PENDING;
-  const said = inOrder({ messages, runs });
-  const read = emptyEvidence();
-  noteWindow(read, said, Infinity);
-  const evidence = withoutUndone(read, runs);
+  const evidence = emptyEvidence();
+  const said = noteRead(evidence, { messages, runs }, Infinity);
   const closed = closureOf({ ...ask, kind: ask.kind }, withAsides(evidence, asides), true, runs);
   if (closed) return closed.note;
   const own = evidence.marks.find((m) => m.id === ask.askId);

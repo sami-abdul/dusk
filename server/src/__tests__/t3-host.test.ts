@@ -1355,8 +1355,6 @@ describe('Paired-machine asks are stored and reconciled', () => {
 
     it('takes a reply for an ask whose same-moment message T3 lists first, however much progress follows it', async () => {
       const { host, call, reply } = await selfPaired();
-      host.state.messages = [note, ask];
-      await list(host, { updatedAt: at(1) });
       host.state.messages = [note, ask, ...progress(199)];
       await list(host, { updatedAt: at(4) });
       expect(await cards(call)).toEqual([askCardId('ask-id')]);

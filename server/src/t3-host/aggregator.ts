@@ -5,9 +5,9 @@ import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, Workst
 import type { T3HostAdapter } from './adapter.js';
 import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shared/types';
 import {
-  anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, inOrder, isPlaceholder, latestClosing, laterHuman, markOf, newestOf,
-  notAnswers, noteHuman, noteMessage, noteWindow, onRun, openClosingAsk, replyCovers, resolveRun, runMovedOn, sameFailure,
-  sameMomentBefore, stands, tellsOfFailure, time, withAsides, withoutUndone, LEFT_LIST, NOT_PENDING, RECOVERED,
+  anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, isPlaceholder, latestClosing, laterHuman, markOf, newestOf,
+  notAnswers, noteHuman, noteMessage, noteRead, onRun, openClosingAsk, replyCovers, resolveRun, runMovedOn, sameFailure,
+  sameMomentBefore, stands, tellsOfFailure, time, withAsides, LEFT_LIST, NOT_PENDING, RECOVERED,
   type AskContent, type AskInput, type Aside, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
   type StoredAsk, type ThreadEvidence,
 } from './asks.js';
@@ -62,7 +62,7 @@ function noteRuns(state: Pick<Thread, 'runStarts' | 'runStates' | 'row'>,
   }
 }
 
-const runList = (state: Thread): RunStart[] => [...state.runStarts].map(([id, startedAt]) => ({ id, startedAt, status: state.runStates.get(id) }));
+const runList = (state: Thread): RunStart[] => [...state.runStarts].map(([id, startedAt]) => ({ id, startedAt }));
 
 /**
  * The thread's latest run as the thread list names it, by its ID, its start or both, with the half
@@ -219,8 +219,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     }
     // When a run started does not change, so even a late read says it.
     noteRuns(state, projection.runs, late || (event.sequence ?? Infinity) < said.run);
-    const messages = inOrder(projection);
-    noteWindow(state.evidence, messages);
+    const messages = noteRead(state.evidence, projection);
     const latest = messages.at(-1);
     if (latest && latest.updatedAt >= (row.latestVisibleMessage?.updatedAt ?? '')) row.latestVisibleMessage = latest;
     return { ids: [event.threadId], fresh: !late && messages.length > 0, window: messages.map(markOf) };
@@ -525,12 +524,12 @@ export class EnvironmentAggregator {
         for (const ask of this.asks.open(environmentId, threadId)) this.asks.resolve(ask.id, LEFT_LIST);
         continue;
       }
-      const runs = runList(held);
       // What a person sent from this inbox without answering, such as a question back, closes nothing.
       const asides = this.asides(environmentId, threadId);
-      const state = { ...held, evidence: withAsides(withoutUndone(held.evidence, runs), asides) };
+      const state = asides.length ? { ...held, evidence: withAsides(held.evidence, asides) } : held;
       const window = read && notAnswers(read, asides);
       const stored = this.asks.standing(environmentId, threadId);
+      const runs = runList(state);
       const stillFailed = state.row.status === 'failed';
       // T3's order in a full read decides between messages of one moment: the people's messages it
       // lists before a message of the same moment answered something earlier. Nothing else decides.

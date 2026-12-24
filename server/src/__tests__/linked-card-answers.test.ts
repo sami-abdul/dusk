@@ -694,11 +694,12 @@ describe('An answer to an ask that a long run followed', () => {
     expect(t3.state.commands).toEqual([]);
   });
 
-  it('does not go out when a person went back to before the ask, whose card then closes', async () => {
+  it.each([1, 2])('does not go out when a person went back to before the ask, whose card then closes, with %i runs undone', async (count) => {
     const { t3, inbox } = await studio();
     // Nothing has told Dusk of it.
     t3.state.silent = true;
-    t3.goesBack();
+    if (count > 1) t3.otherAgent('A note.');
+    t3.goesBack(count);
     expect(await answer(t3, inbox, 'Use blue')).toMatchObject({ status: 409, error: 'The agent has moved on from this question.' });
     expect(t3.state.commands).toEqual([]);
     await inbox.shows();
@@ -856,9 +857,25 @@ describe('A read of a thread that does not hold the ask', () => {
     expect(closedIn({ kind: 'closing', askId: 'ask', askAt: at(10) }, read, [], before, asides)).toBe(result);
   });
 
-  it('waits when the messages go on around it, and no longer once its run is undone', () => {
-    const inRun = (status: string) => closedIn({ kind: 'closing', askId: 'ask', askAt: at(31) }, [...newest, begin], [{ id: 'run', startedAt: at(1), status }]);
+  it('waits when the messages go on around it, and no longer once a person undid its run', () => {
+    const inRun = (status: string) => closedIn({ kind: 'closing', askId: 'ask', askAt: at(31) }, [...newest, begin],
+      [{ id: 'run', startedAt: at(1), completedAt: at(33), status }]);
     expect([inRun('completed'), inRun('rolled_back')]).toEqual([null, 'superseded_in_t3']);
+  });
+
+  it('waits no longer when it was written between the last run that stands and the moment a person went back, whichever runs T3 names', () => {
+    const asked = (begun: number, done: number, end: string | null = at(6)) => closedIn({ kind: 'closing', askId: 'ask', askAt: at(done), content: { writtenAt: at(begun) } },
+      [said('before', 5), begin, note], [{ id: 'stands', startedAt: at(1), completedAt: end, status: 'completed' },
+        { id: 'last', startedAt: at(14), completedAt: at(20), status: 'rolled_back' }], held(1));
+    expect([asked(3, 4), asked(6, 7), asked(9, 10), asked(21, 22)]).toEqual([null, null, 'superseded_in_t3', null]);
+    // Of a run whose end T3 does not say, nothing is known.
+    expect(asked(9, 10, null)).toBeNull();
+  });
+
+  it('is not answered by what a person wrote in its own moment, which only that read tells of', () => {
+    const evidence = held(1, { messages: [said('ask', 10)] });
+    noteWindow(evidence, [said('same moment', 10, 'person'), ...newest]);
+    expect(evidence.marks.map((mark) => mark.id)).toEqual(['same moment', 'ask', 'one', 'two', 'three']);
   });
 });
 

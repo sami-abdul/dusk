@@ -224,8 +224,8 @@ export interface T3UnderTest {
   script(threadId: string, steps: AgentStep[]): Promise<void>;
   /** Answers the question that a thread waits on, as a person does in T3. */
   answer(threadId: string, text: string): Promise<void>;
-  /** Goes back in a thread to before its last turn, as a person does in T3 to write something else there. */
-  goBack(threadId: string): Promise<void>;
+  /** Goes back in a thread to before its last turns, as a person does in T3 to write something else there. */
+  goBack(threadId: string, turns: number): Promise<void>;
   /** Makes T3 read its repositories again, which it tells everybody who has the list open. */
   readRepositories(): Promise<void>;
   /** Adds what months of work leave behind: a done subagent of a settled thread, and 26 threads settled after that. Names the first of those. */
@@ -798,21 +798,30 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
     }),
   },
   {
-    name: 'says in the thread and in the list that a turn is undone, once a person went back to before it',
+    name: 'names the newest of the turns that a person undid, and when that was, next to the last one that stands',
     check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
       const { open } = t3.threads;
       const { rows, stream } = await follow(line, open);
-      await t3.script(open, says('It is gone.'));
-      const sent = message(open, 'Throw the red one away, please.');
-      await line.value(COMMAND, sent);
-      const { id: turn } = await over(line, stream, sent.messageId);
-      await t3.goBack(open);
+      const turns: Json[] = [];
+      for (const [text, answer] of [['Keep the blue one, please.', 'Kept.'], ['Throw the red one away.', 'It is gone.'], ['And the green one.', 'Gone too.']]) {
+        await t3.script(open, says(answer));
+        const sent = message(open, text);
+        await line.value(COMMAND, sent);
+        turns.push(await over(line, stream, sent.messageId));
+      }
+      const [stands, , last] = turns;
+      await t3.goBack(open, 2);
       await line.until('the undone turn', () => line.values(stream).some(({ event }) => event?.type === 'run.updated'
-        && event.payload.id === turn && event.payload.status === UNDONE));
+        && event.payload.id === last.id && event.payload.status === UNDONE));
       const row = await line.until('the undone turn in the list', () => rowsOf(line, rows, open).find((one) => one.status === UNDONE));
-      assert.deepEqual([row.latestRunId, row.activeRunId], [turn, null]);
-      const { runs } = fits(threadRead, await line.value(THREAD, readOf(open)), 'the thread after that');
-      assert.deepEqual([runs.at(-1)!.id, runs.at(-1)!.status], [turn, UNDONE]);
+      assert.deepEqual([row.latestRunId, row.activeRunId], [last.id, null]);
+      const { messages, runs } = fits(threadRead, await line.value(THREAD, readOf(open)), 'the thread after that');
+      assert.deepEqual(runs.slice(-2).map(({ id, status }) => [id, status]), [[stands.id, 'completed'], [last.id, UNDONE]]);
+      // All that is undone was written between the two ends.
+      const [before, until] = runs.slice(-2).map(({ completedAt }) => completedAt!);
+      const written = (turn: Json) => messages.filter(({ runId }) => runId === turn.id).map(({ createdAt }) => createdAt);
+      assert.ok(written(stands).every((at) => at <= before), 'what stands was written before its turn ended');
+      assert.ok(written(last).length && written(last).every((at) => at > before && at <= until), 'what is undone was written after that');
     }),
   },
   {

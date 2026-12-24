@@ -169,6 +169,27 @@ describe('Paired-machine asks after Codex R4', () => {
     expect(aggregate.closedAsk({ environmentId: ENV, threadId: THREAD, askId: 'q' })).not.toBeNull();
   });
 
+  it('closes the ask of a run that was undone together with a later one, also after a restart', () => {
+    for (const restarts of [false, true]) {
+      const { asks, start, open } = machine();
+      let { aggregate } = start();
+      const read = (messages: Message[], ...runs: { id: string; status: string; startedAt: string; completedAt: string }[]) =>
+        aggregate.update(ENV, { type: 'projection', threadId: THREAD, projection: { messages, runtimeRequests: [], runs } });
+      aggregate.update(ENV, { type: 'snapshot', threads: [row({ updatedAt: at(5) })] });
+      read([{ ...said('begins', 'user', 'Build a layout', 1), runId: 'run-1' }, { ...said('q', 'assistant', needs('Pick a colour'), 5), runId: 'run-1' }],
+        { id: 'run-1', status: 'completed', startedAt: at(1), completedAt: at(5) });
+      expect(open()).toEqual(['q']);
+      if (restarts) ({ aggregate } = start());
+      const undone = row({ updatedAt: at(7), status: 'rolled_back', latestRunId: 'run-2', latestRunStartedAt: at(6) });
+      aggregate.update(ENV, { type: 'snapshot', threads: [undone] });
+      // Of the two runs that a person undid, T3 names the newest alone.
+      read([{ ...said('note', 'user', 'A note from another thread.', 6), createdBy: 'agent', runId: 'run-2' }],
+        { id: 'run-2', status: 'rolled_back', startedAt: at(6), completedAt: at(7) });
+      expect([restarts, open()]).toEqual([restarts, []]);
+      expect(asks.get(cardId('q'))).toMatchObject({ status: 'done', resolutionNote: 'superseded_in_t3' });
+    }
+  });
+
   it('keeps an ask that a read around it leaves out, until a person goes back to before its run', () => {
     for (const count of [200, 201]) {
       const { asks, start, open } = machine();
@@ -177,7 +198,7 @@ describe('Paired-machine asks after Codex R4', () => {
       aggregate.update(ENV, { type: 'snapshot', threads: [row({ latestVisibleMessage: q, updatedAt: at(5) })] });
       const messages = [said('begins', 'user', 'Build a layout', 1), ...progress(count - 1, 6)];
       const read = (status: string) => {
-        const runs = [{ id: 'run-1', status, startedAt: at(1) }];
+        const runs = [{ id: 'run-1', status, startedAt: at(1), completedAt: at(300) }];
         aggregate.update(ENV, { type: 'projection', threadId: THREAD, projection: { messages, runtimeRequests: [], runs } });
         return [closedIn(asks.get(cardId('q'))!, messages, runs), open()];
       };

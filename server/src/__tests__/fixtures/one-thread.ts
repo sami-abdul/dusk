@@ -37,7 +37,7 @@ type Command = { type: string; commandId: string; messageId: string; threadId: s
 export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
   const token = randomUUID();
   const messages: Said[] = [];
-  const runs: { id: string; status: string; startedAt: string | null; userMessageId: string | null }[] = [];
+  const runs: { id: string; status: string; startedAt: string | null; completedAt: string | null; userMessageId: string | null }[] = [];
   const tools = new Map<string, number>();
   const taken = new Map<string, number>();
   let finish = () => {};
@@ -73,11 +73,13 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
   };
   const say = (role: Said['role'], text: string, { id: messageId = randomUUID() as string, by = role === 'user' ? 'user' : 'agent' } = {}) => {
     const now = at(++minute);
-    if (role === 'user') {
-      runs.push({ id: 'run-' + minute, status: state.busy ? 'queued' : state.works ? 'running' : 'completed', startedAt: state.busy ? null : now, userMessageId: messageId });
-    } else if (!state.busy) for (const run of runs) if (run.status !== UNDONE) run.status = 'completed';
+    if (role === 'user') runs.push({ id: 'run-' + minute, status: state.busy ? 'queued' : 'running', startedAt: state.busy ? null : now, completedAt: null, userMessageId: messageId });
     const run = role === 'user' ? runs.at(-1)! : runs.findLast((one) => one.startedAt)!;
     messages.push({ id: messageId, role, text, createdBy: by, createdAt: now, updatedAt: now, streaming: false, runId: run.id });
+    // What the agent writes can be the last of its run, which then ended with it.
+    if (!state.busy && (role === 'assistant' || !state.works)) {
+      for (const one of runs) if (one === run || (role === 'assistant' && !one.completedAt)) Object.assign(one, { status: 'completed', completedAt: now });
+    }
     state.updatedAt = now;
     return messageId;
   };
@@ -177,8 +179,12 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
       said.text = text;
       update();
     },
-    /** A person goes back to before the last run, to write something else there. */
-    goesBack() { runs.at(-1)!.status = UNDONE; update(); },
+    /** A person goes back to before the last runs, to write something else there. T3 ends all of them at that moment. */
+    goesBack(count: number) {
+      const completedAt = state.updatedAt = at(++minute);
+      for (const run of runs.filter(({ status }) => status !== UNDONE).slice(-count)) Object.assign(run, { status: UNDONE, completedAt });
+      update();
+    },
     /** T3 sends its list row for the thread again. */
     update,
     /** What the thread was sent, after the message that started it. */
