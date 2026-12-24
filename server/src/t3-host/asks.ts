@@ -7,7 +7,6 @@ import { asksAllOf } from '../collectors/reports.js';
 import { isOver, isScheduledPrompt, parseClosingBlock, tellUnread, type DraftBlock, type ParsedClosingBlock } from '../collectors/t3.js';
 import { collected, draftsIn, DRAFT_START } from '../collectors/thread-drafts.js';
 import type { Store } from '../db.js';
-import { cutText } from '../long-texts.js';
 import type { NeedsOperatorItem } from '../types.js';
 import { DRAFT_BLOCK } from '@dusk/shared/drafts';
 import { beforeCut } from '@dusk/shared/long-text';

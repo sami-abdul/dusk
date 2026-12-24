@@ -1034,15 +1034,21 @@ export class Store {
     return rows.flatMap((row) => [(row.summary || row.title || '').trim(), ...asksIn(row.items_json)].filter(Boolean));
   }
 
-  /** What the agent of a card asked after it and still waits for, or did when the person wrote, the last of it first. */
-  asksAfter({ id, threadId, askCreatedAt }: Pick<InboxCard, 'id' | 'threadId' | 'askCreatedAt'>, writtenAt: string): string[] {
+  /**
+   * What the agent of a card asked after it and still waits for, or did when the person wrote, the last of it first. What it asked
+   * in passing takes nothing from a question that it had stopped for.
+   */
+  asksAfter({ id, threadId, askCreatedAt, metadata }: Pick<InboxCard, 'id' | 'threadId' | 'askCreatedAt' | 'metadata'>, writtenAt: string): string[] {
+    const isInPassing = metadata.closingState === 'RUNNING' || metadata.closingState === 'DONE';
     const rows = this.db.prepare(
-      `SELECT summary, title, items_json, status, ask_created_at, resolved_at FROM cards
-       WHERE thread_id = ? AND id != ? AND json_extract(metadata_json, '$.t3RuntimeRequest') IS NULL ORDER BY ask_created_at DESC LIMIT 20`
-    ).all(threadId, id) as { summary: string; title: string; items_json: string; status: string; ask_created_at: string; resolved_at: string | null }[];
-    const [from, to] = [Date.parse(askCreatedAt), Date.parse(writtenAt)];
+      `SELECT summary, title, items_json, status, coalesce(json_extract(metadata_json, '$.reportedAt'), ask_created_at) AS asked_at, resolved_at FROM cards
+       WHERE thread_id = ? AND id != ? AND json_extract(metadata_json, '$.t3RuntimeRequest') IS NULL
+         ${isInPassing ? '' : "AND coalesce(json_extract(metadata_json, '$.closingState'), '') NOT IN ('RUNNING', 'DONE')"}
+       ORDER BY asked_at DESC LIMIT 20`
+    ).all(threadId, id) as { summary: string; title: string; items_json: string; status: string; asked_at: string; resolved_at: string | null }[];
+    const [from, to] = [Date.parse(typeof metadata.reportedAt === 'string' ? metadata.reportedAt : askCreatedAt), Date.parse(writtenAt)];
     return rows.filter((row) => {
-      const at = Date.parse(row.ask_created_at);
+      const at = Date.parse(row.asked_at);
       return at > from && at <= to && (row.status === 'open' || row.status === 'snoozed' || Date.parse(row.resolved_at ?? '') >= to);
     }).map((row) => asksIn(row.items_json).join(' / ') || (row.summary || row.title || '').trim()).filter(Boolean);
   }

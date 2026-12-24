@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { ClosedByWords } from '@dusk/shared/decisions';
 import { keeping } from '../long-texts.js';
+import { extractDecisionProgress } from '../services/decisions.js';
 import type { CardKind, InboxCard, NeedsOperatorItem, Priority } from '../types.js';
 import type { PlainAsk } from './plain-ask.js';
 import {
@@ -129,16 +130,17 @@ export function readPlainQuestion(threadId: string, threadTitle: string, text: s
   };
 }
 
-/** The card with some of its questions, once the person dealt with the others. */
+/** The card with some of its questions, once the person dealt with the others. What they said about one of these stays with it. */
 export function withItems<T extends Omit<InboxCard, 'id' | 'updatedAt'>>(card: T, items: NeedsOperatorItem[]): T {
   if (items.length === card.items.length) return card;
-  const { threadId, threadTitle, threadLink, workspace, body, buriedTurns } = card;
+  const { threadId, threadTitle, threadLink, workspace, body, buriedTurns, metadata } = card;
   const state = card.metadata.closingState as ParsedClosingBlock['state'];
   const ask = readClosingAsk(threadId!, threadTitle!, body, { state, items, hadExplicitAskLine: true });
   const { fingerprint: _, ...rest } = closingCard(ask, {
     threadId: threadId!, threadTitle: threadTitle!, threadLink, workspace, text: body, messageId: card.askMessageId ?? null, createdAt: card.askCreatedAt, buriedTurns,
   });
-  return { ...card, ...rest };
+  const answeredDecisions = metadata.answeredDecisions && extractDecisionProgress({ askMessageId: card.askMessageId, items, metadata }, card.items);
+  return { ...card, ...rest, ...(answeredDecisions ? { metadata: { ...metadata, answeredDecisions } } : {}) };
 }
 
 /** Where the ask was read. */

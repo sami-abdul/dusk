@@ -3328,10 +3328,11 @@ export async function createApp(opts?: {
         if (!progress.ok) return reply.code(progress.status).send({ error: progress.error });
         composed.allResolved = progress.allResolved;
       }
-      // Of what the person typed beside their buttons a plan reads the lines for the items that nothing else answers. When T3 had
-      // the first try and the connection broke, nobody has read them yet.
-      if (body.toRead && !(arrived && answers.hasRead(card, retry?.messageId ?? ids.messageId))) {
-        words = answers.begin(card, composed.message, new Date(pressMs).toISOString(), { closes: false, close: () => {} }, body.decisions.map(({ index }) => index));
+      // What the person typed beside their buttons is read for the items that nothing else answers. When T3 had the first try and
+      // the connection broke, nobody has read it yet.
+      if (body.toRead?.length && !(arrived && answers.hasRead(card, retry?.messageId ?? ids.messageId))) {
+        const pressed = card.items.map((_, index) => index).filter((index) => !body.toRead!.includes(index));
+        words = answers.begin(card, composed.message, new Date(pressMs).toISOString(), { closes: false, close: () => {} }, pressed);
       }
       if (source && !arrived) {
         const { words: message, bare, alike } = linkedAnswer(card, composed.message, body.decisions.map(({ index }) => index));

@@ -1,3 +1,4 @@
+import type { ClosedByWords, StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
 import { ASKED_AGAIN } from '../activity.js';
 import { keeping } from '../long-texts.js';
 import { extractValidAnsweredDecisions } from '../services/decisions.js';
@@ -44,6 +45,8 @@ type NewCard = Omit<InboxCard, 'id' | 'updatedAt'>;
 export interface Answered {
   item: NeedsOperatorItem;
   answeredAt: string;
+  /** The message with that answer, where the person's own words were read. */
+  said?: string;
 }
 
 /** What was answered on a card before it moved on to a newer message. */
@@ -59,13 +62,30 @@ export const REPLY_SHOWS_MS = 60 * 60_000;
 /** The note of words typed in T3, and of a thread that went on by itself. */
 const IN_T3 = 'answered_in_t3';
 
+/** The words of the person that were read as the answer to all of a card. */
+const closedWith = ({ metadata }: InboxCard) => metadata.closedByWords as ClosedByWords | undefined;
+/** The messages with an answer to something on a card, where the person's own words were read. */
+function saidOn(card: InboxCard): { said: string; sentAt: string }[] {
+  const { items = {} } = (card.metadata.answeredDecisions ?? {}) as Partial<StoredAnsweredDecisionsState>;
+  const whole = card.resolvedAt ? [{ answeredAt: card.resolvedAt, said: closedWith(card)?.said }] : [];
+  return [...Object.values(items), ...answeredOn(card.metadata), ...whole]
+    .flatMap(({ answeredAt, said }) => (said ? [{ said, sentAt: answeredAt }] : []));
+}
+
 /** A thread and what was said to its cards: `replies` went out from a card, and other words were typed in T3. */
 export function talkOf(turns: readonly Turn[], cards: readonly InboxCard[], replies: Iterable<Answer & { cardId: string }>): Talk {
   const said = new Map<string, Answer[]>();
   const add = (cardId: string, answer: Answer) => said.set(cardId, [...(said.get(cardId) ?? []), answer]);
   for (const { cardId, ...answer } of replies) add(cardId, answer);
   const typed = new Map(turns.flatMap(({ person, at }, i) => (person ? [[at, i] as const] : [])));
-  for (const { id, resolutionNote, resolvedAt, metadata } of cards) {
+  // Nobody waits for words from before the first message that was read.
+  const mayShowFrom = Math.max(Date.parse(turns[0]?.at), Date.now() - REPLY_SHOWS_MS);
+  for (const card of cards) {
+    const { id, resolutionNote, resolvedAt, metadata } = card;
+    for (const { said: messageId, sentAt } of saidOn(card)) {
+      const at = turns.findIndex((turn) => turn.id === messageId);
+      add(id, { sentAt, at: at < 0 && Date.parse(sentAt) > mayShowFrom ? Infinity : at });
+    }
     const times = [...(resolutionNote === IN_T3 && resolvedAt ? [resolvedAt] : []), ...answeredOn(metadata).map(({ answeredAt }) => answeredAt)];
     for (const sentAt of new Set(times)) {
       const at = typed.get(sentAt);
@@ -249,7 +269,8 @@ const BETWEEN_THINGS = new RegExp(`[.,;:?!]+(?=\\s|$)|[()\\n]|\\b(?:${[...FILLER
 function namesMore(newer: NeedsOperatorItem, older: NeedsOperatorItem): boolean {
   if (signInAtOnePlace(readOf(newer), readOf(older))) return false;
   const known = wordsOf(`${inFull(older)}\n${older.defaultAction}`).all;
-  const things = askOf(newer).replace(DEADLINE, ' ').replace(WHEN_AND_WHY, ' ').split(BETWEEN_THINGS);
+  // "Pick one" names nothing, and "phase one" does.
+  const things = askOf(newer).replace(DEADLINE, ' ').replace(WHEN_AND_WHY, ' ').split(BETWEEN_THINGS).filter((thing) => !/^\s*ones?\s*$/i.test(thing));
   return things.some((thing) => [...wordsOf(thing.trim().split(/\s+/).at(-1)!).all].some((word) => word !== '?' && !known.has(word)));
 }
 
@@ -304,16 +325,17 @@ function fateOf(card: InboxCard, { said }: Talk): 'open' | 'answered' | 'put awa
   return ANSWERED.includes(note) || !/^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(note) ? 'answered' : 'gone';
 }
 
+type Point = Omit<Answered, 'answeredAt'> & { answeredAt: string | null };
 /** Every question of a card, also those that were answered on it before it moved on to a newer message. */
-function pointsOf(card: InboxCard, fate: ReturnType<typeof fateOf>): { item: NeedsOperatorItem; answeredAt: string | null }[] {
+function pointsOf(card: InboxCard, fate: ReturnType<typeof fateOf>): Point[] {
   const given = extractValidAnsweredDecisions(card);
-  const whole = fate === 'answered' ? card.resolvedAt : null;
-  return [...card.items.map((item, i) => ({ item, answeredAt: given[i]?.answeredAt ?? whole })),
+  const whole = fate === 'answered' ? { answeredAt: card.resolvedAt, said: closedWith(card)?.said } : { answeredAt: null };
+  return [...card.items.map((item, i) => ({ item, ...(given[i] ? { answeredAt: given[i].answeredAt, said: given[i].said } : whole) })),
     ...answeredOn(card.metadata)];
 }
 
 /** What keeps a question of a new message from being shown: the card that has it, and its answer if it had one. */
-type Verdict = { card: InboxCard; answeredAt: string | null } | null;
+type Verdict = { card: InboxCard } & Omit<Point, 'item'> | null;
 
 /** `its` are the cards that this message goes on with. */
 function dealtWithBy(found: NewCard, its: readonly InboxCard[], cards: readonly InboxCard[], talk: Talk): Verdict[] {
@@ -336,14 +358,14 @@ function dealtWithBy(found: NewCard, its: readonly InboxCard[], cards: readonly 
       if (asks) now = partners(now, asks, sameness);
     }
     now = partners(now, found.items, sameness);
-    points.forEach(({ item, answeredAt }, i) => {
+    points.forEach(({ item, answeredAt, said: messageId }, i) => {
       const isOpen = fate === 'open' && !answeredAt;
       // An answer goes out right after the time that the card keeps for it.
       const answer = answeredAt ? said.get(card.id)?.find(({ sentAt }) => sentAt >= answeredAt) : undefined;
       const keeps = answeredAt ? !hadRead(turns, answer?.at ?? -1, at) : isOpen ? !its.includes(card) : fate === 'put away';
       for (const one of new Set([now[i], ...(isOpen || answeredAt ? found.items.filter((other) => sameness(other, item) > 0) : [])])) {
         // Whoever dealt with a question did not deal with more than it asked. While it is open, the person still gets there.
-        if (one && !verdicts.has(one) && (isOpen || !namesMore(one, item))) verdicts.set(one, keeps ? { card, answeredAt } : null);
+        if (one && !verdicts.has(one) && (isOpen || !namesMore(one, item))) verdicts.set(one, keeps ? { card, answeredAt, said: messageId } : null);
       }
     });
   }
@@ -416,9 +438,9 @@ export function planAsk(found: NewCard, cards: readonly InboxCard[], talk: Talk,
   // The card stays as the person closed it, or as a newer question left it. Words typed in T3 are only taken for an answer.
   const isLeft = own && !takes.includes(own) && (own.resolutionNote === ASKED_AGAIN || (isShut(own) && own.resolutionNote !== IN_T3));
   if (!own || isLeft) return { items, link: { card: null, askedAgain: false }, ...(named ? { retired: named } : {}) };
-  const answeredBefore = found.items.flatMap((item, i) => {
-    const answeredAt = verdicts[i]?.card === own ? verdicts[i]?.answeredAt : null;
-    return answeredAt ? [{ item, answeredAt }] : [];
+  const answeredBefore = found.items.flatMap((item, i): Answered[] => {
+    const { card, answeredAt, said } = verdicts[i] ?? {};
+    return card === own && answeredAt ? [{ item, answeredAt, ...(said ? { said } : {}) }] : [];
   });
   const before = partners(own.items, items, nearness);
   const isNew = (item: NeedsOperatorItem) => !before.includes(item) && (own.status === 'snoozed' || isSignIn(item));

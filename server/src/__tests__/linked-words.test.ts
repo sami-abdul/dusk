@@ -226,6 +226,24 @@ describe('Words typed in the T3 of another machine', () => {
     expect(d.asked).toHaveLength(3);
   });
 
+  it('leave the card closed that they settled one after the other, also when a question back opened it in between', async () => {
+    const { t3, d } = waiting(ASKS(...FIVE.slice(0, 3)));
+    t3.queues('words-1', 'all of it', 5, 'run-3');
+    d.says({ 1: 'all of it', 2: 'all of it', 3: 'all of it' });
+    await soon(() => expect(d.list()).toEqual([]));
+    t3.queues('words-2', 'wait, what does the first one cost?', 6, 'run-4');
+    d.says({}, { again: [1] });
+    await soon(() => expect(d.list()).toEqual([['ask-1', [1]]]));
+    t3.queues('words-3', 'fine, accept on all', 7, 'run-5');
+    d.says({ 1: 'accept on all' });
+    await soon(() => expect(d.list()).toEqual([]));
+    t3.lists();
+    t3.shows();
+    await settled();
+    expect(d.list()).toEqual([]);
+    expect(d.ask('ask-1')).toMatch(/^answered/);
+  });
+
   it('are read for the ask that was there first when both come at once, after the machine was away', async () => {
     const { t3, d } = waiting(ASKS('Accept A, B and C', 'Pick a colour'));
     t3.away(() => {
@@ -736,6 +754,27 @@ describe('An ask that the person moves to another day', () => {
     }
     await settled();
     expect([d.list(), days(d)]).toEqual([[['ask-1', [1, 2, 3]]], moved]);
+  });
+
+  it.each([true, false])('gets the answer that Dusk on another computer sends for it, and the newer ask does not (a plan can read: %s)', async (withPlan) => {
+    const { t3, d } = asking({ withPlan });
+    moves(t3);
+    if (withPlan) await reads(d);
+    t3.begins('run-3', 30);
+    t3.ends('ask-3', ASKS('Pick a colour', 'Pick a day'), 31);
+    await settled();
+    const both = [['ask-1', [1, 2, 3]], ['ask-3', [1, 2]]];
+    expect(d.list().sort()).toEqual(both);
+    // The line above the words is the one that every Dusk puts there. Which card they were sent from, only the other one knows.
+    t3.says({ ...said('from-there', 'user', `[Re: ${POINTS[0]}]\n\n1. Done.\n2. Done.`, 35), runId: 'run-4' });
+    t3.run({ id: 'run-4', status: 'running', startedAt: at(35), userMessageId: 'from-there' });
+    t3.lists();
+    await settled();
+    expect(d.list().sort()).toEqual([['ask-1', [3]], ['ask-3', [1, 2]]]);
+    // The same line above the newer one's own words.
+    t3.says({ ...said('from-there-2', 'user', '[Re: Pick a colour]\n\n1. Done.\n2. Done.', 36), runId: 'run-5' });
+    t3.lists();
+    await soon(() => expect(d.list()).toEqual([['ask-1', [3]]]));
   });
 
   it('stays next to a newer ask also when no plan can tell the day', async () => {

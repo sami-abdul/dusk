@@ -1,32 +1,20 @@
 import { ASKED_AGAIN } from '../activity.js';
 import { READER_BOUNDS, localHistoryState, type LocalHistoryState } from '../adapters/t3-history.js';
-<<<<<<< HEAD
-import { closingCard, passingFingerprint, plainLines, readClosingAsk, readPlainQuestion, withItems, type ClosingAsk } from '../collectors/closing-card.js';
-import { asksAllOf, asksInPassing, goesOnWith, isAskedIn, planAsk, talkOf, REPLY_SHOWS_MS, type Plan, type Talk } from '../collectors/reports.js';
-=======
 import type { WordsRead } from '../answers/reader.js';
-import { closingCard, doneByWords, readClosingAsk, readPlainQuestion, type ClosingAsk } from '../collectors/closing-card.js';
->>>>>>> feat/answers-read-at-once-joined
+import { closingCard, doneByWords, passingFingerprint, plainLines, readClosingAsk, readPlainQuestion, withItems, type ClosingAsk } from '../collectors/closing-card.js';
+import { asksAllOf, asksInPassing, goesOnWith, isAskedIn, planAsk, talkOf, REPLY_SHOWS_MS, type Plan, type Talk } from '../collectors/reports.js';
 import { parseClosingBlock } from '../collectors/t3.js';
 import { collected, draftFacts, draftNames } from '../collectors/thread-drafts.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
 import { personTimeZone } from '../person-time.js';
-<<<<<<< HEAD
 import { noteAskedAgain, type Replaced } from '../services/asked-again.js';
-import { evaluateCardWithRules } from '../services/preferences.js';
-import { askPushAlias, pushKey, runKey } from '../services/push.js';
-import type { InboxCard, RuntimeConfig } from '../types.js';
-import { emptyEvidence, isInPassing, isPlaceholder, onOneRun, sameFailure, stopped, tellsOfFailure, time, BEHIND, LEFT_LIST, MAYBE_ASKED_SINCE,
-  NOT_PENDING, OUT_OF_SIGHT, RECOVERED, REWORDED, type EnvironmentAskStore, type RunStart, type StoredAsk, type ThreadEvidence } from './asks.js';
-=======
 import { extractDecisionProgress } from '../services/decisions.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { askPushAlias, pushKey, runKey } from '../services/push.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
-import { isPlaceholder, onOneRun, sameFailure, stopped, tellsOfFailure, time, BEHIND, LEFT_LIST, MAYBE_ASKED_SINCE, NOT_PENDING, OUT_OF_SIGHT, RECOVERED,
-  REWORDED, type AskInput, type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
->>>>>>> feat/answers-read-at-once-joined
+import { emptyEvidence, isInPassing, isPlaceholder, onOneRun, sameFailure, stopped, tellsOfFailure, time, BEHIND, LEFT_LIST, MAYBE_ASKED_SINCE,
+  NOT_PENDING, OUT_OF_SIGHT, RECOVERED, REWORDED, type AskInput, type EnvironmentAskStore, type RunStart, type StoredAsk, type ThreadEvidence } from './asks.js';
 import { closedByThread, linkedSource, type LinkedSource } from './linked-source.js';
 import { turnsOf } from './passing-asks.js';
 import { questionOf, REQUEST_ENDS } from './questions.js';
@@ -39,13 +27,9 @@ export const MACHINE_REMOVED = 'machine_removed';
  * How the history reader closes a card without anybody having dealt with it: the thread left T3's
  * list, a request left T3 with its thread or its row, or the agent asked something newer.
  */
-<<<<<<< HEAD
 const PUT_AWAY_BY_READER = ['settled_in_t3', 't3_request_archived', 't3_request_removed', ASKED_AGAIN];
-=======
-const PUT_AWAY_BY_READER = ['settled_in_t3', 't3_request_archived', 't3_request_removed', 'capped_by_per_thread_limit'];
 /** How a card says that a person closed it by hand, and not with an answer. */
 const BY_HAND = ['marked_done_in_inbox', 'batch_done_in_inbox', 'manual_done'];
->>>>>>> feat/answers-read-at-once-joined
 /** How long a closed ask is left to a reader that may have just stopped: two of its checks, each with its bound. */
 const READER_CLOSES_MS = 45_000;
 /** How long the card of a question or a sign-in waits for its words, which T3 sends right after it says that one waits. */
@@ -125,22 +109,15 @@ export class LinkedCards {
     private readonly runs: (ask: StoredAsk) => Iterable<RunStart> = () => [],
     /** A person opened the card of an ask again, so the ask opens too, where its thread can take an answer. */
     private readonly reopen: (ask: StoredAsk) => void = () => {},
-<<<<<<< HEAD
     /** What T3 showed of the ask's thread, or null while it lists no such thread. */
-    private readonly evidence: (ask: StoredAsk) => ThreadEvidence | null = () => null) {}
-
-  /** Brings the card of every ask that changed up to date. */
-  file(): Filed {
-    const result: Filed = { opened: [], changed: false, next: null, replaced: [] };
-=======
+    private readonly evidence: (ask: StoredAsk) => ThreadEvidence | null = () => null,
     /** What the person's own words settle in an ask, as far as a plan has read them. */
     private readonly read: (ask: StoredAsk) => WordsRead | null = () => null) {}
 
   /** Brings the card of every ask that changed up to date. */
   file(): Filed {
-    const result: Filed = { opened: [], changed: this.cameBack, next: null };
+    const result: Filed = { opened: [], changed: this.cameBack, next: null, replaced: [] };
     this.cameBack = false;
->>>>>>> feat/answers-read-at-once-joined
     const due = this.asks.due();
     if (!due.length) return result;
     const reader = localHistoryState(this.config);
@@ -262,17 +239,13 @@ export class LinkedCards {
       const left = time(ask.createdAt) + READER_BOUNDS.askWaitMs - Date.now();
       if (left > 0) return left;
     }
-<<<<<<< HEAD
-    let words = this.words(ask, threadId, card);
-=======
     const read = this.read(ask);
-    const words = this.words(ask, threadId, card);
+    let words = this.words(ask, threadId, card);
     if (read?.answered) words.metadata.answeredDecisions = read.answered;
     if (read?.closed) words.metadata.closedByWords = read.closed;
     // The person had answered all of it before the agent asked, so nobody hears of it.
     const settled = doneByWords(words);
     if (settled) this.asks.answer(ask.id, { answered: true, by: read!.closed!.said });
->>>>>>> feat/answers-read-at-once-joined
     // T3 waits once more on a question that was answered.
     let askedAgain = ask.kind === 'request' && card?.status === 'done' && wasAnswered(card);
     // The history reader read the thread since, and left this out because the person had dealt with it.
@@ -288,11 +261,17 @@ export class LinkedCards {
       if (own && ask.reopenedAt) words = { ...words, fingerprint: own.fingerprint };
       if (!own && this.waitsBehind(ask, words)) return this.done(ask, null);
       const cards = this.store.listThreadCards(threadId);
-      const plan = planAsk(words, cards, this.talk(ask, threadId, evidence, cards), this.takenOver(ask, words, cards, own));
+      const taken = this.takenOver(ask, words, cards, own);
+      if (settled && !own) {
+        for (const { id } of taken) this.store.updateCardStatus(id, 'done', { resolutionNote: settled.resolutionNote, resolvedAt: read!.closed!.at });
+        result.changed ||= taken.length > 0;
+        return this.done(ask, null);
+      }
+      const plan = planAsk(words, cards, this.talk(ask, threadId, evidence, cards), taken);
       this.leave(plan, result);
       if (!plan.link) return this.done(ask, null);
-      words = { ...withItems(words, plan.items),
-        metadata: { ...words.metadata, reportedAt: words.askCreatedAt, ...(plan.answeredBefore ? { answeredBefore: plan.answeredBefore } : {}) } };
+      words = withItems(words, plan.items);
+      Object.assign(words.metadata, { reportedAt: words.askCreatedAt, ...(plan.answeredBefore ? { answeredBefore: plan.answeredBefore } : {}) });
       card = plan.link.card;
       // The same message comes back as it was, so its snooze holds.
       askedAgain = plan.link.askedAgain && card?.askMessageId !== words.askMessageId;
@@ -353,18 +332,19 @@ export class LinkedCards {
   }
 
   /** An ask as its card shows it. */
-  asShown(ask: AskInput): Omit<InboxCard, 'id' | 'updatedAt'> {
+  asShown(ask: AskInput): NewCard {
     return this.words(ask, this.threadOf(ask), null);
   }
 
-  /** Whether the card of an open ask does not say yet what the person's words settled of it. */
-  isBehind({ cardId }: StoredAsk, { answered, closed }: WordsRead): boolean {
-    const card = cardId ? this.store.getCardById(cardId) : null;
+  /** Whether the card of an open ask does not say yet what the person's words settled of it. It can show fewer items than the ask has. */
+  isBehind(ask: StoredAsk, { answered, closed }: WordsRead): boolean {
+    const card = ask.cardId ? this.store.getCardById(ask.cardId) : null;
     if (card?.status !== 'open' && card?.status !== 'snoozed') return false;
+    if (closed || !answered) return closed !== null;
     const { items, revisions, moved } = extractDecisionProgress(card);
     const isNew = (index: string) => !items[index] && !revisions[index];
-    return closed !== null || Object.keys(answered?.items ?? {}).some(isNew) ||
-      Object.keys(answered?.moved ?? {}).some((index) => isNew(index) && !moved?.[index]);
+    const said = extractDecisionProgress({ ...card, metadata: { answeredDecisions: answered } }, this.asShown(ask).items);
+    return Object.keys(said.items).some(isNew) || Object.keys(said.moved ?? {}).some((index) => isNew(index) && !moved?.[index]);
   }
 
   /** What had answered an ask is no answer to it, so the card it closed is open again. One that the person closed by hand stays closed. */
@@ -577,11 +557,7 @@ export class LinkedCards {
     return this.store.getCardById(other.id)!;
   }
 
-<<<<<<< HEAD
-  private words(ask: StoredAsk, threadId: string, card: InboxCard | null): NewCard {
-=======
-  private words(ask: AskInput, threadId: string, card: InboxCard | null): Omit<InboxCard, 'id' | 'updatedAt'> {
->>>>>>> feat/answers-read-at-once-joined
+  private words(ask: AskInput, threadId: string, card: InboxCard | null): NewCard {
     const { content } = ask;
     // The alert of a sign-in names its thread, whose title can hold the link or the code. The history reader takes them out too.
     const threadTitle = content.signIn ? withoutCodes(content.threadTitle) : content.threadTitle;
@@ -652,10 +628,6 @@ function unread(ask: AskInput, summary: string): ClosingAsk {
 /** What a card notes of its ask that the link does not know itself, such as what the history reader read. */
 function otherFacts(card: InboxCard): Record<string, unknown> {
   const { environment, closingState, draftId, draftIds, draftBody, draftContact, draftChannel, runFailed, failure, answeredDecisions,
-<<<<<<< HEAD
-    changedItemIndices, remainingCount, closedByThread: before, reportedAt, answeredBefore, ...facts } = card.metadata;
-=======
-    changedItemIndices, remainingCount, closedByThread: before, closedByWords, ...facts } = card.metadata;
->>>>>>> feat/answers-read-at-once-joined
+    changedItemIndices, remainingCount, closedByThread: before, closedByWords, reportedAt, answeredBefore, ...facts } = card.metadata;
   return facts;
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { NeedsOperatorItem } from '../types.js';
+import { isPutOffBy } from './readings.js';
 import { answerPrompt, answerQuestion, answerSchema, answerValidator, checked, itemsOf, ownWords, safeWords, type AnswerQuestion, type AnswerReading } from './question.js';
 
 const item = (ask: string, defaultAction = '', more: Partial<NeedsOperatorItem> = {}): NeedsOperatorItem =>
@@ -191,6 +192,14 @@ describe('The answer of a plan', () => {
     expect(said(both, 'open_again', 'no', 'open_again')).toEqual(['again', 'unsure', 'no']);
     expect(said(both, 'yes', 'unsure', 'yes')).toEqual(['yes', 'unsure', 'yes']);
     expect(said({}, 'open_again', 'open_again', 'open_again')).toEqual(['no', 'no', 'no']);
+  });
+
+  it('keeps an item put off when the plan says that it moves, and the day or the words it gives do not hold', () => {
+    const items: AnswerReading['items'] = [{ number: 1, settled: 'moved', words: 'not before Monday', day: '2099-01-05' }, { number: 2, settled: 'moved', words: 'the blue one', day: '' }, { number: 3, settled: 'no', words: '' }];
+    for (const [settledBy, settled] of [[{}, 'no'], [{ 1: 'yes to 1', 2: 'blue' }, 'again']] as [Record<number, string>, string][]) {
+      const read = [...checked(ask('not before Monday, ok? the blue one too', { settledBy }), { asksBack: true, items }).values()];
+      expect(read.map((verdict) => [verdict.settled, isPutOffBy(verdict)])).toEqual([[settled, true], [settled, true], ['no', false]]);
+    }
   });
 
   it('counts only when it keeps to the numbers that were asked about', () => {
