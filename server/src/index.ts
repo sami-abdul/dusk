@@ -5,7 +5,7 @@ import { REWORDED } from './t3-host/asks.js';
 import { scoped, whyClosed } from './t3-host/linked-cards.js';
 import { closedByThread, linkedSource, type LinkedSource } from './t3-host/linked-source.js';
 import { refusalOf, type NewThread } from './t3-host/new-thread.js';
-import type { T3ProviderLimits } from './t3-host/provider-limits.js';
+import { unread, type T3ProviderLimits } from './t3-host/provider-limits.js';
 import { asksTheSame, choicesFor, choseTheSame, howItEnded, maskIn, questionOf, told, type KeptQuestion } from './t3-host/questions.js';
 import { replyIds, startIds, type ReplyIds } from './t3-host/reply-ids.js';
 import { HostError, textHash, threadId as t3Id, UnknownOutcome } from './t3-host/types.js';
@@ -61,7 +61,7 @@ import { CLOSE_LIMIT_MS, createRestarter, registerRestartRoutes, type RestartPro
 import { WhatsAppIntake } from './whatsapp/intake.js';
 import { registerWhatsAppRoutes } from './whatsapp/routes.js';
 import { localHistoryState, stopReaders, t3HistoryAvailable } from './adapters/t3-history.js';
-import { t3InstallState, t3StartLine } from './adapters/t3-install.js';
+import { t3InstallState, t3StartLine, withoutT3 } from './adapters/t3-install.js';
 import {
   DISPATCH_MATCH_MS,
   checkLiveT3ThreadAskState,
@@ -733,7 +733,8 @@ export async function createApp(opts?: {
   /** Whether nobody goes through a first setup any more, which can be left with Skip too. */
   const setupOver = () => t3Consented() || onboarding.read().status === 'skipped';
   const mcpClient = new T3McpClient(config, opts?.mcpTransport);
-  const catalogService = new ProviderCatalogService(config, mcpClient, opts?.catalogTtlMs, t3Consented);
+  // A T3 that nobody has opened has no plans to name, and asking for them would run it.
+  const catalogService = new ProviderCatalogService(config, mcpClient, opts?.catalogTtlMs, () => t3Consented() && !withoutT3(config));
 
   // A configured reader can serve an external projection. Even on cold start
   // a missing or inaccessible reader must fail the live check before sending.
@@ -1149,7 +1150,7 @@ export async function createApp(opts?: {
     if (live.status === 'missing_thread') {
       if (!store.getMeta('t3_coverage')) return false;
       reply.code(409).send({
-        error: 'This thread is no longer available in T3. Nothing was sent; refresh first.',
+        error: 'This thread is no longer in T3. Nothing was sent.',
         dispatchFailedBeforeDelivery: true,
       });
       return true;
@@ -1157,7 +1158,7 @@ export async function createApp(opts?: {
     if (live.status === 'closed') {
       if (live.emptyThread && !store.getMeta('t3_coverage')) return false;
       reply.code(409).send({
-        error: 'The ask changed or closed in T3 before dispatch. Refresh first.',
+        error: 'This question changed or was closed meanwhile. Look at it again before you send.',
         dispatchFailedBeforeDelivery: true,
       });
       return true;
@@ -1178,7 +1179,7 @@ export async function createApp(opts?: {
         );
         if (!matchingDraft) {
           reply.code(409).send({
-            error: 'The draft content, recipient, or channel changed in T3 before confirmation. Refresh and review first.',
+            error: 'The agent changed this draft meanwhile. Look at it again before you confirm.',
             dispatchFailedBeforeDelivery: true,
           });
           return true;
@@ -1188,7 +1189,7 @@ export async function createApp(opts?: {
     const liveItems = live.ask.block?.items ?? [];
     if (opts.rejectAppendedItems && card.items.length > 0 && liveItems.length !== card.items.length) {
       reply.code(409).send({
-        error: 'New or updated decision items appeared in T3 before dispatch. Refresh and review all items first.',
+        error: 'The agent changed its questions meanwhile. Look at them again before you send.',
         dispatchFailedBeforeDelivery: true,
       });
       return true;
@@ -1201,7 +1202,7 @@ export async function createApp(opts?: {
             (opts.defaultsTaken?.includes(idx) && !sameOwnDefaults(liveItems, card.items, [idx]))) {
           const itemNum = expected?.itemNumber ?? idx + 1;
           reply.code(409).send({
-            error: `Item ${itemNum} changed in T3 before dispatch; refresh and review before sending.`,
+            error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
             dispatchFailedBeforeDelivery: true,
           });
           return true;
@@ -1213,7 +1214,7 @@ export async function createApp(opts?: {
         card.items.some((expected, idx) => !liveItems[idx] || hashDecisionItem(liveItems[idx]) !== hashDecisionItem(expected))
       ) {
         reply.code(409).send({
-          error: 'The ask or its proposed defaults changed in T3 before dispatch. Refresh and review before replying.',
+          error: 'The agent changed its questions meanwhile. Look at them again before you send.',
           dispatchFailedBeforeDelivery: true,
         });
         return true;
@@ -2339,21 +2340,27 @@ export async function createApp(opts?: {
     problem: (id) => tidyingProblem(config, id),
     look: (ids, fresh) => askVersions(config, ids, fresh),
     profileProblem: () => t3ProfileProblem(config),
+    withoutT3: () => withoutT3(config),
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
   sync.tidyingFault = (subscriptions) => maintenancePlanner.fault(automation, subscriptions);
   sync.tidyingUpdatedAt = () => automation.updatedAt;
   sync.tidies = () => automation.busy;
   const planSaved = watchSorter({ config, onboarding, automation }, () => foundWorkstreams.sorterChanged());
+  /** Asks in Needs You for the plan that tidying waits for. Whoever turned it off, or runs it by hand alone, is asked by their press. */
+  const askForPlan = () => {
+    const { enabled, intervalMinutes, provider } = automation.settings;
+    if (enabled && intervalMinutes > 0 && !provider) void automation.choosePlan().then(() => sync.announce()).catch(() => {});
+  };
   // An install with no tidying plan, such as one upgraded from the rules-only choice, is asked to pick
   // one in Needs You once this device's T3 has had time to report its quota. Nothing is saved for it,
   // and nothing goes to a model until the person picks. A new install waits for setup.
-  if (!automation.settings.provider && t3Consented() && !opts?.disableTimer) {
-    setTimeout(() => {
-      if (automation.settings.provider) return;
-      void automation.choosePlan().then(() => sync.announce()).catch(() => {});
-    }, UPGRADE_PICK_DELAY_MS).unref();
-  }
+  if (t3Consented() && !opts?.disableTimer) setTimeout(askForPlan, UPGRADE_PICK_DELAY_MS).unref();
+  // Setup without a T3 has no step for the plan. Once this computer's first T3 is connected and has looked at its plans,
+  // Needs You asks for one. Somebody who just got T3 signs in there later, so what is offered follows each list T3 sends.
+  environments.onFirstPlans((plans) => {
+    if (setupOver() && !plans.some(unread)) askForPlan();
+  });
   let automationInterval: NodeJS.Timeout | undefined;
   let scheduledRun: Promise<void> | undefined;
   function configureAutomationTimer() {
@@ -2466,11 +2473,10 @@ export async function createApp(opts?: {
         // Recorded under the profile just checked, not one read from disk a moment later.
         automation.update(automationSettingsPatch.parse(maintenance), { profile: consent!.profile, sorting: consent!.sorting });
         configureAutomationTimer();
-      } else if (!automation.settings.provider) {
+      } else {
         // No pick: ask in Needs You once this device's first pairing try is over, so the card can
         // read T3's quota, rather than at the next scheduled run.
-        void registering.catch(() => {}).then(() => automation.settings.provider ? undefined : automation.choosePlan())
-          .then(() => sync.announce()).catch(() => {});
+        void registering.catch(() => {}).then(askForPlan);
       }
       sync.announce();
     },
@@ -2586,7 +2592,7 @@ export async function createApp(opts?: {
         }
         if (current && !showsSame(current)) {
           reply.code(409).send({
-            error: 'The ask or proposed action changed. Refresh and review before replying.',
+            error: 'This question changed meanwhile. Look at it again before you send.',
             dispatchFailedBeforeDelivery: true,
           });
           return true;
@@ -2614,7 +2620,7 @@ export async function createApp(opts?: {
       ) {
         return reply
           .code(409)
-          .send({ error: 'This card updated with a newer ask; refresh before replying.' });
+          .send({ error: 'The agent asks something new on this card. Look at it before you send.' });
       }
 
       if (inComms) {
@@ -2747,7 +2753,7 @@ export async function createApp(opts?: {
         preDispatchCard.status !== 'open' ||
         !cardAskStillMatches(preDispatchCard, expectedAskMsgId, expectedItemHashes)
       ) {
-        return reply.code(409).send({ error: 'The ask changed or closed. Refresh before replying.' });
+        return reply.code(409).send({ error: 'This question changed or was closed meanwhile. Look at it again before you send.' });
       }
       const pairedCommsIds = store.findPairedOutboundDraftCommsIds(card);
       let confirmReceiptInfo: { status: 'confirmed' | 'uncertain'; createdAtMs: number } | null = null;
@@ -2874,7 +2880,7 @@ export async function createApp(opts?: {
         const latest = store.getCardById(id);
         if (rejectStaleReply(latest)) return reply;
         if (latest?.threadId !== card.threadId || !cardAskStillMatches(latest, expectedAskMsgId, expectedItemHashes)) {
-          return reply.code(409).send({ error: 'The ask changed or closed. Refresh before replying.' });
+          return reply.code(409).send({ error: 'This question changed or was closed meanwhile. Look at it again before you send.' });
         }
         if (!(prior ? reserveRequest(requestKey, { retryUncertain: true }) : reserveCardRequest(
           requestKey, body.confirmNotDelivered, retry, hadPriorUncertainReceipt ? confirmReceiptKeys : undefined
@@ -3190,7 +3196,7 @@ export async function createApp(opts?: {
           !cardAskStillMatches(beforeDispatch, expectedAskMsgId, expectedItemHashes) ||
           !sameOwnDefaults(beforeDispatch.items, card.items, defaultsTaken)
         ) {
-          return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
+          return reply.code(409).send({ error: 'This question changed or was closed meanwhile. Look at it again before you send.' });
         }
         const progress = progressFor(beforeDispatch);
         if (!progress.ok) return reply.code(progress.status).send({ error: progress.error });
@@ -3351,7 +3357,7 @@ export async function createApp(opts?: {
       if (!card) return reply.code(404).send({ error: 'Card not found' });
       if (isHostAlert(card)) return reply.code(409).send(asksNothing);
       if (earlier && earlier.state !== 'absent') return arrived(earlier.sent);
-      if (changed()) return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
+      if (changed()) return reply.code(409).send({ error: 'This question changed or was closed meanwhile. Look at it again before you send.' });
       const source = linkedSource(card);
       const refused = source && refuseLinked(card, source, body);
       if (refused) return reply.code(409).send(refused);
@@ -3364,7 +3370,7 @@ export async function createApp(opts?: {
       ) {
         return reply
           .code(409)
-          .send({ error: 'This card updated with a newer ask; refresh before accepting defaults.' });
+          .send({ error: 'The agent asks something new on this card. Look at it before you send.' });
       }
       if (card.kind === 'outbound_draft' || card.kind === 'auth_grant' || Boolean(card.metadata?.t3RuntimeRequest)) {
         return reply
@@ -3393,7 +3399,7 @@ export async function createApp(opts?: {
           .map((_it, idx) => idx)
           .filter((idx) => !initialProgress.items[idx]);
         if (pendingIndices.length === 0) {
-          return reply.code(400).send({ error: 'All decision items on this card are already answered.' });
+          return reply.code(400).send({ error: 'Every question on this card is answered already.' });
         }
         const expectedByIdx = new Map(
           (body?.expectedItems ?? []).map((entry) => [entry.index, entry])
@@ -3420,18 +3426,18 @@ export async function createApp(opts?: {
           );
           if (changedItemIndices.includes(idx) && !hasCompleteExpectedSnapshot) {
             return reply.code(409).send({
-              error: `Item ${itemNum} changed since this card was loaded; refresh and review before taking defaults.`,
+              error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
             });
           }
           if (exp) {
             if (exp.expectedItemHash !== undefined && exp.expectedItemHash !== hashDecisionItem(item)) {
               return reply.code(409).send({
-                error: `Item ${itemNum} changed since you viewed it; refresh before taking defaults.`,
+                error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
               });
             }
             if (exp.expectedAsk !== undefined && exp.expectedAsk.trim() !== item.ask.trim()) {
               return reply.code(409).send({
-                error: `Item ${itemNum} changed since you viewed it; refresh before taking defaults.`,
+                error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
               });
             }
             if (
@@ -3439,7 +3445,7 @@ export async function createApp(opts?: {
               (exp.expectedContext ?? '').trim() !== (item.context ?? '').trim()
             ) {
               return reply.code(409).send({
-                error: `Item ${itemNum} context changed since you viewed it; refresh before taking defaults.`,
+                error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
               });
             }
             if (
@@ -3447,7 +3453,7 @@ export async function createApp(opts?: {
               exp.expectedDefaultAction.trim() !== item.defaultAction.trim()
             ) {
               return reply.code(409).send({
-                error: `Item ${itemNum} proposed default changed since you viewed it; refresh before taking defaults.`,
+                error: `The default of question ${itemNum} changed meanwhile. Look at it again before you send.`,
               });
             }
           }
@@ -3537,7 +3543,7 @@ export async function createApp(opts?: {
           !sameRevisions(beforeDispatch) ||
           changed()
         ) {
-          return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
+          return reply.code(409).send({ error: 'This question changed or was closed meanwhile. Look at it again before you send.' });
         }
         const requestKey = clientRequestKey(ids.messageId, 'default', id);
         const named = goesByName(earlier, attempt);
@@ -3629,7 +3635,7 @@ export async function createApp(opts?: {
     }
     if (isClosed(body.status) && onlyClosesByItself(card)) return reply.code(409).send(staysOpen);
 
-    const { title } = body.status === 'done' ? contexts.dropHiddenTasks(card) : card;
+    const { title } = body.status === 'open' ? card : contexts.dropHiddenTasks(card);
     store.updateCardStatus(card.id, body.status, {
       snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
       resolutionNote: body.note ?? null,
@@ -3706,7 +3712,7 @@ export async function createApp(opts?: {
               expectedAskMessageId: state?.askMessageId,
             })) return null;
       }
-      if (body.status === 'done') {
+      if (body.status !== 'open') {
         for (const card of ids.flatMap((id) => store.getCardById(id) ?? [])) contexts.dropHiddenTasks(card);
       }
       const updated = store.batchUpdateCardStatus(ids, body.status, {
@@ -5517,8 +5523,11 @@ export async function createApp(opts?: {
     onDisconnected: (connectorId) => {
       void sync.accountChanged(connectorId);
       if (inWorkstreams(connectorId)) refreshWorkstreams(connectorId);
+      sync.announce();
     },
     onConnected: (connectorId) => {
+      // An Inbox that said that nothing is connected says so no more, before the first read is in.
+      sync.announce();
       if (!readsAtOnce) return;
       void sync.accountChanged(connectorId);
       // The account may take over from another one, whose rows must not stay in open windows.
@@ -5597,6 +5606,11 @@ export async function createApp(opts?: {
     signIns, address: ownAddress, apiToken: config.apiToken, withoutSignIn, refuse, push, store, onboarding, pages, tools: connectorRuntime, sync,
   });
   sync.toolReads = toolReads;
+  sync.unconnected = () => {
+    if (whatsapp.connected || connectorRuntime.setup.anyConnected()) return null;
+    const t3 = t3InstallState(config);
+    return t3 === 'ready' ? null : t3;
+  };
   // Linked accounts feed Needs You on each sync. Tests pass fake services; nothing else does.
   sync.linkedAccounts = createLinkedAccountsProvider(connectorRuntime, {
     ...opts?.linkedAccounts, openMessages: () => store.listComms(), now: opts?.connectors?.now,
