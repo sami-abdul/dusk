@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { apart, away, busy, machine, neighbours, NOW, thread } from '../../__tests__/made-up-work.js';
+import { apart, away, busy, machine, neighbours, NOW, pull, row, thread } from '../../__tests__/made-up-work.js';
 import type { FoundWorkstream } from '../../types.js';
 import { brought, dismissed, restored, sayOf } from './changes.js';
 import type { KeptWorkstream } from './kept.js';
@@ -135,6 +135,19 @@ describe('the list that a plan gets', () => {
     stands(now);
     // It can go on from there, too.
     stands(now.then(say('Lab orders', { group: 'globex' })));
+  });
+
+  it.each([['threads', 'repository:github.com/orbit-tools/cli', 71], ['tasks', 'linear:linearProjects:orbit-tools', 72]])('has what they opened for a client that is kept apart when the person moves a place with its %s', (_what, place, number) => {
+    const { machines: [one], board, ...rest } = apart();
+    const at = 'abc-laboratories/abc-api';
+    const life = begin(atOnce(looking({
+      ...rest, machines: [{ ...one, threads: [...one.threads, thread('cli', 'Share the flag', { by: 'agent', pulls: [[at, 71, 'Share the flag']] })] }],
+      board: [...board.filter(({ title }) => title !== 'Orbit tools'), row('linear:linearProjects', 'Orbit tools', null, [['GLO-7', 'Name the release', { pulls: [pull(at, 72, 'Name the release')] }]], 'globex')],
+    })));
+    const from = life.list.rows.find(({ one: its }) => its.places.some(({ id }) => id === place))!.one.name;
+    const now = life.then(move(place, from, 'Invoices'));
+    expect(now.list.rows.find(({ one: { name } }) => name === 'Invoices')!.share!.pulls.map(({ shown }) => `${shown.repository} ${shown.number}`)).toContain(`${at} ${number}`);
+    stands(now);
   });
 
   it('has two groups whose names differ in a number alone, when the person made one of them', () => {

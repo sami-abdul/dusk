@@ -521,18 +521,20 @@ export class Answering {
 
   /**
    * Adds the threads that were in no row, each with the place it is in and the agents that work for it. A place that the
-   * settings file names for another group stays there.
+   * settings file names for another group stays there, unless the person moved the row of the last list that had it.
    */
   private bring(thingTo: ReadonlyMap<AskedThing, Target>) {
-    const loose = (this.thingsOf.get(null) ?? []).flatMap((thing) => { const target = thingTo.get(thing); return target ? [{ ref: thing.ref, target }] : []; });
+    const loose = (this.thingsOf.get(null) ?? []).flatMap((thing) => { const target = thingTo.get(thing); return target ? [{ ref: thing.ref, was: thing.group, target }] : []; });
     if (!loose.length) return;
     const placed = new Set(this.sorted.workstreams.flatMap(({ threads }) => threads));
     const agents = Map.groupBy([...this.work.threads.values()].filter(({ ref, own, leader }) => !own && leader !== null && !placed.has(ref)), ({ leader }) => leader);
-    for (const { ref, target: { making, group } } of loose) {
+    for (const { ref, was, target: { making, group, rows } } of loose) {
+      const its = this.stood && rows.some(({ settled }) => settled.group) ? [group, was] : [group];
+      const isWithin = (id: string | null) => its.some((one) => mayHold(this.work, one, id));
       const place = this.work.places.get(this.work.threads.get(ref)!.place ?? '');
       making.threads.add(ref);
-      if (place && mayHold(this.work, group, place.id) && (place.setting === group || !this.isNamedThere(place))) making.live({ id: place.id, part: null });
-      for (const agent of agents.get(ref) ?? []) if (mayHold(this.work, group, agent.place)) making.threads.add(agent.ref);
+      if (place && isWithin(place.id) && (its.some((one) => one === place.setting) || !this.isNamedThere(place))) making.live({ id: place.id, part: null });
+      for (const agent of agents.get(ref) ?? []) if (isWithin(agent.place)) making.threads.add(agent.ref);
     }
   }
 

@@ -345,10 +345,14 @@ describe('a group', () => {
     }
   });
 
-  it('has what titles put under the name that the person gave it, beside what they put under the one from before', async () => {
+  it.each([
+    ['titles', (title: string) => thread('home', `Fabrikam: ${title}`, { made: 1 })],
+    // The look reads that before all titles.
+    ['a group in T3', (title: string) => thread('home', title, { made: 1, group: 'Fabrikam' })],
+  ])('has what comes under the name that the person gave it, beside what comes under the one from before: %s', async (_what, made) => {
     const { id } = group(await list(), 'Contoso');
     await send('PATCH', `/groups/${id}`, { name: 'Fabrikam' });
-    for (const title of ['Fabrikam: Gift cards', 'Fabrikam: Lamps']) begin('Studio', thread('home', title, { made: 1 }));
+    for (const title of ['Gift cards', 'Lamps']) begin('Studio', made(title));
     for (let i = 0; i < 2; i++) {
       const after = await look();
       expect(after.groups.map(({ name }) => name).sort()).toEqual(['Fabrikam', 'Northwind', 'Personal']);
@@ -356,7 +360,7 @@ describe('a group', () => {
       expect(store.db.prepare('SELECT found_name FROM work_groups WHERE id = ?').get(id)).toEqual({ found_name: 'Contoso' });
       await restart();
     }
-    // Without that name the titles speak of two.
+    // Without that name these are two.
     await send('PATCH', `/groups/${id}`, { name: 'Contoso' });
     const apart = await look();
     expect(['Shop', 'Gift cards'].map((name) => called(apart, name).groupId)).toEqual([id, group(apart, 'Fabrikam').id]);

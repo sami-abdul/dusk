@@ -8,7 +8,7 @@ import { groupNamed } from './named.js';
 import { areAlike, nameKey, plainKey } from './names.js';
 import { isChanged, type Settled } from './question.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
-import type { PlaceShare } from './shares.js';
+import { picks, type PlaceShare } from './shares.js';
 import { newGroupId, type StoredGroup } from './store.js';
 
 /*
@@ -62,10 +62,17 @@ class GroupIds {
     for (const { key } of this.sorted.groups.filter(({ key: one }) => !this.of.has(one)).sort((a, b) => size(b.key) - size(a.key))) this.of.set(key, newGroupId());
   }
 
-  /** The groups that this look found, each by what is best known of it. One that the person named can be there by both names. */
+  /**
+   * The groups that this look found, each by what is best known of it. One that the person named can be there by both names.
+   * Then it keeps the key that it had, whichever the look found first, or its old name would be another group at the next one.
+   */
   get found(): { id: string; key: string; name: string }[] {
     const groups = this.sorted.groups.filter(({ configured }) => !configured);
-    const best = new Map([...this.of].filter(([key]) => groups.some((one) => one.key === key)).reverse().map(([key, id]) => [id, key]));
+    const best = new Map<string, string>();
+    for (const [key, id] of this.of) {
+      if (!groups.some((one) => one.key === key)) continue;
+      if (!best.has(id) || this.stored.some((one) => one.id === id && one.key === key)) best.set(id, key);
+    }
     return groups.flatMap(({ key, name }) => { const id = this.of.get(key)!; return best.get(id) === key ? [{ id, key, name }] : []; });
   }
 
@@ -211,9 +218,14 @@ export function asSaid(sight: Sight, known: Known): Said {
   // The settings file can lack a group by now that one was in.
   const keyOf = (id: string) => sayings.get(id)?.key ?? sorted.groups[0].key;
   const isOwn = (ref: string) => Number(work.threads.get(ref)!.own);
-  /** The groups that a part is of. What the person put into one is of the group that the settings file or they say. */
-  const groupsOf = ({ group, foundIn = [], threads, places }: Part) => (group !== null ? [group, ...foundIn]
-    : [...places.map(({ id }) => id), ...threads.map((ref) => work.threads.get(ref)!.place ?? '')].flatMap((id) => work.places.get(id)?.setting ?? []));
+  /** The groups that a part is of. What the person put into one is of those that the settings file or they say, and so is a pull request that comes with it. */
+  const groupsOf = ({ group, foundIn = [], threads, places }: Part) => {
+    if (group !== null) return [group, ...foundIn];
+    const refs = new Set(threads);
+    const isTheirs = (id: string) => { const task = work.tasks.get(id)!; return places.some((place) => place.id === task.place && picks(place, task)); };
+    const pulls = [...work.pulls.values()].filter((pull) => [...pull.threads].some((ref) => refs.has(ref)) || [...pull.tasks].some(isTheirs));
+    return [...places.map(({ id }) => id), ...threads.map((ref) => work.threads.get(ref)!.place ?? ''), ...pulls.map(({ place }) => place)].flatMap((id) => work.places.get(id)?.setting ?? []);
+  };
   const rowOf = (laid: Laid): SortedWorkstream => {
     const { one, row } = laid;
     const names = [one?.given?.name, row?.name ?? one!.name, ...row?.others ?? []].filter((name) => name !== undefined);

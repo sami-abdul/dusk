@@ -160,6 +160,22 @@ describe('what the person changes in a list that a plan sorted', () => {
     await stands(picture());
   });
 
+  it('takes along over that border what works for a loose thread that the plan had put into it', async () => {
+    const life = apart();
+    const { machines: [one] } = life;
+    // Several work in that repository, so the thread is in none of their workstreams.
+    const agent = (title: string, number: number) => thread('api', title, { by: 'agent', from: 'Studio:slow', pulls: [['abc-laboratories/abc-api', number, title]] });
+    found.stop();
+    await live({ ...life, machines: [{ ...one, threads: [...one.threads, thread('api', 'Why is it so slow?', { id: 'slow', made: 3 }), agent('Measure it', 81), agent('Cut the query', 82)] }] }, (all) => (
+      but(all, [{ name: 'Intake', group: all.group('ABC'), has: [all.row('Intake'), all.thread('Why is it so slow?')] }])));
+    const inIt = () => { const { counts, places } = row('Intake'); return { counts, places: places.map((place) => place.id).sort() }; };
+    const before = inIt();
+    expect(before.counts).toMatchObject({ pullRequests: 3 });
+    found.change(id('Intake'), { groupId: 'globex' });
+    expect([row('Intake').groupId, inIt()]).toEqual(['globex', before]);
+    await stands(picture());
+  });
+
   it.each(CHANGES)('leaves the list of the plan when it is taken back: %s', async (_what, change) => {
     const before = picture();
     found.undo(change().undo!);
