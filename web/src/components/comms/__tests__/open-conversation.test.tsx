@@ -1,6 +1,6 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useArchive } from '@/components/comms/useArchive';
+import { useArchive, useDismiss } from '@/components/comms/useArchive';
 import { useAskedConversation, type AskedOptions } from '@/components/comms/useAskedConversation';
 import { useNextUp } from '@/components/comms/useNextUp';
 import { useOpenConversation } from '@/components/comms/useOpenConversation';
@@ -405,5 +405,135 @@ describe('Archive', () => {
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(toast.error).toHaveBeenCalledWith('Not archived', { description: 'A new message came in.' });
     expect(view.onArchived).not.toHaveBeenCalled();
+  });
+});
+
+describe('Dismiss', () => {
+  const answer = draft({ id: 'answer', contact: 'Dana Reyes' });
+  const dismissed = (item: CommsItem): CommsItem => ({ ...item, state: 'waiting', waitReason: 'dismissed' });
+  async function dismissing(items: CommsItem[], { tab = 'waiting_on_you' as PeopleTab, channel = 'all' as ChannelFilter } = {}) {
+    const directory = directoryOf(items);
+    const [onSnapshot, onDismissed] = [vi.fn(), vi.fn()];
+    const hits = listPeople(directory, { tab, channel, query: '', sort: 'newest' });
+    const hook = await mount(() => {
+      const { view } = useOpenConversation({ directory, items: directory.items, hits, tab, channel, selectedId: null, onSelectId: () => {}, openFirst: true });
+      return {
+        view,
+        hits,
+        dismiss: useDismiss({ view, directory, tab, group: 'all', channel, onSnapshot, onDismissed }),
+      };
+    });
+    return { ...hook, onSnapshot, onDismissed };
+  }
+
+  it('dismisses waiting messages only, leaves drafts alone, advances, and restores on Undo', async () => {
+    const afterDismiss = snapshotOf([dismissed(dana), answer, mira]);
+    const afterUndo = snapshotOf([dana, answer, mira]);
+    const confirm = vi.spyOn(api, 'confirmComms')
+      .mockResolvedValueOnce({ ok: true, snapshot: afterDismiss })
+      .mockResolvedValueOnce({ ok: true, snapshot: afterUndo });
+    const view = await dismissing([dana, answer, mira]);
+    await act(async () => view.now().dismiss.conversation!.onDismiss());
+    expect(confirm.mock.calls.map(([id, action, , opts]) => [id, action, opts])).toEqual([
+      ['dana', 'dismiss', { expectedBodyHash: sha256Hex(dana.fullText), expectedEventId: 'dana-m1', expectedLastInboundAt: ago(30) }],
+    ]);
+    expect(view.onDismissed).toHaveBeenCalledTimes(1);
+    const notice = toast.toasts()[0]!;
+    expect(notice.title).toBe('Dismissed');
+    expect(notice.description).toBe('Dana stays under All and comes back with the next message.');
+    expect(notice.action?.label).toBe('Undo');
+
+    await act(async () => void notice.action!.onAction!({} as never, {} as never));
+    expect(confirm.mock.calls[1]).toEqual([
+      'dana', 'undismiss', undefined, { expectedEventId: 'dana-m1', expectedLastInboundAt: ago(30) },
+    ]);
+    expect(view.onSnapshot).toHaveBeenLastCalledWith(afterUndo);
+  });
+
+  it('dismisses a different row without moving away from the open conversation', async () => {
+    const confirm = vi.spyOn(api, 'confirmComms').mockResolvedValue({ ok: true, snapshot: snapshotOf([dana, dismissed(mira)]) });
+    const view = await dismissing([dana, mira]);
+    const miraPerson = view.now().hits.find(({ person }) => person.name === 'Mira Holt')!.person;
+    await act(async () => view.now().dismiss.dismissPerson(miraPerson));
+    expect(confirm.mock.calls.map(([id, action]) => [id, action])).toEqual([['mira', 'dismiss']]);
+    expect(view.onDismissed).not.toHaveBeenCalled();
+  });
+
+  it('dismisses all waiting channels of a person from their row, and stops on a 409 without moving on', async () => {
+    const danaMail = chat({ id: 'dana-mail', contact: 'Dana Reyes', channel: 'Email', subject: 'Invoice', lines: [[20, 'them', 'Can you send it?']] });
+    const confirm = vi.spyOn(api, 'confirmComms')
+      .mockResolvedValueOnce({ ok: true, snapshot: snapshotOf([dismissed(dana), danaMail]) })
+      .mockRejectedValueOnce(new Error('A newer message arrived. Review the conversation first.'));
+    const view = await dismissing([dana, danaMail]);
+    await act(async () => view.now().dismiss.dismissPerson(view.now().hits[0]!.person));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(view.onDismissed).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(
+      'Only a part was dismissed',
+      expect.objectContaining({ description: 'A newer message arrived. Review the conversation first.' })
+    );
+  });
+
+  it('continues Undo across remaining channels after a 409 and offers Try again for failed items', async () => {
+    const danaMail = chat({ id: 'dana-mail', contact: 'Dana Reyes', channel: 'Email', subject: 'Invoice', lines: [[20, 'them', 'Can you send it?']] });
+    const confirm = vi.spyOn(api, 'confirmComms')
+      .mockResolvedValueOnce({ ok: true, snapshot: snapshotOf([dismissed(dana), danaMail]) })
+      .mockResolvedValueOnce({ ok: true, snapshot: snapshotOf([dismissed(dana), dismissed(danaMail)]) })
+      .mockRejectedValueOnce(new Error('A newer message arrived. Review the conversation first.'))
+      .mockResolvedValueOnce({ ok: true, snapshot: snapshotOf([dismissed(dana), danaMail]) })
+      .mockResolvedValueOnce({ ok: true, snapshot: snapshotOf([dana, danaMail]) });
+    const view = await dismissing([dana, danaMail]);
+    await act(async () => view.now().dismiss.dismissPerson(view.now().hits[0]!.person));
+    const dismissToast = toast.toasts()[0]!;
+    await act(async () => void dismissToast.action!.onAction!({} as never, {} as never));
+    // Both undismiss requests were attempted despite the first returning 409 (newest conversation first: dana-mail, then dana)
+    expect(confirm.mock.calls.slice(2, 4).map(([id, action]) => [id, action])).toEqual([
+      ['dana-mail', 'undismiss'],
+      ['dana', 'undismiss'],
+    ]);
+    const errorCall = vi.mocked(toast.error).mock.calls.at(-1)!;
+    expect(errorCall[0]).toBe('Only a part was put back');
+    const retryAction = (errorCall[1] as { action?: { label: string; onAction: (e: never, p: never) => void } }).action;
+    expect(retryAction?.label).toBe('Try again');
+    // Try again retries only the failed item, not dana
+    await act(async () => void retryAction!.onAction({} as never, {} as never));
+    expect(confirm.mock.calls.slice(4).map(([id, action]) => [id, action])).toEqual([['dana-mail', 'undismiss']]);
+  });
+
+  it('blocks a rapid second row dismiss on the next person within the cooldown window when a row leaves Waiting on you', async () => {
+    vi.useFakeTimers();
+    const confirm = vi.spyOn(api, 'confirmComms').mockResolvedValue({ ok: true, snapshot: snapshotOf([dismissed(dana), mira]) });
+    const view = await dismissing([dana, mira]);
+    const [first, second] = view.now().hits.map(({ person }) => person);
+    await act(async () => view.now().dismiss.dismissRow(first!));
+    await act(async () => view.now().dismiss.dismissRow(second!));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    await act(async () => view.now().dismiss.dismissRow(second!));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+
+  it('does not block row clicks after a failed Dismiss or under All where rows stay in place', async () => {
+    vi.useFakeTimers();
+    const confirm = vi.spyOn(api, 'confirmComms')
+      .mockRejectedValueOnce(new Error('Could not reach server'))
+      .mockResolvedValue({ ok: true, snapshot: snapshotOf([dismissed(dana), mira]) });
+    const waitingView = await dismissing([dana, mira], { tab: 'waiting_on_you' });
+    const [first, second] = waitingView.now().hits.map(({ person }) => person);
+    await act(async () => waitingView.now().dismiss.dismissRow(first!));
+    // Failed dismiss must not engage the cooldown
+    await act(async () => waitingView.now().dismiss.dismissRow(second!));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    await waitingView.unmount();
+
+    confirm.mockClear();
+    const allView = await dismissing([dana, mira], { tab: 'all' });
+    const [allFirst, allSecond] = allView.now().hits.map(({ person }) => person);
+    await act(async () => allView.now().dismiss.dismissRow(allFirst!));
+    await act(async () => allView.now().dismiss.dismissRow(allSecond!));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    await allView.unmount();
+    vi.useRealTimers();
   });
 });
