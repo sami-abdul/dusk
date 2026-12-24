@@ -541,9 +541,7 @@ describe('linked mail and chat', () => {
     const collection = await t3.collectFromT3(instance.config);
     const card = linkedItemCard({ connectorId: 'slack', externalId: 'mock', reason: 'Review', title: 'Choose a date',
       where: null, from: null, url: null, updatedAt: at }, instance.config.workspaces[0].id, at);
-    const spy = vi.spyOn(t3, 'collectFromT3').mockResolvedValue({ ...collection, t3Error: null, cards: [
-      { ...card, kind: 'decision', threadId: 'synthetic-thread', fingerprint: 't3:synthetic-thread:ask', metadata: {} },
-    ] });
+    const spy = vi.spyOn(t3, 'collectFromT3').mockResolvedValue({ ...collection, t3Error: null, cards: [] });
     const slow = Promise.withResolvers<LinkedHttpResponse>();
     const started = Promise.withResolvers<void>();
     await connect('slack');
@@ -551,13 +549,20 @@ describe('linked mail and chat', () => {
       if (url.includes('channel=D1')) { started.resolve(); return slow.promise; }
       return fakeRead(url);
     });
+    // On a stopped clock only Slack's answer ends the sync.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const pass = sync.syncNow(false);
     try {
       await started.promise;
-      const fast = await sync.syncT3Fast({ force: true });
-      expect(fast.ran).toBe(true);
+      // A sync without the accounts ends once the first one has read T3. The ask comes after that.
+      await sync.syncNow(false, { accounts: false });
+      spy.mockResolvedValue({ ...collection, t3Error: null, cards: [
+        { ...card, kind: 'decision', threadId: 'synthetic-thread', fingerprint: 't3:synthetic-thread:ask', metadata: {} },
+      ] });
+      expect((await sync.syncT3Fast({ force: true })).ran).toBe(true);
       expect(store.getCardByFingerprint('t3:synthetic-thread:ask')?.status).toBe('open');
     } finally {
+      vi.useRealTimers();
       slow.resolve(fakeRead('conversations.history?channel=D1'));
       await pass;
       spy.mockRestore();

@@ -25,6 +25,7 @@ import {
 import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
+import { setPersonTimeZone } from '../person-time.js';
 import { cardResolutions } from '../services/card-dedup.js';
 import { proposedDefaultAction, requiresExplicitAnswer } from '../services/decision-policy.js';
 import { extractDecisionProgress, hashDecisionItem, legacyHashDecisionItem, validateAndComposeDecisions } from '../services/decisions.js';
@@ -2881,6 +2882,7 @@ describe('PR #12 Round 4 Lane 2 fixes', () => {
 
   describe('R4-5. Fulfillment-deadline extraction (Peer QA answer-time)', () => {
     const thursday = '2026-12-17T05:00:00.000Z';
+    beforeEach(() => setPersonTimeZone('Asia/Karachi'));
 
     it('prefers explicit immediate decision deadlines as Now over future default/event execution times', () => {
       // 1. Ask says "I need your decision now." while Default says "Publish the report tomorrow at 17:00 PKT."
@@ -3816,6 +3818,7 @@ if (args[0] === 'sql') {
 
     it('does not invent a 23:59 PKT deadline for past-tense "today" phrases while keeping real today deadlines', () => {
       const anchor = '2026-12-20T05:00:00.000Z';
+      setPersonTimeZone('Asia/Karachi');
       for (const pastTense of [
         'Approve the release we shipped today.',
         'Review the PR merged today.',

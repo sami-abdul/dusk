@@ -33,7 +33,11 @@ export const NEEDS = (ask: string) => `Ready for you.\n\nNEEDS YOU\nNeeds operat
 export const DONE = 'All set.\n\nDONE\nNeeds operator: none\nDefault: none';
 export const FAILED = (ask: string) => `It stopped.\n\nFAILED\nNeeds operator: ${ask}\nDefault: none`;
 
-export type Said = { id: string; role: 'user' | 'assistant'; text: string; createdBy: string; createdAt: string; updatedAt: string; streaming: boolean };
+export type Said = {
+  id: string; role: 'user' | 'assistant'; text: string; createdBy: string; createdAt: string; updatedAt: string; streaming: boolean;
+  /** The run it belongs to. Left out, as by an older T3, the message names none. */
+  runId?: string;
+};
 export const said = (id: string, role: Said['role'], text: string, minute: number): Said => ({
   id, role, text, createdBy: role === 'user' ? 'user' : 'agent', createdAt: at(minute), updatedAt: at(minute), streaming: false,
 });
