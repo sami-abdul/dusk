@@ -454,7 +454,7 @@ export async function dusk(t3: Machine | null, dbPath = database(), config: Part
     return Object.fromEntries(cards.sort((a, b) => waits(a) - waits(b)).map((card) => [card.threadTitle, card]));
   };
   const feed = async () => (await app.inject('/api/environments/feed')).json() as {
-    cards: InboxCard[]; threads: { threadId: string; title: string; status: string }[]; environments: { status: string }[];
+    cards: InboxCard[]; threads: { threadId: string; title: string; status: string; stale: boolean }[]; environments: { status: string }[];
     providers: { instanceId: string }[] };
   const threads = async () => (await feed()).threads.map((t) => t.threadId).sort();
   const cards = async () => (await feed()).cards.map((c) => c.id.split('/')[1]).sort();
@@ -463,8 +463,12 @@ export async function dusk(t3: Machine | null, dbPath = database(), config: Part
     'SELECT native_thread_id AS thread, ask_id AS ask, status, resolution_note AS note FROM environment_asks ORDER BY ask_id'
   ).all() as { thread: string; ask: string; status: string; note: string | null }[])
     .map((row) => [row.thread + '/' + row.ask, row.note ?? row.status]));
-  /** Waits until Dusk shows this thread title: everything T3 sent before it has then been applied. */
-  const shows = (title: string) => vi.waitFor(async () => expect((await feed()).threads.map((t) => t.title)).toContain(title), { timeout: 5000 });
+  /**
+   * Waits until Dusk shows this thread title and its machine is connected: everything T3 sent before it has then been
+   * applied, and T3 takes what Dusk asks. The list comes first, and on a slow computer the connection takes a while longer.
+   */
+  const shows = (title: string) => vi.waitFor(async () =>
+    expect((await feed()).threads.filter((t) => !t.stale).map((t) => t.title)).toContain(title), { timeout: 5000 });
   /** Answers the ask a thread's card shows, as the page does. Returns the HTTP status and any refusal. */
   const answer = async (threadId: string, message: string) => {
     const card = (await feed()).cards.find((c) => linkedSource(c)?.threadId === threadId)!;
