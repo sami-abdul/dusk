@@ -22,5 +22,5 @@
 
 ## 5. Checks
 
-- [ ] 5.1 Tests that fail without each part
-- [ ] 5.2 Pictures before and after at 1440x900, 1100x760 and on a phone, light and dark
+- [x] 5.1 Tests that fail without each part
+- [x] 5.2 Pictures before and after at 1440x900, 1100x760 and on a phone, light and dark

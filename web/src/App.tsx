@@ -88,7 +88,7 @@ import {
 import { HealthStrip } from '@/components/health/HealthStrip';
 import { allWorkspacesLabel, areAllContextsHidden } from '@/lib/contexts-api';
 import { lazyPart, loadAhead } from '@/lib/chunk-recovery';
-import { openThread, T3State } from '@/lib/open-in-t3';
+import { follow, openThread, T3State } from '@/lib/open-in-t3';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { NoAnswerError } from '@/lib/reach';
@@ -824,8 +824,7 @@ export function App() {
         const why = place ? `It is in ${place}.` : 'It has no link to T3, and none of the cards listed here is from it.';
         return void toast.error('This thread cannot be opened from here', { description: why });
       }
-      if (link.target) window.open(link.href, link.target, 'noopener,noreferrer');
-      else window.location.assign(link.href);
+      follow(link);
       toast('Opening in T3', { description: `“${ws.title}”` });
     },
     [snapshot, handleJumpToCard]
@@ -1399,7 +1398,7 @@ export function App() {
             )}
             {(newWorkstreamEverOpened || newWorkstreamOpen) && (
               <ChunkErrorBoundary
-                label="New Workstream dialog"
+                label="the new thread window"
                 inline
                 resetKey={String(newWorkstreamOpen)}
                 onDismiss={() => {
@@ -1412,7 +1411,7 @@ export function App() {
                     newWorkstreamOpen ? (
                       <ViewSkeleton
                         view="modal"
-                        label="New Workstream"
+                        label="Start a new thread"
                         onCancel={() => {
                           setNewWorkstreamOpen(false);
                           setNewWorkstreamEverOpened(false);

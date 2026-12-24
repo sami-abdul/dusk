@@ -1,10 +1,12 @@
 import crypto from 'node:crypto';
 import { T3_ASKS } from './t3-host/adapter.js';
 import { REWORDED } from './t3-host/asks.js';
-import { whyClosed } from './t3-host/linked-cards.js';
+import { scoped, whyClosed } from './t3-host/linked-cards.js';
 import { closedByThread, linkedSource, type LinkedSource } from './t3-host/linked-source.js';
-import { replyIds, type ReplyIds } from './t3-host/reply-ids.js';
-import { HostError, textHash, UnknownOutcome } from './t3-host/types.js';
+import { refusalOf, type NewThread } from './t3-host/new-thread.js';
+import type { T3ProviderLimits } from './t3-host/provider-limits.js';
+import { replyIds, startIds, type ReplyIds } from './t3-host/reply-ids.js';
+import { HostError, textHash, threadId as t3Id, UnknownOutcome } from './t3-host/types.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
 import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -23,6 +25,7 @@ import {
   cardReplyRequestSchema,
   cardStatusRequestSchema,
   commsActionRequestSchema,
+  environmentIdSchema,
   LATER_ACTIVITY_CODE,
   takeDefaultRequestSchema,
   type CardExpectations,
@@ -35,7 +38,6 @@ import { ZodError, z } from 'zod';
 import {
   configureT3Thread,
   dispatchToT3Thread,
-  isValidGitRef,
   isValidProjectId,
   isValidProviderOrModel,
   isValidT3Options,
@@ -99,7 +101,7 @@ import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from
 import { readableText } from './long-texts.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
 import { tidyingProblem } from './services/automation-llm.js';
-import { listTidyingPlans, MaintenancePlanner } from './services/maintenance-plans.js';
+import { listTidyingPlans, MaintenancePlanner, roomsIn } from './services/maintenance-plans.js';
 import {
   extractDecisionProgress,
   extractValidAnsweredDecisions,
@@ -128,9 +130,11 @@ import { OwnDevices, type LetInAs } from './own-devices.js';
 import { draftNote, namesItsAsk, needsReplyContext, withReplyContext } from './services/reply-context.js';
 import { ruleMatchesCard, ruleTargets } from './services/preferences.js';
 import {
+  machineCatalog,
   ProviderCatalogService,
   t3SettingsUnread,
   type ProviderCatalogEntry,
+  validateOptionsAgainstCatalog,
 } from './services/provider-catalog.js';
 import { readEnvValue, readTrackerFileKey } from './collectors/tracker-credentials.js';
 import {
@@ -158,7 +162,7 @@ import {
 import { createReplyDelivery } from './linked-accounts/reply.js';
 import { DATA_DIR, forgetRunning, localUrl, noteRunning, startParent, StartProblem } from './start-checks.js';
 import { SyncEngine } from './sync.js';
-import type { AboutResponse } from '@dusk/shared';
+import { isGitName, type AboutResponse } from '@dusk/shared';
 import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, WorkstreamSource,
 } from './types.js';
@@ -1491,17 +1495,18 @@ export async function createApp(opts?: {
   const unpersistedSuccesses = new Set<string>();
   function reserveRequest(
     key: string | null,
-    { retryUncertain, retryInterrupted, retryReceipts }: {
+    { retryUncertain, retryInterrupted, retryReceipts, repeatable }: {
       retryUncertain?: boolean;
       retryInterrupted?: boolean;
       retryReceipts?: readonly string[];
+      repeatable?: boolean;
     } = {}
   ): boolean {
     try {
       if (!key) return true;
       if (unpersistedSuccesses.has(key)) return false;
       if (!retryReceipts) {
-        return store.reserveClientRequest(key, retryUncertain ? 'uncertain' : retryInterrupted ? 'interrupted' : undefined);
+        return store.reserveClientRequest(key, repeatable ? 'repeatable' : retryUncertain ? 'uncertain' : retryInterrupted ? 'interrupted' : undefined);
       }
       // A draft can share receipts across views. Replace a reservation only
       // for this uncertain client ID and draft version, without a gap on disk.
@@ -1523,6 +1528,15 @@ export async function createApp(opts?: {
   function wentOut(key: string | null): boolean {
     try {
       return key !== null && (unpersistedSuccesses.has(key) || store.isClientRequestConfirmed(key));
+    } catch {
+      throw new ClientRequestStorageError();
+    }
+  }
+
+  /** Whether this very request was sent before, however that ended. One that surely reached nobody leaves no note. */
+  function isNoted(key: string | null): boolean {
+    try {
+      return key !== null && store.hasClientRequest(key);
     } catch {
       throw new ClientRequestStorageError();
     }
@@ -3840,8 +3854,23 @@ export async function createApp(opts?: {
 
   // ---- Thread Start, Inspect, Configure (Subscription/Model switch) & Lane ----
 
-  app.get('/api/providers/catalog', async (_req, reply) => {
+  /** The machine a list of plans is asked for, or null for this computer as its files and its `t3` command describe it. */
+  function planMachine(query: unknown) {
+    const { environment } = z.object({ environment: environmentIdSchema.optional() }).parse(query);
+    if (!environment) return null;
+    const machine = environments.machinePlans(environment);
+    if (!machine) throw Object.assign(new Error('That machine is no longer in Connections.'), { statusCode: 404 });
+    return { ...machine, environment };
+  }
+
+  /** The plans of a machine as the page lists them. What this computer's T3 is set to show of its own counts there too, wherever the list came from. */
+  const plansOn = (environmentId: string, plans: readonly T3ProviderLimits[]) =>
+    environmentId === config.t3EnvironmentId ? catalogService.fromT3(store, plans) : machineCatalog(plans);
+
+  app.get('/api/providers/catalog', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
+    const machine = planMachine(req.query);
+    if (machine) return { ok: true, providers: plansOn(machine.environment, machine.plans) };
     const { providers, changed } = await catalogService.getCatalog(store);
     if (changed) {
       broadcastCatalog(providers);
@@ -3850,17 +3879,95 @@ export async function createApp(opts?: {
   });
 
   // How much is left in each plan now, for the list where a person picks one.
-  app.get('/api/providers/room', async (_req, reply) => {
+  app.get('/api/providers/room', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
+    const machine = planMachine(req.query);
+    // Nobody knows how much is left while the machine is away.
+    if (machine) return { rooms: machine.now ? roomsIn(machine.plans, Date.now()) : {} };
     return { rooms: await maintenancePlanner.rooms() };
   });
+
+  type StartAnswer = { code: number; answer: object };
+  /** The starts that are on their way over a connection. A page that asks for one again, such as after a reload, waits for the same answer. */
+  const startsUnderWay = new Map<string, Promise<StartAnswer>>();
+
+  /** What one press of "Start thread" is called over a connection, and where its outcome is noted. */
+  function overConnection(environmentId: string, press: string, { projectId, message }: Pick<NewThread, 'projectId' | 'message'>) {
+    const ids = startIds(environmentId, projectId, press, message);
+    return { ids, key: clientRequestKey(ids.commandId, 'machine-start') };
+  }
+
+  const startedOn = (environmentId: string, threadId: string): StartAnswer => ({ code: 200, answer: {
+    ok: true, threadId, threadLink: `t3-thread://v2/${environmentId}/${threadId}`, snapshot: sync.emitSnapshot(),
+  } });
+
+  /**
+   * What is known of a press that went over the connection to this computer's T3 before. The `t3` command knows no IDs
+   * and would make a second thread of it, so it runs only when this is null. `looked` says that the person has looked in
+   * T3, and the thread is not there.
+   */
+  async function earlierStart(press: string, asked: Pick<NewThread, 'projectId' | 'message'>, looked: boolean): Promise<StartAnswer | null> {
+    const { ids, key } = overConnection(config.t3EnvironmentId, press, asked);
+    const running = startsUnderWay.get(ids.commandId);
+    if (running) return running;
+    if (wentOut(key)) return startedOn(config.t3EnvironmentId, ids.threadId);
+    if (looked || !isNoted(key)) return null;
+    return { code: 409, answer: { error: 'An earlier try may have started it already.', mayHaveArrived: true } satisfies ReplyFailure };
+  }
+
+  /**
+   * Starts a thread on a paired machine, over its connection alone. The IDs are made from the press, so a further
+   * try is the same start to T3, which never makes a second thread of it.
+   */
+  function startOnMachine(environmentId: string, press: string, asked: NewThread): Promise<StartAnswer> {
+    const { ids, key } = overConnection(environmentId, press, asked);
+    const failed = (error: string, code: number, unclear: boolean): StartAnswer => ({ code, answer: {
+      error, ...(code === 503 && { repeat: true }), ...(unclear ? { mayHaveArrived: true } : { dispatchFailedBeforeDelivery: true }),
+    } satisfies ReplyFailure & { dispatchFailedBeforeDelivery?: boolean } });
+
+    async function start(): Promise<StartAnswer> {
+      if (wentOut(key)) return startedOn(environmentId, ids.threadId);
+      const first = reserveRequest(key);
+      // Nothing of this process is on its way for it. T3 takes a command once, whoever sent it before.
+      if (!first) reserveRequest(key, { repeatable: true });
+      const { provider, model, options } = asked.plan ?? {};
+      try {
+        const { threadId, project, machine } = await environments.startThread(environmentId, asked, ids,
+          (plans) => validateOptionsAgainstCatalog(plansOn(environmentId, plans), provider, model, options).ok);
+        recordOutcome(key, 'confirmed');
+        try {
+          store.recordAudit({
+            action: 'start_workstream', targetType: 'thread', targetId: scoped(environmentId, threadId),
+            summary: `Started a thread in ${project} on ${machine}${asked.title ? `: ${asked.title}` : ''}`, detail: asked.message.slice(0, 240),
+          });
+        } catch (err) {
+          console.warn('[threads/start] recordAudit failed after start:', err);
+        }
+        return startedOn(environmentId, threadId);
+      } catch (error) {
+        if (!(error instanceof HostError)) {
+          recordFailedAttempt(key, first);
+          throw error;
+        }
+        // T3 answers a start it has made with the thread. So its refusal says of an earlier try too that it made none.
+        const unclear = error instanceof UnknownOutcome || (!first && error.status !== 502);
+        recordFailedAttempt(key, !unclear);
+        return failed(error.message, error.status, unclear);
+      }
+    }
+
+    const running = startsUnderWay.get(ids.commandId) ?? start().finally(() => startsUnderWay.delete(ids.commandId));
+    startsUnderWay.set(ids.commandId, running);
+    return running;
+  }
 
   app.post('/api/threads/start', async (req, reply) => {
     const emptyToUndefined = (v: unknown) =>
       typeof v === 'string' && v.trim() === '' ? undefined : v;
     const body = z
       .object({
-        projectId: z.string().refine(isValidProjectId, 'Invalid project identifier'),
+        environmentId: environmentIdSchema.optional(),
+        projectId: z.string().refine((id) => t3Id.safeParse(id).success, 'Invalid project identifier'),
         message: z.string().trim().min(1).max(12000),
         title: z.preprocess(emptyToUndefined, z.string().trim().max(160).optional()),
         provider: z.preprocess(
@@ -3874,11 +3981,11 @@ export async function createApp(opts?: {
         options: modelOptions,
         worktree: z.preprocess(
           emptyToUndefined,
-          z.string().trim().refine(isValidGitRef, 'Invalid worktree base ref').optional()
+          z.string().trim().refine(isGitName, 'Invalid worktree base ref').optional()
         ),
         branch: z.preprocess(
           emptyToUndefined,
-          z.string().trim().refine(isValidGitRef, 'Invalid branch name').optional()
+          z.string().trim().refine(isGitName, 'Invalid branch name').optional()
         ),
         clientRequestId: z.preprocess(
           emptyToUndefined,
@@ -3887,6 +3994,13 @@ export async function createApp(opts?: {
         confirmNotDelivered: z.boolean().optional().default(false),
       })
       .superRefine((val, ctx) => {
+        if (!val.environmentId && !isValidProjectId(val.projectId)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['projectId'],
+            message: 'Invalid project identifier',
+          });
+        }
         if (Boolean(val.provider) !== Boolean(val.model)) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
@@ -3911,6 +4025,25 @@ export async function createApp(opts?: {
       })
       .parse(req.body);
 
+    if (body.title && isExcludedThreadTitle(config, body.title)) {
+      return reply.code(403).send({ error: `${BRAND.name} is set to leave out threads with this title. Pick another one.`, dispatchFailedBeforeDelivery: true });
+    }
+    if (body.environmentId) {
+      const { environmentId, projectId, message, title, provider, model, options, worktree, branch } = body;
+      try {
+        store.assertWritable();
+      } catch {
+        throw new ClientRequestStorageError();
+      }
+      const { code, answer } = await startOnMachine(environmentId, body.clientRequestId ?? crypto.randomUUID(), {
+        projectId, message, title, worktree, branch, ...(provider && model ? { plan: { provider, model, options } } : {}),
+      });
+      return reply.code(code).send(answer);
+    }
+
+    const earlier = body.clientRequestId ? await earlierStart(body.clientRequestId, body, body.confirmNotDelivered) : null;
+    if (earlier) return reply.code(earlier.code).send(earlier.answer);
+
     const project = await lookupActiveT3Project(config, body.projectId);
     if (!project) {
       return reply.code(503).send({
@@ -3918,14 +4051,8 @@ export async function createApp(opts?: {
         dispatchFailedBeforeDelivery: true,
       });
     }
-    if (project.excluded) {
-      return reply.code(403).send({ error: 'Project is excluded by policy' });
-    }
-    if (!project.exists) {
-      return reply.code(404).send({ error: 'Active T3 project not found' });
-    }
-    if (body.title && isExcludedThreadTitle(config, body.title)) {
-      return reply.code(403).send({ error: 'Thread title is excluded by policy' });
+    if (project.excluded || !project.exists) {
+      return reply.code(project.excluded ? 403 : 404).send({ error: 'T3 no longer has that project. Pick another one.', dispatchFailedBeforeDelivery: true });
     }
     const startOptsCheck = await catalogService.validateOptions(
       store,
@@ -3952,7 +4079,7 @@ export async function createApp(opts?: {
       if (inFlightThreadStartRequests.has(startRequestKey) ||
           !reserveRequest(startRequestKey, { retryUncertain: body.confirmNotDelivered })) {
         return reply.code(409).send({
-          error: 'This workstream launch was already submitted. Check T3 before retrying.',
+          error: 'This start went out already.',
         });
       }
       inFlightThreadStartRequests.add(startRequestKey);
@@ -3974,13 +4101,14 @@ export async function createApp(opts?: {
       if (startRequestKey) inFlightThreadStartRequests.delete(startRequestKey);
     }
     if (!res.ok || !res.threadId) {
-      const preDelivery = res.failedBeforeDelivery === true && !res.timedOut &&
+      const refusal = refusalOf(res.stderr, body, project.title ?? 'that project');
+      const preDelivery = (res.failedBeforeDelivery === true || refusal !== null) && !res.timedOut &&
         !res.threadId && !extractDispatchedMessageId(res.stdout) && !parseStartedThreadOutput(res.stdout).threadId;
       recordFailedAttempt(startRequestKey, preDelivery);
       return reply
         .code(res.timedOut ? 504 : 502)
         .send({
-          error: res.stderr || 'Failed to start T3 thread',
+          error: refusal ?? (res.stderr || 'T3 did not say which thread it started.'),
           ...(preDelivery ? { dispatchFailedBeforeDelivery: true } : {}),
         });
     }
@@ -3993,7 +4121,7 @@ export async function createApp(opts?: {
         action: 'start_workstream',
         targetType: 'thread',
         targetId: res.threadId ?? body.projectId,
-        summary: `Started workstream in ${project.title ?? body.projectId}${body.title ? `: ${body.title}` : ''}`,
+        summary: `Started a thread in ${project.title ?? body.projectId}${body.title ? `: ${body.title}` : ''}`,
         detail: body.message.slice(0, 240),
       });
     } catch (err) {
