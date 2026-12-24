@@ -368,6 +368,17 @@ describe('an earlier session the company did not say it ended', () => {
     expect(await leftover(browser, 'jira')).toBeUndefined();
   });
 
+  it.each(['a key', 'another person'])('Plane has no way to end one, so after %s took its place the row says where a copy may be', async (way) => {
+    await start();
+    const browser = new Browser(dusk);
+    await browser.signIn('plane');
+    dusk.companies.plane.me = ROBIN;
+    await (way === 'a key' ? browser.useKey('plane') : browser.signIn('plane'));
+    expect(await leftover(browser, 'plane')).toBe(
+      'Dusk deleted your earlier sign-in. Plane offers no way to end it there too. If you updated Dusk while you were signed in, its backups folder still holds a copy. Delete that copy to be sure.'
+    );
+  });
+
   it('says nothing when the company ended it, and nothing any more once the tool is disconnected', async () => {
     await start();
     const browser = new Browser(dusk);
