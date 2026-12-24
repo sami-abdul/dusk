@@ -40,7 +40,7 @@ function joined(row: FoundWorkstream, gone: FoundWorkstream): FoundWorkstream {
   return {
     ...row, standing, status, next,
     pinned: row.pinned || gone.pinned,
-    waitsOn: [...new Set([...row.waitsOn, ...gone.waitsOn])],
+    waitsOn: standing === 'waiting' ? [...new Set([...row.waitsOn, ...gone.waitsOn])] : [],
     asks: row.asks + gone.asks,
     askCards: [...row.askCards, ...gone.askCards],
     counts: {
@@ -100,6 +100,8 @@ export interface WorkChange {
   refused: string | null;
   /** Drawn together with the server's list. */
   arrived?: (changed: WorkstreamsChanged) => void;
+  /** The person takes it back, and the server has yet to answer that. */
+  undoing?: () => void;
   /** Goes back to where the person was, once it was refused or taken back. */
   undone?: () => void;
   /** Takes it back once a newer change has ended the server's own way to do that. */
@@ -215,6 +217,9 @@ export const restoreWork = ({ id, name }: DismissedWorkstream, hiddenIn?: string
 export const hideGroup = ({ id, name }: WorkGroup, hidden: boolean): WorkChange => ({
   send: () => changeWorkGroup(id, { hidden }),
   edit: withGroup(id, { hidden }),
-  said: hidden ? { title: `${name} is hidden`, description: 'The work in it goes on.' } : { title: `${name} shows again` },
+  // The other screens leave a hidden group out as well
+  said: hidden
+    ? { title: `${name} is hidden`, description: 'So are its cards and conversations. The work in it goes on.' }
+    : { title: `${name} shows again` },
   refused: `${name} could not be ${hidden ? 'hidden' : 'shown'}`,
 });

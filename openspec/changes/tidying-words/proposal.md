@@ -4,7 +4,7 @@ Setup and Settings no longer offer tidying without a plan. The notes and cards a
 
 ## What Changes
 
-- While no plan is picked, Settings and the Needs You card say one sentence: "Tidying waits for you to pick a plan. Nothing is sent to a model until you do."
+- While no plan is picked, Settings and the Needs You card say one sentence: "Tidying waits for you to pick a plan. It sends nothing until you do."
 - While no plan can serve, Settings says "None of your plans can tidy right now", and the Needs You card gives the reason for each plan.
 - A run whose plan is no longer picked says that nothing more was sent to a model.
 - A run that failed says why in plain words. "The automation provider failed or timed out" becomes "The plan gave no answer in time, or its program stopped with an error". When nothing could be started it says "Tidying could not start this plan. Check it in T3, or pick another plan."

@@ -1,4 +1,5 @@
-import type { InboxCard } from './types';
+import { capital } from '@/lib/comms-words';
+import type { InboxCard } from '@/lib/types';
 
 /** Why a card closed, by the note the server keeps of it, in a person's words. */
 const REASONS: Record<string, string> = {
@@ -6,6 +7,11 @@ const REASONS: Record<string, string> = {
   answered_in_t3: 'answered in T3',
   superseded_in_t3: 'the agent went on',
   behind_another_ask: 'the thread waits for something else first',
+  saved_in_t3: 'saved in T3',
+  declined_in_t3: 'declined in T3',
+  connected_in_t3: 'connected in T3',
+  not_connected_in_t3: 'T3 could not connect the machine',
+  t3_request_withdrawn: 'T3 stopped asking before it got an answer',
   t3_request_completed: 'no longer asked in T3',
   t3_request_cancelled: 'the agent was stopped before it got an answer',
   t3_request_canceled: 'the agent was stopped before it got an answer',
@@ -22,17 +28,30 @@ const REASONS: Record<string, string> = {
   settled_in_t3: 'its thread left the list in T3',
   machine_removed: 'its machine was taken out of Connections',
   suppressed_by_rule: 'one of your rules hides it',
+  operator_confirmed: 'you said that it is done',
+  confirmed_sent_in_comms: 'you said that it was sent',
+  comms_closed: 'closed in Comms',
+  draft_archived_in_comms: 'archived in Comms',
+  all_decisions_answered: 'every decision on it is answered',
+  non_user_thread_filtered: 'an agent started its thread, not you',
+  no_operator_action_needed: 'it needed nothing from you',
+  pr_merged: 'its pull request was merged',
+  pr_closed: 'its pull request was closed',
+  cleared_at_source: 'settled where it came from',
+  all_due_items_cleared: 'nothing on it is due any more',
   superseded_duplicate: 'another card has the same',
   capped_by_per_thread_limit: 'newer cards of its thread took its place',
 };
 /** Ends that nobody here or in T3 brought about with an answer, so "Done" would be untrue. */
-const BY_ITSELF = /^(?:t3_request_|superseded_in_t3$|behind_another_ask$|run_recovered$|archived_or_deleted$|settled_in_t3$|machine_removed$|superseded_duplicate$|capped_by_per_thread_limit$)/;
+const BY_ITSELF = /^(?:t3_request_|not_connected_in_t3$|superseded_in_t3$|behind_another_ask$|run_recovered$|archived_or_deleted$|settled_in_t3$|machine_removed$|superseded_duplicate$|capped_by_per_thread_limit$|non_user_thread_filtered$|no_operator_action_needed$)/;
 
 /** What a closed card says it is: "Done" for what a person did or answered, "Closed" for what ended without them. */
 export const doneLabel = (note: string | null): 'Done' | 'Closed' => (note && BY_ITSELF.test(note) ? 'Closed' : 'Done');
 
 /** Notes of a button a person pressed, which "Done" or "Hidden" says already. */
 const OWN_DOING = ['marked_done_in_inbox', 'batch_done_in_inbox', 'hidden_by_operator', 'batch_hidden_in_inbox'];
+/** A note of the server's own. Any other is what the person answered. */
+const isCode = (note: string) => /^[a-z0-9]+(_[a-z0-9]+)+$/.test(note);
 
 /** Whether what an alert was about is over, so that nothing is left to press on it. */
 export const isOver = ({ resolutionNote }: Pick<InboxCard, 'resolutionNote'>) =>
@@ -41,5 +60,32 @@ export const isOver = ({ resolutionNote }: Pick<InboxCard, 'resolutionNote'>) =>
 /** What to say after "Done" or "Hidden", or null when there is nothing to add. What a person answered stays as they wrote it. */
 export function closedReason(note: string | null): string | null {
   if (!note || OWN_DOING.includes(note)) return null;
-  return REASONS[note] ?? (/^[a-z0-9]+(_[a-z0-9]+)+$/.test(note) ? note.replaceAll('_', ' ') : note);
+  // An answer can be any word, also one that every object has, such as "constructor".
+  const said = Object.hasOwn(REASONS, note) ? REASONS[note] : (note.startsWith('t3_request_') ? REASONS.t3_request_completed : undefined);
+  return said ?? (isCode(note) ? note.replaceAll('_', ' ') : note);
 }
+
+/** What a person wrote, without what the app sends the agent around it: the lane before it, and the paths of the files after it. */
+const ownWords = (note: string) => note.replace(/^(?:min|max) lane\n\n/, '').replace(/(?:^|\n\n)Attached files:\n[\s\S]*$/, '');
+
+/** How a card came to be in Closed, in a few words for its row. Null after a plain Done, as most of them are. */
+export function howClosed({ status, resolutionNote: note }: Pick<InboxCard, 'status' | 'resolutionNote'>): string | null {
+  if (status === 'hidden') return note === 'suppressed_by_rule' ? 'Hidden by a rule' : 'Hidden';
+  const reason = closedReason(note);
+  if (!note || !reason) return null;
+  if (isCode(note) || note.startsWith('default: ')) return capital(reason);
+  // The app's own words, after a person slid to say that they sent a draft.
+  if (note === 'Confirmed sent.') return capital(REASONS.confirmed_sent_in_comms);
+  const words = ownWords(note);
+  return words ? `“${words}”` : capital(REASONS.answered_in_dusk);
+}
+
+/** When a card was closed. One that a rule hid as it came in has no such time, and any change of a rule writes to it again. */
+export const closedAt = (card: Pick<InboxCard, 'status' | 'resolvedAt' | 'updatedAt' | 'askCreatedAt'>): string =>
+  card.resolvedAt ?? (card.status === 'hidden' ? card.askCreatedAt : card.updatedAt);
+
+/** The order of Closed: the card that was closed last is first. */
+export const byClosing = (a: InboxCard, b: InboxCard) => closedAt(b).localeCompare(closedAt(a));
+
+/** The order of Later: the card that comes back first is first, and one without a time is last. */
+export const byReturn = (a: InboxCard, b: InboxCard) => (a.snoozedUntil ?? '9').localeCompare(b.snoozedUntil ?? '9');

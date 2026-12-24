@@ -37,6 +37,11 @@ export const trackerIssueSchema = z.object({
   updatedAt: z.string().nullable(),
   dueDate: z.string().nullable(),
   pullRequests: z.array(trackerPullRequestSchema),
+  parent: z.string().nullish(),
+  milestone: z.object({ id: z.string(), name: z.string() }).nullish(),
+  createdAt: z.string().nullish(),
+  startedAt: z.string().nullish(),
+  doneAt: z.string().nullish(),
 }) satisfies z.ZodType<TrackerIssue>;
 
 export const trackerWorkstreamSchema = z.object({
