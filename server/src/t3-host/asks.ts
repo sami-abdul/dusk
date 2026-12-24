@@ -596,6 +596,8 @@ export interface MessageMark {
   text: string | null;
   /** The drafts in all of its words, when the rules read only a part of them. */
   drafts?: readonly DraftBlock[];
+  /** A card may come from it, or close by it. Most of what an agent writes only tells how it gets on. */
+  forCards: boolean;
   /** The run that wrote it, when T3 says. */
   runId: string | null;
 }
@@ -621,6 +623,9 @@ export interface Aside {
   /** When T3 wrote it, or null while T3 has not shown it. */
   at: number | null;
 }
+
+/** What the history reader looks for in an agent's message: a closing block, a draft, and an answer to one ask of several. */
+const FOR_CARDS = /NEEDS YOU|RUNNING|FAILED|DONE|Draft for|\[Re: /;
 
 export const MAX_MARKS = 200;
 export const time = (value: string | null | undefined) => {
@@ -669,7 +674,7 @@ export function markOf(message: Message): MessageMark {
     human, agent: message.role === 'assistant', streaming: Boolean(message.streaming), closing, draft,
     text: closing ? message.text : draft || message.role === 'user' ? read.text : null,
     ...(draft && read.drafts ? { drafts: read.drafts } : {}),
-    runId: message.runId ?? null,
+    forCards: message.role !== 'assistant' || (finished && FOR_CARDS.test(message.text)), runId: message.runId ?? null,
   };
 }
 

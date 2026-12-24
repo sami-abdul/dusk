@@ -173,6 +173,11 @@ export interface Workstream {
   lastActivityAt: string;
 }
 
+/** The state of a thread in words. */
+export const THREAD_STATES: Readonly<Record<Workstream['status'], string>> = {
+  needs_you: 'Needs you', running: 'Running', waiting_others: 'Waiting on others', failed: 'Failed', idle: 'Quiet',
+};
+
 export interface CommsMessage {
   id: string;
   sender: string;
