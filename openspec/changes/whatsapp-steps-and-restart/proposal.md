@@ -15,9 +15,9 @@ Two faults sit behind the same screen. While macOS shows its own question about 
 
 **WhatsApp (second pull request)**
 
-- One numbered card per step, with one action and its button, and the current step marked. The program carries the name macOS lists, with a drawing of its row. The steps fit the version of macOS.
+- One numbered list of steps. The current step is an open card with one action and its button, and the others are one line each. The program carries the name macOS lists, with a drawing of its row. The steps fit the version of macOS.
 - No restart step. Dusk looks every few seconds while the panel is open and when the person comes back to the window, and moves on by itself. "Restart Dusk" shows only when the person has switched the permission on and reading still fails.
-- Every other state says what is wrong and has one next step: not installed, never opened, no chats, busy, a newer format, permission taken away, and macOS asking.
+- Every other state says what is wrong and has one next step: not installed, not signed in to, no chats, busy, a newer format, permission taken away, and macOS asking.
 - The chat list has select all, search, select all in a search and clear, keeps unsaved picks, and stays quick with thousands of chats.
 
 ## Capabilities
@@ -30,6 +30,8 @@ Two faults sit behind the same screen. While macOS shows its own question about 
 
 ## Impact
 
-- `packages/shared/src/restart.ts`, `server/src/restart.ts`, `server/src/index.ts`, `server/src/onboarding/routes.ts`, `scripts/keep-running.sh`, `web/src/components/restart/`, `web/src/components/onboarding/useOnboardingController.ts`.
-- `packages/shared/src/whatsapp.ts`, `server/src/adapters/whatsapp-mac.ts`, `server/src/adapters/macos.ts`, `server/src/whatsapp/`, `server/src/sync.ts`, `web/src/components/whatsapp/`.
+- `packages/shared/src/restart.ts`, `server/src/restart.ts`, `server/src/index.ts`, `server/src/onboarding/routes.ts`, `scripts/keep-running.sh` with `server/src/__tests__/keep-running.test.ts`, `web/src/components/restart/`, `web/src/components/onboarding/useOnboardingController.ts`.
+- `packages/shared/src/whatsapp.ts`, `packages/shared/src/comms-people.ts`, `server/src/adapters/whatsapp-mac.ts`, `server/src/adapters/macos.ts`, `server/src/adapters/guarded-open.ts`, `server/src/whatsapp/`, `server/src/sync.ts`, `web/src/components/whatsapp/`, `web/src/lib/whatsapp-api.ts`, `web/src/lib/restart-api.ts`, `web/src/components/rich/CopyAction.tsx`.
+- Setup, where the steps open in a row: `web/src/components/onboarding/ConnectorsStep.tsx`, `web/src/components/onboarding/OnboardingFlow.tsx`, `web/src/components/onboarding/flow-state.ts`.
+- `web/src/components/NotLetIn.tsx`, which asked for a restart, and `scripts/lib/made-up-whatsapp.mjs`, which puts a made-up WhatsApp on a throwaway Mac.
 - macOS itself cannot be run here. Its parts are tested against recorded answers and fakes, and a prompt for a check on a real Mac covers the rest.
