@@ -899,6 +899,7 @@ export function App() {
   const isDesktop = useIsDesktop();
   const phone = usePhoneLayout();
   const [sidebarFoot, sidebarFootHeight] = useElementHeight();
+  const [notice, noticeHeight] = useElementHeight();
   const NAV_ITEMS: {
     id: ViewId;
     label: string;
@@ -982,7 +983,7 @@ export function App() {
 
   return (
     <FluidProvider>
-      <div data-shell className="group/shell ha-shell h-dvh flex-col overflow-hidden text-[var(--ink)] md:flex-row">
+      <div data-shell className="ha-shell h-dvh flex-col overflow-hidden text-[var(--ink)] md:flex-row">
         {/* Notices leave the work in view. On a computer they stand in the sidebar, right above its
             foot and as wide as its rows. On a phone they stand over the title bar, or under the head
             of a card that covers the phone. Hidden while locked. */}
@@ -995,6 +996,7 @@ export function App() {
             // A turned device moves them from the top to the bottom. Without `top-auto` the browser's
             // own rule for a popover would hold them at the top.
             className={phone ? undefined : 'top-auto! start-2.5! w-54!'}
+            frontRef={notice}
             onJumpToCard={handleJumpToCard}
           />
         )}
@@ -1030,8 +1032,7 @@ export function App() {
                   </div>
                 </nav>
 
-                {/* A long list ends above a notice, so its last workspace can still be reached. */}
-                <div className="mt-5 min-h-0 overflow-y-auto group-has-[[data-glass-toast]]/shell:mb-48">
+                <div className="mt-5 min-h-0 flex-1 overflow-y-auto">
                   <div className="px-2 pb-1 text-[11px] leading-[16px] text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 560' }}>
                     Workspace
                   </div>
@@ -1081,6 +1082,11 @@ export function App() {
                 </div>
               </>
             )}
+
+            {/* A long list ends above a notice, so its last workspace can still be reached. 54 px are the
+                notice's own edges, two older ones behind it and a gap. In a low window this room gives way,
+                so the foot stays in view. */}
+            {!phone && noticeHeight > 0 && <div aria-hidden style={{ flexBasis: noticeHeight + 54 }} />}
 
             <div ref={sidebarFoot} className="mt-auto pt-3">
               {!authRequired && onboarding.showPill && (

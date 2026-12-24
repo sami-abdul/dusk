@@ -514,6 +514,8 @@ async function main() {
       equal(await js(heights), before, 'the open row is as high as the others');
       await cdp.press('e');
       await until(isOpen(ids[3]), 'the next card in the list opens after Done, with its row in view');
+      await waitText('Undo', 'undo offer');
+      check(await js(`document.querySelector('[data-sidebar] [aria-label="Recent activity"]').getBoundingClientRect().bottom <= innerHeight`), "the sidebar's foot stays in view beside a notice");
       await cdp.clickText('Undo');
       await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'queue restored');
       await cdp.selectTab('Closed', '[data-inbox-queue]');

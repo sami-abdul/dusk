@@ -1,4 +1,5 @@
 import { ArrowRight } from 'lucide-react';
+import type { Ref } from 'react';
 import {
   GlassToast,
   GlassToastAction,
@@ -14,6 +15,8 @@ import { extractCardToastData } from '@/lib/cardToast';
 export interface CardGlassToasterProps extends Omit<GlassToasterProps, 'children'> {
   /** Navigates straight to the referenced card (switching workspace/tab if needed). */
   onJumpToCard: (cardId: string) => void;
+  /** Gets what the newest toast says and its buttons, to measure how much room they take. */
+  frontRef?: Ref<HTMLDivElement>;
 }
 
 /**
@@ -24,15 +27,15 @@ export interface CardGlassToasterProps extends Omit<GlassToasterProps, 'children
  * The page stays as it is while a toast arrives. `gather` would bend a picture of it around the
  * toast, which shows an old list over the new one for a second.
  */
-export function CardGlassToaster({ onJumpToCard, ...props }: CardGlassToasterProps) {
+export function CardGlassToaster({ onJumpToCard, frontRef, ...props }: CardGlassToasterProps) {
   return (
     <GlassToaster gather={false} {...props}>
-      {(item) => {
+      {(item, { index, leaving }) => {
         const cardLink = extractCardToastData(item.data);
         return (
           <GlassToast>
             {/* The buttons stand beside the words, and under them where that leaves too little room. */}
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5">
+            <div ref={index === 0 && !leaving ? frontRef : undefined} className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5">
               <div className="flex min-w-0 grow basis-40 flex-col gap-0.5 py-0.5 wrap-anywhere">
                 <GlassToastTitle />
                 <GlassToastDescription />
