@@ -15,12 +15,15 @@ import { PLACE_TOOLS, briefWaitWords, counted, movedWords, partWords, statusLine
 import { NameField, type NameFieldProps } from './NameField';
 import { MORE_IN_PANEL, PanelFailed } from './PanelFailed';
 import { PanelParts } from './PanelParts';
+import { RemindButton } from './RemindButton';
 import { WorkLine } from './WorkLine';
+import { WorkMessages } from './WorkMessages';
 import { WorkPulls } from './WorkPulls';
 import { FirstFew, WorkItems } from './WorkItems';
 import type { MenuPage } from './WorkMenu';
 import { PlaceMark, WorkFace } from './WorkMarks';
 import { DotsButton } from './WorkRow';
+import type { WorkSaid } from './useWorkMessages';
 
 export const WAIT_ICON: Record<WorkstreamWait['kind'], LucideIcon> = { review: GitPullRequest, late: AlarmClock, due: CalendarClock, answer: MessageSquare };
 /** How many places of one kind show before the rest has to be asked for. */
@@ -84,7 +87,7 @@ export function PanelTitle({ name, under, onMenu, moves = false, renaming = null
 const othersIn = (detail: FoundWorkstreamDetail | undefined) => [...new Set((detail?.waits ?? []).filter(({ on }) => on !== 'you').map(({ on }) => on))];
 
 /** One thing that waits in a workstream and is no question, such as a review or a late task. What waits on the person stands in one line each. */
-function WaitLine({ wait, beside, index, register, nowMs }: { wait: WorkstreamWait; beside?: readonly string[]; index: number; register: RegisterLine; nowMs: number }) {
+function WaitLine({ wait, beside, index, register, nowMs, children }: { wait: WorkstreamWait; beside?: readonly string[]; index: number; register: RegisterLine; nowMs: number; children?: ReactNode }) {
   const Icon = WAIT_ICON[wait.kind];
   const mine = wait.on === 'you';
   return (
@@ -99,7 +102,9 @@ function WaitLine({ wait, beside, index, register, nowMs }: { wait: WorkstreamWa
       out={{ label: wait.ref ?? '', href: safeHttpUrl(wait.url) ?? null }}
       index={index}
       register={register}
-    />
+    >
+      {children}
+    </WorkLine>
   );
 }
 
@@ -142,10 +147,10 @@ function NeedsPart({ row, detail, failed, onRetry, nowMs, onOpenCard }: NeedsPro
   );
 }
 
-type AboutProps = Pick<WorkPanelProps, 'row' | 'context' | 'detail' | 'failed' | 'onRetry' | 'nowMs' | 'onPlaceMenu' | 'heldPlace' | 'drags' | 'page'>;
+type AboutProps = Pick<WorkPanelProps, 'row' | 'context' | 'detail' | 'failed' | 'onRetry' | 'nowMs' | 'onPlaceMenu' | 'onOpenConversation' | 'heldPlace' | 'drags' | 'page'>;
 
 /** What it is about, where it stands, who it waits on, what comes next and where it lives. */
-function AboutPart({ row, context, detail, failed, onRetry, nowMs, onPlaceMenu, heldPlace = null, drags = false, page = false }: AboutProps) {
+function AboutPart({ row, context, detail, failed, onRetry, nowMs, onPlaceMenu, onOpenConversation, heldPlace = null, drags = false, page = false }: AboutProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(listRef, { axis: 'y' });
   const [everyPlace, setEveryPlace] = useState(false);
@@ -179,7 +184,11 @@ function AboutPart({ row, context, detail, failed, onRetry, nowMs, onPlaceMenu, 
         {theirs.length > 0 && (
           <SideSection title="You wait for" count={theirs.length}>
             <FirstFew of={theirs} few={FEW_WAITS} className={MORE_IN_PANEL}>
-              {(shown) => shown.map((wait, at) => <WaitLine key={`${wait.kind}:${wait.ref}:${at}`} wait={wait} beside={people} index={index++} register={hover.registerItem} nowMs={nowMs} />)}
+              {(shown) => shown.map((wait, at) => (
+                <WaitLine key={`${wait.kind}:${wait.ref}:${at}`} wait={wait} beside={people} index={index++} register={hover.registerItem} nowMs={nowMs}>
+                  {onOpenConversation && <RemindButton workstream={row.id} wait={wait} onOpen={onOpenConversation} small className="work-line-act" />}
+                </WaitLine>
+              ))}
             </FirstFew>
           </SideSection>
         )}
@@ -238,8 +247,12 @@ export interface WorkPanelProps {
   /** The part that was asked for. Without one it begins with what needs the person, and never with a part that is empty. */
   part: PanelPart | null;
   onPart: (part: PanelPart) => void;
+  /** What was said about it. Its part comes once there is something. */
+  said?: WorkSaid;
   /** Opens a question of its threads in Needs you. */
   onOpenCard?: (cardId: string) => void;
+  /** Opens a conversation in Comms. */
+  onOpenConversation?: (conversation: string) => void;
   /** Opens the menu of one repository or project, or without one the list of those to add. Left out where nothing can be changed. */
   onPlaceMenu?: (button: HTMLElement, placeId?: string) => void;
   /** The repository or project whose menu is open. */
@@ -250,26 +263,27 @@ export interface WorkPanelProps {
   page?: boolean;
 }
 
-/** Everything about one workstream: what needs the person, its pull requests, and what it is about. */
-export function WorkPanel({ title, part, onPart, onOpenCard, ...about }: WorkPanelProps) {
-  const { row, detail, failed, onRetry, nowMs, page = false } = about;
+/** Everything about one workstream: what needs the person, its pull requests, what was said about it, and what it is about. */
+export function WorkPanel({ title, part, onPart, said, onOpenCard, ...about }: WorkPanelProps) {
+  const { row, detail, failed, onRetry, nowMs, onOpenConversation, page = false } = about;
   const needs = needsIn(row, detail);
   /** Something here needed the person, so the panel says when nothing is left. */
   const [needed, setNeeded] = useState(false);
   if (needs > 0 && !needed) setNeeded(true);
   const pulls = row.counts.pullRequests;
-  const parts = partsOf(row, detail);
+  const parts = partsOf(row, detail, said?.any);
   const shown = partShown(parts, part);
   return (
     <PanelParts of={row} title={title} parts={parts} counts={{ needs, pulls }} shown={shown} onPart={onPart}>
-      {needed && !parts.includes('needs') && part !== 'pulls' && part !== 'about' && (
+      {needed && !parts.includes('needs') && (part === null || part === 'needs') && (
         <p role="status" data-work-none-left className="flex items-center gap-2 px-2 pt-3 pb-1 text-[13px] leading-[18px] text-[var(--ink-secondary)]">
           <Check className="size-3.5 shrink-0 text-[var(--ok)]" strokeWidth={2.2} aria-hidden />
           Nothing waits on you here.
         </p>
       )}
       {shown === 'needs' && <NeedsPart row={row} detail={detail} failed={failed} onRetry={onRetry} nowMs={nowMs} onOpenCard={onOpenCard} />}
-      {shown === 'pulls' && <WorkPulls detail={detail} count={pulls} failed={failed} onRetry={onRetry} nowMs={nowMs} beside={othersIn(detail)} />}
+      {shown === 'pulls' && <WorkPulls workstream={row.id} detail={detail} count={pulls} failed={failed} onRetry={onRetry} nowMs={nowMs} beside={othersIn(detail)} onOpenConversation={onOpenConversation} />}
+      {shown === 'messages' && said && onOpenConversation && <WorkMessages {...said} workstream={row.id} nowMs={nowMs} onOpen={onOpenConversation} />}
       {shown === 'about' && <AboutPart {...about} page={page} />}
     </PanelParts>
   );

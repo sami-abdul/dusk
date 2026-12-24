@@ -1,0 +1,50 @@
+/* What was said about a workstream, in its panel: a heading for each thing, and under it the messages about it */
+.said-heading { position: relative; z-index: 1; padding: 2px 8px; font-size: 13px; line-height: 18px; font-weight: 400; }
+.said-heading, .said-heading > a { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.said-heading > a { flex: 1; min-width: 0; outline: none; }
+.said-heading > a::after { content: ""; position: absolute; inset: 0; border-radius: 8px; }
+.said-heading > a:focus-visible::after { outline: 2px solid var(--brand); outline-offset: -2px; }
+@media (hover: hover) { .said-heading > a:hover::after { background: var(--hover); z-index: -1; } }
+.said-title { display: -webkit-box; min-width: 0; overflow: hidden; color: var(--ink); font-variation-settings: "wght" 600; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.said-ref { display: inline-flex; flex: none; align-items: center; gap: 2px; height: 18px; color: var(--ink-tertiary); font-family: var(--font-mono); font-size: 11px; }
+.said-ref > svg { width: 13px; height: 13px; color: var(--ink-muted); }
+
+/* One message: the sign of its channel, who wrote it and when, and what it says. All of it is the way to Comms */
+.said { position: relative; z-index: 1; display: grid; grid-template-columns: 18px minmax(0, 1fr); column-gap: 6px; padding: 6px 8px 7px 6px; border-radius: 9px; }
+.said-mark { display: grid; place-items: center; width: 18px; height: 18px; color: var(--ink-tertiary); }
+.said-top { display: flex; align-items: center; gap: 10px; }
+.said-who { min-width: 0; min-height: 0; overflow: hidden; color: var(--ink); font-size: 13px; line-height: 18px; text-align: left; text-overflow: ellipsis; white-space: nowrap; outline: none; }
+button.said-who { cursor: pointer; }
+button.said-who::after { content: ""; position: absolute; inset: 0; border-radius: 9px; }
+button.said-who:focus-visible::after { outline: 2px solid var(--brand); outline-offset: -2px; }
+.said-when { flex: none; margin-left: auto; color: var(--ink-tertiary); font-size: 11.5px; line-height: 18px; white-space: nowrap; }
+.said-text { display: -webkit-box; overflow: hidden; color: var(--ink-secondary); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
+.said > .work-dots { position: absolute; z-index: 3; top: 2px; right: 3px; }
+@media not all and (pointer: coarse) {
+  .said:hover > .work-dots { opacity: 1; }
+  .said:is(:hover, [data-work-held], :has(> .work-dots:focus-visible)) .said-when { opacity: 0; }
+}
+
+/* It only seems to be about this, so the person is asked. A press beside the two buttons leads nowhere */
+.said[data-link="proposed"] { margin-block: 3px; outline: 1px dashed var(--hairline-strong); outline-offset: -1px; }
+.said-ask { position: relative; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; padding-top: 5px; color: var(--ink); font-size: 12px; line-height: 17px; }
+.said-ask > div { display: flex; gap: 4px; }
+
+/* Somebody it waits on */
+.said-wait { display: flex; align-items: center; gap: 6px; padding: 2px 0 2px 6px; color: var(--ink-secondary); font-size: 12.5px; line-height: 18px; }
+.said-wait > span:nth-child(2) { flex: 1; min-width: 0; }
+
+/* The way to a reminder at the end of a line that says already who it waits on. The line stays as high as its words */
+.work-line:has(> .work-line-act) { grid-template-areas: "mark name out" ". says act"; }
+.work-pull > div:has(> .work-line-act) { display: grid; grid-template: "top top" auto "says act" auto / minmax(0, 1fr) auto; }
+.work-pull > div > .work-pull-top { grid-area: top; }
+.work-line-act { grid-area: act; margin-block: -6px; margin-right: -5px; }
+
+/* A finger has the menu in sight, and hits all around it */
+@media (max-width: 767px), (pointer: coarse) { .said, .said-heading { padding-block: 10px; } }
+@media (pointer: coarse) {
+  .said-heading { min-height: 44px; }
+  .said-top { padding-right: 34px; }
+  .said > .work-dots { display: grid; top: 0; right: -4px; width: 44px; height: 40px; min-height: 0; }
+  .work-line-act { margin-block: -14px; margin-right: -10px; }
+}

@@ -20,13 +20,16 @@ export interface WorkNote {
   undo?: () => Promise<unknown>;
 }
 
-function showNote(note: WorkNote | null): void {
+export function showNote(note: WorkNote | null): void {
   if (!note) return void toast.dismiss(NOTE);
   const { title, description, refused, undo } = note;
   const action = undo && { label: refused ? 'Try again' : 'Undo', onAction: () => void undo() };
   if (refused) toast.error(title, { id: NOTE, description, action });
   else toast.success(title, { id: NOTE, duration: NOTE_MS, description, action });
 }
+
+/** What the person changed on the page after the list, such as what they said of a message. The next ⌘Z takes that back first. */
+export const beside: { undo: (() => unknown) | null } = { undo: null };
 
 /** A change that can still be taken back. */
 interface Done extends Pick<WorkChange, 'undoing' | 'undone' | 'instead'> {
@@ -106,6 +109,7 @@ export function useWorkChanges(
 
   const make = useCallback(async ({ send, edit, also, said, refused, arrived, undoing, undone, instead }: WorkChange) => {
     const key = ++serial.current;
+    beside.undo = null;
     const draw = (change: () => void) => (commit.current ? commit.current(change) : change());
     const settle = () => setPending((now) => now.filter((one) => one.key !== key));
     if (edit || also) {
@@ -145,6 +149,10 @@ export function useWorkChanges(
   }, [again, commit, post, takeBack, tell]);
 
   const undo = useCallback(() => {
+    if (beside.undo) {
+      beside.undo();
+      return true;
+    }
     const going = newest.current;
     going?.undoing?.();
     if (going?.taken) return true;

@@ -101,8 +101,8 @@ describe('what is proposed', () => {
     talks.chat(THEO, [[THEO, SAYS], [THEO, 'Thanks, see you on Monday'], ['You', 'Great, the policy for returns is long']]);
     talks.chat('Omar Haddad', [['Omar Haddad', SAYS]]);
     expect(await talks.said('Returns')).toEqual([
-      '214 | to Theo Nakamura: Great, the policy for returns is long | proposed: Waits on Theo. Both say “returns” and “policy”.',
-      '214 | Theo Nakamura: I look at the return policy tomorrow | proposed: Waits on Theo. Both say “return” and “policy”.',
+      '214 | to Theo Nakamura: Great, the policy for returns is long | proposed: Both say “returns” and “policy”',
+      '214 | Theo Nakamura: I look at the return policy tomorrow | proposed: Both say “return” and “policy”',
     ]);
   });
 

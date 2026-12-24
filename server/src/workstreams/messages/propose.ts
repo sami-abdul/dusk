@@ -48,15 +48,15 @@ function fitOf(text: string, said: ReadonlyMap<string, string>, { numbers }: Sig
   const { matter: { title, pull }, kind } = waiting;
   // "PR 214 in backend" is not #214 of the shop.
   if (pull && numbers.some(({ number, beside }) => number === pull.number && beside.every((name) => name.length < 3 || COMMON.has(name)))) {
-    return { waiting, sure: BY_NUMBER, why: `Says #${pull.number}.` };
+    return { waiting, sure: BY_NUMBER, why: `Says #${pull.number}` };
   }
   const titled = tellingWords(title);
   const shared = [...titled.keys()].filter((word) => said.has(word));
   if (shared.length > 1 || (titled.size === 1 && shared[0]?.length >= ONE_WORD_CHARS)) {
     const [last, ...others] = shared.slice(0, 3).map((word) => `“${said.get(word)}”`).reverse();
-    return { waiting, sure: shared.length, why: `Both say ${others.length ? `${others.reverse().join(', ')} and ` : ''}${last}.` };
+    return { waiting, sure: shared.length, why: `Both say ${others.length ? `${others.reverse().join(', ')} and ` : ''}${last}` };
   }
-  return kind === 'review' && reviews === 1 && REVIEW.test(text) ? { waiting, sure: 0, why: 'Speaks of a review.' } : null;
+  return kind === 'review' && reviews === 1 && REVIEW.test(text) ? { waiting, sure: 0, why: 'Speaks of a review' } : null;
 }
 
 /** The one thing that a message fits best of all that waits on one person, with the reason. */
@@ -68,5 +68,5 @@ export function proposedFor(text: string, signs: Signs, all: readonly Waiting[],
   // A task and its pull request often have one title. What is said of both stands under the pull request, and that shows its task too.
   const [first] = best.length > 1 ? best.filter(({ waiting: { matter } }) => matter.pull) : best;
   if (!first || !best.every(({ waiting: { matter } }) => matter === first.waiting.matter || matters.belongTogether(first.waiting.matter.about, matter.about))) return null;
-  return { about: first.waiting.matter.about, why: `Waits on ${first.waiting.called}. ${first.why}` };
+  return { about: first.waiting.matter.about, why: first.why };
 }

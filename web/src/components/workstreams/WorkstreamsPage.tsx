@@ -43,6 +43,7 @@ import { useWorkDetails, type Chosen } from './useWorkDetails';
 import { useWorkDrag } from './useWorkDrag';
 import { useWorkJump, type WorkJump } from './useWorkJump';
 import { useWorkKeys, type WorkLetter } from './useWorkKeys';
+import { useWorkMessages } from './useWorkMessages';
 import './work.css';
 
 const useIsoLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
@@ -110,6 +111,7 @@ export interface WorkstreamsPageProps extends WorkJump {
   /** The server does not answer, so nothing can be asked of it. */
   offline?: boolean;
   onOpenCard?: (cardId: string) => void;
+  onOpenConversation?: (conversation: string) => void;
   onOpenConnectors?: (toolId: string | null) => void;
   onOpenPlan?: () => void;
   onWorkspaceFilter?: (filter: string) => void;
@@ -119,7 +121,7 @@ export interface WorkstreamsPageProps extends WorkJump {
 
 /** Everything the person works on, by group, the one that needs them first. */
 export function WorkstreamsPage({
-  work, commit, workspaceFilter, contexts, nowMs, offline = false, onOpenCard, onOpenConnectors, onOpenPlan, onWorkspaceFilter, onCover, jump, onJumped,
+  work, commit, workspaceFilter, contexts, nowMs, offline = false, onOpenCard, onOpenConversation, onOpenConnectors, onOpenPlan, onWorkspaceFilter, onCover, jump, onJumped,
 }: WorkstreamsPageProps) {
   const { round } = work;
   const changes = useWorkChanges(work, commit);
@@ -187,7 +189,8 @@ export function WorkstreamsPage({
   }, [tab, current, asked, open, quiet]);
   const panelRow = row ?? shown.rows.find(({ id }) => id === first);
   const part = asked && asked.of === panelRow?.id ? asked.part : null;
-  const parts = panelRow ? partsOf(panelRow, details.work(panelRow.id)) : [];
+  const said = useWorkMessages(onOpenConversation && (wide || side) ? panelRow?.id : undefined);
+  const parts = panelRow ? partsOf(panelRow, details.work(panelRow.id), said.any) : [];
   /** Its pull requests are what the panel shows just now. */
   const pullsShown = !phone && (wide || side) && panelRow !== undefined && partShown(parts, part) === 'pulls';
   const latest = useRef({ wide, current, parts, pullsShown });
@@ -695,7 +698,9 @@ export function WorkstreamsPage({
       nowMs={nowMs}
       part={part}
       onPart={(next) => setAsked({ of: panelRow.id, part: next })}
+      said={said}
       onOpenCard={onOpenCard}
+      onOpenConversation={onOpenConversation}
       onPlaceMenu={(button, place) => openMenu({ kind: 'work', id: panelRow.id }, button, { from: 'panel', place, page: place ? 'place' : 'add', end: place !== undefined })}
       heldPlace={menu?.from === 'panel' ? menu.place : null}
       drags={drags}

@@ -1,7 +1,7 @@
 import { apiFetch } from './api';
 import type {
-  FoundWorkstreamDetail, WorkGroupChange, WorkGroupDetail, WorkGroupMake, WorkPlaceMove, WorkstreamChange, WorkstreamDismiss, WorkstreamMerge,
-  WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsUndo,
+  FoundWorkstreamDetail, WorkGroupChange, WorkGroupDetail, WorkGroupMake, WorkMessageChange, WorkMessagesAnswer, WorkPlaceMove, WorkReminderMade, WorkReminderMake,
+  WorkstreamChange, WorkstreamDismiss, WorkstreamMerge, WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsUndo,
 } from './types';
 
 const base = '/api/workstreams';
@@ -54,3 +54,16 @@ export const makeWorkGroup = (name: string) => send('POST', at('groups'), { name
 export const changeWorkGroup = (id: string, change: WorkGroupChange) => send('PATCH', at('groups', id), change);
 /** Takes the last change back, with the `undo` that it answered. */
 export const undoWorkstreams = (undo: string) => send('POST', at('undo'), { undo } satisfies WorkstreamsUndo);
+
+/** What was said about what is in a workstream. */
+export async function readWorkMessages(id: string, signal?: AbortSignal): Promise<WorkMessagesAnswer> {
+  const answer = await apiFetch<WorkMessagesAnswer>(at(id, 'messages'), { signal });
+  if (![answer?.messages, answer?.matters].every(Array.isArray)) throw new Error('Incomplete answer from the server');
+  return answer;
+}
+/** Says that a message is about something, or that it is not, or takes that back. */
+export const changeWorkMessage = (id: string, change: WorkMessageChange) =>
+  apiFetch<{ ok: true }>(at('messages', id), { method: 'PATCH', body: JSON.stringify(change) });
+/** Writes the draft of a reminder, or finds the one that is still open. Only the person sends it. */
+export const writeReminder = (id: string, who: WorkReminderMake) =>
+  apiFetch<WorkReminderMade>(at(id, 'reminders'), { method: 'POST', body: JSON.stringify(who) });

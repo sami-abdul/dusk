@@ -1259,6 +1259,7 @@ export function App() {
                     nowMs={clockMs}
                     offline={away !== null}
                     onOpenCard={handleJumpToCard}
+                    onOpenConversation={handleJumpToComms}
                     onOpenConnectors={openConnectors}
                     onOpenPlan={openTidyingPlan}
                     onWorkspaceFilter={setWorkspaceFilter}

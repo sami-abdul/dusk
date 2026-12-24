@@ -5,6 +5,7 @@ import type { FoundWorkstreamDetail } from '@/lib/types';
 import { contentsOf, pullTurn } from '@/lib/workstreams-list';
 import { pullWords, reviewersOf, todayKey } from '@/lib/workstreams-words';
 import { PanelFailed } from './PanelFailed';
+import { RemindButton, type RemindButtonProps } from './RemindButton';
 import { PullMark } from './WorkMarks';
 
 const tab = { target: '_blank', rel: 'noopener noreferrer' } as const;
@@ -12,6 +13,8 @@ const tab = { target: '_blank', rel: 'noopener noreferrer' } as const;
 const MOST_BONES = 8;
 
 export interface WorkPullsProps {
+  /** The ID of the workstream. */
+  workstream: string;
   detail: FoundWorkstreamDetail | undefined;
   /** How many there will be. */
   count: number;
@@ -19,10 +22,12 @@ export interface WorkPullsProps {
   onRetry: () => void;
   nowMs: number;
   beside?: readonly string[];
+  /** Opens a conversation in Comms, with the draft of a reminder. */
+  onOpenConversation?: RemindButtonProps['onOpen'];
 }
 
 /** Every open pull request of a workstream, what needs something first. The whole of a line leads to its page. */
-export function WorkPulls({ detail, count, failed, onRetry, nowMs, beside }: WorkPullsProps) {
+export function WorkPulls({ workstream, detail, count, failed, onRetry, nowMs, beside, onOpenConversation }: WorkPullsProps) {
   if (!detail) {
     return failed ? <PanelFailed onRetry={onRetry}>The pull requests could not be read.</PanelFailed> : (
       <div role="status" aria-label="Reading the pull requests" className="space-y-5 px-2 pt-4">
@@ -46,6 +51,7 @@ export function WorkPulls({ detail, count, failed, onRetry, nowMs, beside }: Wor
           const turn = pullTurn(pull);
           const people = reviewersOf(pull, detail.waits);
           const task = taskOf(pull.url);
+          const wait = turn === 'others' ? detail.waits.find(({ kind, on, url }) => kind === 'review' && on !== 'you' && url === pull.url) : undefined;
           return (
             <li key={pull.url} className="work-pull" data-work-pull={pull.number} data-turn={turn}>
               <span className="work-line-mark"><PullMark turn={turn} name={people[0]} beside={beside} /></span>
@@ -58,6 +64,7 @@ export function WorkPulls({ detail, count, failed, onRetry, nowMs, beside }: Wor
                   <b data-bad={turn === 'stuck' ? '' : undefined}>{`${pullWords(pull, detail.waits, nowMs)}${task ? '.' : ''}`}</b>
                   {task && <> <span title={task.title}>For {task.issueKey}</span></>}
                 </p>
+                {wait && onOpenConversation && <RemindButton workstream={workstream} wait={wait} onOpen={onOpenConversation} small className="work-line-act" />}
               </div>
             </li>
           );

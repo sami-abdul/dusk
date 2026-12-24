@@ -3,7 +3,7 @@ import { TabsItem, useTabSize } from '@/components/comms/controls';
 import { Tabs } from '@/components/ui/tabs';
 import type { PanelPart } from '@/lib/workstreams-list';
 
-const WORDS: Record<PanelPart, string> = { needs: 'Needs you', pulls: 'Pull requests', about: 'About' };
+const WORDS: Record<PanelPart, string> = { needs: 'Needs you', pulls: 'Pull requests', messages: 'Messages', about: 'About' };
 const PREFIX = 'work-part';
 
 export interface PanelPartsProps {
