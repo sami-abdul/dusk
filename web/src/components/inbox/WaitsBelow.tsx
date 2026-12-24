@@ -38,12 +38,15 @@ function useIsBelow(target: RefObject<HTMLElement | null>, active: boolean): boo
 /**
  * The foot of the conversation on a phone and in a narrow column, where the answers stand in it. A long question
  * hides what it asks for, so a label names it and leads there. With nothing to answer below it is the plain way
- * back to the end. `roomy` is for a thumb.
+ * back to the end. `roomy` is for a thumb. While the thread is `loading`, only its bones are further down.
  */
-export function WaitsBelow({ label, target, roomy = true }: { label: string | null; target: RefObject<HTMLElement | null>; roomy?: boolean }) {
+export function WaitsBelow({ label, target, roomy = true, loading = false }: {
+  label: string | null; target: RefObject<HTMLElement | null>; roomy?: boolean; loading?: boolean;
+}) {
   const { atEnd } = useMessageScroller();
   const below = useIsBelow(target, label !== null);
   const still = useReducedMotion() ?? false;
+  if (loading && !below) return null;
   return (
     // A sticky element stops at the padding of the view, and the view has 16px of it at its foot.
     // It goes while the person writes in a field of the conversation, which it could cover.

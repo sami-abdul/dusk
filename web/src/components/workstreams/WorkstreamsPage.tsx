@@ -22,7 +22,7 @@ import {
   describeWork, dismissWork, hideGroup, mergeWork, movePlaceInto, moveWork, moveWorkToNewGroup, pinWork, placeAlone, renameWork, restoreWork, type WorkChange,
 } from '@/lib/workstreams-changes';
 import {
-  WORK_TABS, contentsOf, countWork, firstToShow, listWork, partShown, partsOf, rowsInOrder, shownWork, type PanelPart, type WorkTab,
+  WORK_TABS, contentsOf, countWork, firstToShow, listWork, orderOf, partShown, partsOf, rowsInOrder, shownWork, type PanelPart, type WorkTab,
 } from '@/lib/workstreams-list';
 import { counted, lookingWords, todayKey } from '@/lib/workstreams-words';
 import { DismissedList, HiddenGroups } from './AwayList';
@@ -41,6 +41,7 @@ import { FOUND_NAME } from './WorkRow';
 import { WORK_TAB_PREFIX, WorkTitleBar } from './WorkTitleBar';
 import type { Commit, FoundWork } from './useFoundWork';
 import { useFilterBack } from './useFilterBack';
+import { useSteadyOrder } from './useSteadyOrder';
 import { useWorkBack } from './useWorkBack';
 import { useWorkChanges } from './useWorkChanges';
 import { useWorkDetails, type Chosen } from './useWorkDetails';
@@ -172,7 +173,18 @@ export function WorkstreamsPage({
     const held = details.group(id);
     return held && contentsOf(held, today, 'newest');
   } : undefined), [searched, details, today]);
-  const sections = useMemo(() => listWork(shown, { tab, query: words, inside, without }), [shown, tab, words, inside, without]);
+  /** Everything that a search reads. */
+  const every = useMemo<Chosen[]>(() => [
+    ...shown.rows.map(({ id }) => ({ kind: 'work' as const, id })),
+    ...shown.groups.filter(({ loose }) => loose.tasks + loose.pullRequests > 0).map(({ id }) => ({ kind: 'group' as const, id })),
+  ], [shown]);
+  const unread = searched ? details.missing(every) : 0;
+  const order = useSteadyOrder(
+    () => orderOf(listWork(shown, { tab, query: words, inside, without })),
+    // While a search is still read, what it finds comes in by the way
+    { of: `${tab} ${groupId} ${words}`, open: (wide || side) && unread === 0, nowMs },
+  );
+  const sections = useMemo(() => listWork(shown, { tab, query: words, inside, without, order }), [shown, tab, words, inside, without, order]);
   const names = useMemo(() => new Map(answer.groups.map(({ id, name }) => [id, name])), [answer]);
   const groupName = (id: string) => names.get(id) ?? '';
   const workOf = (id: string | null | undefined) => answer.workstreams.find((one) => one.id === id);
@@ -227,11 +239,6 @@ export function WorkstreamsPage({
   useEffect(() => {
     if (open && !phone) ask({ kind: 'work', id: open });
   }, [ask, open, phone, round]);
-  /** Everything that a search reads. */
-  const every = useMemo<Chosen[]>(() => [
-    ...shown.rows.map(({ id }) => ({ kind: 'work' as const, id })),
-    ...shown.groups.filter(({ loose }) => loose.tasks + loose.pullRequests > 0).map(({ id }) => ({ kind: 'group' as const, id })),
-  ], [shown]);
   const toRead = useRef(every);
   toRead.current = every;
   // Once as a search begins, and not with every answer that comes in meanwhile
@@ -239,7 +246,6 @@ export function WorkstreamsPage({
   useEffect(() => {
     if (searched) askAll(toRead.current);
   }, [askAll, everyId, searched]);
-  const unread = searched ? details.missing(every) : 0;
   /** What a search knows nothing of, because it could not be read. */
   const lost = searched ? every.filter((one) => !details[one.kind](one.id) && details.failed(one)).length : 0;
 
@@ -460,16 +466,16 @@ export function WorkstreamsPage({
     focusLine(listRef.current, one);
     lineOf(listRef.current, one)?.querySelector<HTMLElement>('.work-row')?.scrollIntoView({ block: 'nearest' });
   };
-  const order = rowsInOrder(sections, quiet);
+  const listed = rowsInOrder(sections, quiet);
   const step = (by: 1 | -1) => {
-    if (covered || order.length === 0) return;
+    if (covered || listed.length === 0) return;
     const from = aimed();
-    const at = order.findIndex(({ id }) => from?.kind === 'work' && id === from.id);
+    const at = listed.findIndex(({ id }) => from?.kind === 'work' && id === from.id);
     // The name of a group stands above its first row
     const above = from?.kind === 'group' ? rowsInOrder(sections.slice(0, Math.max(0, sections.findIndex(({ id }) => id === from.id))), quiet).length : 0;
     // The first press on a page where nobody chose anything goes to the first row
     const to = at >= 0 ? at + by : by < 0 ? above - 1 : above;
-    goTo(order[Math.max(0, Math.min(order.length - 1, to))].id);
+    goTo(listed[Math.max(0, Math.min(listed.length - 1, to))].id);
   };
 
   // ---- What the person changes ----
@@ -529,8 +535,8 @@ export function WorkstreamsPage({
   };
   /** Goes on to the next one, because this one leaves the list. */
   const leave = ({ id }: FoundWorkstream, change: WorkChange) => {
-    const at = order.findIndex((one) => one.id === id);
-    const next = at < 0 ? undefined : order[at + 1] ?? order[at - 1];
+    const at = listed.findIndex((one) => one.id === id);
+    const next = at < 0 ? undefined : listed[at + 1] ?? listed[at - 1];
     void changes.make({ ...change, ...goingTo(next ? { kind: 'work', id: next.id } : null, open === id ? null : open) });
     if (next && !phone) goTo(next.id);
   };
@@ -675,7 +681,7 @@ export function WorkstreamsPage({
     escape: () => {
       if (sideShown) closeSide();
       else if (cardKeysClaimed()) backToLine();
-      else if (open && !phone && order.some(({ id }) => id === open)) steady({ kind: 'work', id: open }, () => setOpen(null));
+      else if (open && !phone && listed.some(({ id }) => id === open)) steady({ kind: 'work', id: open }, () => setOpen(null));
       else if (query) setQuery('');
       else return false;
       return true;
@@ -840,7 +846,7 @@ export function WorkstreamsPage({
         onTab={showTab}
         query={query}
         onQuery={search}
-        onSearched={() => order[0] && goTo(order[0].id)}
+        onSearched={() => listed[0] && goTo(listed[0].id)}
         searchRef={searchRef}
         checkedAt={answer.tools.configured.length > 0 ? answer.tools.syncedAt : undefined}
         nowMs={nowMs}

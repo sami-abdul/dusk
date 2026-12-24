@@ -141,6 +141,13 @@ export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted =
     const at = document.activeElement;
     if ((!at || at === document.body) && cardKeysClaimed() && !isShortcutSuppressedAfterInvoluntaryBlur()) region.current?.focus({ preventScroll: true });
   }, []);
+  const pick = useCallback((id: string) => setPicked(id), []);
+  /** The line in the list was pressed, so the list stays where it is. */
+  const pressed = useRef(false);
+  const press = useCallback((id: string) => {
+    pressed.current = true;
+    pick(id);
+  }, [pick]);
   const openId = open?.id;
   const shownId = useRef(openId);
   useIsoLayoutEffect(() => {
@@ -148,14 +155,16 @@ export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted =
     const view = list.current;
     if (line && view) {
       const [one, room] = [line.getBoundingClientRect(), view.getBoundingClientRect()];
-      view.scrollTop += Math.min(0, one.top - room.top - 8) + Math.max(0, one.bottom - room.bottom + 8);
+      // With the ones before and after it, unless a press put it there: nothing moves under the hand
+      const beside = pressed.current ? 12 : Math.min(one.height, (room.height - one.height) / 2);
+      view.scrollTop += Math.min(0, one.top - room.top - beside) + Math.max(0, one.bottom - room.bottom + beside);
     }
+    pressed.current = false;
     if (shownId.current === openId) return;
     shownId.current = openId;
     takeFocus();
   }, [openId, takeFocus]);
 
-  const pick = useCallback((id: string) => setPicked(id), []);
   useEffect(() => {
     if (!here || !keysEnabled || asks.length < 2 || typeof window === 'undefined') return;
     const onKey = (event: KeyboardEvent) => {
@@ -174,12 +183,12 @@ export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted =
   return (
     <div ref={root} data-work-asks={asks.length} className="work-asks flex min-h-0 flex-1 flex-col">
       {(asks.length > 1 || children) && (
-        <div ref={list} data-work-ask-list className="work-ask-list shrink-0 overflow-y-auto overscroll-contain border-b border-[var(--hairline)] px-3 py-2 max-md:px-2.5">
+        <div ref={list} data-work-ask-list data-named={nameOf ? '' : undefined} className="work-ask-list scroll-fade shrink-0 overflow-y-auto overscroll-contain px-3 py-2 max-md:px-2.5">
           {asks.length > 1 && (
             <div ref={hoverBox} {...hover.handlers} role="group" aria-label="What waits on you" className="relative">
               <FluidHoverHighlight hover={hover} className="rounded-lg" />
               {asks.map((card, at) => (
-                <AskLine key={card.id} card={card} open={card.id === open.id} index={at} register={hover.registerItem} name={nameOf?.(card) ?? null} nowMs={nowMs} onOpen={pick} />
+                <AskLine key={card.id} card={card} open={card.id === open.id} index={at} register={hover.registerItem} name={nameOf?.(card) ?? null} nowMs={nowMs} onOpen={press} />
               ))}
             </div>
           )}

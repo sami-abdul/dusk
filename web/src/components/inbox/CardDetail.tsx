@@ -22,7 +22,7 @@ import { answeredElsewhere, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_
 import { NewerInThread, newerInThread } from '@/components/inbox/NewerInThread';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { SideCardHead } from '@/components/inbox/SideCardHead';
-import { fieldIn, fieldKeeper, footIn, placeKeeper } from '@/components/inbox/place-keeper';
+import { fieldIn, fieldKeeper, footIn, placeKeeper, whatIsAsked } from '@/components/inbox/place-keeper';
 import {
   hasMultipleDecisionAsksInPlay,
   reconcileDecisionDraftAfterConflict,
@@ -704,12 +704,16 @@ export function CardDetail({
   /** Holds the field that a person types in, so that nothing takes it away from under their finger. */
   const typing = useRef<ReturnType<typeof fieldKeeper> | null>(null);
 
-  /** Show the end of the conversation, unless that would push the top of the ask out of view. */
+  /**
+   * Show the end of the conversation, unless that would push the top of the ask out of view. Beside a list the words of the
+   * thread stand elsewhere already, and the room is small, so there the end counts more: what is asked and its buttons are
+   * in sight at once, with as much of the message above them as there is room for.
+   */
   const alignAsk = useCallback(() => {
     const row = askRef.current;
     const viewport = row?.closest<HTMLElement>('[role="region"]');
     if (!row || !viewport) return;
-    const top = row.getBoundingClientRect().top - viewport.getBoundingClientRect().top + viewport.scrollTop;
+    const topOf = (el: Element) => el.getBoundingClientRect().top - viewport.getBoundingClientRect().top + viewport.scrollTop;
     // Leave room above the ask for its day pill: the pill sticks under the view's own padding,
     // so the room is measured, and the pill sits above the ask as it does above any message.
     const padding = parseFloat(getComputedStyle(viewport).paddingTop) || 0;
@@ -717,11 +721,15 @@ export function CardDetail({
     const room = pill
       ? padding + (parseFloat(getComputedStyle(pill).top) || 0) + pill.offsetHeight + (parseFloat(getComputedStyle(row).marginTop) || 0)
       : padding;
-    const topLimit = Math.max(0, top - room);
-    const end = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+    // What still loads stands below, and nobody has to see that
+    const loading = side ? viewport.querySelector('[data-thread-state="loading"]') : null;
+    const foot = loading ? topOf(loading) + (parseFloat(getComputedStyle(viewport).paddingBottom) || 0) : viewport.scrollHeight;
+    const end = Math.max(0, foot - viewport.clientHeight);
+    const asked = side ? whatIsAsked(row, answersRef.current, cardHeadline(cardRef.current)) : row;
+    const topLimit = Math.max(0, asked ? topOf(asked) - room : footIn(viewport, row) + padding - viewport.clientHeight, topOf(row) - room);
     const wanted = Math.min(end, topLimit);
     if (Math.abs(viewport.scrollTop - wanted) > 1) viewport.scrollTop = wanted;
-  }, []);
+  }, [side]);
 
   useLayoutEffect(() => {
     const row = askRef.current;
@@ -1538,6 +1546,7 @@ export function CardDetail({
             label={waitsBelow({ decisions: showDecisions ? unchosen : 0, draft: open && isDraftCard })}
             target={answersRef}
             roomy={phone}
+            loading={timeline.state === 'loading'}
           />
         ) : (
           <JumpToLatest />
