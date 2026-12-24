@@ -77,7 +77,7 @@ export function inlineNumbered(text: string): { lead: string | null; parts: stri
   for (let i = 0; i < matches.length; i++) {
     const start = (matches[i].index ?? 0) + matches[i][0].length;
     const end = i + 1 < matches.length ? (matches[i + 1].index ?? trimmed.length) : trimmed.length;
-    const seg = trimmed.slice(start, end).replace(/[;\s]+$/, '').trim();
+    const seg = trimmed.slice(start, end).replace(/(?<![;\s])[;\s]+$/, '').trim();
     if (seg) parts.push(seg);
   }
   // If any intermediate segment ends with "or" / "vs", this is a single-question choice list, not N decisions

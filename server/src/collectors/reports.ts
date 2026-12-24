@@ -1,3 +1,4 @@
+import { keeping } from '../long-texts.js';
 import { extractValidAnsweredDecisions } from '../services/decisions.js';
 import { closedByThread } from '../t3-host/linked-source.js';
 import type { InboxCard, NeedsOperatorItem } from '../types.js';
@@ -72,11 +73,7 @@ function stem(word: string): string {
   return short.replace(/y$/, 'i').replace(/([^aeiou])\1$/, '$1');
 }
 
-const wordsKept = new Map<string, Words>();
-
-function wordsOf(text: string): Words {
-  const kept = wordsKept.get(text);
-  if (kept) return kept;
+const wordsOf = keeping((text): Words => {
   const all = new Set<string>();
   const names = new Set<string>();
   const opposite = new Set<string>();
@@ -111,11 +108,8 @@ function wordsOf(text: string): Words {
     if (/["`\u201c\u201d\u00bb][^\p{L}\p{N}]*$/u.test(word)) quoted = false;
     starts = /[.!?:;][^\p{L}\p{N}]*$/u.test(word);
   }
-  const words = { all, names, opposite: [...opposite].sort().join() };
-  if (wordsKept.size >= 5000) wordsKept.clear();
-  wordsKept.set(text, words);
-  return words;
-}
+  return { all, names, opposite: [...opposite].sort().join() };
+});
 
 /** How many words say what it is about. */
 const countAbout = (words: Iterable<string>) => [...words].filter((word) => word !== '?').length;
