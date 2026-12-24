@@ -18,7 +18,7 @@ They part at the store. Everything after it follows from that.
 3. **Each table keeps what it knows.** `environment_asks` still decides from T3's messages whether an ask is open. Those rules are reviewed and stay. The row in `cards` keeps what the person did. News goes one way, from the ask to the row: opened, reworded, closed.
 4. **One reply path, two ways out.** The card routes ask one object for a thread's messages, its state, and to send. It picks the link or this computer's own functions by the thread. The message ID sent to T3 comes from the card and the browser's request ID, so a second try is the same message to T3, and T3 drops the copy.
 
-Rejected: a second table for what a person did to a linked ask. Every route, list, alert and rule would need a second version, which is the fault we have now. Rejected for now: the history reader's rule of several open asks per thread for linked threads. A linked thread shows the latest one, as today.
+Rejected: a second table for what a person did to a linked ask. Every route, list, alert and rule would need a second version, which is the fault we have now. Rejected: the history reader's rule of that time for linked threads, several open asks for each thread. A linked thread shows the latest one, and since `asks-under-running-and-done` a thread of this computer does too.
 
 ## The conversation of a linked card
 

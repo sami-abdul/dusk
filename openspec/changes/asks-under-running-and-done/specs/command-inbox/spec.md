@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Tier-1 Filtered Web Push Notifications
-The system SHALL manage local VAPID Web Push subscriptions and send push notifications strictly for Tier-1 events (new unresolved human blockers, auth/grant requests, newly broken connectors/subscriptions, or urgent inbound items), never for routine agent turn completions. An ask under `RUNNING` SHALL alert only when it is a sign-in or a grant, the alert SHALL name that one, and an ask under `DONE` SHALL never alert. An ask that an earlier version had read past without a card SHALL NOT alert after the update. One of a linked machine that was away until the update SHALL alert when an earlier version would have shown it.
+The system SHALL manage local VAPID Web Push subscriptions and send push notifications strictly for Tier-1 events (new unresolved human blockers, auth/grant requests, newly broken connectors/subscriptions, or urgent inbound items), never for routine agent turn completions. An ask under `RUNNING` SHALL alert only when it is a sign-in or a grant, the alert SHALL name that one, and an ask under `DONE` SHALL never alert. An ask that an earlier version had read past without a card, or had put away because its thread had more than ten, SHALL NOT alert after the update. One of a linked machine that was away until the update SHALL alert when an earlier version would have shown it.
 
 #### Scenario: Routine turn completion emits no push notification
 - **WHEN** a T3 thread completes a run with status `DONE` or `RUNNING` and no unresolved human blocker
@@ -48,8 +48,52 @@ The decision workspace SHALL render card bodies, thread messages, and comms cont
 
 ## ADDED Requirements
 
+### Requirement: A Conversation Shows Its Newest Question
+A thread SHALL have at most one open question that its agent stopped for, the newest. It SHALL take the place of every older question of the thread, however many there are and whatever their priority or their default. What the agent asks under `RUNNING` or `DONE` SHALL have at most one card beside it, and SHALL NOT take the place of a question that the agent stopped for. An answer that the operator types in T3 SHALL count for the question that the agent stopped for.
+
+A question that gives way SHALL close with the reason that it was asked again later. It SHALL keep its message and its points, and nothing SHALL alert. Recent activity SHALL say so in one line for each thread, with Undo.
+
+A card that the operator opened again, a card in Later, a draft that waits, what T3 itself asks, and a failed run that asks nothing SHALL stay beside a newer question. A card that is back from Later SHALL give way only to a question from after that time. A card opened again SHALL go on with the question that the agent stops for when that asks all of its points again. A question SHALL NOT take the place of one that was asked after it.
+
+#### Scenario: Twelve requests in a row
+- **WHEN** an agent ends twelve messages with `NEEDS YOU`, the first asking for "Merge 1" and the last for "Merge 12"
+- **THEN** one card is open, and it asks for "Merge 12"
+- **AND** when the operator types "Merge 12" in T3, that card closes as answered and no older one opens
+
+#### Scenario: An older question with more weight
+- **WHEN** an older question is a sign-in, has a default that was due long ago or was made urgent, and the agent then stops for something else
+- **THEN** only the newer question is open
+
+#### Scenario: A question after a report
+- **WHEN** a question and a report wait in one thread, and the agent stops for something else
+- **THEN** only the newest question is open, and Recent activity has one line for the two that gave way
+
+#### Scenario: Undo
+- **WHEN** an older question gave way, and the operator presses Undo on its line in Recent activity
+- **THEN** both cards are open, and each takes an answer of its own
+
+#### Scenario: The opened card is asked again
+- **WHEN** the operator opened an older question again, and the agent stops for all of it once more in other words
+- **THEN** the same card shows the newer words, and there is no second one
+
+#### Scenario: The newest one is closed on its card
+- **WHEN** the operator marks the newest question of a thread done
+- **THEN** no older question of that thread opens
+
+#### Scenario: A question in Later
+- **WHEN** the operator snoozed a question, the agent stops for something else, and then the time of the first is over
+- **THEN** both are open, until the agent asks something after that
+
+#### Scenario: Nothing new
+- **WHEN** a question waits, and the agent ends a later message with `Needs operator: nothing new, the one above still waits`
+- **THEN** the question is still open, and there is no second card
+
+#### Scenario: The update from ten questions
+- **WHEN** an earlier version showed the ten oldest questions of a thread and had put the newest one away, and nobody answered that since
+- **THEN** after the first start with this rule it is the only one of them that is open, and nothing alerts
+
 ### Requirement: An Ask Counts Under Every State Word
-A real `Needs operator:` line SHALL make a card whatever state word stands above it. "none", "nothing", an empty line and their like SHALL make none. Under `RUNNING` the card SHALL have normal priority, except for a sign-in or a grant, and under `DONE` low priority. Several pairs in one message SHALL be several points on one card, each with its own default and time. Words a person types in T3 SHALL close such a card only when they fit what it asks. A message that holds a draft to somebody SHALL have a card of its own under every state word, and a newer text to the same person in the same place SHALL take the older one's place.
+A real `Needs operator:` line SHALL make a card whatever state word stands above it. "none", "nothing", an empty line and their like SHALL make none. A line that begins with "nothing new", "nothing beyond" or "nothing for this" SHALL make none either, and SHALL close none. Under `RUNNING` the card SHALL have normal priority, except for a sign-in or a grant, and under `DONE` low priority. Several pairs in one message SHALL be several points on one card, each with its own default and time. Words a person types in T3 SHALL close a card under `RUNNING` or `DONE` only when they fit what it asks. A message that holds a draft to somebody SHALL have a card of its own under every state word, and a newer text to the same person in the same place SHALL take the older one's place.
 
 #### Scenario: The agent goes on while a decision waits
 - **WHEN** an agent closes with `RUNNING`, `Needs operator: Pick the launch day.` and `Default: Monday at 18:00`
@@ -84,7 +128,7 @@ A real `Needs operator:` line SHALL make a card whatever state word stands above
 - **THEN** its card stays open
 
 ### Requirement: Reports Follow Each Other On One Card
-A thread SHALL have at most one card for what its messages under `RUNNING` ask. The next message with a `Needs operator:` line SHALL replace what the one before asked. A point it asks again SHALL keep the card, with its ID, its snooze and the words typed there, also when it is worded differently. A point it leaves out SHALL close. What a `NEEDS YOU` message asked SHALL NOT be replaced by a report.
+A thread SHALL have at most one card for what its messages under `RUNNING` and `DONE` ask. The next message with a `Needs operator:` line SHALL replace what the one before asked. A point it asks again SHALL keep the card, with its ID, its snooze and the words typed there, also when it is worded differently. A point it leaves out SHALL close. When it asks only something else, the card before it SHALL close as asked again later, and the newer question SHALL have a card of its own.
 
 #### Scenario: A report every hour
 - **WHEN** an agent writes the same four questions every hour for a day, each time in slightly other words
@@ -97,6 +141,10 @@ A thread SHALL have at most one card for what its messages under `RUNNING` ask. 
 #### Scenario: Nothing is left
 - **WHEN** the next report says `Needs operator: none`
 - **THEN** the card closes
+
+#### Scenario: Something else at the end
+- **WHEN** an agent asks something under `RUNNING`, and ends its work with `DONE` and another question
+- **THEN** the later question is open, and the one before it closed as asked again later
 
 #### Scenario: A question back
 - **WHEN** the person asks a question back, and the agent answers it and says `Needs operator: none`
@@ -112,7 +160,7 @@ A thread SHALL have at most one card for what its messages under `RUNNING` ask. 
 - **AND** it opens when a report asks something new
 
 ### Requirement: What The Person Dealt With Does Not Come Back With The Next Report
-A report or a wish SHALL leave out a point that an older open card of its thread asks. It SHALL leave out a point the person answered while the agent has not read the answer. It SHALL leave out a point the person marked done or hid for as long as every report names it. When the agent has read the answer and asks again, or dropped the point and asks it later, the point SHALL show.
+A report or a wish SHALL leave out a point that another open card of its thread asks. It SHALL leave out a point the person answered while the agent has not read the answer. It SHALL leave out a point the person marked done or hid for as long as every report names it. When the agent has read the answer and asks again, or dropped the point and asks it later, the point SHALL show.
 
 #### Scenario: One of four answered
 - **WHEN** the person answers one of four points on the card, and the report of a run from before that answer names all four

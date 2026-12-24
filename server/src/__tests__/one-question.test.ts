@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { pushKey } from '../services/push.js';
-import { lines, onThisComputer, SIDES, talk, type Point, type Side } from './fixtures/both-sides.js';
+import { lines, onALinkedMachine, onThisComputer, SIDES, talk, type Point, type Side } from './fixtures/both-sides.js';
 
 vi.mock('../collectors/health.js', async () => (await import('./fixtures/quiet-sources.js')).quietHealth());
 vi.mock('../collectors/trackers.js', async () => (await import('./fixtures/quiet-sources.js')).quietTrackers('2026-12-24'));
@@ -218,29 +218,35 @@ describe.each(SIDES)('the line in Recent activity, %s', { timeout: 60_000 }, (_w
 });
 
 describe('a card in Later', { timeout: 60_000 }, () => {
-  /** The time comes at which the card is back. */
-  const wakes = async () => {
-    side.dusk.store.db.prepare("UPDATE cards SET snoozed_until = ? WHERE status = 'snoozed'").run(new Date().toISOString());
-    await side.restart();
-  };
+  afterEach(() => side.end());
 
   it('stays there on this computer, and once it is back only what is asked after that takes its place', async () => {
     side = await onThisComputer();
-    try {
-      await stops(DAY);
-      await snoozes(only());
-      await stops(LIST);
-      expect(ends()).toEqual([[DAY, 'snoozed'], [LIST, 'open']]);
-      await stops(LOGO);
-      expect(ends()).toEqual([[DAY, 'snoozed'], [LIST, 'asked_again_later'], [LOGO, 'open']]);
-      await wakes();
-      expect(asks(waiting().filter((card) => card.status === 'open'))).toEqual([[DAY], [LOGO]]);
-      await changesNothing();
-      await stops(COLOUR);
-      expect(asks()).toEqual([[COLOUR]]);
-    } finally {
-      await side.end();
-    }
+    await stops(DAY);
+    await snoozes(only());
+    await stops(LIST);
+    expect(ends()).toEqual([[DAY, 'snoozed'], [LIST, 'open']]);
+    await stops(LOGO);
+    expect(ends()).toEqual([[DAY, 'snoozed'], [LIST, 'asked_again_later'], [LOGO, 'open']]);
+    // The time comes at which it is back.
+    side.dusk.store.db.prepare("UPDATE cards SET snoozed_until = ? WHERE status = 'snoozed'").run(new Date().toISOString());
+    await side.restart();
+    expect(asks(waiting().filter((card) => card.status === 'open'))).toEqual([[DAY], [LOGO]]);
+    await changesNothing();
+    await stops(COLOUR);
+    expect(asks()).toEqual([[COLOUR]]);
+  });
+
+  it('gives way to a newer question on a linked machine, and Undo puts it back to Later', async () => {
+    side = await onALinkedMachine();
+    await stops(DAY);
+    await snoozes(only());
+    const { snoozedUntil } = only();
+    await stops(LIST);
+    expect(ends()).toEqual([[DAY, 'asked_again_later'], [LIST, 'open']]);
+    await undo();
+    expect(waiting().map((card) => [card.status, card.snoozedUntil])).toEqual([['snoozed', snoozedUntil], ['open', null]]);
+    await changesNothing();
   });
 });
 

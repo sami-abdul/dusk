@@ -29,3 +29,16 @@
 
 - [x] 4.1 Scenes on two real T3 servers, both versions, with the history reader and without
 - [x] 4.2 A read-only run on real threads before it lands
+
+## 5. One question a conversation
+
+- [x] 5.1 Tests on both sides that fail on main: the newest of twelve shows, and an answer typed in T3 closes it
+- [x] 5.2 The history reader lets the newest question take the place of the older ones, and the limit of ten goes with all that belongs to it
+- [x] 5.3 One card for what is asked in passing, under either word, on both sides
+- [x] 5.4 "Asked again later" with Undo in Recent activity, and nothing rings
+- [x] 5.5 What stays beside a newer question: opened again, in Later, a waiting draft, T3's own request, a failed run
+- [x] 5.6 "nothing new" brings no card and closes none
+- [x] 5.7 The update: the newest question of a thread shows, also when the limit had put it away
+- [x] 5.8 The tests and the specs that had several questions in one thread
+- [x] 5.9 A read-only run on real threads: 65 open cards become 10, each the newest thing that its agent asks
+- [ ] 5.10 Scenes on two real T3 servers with this rule, both versions

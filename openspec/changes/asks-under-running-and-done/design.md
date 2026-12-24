@@ -1,38 +1,57 @@
 ## Context
 
-Two readers find what an agent asks. The history reader reads the threads of this computer and keeps several open questions per thread. The connection to T3 reads linked machines, and this computer too where no history reader is there. Both parse with `parseClosingBlock` and word their cards in `closing-card.ts`. One closing block is one card, and each `Needs operator:` with its `Default:` is one point on it.
+Two readers find what an agent asks. The history reader reads the threads of this computer. It filed a card for every closing block that asked for something, up to ten for each thread, and of more than ten the oldest stayed. In a busy thread those were days old and long settled. The newest question closed within a minute, before anybody saw it, and ten open questions about one matter kept any answer typed in T3 from closing one of them. The connection to T3 reads linked machines, and this computer too where no history reader is there. It had one open question for each thread, the newest. Both parse with `parseClosingBlock` and word their cards in `closing-card.ts`. One closing block is one card, and each `Needs operator:` with its `Default:` is one point on it.
 
-In this text a report is a message that ends with `RUNNING` and a real `Needs operator:` line. A wish is the same under `DONE`.
+In this text a report is a message that ends with `RUNNING` and a real `Needs operator:` line. A wish is the same under `DONE`. Both are asked in passing. The agent stops for a question under `NEEDS YOU`, and under `FAILED` when a point stands there.
 
 ## Goals / Non-Goals
 
 **Goals**
 - Every real question becomes visible, whatever the state word above it.
+- The newest question of a conversation is always on the list, and those before it are not in its way.
 - Reports that repeat each other stay one card.
-- A question never leaves without an answer, except when a later message of the agent replaces a report, as decided for reports.
+- A question leaves the list only with an answer, or when its agent asks something newer. The card says which, and one press brings it back.
 
 **Non-Goals**
-- A linked thread still keeps one open question of the `NEEDS YOU` kind, and any words a person types there still count as the answer to that one.
+- What a text means is for the plan to read, in a change of its own. The one rule on wording that comes with this is for "nothing new", in section 14. So words typed in T3 still close the one question that the agent stopped for, whatever they say.
 - Questions in plain words without a closing block are another change, `plain-questions`. Section 12 says how the two meet.
 
 ## Decisions
 
-### 1. One card per thread for reports
-All reports of a thread have one fixed fingerprint, so every step that looks for a card finds the same one without comparing words. The newest report's points are the card's points. Its ID, first time, typed text and snooze stay. Rejected: one card for each point, because words change with every report, and then an hourly report leaves a card behind whenever two wordings are not recognised as one question.
+### 1. A conversation has one question, and beside it one asked in passing
+The newest question that the agent stopped for takes the place of every older one of its thread, and of what the agent asked in passing before it. Beside it stands at most one card for what the agent has asked in passing since. The newest such message takes the place of the one before, whichever of the two words it has, and never that of a question the agent stopped for. So a conversation shows two cards at most, besides those of section 3.
 
-### 2. What replaces a report
-A later message with a `Needs operator:` line, whatever its state word, and every `NEEDS YOU`. A state word alone, without the line, says nothing about the points. That also holds when the person had opened the card again by hand and a newer report has gone on with it since. A `DONE` without it closes a report by the same rules as any question. A message that says "none" and only answers a question back from the person closes nothing. When a `NEEDS YOU`, a `DONE` or a `FAILED` asks a point of the report again, it takes over the card. Else the report's card closes.
+Both readers follow this, each in its own loop, because they read different things. One set of tests runs on both.
 
-A wish is taken over only by a message that names all its points, because nothing replaces it as a later report does.
+The limit of ten goes. With it go its order, the step that opened a card again once there was room, and the line that said how many were left out.
 
-A closed card says why. "Answered in T3" stands only where words of a person closed it. Whatever state word asked, a question that a later message of the agent took over or was done with says that the agent went on.
+Rejected: the limit with the newest first. The person would still face ten cards about one matter. Rejected: closing an older question only when the newer one asks the same. An agent words it anew each time, and what it has settled by itself would stay. Rejected: a report that takes the place of a `NEEDS YOU`. The quiet wish of a scheduled run would then hide what an agent stands still for.
 
-### 3. A wish is a question of its own
-It has its own card, closes like any question, and a report does not replace it. A wish that asks the same again takes over the card of the one before. Wishes from before the first start with the rule for `DONE` are not shown, so the update brings no wave.
+### 2. A card goes on or closes
+All that a thread asks in passing has one fixed fingerprint, so every step that looks for the card finds the same one without comparing words. The points of the newest message are the points of the card. The card goes on, with its ID, first time, typed text and snooze, when the newer message still speaks of the same thing. A question that the agent stops for takes that card over when it asks one of its points again.
 
-A wish that another card of the thread asks already gets no card while that one is on the list, and an answer there is one to both. When the other card goes without an answer, the wish gets a card. On a linked thread that happens whenever the agent stops for something else, because there the newest question it stopped for takes the place of the one before. Rejected: leaving such a wish out for good, because the question would then be on no list although the agent still names it.
+Otherwise the older card closes and the newer question has a card of its own. The reason is "asked again later", at the time of the newer question. The card keeps its message and its points, so that whoever weighs the words of a thread later finds them. Recent activity has one line for each thread and each read, with Undo, and nothing rings. A newer message can show nothing, because the person dealt with all of it already. Then the older card closes with "the agent went on", and there is no line.
 
-A linked thread keeps its ten newest wishes, as many as the inbox shows of one thread. The oldest closes when another comes, unless the person opened it again. Rejected: no limit, because a schedule that ends with `DONE` and another number every hour would fill the inbox.
+"none" closes what was asked in passing. When it only answers a question back from the person, it closes nothing. A state word alone, without the line, says nothing about the points.
+
+Rejected: one card for each point, because words change with every report, and then an hourly report leaves a card behind whenever two wordings are not recognised as one question. Rejected: a fingerprint made of the words, because the card would ring again with each new wording.
+
+"Answered in T3" stands only where words of a person closed a card. Whatever state word asked, a question that a later message of the agent was done with says that the agent went on.
+
+Wishes from before the first start with the rule for `DONE` are not shown, so the update brings no wave.
+
+### 3. What stays beside a newer question
+- **A card that the person opened again.** When the agent stops once more for all of its points, in whatever words, the card goes on with that question, so nothing stands twice. When only some of them are asked again both cards stay, because the person opened the card for all of them. No report that asks something closes it: the report goes on with it, or gets a card of its own.
+- **A card in Later.** Once its time is over, only a question from after that takes its place.
+- **A draft that waits for a yes.** Section 13 says what takes its place.
+- **What T3 itself asks, and a failed run without a point.** Such a failure takes only the place of another one.
+- **A question in plain words**, by the rules of section 12.
+
+A question takes the place only of what was asked before it. When the newest message is deleted in T3 its card closes, and the question that had given way to it stays closed. Its line in Recent activity brings it back.
+
+A point asked in passing that one of these cards or the open question asks already gets no card of its own, and an answer there is one to both. The passing card before it closes all the same.
+
+On a linked thread three things stay as they were. A newer question takes the place of a card in Later too, of a draft that the agent stopped for, and of a failed run without a point.
 
 ### 4. Two points are the same when nothing speaks against it
 `repeats` compares the words that name something, without word endings and filler. Words that only ask, such as "pick" and "which", count as one. Numbers, names and quoted words of the newer point must stand in the older one. If each side has a word the other lacks, the two are not the same. In doubt a point is shown: a card too many costs a press, one too few costs an answer. Only the snooze uses a looser rule, because a wrong guess there delays a point and does not lose it.
@@ -40,9 +59,9 @@ A linked thread keeps its ten newest wishes, as many as the inbox shows of one t
 A point that somebody dealt with hides a newer one only when it knows each thing that one names, by the last word of the thing. "Approve the production deploy" does not hide "Approve the production deploy rollback". Rejected: any further word shows it again, because a report words the same point anew every hour.
 
 ### 5. What the person dealt with stays away
-Decided once, when a report or a wish is first filed. A point is left out when an older open card of the thread already asks it. It is also left out when the person answered it and the run that wrote the report cannot have read that very answer, by the run T3 names on each message. The card keeps such a point with the time of its answer, so the next report of that run leaves it out as well, and the first one that knew the answer shows it again. If the person marked a point done or hid it without an answer, it stays away for as long as every message with the line still names it. When the agent drops it and asks later, or names another default, it shows again.
+Decided once, when a report or a wish is first filed. A point is left out when another open card of the thread already asks it. It is also left out when the person answered it and the run that wrote the report cannot have read that very answer, by the run T3 names on each message. The card keeps such a point with the time of its answer, so the next report of that run leaves it out as well, and the first one that knew the answer shows it again. If the person marked a point done or hid it without an answer, it stays away for as long as every message with the line still names it. When the agent drops it and asks later, or names another default, it shows again.
 
-A card that the person closed on the card stays closed, with its answer, and the next report gets a new one. A card that its thread closed opens again, and so does one that words typed in T3 closed, because those are only taken for an answer.
+A card that the person closed on the card stays closed, with its answer, and the next report gets a new one. A card that its thread closed opens again when a report asks the same, and so does one that words typed in T3 closed, because those are only taken for an answer.
 
 ### 6. Alerts
 A card under `RUNNING` alerts only for a sign-in or a grant, whatever priority a rule gives it. A new sign-in on a card that was already there alerts as well. The alert names the sign-in, also when another point stands first, because the agent waits for nothing else. Rejected: the sign-in as the heading of the card, because an answer quotes that heading. A card under `DONE` never alerts. A `NEEDS YOU` that takes over a report's card alerts like any other.
@@ -60,10 +79,12 @@ Ordinary text after an empty line below the points is no question. It goes with 
 The new parser words some old messages differently. A card is the same card when it shows the same message with the same text, so an answered one stays closed and an open one gets its list, without a second card.
 
 ### 9. Words typed in T3
-The agent did not stop for a report or a wish, so the person types about many other things there. Words that name exactly one open question are for that one. Words that name none, such as "yes", are for what the agent asked last, unless it stopped for an answer before that. A question with a sign-in among its points closes only by words that say the sign-in is done. That the agent goes on after a message closes no report and no wish. Rejected: any words close it, as with a question the agent stopped for, because "How far are you?" would then close a question nobody has seen.
+The agent did not stop for a report or a wish, and the person types about many other things there. What it asked in passing therefore takes only words that are all about it. The same holds for a card that the person opened again beside the newest question. Any other words are for the question that the agent stopped for, and `Merge 12` closes it. Where no such question waits, words that name nothing, such as "yes", are for what the agent asked last. A question with a sign-in among its points closes only by words that say the sign-in is done. That the agent goes on after a message closes no report and no wish. Rejected: any words close it, as with a question the agent stopped for, because "How far are you?" would then close a question nobody has seen.
 
 ### 10. An answer from the card
 It goes out only while the agent still asks the points it is for in the same words, and it closes only the question it was sent for. It always quotes the question, because the agent has written more since. T3 sends only the end of a long thread. A default or an approval for a question before that part goes out when Dusk has followed the thread since then without a gap. The person's own words always go, because they stand for themselves.
+
+Words typed in T3 that closed an older card stay for that card alone at every later reading. Otherwise they would close the newest question too, as soon as the older one is out of the way.
 
 ### 11. The closing lines on the page
 The page compares them with the card's decisions. It leaves them out only when every line stands in one of the decisions, word after word, or only counts or points, such as "Two things are yours:". One line that stands nowhere else keeps them all, as the agent wrote them. A closed card and one with a draft show them too. Rejected: leaving them out whenever the card shows decisions, because a line the server did not take as a question would be nowhere. Rejected: a mark from the server, because cards from before the update have none.
@@ -78,11 +99,25 @@ A report that asks something takes the question's place, because it says what is
 ### 13. A draft in a message that does not stop
 A draft goes out from its card, so the card has to show the text the agent means. A message with a draft therefore waits for a yes of its own under every state word. It is never folded into the card of a report, nor hidden behind another question. A newer text to the same person in the same place takes the older one's place. A `DONE` that asks for the yes again without the text leaves the question to the card that has the text. Rejected: the rules for reports and wishes, because the card would then keep the older text, and a yes would send that one.
 
+### 14. "Nothing new"
+A need that begins with "nothing new", "nothing beyond" or "nothing for this" asks for nothing, and says that something from before still waits. So it makes no card and closes none, under any state word. "Nothing new from the printer, shall I call them?" is a question. "nothing else" and "nothing more" stay a plain none.
+
+### 15. The update from the limit of ten
+When the server first starts with this version, it opens of each thread the newest question that the limit had put away, unless the thread has asked something since. The others count as asked again, at the time of the question after them. The first read then weighs what opened like any other question, so one that was answered in T3 closes with that, and what opened takes the place of the older ones that were open until then. No alert tells of it. Recent activity has a line only for those that a person could see until now.
+
+When more than 500 messages came after a question, its message is not read any more. Of such cards, too, only the newest waits.
+
+### 16. Tests that had more than one question in a thread
+The tests of the limit went with it: its order, its reopening, and what the page said about it. Others need several cards side by side. The scenarios of `done-closes-what-it-answers` had three questions from three messages of one thread. Where the person answers on the cards, these are three points of one card now. Where the person types in T3, a question stands beside drafts that wait. Where a question had been left open by a `DONE`, the person opened it again. In `pr12-r1-t3-and-decisions.test.ts` older questions stand beside the newest one because the person opened them again.
+
 ## Risks / Trade-offs
 
 - An agent that rewords a point beyond recognition brings back one that was marked done. That costs a press.
 - A "none" from a run that knew nothing of the report closes it. That is the decided rule for reports.
+- An agent that asks two things in two messages, and means both, shows only the second. The first has its line in Recent activity. An agent that lists both in one message has both on one card.
+- A thread that asks something else every hour has a line in Recent activity for each hour.
+- With one question in a thread, any words typed in T3 close it, also "I signed in to Copper" when the newest question is about Paper. The plan's reading of what a person types is to tell them apart.
 - A question in plain words that asks a point of the report before it again has a card of its own, so the point shows twice until the next report.
 - The card of a thread with an hourly report keeps its first time, so it sorts as an old one.
 - Where the card words a question differently from the agent, the closing lines show twice, in the message and as decisions. Nothing is missing then.
-- A linked thread with more than ten open wishes closes the oldest without an answer. It stays in Closed.
+- A card that goes on keeps no trace of a point that the newer message left out.
