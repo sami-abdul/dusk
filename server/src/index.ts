@@ -5,7 +5,7 @@ import { REWORDED } from './t3-host/asks.js';
 import { scoped, whyClosed } from './t3-host/linked-cards.js';
 import { closedByThread, linkedSource, type LinkedSource } from './t3-host/linked-source.js';
 import { refusalOf, type NewThread } from './t3-host/new-thread.js';
-import type { T3ProviderLimits } from './t3-host/provider-limits.js';
+import { unread, type T3ProviderLimits } from './t3-host/provider-limits.js';
 import { asksTheSame, choicesFor, choseTheSame, howItEnded, maskIn, questionOf, told, type KeptQuestion } from './t3-host/questions.js';
 import { replyIds, startIds, type ReplyIds } from './t3-host/reply-ids.js';
 import { HostError, textHash, threadId as t3Id, UnknownOutcome } from './t3-host/types.js';
@@ -61,7 +61,7 @@ import { CLOSE_LIMIT_MS, createRestarter, registerRestartRoutes, type RestartPro
 import { WhatsAppIntake } from './whatsapp/intake.js';
 import { registerWhatsAppRoutes } from './whatsapp/routes.js';
 import { localHistoryState, stopReaders, t3HistoryAvailable } from './adapters/t3-history.js';
-import { t3InstallState, t3StartLine } from './adapters/t3-install.js';
+import { t3InstallState, t3StartLine, withoutT3 } from './adapters/t3-install.js';
 import {
   DISPATCH_MATCH_MS,
   checkLiveT3ThreadAskState,
@@ -158,6 +158,8 @@ import { inspectT3Result, pendingRequestIdentity, T3McpClient, type T3McpTranspo
 import { sortingPlan, watchSorter } from './services/sorting-plan.js';
 import { VoiceBusyError, VoiceService } from './services/voice.js';
 import { LivePages } from './live-pages.js';
+import { KnownPulls } from './pulls/known-pulls.js';
+import { PullStore } from './pulls/store.js';
 import {
   createConnectorRuntime,
   oauthCorrelationCookieName,
@@ -733,7 +735,8 @@ export async function createApp(opts?: {
   /** Whether nobody goes through a first setup any more, which can be left with Skip too. */
   const setupOver = () => t3Consented() || onboarding.read().status === 'skipped';
   const mcpClient = new T3McpClient(config, opts?.mcpTransport);
-  const catalogService = new ProviderCatalogService(config, mcpClient, opts?.catalogTtlMs, t3Consented);
+  // A T3 that nobody has opened has no plans to name, and asking for them would run it.
+  const catalogService = new ProviderCatalogService(config, mcpClient, opts?.catalogTtlMs, () => t3Consented() && !withoutT3(config));
 
   // A configured reader can serve an external projection. Even on cold start
   // a missing or inaccessible reader must fail the live check before sending.
@@ -1467,9 +1470,23 @@ export async function createApp(opts?: {
     return has === undefined ? payload : pages.answer(payload, has);
   });
   sync.subscribeTimeline((event) => pages.send('timeline_updated', event));
+  const knownPulls: KnownPulls = new KnownPulls({
+    config, store: new PullStore(store),
+    follows: (environmentId, id) => environments.followsPull(environmentId, id),
+    account: () => {
+      const accounts = sync.linkedAccounts;
+      // One whose sign-in ran out for a moment is still connected.
+      return accounts?.trackerAccess().github ?? (accounts?.linked('github') === false ? null : undefined);
+    },
+    logins: () => trackerWorkstreams.logins(),
+    listening: () => pages.size > 0,
+    // Who brings a GitHub CLI for the board, as tests do, has no other one run beside it.
+    ghApi: opts?.trackerDeps?.runGh && (async () => null),
+    warn: (details) => app.log.warn(details, 'GitHub did not say how pull requests stand'),
+  });
   const environments = registerEnvironmentRoutes(app, {
     config, dbPath, store, sync, disableTimer: opts?.disableTimer, listening: () => pages.size > 0,
-    autoRegister: t3Consented, setupOver,
+    autoRegister: t3Consented, setupOver, pulls: knownPulls,
   });
   // Each list names the T3 profile it was read under, so a page knows when its plans are out of date.
   const broadcastCatalog = (providers: ProviderCatalogEntry[]) => {
@@ -2283,6 +2300,7 @@ export async function createApp(opts?: {
     listening: () => pages.size > 0,
     refreshMs: opts?.disableTimer ? 0 : WORKSTREAMS_REFRESH_MS,
     onRead: () => foundWorkstreams.noticed(),
+    onPulls: (open) => knownPulls.takeBoard(open),
     ...opts?.trackerDeps,
   });
   const foundWorkstreams = new FoundWorkstreams({
@@ -2339,21 +2357,27 @@ export async function createApp(opts?: {
     problem: (id) => tidyingProblem(config, id),
     look: (ids, fresh) => askVersions(config, ids, fresh),
     profileProblem: () => t3ProfileProblem(config),
+    withoutT3: () => withoutT3(config),
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
   sync.tidyingFault = (subscriptions) => maintenancePlanner.fault(automation, subscriptions);
   sync.tidyingUpdatedAt = () => automation.updatedAt;
   sync.tidies = () => automation.busy;
   const planSaved = watchSorter({ config, onboarding, automation }, () => foundWorkstreams.sorterChanged());
+  /** Asks in Needs You for the plan that tidying waits for. Whoever turned it off, or runs it by hand alone, is asked by their press. */
+  const askForPlan = () => {
+    const { enabled, intervalMinutes, provider } = automation.settings;
+    if (enabled && intervalMinutes > 0 && !provider) void automation.choosePlan().then(() => sync.announce()).catch(() => {});
+  };
   // An install with no tidying plan, such as one upgraded from the rules-only choice, is asked to pick
   // one in Needs You once this device's T3 has had time to report its quota. Nothing is saved for it,
   // and nothing goes to a model until the person picks. A new install waits for setup.
-  if (!automation.settings.provider && t3Consented() && !opts?.disableTimer) {
-    setTimeout(() => {
-      if (automation.settings.provider) return;
-      void automation.choosePlan().then(() => sync.announce()).catch(() => {});
-    }, UPGRADE_PICK_DELAY_MS).unref();
-  }
+  if (t3Consented() && !opts?.disableTimer) setTimeout(askForPlan, UPGRADE_PICK_DELAY_MS).unref();
+  // Setup without a T3 has no step for the plan. Once this computer's first T3 is connected and has looked at its plans,
+  // Needs You asks for one. Somebody who just got T3 signs in there later, so what is offered follows each list T3 sends.
+  environments.onFirstPlans((plans) => {
+    if (setupOver() && !plans.some(unread)) askForPlan();
+  });
   let automationInterval: NodeJS.Timeout | undefined;
   let scheduledRun: Promise<void> | undefined;
   function configureAutomationTimer() {
@@ -2466,11 +2490,10 @@ export async function createApp(opts?: {
         // Recorded under the profile just checked, not one read from disk a moment later.
         automation.update(automationSettingsPatch.parse(maintenance), { profile: consent!.profile, sorting: consent!.sorting });
         configureAutomationTimer();
-      } else if (!automation.settings.provider) {
+      } else {
         // No pick: ask in Needs You once this device's first pairing try is over, so the card can
         // read T3's quota, rather than at the next scheduled run.
-        void registering.catch(() => {}).then(() => automation.settings.provider ? undefined : automation.choosePlan())
-          .then(() => sync.announce()).catch(() => {});
+        void registering.catch(() => {}).then(askForPlan);
       }
       sync.announce();
     },
@@ -5486,6 +5509,7 @@ export async function createApp(opts?: {
   }
   const inWorkstreams = (id: string): id is WorkstreamSource => ['linear', 'plane', 'github'].includes(id);
   const refreshWorkstreams = (disconnected?: WorkstreamSource) => {
+    knownPulls.accountChanged();
     trackerWorkstreams.refreshNow(disconnected).catch((err) => app.log.warn({ err }, 'Workstreams read after an account change failed'));
   };
   // What the person does with an account is followed by a read of it at once, not at the next timed one.
@@ -5517,8 +5541,11 @@ export async function createApp(opts?: {
     onDisconnected: (connectorId) => {
       void sync.accountChanged(connectorId);
       if (inWorkstreams(connectorId)) refreshWorkstreams(connectorId);
+      sync.announce();
     },
     onConnected: (connectorId) => {
+      // An Inbox that said that nothing is connected says so no more, before the first read is in.
+      sync.announce();
       if (!readsAtOnce) return;
       void sync.accountChanged(connectorId);
       // The account may take over from another one, whose rows must not stay in open windows.
@@ -5597,6 +5624,11 @@ export async function createApp(opts?: {
     signIns, address: ownAddress, apiToken: config.apiToken, withoutSignIn, refuse, push, store, onboarding, pages, tools: connectorRuntime, sync,
   });
   sync.toolReads = toolReads;
+  sync.unconnected = () => {
+    if (whatsapp.connected || connectorRuntime.setup.anyConnected()) return null;
+    const t3 = t3InstallState(config);
+    return t3 === 'ready' ? null : t3;
+  };
   // Linked accounts feed Needs You on each sync. Tests pass fake services; nothing else does.
   sync.linkedAccounts = createLinkedAccountsProvider(connectorRuntime, {
     ...opts?.linkedAccounts, openMessages: () => store.listComms(), now: opts?.connectors?.now,
@@ -5663,6 +5695,7 @@ export async function createApp(opts?: {
     // The pass running ends after its T3 read, and every history reader this server started stops now.
     sync.halt();
     foundWorkstreams.stop();
+    knownPulls.close();
     stopReaders(config);
     pages.close({ updating: isBeingUpdated(folderOf(REPO_ROOT)) });
     // A press that waits for Tailscale holds its connection open.
@@ -5685,7 +5718,7 @@ export async function createApp(opts?: {
     store.close();
   });
 
-  return { app, store, sync, push, config, environments };
+  return { app, store, sync, push, config, environments, pulls: knownPulls };
 }
 
 /** How long the process may live on after an orderly close before it ends itself. */

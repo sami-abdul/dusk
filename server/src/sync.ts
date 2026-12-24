@@ -175,6 +175,8 @@ export class SyncEngine {
   }));
   /** How T3 and each machine in Connections stand now. */
   environmentHealth?: () => T3Health;
+  /** How far T3 is on this computer while no tool is connected, and null when one is. Asked only without a T3. */
+  unconnected?: () => DashboardSnapshot['unconnected'] | null;
   /** Knows who the person is, for the messages in Comms. */
   whoIsMe?: WhoIsMe;
   /** The plan picked for tidying while it cannot run. */
@@ -2483,6 +2485,7 @@ export class SyncEngine {
     const comms = this.store.listComms(hiddenIds);
     const health = [...this.store.listHealthChecks(), ...(this.whatsapp?.health?.() ?? [])];
     const t3 = this.environmentHealth?.();
+    const unconnected = t3?.state === 'absent' ? this.unconnected?.() : null;
     const subscriptions = this.store.listSubscriptions();
     const tidyingFault = this.tidyingFault?.(subscriptions);
     const trackers = outsideHidden(allTrackers, hidden);
@@ -2538,6 +2541,7 @@ export class SyncEngine {
       people: this.people.list(hidden),
       health,
       ...(t3 ? { t3 } : {}),
+      ...(unconnected ? { unconnected } : {}),
       ...(tidyingFault ? { tidyingFault } : {}),
       tidyingUpdatedAt: this.tidyingUpdatedAt?.() ?? null,
       ...(this.tidies?.() ? { tidying: true as const } : {}),
