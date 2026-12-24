@@ -406,11 +406,12 @@ export function OnboardingFlow({
 
   // Start reading T3 on the connect screen, so the import screen is ready when it opens. A first run
   // whose own device is not connected waits, because a scan read now would show the sample threads.
-  // A machine that connects later, on whatever screen, reads T3 again for its threads.
+  // A machine that connects later, or again after it was away, reads T3 again for its threads, on
+  // whatever screen. While it still sends them, the import screen waits for them as above.
   const thisDevice = machines.machines?.find((m) => m.source === 'this_device');
   const connected = machines.machines?.filter((m) => m.connection.route !== null).map((m) => m.environmentId).join('\n') ?? null;
   const waitsForDevice = firstRun && flow.step === 2 && !(thisDevice && isRead(thisDevice));
-  /** The machines T3 was last read with. At first those already connected when setup opened. */
+  /** The connected machines T3 was last read with. At first those already connected when setup opened. */
   const readWith = useRef<ReadonlySet<string> | null>(null);
   useEffect(() => {
     const ids = connected?.split('\n').filter(Boolean) ?? [];
@@ -418,29 +419,9 @@ export function OnboardingFlow({
     const more = ids.some((id) => !before.has(id));
     const first = flow.scan.status === 'idle';
     const read = flow.step >= 2 && (first ? !waitsForDevice : more);
-    if (connected !== null) readWith.current = read ? new Set([...before, ...ids]) : before;
+    if (connected !== null) readWith.current = new Set(read ? ids : ids.filter((id) => before.has(id)));
     if (read) void loadScan(more, !first && flow.step > 2);
   }, [connected, flow.step, flow.scan.status, loadScan, waitsForDevice]);
-
-  // A machine may wake up, or send its threads, only after T3 was read and another brought its own. So
-  // the import screen reads T3 again quietly until it has the threads of every machine that can be
-  // read, each time a second after the last answer. After a minute it stops, and "Scan again" is there.
-  const read = flow.step === 3 && !waitingScan && flow.scan.status !== 'loading' ? flow.scan.result?.machines : undefined;
-  const missing = read && machines.machines
-    ?.filter((m) => isRead(m) && !read.some((r) => r.state === 'read' && (m.source === 'this_device' ? r.thisDevice : r.id === m.environmentId)))
-    .map((m) => m.environmentId).join('\n');
-  useEffect(() => {
-    if (!missing) return;
-    let over = false;
-    void (async () => {
-      for (const until = Date.now() + CONNECTING_RESCAN_FOR_MS; Date.now() < until;) {
-        await new Promise((resolve) => { setTimeout(resolve, CONNECTING_RESCAN_MS); });
-        if (over) return;
-        await loadScanRef.current(true, true);
-      }
-    })();
-    return () => { over = true; };
-  }, [missing]);
 
   // A read that failed on an earlier screen is tried again as the tidying screen opens.
   useEffect(() => {

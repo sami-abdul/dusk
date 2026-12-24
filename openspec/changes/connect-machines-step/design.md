@@ -27,7 +27,7 @@ Measured on two real T3 versions, 0.1.17 and 0.1.18 nightlies, with linked machi
 - **A closed T3 whose history can be read is a state of its own.** Its threads show, so it is not asleep, and no answer reaches it, so it is not connected. Setup waits for it.
 - **A disconnect ends what this device can end.** T3's own command ends this device's session. For another machine the person is told where to revoke Dusk, because no T3 lets a session end itself. Rejected: `/api/auth/clients/revoke-others`, which would end every other client of the person. Rejected: asking each machine for `access:write`, which would let Dusk manage its access and still not end its own session.
 - **A press that is cut off stores nothing.** A disconnect aborts it. When the other T3 had taken the code by then, that access is named with the rest.
-- **The import step reads again until it has every machine it can read**, a second after each answer and for a minute at most. Rejected: reading for as long as setup is open, because each read asks every machine. A read nobody asked for never takes threads off the screen.
+- **The import step reads again when a machine connects**, for the first time or after it was away, because the map says so however long that took. While a machine still sends its threads, or has just gone away, it reads a second after each answer, for a minute at most. Rejected: reading for as long as setup is open, because each read asks every machine. A read nobody asked for never takes threads off the screen.
 - **Ten presses at a time**, so a long list does not ask T3 for sixty codes at once. T3 has no limit on links. Dusk reads the first 1,000.
 
 ## Risks
