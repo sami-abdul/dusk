@@ -936,7 +936,9 @@ async function main() {
           return Boolean(view) && part.hasAttribute(${q(mark)}) && top >= view.top && top < view.bottom - 60;
         })()`, 'and Settings opens at it, with the keyboard there');
         await cdp.waitFor(`!document.querySelector('[aria-label="Command palette"]')`, 'palette closed');
+        await js(`document.querySelector('[data-settings-view]').dataset.seen = (document.querySelector('[data-settings-view]').dataset.seen ?? '') + '+'`);
       }
+      check((await js(`document.querySelector('[data-settings-view]').dataset.seen`)) === '++', 'Settings stays the same page, with what was begun on it');
     });
 
     // ── 11. Workstreams and Health ──

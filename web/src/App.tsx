@@ -1283,11 +1283,11 @@ export function App() {
               <ChunkErrorBoundary key="settings" label="Settings">
                 <Suspense fallback={<ViewSkeleton view="settings" />}>
                   <AutomationSettingsView
-                    key={`${settingsSection} ${settingsVisit}`}
                     initialSection={settingsSection}
                     onSection={setShownSection}
                     part={settingsFocus}
                     openTool={toolToConnect}
+                    visit={settingsVisit}
                     snapshot={snapshot}
                     providerCatalogProfile={providerCatalogProfile}
                     onRefreshCatalog={refreshProviderCatalog}

@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AutomationSettingsView,
+  type AutomationSettingsViewProps,
   resetAutomationSettingsCoordinatorForTest,
   SETTINGS_SLOW_READ_MS,
 } from '@/components/AutomationSettingsView';
@@ -709,6 +710,33 @@ describe('tidying that ran or was changed elsewhere', () => {
     expect(methods()).toEqual(['GET', 'GET', 'PATCH']);
   });
 
+  it('is asked for once more after a read that was on its way when it was named, and not over and over', async () => {
+    await mount(answer(known));
+    const read = holdResponse();
+    await state(at(2));
+    await state(at(3));
+    http.mockImplementation(async () => answer(known));
+    // The server answered that read before the change.
+    await read({ settings: known });
+    expect(methods()).toEqual(['GET', 'GET', 'GET']);
+    http.mockResolvedValueOnce(answer({ ...paused, updatedAt: at(3) }));
+    await state(at(3));
+    expectSettings(false, 30);
+  });
+
+  it('is asked for after a save that was on its way when it was named and that the server refused', async () => {
+    await mount(answer(known));
+    let refuse!: (res: Response) => void;
+    http.mockReturnValueOnce(new Promise<Response>((resolve) => { refuse = resolve; }));
+    await interval();
+    await state(at(2));
+    expect(methods()).toEqual(['GET', 'PATCH']);
+    http.mockResolvedValueOnce(answer({ ...paused, updatedAt: at(2) }));
+    await act(async () => refuse(Response.json({ error: 'Invalid change' }, { status: 400 })));
+    expectSettings(false, 30);
+    expect(methods()).toEqual(['GET', 'PATCH', 'GET']);
+  });
+
   it('keeps the Retry of a change that is not saved, and drops it once the server has the change', async () => {
     await mount(answer(known));
     http.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(answer(known));
@@ -735,6 +763,44 @@ describe('tidying that ran or was changed elsewhere', () => {
     await state(at(2));
     expectSettings(false, 30);
     expect(markup()).not.toContain('role="alert"');
+  });
+});
+
+describe('a place that Search opens while Settings is open', () => {
+  type Place = Pick<AutomationSettingsViewProps, 'initialSection' | 'part' | 'openTool' | 'visit'>;
+  function Capture({ to }: { to: Place }) {
+    view = AutomationSettingsView({ snapshot, onSnapshot, ...to });
+    return null;
+  }
+  const go = (to: Place) => act(async () => root!.render(<Capture to={to} />));
+  const tab = () => /aria-selected="true"[^>]*data-settings-tab="(\w+)"|data-settings-tab="(\w+)"[^>]*aria-selected="true"/.exec(markup())?.slice(1).find(Boolean);
+
+  beforeEach(async () => {
+    http.mockResolvedValueOnce(Response.json({ settings: initial }));
+    root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
+    await go({ initialSection: 'general', part: 'voice', visit: 1 });
+  });
+
+  it('keeps the note and the Retry of a change that is not saved', async () => {
+    http.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(Response.json({ settings: initial }));
+    await interval();
+    await go({ initialSection: 'general', part: 'alerts', visit: 2 });
+    expect(markup()).toContain('Retry to save it again.');
+    // Nothing on the page began anew.
+    expect(methods()).toEqual(['GET', 'PATCH', 'GET']);
+  });
+
+  it('opens its tab, and a part or a tool there, also after the person went to another tab', async () => {
+    http.mockImplementation(async () => Response.json({}));
+    const press = (index: number) => act(async () => (control('aria-label', 'Settings sections')!.onSelect as (index: number) => void)(index));
+    await go({ initialSection: 'connectors', openTool: 'jira', visit: 2 });
+    expect([tab(), control('openTool', 'jira')?.visit]).toEqual(['connectors', 2]);
+    await press(3);
+    expect(tab()).toBe('about');
+    await go({ initialSection: 'connectors', openTool: 'jira', visit: 3 });
+    expect([tab(), control('openTool', 'jira')?.visit]).toEqual(['connectors', 3]);
+    await go({ initialSection: 'general', part: 'tidying-plan', visit: 4 });
+    expect([tab(), Boolean(control('focus', true))]).toEqual(['general', true]);
   });
 });
 

@@ -8,9 +8,9 @@ const ACTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
 
 /**
  * Brings the part of a page with this mark to the top and gives it the keyboard, so that Tab goes on from there.
- * It is kept there while the page loads, until the person does something.
+ * It is kept there while the page loads, until the person does something. Another `visit` brings the same part back.
  */
-export function useBringIntoView(page: RefObject<HTMLElement | null>, mark: string | null): void {
+export function useBringIntoView(page: RefObject<HTMLElement | null>, mark: string | null, visit: number): void {
   useEffect(() => {
     const scroller = page.current;
     const part = mark && scroller?.querySelector<HTMLElement>(`[${mark}]`);
@@ -32,5 +32,5 @@ export function useBringIntoView(page: RefObject<HTMLElement | null>, mark: stri
     const timer = setTimeout(stop, SETTLED_MS);
     for (const act of ACTS) scroller.addEventListener(act, stop, { passive: true });
     return stop;
-  }, [page, mark]);
+  }, [page, mark, visit]);
 }

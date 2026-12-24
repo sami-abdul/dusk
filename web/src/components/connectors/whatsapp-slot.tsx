@@ -15,8 +15,8 @@ export function whatsappPlace(places: ToolPlace[], connectedAtOpen: boolean): st
   return places.find((p) => p.state === 'not_connected' && WHATSAPP_GOES_BEFORE.has(p.id))?.id ?? null;
 }
 
-/** WhatsApp's row for the list of tools, with its place there and whether it is connected. */
-export function useWhatsAppSlot(places: ToolPlace[], props: Omit<WhatsAppSetupRowProps, 'onConnectedChange'> = {}) {
+/** WhatsApp's row for the list of tools, with its place there and whether it is connected. With another `visit` it is drawn anew. */
+export function useWhatsAppSlot(places: ToolPlace[], props: Omit<WhatsAppSetupRowProps, 'onConnectedChange'> = {}, visit: number | null = null) {
   const [state, setState] = useState({ connected: false, atOpen: false });
   const onConnectedChange = useCallback(
     (connected: boolean, atOpen: boolean) => setState((prev) => ({ connected, atOpen: atOpen ? connected : prev.atOpen })),
@@ -24,6 +24,6 @@ export function useWhatsAppSlot(places: ToolPlace[], props: Omit<WhatsAppSetupRo
   );
   return {
     connected: state.connected,
-    slot: { before: whatsappPlace(places, state.atOpen), node: <WhatsAppSetupRow {...props} onConnectedChange={onConnectedChange} /> },
+    slot: { before: whatsappPlace(places, state.atOpen), node: <WhatsAppSetupRow key={visit} {...props} onConnectedChange={onConnectedChange} /> },
   };
 }

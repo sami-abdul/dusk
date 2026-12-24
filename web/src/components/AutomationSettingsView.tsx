@@ -134,6 +134,8 @@ const activeWrites = new Map<number, ActiveWrite>();
 const activeReads = new Set<number>();
 const supersededWrites: SupersededWrite[] = [];
 let activeView: SettingsViewSubscriber | null = null;
+/** When tidying changed elsewhere, if the page heard of it while it was reading or saving itself. */
+let heardMeanwhile = '';
 
 function snapshotBusyKeys(): Set<string> {
   const keys = new Set<string>();
@@ -165,6 +167,7 @@ export function resetAutomationSettingsCoordinatorForTest(): void {
   activeReads.clear();
   supersededWrites.length = 0;
   activeView = null;
+  heardMeanwhile = '';
 }
 
 function beginWrite(key: string, mutation: SettingsMutation): number {
@@ -190,17 +193,21 @@ function hasCurrentActiveRead(): boolean {
 
 function reconcileSupersededIfSettled(): void {
   if (activeWrites.size > 0 || hasCurrentActiveRead()) return;
-  if (supersededWrites.length === 0) return;
   const view = activeView;
   const current = view?.getSettings() ?? null;
   if (!view || !current) return;
+  const older = (current.updatedAt ?? '') < heardMeanwhile;
+  heardMeanwhile = '';
   const changes = supersededWrites.splice(0);
   const needsRefresh = changes.some((entry) =>
     entry.mutation === 'run'
       ? current.tasks.some((task) => task.lastStatus === 'running')
       : !matchesPatch(current, entry.mutation)
   );
-  if (!needsRefresh) return;
+  if (!needsRefresh) {
+    if (older) readQuietly();
+    return;
+  }
   const unmatchedUncertain = changes.find(
     (entry) =>
       entry.outcome === 'uncertain' &&
@@ -295,10 +302,12 @@ async function loadAutomationSettings(
 /** Reads the settings again for the page itself. A save that is not confirmed yet is still checked, and its Retry stays. */
 const reloadAutomationSettings = () => void loadAutomationSettings(activePendingVerify ?? undefined);
 
-/** Reads them again, without a word, because they changed elsewhere. What the page itself saves or reads now brings the newest anyway. */
-function followAutomationSettings(): void {
-  if (activeWrites.size > 0 || hasCurrentActiveRead()) return;
-  void loadAutomationSettings(activePendingVerify ?? undefined, { keepExistingNotice: true, quiet: true });
+const readQuietly = () => void loadAutomationSettings(activePendingVerify ?? undefined, { keepExistingNotice: true, quiet: true });
+
+/** Reads them again, without a word, because they changed elsewhere. What the page itself reads or saves comes first. */
+function followAutomationSettings(changedAt: string): void {
+  if (activeWrites.size > 0 || hasCurrentActiveRead()) heardMeanwhile = changedAt;
+  else readQuietly();
 }
 
 async function saveAutomationPatch(
@@ -462,6 +471,8 @@ export interface AutomationSettingsViewProps {
   part?: SettingsPart | null;
   /** The tool whose row Connectors opens at, as a suggestion in the inbox asks. */
   openTool?: string | null;
+  /** Another number each time one of these three is asked for. Then an open page goes there and keeps what was begun on it. */
+  visit?: number;
 }
 
 /**
@@ -483,6 +494,7 @@ export function AutomationSettingsView({
   onSection,
   part = null,
   openTool,
+  visit = 0,
 }: AutomationSettingsViewProps) {
   // An explicit section wins, so a stale `?tab=` in the address never overrides an in-app choice.
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(
@@ -496,6 +508,12 @@ export function AutomationSettingsView({
   useAgainWhenBack(Boolean(notice?.unread), () => notice?.retry?.());
   // What this page was opened for comes into view once: another tab and back mounts it again, and must not scroll.
   const [movedOn, setMovedOn] = useState(false);
+  const [visited, setVisited] = useState(visit);
+  if (visit !== visited) {
+    setVisited(visit);
+    setActiveSection(initialSection ?? 'general');
+    setMovedOn(false);
+  }
   const loading = !settings && !notice;
   const settingsRef = useRef<AutomationSettingsState | null>(settings);
   settingsRef.current = settings;
@@ -561,7 +579,8 @@ export function AutomationSettingsView({
 
   // Tidying also runs by itself and is changed in other windows. A read that fails is tried again with the next state.
   useEffect(() => {
-    if (settings && (snapshot.tidyingUpdatedAt ?? '') > (settings.updatedAt ?? '')) followAutomationSettings();
+    const changedAt = snapshot.tidyingUpdatedAt ?? '';
+    if (settings && changedAt > (settings.updatedAt ?? '')) followAutomationSettings(changedAt);
   }, [snapshot, settings?.updatedAt]);
 
   const savePatch = useCallback(
@@ -586,8 +605,12 @@ export function AutomationSettingsView({
 
   // The plans bring themselves into view, once they are read. What stands from tidying on down waits for its settings.
   const page = useRef<HTMLDivElement>(null);
+  // A tab that is asked for shows from its top, wherever the page was.
+  useEffect(() => {
+    if (page.current) page.current.scrollTop = 0;
+  }, [visit]);
   const waits = loading && (part === 'tidying' || part === 'rules' || part === 'voice');
-  useBringIntoView(page, part && part !== 'tidying-plan' && !movedOn && !waits ? SETTINGS_PARTS[part] : null);
+  useBringIntoView(page, part && part !== 'tidying-plan' && !movedOn && !waits ? SETTINGS_PARTS[part] : null, visit);
 
   const runAllBusy = busyKeys.has('run-all');
   const intervalConfirm = actions.getConfirmation('interval');
@@ -658,6 +681,7 @@ export function AutomationSettingsView({
               workspaces={snapshot.workspaces}
               hiddenWorkspaceIds={snapshot.contextVisibility?.hiddenWorkspaceIds}
               openTool={movedOn ? null : openTool}
+              visit={visit}
             />
           </Suspense>
         </TabsPanel>

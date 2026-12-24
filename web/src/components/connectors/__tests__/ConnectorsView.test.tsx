@@ -1,5 +1,5 @@
 import type { ConnectorPublicItem, ConnectorSetupResponse, ConnectorSetupService, ConnectorsOverviewResponse, RemoteMcpServer } from '@dusk/shared';
-import { act, type ReactNode } from 'react';
+import { act, useState, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AutomationSettingsView, resetAutomationSettingsCoordinatorForTest } from '@/components/AutomationSettingsView';
@@ -79,13 +79,20 @@ async function open({ services = SERVICES, accounts = {}, mac, ...props }: Parti
     getOverview: vi.fn(async () => overviewOf()), updateRouting: vi.fn(saves), deleteRemoteMcp: vi.fn(async () => ({}) as never),
     revoke: vi.fn(async () => ({}) as never), ...accounts,
   };
-  const screen = await mount(() => ConnectorsView({ workspaces: WORKSPACES, toolsApi, accountsApi, ...props }));
+  let change!: (next: Partial<ConnectorsViewProps>) => void;
+  const screen = await mount(() => {
+    const [now, setNow] = useState<Partial<ConnectorsViewProps>>(props);
+    change = setNow;
+    return ConnectorsView({ workspaces: WORKSPACES, toolsApi, accountsApi, ...now });
+  });
   await settle();
   const list = () => byType(screen.view(), ToolList);
   /** What this page adds to the row of one tool. */
   const more = (id: string) => (list().more as (service: ConnectorSetupService) => ReactNode)(services.find((s) => s.id === id)!);
   return {
     screen, toolsApi, accountsApi, tools: () => list().tools as Tools,
+    /** The page around it gives it something else. */
+    change: (next: Partial<ConnectorsViewProps>) => call(change, next),
     slot: () => (list().slot as { node: ReactNode }).node,
     more,
     moreHtml: (id: string) => renderToStaticMarkup(<>{more(id)}</>),
@@ -145,6 +152,34 @@ describe('Connectors in Settings', () => {
     row.querySelector.mockReturnValue(null);
     await open({ openTool: 'jira' });
     expect([button.focus.mock.calls.length, row.focus.mock.calls.length]).toEqual([1, 1]);
+  });
+
+  it('goes to a tool each time one is asked for while the page is open, and closes none that is open already', async () => {
+    const page = await open({ openTool: 'jira', visit: 1 });
+    const opened = () => ['plane', 'jira'].filter((id) => page.tools().row(id).open);
+    await call(page.tools().type, 'jira', { apiKey: 'half a k' });
+    await page.change({ openTool: 'plane', visit: 2 });
+    expect(opened()).toEqual(['plane']);
+    await page.change({ openTool: 'plane', visit: 3 });
+    expect(opened()).toEqual(['plane']);
+    await page.change({ openTool: 'jira', visit: 4 });
+    expect([opened(), page.tools().row('jira').values]).toEqual([['jira'], { apiKey: 'half a k' }]);
+    // Each time it came into view.
+    expect(requestAnimationFrame).toHaveBeenCalledTimes(4);
+    // The row of WhatsApp opens itself, so it begins anew when it is asked for.
+    await page.change({ openTool: 'whatsapp', visit: 5 });
+    const row = (page.slot() as ReactElement).key;
+    await page.change({ openTool: 'whatsapp', visit: 6 });
+    expect((page.slot() as ReactElement).key).not.toBe(row);
+  });
+
+  it('leads to the note about WhatsApp on a computer that is no Mac', async () => {
+    const note = { scrollIntoView: vi.fn(), focus: vi.fn(), querySelector: vi.fn(() => null) };
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { querySelector: (selector: string) => (selector.includes('data-no-whatsapp') ? note : null) }));
+    vi.stubGlobal('requestAnimationFrame', (run: () => void) => run());
+    const { screen } = await open({ openTool: 'whatsapp', mac: false });
+    expect([note.scrollIntoView.mock.calls.length, note.focus.mock.calls.length]).toEqual([1, 1]);
+    expect(screen.markup()).toMatch(/<p[^>]*tabindex="-1"[^>]*data-no-whatsapp|<p[^>]*data-no-whatsapp[^>]*tabindex="-1"/i);
   });
 
   it('waits for the row of WhatsApp, which comes after the others, and opens it', async () => {

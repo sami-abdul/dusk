@@ -24,6 +24,8 @@ export interface ConnectorsViewProps {
   hiddenWorkspaceIds?: readonly string[];
   /** The tool a suggestion in the inbox named. Its row comes into view, ready to connect. */
   openTool?: string | null;
+  /** Another number each time a tool is asked for, so that an open page goes to it as well. */
+  visit?: number;
   toolsApi?: ToolsApi;
   accountsApi?: AccountsApi;
 }
@@ -189,23 +191,26 @@ const ROW_FRAMES = 120;
  * Settings, Connectors: the same list of tools and the same scan as in setup. A connected tool also
  * says which workspace shows its items.
  */
-export function ConnectorsView({ workspaces, hiddenWorkspaceIds = [], openTool = null, toolsApi, accountsApi = connectorsApi }: ConnectorsViewProps) {
+export function ConnectorsView({ workspaces, hiddenWorkspaceIds = [], openTool = null, visit = 0, toolsApi, accountsApi = connectorsApi }: ConnectorsViewProps) {
   const tools = useTools({ api: toolsApi });
   const { overview, picked, errors, choose, leftovers, removeLeftover } = useAccounts(accountsApi);
-  // Its row opens itself, because what to do about it stands in its panel.
-  const whatsapp = useWhatsAppSlot(tools.places, openTool === 'whatsapp' ? { initiallyOpen: true } : {});
+  // Its row opens itself, because what to do about it stands in its panel. For that it is drawn anew, which keeps its step and its picks.
+  const whatsapp = useWhatsAppSlot(tools.places, openTool === 'whatsapp' ? { initiallyOpen: true } : {}, openTool === 'whatsapp' ? visit : null);
   const place = tools.setup ? computerWords(tools.setup.computer, onDuskComputer()) : 'this computer';
   const services = tools.services ?? [];
   const connected = services.filter((s) => toolState(s) === 'connected').length + (whatsapp.connected ? 1 : 0);
 
-  const opened = useRef(false);
+  /** The visit that is done. After that the page is the person's. */
+  const done = useRef<number | null>(null);
   useEffect(() => {
-    if (!openTool || opened.current || !tools.services) return;
-    opened.current = true;
+    if (!openTool || done.current === visit || !tools.setup || !tools.services) return;
+    done.current = visit;
     const service = tools.services.find((s) => s.id === openTool);
-    if (service && toolWords(service, place).main?.press.kind === 'open') tools.toggle(openTool);
+    if (service && toolWords(service, place).main?.press.kind === 'open' && !tools.row(openTool).open) tools.toggle(openTool);
+    // Where WhatsApp has no row, the note about it says where it can be connected.
+    const mark = openTool === 'whatsapp' && !tools.setup.computer.mac ? '[data-no-whatsapp]' : `[data-onb-service="${openTool}"]`;
     const show = (framesLeft: number) => requestAnimationFrame(() => {
-      const row = document.querySelector<HTMLElement>(`[data-onb-service="${openTool}"]`);
+      const row = document.querySelector<HTMLElement>(mark);
       if (!row) {
         // The row of WhatsApp comes with an answer of its own, a moment after the others.
         if (framesLeft > 0) show(framesLeft - 1);
@@ -216,7 +221,7 @@ export function ConnectorsView({ workspaces, hiddenWorkspaceIds = [], openTool =
       (row.querySelector<HTMLElement>('[data-onb-connect]') ?? row).focus({ preventScroll: true });
     });
     show(openTool === 'whatsapp' ? ROW_FRAMES : 0);
-  }, [openTool, place, tools]);
+  }, [openTool, place, tools, visit]);
 
   const choice = workspaces.length + hiddenWorkspaceIds.length > 1;
   return (
@@ -259,7 +264,7 @@ export function ConnectorsView({ workspaces, hiddenWorkspaceIds = [], openTool =
             }}
           />
           {tools.setup && !tools.setup.computer.mac && (
-            <p className="tools-page-note" data-no-whatsapp>
+            <p tabIndex={-1} className="tools-page-note" data-no-whatsapp>
               {NO_MAC.title}. {NO_MAC.lines.at(-1)}
             </p>
           )}
