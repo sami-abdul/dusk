@@ -3,11 +3,13 @@ import type { ContextVisibilityEntry } from '@/lib/types';
 
 /** How long the live state may take to show the group again. After that the person has gone on without it. */
 const WAIT_MS = 10_000;
+/** What a person does. A screen reader and a key press on a button may send the click alone. */
+const DONE = ['pointerdown', 'keydown', 'click'];
 
 /**
  * Hides the group that the filter is on: the filter goes to All, and once the person takes that back it goes to the group
  * again. The filter cannot be on a group before the live state shows it, and that can take a moment. The first press or
- * key in between ends the wait, so the list never changes under somebody's hands.
+ * key after that ends it, so the list never changes under somebody's hands.
  */
 export function useFilterBack(filter: string, contexts: readonly ContextVisibilityEntry[] = [], setFilter?: (group: string) => void) {
   /** Null once the person went to another group. */
@@ -23,12 +25,10 @@ export function useFilterBack(filter: string, contexts: readonly ContextVisibili
     if (back === null) return;
     const end = () => setBack(null);
     const timer = setTimeout(end, WAIT_MS);
-    window.addEventListener('pointerdown', end, true);
-    window.addEventListener('keydown', end, true);
+    for (const press of DONE) window.addEventListener(press, end, true);
     return () => {
       clearTimeout(timer);
-      window.removeEventListener('pointerdown', end, true);
-      window.removeEventListener('keydown', end, true);
+      for (const press of DONE) window.removeEventListener(press, end, true);
     };
   }, [back]);
   return {

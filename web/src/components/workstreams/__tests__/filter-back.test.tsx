@@ -102,12 +102,22 @@ it('goes back when the server refuses to hide the group', async () => {
   expect(filter).toBe('harbor');
 });
 
-it.each(['pointerdown', 'keydown'])('stays on All when a %s comes first', async (event) => {
+it.each(['pointerdown', 'keydown', 'click'])('leaves the filter alone after a %s', async (event) => {
+  const pressed = () => act(async () => void window.dispatchEvent(Object.assign(new Event(event), { key: 'Shift' })));
   await hide();
   await arrives(true);
   await undo();
-  await act(async () => void window.dispatchEvent(Object.assign(new Event(event), { key: 'Shift' })));
+  await pressed();
   await arrives(false);
+  expect(filter).toBe('all');
+
+  // Also when the filter is on the group again and the person chooses All
+  await choose('harbor');
+  await hide();
+  await undo();
+  expect(filter).toBe('harbor');
+  await pressed();
+  await choose('all');
   expect(filter).toBe('all');
 });
 
