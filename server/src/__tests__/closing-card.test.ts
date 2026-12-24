@@ -49,6 +49,9 @@ describe('The card of an agent\'s closing lines', () => {
       });
     }
     expect(card('FAILED\nNeeds operator: Check the build\nDefault: try again')).toMatchObject({ reversibleDefault: true, items: [{ reversible: true }] });
+    // Nor when the message to somebody is a draft that stands above the closing lines.
+    const draft = '**Draft for Alex, WhatsApp**\n\nThe build is late, sorry.\n\nFAILED\nNeeds operator: Pick version A or B\nDefault: use version A';
+    expect(card(draft)).toMatchObject({ kind: 'failed_run', reversibleDefault: false, items: [{ reversible: false }] });
   });
 
   it('gives the same words the same fingerprint in one thread only', () => {

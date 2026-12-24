@@ -37,7 +37,9 @@ type Thread = {
   runStarts: Map<string, string>;
   /** What T3 last said of how each of those runs goes, or how it ended. */
   runStates: Map<string, string>;
-  /** What T3 last said of why a run of it failed. The thread itself says it right before the run ends, and T3's list after. */
+  /** What went wrong in its runs, as the thread itself says it: a step of a run that is not over, or that run itself. */
+  errors: Failure[];
+  /** Why its latest run failed. The thread itself says it right before the run ends, and T3's list after. */
   why: Failure | null;
   /**
    * T3's number of the last message in which the thread itself spoke of its latest run, and of its
@@ -158,10 +160,26 @@ const sameConversation = (before: ShellThread, now: ShellThread) =>
   Boolean(now.activeRunId) && before.title === now.title && before.latestUserAuthoredMessageAt === now.latestUserAuthoredMessageAt &&
   isDeepStrictEqual(runOf(before), runOf(now));
 
-/** Why the latest run failed, as a row of T3's list says it. One of a run that did not fail says nothing, nor does an older T3. */
+/** Why the latest run failed, as a row of T3's list says it. An older T3 says nothing, and once T3 tries the run again the reason is gone. */
 function whyIn({ status, latestRunId, lastError, usageLimitResetAt }: ShellThread, known: Failure | null = null): Failure | null {
-  if (status !== 'failed' || lastError === undefined) return known;
+  if (status !== 'failed') return null;
+  if (lastError === undefined) return known;
   return lastError ? { runId: latestRunId ?? null, nodeId: null, reason: lastError, limitEndsAt: usageLimitResetAt ?? null } : null;
+}
+
+/** How many things that went wrong a thread keeps while its runs go on. */
+const ERROR_LIMIT = 20;
+
+/**
+ * Notes why a thread's latest run failed, now that the thread itself said how that run goes. A step of a run can
+ * go wrong, such as a question whose answer got lost, and that is not why the run did. T3 says the end of a run
+ * twice, so with `known` the reason from before stays.
+ */
+function noteWhy(state: Thread, run: Run, known: boolean) {
+  if (state.row.latestRunId !== run.id || state.row.status !== run.status) return;
+  const own = state.errors.findLast((error) => error.runId === run.id && (!error.nodeId || error.nodeId === run.rootNodeId));
+  state.why = run.status === 'failed' ? own ?? (known ? state.why : null) : null;
+  if (!active.has(run.status)) state.errors = state.errors.filter((error) => error.runId !== run.id);
 }
 
 /**
@@ -202,7 +220,7 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   const state: Thread = {
     row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
     queue: existing?.queue ?? new Set<string>(), evidence, runStarts: existing?.runStarts ?? new Map(),
-    runStates: existing?.runStates ?? new Map(), why: late ? existing.why : whyIn(row, existing?.why), said,
+    runStates: existing?.runStates ?? new Map(), errors: existing?.errors ?? [], why: late ? existing.why : whyIn(row, existing?.why), said,
     news: existing && sequence < Infinity && sameConversation(existing.row, row) ? existing.news : ++lastNews,
   };
   noteRuns(state, [{ id: row.latestRunId, startedAt: row.latestRunStartedAt, status: row.status }]);
@@ -236,7 +254,8 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
   const state = host.threads.get(event.threadId);
   if (!state) return touched([]);
   const { row, queue, said } = state;
-  if (event.type === 'failure.updated') { state.why = event.failure; return touched([event.threadId]); }
+  // Whether that is why its run failed shows once the run is over.
+  if (event.type === 'failure.updated') { state.errors = [...state.errors, event.failure].slice(-ERROR_LIMIT); return touched([]); }
   state.news = ++lastNews;
   if (event.type === 'conversation.updated') return touched([]);
   if (event.type === 'projection') {
@@ -259,6 +278,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
         const began = (r: Run) => (active.has(r.status) ? Infinity : r.status === 'queued' ? -Infinity : time(r.startedAt));
         const latest = projection.runs.reduce((a, b) => (began(b) > began(a) ? b : a), ended);
         setRun(row, latest);
+        noteWhy(state, latest, false);
         // Only T3's list says whether a run that began since counts as the latest, so its next row does.
         if (latest === ended) said.run = event.sequence ?? said.run;
       }
@@ -296,12 +316,12 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     noteRuns(state, [event.run]);
   } else {
     queue.delete(event.run.id);
-    // A step of a run can fail, such as a question whose answer got lost, and that is not why the run did.
-    if (state.why?.runId === event.run.id && state.why.nodeId && state.why.nodeId !== event.run.rootNodeId) state.why = null;
+    const known = row.status === 'failed' && row.latestRunId === event.run.id;
     if (active.has(event.run.status) || row.activeRunId === event.run.id) {
       setRun(row, event.run);
       said.run = event.sequence ?? said.run;
     }
+    noteWhy(state, event.run, known);
     // Only once the row names its active run, so a full cache never drops that run's start.
     noteRuns(state, [event.run]);
   }
@@ -669,7 +689,14 @@ export class EnvironmentAggregator {
           if (latest.id && !latest.startedAt) return reported.id === latest.id;
           return (!latest.id || !reported.id || reported.id === latest.id) && time(s.askAt) >= time(latest.startedAt);
         });
-        if (own?.kind === 'closing') return [];
+        if (own?.kind === 'closing') {
+          // The question says why its run failed too, also while the thread itself was not read again.
+          if (own.status === 'open' && own.content.runFailed && ask.content.failure) {
+            own.content = { ...own.content, failure: ask.content.failure };
+            this.asks.record(own);
+          }
+          return [];
+        }
         // T3 can try a failed run again, so its end is the one that this row names, and so is why it failed.
         const { runEndedAt, failure } = ask.content;
         return [own ? { ...own, content: { ...own.content, runEndedAt, failure } } : ask];

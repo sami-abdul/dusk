@@ -2823,7 +2823,7 @@ describe('Upgrade from main', () => {
       expect(alerted().map((c) => c.id)).toEqual([second]);
       // run-1's report is run-1's: run-2's card and its alert take no words from it, nor from what was said since.
       for (const c of [app.sync.buildSnapshot().cards.find((one) => one.id === second), ...alerted()]) {
-        expect([c?.summary, c?.body]).toEqual(['The run stopped', 'The run stopped']);
+        expect([c?.summary, c?.body]).toEqual(['The run stopped', 'The run stopped. T3 does not say why.']);
       }
       await app.close();
     }, 20_000);

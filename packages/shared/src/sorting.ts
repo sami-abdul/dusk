@@ -4,7 +4,7 @@
  */
 
 import type {
-  CommsItem, DashboardSnapshot, HealthCheck, InboxCard, MachineHealth, SubscriptionStatus, T3Health, TidyingFault, Workstream,
+  CommsItem, DashboardSnapshot, HealthCheck, InboxCard, MachineHealth, RunFailure, SubscriptionStatus, T3Health, TidyingFault, Workstream,
 } from './types.js';
 
 export type UrgencyLevel = 'urgent' | 'high' | 'normal' | 'low';
@@ -107,7 +107,8 @@ export function getUrgencyLevel(
   if (
     card.priority === 'high' ||
     card.kind === 'connector_alert' ||
-    card.kind === 'failed_run' ||
+    // An agent that T3 has go on by itself waits for nobody.
+    (card.kind === 'failed_run' && !(card.metadata?.failure as RunFailure | undefined)?.goesOn) ||
     (dueMs !== null && dueMs - nowMs <= 6 * 3600 * 1000)
   ) {
     return 'high';

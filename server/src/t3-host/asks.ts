@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { clipLine } from '@dusk/shared/comms-people';
-import type { RunFailure } from '@dusk/shared/types';
+import { RUN_STOPPED, type RunFailure } from '@dusk/shared/types';
 import { isOver, isScheduledPrompt, parseClosingBlock } from '../collectors/t3.js';
 import type { Store } from '../db.js';
 import type { NeedsOperatorItem } from '../types.js';
@@ -52,12 +52,11 @@ export interface AskContent {
   failure?: RunFailure;
 }
 
-const STOPPED = 'The run stopped';
 /** What a card says of a run that failed without a word of its agent. */
 export function stopped(failure?: RunFailure): Pick<AskContent, 'summary' | 'body'> {
   const { reason } = failure ?? {};
-  if (reason) return { summary: `${STOPPED}: ${clipLine(reason.split('\n', 1)[0], 160)}`, body: `${STOPPED}: ${reason}` };
-  return { summary: STOPPED, body: failure ? `${STOPPED}. T3 does not say why.` : STOPPED };
+  if (reason) return { summary: `${RUN_STOPPED}: ${clipLine(reason.split('\n', 1)[0], 160)}`, body: `${RUN_STOPPED}: ${reason}` };
+  return { summary: RUN_STOPPED, body: failure ? `${RUN_STOPPED}. T3 does not say why.` : RUN_STOPPED };
 }
 
 /**

@@ -122,6 +122,32 @@ describe('The card of a run that failed', () => {
     await opens(d, `The run stopped: ${CERTIFICATE}`);
   });
 
+  it('keeps the reason of the run when a step of it goes wrong after that, also after its end', async () => {
+    const t3 = await anotherMachine();
+    const d = await followed(t3);
+    const lost = step('Your answer may not have reached the agent.', { node: 'question' });
+    t3.live('build', 'turn-item.updated', step(CERTIFICATE));
+    t3.live('build', 'turn-item.updated', lost);
+    t3.live('build', 'run.updated', run('failed'));
+    await opens(d, `The run stopped: ${CERTIFICATE}`);
+    t3.live('build', 'turn-item.updated', lost);
+    t3.live('build', 'run.updated', run('failed'));
+    await later();
+    expect(await says(d)).toEqual(['open', `The run stopped: ${CERTIFICATE}`]);
+  });
+
+  it('forgets the reason when T3 tries the same run again and nothing says why that fails', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(failed(DISK), [TASK]);
+    const d = await dusk(t3);
+    await opens(d, `The run stopped: ${DISK}`);
+    t3.hold(atWork());
+    t3.send(t3.updated(t3.rows.get('build')!));
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['build']), { timeout: 5000 });
+    t3.live('build', 'run.updated', run('failed'));
+    await opens(d, 'The run stopped');
+  });
+
   it('has the start of a long reason in the list and all of it inside, with its tokens hidden', async () => {
     const t3 = await anotherMachine();
     const token = 'ghp_' + 'a1B2c3D4e5'.repeat(4);
@@ -167,9 +193,9 @@ describe('The card of a run that failed', () => {
     expect(await cardOf(d)).toMatchObject({ ...card, body: text, metadata: { failure: { reason: CERTIFICATE } } });
   });
 
-  it('has the reason that T3 names now beside a report it kept, before it has read the thread again', async () => {
+  it.each([['a report', FAILED], ['a question', NEEDS]])('has the reason that T3 names now beside %s it kept, before it has read the thread again', async (_what, ends) => {
     const t3 = await anotherMachine();
-    t3.hold(failed(CERTIFICATE), [TASK, said('build-end', 'assistant', FAILED('Check the build'), 1)]);
+    t3.hold(failed(CERTIFICATE), [TASK, said('build-end', 'assistant', ends('Check the build'), 1)]);
     const d = await dusk(t3);
     await vi.waitFor(async () => expect((await cardOf(d))?.askMessageId).toBe('build-end'), { timeout: 5000 });
     await d.close();

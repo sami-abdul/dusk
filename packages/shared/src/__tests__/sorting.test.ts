@@ -70,6 +70,12 @@ describe('queue order', () => {
     expect(getUrgencyLevel(answered, NOW)).toBe('normal');
   });
 
+  it('shows a failed run as high, unless T3 has its agent go on by itself', () => {
+    const failed = (failure: object) => getUrgencyLevel(card({ kind: 'failed_run', items: [], metadata: { failure } }), NOW);
+    expect(failed({ reason: null })).toBe('high');
+    expect(failed({ reason: null, limitEndsAt: at(3), goesOn: true })).toBe('normal');
+  });
+
   it('counts answers again once the ask itself changes', () => {
     const reasked = card({
       askMessageId: 'ask-2', metadata: { answeredDecisions: { askMessageId: 'ask-1', items: { 0: {} } } },

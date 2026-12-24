@@ -123,13 +123,15 @@ describe('the card of a paired machine', () => {
   });
 
   it('marks the message it names, and lets what T3 said by itself stand on its own', () => {
-    const lines = [...TALK, said('message-later', 11, 'The import stopped.')];
+    const lines = [...TALK, said('message-later', 11, 'The run stopped')];
     const chat = (card: InboxCard) => buildCardChat(card, lines, { linked: true })
       .map(({ id, variant, sender }) => (variant === 'ask' ? `${sender}: ${id}` : id));
     expect(chat(linkedCard())).toEqual(['message-first', 'message-note', 'Agent: message-ask', 'message-later']);
     // That a run failed is no message, also when an agent has written the same.
-    const failed = linkedCard({ kind: 'failed_run', askMessageId: null, body: 'The import stopped.', askCreatedAt: at(20) });
+    const failed = linkedCard({ kind: 'failed_run', askMessageId: null, body: 'The run stopped', askCreatedAt: at(20) });
     expect(chat(failed)).toEqual(['message-first', 'message-note', 'message-ask', 'message-later', 'T3: ask:card-1']);
+    // One that closed before an update has the last words of its thread, which T3 did not say.
+    expect(chat({ ...failed, body: 'Find a blue for the shop.' }).at(-1)).toBe('Agent: ask:card-1');
     // What T3 asks by itself is no message either, and the nearest one is not it.
     const question = linkedCard({ askMessageId: null, body: 'Input requested in T3', askCreatedAt: at(10) });
     expect(chat(question)).toEqual(['message-first', 'message-note', 'message-ask', 'Agent: ask:card-1', 'message-later']);

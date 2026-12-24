@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { ArrowLeft, Check, CheckCheck, Clock, ExternalLink, EyeOff, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { ChatThread } from '@/components/chat/ChatThread';
 import { DraftEditor } from '@/components/chat/DraftEditor';
-import { clipLine, needsReplyContext, type DraftLaterActivity } from '@dusk/shared';
+import { clipLine, needsReplyContext, RUN_STOPPED, type DraftLaterActivity } from '@dusk/shared';
 import { isOperatorTurn } from '@/components/composer/reply-matching';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { JumpToLatest } from '@/components/chat/JumpToLatest';
@@ -152,8 +152,8 @@ export function buildCardChat(
       truncated: opts.askFullText ? false : source.truncated,
     };
   } else {
-    // Why a run failed is T3's own word.
-    const fromT3 = opts.linked && card.kind === 'failed_run' && !card.askMessageId;
+    // Why a run failed is T3's own word. Cards that closed before they said why have the last words of the thread.
+    const fromT3 = opts.linked && card.kind === 'failed_run' && !card.askMessageId && card.body?.startsWith(RUN_STOPPED);
     const ask: ChatMessage = {
       id: `ask:${card.id}`,
       side: 'in',

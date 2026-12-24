@@ -125,6 +125,8 @@ export interface RunFailure {
   /** T3 has the agent go on by itself then. */
   goesOn?: boolean;
 }
+/** How the card of a failed run begins when its agent left no word on it. */
+export const RUN_STOPPED = 'The run stopped';
 
 export interface OpenPullRequest {
   repository: string;

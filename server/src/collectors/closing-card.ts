@@ -70,9 +70,9 @@ export function readClosingAsk(
     const itemClass = inferCardKindAndPriority(state, words, false);
     if (KIND_SEVERITY[itemClass.kind] > KIND_SEVERITY[kind]) kind = itemClass.kind;
     if (PRIORITY_SEVERITY[itemClass.priority] > PRIORITY_SEVERITY[priority]) priority = itemClass.priority;
-    // A failed run asks for the same things as any other, and its card keeps the name of a failed run.
+    // A failed run asks for the same things as any other, and its card keeps the name of a failed run, also with a draft.
     const asksFor = inferCardKindAndPriority('NEEDS YOU', words, false).kind;
-    const sensitive = asksFor === 'auth_grant' || asksFor === 'outbound_draft';
+    const sensitive = asksFor === 'auth_grant' || asksFor === 'outbound_draft' || (state === 'FAILED' && drafts.length > 0);
     return { ...item, itemNumber: item.itemNumber ?? idx + 1, reversible: sensitive ? false : item.reversible };
   });
 
