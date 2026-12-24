@@ -233,6 +233,10 @@ describe('the maintenance agent', () => {
     expect([lines(forgot), await kept()]).toEqual([[['Not remembered any more', "Plane is Northwind's, Linear is ours", 'done']], []]);
     await call('POST', '/undo', { answer: forgot.id, changes: [forgot.done[0].id] });
     expect(await kept()).toEqual(["Plane is Northwind's, Linear is ours"]);
+    // Undo in Settings sends it back under the ID that it had.
+    const [{ id: said }] = rememberedAnswerSchema.parse((await call('GET', '/remembered')).body).sentences;
+    await call('DELETE', `/remembered/${said}`);
+    expect(await call('POST', '/remembered', { id: said, text: "Plane is Northwind's, Linear is ours" })).toMatchObject({ status: 200, body: { sentences: [{ id: said }] } });
     const id = crypto.randomUUID();
     await call('POST', '/remembered', { id, text: 'Kim  is\nmy accountant' });
     await call('PUT', `/remembered/${id}`, { text: 'Kim is my new accountant' });
