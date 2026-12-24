@@ -141,7 +141,7 @@ describe('The code for a phone', () => {
 
   it.each([
     ['tailscale', null, 'Install it here and on the phone'],
-    ['connection', null, 'it is off or signed out'],
+    ['connection', null, 'it does not answer or is signed out'],
     ['forward', 'tailscale serve --bg 8470', 'Run this command on the computer that runs'],
     ['private', 'tailscale serve --bg 8470', 'to the whole internet'],
   ] as const)('says what is missing and offers no code: %s', async (problem, command, sentence) => {

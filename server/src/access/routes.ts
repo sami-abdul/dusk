@@ -5,7 +5,6 @@ import { tailscaleBin } from '../adapters/tailscale.js';
 import type { Store } from '../db.js';
 import type { LivePages } from '../live-pages.js';
 import type { OnboardingStore } from '../onboarding/index.js';
-import { deviceOf, type Visitor } from '../own-devices.js';
 import type { SyncEngine } from '../sync.js';
 import type { OwnAddress } from './own-address.js';
 import { PhoneCode, sameText } from './phone-code.js';
@@ -17,7 +16,8 @@ export interface AccessRouteDeps {
   signIns: SignIns;
   address: OwnAddress;
   apiToken: string | null;
-  visitor: (req: FastifyRequest) => Promise<Visitor>;
+  /** Keeps with a sign-in which Tailscale device uses it. */
+  noteDevice: (req: FastifyRequest, signIn: string) => Promise<void>;
   store: Pick<Store, 'recordAudit'>;
   onboarding: Pick<OnboardingStore, 'phoneSignedIn'>;
   pages: Pick<LivePages, 'letGo'>;
@@ -26,7 +26,7 @@ export interface AccessRouteDeps {
 
 /** How a phone or another browser signs in, and the list of those that did. */
 export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps): void {
-  const { signIns, address, apiToken, visitor, store, onboarding, pages, sync } = deps;
+  const { signIns, address, apiToken, noteDevice, store, onboarding, pages, sync } = deps;
   const code = new PhoneCode();
   const wrong = new WrongTries(true);
 
@@ -40,8 +40,6 @@ export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps
     const sent = (req.body ?? {}) as Record<string, unknown>;
     // A page from before the update calls the access token `token`.
     const body = signInRequestSchema.parse(typeof sent.token === 'string' ? { typed: sent.token } : sent);
-    // Asked for first: between looking at a code and using it, nobody else may use it.
-    const tailscaleDevice = apiToken ? null : deviceOf(await visitor(req));
     // Nobody can guess the link's code, so it is never closed and never counted.
     if (body.typed !== undefined && wrong.closed(req)) {
       reply.header('Retry-After', '60');
@@ -51,7 +49,7 @@ export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps
     // A used code still works for the page that used it, whose answer may have got lost, as long as it was not signed out.
     const usable = found && (!found.usedBy || found.usedBy === signIns.madeBy(body.tryId)) ? found : null;
     if (!usable && !(apiToken && body.typed !== undefined && sameText(body.typed, apiToken))) {
-      if (body.typed !== undefined && !found) wrong.add(req);
+      if (body.typed !== undefined && !found) wrong.add(req, body.typed);
       return reply.code(401).send({
         error: body.link !== undefined || found
           ? 'This code was used already or is too old. Show a new one, then try again.'
@@ -59,10 +57,9 @@ export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps
       });
     }
     const { device = 'other', browser = 'other' } = body;
-    const made = signIns.make({
-      device, browser, tryId: body.tryId, instead: signIns.accepts(req.headers.cookie), tailscaleDevice,
-    });
+    const made = signIns.make({ device, browser, tryId: body.tryId, instead: signIns.accepts(req.headers.cookie) });
     if (usable) code.use(usable, { id: made.id, device, browser });
+    await noteDevice(req, made.id);
     if (usable && isPhone(device)) onboarding.phoneSignedIn();
     if (made.isNew) {
       store.recordAudit({
@@ -74,6 +71,7 @@ export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps
     // Other tabs of a browser that signed in again hold the sign-in it had before.
     pages.letGo();
     reply.header('Set-Cookie', [
+      ...signIns.drop(req.headers.cookie),
       signIns.cookie(made.secret, schemeOf(req)),
       // The cookie from before the update opens nothing any more.
       'command_inbox_session=; HttpOnly; SameSite=Strict; Path=/api; Max-Age=0',

@@ -2,7 +2,7 @@
 
 ### Requirement: The code opens Dusk on the phone
 
-The last screen of setup and Settings SHALL show a code that a phone's camera opens as a link to this Dusk. The link SHALL use an address a phone can reach: an https address in the settings, or else the https address that Tailscale forwards to Dusk's port, or else a plain http address in the settings that is not this computer's own loopback address. Dusk SHALL ask Tailscale each time the screen opens. When there is no address, the screen SHALL say what is missing and the command that sets it up, and SHALL NOT show a code. An address that Tailscale opens to the internet SHALL NOT be offered, also when the settings name it. An alert SHALL open in the Dusk that the phone already has, whatever address that is.
+The last screen of setup and Settings SHALL show a code that a phone's camera opens as a link to this Dusk. The link SHALL use an address a phone can reach: an https address in the settings, or else the https address that Tailscale forwards to Dusk's port, or else a plain http address in the settings that is not this computer's own loopback address. A Tailscale address in the settings SHALL count only while Tailscale gives no answer. Dusk SHALL ask Tailscale each time the screen opens. When there is no address, the screen SHALL say what is missing and the command that sets it up, and SHALL NOT show a code. An address that Tailscale opens to the internet SHALL NOT be offered, also when the settings name it. An alert SHALL open in the Dusk that the phone already has, whatever address that is.
 
 #### Scenario: Tailscale carries Dusk
 
@@ -14,6 +14,11 @@ The last screen of setup and Settings SHALL show a code that a phone's camera op
 - **WHEN** Tailscale is missing, signed out or does not forward to Dusk
 - **THEN** the screen names that step, shows the command to copy, and offers to check again
 
+#### Scenario: The settings name an address that Tailscale does not carry any more
+
+- **WHEN** the settings name a Tailscale address, and Tailscale answers that nothing forwards it to Dusk or that it is open to the internet
+- **THEN** the screen names that step, and shows no code for the address
+
 #### Scenario: The address typed by hand
 
 - **WHEN** Tailscale forwards an address to Dusk and somebody types it on a phone, with nothing set in the settings and no restart
@@ -24,6 +29,11 @@ The last screen of setup and Settings SHALL show a code that a phone's camera op
 
 - **WHEN** the machine is renamed in Tailscale and the screen with the code opens again, or a request comes for the new name
 - **THEN** the code and the server use the new name, and the server no longer answers to the old one
+
+#### Scenario: Tailscale forwards another port
+
+- **WHEN** Tailscale starts to forward another port of the same name to Dusk, and somebody uses Dusk there, with no restart
+- **THEN** the page at that port can show and change everything
 
 #### Scenario: An alert on a phone
 
@@ -83,10 +93,15 @@ Settings SHALL list every signed-in phone and browser with a plain name, when it
 - **WHEN** no access token is set and the person signs out a phone that Tailscale gives to the owner
 - **THEN** that phone is refused although Tailscale would let it in, and a new code lets it in again
 
-#### Scenario: Tailscale was silent when the phone signed in
+#### Scenario: Tailscale was silent while the phone was signed in
 
-- **WHEN** Tailscale did not answer as such a phone signed in, and the phone used Dusk again before it is signed out
-- **THEN** that phone is refused in the same way
+- **WHEN** Tailscale did not say whose device it is until the person signs such a phone out
+- **THEN** that phone is refused in the same way as soon as it comes back
+
+#### Scenario: Signing out does not work
+
+- **WHEN** the person signs a phone out and the server does not answer or refuses
+- **THEN** the question about that phone stays, says why, and can be answered again
 
 #### Scenario: A device that never used a code
 
@@ -128,7 +143,7 @@ The server SHALL NOT take a request as sent from the computer itself because of 
 
 ### Requirement: Guessing is limited and locks nobody out
 
-After ten wrong codes or tokens within a minute, the server SHALL refuse further typed ones from that visitor for the rest of the minute, also a right one, and after a hundred from all visitors together it SHALL refuse them from every visitor. The visitors of a proxy on another computer SHALL be told apart by the address it names, and SHALL have a hundred together. The code of the link SHALL NOT count and SHALL NOT be refused for this reason. The computer that Dusk runs on SHALL have a count of its own, which nobody else can use up.
+After ten different wrong codes or tokens within a minute, the server SHALL refuse further typed ones from that visitor for the rest of the minute, also a right one, and after a hundred from all visitors together it SHALL refuse them from every visitor. The same wrong one again SHALL NOT count, since it is no new guess. The visitors of a proxy on another computer SHALL be told apart by the address it names, and SHALL have a hundred together. The code of the link SHALL NOT count and SHALL NOT be refused for this reason. The computer that Dusk runs on SHALL have a count of its own, which nobody else can use up.
 
 #### Scenario: Somebody guesses
 
@@ -139,6 +154,11 @@ After ten wrong codes or tokens within a minute, the server SHALL refuse further
 
 - **WHEN** one of them typed ten wrong codes within a minute
 - **THEN** that one waits, and the others can still sign in
+
+#### Scenario: A forgotten script
+
+- **WHEN** a script on the computer keeps bringing an old access token
+- **THEN** the other scripts there, which bring the right one, are let in
 
 #### Scenario: Somebody tries to keep the owner out
 

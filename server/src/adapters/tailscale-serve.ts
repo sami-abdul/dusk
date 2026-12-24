@@ -7,8 +7,8 @@ import { askTailscale, tailscaleBin } from './tailscale.js';
  * sets it up. Dusk only reads this here. Without Tailscale the answer is that it is missing.
  */
 export type ServedAt =
-  /** `missing`: not on this computer. `offline`: there, and stopped, signed out or not answering. */
-  | { state: 'missing' | 'offline' }
+  /** `missing`: not on this computer. `offline`: it says that it is stopped or signed out. `silent`: it does not answer. */
+  | { state: 'missing' | 'offline' | 'silent' }
   /** Every https address that leads to the port, the best one first. */
   | { state: 'served'; addresses: string[] }
   /** `nowhere`: no address leads to the port yet. `public`: one does, and opens it to the whole internet. */
@@ -23,6 +23,7 @@ const part = z.object({
 /** `Foreground` holds what runs only while a terminal is open. */
 const config = part.extend({ Foreground: z.record(z.string(), part).nullish() });
 const machine = z.object({ BackendState: z.literal('Running'), Self: z.object({ DNSName: z.string().min(1) }) });
+const notRunning = z.object({ BackendState: z.string().refine((state) => state !== 'Running') });
 
 const LOOPBACK = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])$/;
 function leadsHere(proxy: string | undefined, port: number): boolean {
@@ -37,10 +38,11 @@ function leadsHere(proxy: string | undefined, port: number): boolean {
 
 /** Reads both answers of the `tailscale` command. `tool` is how a person starts it here. */
 export function parseServed(status: unknown, serve: unknown, port: number, tool = 'tailscale'): ServedAt {
+  if (notRunning.safeParse(status).success) return { state: 'offline' };
   const here = machine.safeParse(status);
   // Where nothing was ever set up, the answer is empty.
   const read = config.safeParse(serve === null ? {} : serve);
-  if (!here.success || !read.success) return { state: 'offline' };
+  if (!here.success || !read.success) return { state: 'silent' };
   // Tailscale keeps what was set up for a name the machine had before, and nothing answers there any more.
   const name = here.data.Self.DNSName.replace(/\.$/, '').toLowerCase();
   const parts = [read.data, ...Object.values(read.data.Foreground ?? {})];

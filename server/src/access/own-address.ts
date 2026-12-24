@@ -47,27 +47,41 @@ export class OwnAddress {
     this.set = { hosts: new Set(this.hosts), origins: new Set(this.origins) };
   }
 
-  /** Whether a request may name this host. Tailscale is asked about a name of its own that is not known yet. */
-  async answersTo(host: string): Promise<boolean> {
-    if (this.hosts.has(host)) return true;
+  /** Whether a request may name this host. */
+  answersTo(host: string): Promise<boolean> {
+    return this.knows(this.hosts, host, host);
+  }
+
+  /** Whether a request may come from a page of this origin. */
+  isOwnPage(origin: string): Promise<boolean> {
+    return this.knows(this.origins, origin, webAddress(origin)?.hostname ?? '');
+  }
+
+  /** Tailscale is asked about a name or a port of its own that is not known yet. */
+  private async knows(known: ReadonlySet<string>, asked: string, host: string): Promise<boolean> {
+    if (known.has(asked)) return true;
     if (!host.endsWith('.ts.net')) return false;
     const since = Date.now() - this.askedAt;
     if (this.asking || since < 0 || since >= RETRY_MS) await this.look();
-    return this.hosts.has(host);
+    return known.has(asked);
   }
 
   /** Where a phone opens this copy, or what is missing. Asks Tailscale each time. */
   async forPhone(): Promise<{ address: string } | { missing: NonNullable<PhoneCodeResponse['missing']> }> {
     const set = this.inSettings;
-    // A name of Tailscale in the settings can be one the computer had before, so Tailscale has the say.
-    if (set?.protocol === 'https:' && !set.hostname.endsWith('.ts.net')) return { address: set.origin };
+    /** One that Tailscale carries. */
+    const carried = set?.protocol === 'https:' && set.hostname.endsWith('.ts.net');
+    if (set?.protocol === 'https:' && !carried) return { address: set.origin };
     const served = await this.look();
     if (served.state === 'served') return { address: served.addresses[0] };
-    // An address that Tailscale opens to the whole internet is not offered, also when the settings name it.
-    if (set && !(served.state === 'public' && set.hostname.endsWith('.ts.net'))) return { address: set.origin };
+    // An answer of Tailscale's counts more than the settings, whose address may be old, off or open to
+    // the whole internet. Where it is not on this computer, another one may carry it here.
+    const silent = served.state === 'missing' || served.state === 'silent';
+    if (set && (!carried || silent)) return { address: set.origin };
     switch (served.state) {
       case 'missing': return { missing: { problem: 'tailscale', command: null } };
-      case 'offline': return { missing: { problem: 'connection', command: null } };
+      case 'offline':
+      case 'silent': return { missing: { problem: 'connection', command: null } };
       case 'nowhere': return { missing: { problem: 'forward', command: served.command } };
       case 'public': return { missing: { problem: 'private', command: served.command } };
     }
@@ -77,7 +91,7 @@ export class OwnAddress {
     this.asking ??= this.ask(this.port).then((served) => {
       this.askedAt = Date.now();
       // Without an answer the last one stands: nothing comes through Tailscale while it is away.
-      if (served.state !== 'offline') this.keep(served.state === 'served' ? served.addresses.map((one) => new URL(one)) : []);
+      if (served.state !== 'offline' && served.state !== 'silent') this.keep(served.state === 'served' ? served.addresses.map((one) => new URL(one)) : []);
       return served;
     }).finally(() => { this.asking = null; });
     return this.asking;

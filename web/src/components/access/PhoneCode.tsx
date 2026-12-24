@@ -120,7 +120,7 @@ const MISSING: Record<PhoneAddressProblem, ReactNode> = {
       </p>
     </>
   ),
-  connection: <p>Tailscale is on this computer, but it is off or signed out. Open it there and sign in.</p>,
+  connection: <p>Tailscale is on this computer, but it does not answer or is signed out. Open it there and sign in.</p>,
   forward: <p>Tailscale is ready. Run this command on the computer that runs {BRAND.name}, and it leads your phone here:</p>,
   private: (
     <p>

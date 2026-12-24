@@ -15,7 +15,7 @@ const NAME_KEY = 'sign_in_cookie_name';
 /** With this in front, a browser takes a cookie only over https and only from the exact host. */
 const HOST_ONLY = '__Host-';
 
-const hash = (secret: string) => crypto.createHash('sha256').update(secret).digest('hex');
+export const hash = (secret: string) => crypto.createHash('sha256').update(secret).digest('hex');
 const newSecret = () => crypto.randomBytes(32).toString('base64url');
 const iso = (at: number) => new Date(at).toISOString();
 
@@ -46,8 +46,6 @@ interface Row {
   browser: BrowserKind;
   signed_in_at: string;
   used_at: string;
-  /** The device it is used from, when Tailscale alone would let that in too. Otherwise empty, and null while nobody knows. */
-  tailscale_device: string | null;
 }
 
 /**
@@ -76,9 +74,10 @@ export class SignIns {
         used_at TEXT NOT NULL
       );
 
-      -- Devices whose sign-in was ended. Tailscale alone does not let them in any more.
-      CREATE TABLE IF NOT EXISTS signed_out_devices (
-        tailscale_device TEXT PRIMARY KEY,
+      -- Phones that the person signed out. Tailscale alone does not let them in any more.
+      CREATE TABLE IF NOT EXISTS signed_out (
+        secret_hash TEXT PRIMARY KEY,
+        tailscale_device TEXT,
         signed_out_at TEXT NOT NULL
       );
     `);
@@ -95,10 +94,7 @@ export class SignIns {
     return this.secrets(cookieHeader).length > 0;
   }
 
-  /**
-   * Makes a browser drop the cookies of a sign-in that has ended. One that gets in another way would
-   * keep them, and a refusal later would then look like a signing out.
-   */
+  /** Makes a browser drop the cookies it brings, so that none of them outlives its sign-in. */
   drop(cookieHeader: string | undefined): string[] {
     const cookies = parseCookieHeader(cookieHeader);
     return [`${HOST_ONLY}${this.name}`, this.name].filter((name) => cookies[name]).map((name) =>
@@ -118,8 +114,8 @@ export class SignIns {
    * Signs a browser in and gives the value for its cookie. A page that asks again with the name of the
    * same try gets the same sign-in, with a new value, since its first answer may never have arrived.
    */
-  make({ device, browser, tryId, tailscaleDevice, instead }: {
-    device: DeviceKind; browser: BrowserKind; tryId?: string; tailscaleDevice: string | null;
+  make({ device, browser, tryId, instead }: {
+    device: DeviceKind; browser: BrowserKind; tryId?: string;
     /** The sign-in this browser had until now. */
     instead: string | null;
   }): { id: string; secret: string; isNew: boolean } {
@@ -129,12 +125,11 @@ export class SignIns {
     if (before) this.db.prepare('UPDATE sign_ins SET secret_hash = ?, used_at = ? WHERE id = ?').run(hash(secret), now, before);
     const id = before ?? crypto.randomUUID();
     if (!before) {
-      this.db.prepare(`INSERT INTO sign_ins (id, secret_hash, try_hash, device, browser, made_under, tailscale_device, signed_in_at, used_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(id, hash(secret), tryId ? hash(tryId) : null, device, browser, this.madeUnder, tailscaleDevice, now, now);
+      this.db.prepare(`INSERT INTO sign_ins (id, secret_hash, try_hash, device, browser, made_under, signed_in_at, used_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, hash(secret), tryId ? hash(tryId) : null, device, browser, this.madeUnder, now, now);
     }
     if (instead && instead !== id) this.db.prepare('DELETE FROM sign_ins WHERE id = ?').run(instead);
-    if (tailscaleDevice) this.db.prepare('DELETE FROM signed_out_devices WHERE tailscale_device = ?').run(tailscaleDevice);
     return { id, secret, isNew: !before };
   }
 
@@ -151,22 +146,22 @@ export class SignIns {
   }
 
   /** Moves the end of a sign-in and gives the cookie that makes the browser keep it as long. */
-  renew(id: string, cookieHeader: string | undefined, scheme: Scheme): string | null {
+  renew(id: string, cookieHeader: string | undefined, scheme: Scheme): string[] {
     const kept = this.read(cookieHeader);
-    if (kept?.id !== id) return null;
+    if (kept?.id !== id) return [];
     this.db.prepare('UPDATE sign_ins SET used_at = ? WHERE id = ?').run(iso(Date.now()), id);
-    return this.cookie(kept.secret, scheme);
+    return [this.cookie(kept.secret, scheme)];
   }
 
-  /** Whether nobody knows yet which Tailscale device a sign-in is used from, because Tailscale did not answer. */
-  lacksDevice(id: string): boolean {
-    return this.db.prepare('SELECT 1 FROM sign_ins WHERE id = ? AND tailscale_device IS NULL').get(id) !== undefined;
-  }
-
-  /** Notes the Tailscale device a sign-in is used from, for the day it is signed out. A known one is not forgotten. */
-  usedFrom(id: string, tailscaleDevice: string | null): void {
-    this.db.prepare(`UPDATE sign_ins SET tailscale_device = COALESCE(NULLIF(?, ''), tailscale_device, ?) WHERE id = ?`)
-      .run(tailscaleDevice, tailscaleDevice, id);
+  /** Notes the Tailscale device that uses a sign-in, for the day the person signs it out. */
+  usedFrom(id: string, tailscaleDevice: string): void {
+    const { changes } = this.db.prepare('UPDATE sign_ins SET tailscale_device = ? WHERE id = ? AND tailscale_device IS NOT ?')
+      .run(tailscaleDevice, id, tailscaleDevice);
+    // One that was signed out before and has a newer sign-in now is let in by Tailscale again too.
+    if (changes) {
+      this.db.prepare('DELETE FROM signed_out WHERE tailscale_device = ? AND signed_out_at <= (SELECT signed_in_at FROM sign_ins WHERE id = ?)')
+        .run(tailscaleDevice, id);
+    }
   }
 
   /** `current` is the one that asks. It comes first, then the one used last. */
@@ -180,20 +175,25 @@ export class SignIns {
       .sort((a, b) => Number(b.current) - Number(a.current));
   }
 
-  /** Signs one out for good, and keeps its Tailscale device out until it signs in with a new code. */
+  /** Signs one out for good, and keeps its phone out until it signs in with a new code. */
   end(id: string): Pick<SignIn, 'device' | 'browser'> | null {
-    const row = this.db.prepare('SELECT device, browser, tailscale_device FROM sign_ins WHERE id = ?').get(id) as unknown as Row | undefined;
+    const row = this.db.prepare('SELECT device, browser FROM sign_ins WHERE id = ?').get(id) as unknown as Row | undefined;
     if (!row) return null;
+    this.db.prepare('INSERT OR REPLACE INTO signed_out SELECT secret_hash, tailscale_device, ? FROM sign_ins WHERE id = ?')
+      .run(iso(Date.now()), id);
     this.db.prepare('DELETE FROM sign_ins WHERE id = ?').run(id);
-    if (row.tailscale_device) {
-      this.db.prepare('INSERT OR REPLACE INTO signed_out_devices (tailscale_device, signed_out_at) VALUES (?, ?)')
-        .run(row.tailscale_device, iso(Date.now()));
-    }
     return { device: row.device, browser: row.browser };
   }
 
-  keepsOut(tailscaleDevice: string): boolean {
-    return this.db.prepare('SELECT 1 FROM signed_out_devices WHERE tailscale_device = ?').get(tailscaleDevice) !== undefined;
+  /**
+   * Whether the person signed out this device, which Tailscale alone would let in. The cookie it still
+   * brings gives it away too, when Tailscale did not say until then whose device it was.
+   */
+  keepsOut(tailscaleDevice: string, cookieHeader?: string): boolean {
+    for (const secret of this.secrets(cookieHeader)) {
+      this.db.prepare('UPDATE signed_out SET tailscale_device = ? WHERE secret_hash = ?').run(tailscaleDevice, hash(secret));
+    }
+    return this.db.prepare('SELECT 1 FROM signed_out WHERE tailscale_device = ?').get(tailscaleDevice) !== undefined;
   }
 
   private read(cookieHeader: string | undefined): { id: string; secret: string } | null {

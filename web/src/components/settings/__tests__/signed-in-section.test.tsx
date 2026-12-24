@@ -97,17 +97,34 @@ describe('Phones and browsers in Settings', () => {
     expect(calls()).toEqual(['GET /api/access', 'DELETE /api/access/sign-ins/mine', 'GET /api/access']);
   });
 
-  it('keeps the row and says what is wrong when that fails', async () => {
-    const screen = await open();
+  it('says what is wrong when the list does not come, and asks again on a press', async () => {
     http.mockImplementation(async () => { throw new TypeError('Failed to fetch'); });
-    await press(screen, 'phone', 'Sign out');
-    await press(screen, 'phone', 'Sign it out');
+    const screen = await open();
     expect(reads(screen)).toContain('Dusk did not answer. Check the connection, then try again.');
-    expect(reads(screen)).toContain('iPhone, Safari Signed in 03 Dec');
     http.mockImplementation(serves);
     const [again] = findAll(screen.view(), (el) => el.props.children === 'Try again');
     await call(again.props.onClick);
     await settle();
+    expect(screen.markup()).not.toContain('role="alert"');
+    expect(reads(screen)).toContain('iPhone, Safari');
+  });
+
+  it('keeps asking about a phone that was not signed out, and says why, also when the list came again meanwhile', async () => {
+    const screen = await open();
+    await press(screen, 'phone', 'Sign out');
+    let fail = () => {};
+    http.mockImplementationOnce(() => new Promise((_, reject) => { fail = () => reject(new TypeError('Failed to fetch')); }));
+    await press(screen, 'phone', 'Sign it out');
+    // Somebody who looks at another tab in between comes back to a list that is asked for again.
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+    await settle();
+    await act(async () => fail());
+    await settle();
+    expect(calls()).toEqual(['GET /api/access', 'DELETE /api/access/sign-ins/phone', 'GET /api/access']);
+    expect(reads(screen)).toContain('iPhone, Safari It gets no more alerts.');
+    expect(reads(screen)).toContain('Dusk did not answer. Check the connection, then try again.');
+    await press(screen, 'phone', 'Sign it out');
+    expect(reads(screen)).not.toContain('iPhone');
     expect(screen.markup()).not.toContain('role="alert"');
   });
 

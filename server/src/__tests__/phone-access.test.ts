@@ -413,6 +413,9 @@ const signOut = async (headers: Headers = HERE, which = 0) => {
 };
 
 describe('Signing out', () => {
+  /** The owner's phone at an address of the settings, which Dusk answers to while Tailscale is silent. */
+  const ownersPhone = via('100.64.0.2', 'dusk.example.test');
+
   it('refuses the phone at once and tells its page to keep nothing', async () => {
     await start({ apiToken: TOKEN });
     const phone = await phoneIn(COLLEAGUES_PHONE, {}, withToken);
@@ -479,20 +482,54 @@ describe('Signing out', () => {
     expect(await opens(OWNERS_PHONE)).toBe(200);
   });
 
-  it('keeps it out also when Tailscale did not answer as it signed in', async () => {
-    const tailscaleUrl = `https://${NAME}`;
+  it.each([
+    ['until it is signed out', false],
+    ['only when it signed in', true],
+  ])('keeps it out also when Tailscale was silent %s', async (_when, usedAfter) => {
+    fs.rmSync(at('status.json'));
+    await start({ tailscaleUrl: 'https://dusk.example.test' });
+    const phone = await phoneIn(ownersPhone);
+    expect(await opens(phone)).toBe(200);
+    const back = () => { tailnet(); now += 6 * SECOND; };
+    if (usedAfter) {
+      back();
+      expect(await opens(phone)).toBe(200);
+      await vi.waitFor(() => expect(made!.store.db.prepare('SELECT tailscale_device AS id FROM sign_ins').get()!.id).toBe('n2CNTRL'));
+      await signOut();
+    } else {
+      await signOut();
+      back();
+      // Its own cookie gives it away.
+      expect(await opens(phone)).toBe(401);
+    }
+    expect(await opens(ownersPhone)).toBe(401);
+  });
+
+  it('lets it in again after a new code, also when Tailscale was silent then', async () => {
+    const tailscaleUrl = 'https://dusk.example.test';
+    await start({ tailscaleUrl });
+    const lost = await phoneIn(ownersPhone);
+    await opens(lost);
+    await signOut();
+    expect(await opens(ownersPhone)).toBe(401);
+    now += MINUTE;
     fs.rmSync(at('status.json'));
     await start({ tailscaleUrl });
-    const phone = await phoneIn(OWNERS_PHONE);
-    const device = () => made!.store.db.prepare('SELECT tailscale_device AS id FROM sign_ins').get()!.id;
-    expect(await opens(phone)).toBe(200);
-    expect(device()).toBeNull();
+    const found = await phoneIn(lost);
+    // The browser keeps the new cookie alone.
+    expect(found.cookie).not.toBe(lost.cookie);
     tailnet();
     now += 6 * SECOND;
-    expect(await opens(phone)).toBe(200);
-    await vi.waitFor(() => expect(device()).toBe('n2CNTRL'));
-    await signOut();
-    expect(await opens(OWNERS_PHONE)).toBe(401);
+    expect(await opens(found)).toBe(200);
+    await vi.waitFor(async () => expect(await opens(ownersPhone)).toBe(200));
+    // Another sign-in of the same phone, older than this one's end, changes nothing about it.
+    const second = await phoneIn(ownersPhone, { browser: 'home' });
+    await opens(second);
+    now += MINUTE;
+    const { signIns } = await state();
+    await app().inject({ method: 'DELETE', url: `/api/access/sign-ins/${signIns.find((row) => row.browser === 'home')!.id}`, headers: HERE });
+    expect(await opens(found)).toBe(200);
+    expect(await opens(ownersPhone)).toBe(401);
   });
 
   it('ends a page that this phone opened without its sign-in too', async () => {
@@ -531,6 +568,12 @@ describe('Who is refused and keeps what was typed', () => {
     const phone = await phoneIn(OWNERS_PHONE);
     await signOut();
     expect(await told(phone)).toBe('to keep nothing');
+  });
+
+  it('is not a stranger behind another proxy on a computer without Tailscale, who is no riddle', async () => {
+    fs.rmSync(at('tailscale'));
+    await start({ tailscaleUrl: 'https://dusk.example.test' });
+    expect(await told(via('203.0.113.9', 'dusk.example.test'))).toBe('to keep nothing');
   });
 
   it('is a browser on this computer that got in without a sign-in until an access token was set', async () => {
@@ -581,7 +624,8 @@ describe('The address asked for never lets anybody in', () => {
 });
 
 describe('Guessing is limited and locks nobody out', () => {
-  const wrong = (from: Headers = COLLEAGUES_PHONE) => signIn({ typed: 'ABCD-EFGH' }, from);
+  let tries = 0;
+  const wrong = (from: Headers = COLLEAGUES_PHONE) => signIn({ typed: `wrong-${++tries}` }, from);
   const address = (i: number) => via(`203.0.${i >> 8}.${i & 255}`);
 
   it('closes the typed way for a visitor after ten wrong tries, for a minute', async () => {
@@ -602,6 +646,16 @@ describe('Guessing is limited and locks nobody out', () => {
     expect((await signIn({ typed: TOKEN }, OWNERS_PHONE)).statusCode).toBe(429);
     expect((await signIn({ typed: TOKEN }, HERE)).statusCode).toBe(200);
     expect((await signIn({ link: await linkOf(withToken) }, OWNERS_PHONE)).statusCode).toBe(200);
+  });
+
+  it('counts the same wrong one once, so that a script with an old token keeps no other out', async () => {
+    await start({ apiToken: TOKEN });
+    for (let i = 0; i < 12; i++) {
+      expect(await opens({ ...HERE, authorization: 'Bearer the-token-from-before' })).toBe(401);
+      expect((await signIn({ typed: 'ABCD-EFGH' })).statusCode).toBe(401);
+    }
+    expect(await opens(withToken)).toBe(200);
+    expect((await signIn({ typed: TOKEN })).statusCode).toBe(200);
   });
 
   it('does not count wrong codes of a link', async () => {
@@ -626,15 +680,15 @@ describe('Guessing is limited and locks nobody out', () => {
       method: 'GET', url: '/api/snapshot', headers: { ...via(visitor), authorization: `Bearer ${token}` }, remoteAddress,
     })).statusCode;
     for (let i = 0; i < 10; i++) {
-      await typed('203.0.113.9', 'wrong');
-      await brought('203.0.113.9', 'wrong');
+      await typed('203.0.113.9', `wrong-${i}`);
+      await brought('203.0.113.9', `wrong-${i}`);
     }
     expect(await typed('203.0.113.9', TOKEN)).toBe(429);
     expect(await brought('203.0.113.9', TOKEN)).toBe(401);
     expect(await typed('203.0.113.10', TOKEN)).toBe(200);
     expect(await brought('203.0.113.10', TOKEN)).toBe(200);
     // Without a proxy in front, a visitor can write any name there.
-    for (let i = 0; i < 90; i++) await brought(`198.51.100.${i}`, 'wrong');
+    for (let i = 10; i < 100; i++) await brought(`198.51.100.${i}`, `wrong-${i}`);
     expect(await brought('203.0.113.10', TOKEN)).toBe(401);
     expect(await brought('203.0.113.10', TOKEN, '192.0.2.8')).toBe(200);
   });
@@ -714,13 +768,37 @@ describe('The address a phone can open', () => {
     expect(await code()).toEqual({ code: null, missing });
   });
 
-  it('is never one that is open to the internet, also when the settings name it', async () => {
-    tailnet({ serve: { ...leadsTo(PORT), AllowFunnel: { [`${NAME}:443`]: true } } });
+  it.each<[string, Tailnet, object]>([
+    ['is open to the internet', { serve: { ...leadsTo(PORT), AllowFunnel: { [`${NAME}:443`]: true } } }, { problem: 'private', command: 'tailscale serve --bg 8471' }],
+    ['is not carried any more', { serve: {} }, { problem: 'forward', command: 'tailscale serve --bg 8471' }],
+    ['is the name the computer had before', { name: 'studio.example.ts.net', serve: leadsTo(PORT) }, { problem: 'forward', command: 'tailscale serve --bg 8471' }],
+    ['is off with Tailscale', { state: 'Stopped' }, { problem: 'connection', command: null }],
+  ])('is never one of Tailscale\'s in the settings that %s', async (_what, says, missing) => {
+    tailnet(says);
     await start({ tailscaleUrl: `https://${NAME}` });
-    expect(await address()).toEqual({ problem: 'private', command: 'tailscale serve --bg 8471' });
+    expect(await address()).toEqual(missing);
     // Another way into the computer is no concern of Tailscale's.
     await start({ tailscaleUrl: 'http://192.0.2.10:8471' });
     expect(await address()).toBe('http://192.0.2.10:8471');
+  });
+
+  it('is one of Tailscale\'s in the settings when another computer or a container carries it', async () => {
+    fs.rmSync(at('tailscale'));
+    await start({ tailscaleUrl: `https://${NAME}` });
+    expect(await address()).toBe(`https://${NAME}`);
+  });
+
+  it('works for a page at another port of a known name, with no restart', async () => {
+    await start({ tailscaleUrl: `https://${NAME}` });
+    const phone = await phoneIn(OWNERS_PHONE);
+    const press = () => app().inject({ method: 'PATCH', url: '/api/onboarding/state', headers: { ...phone, origin: `https://${NAME}:8443` }, payload: {} });
+    now += 6 * SECOND;
+    expect((await press()).statusCode).toBe(403);
+    tailnet({ serve: leadsTo(PORT, NAME, 8443) });
+    // Tailscale is not asked for every page that is not ours.
+    expect((await press()).statusCode).toBe(403);
+    now += 6 * SECOND;
+    expect((await press()).statusCode).toBe(200);
   });
 
   it('answers to an address typed by hand on a phone, with no setting and no restart', async () => {

@@ -51,9 +51,6 @@ export interface Visitor {
 }
 const STRANGER: Visitor = { as: null, login: null };
 
-/** The Tailscale device that lets a visitor in, nothing when none does, or null while nobody can say. */
-export const deviceOf = ({ as, unsure }: Visitor): string | null => (as?.kind === 'tailscale' ? as.value : unsure ? null : '');
-
 export class OwnDevices {
   /** Tailscale's last answer. Null until it was asked. */
   private known: { at: number; tailnet: TailnetPeople } | null = null;
@@ -62,7 +59,7 @@ export class OwnDevices {
   private readonly named: ReadonlySet<string>;
 
   /** `named` are the Tailscale logins of other people the owner lets in. */
-  constructor(named: readonly string[], private readonly ask: () => Promise<TailnetPeople | null> = tailnetPeople) {
+  constructor(named: readonly string[], private readonly ask: () => Promise<TailnetPeople | 'missing' | null> = tailnetPeople) {
     this.named = new Set(named.map((login) => login.trim().toLowerCase()).filter(Boolean));
   }
 
@@ -112,8 +109,9 @@ export class OwnDevices {
     if (since(this.askedAt) < RETRY_MS) return Promise.resolve();
     this.asking = this.ask().then((tailnet) => {
       this.askedAt = Date.now();
-      if (tailnet) this.known = { at: this.askedAt, tailnet };
-      else if (this.age() >= KEEP_MS) this.known = { at: -Infinity, tailnet: NOBODY };
+      if (tailnet && tailnet !== 'missing') this.known = { at: this.askedAt, tailnet };
+      // Without Tailscale on this computer nobody comes through it, and that is an answer. Its silence is none.
+      else if (this.age() >= KEEP_MS) this.known = { at: tailnet ? this.askedAt : -Infinity, tailnet: NOBODY };
     }).finally(() => { this.asking = null; });
     return this.asking;
   }

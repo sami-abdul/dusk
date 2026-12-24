@@ -134,7 +134,7 @@ export function parseTailnetPeople(raw: unknown): TailnetPeople | null {
   return { self: new Set(Self.TailscaleIPs), people, owner };
 }
 
-/** Whose devices are on the tailnet, or null when Tailscale is missing, stopped or slow. */
-export async function tailnetPeople(env: NodeJS.ProcessEnv = process.env): Promise<TailnetPeople | null> {
-  return parseTailnetPeople(await askTailscale(['status', '--json'], env));
+/** Whose devices are on the tailnet, or null when Tailscale is stopped or slow. */
+export async function tailnetPeople(env: NodeJS.ProcessEnv = process.env): Promise<TailnetPeople | 'missing' | null> {
+  return tailscaleBin(env) ? parseTailnetPeople(await askTailscale(['status', '--json'], env)) : 'missing';
 }

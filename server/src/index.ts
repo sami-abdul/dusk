@@ -106,7 +106,7 @@ import { sameText } from './access/phone-code.js';
 import { registerAccessRoutes } from './access/routes.js';
 import { parseCookieHeader, SignIns } from './access/sign-ins.js';
 import { isHere, schemeOf, WrongTries } from './access/wrong-tries.js';
-import { deviceOf, OwnDevices, type LetInAs } from './own-devices.js';
+import { OwnDevices, type LetInAs } from './own-devices.js';
 import { needsReplyContext, withReplyContext } from './services/reply-context.js';
 import { ruleMatchesCard, ruleTargets } from './services/preferences.js';
 import {
@@ -1008,6 +1008,12 @@ export async function createApp(opts?: {
     const asked = extractHostnameFromHostHeader(req.headers.host);
     return ownDevices.visitor(req.headers, asked !== null && isLoopbackHost(asked));
   };
+  /** Signing a phone out keeps its Tailscale device out too, so the server has to know which one it is. */
+  const noteDevice = async (req: FastifyRequest, signIn: string): Promise<void> => {
+    if (config.apiToken) return;
+    const { as } = await visitor(req);
+    if (as?.kind === 'tailscale') signIns.usedFrom(signIn, as.value);
+  };
   const wrongTokens = new WrongTries(false);
   /**
    * Who a request is let in as, or null. That is a browser that signed in, then with an access token
@@ -1018,13 +1024,13 @@ export async function createApp(opts?: {
     if (signIn) return { kind: 'session', value: signIn };
     if (!config.apiToken) {
       const { as } = await visitor(req);
-      return as?.kind === 'tailscale' && signIns.keepsOut(as.value) ? null : as;
+      return as?.kind === 'tailscale' && signIns.keepsOut(as.value, req.headers.cookie) ? null : as;
     }
     const authHeader = req.headers.authorization ?? '';
     const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
     if (!bearerToken || wrongTokens.closed(req)) return null;
     if (sameText(bearerToken, config.apiToken)) return withToken;
-    wrongTokens.add(req);
+    wrongTokens.add(req, bearerToken);
     return null;
   };
   /**
@@ -1105,27 +1111,21 @@ export async function createApp(opts?: {
       return reply.code(403).send({ error: 'Cross-site API request rejected' });
     }
     const origin = req.headers.origin;
-    if (origin && !ownAddress.origins.has(origin)) {
+    if (origin && !(await ownAddress.isOwnPage(origin))) {
       return reply.code(403).send({ error: 'Origin not allowed' });
     }
     if (OPEN_ROUTES.has(`${req.method} ${route}`)) return;
     req.letInAs = await letInAs(req);
     if (req.letInAs) {
       const { kind, value } = req.letInAs;
+      if (kind === 'session') void noteDevice(req, value).catch(() => {});
       // The live stream writes its own headers, so it leaves a cookie to the next request.
-      const mayTell = route !== '/api/events';
-      if (kind !== 'session') {
-        const ended = mayTell ? signIns.drop(req.headers.cookie) : [];
-        if (ended.length) reply.header('Set-Cookie', ended);
-        return;
-      }
-      const isDue = mayTell && signIns.isDue(value);
-      const cookie = isDue && signIns.renew(value, req.headers.cookie, schemeOf(req));
-      if (cookie) reply.header('Set-Cookie', cookie);
-      // Signing out keeps the phone's Tailscale device out, so Dusk has to know which one it is by then.
-      if (!config.apiToken && (isDue || signIns.lacksDevice(value))) {
-        void visitor(req).then((found) => signIns.usedFrom(value, deviceOf(found))).catch(() => {});
-      }
+      if (route === '/api/events') return;
+      // Who got in without a sign-in may still bring the cookie of one that has ended. It would make a
+      // refusal later look like a signing out.
+      const cookies = kind !== 'session' ? signIns.drop(req.headers.cookie)
+        : signIns.isDue(value) ? signIns.renew(value, req.headers.cookie, schemeOf(req)) : [];
+      if (cookies.length) reply.header('Set-Cookie', cookies);
       return;
     }
     // The provider's redirect back is a cross-site navigation, so the SameSite=Strict session
@@ -1842,7 +1842,7 @@ export async function createApp(opts?: {
 
   registerRestartRoutes(app, createRestarter({ close: () => app.close(), root: REPO_ROOT, ...opts?.restart }));
 
-  registerAccessRoutes(app, { signIns, address: ownAddress, apiToken: config.apiToken, visitor, store, onboarding, pages, sync });
+  registerAccessRoutes(app, { signIns, address: ownAddress, apiToken: config.apiToken, noteDevice, store, onboarding, pages, sync });
 
   const trackerWorkstreams = registerTrackerWorkstreamsRoutes(app, {
     config, contexts, workspaceForRepo: repo => matchWorkspace(config, repo),

@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import type { FastifyRequest } from 'fastify';
 import { proxyHeaders } from '../own-devices.js';
+import { hash } from './sign-ins.js';
 
 const MINUTE_MS = 60_000;
 const FROM_ONE = 10;
@@ -34,33 +35,35 @@ export function schemeOf(req: Asked): { https: boolean; claimsHttps: boolean } {
 /**
  * Wrong codes and tokens in the minute that runs. Ten from one visitor close the way for them, and a
  * hundred from all of them for everybody but a person at the computer itself, who has a count of
- * their own. So a stranger can use up what strangers have and never keeps the owner out.
+ * their own. So a stranger can use up what strangers have and never keeps the owner out. The same
+ * wrong one again is no new guess: a script with an old token keeps none of the others out.
  */
 export class WrongTries {
   private minute = 0;
-  private readonly from = new Map<string, number>();
-  private strangers = 0;
+  private readonly tried = new Map<string, Set<string>>();
 
   /** `forAll` is whether the hundred of all visitors counts too. */
   constructor(private readonly forAll: boolean) {}
 
   closed(req: Asked): boolean {
     this.turn();
-    return countsFor(req).some(([who, most]) => (this.from.get(who) ?? 0) >= most)
-      || (this.forAll && !isHere(req) && this.strangers >= FROM_ALL);
+    return this.counts(req).some(([who, most]) => (this.tried.get(who)?.size ?? 0) >= most);
   }
 
-  add(req: Asked): void {
+  add(req: Asked, wrong: string): void {
     this.turn();
-    for (const [who] of countsFor(req)) this.from.set(who, (this.from.get(who) ?? 0) + 1);
-    if (!isHere(req)) this.strangers += 1;
+    for (const [who] of this.counts(req)) this.tried.set(who, (this.tried.get(who) ?? new Set()).add(hash(wrong)));
+  }
+
+  private counts(req: Asked): [who: string, most: number][] {
+    const own = countsFor(req);
+    return this.forAll && !isHere(req) ? [...own, ['all strangers', FROM_ALL]] : own;
   }
 
   private turn(): void {
     const minute = Math.floor(Date.now() / MINUTE_MS);
     if (minute === this.minute) return;
     this.minute = minute;
-    this.from.clear();
-    this.strangers = 0;
+    this.tried.clear();
   }
 }

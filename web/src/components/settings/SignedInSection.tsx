@@ -23,8 +23,8 @@ export function SignedInSection() {
   const [state, setState] = useState<AccessState | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  /** The one the person is asked about, and whether they said yes. */
-  const [asked, setAsked] = useState<{ id: string; sent: boolean } | null>(null);
+  /** The one the person is asked about, whether they said yes, and why that did not work. */
+  const [asked, setAsked] = useState<{ id: string; sent: boolean; failed?: string } | null>(null);
   /** The newest question to the server. An answer to an older one shows a list that is no longer true. */
   const newest = useRef(0);
 
@@ -45,7 +45,15 @@ export function SignedInSection() {
 
   const signOut = async ({ id, current }: SignIn) => {
     setAsked({ id, sent: true });
-    await show(accessApi.signOut(id));
+    const answer = accessApi.signOut(id);
+    try {
+      await answer;
+    } catch (err) {
+      // The phone may be lost, so the question stays and says why, whatever the list is asked meanwhile.
+      setAsked({ id, sent: false, failed: failedWords(err) });
+      return;
+    }
+    await show(answer);
     setAsked(null);
     // This browser is signed out itself now. The next question to the server says what that means here.
     if (current) load();
@@ -121,6 +129,7 @@ export function SignedInSection() {
                         : `It gets no more alerts. As soon as it reaches ${BRAND.name} again, it drops everything it holds and asks for a code.`
                       : `Signed in ${formatLocalTime(row.signedInAt)}. Last used ${lastUsed(row.usedAt)}.`}
                   </p>
+                  {mine?.failed && <p role="alert" className="mt-1 text-[var(--u-urgent-ink)]">{mine.failed}</p>}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   {mine ? (
