@@ -109,9 +109,9 @@ An answer that waited for a connection SHALL NOT reach the agent after something
 - **THEN** the older answer is not sent, and the phone shows the newer words and asks the person to look again
 
 ### Requirement: Nothing Moves Below a Hand
-While a finger, the pointer or the focus is at the list of items, an item that the words settle SHALL show a tick and keep its size and its place, and SHALL fold once they are elsewhere. An item that later words open again SHALL stay folded there and say that it is open again, and SHALL open once they are elsewhere, or when the person presses it. A pointer that only rests there while the person types SHALL NOT hold it back.
+While a finger, the pointer or the focus is at the list of items, an item that the words settle SHALL show a tick and keep its size and its place, and SHALL fold once they are elsewhere. An item that later words open again SHALL stay folded there and say that it is open again, and SHALL open once they are elsewhere, or when the person presses it. An item that the words move to another day SHALL show that day once they are elsewhere. A pointer that only rests there while the person types SHALL NOT hold it back, but while they type in the field of an item, no item of the list SHALL change its size.
 
-A card that the words closed SHALL stay in the window where the person is still busy with it: while something typed or chosen there was not sent, while something that they wrote to it is being read, while they speak to it, and while one of its menus is open. Done SHALL let it go. What the person types or chooses meanwhile SHALL stay, with the caret in its field.
+A card that the words closed SHALL stay in the window where the person is still busy with it: while something typed or chosen there was not sent, while something that they wrote to it is being read, while they speak to it, and while one of its menus is open. Done, Snooze, Hide and Priority SHALL let it go. What the person types or chooses meanwhile SHALL stay, with the caret in its field.
 
 #### Scenario: A finger on an item
 - **WHEN** the plan answers while the person's finger rests on the list of items
@@ -120,6 +120,10 @@ A card that the words closed SHALL stay in the window where the person is still 
 #### Scenario: A question back below the pointer
 - **WHEN** the person asks something back about an item that their words had settled, and the pointer is at the list when the plan has read it
 - **THEN** nothing below the pointer moves and the item says "Open again", and it opens after the pointer has left, or at a press
+
+#### Scenario: An answer in a field below
+- **WHEN** the plan answers while the person types their own answer for the second item, and their words settled the first
+- **THEN** the first one shows a tick and keeps its size, so the field stays below the caret, and it folds after they have left the field
 
 #### Scenario: Writing on
 - **WHEN** the words close the card while the person already types more

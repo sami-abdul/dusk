@@ -1,5 +1,5 @@
 import { forwardRef, useRef } from 'react';
-import { Check, Clock, RotateCcw } from 'lucide-react';
+import { CalendarClock, Check, Clock, RotateCcw } from 'lucide-react';
 import { plainWords } from '@dusk/shared/markdown';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { Button } from '@/components/ui/button';
@@ -17,6 +17,7 @@ import {
   type RowStaleReason,
   type StoredAnswer,
 } from './logic';
+import { MovedLine } from './MovedLine';
 
 /** The person's own words that settled an item, without the marks they wrote them with, or null when a button did. */
 const wordsOf = ({ by, text }: StoredAnswer): string | null => (by === 'words' && plainWords(text).trim()) || null;
@@ -97,6 +98,8 @@ export interface DecisionRowProps {
   settled?: boolean;
   /** Later words of the person opened it again while somebody is at the panel, so it stands folded for now, and says so. */
   openAgain?: boolean;
+  /** The person's words gave it another day while somebody is at the panel, so it still shows the one before. */
+  moves?: boolean;
   /** True when another tab updated this row's answer or the agent's proposed default changed after staging. */
   stale?: boolean;
   /** Why this row is stale (`'revision'` vs `'default_changed'`). */
@@ -113,6 +116,10 @@ export interface DecisionRowProps {
   onReopen: () => void;
   onKeepAnswer: () => void;
   onReviewLatest?: () => void;
+  /** Gives it its old day back. */
+  onUndoMove?: () => void;
+  /** Its old day is on the way back. */
+  movingBack?: boolean;
   onActivate: () => void;
   registerInput: (el: HTMLTextAreaElement | null) => void;
 }
@@ -123,7 +130,7 @@ export interface DecisionRowProps {
  * with a tick, and a click opens it again.
  */
 export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function DecisionRow(
-  { row, draft, pending, waiting = false, settled = false, openAgain = false, stale = false, staleReason = null, multi, roomy = false, active, disabled, onChoice, onText, onReopen, onKeepAnswer, onReviewLatest, onActivate, registerInput },
+  { row, draft, pending, waiting = false, settled = false, openAgain = false, moves = false, stale = false, staleReason = null, multi, roomy = false, active, disabled, onChoice, onText, onReopen, onKeepAnswer, onReviewLatest, onUndoMove, movingBack = false, onActivate, registerInput },
   ref
 ) {
   const words = row.answered && wordsOf(row.answered);
@@ -194,6 +201,8 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
   const choices = choicesFor(row);
   const proposal = proposalLine(row);
   const due = rowDue(row);
+  // The line of a moved item says its day already, until that day is near
+  const showsDue = due && !(row.moved && due.tone === 'later');
 
   return (
     <div
@@ -224,7 +233,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               waiting && settled ? 'bg-[var(--ok-soft)] text-[var(--ok-ink)]' : 'bg-[var(--surface-subtle)] text-[var(--ink-secondary)]'
             )}
           >
-            {waiting && settled ? <Check size={11} strokeWidth={3} /> : row.number}
+            {waiting && settled ? <Check size={11} strokeWidth={3} /> : moves ? <CalendarClock size={12} /> : row.number}
           </span>
         )}
         <div className="min-w-0 flex-1">
@@ -250,7 +259,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                 <InlineMarkdown text={proposal.text} />
               </>
             )}
-            {due && (
+            {showsDue && (
               <span
                 data-decision-deadline
                 className="ml-2 inline-flex items-center gap-1 align-baseline text-[11.5px] leading-[16px] whitespace-nowrap text-[var(--ink-tertiary)]"
@@ -264,6 +273,9 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
             <p className="mt-1 text-[12px] leading-[17px] text-[var(--ink-tertiary)] [overflow-wrap:anywhere]">
               <InlineMarkdown text={row.context} />
             </p>
+          )}
+          {row.moved && onUndoMove && (
+            <MovedLine moved={row.moved} item={multi ? `item ${row.number}` : 'this item'} roomy={roomy} disabled={disabled || movingBack} onUndo={onUndoMove} />
           )}
 
           </div>
