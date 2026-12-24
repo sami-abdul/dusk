@@ -112,6 +112,7 @@ describe('what a person sees of it', () => {
     expect(page).toContain('data-state="answered"');
     expect(page).toMatch(/data-answer-words[^>]*>“accept on all”</);
     expect(page).toContain('Item 1 answered. You said: accept on all. Change the answer');
+    expect(row({}, buildRowModels(card({ 0: { ...settled('words'), text: '**accept** on `all`' } }))[0])).toMatch(/data-answer-words[^>]*>“accept on all”</);
     expect(row({}, buildRowModels(card({ 0: settled() }))[0])).not.toContain('data-answer-words');
   });
 

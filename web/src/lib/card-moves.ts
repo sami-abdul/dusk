@@ -1,3 +1,4 @@
+import { plainWords } from '@dusk/shared/markdown';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api, ApiError, type CardStateSnapshot, failureText } from './api';
 import { cardToastRef, type ToastOffer } from './cardToast';
@@ -357,7 +358,7 @@ export interface Answered {
 export function sayAnswered(closed: Answered[], show: Show, unsent = false): void {
   const [{ card, words }] = closed;
   const left = closed.map((one) => wayBack(one.card, one.now));
-  const said = excerptOf(words, 140);
+  const said = excerptOf(plainWords(words), 140);
   const line = unsent ? 'What you had begun to write is still there.' : undefined;
   if (closed.length > 1) sayClosed(`Your answers closed ${closed.length} cards`, left, show, { line });
   else sayClosed('Your answer closed this card', left, show, { card, line: line ?? (said && `You wrote “${said}”.`) });

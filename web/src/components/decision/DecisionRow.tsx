@@ -1,5 +1,6 @@
 import { forwardRef, useRef } from 'react';
 import { Check, Clock, RotateCcw } from 'lucide-react';
+import { plainWords } from '@dusk/shared/markdown';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { Button } from '@/components/ui/button';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
@@ -17,8 +18,8 @@ import {
   type StoredAnswer,
 } from './logic';
 
-/** The person's own words that settled an item, or null when a button did. */
-const wordsOf = ({ by, text }: StoredAnswer): string | null => (by === 'words' && text.trim()) || null;
+/** The person's own words that settled an item, without the marks they wrote them with, or null when a button did. */
+const wordsOf = ({ by, text }: StoredAnswer): string | null => (by === 'words' && plainWords(text).trim()) || null;
 
 function answerSummary(answer: StoredAnswer): string {
   switch (answer.choice) {
@@ -27,7 +28,7 @@ function answerSummary(answer: StoredAnswer): string {
     case 'approve':
       return 'Approved';
     case 'override':
-      return answer.text ? `You said: ${answer.text}` : 'Your own answer';
+      return answer.text ? `You said: ${plainWords(answer.text)}` : 'Your own answer';
     case 'done':
       return 'Completed';
     case 'hold':
@@ -160,7 +161,9 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
             <span className="shrink-0 font-mono text-[11px] leading-[18px] tabular-nums text-[var(--ink-tertiary)]">{row.number}</span>
           )}
           <span className="min-w-0 flex-1 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
-            <span className="block truncate">{row.ask}</span>
+            <span className="block truncate">
+              <InlineMarkdown plainLinks text={row.ask} />
+            </span>
             {words && (
               <span data-answer-words className="line-clamp-2 text-[12px] leading-[17px] text-[var(--ink-tertiary)] [overflow-wrap:anywhere]">
                 “{words}”

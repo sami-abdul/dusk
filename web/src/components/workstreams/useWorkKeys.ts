@@ -13,6 +13,8 @@ export interface WorkKeys {
   /** Goes to the workstream above or below. */
   step: (by: 1 | -1) => void;
   search: () => void;
+  /** Shows the tasks of the chosen one, or folds them. False when there is nothing to show or fold. */
+  fold: (open: boolean) => boolean;
   /** Closes what lies on top. False when nothing does. */
   escape: () => boolean;
   /** False when there is nothing that it could change. */
@@ -22,8 +24,8 @@ export interface WorkKeys {
 }
 
 /**
- * J and K or the arrows walk through the list, / goes to the search, Escape closes what is open. A letter changes
- * the chosen one, and ⌘Z takes the last change back.
+ * J and K or the arrows walk through the list, → unfolds a row and ← folds it, / goes to the search, Escape closes
+ * what is open. A letter changes the chosen one, and ⌘Z takes the last change back.
  */
 export function useWorkKeys(keys: WorkKeys): void {
   const latest = useRef(keys);
@@ -42,7 +44,7 @@ export function useWorkKeys(keys: WorkKeys): void {
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || !isPlainKey(event) || event.shiftKey || elsewhere(event)) return;
-      const { step, search, escape, change } = latest.current;
+      const { step, search, fold, escape, change } = latest.current;
       if (event.key === 'Escape') {
         if (escape()) event.preventDefault();
         return;
@@ -59,8 +61,11 @@ export function useWorkKeys(keys: WorkKeys): void {
         if (!event.repeat && change(LETTERS[key as keyof typeof LETTERS])) event.preventDefault();
         return;
       }
-      const arrow = event.key === 'ArrowDown' || event.key === 'ArrowUp';
-      if (arrow && event.target instanceof Element && event.target.closest(OWN_ARROWS)) return;
+      if (event.key.startsWith('Arrow') && event.target instanceof Element && event.target.closest(OWN_ARROWS)) return;
+      if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+        if (fold(event.key === 'ArrowRight')) event.preventDefault();
+        return;
+      }
       const by = key === 'j' || event.key === 'ArrowDown' ? 1 : key === 'k' || event.key === 'ArrowUp' ? -1 : 0;
       if (by === 0) return;
       event.preventDefault();
