@@ -12,6 +12,8 @@
 - **Changes show at once.** A change is drawn over the server's list until the server answers, so a list that arrives meanwhile does not undo it on screen. A refused change goes away again, with the server's words.
 - **One Undo.** The server gives a token with each change. The note after a change holds it. The next change replaces it.
 - **The list does not jump.** New data while someone reads it keeps the chosen one, the unfolded one and the place of the row under the mouse.
+- **What belongs to no workstream opens in the panel, not in the list.** A group can hold hundreds of such tasks and pull requests. Below the group they would push every other group away. The panel has room for a search, and a phone shows it as a page. Up to eight stand there without a search.
+- **What a row holds is read when somebody comes near it.** The list carries numbers only. The tasks of a row are read once the mouse rests on it, when it is chosen, and for a search in all of them, four at a time. A search says how many are still to come.
 - **The older board until the first look.** The page needs a list. On an install where nothing was looked for yet, the board of tracker projects stays, so nobody loses what they have today.
 
 ## Risks

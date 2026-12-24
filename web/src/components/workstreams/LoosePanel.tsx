@@ -1,0 +1,166 @@
+import { useDeferredValue, useEffect, useRef, useState } from 'react';
+import { GitPullRequest } from 'lucide-react';
+import { Button, TabsItem, useTabSize } from '@/components/comms/controls';
+import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
+import { SkeletonBone } from '@/components/LoadingSkeleton';
+import { SideLine, SideSection } from '@/components/side-panel';
+import { Tabs } from '@/components/ui/tabs';
+import { useFluidHover } from '@/hooks/use-fluid-hover';
+import { safeHttpUrl } from '@/lib/api';
+import { fullMoment, shortAge } from '@/lib/comms-words';
+import type { FoundTask, TrackerPullRequest, WorkGroup, WorkGroupDetail } from '@/lib/types';
+import { contentsOf, pillsInOrder, pullsWith, tasksWith } from '@/lib/workstreams-list';
+import { pillWords, taskState, todayKey, waitWords } from '@/lib/workstreams-words';
+import { SearchField } from './SearchField';
+import { TaskMark } from './WorkMarks';
+import { MORE_IN_PANEL, PanelFailed, PanelTitle } from './WorkPanel';
+
+/** How many lines are added at a time. A group can hold hundreds of them. */
+const STEP = 40;
+/** Up to this many are seen at a glance, so nothing narrows them down. */
+const GLANCE = 8;
+
+/** Stands at the end of a long list and brings more of it as soon as it comes into view. */
+function More({ left, onMore }: { left: number; onMore: () => void }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const latest = useRef(onMore);
+  latest.current = onMore;
+  useEffect(() => {
+    if (!ref.current || typeof IntersectionObserver === 'undefined') return;
+    const seen = new IntersectionObserver(([entry]) => {
+      if (entry?.isIntersecting) latest.current();
+    });
+    seen.observe(ref.current);
+    return () => seen.disconnect();
+  }, [left]);
+  return <Button ref={ref} type="button" variant="ghost" className={MORE_IN_PANEL} data-work-more={left} onClick={onMore}>{`Show ${left} more`}</Button>;
+}
+
+export interface LoosePanelProps {
+  group: WorkGroup;
+  detail: WorkGroupDetail | undefined;
+  failed: boolean;
+  onRetry: () => void;
+  nowMs: number;
+  page?: boolean;
+}
+
+/** What belongs to a group and to none of its workstreams, the newest first. */
+export function LoosePanel({ group, detail, failed, onRetry, nowMs, page = false }: LoosePanelProps) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const hover = useFluidHover(listRef, { axis: 'y' });
+  const [query, setQuery] = useState('');
+  const [reach, setReach] = useState(STEP);
+  const words = useDeferredValue(query);
+  const { tasks, pullRequests: pulls } = contentsOf(detail ?? { tasks: [], pullRequests: [] }, todayKey(nowMs), 'newest');
+  const few = tasks.length + pulls.length <= GLANCE;
+  const both = !few && tasks.length > 0 && pulls.length > 0;
+  const [picked, setPicked] = useState<'tasks' | 'pulls'>('tasks');
+  const side = both ? picked : tasks.length > 0 ? 'tasks' : 'pulls';
+  const tabSize = useTabSize();
+  const found: readonly (FoundTask | TrackerPullRequest)[] = few ? [...tasks, ...pulls]
+    : side === 'tasks' ? tasksWith(words, tasks) : pullsWith(words, pulls);
+  const mine = (detail?.waits ?? []).filter(({ on }) => on === 'you');
+  let index = 0;
+
+  const line = (one: FoundTask | TrackerPullRequest) => {
+    if ('issueKey' in one) {
+      const state = taskState(one, nowMs);
+      const who = one.mine ? 'You' : one.assigneeName;
+      return (
+        <SideLine
+          key={one.id}
+          index={index++}
+          register={hover.registerItem}
+          lead={<span className="mt-px" title={one.stateName}><TaskMark {...one} /></span>}
+          data-loose-task={one.issueKey}
+          text={one.title}
+          meta={[one.issueKey, state.text, who, shortAge(one.updatedAt, nowMs)].filter(Boolean).join(' · ')}
+          metaTitle={one.updatedAt ? `Last moved ${fullMoment(one.updatedAt)}` : undefined}
+          late={state.tone === 'late'}
+          href={safeHttpUrl(one.url)}
+        />
+      );
+    }
+    return (
+      <SideLine
+        key={one.url}
+        index={index++}
+        register={hover.registerItem}
+        icon={GitPullRequest}
+        data-loose-pull={String(one.number)}
+        text={one.title}
+        meta={[`${one.repository} #${one.number}`, ...pillsInOrder(one.pills).map(pillWords)].join(' · ')}
+        href={safeHttpUrl(one.url)}
+      />
+    );
+  };
+
+  return (
+    <div data-work-panel={group.id} data-work-loose-panel="">
+      {!page && <PanelTitle name="Without a workstream" under={group.name} />}
+      <p className="px-2 pt-1.5 text-[13px] leading-[19px] text-[var(--ink-secondary)]">
+        {`These belong to ${group.name} and to none of its workstreams.`}
+      </p>
+      {detail && !few && (
+        <div className="flex flex-col gap-2 px-2 pt-3 pb-1">
+          <SearchField
+            label={`Search what belongs to no workstream in ${group.name}`}
+            placeholder={both ? 'Search both' : side === 'tasks' ? 'Search these tasks' : 'Search these pull requests'}
+            value={query}
+            onChange={(next) => {
+              setQuery(next);
+              setReach(STEP);
+            }}
+          />
+          {both && (
+            <div className="-ml-1 flex">
+              <Tabs
+                size={tabSize}
+                aria-label="What to show"
+                selectedIndex={side === 'tasks' ? 0 : 1}
+                onSelect={(at) => {
+                  setPicked(at === 1 ? 'pulls' : 'tasks');
+                  setReach(STEP);
+                }}
+              >
+                <TabsItem index={0} label={`Tasks ${tasksWith(words, tasks).length}`} />
+                <TabsItem index={1} label={`Pull requests ${pullsWith(words, pulls).length}`} />
+              </Tabs>
+            </div>
+          )}
+        </div>
+      )}
+      <div ref={listRef} {...hover.handlers} className="relative">
+        <FluidHoverHighlight hover={hover} className="rounded-lg" />
+        {mine.length > 0 && !words.trim() && (
+          <SideSection title="Waits on you" count={mine.length}>
+            {mine.map((one, at) => {
+              const { title, meta, late } = waitWords(one, nowMs);
+              return (
+                <SideLine key={`${one.ref}:${at}`} index={index++} register={hover.registerItem} icon={GitPullRequest} data-work-wait="you" text={title} meta={meta} metaTitle={fullMoment(one.since)} late={late} href={safeHttpUrl(one.url)} />
+              );
+            })}
+          </SideSection>
+        )}
+        {detail && (
+          <SideSection title={words.trim() ? 'Found' : few ? 'What there is' : 'Newest first'} count={found.length} empty={found.length === 0 ? (words.trim() ? `Nothing matches “${words.trim()}”.` : 'Nothing is left here.') : null}>
+            {found.slice(0, reach).map(line)}
+            {found.length > reach && <More left={found.length - reach} onMore={() => setReach((n) => n + STEP)} />}
+          </SideSection>
+        )}
+        {!detail && !failed && (
+          <div role="status" aria-label="Reading the list" className="space-y-4 px-2 pt-5">
+            {Array.from({ length: 6 }, (_, at) => (
+              <div key={at} className="space-y-1.5">
+                <SkeletonBone className="h-3" style={{ width: `${84 - at * 6}%` }} />
+                <SkeletonBone className="h-2.5 w-2/5" />
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      {failed && <PanelFailed onRetry={onRetry}>{detail ? 'This is from before. It could not be read again.' : 'This list could not be read.'}</PanelFailed>}
+    </div>
+  );
+}

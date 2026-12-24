@@ -728,47 +728,38 @@ export function ViewSkeleton({
         aria-live="polite"
         aria-busy="true"
         data-loading-skeleton="view-workstreams"
-        className={cn('h-full overflow-hidden px-5 py-6 sm:px-8', className)}
+        className={cn('flex h-full flex-col overflow-hidden', className)}
       >
         <span className="sr-only">{srText}</span>
-        <div className="mx-auto max-w-4xl space-y-5">
-          <div className="flex items-center justify-between gap-3 border-b border-[var(--hairline)] pb-4">
-            <SkeletonBone className="h-7 w-36" />
-            <SkeletonBone className="h-8 w-32 rounded-xl" />
+        <div className="flex shrink-0 flex-col gap-2 px-4 pt-3 pb-1 lg:h-[52px] lg:flex-row lg:items-center lg:gap-4 lg:border-b lg:border-[var(--hairline)] lg:px-5 lg:py-0">
+          <div className="flex h-7 items-center justify-between lg:contents">
+            <SkeletonBone className="h-4 w-28" />
+            <SkeletonBone className="h-3.5 w-24 lg:order-3" />
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-1.5">
-              <SkeletonBone className="h-7 w-16 rounded-lg" />
-              <SkeletonBone className="h-7 w-20 rounded-lg" />
-              <SkeletonBone className="h-7 w-20 rounded-lg" />
-            </div>
-            <SkeletonBone className="h-8 w-52 max-w-full rounded-xl" />
+          <div className="flex gap-2 max-lg:h-9 max-lg:items-center lg:flex-1">
+            {['w-12', 'w-24', 'w-20', 'w-20'].map((width, i) => <SkeletonBone key={i} className={cn('h-7 rounded-lg', width)} />)}
           </div>
-          <div className="space-y-3">
-            {[0, 1, 2, 3].map((i) => (
-              <div
-                key={i}
-                className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-4"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1 space-y-2">
-                    <div className="flex items-center gap-2">
-                      <SkeletonBone className="h-4 w-56 max-w-[70%]" />
-                      <SkeletonBone className="h-4 w-20 rounded-full" />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <SkeletonBone className="h-5 w-28 rounded-full" />
-                      <SkeletonBone className="h-5 w-20 rounded-full" />
-                      <SkeletonBone className="h-5 w-24 rounded-full" />
-                    </div>
+        </div>
+        <div className="flex min-h-0 flex-1">
+          <div className="min-w-0 flex-1 px-2.5 pt-1.5 max-md:px-1.5">
+            {[4, 3, 3].map((rows, group) => (
+              <div key={group} className="pt-3.5">
+                <div className="flex h-[30px] items-center px-3"><SkeletonBone className="h-3 w-24" /></div>
+                {Array.from({ length: rows }, (_, i) => (
+                  <div key={i} className="flex h-[53px] items-center gap-3 px-3">
+                    <SkeletonBone className="size-[15px] shrink-0 rounded-full" />
+                    <div className="w-[178px] shrink-0 space-y-2 max-md:w-28"><SkeletonBone className="h-3 w-3/5" /><SkeletonBone className="h-2.5 w-2/5" /></div>
+                    <div className="min-w-0 flex-1 space-y-2"><SkeletonBone className="h-3 w-3/5" /><SkeletonBone className="h-2.5 w-2/5" /></div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <SkeletonBone className="h-7 w-16 rounded-lg" />
-                    <SkeletonBone className="h-7 w-7 rounded-lg" />
-                  </div>
-                </div>
+                ))}
               </div>
             ))}
+          </div>
+          <div className="hidden w-[clamp(300px,27.5%,344px)] shrink-0 space-y-3 border-l border-[var(--hairline)] px-5 pt-4 min-[1280px]:block">
+            <SkeletonBone className="h-4 w-32" />
+            <SkeletonBone className="h-3 w-4/5" />
+            <SkeletonBone className="h-14 w-full rounded-xl" />
+            {[0, 1, 2, 3].map((i) => <SkeletonBone key={i} className="h-3" style={{ width: `${78 - i * 9}%` }} />)}
           </div>
         </div>
       </div>

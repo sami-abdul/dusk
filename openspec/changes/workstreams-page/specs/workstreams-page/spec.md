@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Workstreams In Their Groups
-The Workstreams page SHALL list the found workstreams under the name of their group. Inside a group those that need the person SHALL come first, then moving ones, then those that wait on someone. Quiet ones SHALL be folded into one line with their count and names. Groups SHALL be ordered by the most pressing workstream in them. Pinned workstreams SHALL stand above all groups, with their group named beside them. What belongs to a group and to none of its workstreams SHALL be one line at the end of the group that opens. The page SHALL NOT show a T3 thread, a machine as a row, or a row called after a repository's address.
+The Workstreams page SHALL list the found workstreams under the name of their group. Inside a group those that need the person SHALL come first, then moving ones, then those that wait on someone. Quiet ones SHALL be folded into one line with their count and names. Groups SHALL be ordered by the most pressing workstream in them. Pinned workstreams SHALL stand above all groups, with their group named beside them. What belongs to a group and to none of its workstreams SHALL be one short line with its numbers at the end of the group, and a press on it SHALL list it in the panel, newest first. That list SHALL open quickly with hundreds of entries, and SHALL have a search and a part each for tasks and pull requests once it is longer than a few lines. The page SHALL NOT show a T3 thread, a machine as a row, or a row called after a repository's address.
 
 #### Scenario: A group with every kind
 - **WHEN** a group has one workstream of each standing
@@ -13,19 +13,34 @@ The Workstreams page SHALL list the found workstreams under the name of their gr
 
 #### Scenario: A pull request that belongs to no workstream for sure
 - **WHEN** one task and one pull request belong to the group and to none of its workstreams
-- **THEN** the last line of the group says "1 task and 1 pull request without a workstream", and a press lists them below it
+- **THEN** the last line of the group says "1 task and 1 pull request without a workstream", and a press lists both in the panel
+
+#### Scenario: Hundreds that belong to no workstream
+- **WHEN** 120 tasks and 125 pull requests belong to the group and to none of its workstreams
+- **THEN** the line says "120 tasks and 125 pull requests without a workstream", the panel shows the newest of them first and more as the person scrolls, and a search in it finds one by its key, title or person
 
 #### Scenario: A pinned one
 - **WHEN** a workstream of the group "Lumen" is pinned
 - **THEN** it stands on top under "Pinned" with "Lumen" beside its standing, and not under its group
 
 ### Requirement: A Row Says How It Stands
-Each row SHALL say the workstream's name, its standing in a word and a mark, where it stands in one line, the next step when there is one, whom it waits on, and when it last moved. A row without any of these from the server SHALL say how many tasks and pull requests are open, or that nothing is open.
+Each row SHALL say the workstream's name, its standing in a word and a mark, where it stands in one line, the next step when there is one, whom it waits on, and when it last moved. A row without a line from the server SHALL say how many tasks and pull requests are open, or that nothing is open. When a review waits on the person and on somebody else, the row SHALL say "Review by you" and name the other one behind it. Two names SHALL be written in full, and where it stands SHALL give way to them. Two people beside each other SHALL NOT have the same letters.
 
 #### Scenario: It waits on a person
 - **WHEN** a workstream waits on Theo Marchetti
 - **THEN** its row says "Waits on Theo" with initials
 
+#### Scenario: It waits on two people
+- **WHEN** a workstream waits on Mira and on Marc
+- **THEN** its row says "Waits on Mira and Marc" in full, and their two faces have different letters
+
+#### Scenario: The person and somebody else
+- **WHEN** a workstream has a pull request that asks the person for a review and another one that waits on Mira
+- **THEN** its row says "Review by you" and then that it waits on Mira
+
+#### Scenario: Nothing is known but when it moved
+- **WHEN** a workstream has no place, no task and no pull request
+- **THEN** its row says when it last moved, and its panel has no part about where it lives
 #### Scenario: Nothing to say
 - **WHEN** the server has no line for a workstream with three open tasks
 - **THEN** the row says that three tasks are open
@@ -50,11 +65,15 @@ A press on a row SHALL choose it and unfold its open tasks and pull requests in 
 - **THEN** the next workstream is chosen and the panel is about it, and Enter unfolds it and folds it again
 
 ### Requirement: The Panel About A Workstream
-Beside the list a panel SHALL say about the chosen workstream: what it is, where it stands, what waits on the person, what waits on others with their names, the next step, and where it lives. Open asks SHALL be a number that leads to Needs you. From 1280 pixels the panel SHALL stand beside the list. Below that a button SHALL open it over the page. On a phone a press on a row SHALL open one page with the panel and the tasks, and the back gesture SHALL close it.
+Beside the list a panel SHALL say about the chosen workstream: what it is, where it stands, what waits on the person, what waits on others with their names, the next step, and where it lives. Open asks SHALL be a number that leads to Needs you. Of a kind that has many entries it SHALL show the first few and a way to all of them. From 1280 pixels the panel SHALL stand beside the list. Below that a button SHALL open it over the page. On a phone a press on a row SHALL open one page with the panel and the tasks, and the back gesture SHALL close it.
 
 #### Scenario: A part of a shared project
 - **WHEN** a workstream holds those tasks of a project that start with "Prices:"
 - **THEN** the panel names the project under "Where it lives" and says which of its tasks belong here
+
+#### Scenario: Fifteen projects
+- **WHEN** a workstream holds fifteen projects of one tool
+- **THEN** the panel shows the first three of them, and "Show all" lists the others
 
 #### Scenario: Two open asks
 - **WHEN** two asks of a workstream's threads are open in the Inbox
@@ -65,11 +84,15 @@ Beside the list a panel SHALL say about the chosen workstream: what it is, where
 - **THEN** the first workstream that needs them is chosen, the panel is about it, and no row is unfolded
 
 ### Requirement: Put The Work In Order
-The person SHALL be able to rename, pin, hide and merge a workstream, move it to another or a new group, rename and hide a group, and move a repository or project to another workstream or make it one of its own. Each SHALL be in a menu behind three dots. On a computer a right-click, a key and, for moves, dragging SHALL do the same. A change SHALL show at once, and a refused one SHALL go back and say why.
+The person SHALL be able to rename, pin, hide and merge a workstream, move it to another or a new group, rename and hide a group, and move a repository or project to another workstream or make it one of its own. Each SHALL be in a menu behind three dots. On a computer a right-click, a key and, for moves, dragging SHALL do the same. A change SHALL show at once, and a refused one SHALL go back and say why. Wherever the names of workstreams stand alone, as in the lists to move and to merge, each SHALL have its group beside it.
 
 #### Scenario: Merge
 - **WHEN** the person merges "Price list" into "Online shop"
 - **THEN** "Price list" leaves the list, its repositories, tasks and pull requests stand under "Online shop", and a note offers Undo
+
+#### Scenario: Two with the same name
+- **WHEN** two groups each have a workstream called "Security" and the person looks for one to merge into
+- **THEN** both stand in the list with the name of their group beside them
 
 #### Scenario: Undo a merge
 - **WHEN** the person presses Undo in that note
