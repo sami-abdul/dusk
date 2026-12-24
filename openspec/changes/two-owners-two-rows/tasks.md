@@ -16,4 +16,4 @@
 
 - [x] 3.1 Two clients who call their things alike, with and without a settings file
 - [x] 3.2 No row of any made-up life holds the things of two owners that nothing ties
-- [x] 3.3 A command that counts it on real lists, before and after
+- [x] 3.3 Counted on real lists, before and after, by a script that stays outside the repository

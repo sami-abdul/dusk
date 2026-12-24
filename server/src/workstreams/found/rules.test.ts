@@ -306,6 +306,33 @@ describe('two owners who call their things alike', () => {
     expect(sortByRules(given, work).workstreams.flatMap((one) => strangers(owners, work, one))).toEqual([]);
   });
 
+  it('leave alone what can be anybody\'s when both have something of that name, whichever comes first', () => {
+    const names = ['misc', 'northwind/app', 'contoso/www', 'northwind/website', 'contoso/website', 'danareyes/website'];
+    const projects = names.map((name) => project(name, name.split('/').at(-1)!, name.includes('/') ? name : undefined));
+    const booking = ['misc', 'northwind/app', 'contoso/www'].map((name) => thread(name, 'Patient booking', { id: `booking-${name}`, made: 20, pinned: name === 'misc' }));
+    const looks = ['northwind/website', 'danareyes/website', 'contoso/website'].map((name) => thread(name, 'Look at it', { id: `look-${name}`, by: 'agent', moved: 1, pulls: [[name, 4, 'A small step']] }));
+    for (const turn of [0, 1, 2]) {
+      const turned = <T>(all: readonly T[]) => [...all.slice(turn), ...all.slice(0, turn)];
+      const given = facts({ machines: [machine('Studio', turned(projects), [...turned(booking), ...turned(looks)])] });
+      const { workstreams } = sortByRules(given);
+      expect(workstreams.map(({ threads }) => threads.filter((ref) => ref.includes('booking'))).filter(({ length }) => length).map((refs) => refs.join()).sort())
+        .toEqual(['Studio:booking-contoso/www', 'Studio:booking-misc', 'Studio:booking-northwind/app']);
+      expect(workstreams.filter(({ places }) => places.some(({ id }) => id.endsWith('/website'))).map(({ places }) => places.map(({ id }) => id).join()).sort())
+        .toEqual(['contoso', 'danareyes', 'northwind'].map((owner) => `repository:github.com/${owner}/website`));
+    }
+  });
+
+  it('have the same names whichever tool answers first', () => {
+    const [website, site] = [row('plane:planeProjects', 'Website', null, [['WEB-1', 'Start page'], ['WEB-2', 'Menu'], ['WEB-3', 'Footer']]), row('linear:linearProjects', 'Website', null, [['DR-1', 'Photos'], ['DR-2', 'Prices'], ['DR-3', 'Map']])];
+    const machines = [machine('Studio', [project('n', 'app', 'northwind/app'), project('c', 'www', 'contoso/www')], [
+      thread('n', 'Fix the menu', { made: 3, issues: ['WEB-1', 'WEB-2', 'WEB-3'] }), thread('c', 'Fix the map', { made: 3, issues: ['DR-1', 'DR-2', 'DR-3'] }),
+    ])];
+    const [one, other] = [[website, site], [site, website]].map((board) => facts({ machines, board }));
+    expect(list(other)).toEqual(list(one));
+    expect([inside(other, 'Website').tasks, inside(one, 'Website').tasks]).toEqual([['DR-1', 'DR-2', 'DR-3'], ['DR-1', 'DR-2', 'DR-3']]);
+    expect(Object.values(list(one)).flat()).toEqual(['Northwind website', 'Website']);
+  });
+
   it('are the same whatever comes first', () => {
     for (const given of [clients(), clientsWith([thread('misc', 'Website', { made: 20 }), thread('misc', 'API', { made: 20 })])]) {
       const turned = { ...given, board: [...given.board].reverse(), machines: given.machines.map((one) => ({ ...one, threads: [...one.threads].reverse(), projects: [...one.projects].reverse() })) };
@@ -347,6 +374,13 @@ describe('two owners who call their things alike', () => {
     expect(inside(given, 'Fabrikam lamps')).toMatchObject({ threads: 0, tasks: ['AU-1', 'AU-2'], places: ['Autumn by start Lamps'] });
     expect(inside(given, 'Doors').tasks).toEqual(['AU-3', 'AU-4']);
     expect(inside(given, 'Booking').tasks).toEqual(['BOOK-1', 'AU-5', 'AU-6']);
+  });
+
+  it('are nobody\'s in a life without a client, where two teams have a part of one shop', () => {
+    const board = [row('linear:linearProjects', 'Shop - Checkout', null, [['CHK-1', 'Pay by card']]), row('linear:linearProjects', 'Shop - Returns', null, [['RET-1', 'Print the label']])];
+    const of = (threads: Parameters<typeof machine>[2]) => facts({ machines: [machine('Studio', [project('own', 'notes', 'danareyes/notes'), project('misc', 'projects')], threads)], board });
+    expect(inside(of([thread('own', 'Sort them')]), 'Shop').tasks).toEqual(['CHK-1', 'RET-1']);
+    expect(inside(of([thread('misc', 'Shop', { made: 20, pinned: true })]), 'Shop')).toMatchObject({ threads: 1, tasks: ['CHK-1', 'RET-1'] });
   });
 
   it('are one where the person works for one account only, though no branch names a task yet', () => {

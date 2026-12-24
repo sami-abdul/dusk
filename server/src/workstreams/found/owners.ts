@@ -27,7 +27,8 @@ interface Whose {
   labels: readonly Words[];
   /** The best name of the owner. */
   name: string | null;
-  /** The trackers with their workspace and team, and the groups of the settings file. */
+  /** The trackers with their workspace, the same with their teams, and the groups of the settings file. */
+  trackers: ReadonlySet<string>;
   homes: ReadonlySet<string>;
   settings: ReadonlySet<string>;
   /** What the things stand under, and what they are called themselves. An owner of that name is no other one. */
@@ -42,6 +43,8 @@ const MOST = 2 / 3;
 const NEARLY_ALL = 0.75;
 /** The person's own account. The projects that only its repositories name can be anybody's. */
 const OWN = '';
+/** Groups of T3 that say when, and not whose. */
+const WHEN = new Set('urgent important priority now next soon later someday today tomorrow week month todo doing done open old new active waiting blocked paused parked review backlog inbox archive archived misc other'.split(' '));
 /** How much a thread, a place and a part of one say of whose a row is. */
 const WEIGHS = { thread: 3, place: 2, part: 1 } as const;
 
@@ -77,7 +80,8 @@ function isCalledAfter(name: Words, owner: Words): boolean {
 /** What the person says of whose a thread is: what stands before its name, and the group of T3 that they filed it in. */
 const labelsOf = ({ title, group }: Pick<Thread, 'title' | 'group'>): string[] => {
   const { area } = partsOf(title);
-  return [...new Set([area && isName(area) ? area : '', group ?? ''].filter((text) => nameKey(text)))];
+  const isWhen = keyWords(group ?? '').every((word) => WHEN.has(word));
+  return [...new Set([area && isName(area) ? area : '', isWhen ? '' : group!].filter((text) => nameKey(text)))];
 };
 
 export class Owners {
@@ -156,7 +160,15 @@ export class Owners {
     if ((its.length && theirs.length) || (a.settings.size && b.settings.size && !meet(a.settings, b.settings))) return true;
     // Of one at least nobody knows more than the tracker that it is in. That is somebody else's than any repository in an account.
     const [unknown, known, names] = its.length ? [b, a, its] : [a, b, theirs];
-    return unknown.homes.size > 0 && !meet(unknown.homes, known.homes) && (names.length ? known.accounts.length > 0 : known.homes.size > 0);
+    if (names.length) return unknown.homes.size > 0 && known.accounts.length > 0 && !meet(unknown.homes, known.homes);
+    // Two teams of one tracker are two owners only where somebody is known.
+    return unknown.trackers.size > 0 && known.trackers.size > 0 && !meet(unknown.trackers, known.trackers);
+  }
+
+  /** Whether nothing at all says whose these are, so that they can be anybody's. */
+  areAnybodys(things: Things): boolean {
+    const { accounts, labels, trackers, settings } = this.whose(things);
+    return !accounts.length && !labels.length && !trackers.size && !settings.size;
   }
 
   /** Whether both are known to be one owner's. */
@@ -205,10 +217,19 @@ export class Owners {
 
   /** Whose repositories work on a project, or whom it is called after. Undefined when nothing says it. */
   private workingOn(place: Place): string | undefined {
-    const its = this.named.get(place.id);
+    return this.surelyOn(place) ?? sure(this.named.get(place.id), 1, 1);
+  }
+
+  /** The same, where more says it than one task that was named by the way. */
+  private surelyOn(place: Place): string | undefined {
     const workspace = keyWords(this.workspaceAt.get(place.id) ?? '');
-    return sure(its, OFTEN, MOST) ?? this.calledAfter(place) ?? only(this.teamsOf(place).map((team) => sure(this.named.get(team), OFTEN, NEARLY_ALL)))
-      ?? sure(this.named.get(this.trackerOf(place)), OFTEN, NEARLY_ALL) ?? this.accounts.find((account) => isOneOwner(keyWords(account), workspace)) ?? sure(its, 1, 1);
+    return sure(this.named.get(place.id), OFTEN, MOST) ?? this.calledAfter(place) ?? only(this.teamsOf(place).map((team) => this.workingIn(team)))
+      ?? this.workingIn(this.trackerOf(place)) ?? this.accounts.find((account) => isOneOwner(keyWords(account), workspace));
+  }
+
+  /** The account that nearly all of a team or a tracker is of. The person's own says nothing there of a project that it never names. */
+  private workingIn(key: string): string | undefined {
+    return sure(this.named.get(key), OFTEN, NEARLY_ALL) || undefined;
   }
 
   /**
@@ -218,13 +239,16 @@ export class Owners {
    */
   private findLeft(projects: readonly Place[], accounts: readonly string[], isUnsure = false): ReadonlyMap<string, string> {
     const trackers = [...Map.groupBy(projects, (place) => this.trackerOf(place))].map(([key, all]) => ({
-      key, isOpen: sure(this.named.get(key), OFTEN, NEARLY_ALL) === undefined, isCalled: all.some((place) => this.calledAfter(place)), its: new Set(all.flatMap((place) => this.workingOn(place) ?? [])),
+      key, isCalled: all.some((place) => this.calledAfter(place)), isOwn: sure(this.named.get(key), OFTEN, NEARLY_ALL) === OWN,
+      its: new Set(all.flatMap((place) => this.surelyOn(place) ?? [])), touching: new Set(all.flatMap((place) => this.workingOn(place) ?? [])),
     }));
-    const open = trackers.filter(({ isOpen }) => isOpen);
-    if (accounts.length === 1) return new Map(open.map(({ key }) => [key, accounts[0]]));
-    const one = only(open.filter(({ isCalled }) => !isCalled));
+    const open = trackers.filter(({ key }) => !this.workingIn(key));
+    if (accounts.length === 1) return new Map(open.filter(({ its }) => [...its].every((name) => name === accounts[0] || name === OWN)).map(({ key }) => [key, accounts[0]]));
+    const one = only(open.filter(({ isCalled, isOwn }) => !isCalled && !isOwn));
     if (!one || isUnsure) return new Map();
-    const account = only(accounts.filter((name) => !trackers.some((other) => other !== one && other.its.has(name))));
+    // One task that was named by the way counts only where nothing else says which account is left.
+    const [bySure, byAny] = (['its', 'touching'] as const).map((by) => only(accounts.filter((name) => !trackers.some((other) => other !== one && other[by].has(name)))));
+    const account = bySure ?? byAny;
     return new Map(account !== undefined && [...one.its].every((name) => name === account) ? [[one.key, account]] : []);
   }
 
@@ -233,8 +257,10 @@ export class Owners {
     const lines = own.flatMap((thread) => labelsOf(thread).map((text) => ({ key: nameKey(text), text, thread, accounts: this.accountsOf(thread) })));
     const labelled = new Map<string, number>();
     for (const { accounts } of lines) for (const one of accounts) labelled.set(one, (labelled.get(one) ?? 0) + 1);
-    for (const [key, all] of Map.groupBy(lines, (line) => line.key)) {
-      const [{ text }] = all;
+    const often = (texts: readonly string[]) => [...Map.groupBy(texts, (text) => text)].sort(([a, its], [b, others]) => others.length - its.length || (a < b ? -1 : 1));
+    for (const [key] of often(lines.map((line) => line.key))) {
+      const all = lines.filter((line) => line.key === key);
+      const [[text]] = often(all.map((line) => line.text));
       const words = keyWords(text);
       const isLike = (account: string) => isOneOwner(words, keyWords(account));
       const isFiled = all.some(({ thread }) => thread.group !== null && nameKey(thread.group) === key);
@@ -289,16 +315,20 @@ export class Owners {
     for (const { place, part } of places) weigh(this.ownersAt(place), part ? WEIGHS.part : WEIGHS.place);
     // Of a row that has a little of another owner's, the most of it says whose it is.
     const most = Math.max(0, ...accounts.values(), ...labels.values());
-    const best = <T>(weights: ReadonlyMap<T, number>) => [...weights].filter(([, weight]) => weight * 2 >= most).sort((a, b) => b[1] - a[1]).map(([one]) => one);
-    const [its, said] = [best(accounts), best(labels)];
+    const best = <T>(weights: ReadonlyMap<T, number>, textOf: (one: T) => string) => [...weights].filter(([, weight]) => weight * 2 >= most)
+      .sort(([a, one], [b, other]) => other - one || (textOf(a) < textOf(b) ? -1 : 1)).map(([one]) => one);
+    const [its, said] = [best(accounts, (one) => one), best(labels, ({ text }) => text)];
+    // A task of somebody else's that a thread names by the way says nothing of whose the rest is.
+    const isIts = (place: Place) => { const owners = this.ownersAt(place); return owners.accounts.some((one) => its.includes(one)) || owners.labels.some((one) => said.includes(one)); };
+    const counted = places.filter(({ place, part }) => !part || !(its.length || said.length) || isIts(place)).map(({ place }) => place);
     const words = (names: readonly string[]) => [...new Set(names)].map(keyWords).filter(({ length }) => length);
     const [account] = its;
     return {
       accounts: words(its), labels: said.map((label) => label.words),
       name: (said[0] ?? [...this.labels.values()].find((label) => account && label.accounts.includes(account)))?.text ?? (account ? spell(slugWords(account)) : null),
-      homes: new Set(places.flatMap(({ place }) => this.teamsOf(place))), settings: new Set(places.flatMap(({ place }) => place.setting ?? [])),
-      under: words(places.flatMap(({ place }) => [...place.over, this.workspaceAt.get(place.id) ?? ''])),
-      called: words([...threads.map(({ title }) => partsOf(title).name), ...places.flatMap(({ place: { kind, name, given } }) => [kind === 'repository' ? name.split('/').at(-1)! : name, ...given])]),
+      trackers: new Set(counted.filter(({ scope }) => scope !== null).map((place) => this.trackerOf(place))), homes: new Set(counted.flatMap((place) => this.teamsOf(place))),
+      settings: new Set(places.flatMap(({ place }) => place.setting ?? [])), under: words(counted.flatMap(({ id, over }) => [...over, this.workspaceAt.get(id) ?? ''])),
+      called: words([...threads.map(({ title }) => partsOf(title).name), ...counted.flatMap(({ kind, name, given }) => [kind === 'repository' ? name.split('/').at(-1)! : name, ...given])]),
     };
   }
 }
