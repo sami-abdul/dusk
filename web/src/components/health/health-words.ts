@@ -223,8 +223,8 @@ function machinesHeadline({ machines }: T3Health): HealthHeadline {
 
 /**
  * How things stand, in one sentence. Null while something needs a look, because the list says it then.
- * That everything works is said only when T3 is connected on every machine, the page hears the
- * server and the last check is recent. Why it does not hear the server is for the line on top of the app.
+ * That everything works is said only when T3 is connected on every machine, or was never on this
+ * computer, the page hears the server and the last check is recent. Why it does not hear the server is for the line on top of the app.
  */
 export function healthHeadline({ t3, entries, lostSince, syncedAt, stale, nowMs = Date.now() }: {
   t3: T3Health | undefined;
@@ -241,7 +241,7 @@ export function healthHeadline({ t3, entries, lostSince, syncedAt, stale, nowMs 
     return { kind: 'lost', title: `This is how it was at ${clockWords(lostSince, nowMs)}`, line: `The page looks again as soon as ${name} answers.` };
   }
   if (!t3 || t3.state === 'connecting') return { kind: 'connecting', title: 'Connecting to T3', line: 'This can take up to a minute.' };
-  if (t3.state !== 'connected') {
+  if (t3.state !== 'connected' && t3.state !== 'absent') {
     return t3.machines.every((machine) => machine.state === 'off')
       ? { kind: 'offline', title: 'Every machine is turned off', line: 'Nothing comes in from T3 until you turn one on.' }
       : { kind: 'offline', title: 'No machine is connected', line: 'Nothing new comes in from T3 until one of them is back.' };
@@ -252,6 +252,7 @@ export function healthHeadline({ t3, entries, lostSince, syncedAt, stale, nowMs 
       ? { kind: 'stale', title: `Last checked ${ago}`, line: 'What you see may be out of date. Press Check now.' }
       : { kind: 'connecting', title: 'Checking for the first time', line: 'This can take up to a minute.' };
   }
+  if (t3.state === 'absent') return { kind: 'ok', title: 'Everything works', line: `${name} runs without T3 Code. Connect it, and your agents show up too.` };
   return machinesHeadline(t3);
 }
 

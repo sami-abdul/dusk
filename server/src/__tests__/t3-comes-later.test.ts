@@ -1,0 +1,151 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { getActionableHealthSummary } from '@dusk/shared/sorting';
+import type { SetupMap } from '@dusk/shared/types';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp } from '../index.js';
+import { SAY } from '../t3-host/connector.js';
+import { SILENT_MS } from '../t3-host/machine-health.js';
+import type { DashboardSnapshot } from '../types.js';
+import { date, installCommand, standInT3 } from './stand-in-t3.js';
+
+/*
+ * T3 comes to a computer where this app runs already: first its command, and its folder once it was opened. The server
+ * finds each without a restart, and says nothing against a T3 that is not there.
+ */
+
+const cleanup: (() => void | Promise<void>)[] = [];
+afterEach(async () => {
+  for (const done of cleanup.splice(0).reverse()) await done();
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+const PATIENT = { timeout: 8_000 };
+
+/** A plan as T3 names it, that is signed in and has room. */
+const codex = {
+  instanceId: 'codex', driver: 'codex', displayName: 'Codex', enabled: true, installed: true, version: '0.161.0', status: 'ready',
+  auth: { status: 'authenticated', type: 'chatgpt' }, models: [{ slug: 'gpt-5.6-mini', name: 'GPT-5.6 Mini', isCustom: false }],
+  skills: [], slashCommands: [],
+};
+
+/** A computer with this app and no T3, and what installing and opening T3 leaves there. */
+async function withoutT3() {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'without-t3-'));
+  cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+  const home = path.join(root, '.t3'), data = path.join(home, 'userdata'), bin = path.join(root, 'bin');
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, 'codex'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  vi.stubEnv('T3CODE_HOME', home);
+  // A `t3` of the computer that runs this test is none of this one.
+  vi.stubEnv('PATH', `${bin}:/usr/bin:/bin`);
+  const laptop = await standInT3('laptop', cleanup);
+  laptop.state.label = 'Laptop';
+  laptop.state.plans = [codex] as unknown as typeof laptop.state.plans;
+  const { app, store, environments } = await createApp({ dbPath: path.join(root, 'inbox.sqlite'), disableTimer: true,
+    uploadsDir: path.join(root, 'uploads'), configOverride: { apiToken: null, t3HistoryBin: path.join(root, 'no-reader') } });
+  cleanup.push(() => app.close());
+  const get = async <T,>(url: string) => (await app.inject({ method: 'GET', url })).json() as T;
+  const map = () => get<SetupMap>('/api/environments/setup-map');
+  const snapshot = () => get<DashboardSnapshot>('/api/snapshot');
+  const press = (id: string) => app.inject({ method: 'POST', url: '/api/environments/connect', payload: { environmentIds: [id] } });
+  /** The person leaves setup: at its end, or with Skip. */
+  const leave = async (how: { skipped?: true } = {}) => {
+    const { state } = await get<{ state: { version: number } }>('/api/onboarding/state');
+    const res = await app.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { expectedVersion: state.version, ...how } });
+    expect(res.statusCode).toBe(200);
+  };
+  const install = () => {
+    mkdirSync(path.join(home, 'bin'), { recursive: true });
+    installCommand(laptop, path.join(home, 'bin', 't3'), path.join(root, 'cli-args'));
+  };
+  const open = () => {
+    mkdirSync(data, { recursive: true });
+    writeFileSync(path.join(data, 'environment-id'), laptop.id);
+    writeFileSync(path.join(data, 'server-runtime.json'), JSON.stringify({ version: 1, pid: 4_001, port: laptop.port, startedAt: date }));
+  };
+  const t3 = async () => (await snapshot()).t3!;
+  const asked = () => store.listCards('open').filter((card) => card.source === 'health').map((card) => card.title);
+  return { laptop, map, press, install, open, leave, snapshot, t3, asked, check: environments.checkLocal };
+}
+
+describe('A T3 that comes after this app', () => {
+  it('is seen with the next answer, as it is installed and as it is opened', async () => {
+    const d = await withoutT3();
+    const absent = (reason: string) => ({ source: 'this_device', paired: false, connection: { state: 'absent', route: null, reason, fix: null } });
+    expect(await d.map()).toMatchObject({ t3: 'not_installed', machines: [absent(SAY.absent)] });
+    d.install();
+    expect(await d.map()).toMatchObject({ t3: 'not_opened', machines: [absent(SAY.unopened)] });
+    d.open();
+    expect((await d.map()).t3).toBe('ready');
+  });
+
+  it('connects with one press, under the name the row had before T3 wrote its own', async () => {
+    const d = await withoutT3();
+    const [before] = (await d.map()).machines;
+    d.install();
+    d.open();
+    await vi.waitFor(async () => expect((await d.map()).machines[0].connection).toMatchObject({ state: 'ready', fix: 'press' }), PATIENT);
+    expect((await d.press(before.environmentId)).statusCode).toBe(200);
+    await vi.waitFor(async () => expect((await d.map()).machines[0]).toMatchObject({
+      environmentId: 'laptop', label: 'Laptop', paired: true, connection: { state: 'connected', route: 'local' },
+    }), PATIENT);
+    expect((await d.map()).machines).toHaveLength(1);
+  });
+
+  it('waits for a press until setup is over, and never for one after that', async () => {
+    const d = await withoutT3();
+    d.install();
+    d.open();
+    await d.check();
+    expect((await d.map()).machines[0].paired).toBe(false);
+    await d.leave();
+    await vi.waitFor(async () => expect((await d.map()).machines[0]).toMatchObject({ paired: true, connection: { state: 'connected' } }), PATIENT);
+  });
+
+  it('is missed by nobody before it comes, and asks for the plan that setup left out as soon as it is connected', async () => {
+    const d = await withoutT3();
+    await d.leave();
+    const quiet = async () => {
+      const now = await d.snapshot();
+      expect(now.t3).toMatchObject({ state: 'absent', machines: [] });
+      expect(getActionableHealthSummary({ ...now, health: [] })).toMatchObject({ t3Faults: [], count: 0 });
+      expect(d.asked()).toEqual([]);
+    };
+    await quiet();
+    d.install();
+    await d.check();
+    await quiet();
+
+    d.open();
+    // It has turned up, and the next look connects it.
+    expect((await d.t3()).state).toBe('connecting');
+    await d.check();
+    await vi.waitFor(async () => expect(await d.t3()).toMatchObject({ state: 'connected', machines: [{ name: 'Laptop', thisDevice: true }] }), PATIENT);
+    await vi.waitFor(() => expect(d.asked()).toEqual(['Pick a plan for tidying']), PATIENT);
+  });
+
+  it('is missed once it has not let this app in for a minute, and at once by somebody who left setup early', async () => {
+    const d = await withoutT3();
+    await d.leave();
+    await d.check();
+    // Its folder is there, and its command is not, so it cannot let this app in.
+    d.open();
+    await d.check();
+    expect((await d.t3()).state).toBe('connecting');
+    vi.useFakeTimers({ now: Date.now() + SILENT_MS, toFake: ['Date'] });
+    expect((await d.t3()).state).toBe('missing');
+    vi.useRealTimers();
+
+    const early = await withoutT3();
+    await early.leave({ skipped: true });
+    expect((await early.t3()).state).toBe('absent');
+    early.install();
+    early.open();
+    await early.check();
+    expect((await early.map()).machines[0]).toMatchObject({ paired: false, connection: { fix: 'press' } });
+    expect((await early.t3()).state).toBe('missing');
+  });
+});

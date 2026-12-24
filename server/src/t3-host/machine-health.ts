@@ -23,6 +23,8 @@ export interface T3HealthInput {
   readsHistory: boolean;
   /** The T3 on this computer is another profile than this inbox's. */
   otherProfile: boolean;
+  /** This computer has no T3, and this inbox never belonged to one here. */
+  never: boolean;
 }
 
 function machineHealth({ view, downMs, tookNone }: MachineInput): MachineHealth {
@@ -54,6 +56,7 @@ const isComing = ({ state, silent, thisDevice }: MachineHealth) =>
   !silent && (state === 'connecting' || state === 'asleep' || (state === 'refused' && thisDevice));
 
 function linkState(machines: readonly MachineHealth[], input: T3HealthInput): T3LinkState {
+  if (input.never && machines.length === 0) return 'absent';
   // The history is read for this computer's T3 also while only other machines are in Connections. One that is there says it itself.
   if (machines.some(isRead) || (input.readsHistory && !machines.some((machine) => machine.thisDevice))) return 'connected';
   if (machines.length === 0) return input.looking ? 'connecting' : 'missing';

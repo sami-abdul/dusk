@@ -2239,6 +2239,13 @@ export async function createApp(opts?: {
       void automation.choosePlan().then(() => sync.announce()).catch(() => {});
     }, UPGRADE_PICK_DELAY_MS).unref();
   }
+  // Setup without a T3 has no step for the plan. Once this computer's first T3 is connected, Needs You asks for one.
+  environments.onFirstT3(() => {
+    if (!setupOver()) return;
+    void environments.settled(MACHINE_SETTLE_MS)
+      .then(() => (automation.settings.provider ? undefined : automation.choosePlan()))
+      .then(() => sync.announce()).catch(() => {});
+  });
   let automationInterval: NodeJS.Timeout | undefined;
   let scheduledRun: Promise<void> | undefined;
   function configureAutomationTimer() {

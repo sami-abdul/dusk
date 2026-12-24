@@ -8,7 +8,7 @@ import type {
 } from '@dusk/shared/types';
 import { dispatchToT3Thread, type T3Dispatch } from '../actions/t3-dispatch.js';
 import { historyReadWithin, localHistoryReadable, t3HistoryAvailable } from '../adapters/t3-history.js';
-import { t3AppInstalled, t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
+import { t3AppInstalled, t3InstallState, t3NotAnsweringMessage, withoutT3 } from '../adapters/t3-install.js';
 import { endT3Session, listT3Links, t3SessionId } from '../adapters/t3-links.js';
 import { checkLocalHistory, t3WrittenAt } from '../collectors/t3.js';
 import { readEnvironmentId, t3ProfileProblem, t3ProfileState } from '../config.js';
@@ -156,18 +156,25 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   sync.environmentCheckPlan = async (machine, plan) => get({ id: machine }).refreshPlan(plan);
   /** The checks that a start or a finished setup asked for. While one runs, a T3 that is not there may still turn up. */
   let searching = 0;
+  /** When this computer was last seen without a T3. One that turns up later is on its way, for as long as any that starts. */
+  let withoutAt = -Infinity;
+  const turnsUp = () => Boolean(deps.autoRegister?.()) && Date.now() - withoutAt < AWAY_MS;
   /** Whether T3's app is on this computer, as of the server's last check. Every state of the inbox says it, and reads no file for that. */
   let hasApp = false;
   /** Where the T3 on this computer last answered that check, and when, while this app had no connection to it, such as when it only reads its history. */
   let hereAt: { origin: string; at: number } | undefined;
-  sync.environmentHealth = () => ({
-    ...t3Health({
-      machines: [...hosts.values()].map((adapter) => (
-        { view: { ...adapter.publicView(), connection: connector.paired(adapter) }, downMs: adapter.downMs, tookNone: adapter.tookNone })),
-      looking: searching > 0, readsHistory: t3HistoryAvailable(config), otherProfile: t3ProfileState(config) === 'mismatch',
-    }),
-    openIn: openIn(),
-  });
+  sync.environmentHealth = () => {
+    const never = withoutT3(config);
+    if (never) withoutAt = Date.now();
+    return {
+      ...t3Health({
+        machines: [...hosts.values()].map((adapter) => (
+          { view: { ...adapter.publicView(), connection: connector.paired(adapter) }, downMs: adapter.downMs, tookNone: adapter.tookNone })),
+        looking: searching > 0 || turnsUp(), never, readsHistory: t3HistoryAvailable(config), otherProfile: t3ProfileState(config) === 'mismatch',
+      }),
+      openIn: openIn(),
+    };
+  };
   aggregate.onOpened = (card) => sync.notifyCards([card]);
   aggregate.onHeld = (card) => sync.bringTogether([card]);
   aggregate.untold = (id) => sync.untold(id);
@@ -554,6 +561,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     return placeholder;
   }
 
+  let onFirstT3: (() => void) | undefined;
   /**
    * Binds this inbox to this device's T3 profile at its first local pairing: once this device is
    * stored under the ID T3's own folder names. A configured ID never binds, nor does the placeholder.
@@ -563,6 +571,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     if (!hosts.get(id)?.host.routes.some((r) => r.kind === 'local')) return;
     sessions.bind(id);
     config.t3BoundEnvironmentId = config.t3EnvironmentId = sessions.profile() ?? id;
+    onFirstT3?.();
   }
 
   /**
@@ -949,6 +958,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
    */
   async function checkPass(force: boolean) {
     hasApp = t3AppInstalled();
+    if (withoutT3(config)) withoutAt = Date.now();
     if (force) searching++;
     try {
       const readerMatters = localAdapter() !== undefined || (Boolean(deps.autoRegister?.()) && !disconnected());
@@ -1147,6 +1157,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     },
     /** The same as that T3 sent it last by itself, without asking. */
     localLimitsSent: () => hosts.get(config.t3EnvironmentId)?.sentLimits ?? null,
+    /** Tells once that this inbox got its T3 on this computer, for what waited for one. */
+    onFirstT3(listener: () => void) { onFirstT3 = listener; },
     /** Adds this device now if this install may, such as right after setup is completed. */
     registerLocal: () => checkPass(true),
     /** The check the 15-second refresh runs for this device, which keeps to the waits between tries. */
