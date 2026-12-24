@@ -106,20 +106,22 @@ export function clipLine(text: string, max: number): string {
 /** A draft without the marks of the code block an agent put it in. */
 export const withoutCodeMarks = (draft: string): string => draft.replace(/^[ \t]*(?:```|~~~).*$/gm, '');
 
-/** The first address in a text. A word with two @ is none: "dana@northwind.example@mail.example" is not Dana's. */
+function looksLikeAddress(word: string): boolean {
+  const at = word.indexOf('@', 1);
+  return at > 0 && /.\..{2}/.test(word.slice(at + 1));
+}
+
+/** The first address in a text. One with two @ is nobody's: "dana@northwind.example@mail.example" may not be Dana's. */
 export function emailAddressIn(text: string): string | null {
-  for (const word of text.split(ADDRESS_BREAK_RE)) {
-    const [name, site, ...more] = word.split('@');
-    if (name && site && more.length === 0 && /.\..{2}/.test(site)) return word.toLowerCase().replace(/(?<!\.)\.+$/, '');
-  }
-  return null;
+  const word = text.split(ADDRESS_BREAK_RE).find(looksLikeAddress);
+  return word && word.split('@').length === 2 ? word.toLowerCase().replace(/(?<!\.)\.+$/, '') : null;
 }
 
 /** The address in a name, or null when it holds none or several people's. */
 function onlyAddressIn(text: string): string | null {
   const address = emailAddressIn(text);
-  const rest = address && emailAddressIn(text.toLowerCase().split(address).join(' '));
-  return rest ? null : address;
+  const rest = address ? text.toLowerCase().split(address).join(' ') : '';
+  return rest.split(ADDRESS_BREAK_RE).some(looksLikeAddress) ? null : address;
 }
 
 /** The digits of a name that is nothing but a phone number. */

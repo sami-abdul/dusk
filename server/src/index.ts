@@ -1981,7 +1981,7 @@ export async function createApp(opts?: {
         ?.map((m) => ({ ...m, text: asCollectedText(m.text) }));
       if (!timeline || timeline.length === 0) return false;
       const expectedNorms = new Set(
-        filteredExpected.map((m) => m.trim().replace(/\s+/g, ' ').toLowerCase()).filter(Boolean)
+        filteredExpected.map((m) => asCollectedText(m).trim().replace(/\s+/g, ' ').toLowerCase()).filter(Boolean)
       );
       const isDraftLikeAssistant = (text: string): boolean => {
         if (extractDraftBlocks(text).length > 0) return true;

@@ -290,8 +290,15 @@ describe('an address in a name', () => {
     ['@studio, write to dana@mail.northwind.example', 'dana@mail.northwind.example'],
     ['dana@northwind', null], ['dana@northwind.e', null], ['@northwind.example', null], ['Dana Reyes', null],
     // It does not say which of the two it belongs to.
-    ['dana@northwind.example@mail.example', null],
+    ['dana@northwind.example@mail.example', null], ['dana@northwind.example@mail.example, lee@northwind.example', null],
   ])('is read from "%s"', (name, address) => expect(emailAddressIn(name)).toBe(address));
+
+  it.each([
+    'dana@northwind.example, lee@northwind.example', 'dana@northwind.example@mail.example, lee@northwind.example',
+    'lee@northwind.example, dana@northwind.example@mail.example',
+  ])('is nobody\'s when there are two: "%s"', (contact) => expect(names(
+    item({ contact, ...draft, channel: 'Email' }), item({ contact: 'Lee Park', ...mail('lee@northwind.example') }),
+  )).toHaveLength(2));
 
   it('is missed when the name goes on without an end, and such a name is nobody\'s', () => {
     const name = `Dana Reyes ${'of Northwind '.repeat(1_000)}`;

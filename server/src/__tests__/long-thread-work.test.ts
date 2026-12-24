@@ -119,19 +119,33 @@ describe('A long thread does not hold up the page', () => {
     expect(timesOver).toBeLessThan(60);
   });
 
-  it('compares 100 open questions of a thread with each other, reading each fewer than 100 times over', () => {
+  /** A hundred open cards of one thread, and how often over their texts are read to compare them with each other. */
+  function compared(kind: InboxCard['kind'], askOf: (i: number) => string, message = '') {
     const cards = Array.from({ length: 100 }, (_, i) => {
-      const ask = `Choose the paper for poster number ${i}, the one for the shelf on the left side of the shop?`;
+      const ask = askOf(i);
       return {
-        id: `card-${i}`, threadId: 'th-long', workspace: 'studio', kind: 'decision', status: 'open', priority: 'normal',
-        askMessageId: `m-${i}`, askCreatedAt: message(`m-${i}`, 'assistant', i, '').created_at, title: ask, summary: ask, body: ask, metadata: {},
+        id: `card-${i}`, threadId: 'th-long', workspace: 'studio', kind, status: 'open', priority: 'normal', metadata: {},
+        askMessageId: `m-${i}`, askCreatedAt: minsAgo(100 - i), title: ask, summary: ask, body: `${message}${ask}`,
         items: [{ ask, rawDefault: null, defaultAction: null, hasDefault: false, reversible: true }],
       } as unknown as InboxCard;
     });
     const { result, characters } = textRead(() => cardResolutions(cards));
-    expect(result.size).toBe(0);
+    return { closed: result.size, timesOver: characters / cards.reduce((sum, { body }) => sum + body.length, 0) };
+  }
+
+  it('compares 100 open questions of a thread with each other, reading each fewer than 100 times over', () => {
+    const { closed, timesOver } = compared('decision', (i) =>
+      `Choose the paper for poster number ${i}, the one for the shelf on the left side of the shop?`);
+    expect(closed).toBe(0);
     // 27 times today. It was 2,573 when both cards of each pair were read again.
-    expect(characters / cards.reduce((sum, { summary }) => sum + summary.length, 0)).toBeLessThan(100);
+    expect(timesOver).toBeLessThan(100);
+  });
+
+  it('compares 100 open sign-ins with the longest messages, reading each fewer than 5 times over', () => {
+    const { closed, timesOver } = compared('auth_grant', (i) => `Sign in to shop ${i}: https://shop-${i}.example/device`, 'x '.repeat(11_500));
+    expect(closed).toBe(0);
+    // Once today. It was 101 times when the message of each card was read again for each newer card.
+    expect(timesOver).toBeLessThan(5);
   });
 
   it('finds the 20 questions that 20 long mails about something else leave open, reading each fewer than 100 times over', () => {

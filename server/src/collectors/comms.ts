@@ -967,10 +967,11 @@ interface PendingAsk {
 }
 
 /**
- * Every later message is compared with each open question. A message with more questions than this, or
- * with more sentences, counts as one question, so nobody fills the list by pasting a thousand of them.
+ * Every later message is compared with each open question, sentence by sentence. A message with more
+ * questions than this counts as one question, so nobody fills the list by pasting a thousand of them.
  */
 const MAX_ASKS = 30;
+/** A message with more sentences than this is read as one answer. */
 const MAX_SENTENCES = 300;
 /** A conversation with more open questions than this keeps the last ones. */
 const MAX_OPEN_ASKS = 200;
@@ -992,9 +993,9 @@ function analyzeMessageAsks(
   let hadAsk = false;
   let withdrewAtEnd = false;
   let sawWithdrawal = false;
-  let tooMany = rawParts.length > MAX_SENTENCES;
+  let tooMany = false;
 
-  for (const part of tooMany ? [] : rawParts) {
+  for (const part of rawParts) {
     const w = withdrawalScope(part);
     if (w && !isAsk(part)) {
       sawWithdrawal = true;
@@ -1023,12 +1024,12 @@ function analyzeMessageAsks(
       if (tooMany) break;
       continue;
     }
-    if (!isClosingAcknowledgment(part, operatorNames)) {
+    if (withdrewAtEnd && !isClosingAcknowledgment(part, operatorNames)) {
       withdrewAtEnd = false;
     }
   }
 
-  if (!localAsks.length && !tooMany) {
+  if (!localAsks.length) {
     return { asks: [], selfWithdrawn: hadAsk && withdrewAtEnd };
   }
 
@@ -1851,7 +1852,7 @@ export function stripHtmlToText(html: string, dropBlockquotes = true): string {
 function stripQuotedPlainText(raw: string): string {
   if (!raw) return '';
   const quoteBoundary = raw.search(
-    /^(?:On\s+.{8,140}\bwrote:\s*|-{3,}\s*Original Message\s*-{3,}|From:\s+.+\r?\nSent:\s+|>\s*)/im
+    /^(?:On\s+\S.{7,139}\bwrote:|-{3,}\s*Original Message\s*-{3,}|From:\s+\S.*\r?\nSent:\s|>)/im
   );
   if (quoteBoundary > 0) {
     const top = raw.slice(0, quoteBoundary).trim();
@@ -1876,7 +1877,8 @@ function jsonBlocksOf(body: string): { json: string; from: number; to: number }[
 }
 
 /** What somebody wrote, whether the source has it as HTML or as plain text. */
-const writtenText = (raw: string): string => readableText(looksLikeHtml(raw) ? stripHtmlToText(raw) : raw);
+const plainText = (raw: string): string => withoutLongBlanks(looksLikeHtml(raw) ? stripHtmlToText(raw) : raw).trim();
+const writtenText = (raw: string): string => readableText(plainText(raw));
 
 function parseMissiveBody(
   body: string,
@@ -1955,9 +1957,11 @@ function parseMissiveBody(
         ...(Array.isArray(payload.messages) ? payload.messages : []),
       ];
       for (const m of messageList) {
-        const previewLines = writtenText(String(m.preview ?? '')).trim();
-        const bodyRawLines = writtenText(String(m.body ?? '')).trim();
-        const bodyCurrentLines = stripQuotedPlainText(bodyRawLines);
+        const previewLines = writtenText(String(m.preview ?? ''));
+        // The mail that it answers goes first. In a shortened text nothing may show where that one begins.
+        const wholeBody = plainText(String(m.body ?? ''));
+        const bodyRawLines = readableText(wholeBody);
+        const bodyCurrentLines = readableText(stripQuotedPlainText(wholeBody));
         const previewClean = previewLines.replace(/\s+/g, ' ').trim();
         const bodyClean = bodyCurrentLines.replace(/\s+/g, ' ').trim();
         // Prefer complete current message body over truncated Missive preview so questions or
@@ -2051,7 +2055,7 @@ function parseEmailBody(
   // the unquoted top message, never quoted email chains or ordinary prose inside the body.
   const unfenced = body.replace(/(?:~~~|```)[\s\S]*?(?:~~~|```)/g, '');
   const quoteBoundary = unfenced.search(
-    /^(?:On\s+.{8,140}\bwrote:\s*|-{3,}\s*Original Message\s*-{3,}|>)/im
+    /^(?:On\s+\S.{7,139}\bwrote:|-{3,}\s*Original Message\s*-{3,}|>)/im
   );
   const unquotedUnfenced = quoteBoundary > 0 ? unfenced.slice(0, quoteBoundary) : unfenced;
   const topSection = unquotedUnfenced.split(/\r?\n/).slice(0, 25).join('\n');
@@ -2111,7 +2115,7 @@ function parseEmailBody(
               ? parsed.body
               : '';
       if (html.trim()) {
-        decodedBody = readableText(stripHtmlToText(html));
+        decodedBody = withoutLongBlanks(stripHtmlToText(html));
         const blockStart = jsonBlocks[i].from;
         const previousEnd = jsonBlocks[i - 1]?.to ?? 0;
         const localHeaderWindow = body.slice(Math.max(previousEnd, blockStart - 900), blockStart);
@@ -2146,7 +2150,7 @@ function parseEmailBody(
     const rawBlockMatch = body.match(
       /##\s+Original(?:\s+text\/html)?\s+body\s*\n+(?:~~~|```)[^\n]*\n([\s\S]*?)\n(?:~~~|```)/i
     );
-    if (rawBlockMatch) decodedBody = writtenText(rawBlockMatch[1]).trim();
+    if (rawBlockMatch) decodedBody = plainText(rawBlockMatch[1]);
   }
 
   // Strip common plain-text email quoted reply footers ("On Tue, ... wrote:")
@@ -2155,6 +2159,8 @@ function parseEmailBody(
     if (quoteCut > 40) {
       decodedBody = decodedBody.slice(0, quoteCut).trim();
     }
+    // Shortened only now, because the line where the older mail begins could be in the part that goes.
+    decodedBody = readableText(decodedBody);
   }
 
   const combined =

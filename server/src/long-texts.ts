@@ -13,8 +13,8 @@ const END_CHARS = 13_500;
 
 /** More blanks than this in a row are shortened. */
 const MAX_BLANKS = 200;
-/** A word with more characters than this is cut. The longest links to a sign-in have about 3,000. */
-const MAX_WORD = 4_000;
+/** A word with more characters than this is cut. The longest link that Dusk hands out has as many. */
+const MAX_WORD = 8_192;
 
 const BLANK = /\s/;
 // Chinese and Japanese put no blanks between words, so their full stops and commas end a word here.
@@ -77,28 +77,36 @@ export function startAndEnd(text: string): string {
 /** A text from outside as the rules read it. Doing it twice changes nothing more. */
 export const readableText = (text: string): string => withoutLongRuns(startAndEnd(text));
 
-/** Enough for the longest chat with all its open questions. */
-const MAX_KEPT_CHARS = 1_000_000;
+/** More than a hundred open questions of one thread have together, each with its whole message. */
+const MAX_KEPT_CHARS = 4_000_000;
+/** Texts are compared in one go, so soon after it nothing of them is needed. */
+const KEPT_MS = 1_000;
 
 /**
- * Remembers what a rule found in the texts it read last. Where each open question is compared with each
+ * Remembers for a moment what a rule found in a text. Where each open question is compared with each
  * other one, or with each sentence that came after it, the rule meets the same texts again for each pair.
  */
 export function keeping<T>(read: (text: string) => T): (text: string) => T {
   const kept = new Map<string, T>();
   let chars = 0;
+  let timer: NodeJS.Timeout | undefined;
+  const forget = () => {
+    kept.clear();
+    chars = 0;
+  };
   return (text) => {
     const known = kept.get(text);
     if (known !== undefined) return known;
     const found = read(text);
     // A short text takes some room as well.
     const size = text.length + 100;
-    if (chars + size > MAX_KEPT_CHARS) {
-      kept.clear();
-      chars = 0;
-    }
+    if (chars + size > MAX_KEPT_CHARS) forget();
     kept.set(text, found);
     chars += size;
+    timer ??= setTimeout(() => {
+      timer = undefined;
+      forget();
+    }, KEPT_MS).unref();
     return found;
   };
 }

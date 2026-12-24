@@ -5,7 +5,7 @@ import { emailAddressIn, groupCommsPeople } from '@dusk/shared/comms-people';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { WhatsAppMacAdapter } from '../adapters/whatsapp-mac.js';
 import {
-  collectVaultComms, isAutomatedSender, isOperatorSender, looksLikeHtml, openMessages, openQuestions, stripHtmlToText,
+  collectVaultComms, extractLastMessages, isAutomatedSender, isOperatorSender, looksLikeHtml, openMessages, openQuestions, stripHtmlToText,
 } from '../collectors/comms.js';
 import { itemDeadline } from '../collectors/deadlines.js';
 import { checkLiveT3ThreadAskState, hashReplyText, inferCardKindAndPriority } from '../collectors/t3.js';
@@ -61,8 +61,8 @@ function slowText(read: (text: string) => unknown, sizes: number[]): string | nu
 
 describe('a text from outside', () => {
   it('stays word for word when it is ordinary', () => {
-    const link = `https://id.example/start?code=${'a1'.repeat(1_500)}`;
-    const mail = `Hello Dana,\r\n\r\n   - one${' '.repeat(80)}two\n\n\n\n${link}\n${'Word for word. '.repeat(1_300)}👍`;
+    const link = `https://id.example/start?request=${'a1'.repeat(4_000)}`;
+    const mail = `Hello Dana,\r\n\r\n   - one${' '.repeat(80)}two\n\n\n\n${link}\n${'Word for word. '.repeat(1_000)}👍`;
     expect(readableText(mail)).toBe(mail);
     // A text is counted in characters, and this one has 24,000.
     expect(readableText('👍 '.repeat(12_000))).toBe('👍 '.repeat(12_000));
@@ -80,9 +80,9 @@ describe('a text from outside', () => {
     expect(readableText(`a${' '.repeat(5_000)}b`)).toBe(`a${' '.repeat(200)}b`);
     // The line still ends, and the one after it keeps its indent.
     expect(readableText(`a${'\r\n'.repeat(5_000)}  b`)).toBe('a\n\n\n  b');
-    expect(readableText(`a ${'x'.repeat(5_000)} b`)).toBe(`a ${'x'.repeat(3_999)}… b`);
+    expect(readableText(`a ${'x'.repeat(10_000)} b`)).toBe(`a ${'x'.repeat(8_191)}… b`);
     // There are no blanks between Chinese words, so a full stop ends one.
-    const chinese = '请确认时间。'.repeat(1_000);
+    const chinese = '请确认时间。'.repeat(2_000);
     expect(readableText(chinese)).toBe(chinese);
     expect(cutText('a👍b', 3)).toBe('a…');
   });
@@ -130,7 +130,7 @@ describe('a rule reads a hard text in little time', () => {
     'a question about a pull request': (text) => cardResolutions(twice(`Review northwind/site#47 ${text}`), merged),
     'a pull request at the end of a question': (text) => cardResolutions(twice(`${text} review northwind/site#47`), merged),
   };
-  it.each(Object.entries(ASKS))('%s', (_, rule) => expect(slowText((text) => rule(readableText(text)), [1_000, 6_000])).toBeNull());
+  it.each(Object.entries(ASKS))('%s', (_, rule) => expect(slowText((text) => rule(readableText(text)), [1_000, 10_000])).toBeNull());
 });
 
 describe('a message of several megabytes', () => {
@@ -269,6 +269,20 @@ describe('what a mail or a chat says', () => {
     expect(stripHtmlToText('<p>One</p><style>a{}<p>Two</p>')).toContain('Two');
     expect(looksLikeHtml('a <b>bold</b> word')).toBe(true);
     expect(looksLikeHtml('1 < 2 and <a')).toBe(false);
+  });
+
+  it.each(['Email', 'Missive'])('leaves it out of a long mail too: %s', (channel) => {
+    const own = `${'The new shelf stands in the shop. '.repeat(330)}Thank you.`;
+    const mail = `${own}\n\nOn Tue, 15 Dec 2026, Dana Reyes wrote:\n${'> Can you send the old invoice?\n'.repeat(700)}`;
+    const note = { htmlContent: mail, external_messages: [{ id: 'm1', delivered_at: 1, from_field: { name: 'Lee Park' }, body: mail }] };
+    expect(extractLastMessages(`# Note\n\n~~~json\n${JSON.stringify(note)}\n~~~\n`, channel, ['Operator'])!.attentionText).toBe(own);
+  });
+
+  it('tells the questions in hundreds of sentences apart', () => {
+    const asked = said(`${'The shelf is blue. '.repeat(320)}Can you send the invoice? Can you confirm the venue?`);
+    const item = { id: 'c', channel: 'WhatsApp', contact: 'Dana Reyes', preview: '', fullText: asked.text, conversationKey: 'k', state: 'needs_reply',
+      direction: 'inbound', messages: [asked, said('I sent the invoice.', true, 'm2')] } as unknown as CommsItem;
+    expect(openMessages(item, ['Operator']).map(({ asks }) => asks)).toEqual([['Can you confirm the venue?']]);
   });
 
   it('counts a thousand questions in one message as one', () => {
