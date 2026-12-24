@@ -73,7 +73,7 @@ describe('The map', () => {
         machine({ id: 'studio', name: 'Studio', connection: state({ state: 'asleep', reason: 'Asleep.' }), routes: [{ kind: 'tailscale',
           origin: 'https://studio.example.ts.net', health: 'offline', latencyMs: null, checkedAt: null, lastSuccessAt: null, successes: 0, mode: 'rpc' }] }),
       ],
-      linkOrder: ['lab', 'studio'], links: [link('lab')],
+      linkOrder: ['lab', 'studio'], links: [link('lab', { routeHints: [{ kind: 't3_connect', origin: 'https://prod-0a1b.t3coderelay.com' }] })],
       pressed: [{ environmentId: 'gone', label: 'Gone', connection: state({ state: 'refused', reason: 'No longer linked.', fix: null }) }],
       found: [
         { environmentId: 'lab', label: 'Lab', origin: 'https://lab.example.ts.net', kind: 'tailscale' },
@@ -89,8 +89,8 @@ describe('The map', () => {
       ['far', 'linked', false, 'ready', 'link', 'Hub'],
       ['new', 'tailnet', false, 'ready', 'link', null],
     ]);
-    // The scan found another address of a machine that is listed already.
-    expect(map.machines[1].routes).toEqual([{ kind: 'tailscale', origin: 'https://lab.example.ts.net' }]);
+    // The scan found another address of a machine that T3 links to. A press uses those of T3 alone, so its row names no other.
+    expect(map.machines[1].routes).toEqual([{ kind: 't3_connect', origin: 'https://prod-0a1b.t3coderelay.com' }]);
   });
 
   it('shows this device before it is in Connections, with what a press on it would meet', () => {
