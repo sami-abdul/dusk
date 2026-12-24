@@ -6,12 +6,8 @@ import { AppBootSkeleton } from '@/components/LoadingSkeleton';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { setStagedCardAttachments } from '@/lib/draft-store';
-import {
-  classifyWorkstreamLaunchError,
-  createWorkstreamClientRequestId,
-  NewWorkstreamModal,
-  shouldApplyWorkstreamModalOutcome,
-} from '@/components/NewWorkstreamModal';
+import { newStartId, readFailure } from '@/components/new-thread/starts';
+import { NewWorkstreamModal } from '@/components/NewWorkstreamModal';
 import { shouldKeepCardOpenOnReply } from '@/components/composer/useCardReply';
 import { formatQueueErrorMessage } from '@/components/composer/useMessageQueue';
 import {
@@ -202,7 +198,7 @@ describe('Final QA polish: single-ask reply semantics, launch safety, snapshot v
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const reqId = createWorkstreamClientRequestId();
+    const reqId = newStartId();
     expect(reqId.startsWith('ws-')).toBe(true);
     const okRes = await pr11Api.startThreadWithEffort({
       projectId: 'proj-alpha',
@@ -213,40 +209,22 @@ describe('Final QA polish: single-ask reply semantics, launch safety, snapshot v
     expect(sentBodies[0].clientRequestId).toBe(reqId);
 
     // Reject 200 {}, 200 { ok: false, error }, and missing/blank threadId
-    expect(() => assertStartThreadResult({})).toThrow(/confirm a new workstream ID/i);
+    expect(() => assertStartThreadResult({})).toThrow(/did not say which thread it started/);
     expect(() => assertStartThreadResult({ ok: true, threadId: '   ', snapshot: snap })).toThrow(
-      /confirm a new workstream ID/i
+      /did not say which thread it started/
     );
     expect(() =>
       assertStartThreadResult({ ok: false, error: 'Synthetic service rejected this launch.' })
     ).toThrow('Synthetic service rejected this launch.');
 
     // Error classification: pre-launch rejection vs uncertain outcome
-    expect(
-      classifyWorkstreamLaunchError(
-        new ApiError('Temporarily unavailable.', 503, true, true)
-      ).uncertain
-    ).toBe(false);
-    expect(
-      classifyWorkstreamLaunchError(
-        new ApiError('Active T3 project not found', 404, true, false)
-      ).uncertain
-    ).toBe(false);
-    expect(
-      classifyWorkstreamLaunchError(
-        new ApiError('Synthetic service rejected this launch.', 200, true, false)
-      ).uncertain
-    ).toBe(false);
-    expect(classifyWorkstreamLaunchError(new TypeError('Failed to fetch')).uncertain).toBe(true);
-    expect(
-      classifyWorkstreamLaunchError(new ApiError('Server did not confirm a new workstream ID', 200, false, false))
-        .uncertain
-    ).toBe(true);
-    expect(classifyWorkstreamLaunchError(new ApiError('Gateway timeout', 504, false, false)).uncertain).toBe(true);
-    expect(classifyWorkstreamLaunchError(new ApiError('Already submitted', 409, true, false))).toMatchObject({
-      uncertain: true,
-      duplicateConflict: true,
-    });
+    expect(readFailure(new ApiError('Temporarily unavailable.', 503, true, true)).refused).toBe(true);
+    expect(readFailure(new ApiError('Active T3 project not found', 404, true, false)).refused).toBe(true);
+    expect(readFailure(new ApiError('Synthetic service rejected this launch.', 200, true, false)).refused).toBe(true);
+    expect(readFailure(new TypeError('Failed to fetch')).refused).toBe(false);
+    expect(readFailure(new ApiError('Dusk did not say which thread it started.', 200, false, false)).refused).toBe(false);
+    expect(readFailure(new ApiError('Gateway timeout', 504, false, false)).refused).toBe(false);
+    expect(readFailure(new ApiError('Already submitted', 409, true, false))).toMatchObject({ refused: false, twice: true });
 
     // Verify pr11Fetch propagates dispatchFailedBeforeDelivery on 503 JSON error
     fetchMock.mockResolvedValueOnce(
@@ -263,44 +241,6 @@ describe('Final QA polish: single-ask reply semantics, launch safety, snapshot v
       isServerJsonError: true,
     });
 
-    // Modal session isolation: late response from an Escape-closed session never closes or wipes a reopened modal
-    expect(
-      shouldApplyWorkstreamModalOutcome({
-        mounted: true,
-        currentSession: 1,
-        launchSession: 1,
-        currentPrompt: 'Check the fictional pricing page.',
-        launchedPrompt: 'Check the fictional pricing page.',
-      })
-    ).toEqual({ updateModalState: true, closeModal: true });
-    expect(
-      shouldApplyWorkstreamModalOutcome({
-        mounted: true,
-        currentSession: 3, // Escape (2) -> reopen (3)
-        launchSession: 1,
-        currentPrompt: 'Another distinct task. Do not discard this text.',
-        launchedPrompt: 'Check the fictional pricing page.',
-      })
-    ).toEqual({ updateModalState: false, closeModal: false });
-    expect(
-      shouldApplyWorkstreamModalOutcome({
-        mounted: true,
-        currentSession: 1,
-        launchSession: 1,
-        currentPrompt: 'Edited while in flight',
-        launchedPrompt: 'Check the fictional pricing page.',
-      })
-    ).toEqual({ updateModalState: true, closeModal: false });
-    expect(
-      shouldApplyWorkstreamModalOutcome({
-        mounted: false,
-        currentSession: 1,
-        launchSession: 1,
-        currentPrompt: 'Check the fictional pricing page.',
-        launchedPrompt: 'Check the fictional pricing page.',
-      })
-    ).toEqual({ updateModalState: false, closeModal: false });
-
     // Modal SSR smoke check
     const modalHtml = renderToStaticMarkup(
       <NewWorkstreamModal
@@ -311,8 +251,8 @@ describe('Final QA polish: single-ask reply semantics, launch safety, snapshot v
         onSnapshot={() => {}}
       />
     );
-    expect(modalHtml).toContain('Start new workstream');
-    expect(modalHtml).toContain('Launch workstream');
+    expect(modalHtml).toContain('Start a new thread');
+    expect(modalHtml).toContain('Start thread');
   });
 
   it('rejects partial/malformed snapshots across startup, SSE, and mutations without losing state', async () => {

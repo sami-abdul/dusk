@@ -20,6 +20,7 @@ import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { Kbd } from '@/components/FluidLabel';
 import { healthEntries } from '@/components/health/health-words';
 import { InlineMarkdown } from '@/components/MarkdownText';
+import { pendingStart, readDraft } from '@/components/new-thread/starts';
 import { SignalMeter } from '@/components/SignalMeter';
 import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
@@ -227,14 +228,21 @@ export function CommandPalette({
       });
     }
 
-    // A new thread needs a project, and only T3's history reader names them. Most computers have none.
+    // This is the only way into the window. With no project to start in, it still says why a machine takes no thread, and
+    // holds a start or a text that is not settled.
     const projects = snapshot.projects?.length ?? 0;
-    if (onNewWorkstream && projects > 0) {
+    const pending = pendingStart();
+    const line = pending ? (pending.running ? 'The last one is still starting' : 'It is not known whether the last one started')
+      : projects ? (projects === 1 ? 'In your T3 project' : `In one of your ${projects} T3 projects`)
+      : readDraft(workspaceFilter) ? 'Your text is still there'
+      : snapshot.t3?.machines.length ? 'No project to start it in right now'
+      : null;
+    if (onNewWorkstream && line) {
       command('new start create launch threads workstream', {
         id: 'act_new_workstream',
         group: 'Action',
         label: 'Start a new thread',
-        sublabel: projects === 1 ? 'In your T3 project' : `In one of your ${projects} T3 projects`,
+        sublabel: line,
         icon: Plus,
         onSelect: () => {
           onNewWorkstream();
@@ -386,7 +394,8 @@ export function CommandPalette({
       messages, health, hitsOf(q ? cardsThatAre('done', 'hidden') : []),
     ];
     return [...firstOf(groups, 14 - mentioned.length, q ? 2 : 0), ...mentioned];
-  }, [query, snapshot, workspaceFilter, onNavigate, onSelectCard, onSelectWorkstream, onSelectComms, onSyncNow, onOpenActivity, onNewWorkstream, onClose]);
+    // A start or a text is kept while this is closed.
+  }, [open, query, snapshot, workspaceFilter, onNavigate, onSelectCard, onSelectWorkstream, onSelectComms, onSyncNow, onOpenActivity, onNewWorkstream, onClose]);
 
   const resolvedIndex = useMemo(() => {
     if (results.length === 0) return -1;
