@@ -146,3 +146,20 @@ describe('a click of a script', () => {
     expect(pressed).toEqual(step.startsWith('click') ? [] : [['mousePressed', 9], ['mouseReleased', 9]]);
   });
 });
+
+describe('a key a script presses', async () => {
+  const { CdpClient } = await import(new URL('../../../scripts/lib/synthetic-app.mjs', import.meta.url).href);
+
+  it('is the one that writes the sign, not the one with the number of its letter code', async () => {
+    const pressed: unknown[] = [];
+    const page = Object.assign(Object.create(CdpClient.prototype), {
+      send: async (_name: string, { type, code, windowsVirtualKeyCode, text }: Record<string, unknown>) => {
+        if (type !== 'keyUp') pressed.push([code, windowsVirtualKeyCode, text]);
+      },
+    });
+    for (const key of ['.', "'", '?', 'b', '7', 'Enter', 'ArrowUp']) await page.press(key);
+    expect(pressed).toEqual([
+      ['Period', 190, '.'], ['Quote', 222, "'"], ['Slash', 191, '?'], ['KeyB', 66, 'b'], ['Digit7', 55, '7'], ['Enter', 13, '\r'], ['ArrowUp', 38, undefined],
+    ]);
+  });
+});

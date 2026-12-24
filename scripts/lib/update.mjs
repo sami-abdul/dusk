@@ -7,7 +7,7 @@ import {
 } from './code.mjs';
 import { keepCopy, nameCopy, putBack, removeOldCopies } from './copies.mjs';
 import { makeVersion, placeProblem } from './make.mjs';
-import { APP, CODE, ROOT, systemProblem, userProblem } from './product.mjs';
+import { APP, CODE, command, ROOT, systemProblem, userProblem } from './product.mjs';
 import { answers, canStart, howItRuns, lastWords, letGo, start, stop, waitUntilItAnswers } from './running.mjs';
 import { run, tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
@@ -136,7 +136,7 @@ async function goBack(p, pending, seconds) {
       }
     }
     throw new Stop(`\n${APP} does not run now. ${err.message} The last lines were:\n${words}\n` +
-      `Your inbox from before is in ${path.join(p.backups, copy)}. To try once more, run: sh scripts/update.sh`, DOWN);
+      `Your inbox from before is in ${path.join(p.backups, copy)}. To try once more, run: ${command(p.root, 'update.sh')}`, DOWN);
   }
 }
 
@@ -205,7 +205,7 @@ async function update(p, given) {
   const here = currentVersion(p);
   const ran = here ? folderOf(p, here) : p.root;
   if (hasHalfABuild(p)) throw new Stop(`The last build in ${p.root} did not finish. Run pnpm build there again, then run this again.`);
-  if (!inPlace(p)) throw new Stop(`${APP} is not installed in ${p.root} yet. Run: sh scripts/install.sh`);
+  if (!inPlace(p)) throw new Stop(`${APP} is not installed in ${p.root} yet. Run: ${command(p.root, 'install.sh')}`);
   const build = buildOf(ran);
   const now = build?.commit ? build : here ? await versionOf(ran) : null;
   const looked = Date.now();
@@ -215,7 +215,7 @@ async function update(p, given) {
   if (here === next.name) return say(`${APP} is already at that version, ${next.words}. Nothing was changed.`);
   if (now && next.version.time < now.time) {
     throw new Stop(`That version, ${next.words}, is older than the one in use, ${describe(now)}. Nothing was changed. ` +
-      'To return to the version before the last update, run: sh scripts/update.sh --back');
+      `To return to the version before the last update, run: ${command(p.root, 'update.sh --back')}`);
   }
   const own = [...next.changed, ...next.inTheWay];
   if (own.length && !next.unknown && !given['set-aside']) {
@@ -248,13 +248,13 @@ async function update(p, given) {
   const dropped = { changed: next.changed, inTheWay: next.inTheWay };
   const at = await toTheEnd(() => takeOver(p, { from, to: next.name, copy, runner, gone: next.gone, dropped, looked }, seconds));
 
-  say('', ...(at ? [`${APP} ${next.words} runs at ${at.url}`, RELOAD] : [`${APP} is now ${next.words}. Start it with: sh scripts/start.sh`]),
+  say('', ...(at ? [`${APP} ${next.words} runs at ${at.url}`, RELOAD] : [`${APP} is now ${next.words}. Start it with: ${command(p.root, 'start.sh')}`]),
     `Your inbox and settings from before are in ${path.join(p.backups, copy)}`);
   if (kept) say(`Your own files are in ${kept}`);
   if (fs.existsSync(path.join(p.root, 'voice', '.venv')) && differs(path.join(folder, 'voice', 'uv.lock'), path.join(folderOf(p, from), 'voice', 'uv.lock'))) {
     say(`Dictation needs newer packages. Run: cd "${p.root}" && uv run --project voice voice/transcribe.py --prepare`);
   }
-  say('To return to the version before, run: sh scripts/update.sh --back');
+  say(`To return to the version before, run: ${command(p.root, 'update.sh --back')}`);
 }
 
 async function returnToPrevious(p, given) {
@@ -276,7 +276,7 @@ async function returnToPrevious(p, given) {
   if (!(await agree('Go on?', given.yes))) return say('Nothing was changed.');
   const pending = { from: previous.version, to, copy: previous.copy, runner, reason: 'before-going-back' };
   const at = await toTheEnd(() => goBack(p, pending, 60));
-  say('', ...(at ? [`The version before runs again${at.url ? ` at ${at.url}` : '.'}`, RELOAD] : ['The version before is back. Start it with: sh scripts/start.sh']));
+  say('', ...(at ? [`The version before runs again${at.url ? ` at ${at.url}` : '.'}`, RELOAD] : [`The version before is back. Start it with: ${command(p.root, 'start.sh')}`]));
 }
 
 await main(async () => {

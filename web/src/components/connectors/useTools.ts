@@ -14,7 +14,8 @@ export interface ToolsApi {
   /** `yes` when the person pressed the button, not when the page looks again by itself. */
   runMachineCheck: (yes: boolean) => Promise<ConnectorSetupResponse>;
   connect: (id: string, request: ConnectRequest) => Promise<ConnectResponse>;
-  revoke: (id: string) => Promise<unknown>;
+  /** `note` says what is left at the company, when it did not say that it ended the session. */
+  revoke: (id: string) => Promise<{ note?: string | null } | void>;
   /** Asks the tool whether it still takes this account. */
   probe: (id: string) => Promise<ConnectorProbeResponse>;
   startOAuth: (id: string) => Promise<OAuthStartResponse>;
@@ -52,6 +53,8 @@ export interface ToolRowState {
   asking: boolean;
   busy: boolean;
   error: string | null;
+  /** What a Disconnect left at the company, until something else is done here. */
+  note: string | null;
   values: ConnectValues;
   /** The address of the sign-in page that was opened for this tool, while the row waits for it. */
   signInUrl: string | null;
@@ -75,6 +78,8 @@ export interface Tools {
   scan: () => Promise<void>;
   connect: (service: ConnectorSetupService, request: ConnectRequest) => Promise<void>;
   signIn: (service: ConnectorSetupService) => Promise<void>;
+  /** A sign-in on the company's page is done and stored, so its row changes now. */
+  signedIn: () => Promise<void>;
   disconnect: (service: ConnectorSetupService) => Promise<void>;
   /** Asks the tool again, after its account could not be checked or read. */
   check: (service: ConnectorSetupService) => Promise<void>;
@@ -82,6 +87,8 @@ export interface Tools {
   toggle: (id: string) => void;
   ask: (id: string | null) => void;
   type: (id: string, values: ConnectValues) => void;
+  /** In a replay of setup nothing is connected, so no row prepares a sign-in. */
+  replay: boolean;
 }
 
 /** Why a call failed, as a sentence. */
@@ -120,6 +127,7 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
   const [busy, setBusy] = useState<Record<string, true>>({});
   /** What the last press in a row ran into. With `stays`, only the next press in it takes the text away. */
   const [errors, setErrors] = useState<Record<string, { text: string; stays: boolean }>>({});
+  const [notes, setNotes] = useState<Record<string, string>>({});
   const [values, setValues] = useState<Record<string, ConnectValues>>({});
   const [signIns, setSignIns] = useState<Record<string, { url: string; since: number }>>({});
   const [landed, setLanded] = useState<{ id: string; at: number } | null>(null);
@@ -286,6 +294,7 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
       working.current.add(id);
       setBusy((prev) => ({ ...prev, [id]: true }));
       setErrors((prev) => without(prev, id));
+      setNotes((prev) => without(prev, id));
       try {
         await run();
       } catch (err) {
@@ -332,11 +341,18 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     [api, work]
   );
 
+  const signedIn = useCallback(async () => {
+    changes.current += 1;
+    await refresh();
+  }, [refresh]);
+
   const disconnect = useCallback(
     (service: ConnectorSetupService) =>
       work(service.id, async () => {
-        await api.revoke(service.id);
+        const answer = await api.revoke(service.id);
         if (!alive.current) return;
+        const left = answer?.note;
+        if (left) setNotes((prev) => ({ ...prev, [service.id]: left }));
         change({ ...service, status: 'disconnected', authMode: null, accountLabel: null, intake: null });
         // Not waited for: the row is done, and a busy row that is not connected says "Connecting…".
         void refresh();
@@ -349,7 +365,10 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     (service: ConnectorSetupService) =>
       work(service.id, async () => {
         const { probe } = await api.probe(service.id);
-        if (probe.status === 'error') throw new Error(`${service.name} did not answer the check. Try again in a few minutes.`);
+        if (probe.status === 'error') {
+          // The check of a sign-in says what is wrong. The check of a key only has the code of the answer.
+          throw new Error(service.authMode === 'remote_oauth' ? probe.summary : `${service.name} did not answer the check. Try again in a few minutes.`);
+        }
         changes.current += 1;
         await refresh();
         if (alive.current) setLanded({ id: service.id, at: changes.current });
@@ -361,6 +380,7 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     (id: string) => {
       if (preview) return fail(id, preview);
       setErrors((prev) => without(prev, id));
+      setNotes((prev) => without(prev, id));
       setSignIns((prev) => without(prev, id));
       setAsking(null);
       setOpen((prev) => (prev === id ? null : id));
@@ -386,10 +406,11 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
       asking: asking === id,
       busy: busy[id] === true,
       error: errors[id]?.text ?? null,
+      note: notes[id] ?? null,
       values: values[id] ?? {},
       signInUrl: signIns[id]?.url ?? null,
       landed: landed?.id === id ? landed.at : 0,
     }),
-    start, scan: () => look(true), connect, signIn, disconnect, check, toggle, ask, type,
+    start, scan: () => look(true), connect, signIn, signedIn, disconnect, check, toggle, ask, type, replay: preview !== null,
   };
 }
