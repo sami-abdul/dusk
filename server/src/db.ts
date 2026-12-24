@@ -803,7 +803,7 @@ export class Store {
         else dropTracker.run(row.id);
       }
 
-      const cards = this.db.prepare(`SELECT id, kind, thread_title, title, channel, metadata_json FROM cards
+      const cards = this.db.prepare(`SELECT id, kind, status, thread_title, title, channel, metadata_json, snoozed_until FROM cards
         WHERE status IN ('open', 'snoozed') AND ${retired}`).all(...ids);
       const moveCard = this.db.prepare('UPDATE cards SET workspace = ? WHERE id = ?');
       for (const row of cards) {
@@ -813,8 +813,9 @@ export class Store {
         }
 
         // The daily triage fingerprint includes the workspace. Reuse the card when the source
-        // is offline so the same cached issues do not open a second card after a split. A card none
-        // of whose items has an owner any more is closed, not handed to another context.
+        // is offline so the same cached issues do not open a second card after a split. One that the
+        // person put off stays as it is beside that one. A card none of whose items has an owner any
+        // more is closed, not handed to another context.
         const itemIds = JSON.parse(String(row.metadata_json)).trackerItemIds;
         const first = (Array.isArray(itemIds) ? itemIds : [])
           .map((id: unknown) => this.getTrackerItemById(String(id)))
@@ -824,15 +825,14 @@ export class Store {
           continue;
         }
         const workspace = first.workspace;
-        const source = `tracker:${workspace}`;
-        const fingerprint = fingerprintAsk(source, 'tracker_triage', todayPkt);
-        const existing = this.getCardByFingerprint(fingerprint);
-        if (existing && existing.id !== row.id) {
+        const { cards: there, next } = this.triageCardsOf(workspace, todayPkt);
+        const isPutOff = row.status === 'snoozed' && !(Date.parse(String(row.snoozed_until)) <= Date.now());
+        if (there.length > 0 && !isPutOff) {
           moveCard.run(workspace, row.id);
           this.updateCardStatus(String(row.id), 'done', { resolutionNote: 'superseded_duplicate' });
         } else {
           this.db.prepare('UPDATE cards SET workspace = ?, source_ref = ?, fingerprint = ? WHERE id = ?')
-            .run(workspace, source, fingerprint, row.id);
+            .run(workspace, `tracker:${workspace}`, next, row.id);
         }
       }
 
@@ -1353,6 +1353,20 @@ export class Store {
              id ASC`
         ).all();
     return rows.map((r) => this.rowToCard(r));
+  }
+
+  /**
+   * The cards of due tasks that a workspace has for a day, and the fingerprint of the next one. A second one comes when
+   * the person put the first away and something else is due.
+   */
+  triageCardsOf(workspace: string, day: string): { cards: InboxCard[]; next: string } {
+    const cards: InboxCard[] = [];
+    for (;;) {
+      const next = fingerprintAsk(`tracker:${workspace}`, 'tracker_triage', cards.length === 0 ? day : `${day}/${cards.length + 1}`);
+      const card = this.getCardByFingerprint(next);
+      if (!card) return { cards, next };
+      cards.push(card);
+    }
   }
 
   /** The cards of due tasks that wait, and those closed or hidden on that day, wherever on earth the day began. */

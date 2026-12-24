@@ -533,18 +533,24 @@ describe('what else a round of reads keeps right', () => {
     expect(triage()).toEqual([]);
   });
 
-  describe('a card of due tasks that the person put off', () => {
+  describe('a card of due tasks that the person put away', () => {
     const HOUR = 3_600_000;
     /** The cards of due tasks by the numbers on them: those on the page, and those put off. */
     const cards = () => (['open', 'snoozed'] as const).map((status) => bench.store.listCards(status).filter(({ kind }) => kind === 'tracker_triage')
       .map(({ metadata }) => (metadata.trackerItemIds as string[]).map((id) => id.slice(-1)).sort().join(' ')));
     const press = async (id: string, payload: object) =>
       expect((await bench.app.inject({ method: 'POST', url: `/api/cards/${id}/status`, payload })).statusCode).toBe(200);
-    /** Puts the one card on the page off, and says which it was. */
-    const putOff = async (hours: number) => {
+    /** Puts the one card on the page away, and says which it was. */
+    const putAway = async (payload: object) => {
       const [{ id }] = bench.store.listCards('open').filter(({ kind }) => kind === 'tracker_triage');
-      await press(id, { status: 'snoozed', snoozedUntil: new Date(Date.now() + hours * HOUR).toISOString() });
+      await press(id, payload);
       return id;
+    };
+    const putOff = (hours: number) => putAway({ status: 'snoozed', snoozedUntil: new Date(Date.now() + hours * HOUR).toISOString() });
+    /** A card that is off the page, and the numbers on it. */
+    const closed = (id: string) => {
+      const { status, metadata } = bench.store.getCardById(id)!;
+      return [status, (metadata.trackerItemIds as string[]).map((one) => one.slice(-1)).join(' ')];
     };
     const after = async (hours: number) => {
       vi.setSystemTime(Date.now() + hours * HOUR);
@@ -556,7 +562,7 @@ describe('what else a round of reads keeps right', () => {
       mine.splice(0, mine.length, ...numbers.map((n) => make.linearIssue(n)));
       await bench.restart();
       await bench.tick();
-      const read = () => cards().flat().join(' ').split(' ').sort().join() === numbers.join();
+      const read = () => bench.store.listTrackerItems().map(({ id }) => id.slice(-1)).sort().join() === numbers.join();
       expect(await bench.until(read)).toBe(true);
     };
 
@@ -595,10 +601,28 @@ describe('what else a round of reads keeps right', () => {
       await due(1, 2);
       await after(hours);
       await press(id, { status: 'done' });
+      const moved = await bench.app.inject({ method: 'POST', url: '/api/trackers/linear:linear-issue-1/mutate', payload: { dueDate: personToday() } });
+      expect(moved.statusCode).toBe(200);
       await after(1);
-      expect(cards()).toEqual([['2'], []]);
+      expect([cards(), closed(id)]).toEqual([[['2'], []], ['done', '1']]);
       await after(24);
       expect(cards()).toEqual([['1 2'], []]);
+    }, 20_000);
+
+    it.each(['done', 'hidden'] as const)('gets nothing new for the day when it is %s, and nothing brings it back', async (status) => {
+      const id = await putAway({ status });
+      await due(1, 2);
+      expect([cards(), closed(id)]).toEqual([[['2'], []], [status, '1']]);
+      await after(24);
+      expect([cards(), closed(id)]).toEqual([[['1 2'], []], [status, '1']]);
+    }, 20_000);
+
+    it.each(['done', 'hidden'] as const)('stays %s when the time of another one comes that day', async (status) => {
+      await putOff(3);
+      await due(1, 2);
+      const id = await putAway({ status });
+      await after(4);
+      expect([cards(), closed(id)]).toEqual([[['1'], []], [status, '2']]);
     }, 20_000);
   });
 

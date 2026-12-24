@@ -9,15 +9,15 @@ Due tasks of Linear and Plane share one card for each day. Someone who snoozed t
 - When the time comes, the tasks that are still due join the card of that day, so there is one card and not two.
 - A task that is done or due later by then leaves the card. When none is left, the card closes by itself.
 - A task that the person moves to today counts for today, also when it was put off.
-- A snoozed card gets no new tasks. They stand on another card of that day, where the person sees them.
-- Done on a card that was put off holds for the rest of that day, as Done does on every card of due tasks.
+- A card that the person put away gets no new tasks, whether they snoozed it, closed it or hid it. What becomes due stands on another card of that day, where the person sees it. Until now it opened the closed card again, with everything on it.
+- Done and Hide hold for the rest of that day, also on a card that was put off before.
 
 ## Capabilities
 
 ### New Capabilities
 
 ### Modified Capabilities
-- `command-inbox`: a snoozed card of due tasks holds until its time.
+- `command-inbox`: a snoozed card of due tasks holds until its time, and a closed one until the next day.
 
 ## Impact
 
