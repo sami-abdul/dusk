@@ -155,7 +155,8 @@ describe('the sound for a new card', () => {
     lets = true;
     press('click');
     await settled();
-    expect(soundAllowed()).toBe(true);
+    // It rests again after that, so nothing keeps the computer awake.
+    expect([soundAllowed(), made[0].state]).toEqual([true, 'suspended']);
   });
 
   it('is allowed by the first press anywhere in the page, within that press', async () => {

@@ -19,5 +19,5 @@
 ## 4. Checks
 
 - [x] 4.1 Tests that fail without each part
-- [ ] 4.2 Pictures at three widths, light and dark
+- [x] 4.2 Pictures at three widths, light and dark
 - [x] 4.3 `DESIGN.md` and the docs
