@@ -153,7 +153,7 @@ An ask of an agent SHALL be read right after its card was filed, the newest firs
 - **THEN** the card is at once as the rules made it, and nothing waits
 
 ### Requirement: A Card Closes Once Nothing on It Waits
-When later words settled every ask of a card, or none of them was an ask, the card SHALL close, and Closed and Recent activity SHALL say with which words. While something else on it waits, what is settled SHALL be folded with its words, and the rest SHALL stay. A card SHALL NOT close while the plan found something in the conversation that waits and that no card shows, nor while an answer of the person is on its way or is read. An ask that the agent repeats in a later message SHALL wait on the card of that message alone, once that card shows it. Words of the person that were read as an answer to this ask SHALL NOT settle more of it. The card of a failed run SHALL NOT close because it asks for nothing. The person SHALL be able to open the card again, and after that only words that were written later SHALL close it. A card that closes while somebody types in it SHALL stay in that window until they are done.
+When later words settled every ask of a card, or none of them was an ask, the card SHALL close, and Closed and Recent activity SHALL say with which words. While something else on it waits, what is settled SHALL be folded with its words, and the rest SHALL stay. A card SHALL NOT close while the plan found something in the conversation that waits and that no card shows, nor while an answer of the person is on its way or is read. An ask that the agent repeats in a later message SHALL wait on the card of that message alone, once that card shows it. Words of the person that were read as an answer to this ask SHALL NOT settle more of it. The card of a failed run SHALL NOT close because it asks for nothing. The person SHALL be able to open the card again, and after that only words that were written later SHALL close it. What the person did with an item, such as taking an answer back, SHALL NOT be undone by "it asks for nothing". A card that closes while somebody types in it SHALL stay in that window until they are done, and what they send from there SHALL reach the agent. What a machine brings at once SHALL make one alert, once each of those asks is read.
 
 #### Scenario: Settled elsewhere
 - **WHEN** an agent asks to merge a branch, another agent tells it to, and it writes "The branch is merged"
@@ -175,6 +175,10 @@ When later words settled every ask of a card, or none of them was an ask, the ca
 - **WHEN** the person opens such a card again, and the agent writes about something else
 - **THEN** the card stays open
 
+#### Scenario: Three asks after a week away
+- **WHEN** a machine comes back with three asks, and the plan says that one of them asks for nothing
+- **THEN** one alert tells of the other two, once all three are read
+
 ### Requirement: A Reading Hides Nothing by Itself
 T3's own requests, an ask whose default acts by itself, an ask with a time, and one that goes outside SHALL stay in the list and keep their alert when the plan calls them a report. Any other message that the plan calls a report MAY leave the list as tidying does it, with the reason in Recent activity, and Undo. An ask that a later message settled MAY leave it in the same way, with the words that settled it.
 
@@ -194,11 +198,15 @@ A reading SHALL also say whether a piece of work that the person ordered is fini
 - **THEN** the reading names nothing as finished
 
 ### Requirement: What a Reading May See
-Only the message with the ask and what was written before and after it in the same thread SHALL go to the plan, bounded in size, without keys and with a number in place of each link. It SHALL go only while the person agrees that the plan reads for them, never from a group that they hid, and this SHALL be checked again right before it goes out. One question SHALL hold one thread. The number of questions SHALL be bounded for each thread and for each hour. What was read SHALL go when its card goes, when the person takes the agreement back, and with a fresh start.
+Only the message with the ask and what was written before and after it in the same thread SHALL go to the plan, bounded in size, without keys, without the passwords and codes that the person wrote, and with a number in place of each link. A message that the agent is still writing SHALL NOT go, and what a schedule or another agent wrote in the person's name SHALL NOT count as theirs. What is kept of a reading SHALL hold none of those passwords, codes, keys and links, and none of the person's words where an access is asked for. It SHALL go only while the person agrees that the plan reads for them, never from a group that they hid, and this SHALL be checked again right before it goes out. One question SHALL hold one thread. The number of questions SHALL be bounded for each thread and for each hour. What was read SHALL go when its card goes, when the person takes the agreement back, and with a fresh start.
 
 #### Scenario: A group is hidden
 - **WHEN** the person hides a group while one of its messages waits to be read
 - **THEN** that message does not go to the plan
+
+#### Scenario: A password in the thread
+- **WHEN** the person wrote "the password is" and a word to the agent
+- **THEN** that word goes neither to the plan nor onto a card or into the log
 
 #### Scenario: A thread that asks without end
 - **WHEN** a thread brings a new ask every few seconds

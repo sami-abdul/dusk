@@ -327,5 +327,7 @@ function withoutPersonsWords(reading: ReadAsk, { messages }: AskQuestion): ReadA
 /** Why it closed, for the list of what is closed. */
 function noteOf({ by, isAskedAgain }: NonNullable<CardOutcome['closes']>): string {
   if (!by) return isAskedAgain ? 'asked_again_later' : 'no_operator_action_needed';
-  return by.quote ? `${by.by === 'agent' ? 'agent_wrote: ' : ''}${short(by.quote, 140)}` : 'operator_confirmed';
+  // Of a code alone nothing is left to show.
+  const says = by.quote.replaceAll('[redacted]', '').trim() !== '';
+  return says ? `${by.by === 'agent' ? 'agent_wrote: ' : ''}${short(by.quote, 140)}` : 'operator_confirmed';
 }

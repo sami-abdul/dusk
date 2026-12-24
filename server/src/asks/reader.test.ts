@@ -327,6 +327,13 @@ it('sends no password, code or key that the person wrote to the plan, and keeps 
   for (const secret of ['harbour', '4711', key, 'shop.example']) expect(prompt + allKept(box)).not.toContain(secret);
 });
 
+it('says only that the person answered when they wrote nothing but a code', async () => {
+  const box = inbox();
+  const card = await shop(box, [['person', '482913']], { items: [rule('Send me the number that the bank sent to your phone.')] });
+  await box.says((at) => ({ guesses: [settled(1, at('[redacted]'))] }));
+  expect(box.now(card)).toMatchObject({ status: 'done', resolutionNote: 'operator_confirmed' });
+});
+
 it.each<[why: string, change: (box: Inbox, card: InboxCard) => void]>([
   ['the person closes the card', ({ store }, { id }) => { store.updateCardStatus(id, 'done', { resolutionNote: 'marked_done_in_inbox' }); }],
   ['the agent asks for something else', ({ file }, { fingerprint }) => { file({ fingerprint, askMessageId: 'message-9', askCreatedAt: '2026-12-24T15:00:00.000Z' }); }],
