@@ -410,6 +410,8 @@ export interface T3Coverage {
   threadsOmitted: number;
   messageWindowsTruncated: number;
   asksOmitted: number;
+  /** Threads that hold something that cannot be read. Their cards stay as they were. */
+  threadsUnread?: number;
 }
 
 export interface DashboardSnapshot {

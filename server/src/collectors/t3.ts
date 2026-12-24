@@ -7304,6 +7304,9 @@ const T3_NUMBERS = `(SELECT MAX(e.sequence) FROM orchestration_events e WHERE e.
       (SELECT MAX(migration_id) FROM effect_sql_migrations) AS tables_version`;
 const NO_T3_NUMBERS = 'NULL AS last_event, NULL AS tables_version';
 
+/** Threads the log named as unreadable. A sync runs every few seconds and does not say it again. */
+const toldUnread = new Set<string>();
+
 async function readT3History(
   config: RuntimeConfig,
   dispatchedRepliesByThread: DispatchedRepliesByThread = new Map(),
@@ -7701,7 +7704,13 @@ async function readT3History(
     const bounding = Date.parse(existing[0].created_at) <= (readUntil?.get(th.thread_id) ?? -Infinity)
       ? existing
       : existing.filter((m) => !(Date.parse(m.created_at) >= doneRuleFrom));
-    if (hasUnscopedDoneBoundary(bounding, mayHavePreWindowScopedReply, dispatchedRepliesByThread.get(th.thread_id))) {
+    let endsWithDone = false;
+    try {
+      endsWithDone = hasUnscopedDoneBoundary(bounding, mayHavePreWindowScopedReply, dispatchedRepliesByThread.get(th.thread_id));
+    } catch {
+      // Something in it cannot be read. The pass over all threads below says so.
+    }
+    if (endsWithDone) {
       deepThreadScanCache.delete(getDeepScanCacheKey(config, th.thread_id));
       readWhole.add(th.thread_id);
       return false;
@@ -7864,11 +7873,7 @@ async function readT3History(
     rawScannedCountByThread.set(id, scanned);
   }
 
-  for (let threadIdx = 0; threadIdx < activeThreads.length; threadIdx++) {
-    if (threadIdx > 0) {
-      await yieldToEventLoop();
-    }
-    const th = activeThreads[threadIdx];
+  const readThread = async (th: RawThreadRow, threadMsgs: RawCollectedMsgRow[]): Promise<void> => {
     let payload: Record<string, unknown> = {};
     try {
       payload = JSON.parse(th.payload_json) as Record<string, unknown>;
@@ -7877,7 +7882,6 @@ async function readT3History(
     }
     const workspace = classifyWorkspace(config, th.title, 'thread');
     const threadLink = `t3-thread://v2/${config.t3EnvironmentId}/${th.thread_id}`;
-    const threadMsgs = msgsByThread.get(th.thread_id) ?? [];
 
     const modelSelection = (payload.modelSelection ?? {}) as Record<string, unknown>;
     const activeProvider = String(
@@ -8274,13 +8278,39 @@ async function readT3History(
       runningSummary,
       lastActivityAt: th.updated_at,
     });
+  };
+
+  for (const [index, th] of activeThreads.entries()) {
+    if (index > 0) await yieldToEventLoop();
+    const id = th.thread_id;
+    const before = { cards: cards.length, drafts: draftComms.length, replies: recoveredReplyIds.length, coverage: { ...coverage } };
+    try {
+      await readThread(th, msgsByThread.get(id) ?? []);
+    } catch (error) {
+      // Something in this thread cannot be read, which must not keep the others away. Nothing is said about its asks,
+      // so their cards stay as they are, and its row shows what T3's list says.
+      if (!toldUnread.has(id)) console.warn(`[t3] thread ${id} could not be read:`, (error as Error).name);
+      toldUnread.add(id);
+      cards.length = before.cards;
+      draftComms.length = before.drafts;
+      recoveredReplyIds.length = before.replies;
+      Object.assign(coverage, before.coverage, { threadsUnread: (coverage.threadsUnread ?? 0) + 1 });
+      for (const found of [
+        threadEvalInputsByThread, latestHumanReplyByThread, latestHumanMessageByThread, latestAuthConfirmByThread, latestDoneAtByThread,
+        latestProgressAfterReplyByThread, omittedAskFingerprintsByThread,
+      ]) found.delete(id);
+      scannedIds.delete(id);
+      readWhole.delete(id);
+      await readThread(th, []).catch(() => {});
+    }
   }
 
   coverage.incomplete =
     filterMeta.metadataUnavailable ||
     coverage.threadsOmitted > 0 ||
     coverage.messageWindowsTruncated > 0 ||
-    coverage.asksOmitted > 0;
+    coverage.asksOmitted > 0 ||
+    Boolean(coverage.threadsUnread);
   return {
     cards,
     workstreams,
