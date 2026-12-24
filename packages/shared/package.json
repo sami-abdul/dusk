@@ -53,6 +53,10 @@
       "types": "./dist/reply-context.d.ts",
       "default": "./dist/reply-context.js"
     },
+    "./long-text": {
+      "types": "./dist/long-text.d.ts",
+      "default": "./dist/long-text.js"
+    },
     "./restart": {
       "types": "./dist/restart.d.ts",
       "default": "./dist/restart.js"

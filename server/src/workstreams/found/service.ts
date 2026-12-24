@@ -3,8 +3,8 @@ import type { Store } from '../../db.js';
 import { listContexts } from '../../contexts/service.js';
 import type { MachineThreadList } from '../../t3-host/aggregator.js';
 import type {
-  FoundWorkstream, FoundWorkstreamDetail, RuntimeConfig, TrackerReading, WorkGroup, WorkGroupChange, WorkGroupDetail,
-  WorkPlaceMove, WorkstreamChange, WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsFinding, WorkstreamsFoundEvent,
+  DismissedWorkstream, FoundWorkstream, FoundWorkstreamDetail, RuntimeConfig, TrackerReading, WorkGroup, WorkGroupChange, WorkGroupDetail,
+  WorkPlaceMove, WorkstreamChange, WorkstreamDismiss, WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsFinding, WorkstreamsFoundEvent,
 } from '../../types.js';
 import type { SourceSnapshot } from '../service.js';
 import type { Filing } from './filing.js';
@@ -39,6 +39,15 @@ const gonePlace = () => new NotListedError('This repository or project is no lon
 const goneGroup = () => new NotListedError('This group is no longer in the list. Reload to see the groups there are.');
 const nothingToUndo = () => new NotListedError('This can no longer be taken back.');
 
+class ChangedMeanwhileError extends Error {
+  readonly statusCode = 409;
+}
+/** Refuses a text when another one is stored than the person saw. The same one again is fine, as when its first answer got lost. */
+function checkContext(stored: string | null, { context, contextWas }: Pick<WorkGroupChange, 'context' | 'contextWas'>): void {
+  if (context === undefined || contextWas === undefined || [contextWas, context].includes(stored)) return;
+  throw new ChangedMeanwhileError('Another window changed this text while you wrote. Yours was not saved.');
+}
+
 /** News comes in bursts, such as a machine's first list. The list is looked at once for each. */
 const LOOK_AGAIN_MS = 1_000;
 
@@ -57,7 +66,7 @@ export class FoundWorkstreams {
 
   answer(): WorkstreamsAnswer {
     return {
-      groups: this.groups(), workstreams: this.workstreams(), finding: this.finding(), tools: this.tools(), unsorted: 0,
+      groups: this.groups(), workstreams: this.workstreams(), dismissed: this.dismissed(), finding: this.finding(), tools: this.tools(), unsorted: 0,
     };
   }
 
@@ -88,6 +97,18 @@ export class FoundWorkstreams {
     return this.changed();
   }
 
+  /** One that another window took out a moment ago is gone, as the person wanted. */
+  dismiss(id: string, dismissal: WorkstreamDismiss): WorkstreamsChanged {
+    if (!this.workstreams().some((one) => one.id === id)) return this.answer();
+    if (dismissal.why === 'duplicate') this.require(dismissal.of);
+    return this.changed();
+  }
+
+  restore(id: string): WorkstreamsChanged {
+    if (!this.dismissed().some((one) => one.id === id)) this.require(id);
+    return this.changed();
+  }
+
   merge(id: string, into: string): WorkstreamsChanged {
     this.require(id);
     this.require(into);
@@ -107,10 +128,15 @@ export class FoundWorkstreams {
     return { ...this.changed(), made };
   }
 
-  changeGroup(id: string, { name, hidden }: WorkGroupChange): WorkstreamsChanged {
-    if (!this.groups().some((group) => group.id === id)) throw goneGroup();
+  changeGroup(id: string, change: WorkGroupChange): WorkstreamsChanged {
+    const group = this.groups().find((one) => one.id === id);
+    if (!group) throw goneGroup();
+    checkContext(group.context, change);
+    const { name, hidden, context } = change;
+    const isConfigured = this.configured().some((one) => one.id === id);
     this.deps.store.transaction(() => {
-      if (name !== undefined) this.saved.nameGroup(id, name, this.configured().some((group) => group.id === id));
+      if (name !== undefined) this.saved.nameGroup(id, name, isConfigured);
+      if (context !== undefined) this.saved.describeGroup(id, context, isConfigured);
       if (hidden !== undefined) this.saved.hideGroup(id, hidden);
     });
     if (hidden !== undefined) this.deps.visibilityChanged?.();
@@ -156,11 +182,11 @@ export class FoundWorkstreams {
   private groups(): WorkGroup[] {
     const stored = this.saved.groups();
     const hidden = this.saved.hiddenGroups();
-    const given = new Map(stored.map((group) => [group.id, group.givenName]));
-    const configured = this.configured().map(({ id, label }) => ({ id, name: given.get(id) ?? label }));
-    const own = stored.flatMap(({ id, configured: named, foundName, givenName }) => {
+    const given = new Map(stored.map((group) => [group.id, group]));
+    const configured = this.configured().map(({ id, label }) => ({ id, name: given.get(id)?.givenName ?? label, context: given.get(id)?.context ?? null }));
+    const own = stored.flatMap(({ id, configured: named, foundName, givenName, context }) => {
       const name = givenName ?? foundName;
-      return named || !name ? [] : [{ id, name }];
+      return named || !name ? [] : [{ id, name, context }];
     });
     return [...configured, ...own].map((group) => ({
       ...group, hidden: hidden.has(group.id), loose: { tasks: 0, pullRequests: 0 },
@@ -173,6 +199,10 @@ export class FoundWorkstreams {
   }
 
   private workstreams(): FoundWorkstream[] {
+    return [];
+  }
+
+  private dismissed(): DismissedWorkstream[] {
     return [];
   }
 

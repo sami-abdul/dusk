@@ -19,8 +19,12 @@ Every card, draft, thread, task and T3 project SHALL stand in the group that the
 - **WHEN** two machines each have a thread in the same repository
 - **THEN** both cards stand in the same group
 
+#### Scenario: A card that counts due tasks
+- **WHEN** a card counts due tasks of the groups "Acme" and "Northwind"
+- **THEN** it shows under each of them, and with "Northwind" hidden it counts and names only the task of "Acme"
+
 ### Requirement: Cards Follow A Change
-When the list changes, everything stored SHALL be filed again once, and open pages SHALL show it with the next event, without a restart. Filing again SHALL NOT open, close, reorder or alert anything, and SHALL NOT mark a card as changed or new. A card that comes out of a hidden group this way SHALL NOT alert for what it asked before. While a machine has sent nothing since the start, what it brought SHALL keep its group. The same SHALL hold for the first start after an update.
+When the list changes, everything stored SHALL be filed again once, and open pages SHALL show it with the next event, without a restart. Filing again SHALL NOT open, close, reorder or alert anything, and SHALL NOT mark a card as changed or new. A card that comes out of a hidden group this way SHALL NOT alert for what it asked more than a minute before. While a machine has sent nothing since the start, what it brought SHALL keep its group. The same SHALL hold for the first start after an update.
 
 #### Scenario: The person moves a workstream
 - **WHEN** the person moves the workstream "Patient app" from "Acme" to "Northwind"

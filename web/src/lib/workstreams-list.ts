@@ -47,11 +47,11 @@ export interface ShownWork {
   rows: FoundWorkstream[];
 }
 
-/** The groups and workstreams that are not hidden, of one group or of all. */
+/** The groups that are not hidden and their workstreams, of one group or of all. */
 export function shownWork({ groups: all, workstreams }: Pick<WorkstreamsAnswer, 'groups' | 'workstreams'>, groupId: string | null = null): ShownWork {
   const groups = all.filter((group) => !group.hidden && (groupId === null || group.id === groupId));
   const ids = new Set(groups.map(({ id }) => id));
-  return { groups, rows: workstreams.filter((row) => !row.hidden && ids.has(row.groupId)) };
+  return { groups, rows: workstreams.filter((row) => ids.has(row.groupId)) };
 }
 
 const inTab = (row: FoundWorkstream, tab: WorkTab) => tab === 'all' || row.standing === tab;

@@ -41,7 +41,7 @@ export function foundWork(nowMs = Date.now()) {
     const { tasks = [], pullRequests = [], ...more } = rest;
     const under = tasks.flatMap((one) => one.pullRequests);
     return {
-      id, groupId, name, namedBy: 'plan', about, pinned: false, hidden: false, standing, status,
+      id, groupId, name, namedBy: 'plan', about, context: null, pinned: false, backSince: null, standing, status,
       next: next && { text: next[0], url: next[1] ?? null }, waitsOn: [], asks: 0, askCards: [], places: [], movedAt: ago(moved), waits: [],
       counts: { threads: 2, tasks: tasks.length, pullRequests: under.length + pullRequests.length },
       ...more, tasks, pullRequests: [...under, ...pullRequests],
@@ -174,7 +174,7 @@ export function foundWork(nowMs = Date.now()) {
       pullRequests: [pull('northwind/tools', 41, 'Newer version of the build tools', 'approved')],
     },
   };
-  const group = (id, name, hidden = false) => ({ id, name, hidden });
+  const group = (id, name, hidden = false) => ({ id, name, hidden, context: null });
   return {
     groups: [group('northwind', 'Northwind'), group('harbor', 'Harbor Studio'), group('lumen', 'Lumen'), group('fern', 'Fern & Field'),
       group('personal', 'Personal'), group('old', 'Old projects', true)],
@@ -210,7 +210,7 @@ export function standInForFinding(Finding, work = foundWork()) {
   };
   const groupMade = (name) => {
     const id = `group-${++made}`;
-    now.groups.push({ id, name, hidden: false });
+    now.groups.push({ id, name, hidden: false, context: null });
     return id;
   };
   const looseOf = (id) => now.loose[id] ?? { waits: [], tasks: [], pullRequests: [] };
@@ -220,7 +220,7 @@ export function standInForFinding(Finding, work = foundWork()) {
   });
   const answer = () => {
     const { finding, tools, unsorted } = now;
-    return structuredClone({ groups: groups(), workstreams: now.workstreams.map(shortNote), finding, tools, unsorted });
+    return structuredClone({ groups: groups(), workstreams: now.workstreams.map(shortNote), dismissed: [], finding, tools, unsorted });
   };
   /** One change, told to every open window, with the way back. */
   const change = (finding, work) => {
@@ -245,12 +245,12 @@ export function standInForFinding(Finding, work = foundWork()) {
       }, 1500);
       return answer();
     },
-    change(id, { name, groupId, newGroup, pinned, hidden }) {
+    change(id, { name, groupId, newGroup, pinned }) {
       one(id);
       return change(this, () => {
         const row = one(id);
         const to = newGroup ? groupMade(newGroup) : groupId;
-        Object.assign(row, name && { name, namedBy: 'person' }, to && { groupId: to }, pinned !== undefined && { pinned }, hidden !== undefined && { hidden });
+        Object.assign(row, name && { name, namedBy: 'person' }, to && { groupId: to }, pinned !== undefined && { pinned });
         return newGroup && to;
       });
     },
