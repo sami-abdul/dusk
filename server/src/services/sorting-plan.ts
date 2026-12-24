@@ -1,4 +1,5 @@
 import type { MaintenanceModelConfig } from '@dusk/shared/types';
+import { withoutT3 } from '../adapters/t3-install.js';
 import { t3ProfileOnDisk, t3ProfileProblem } from '../config.js';
 import type { OnboardingStore } from '../onboarding/store.js';
 import type { RuntimeConfig } from '../types.js';
@@ -8,13 +9,14 @@ import type { AutomationService } from './automation.js';
 export type SortingPlan =
   | { plan: MaintenanceModelConfig; profile: string }
   /**
-   * `not_agreed`: a plan is picked, but the page did not say then what sorting sends. `off`: tidying is
-   * off or paused in Settings, and nothing goes to a plan meanwhile.
+   * `no_t3`: there is no T3 on this computer, so there is no plan to pick. `not_agreed`: a plan is picked, but the
+   * page did not say then what sorting sends. `off`: tidying is off or paused in Settings, and nothing goes to a
+   * plan meanwhile.
    */
-  | { plan: null; why: 'no_plan' | 'not_agreed' | 'off' };
+  | { plan: null; why: 'no_t3' | 'no_plan' | 'not_agreed' | 'off' };
 
 export interface SortingPlanDeps {
-  config: Pick<RuntimeConfig, 't3DataDir' | 't3BoundEnvironmentId'>;
+  config: Pick<RuntimeConfig, 't3DataDir' | 't3CliBin' | 't3BoundEnvironmentId'>;
   onboarding: Pick<OnboardingStore, 'read'>;
   automation: Pick<AutomationService, 'settings' | 'planInUse'>;
 }
@@ -25,17 +27,19 @@ export interface SortingPlanDeps {
  * the work can be sorted by the time the person comes to it.
  */
 export function sortingPlan({ config, onboarding, automation }: SortingPlanDeps): SortingPlan {
+  // Without a T3 there is nothing to pick, to agree to or to turn on
+  const none = (why: 'no_plan' | 'not_agreed' | 'off'): SortingPlan => ({ plan: null, why: withoutT3(config) ? 'no_t3' : why });
   const { enabled, sorting } = automation.settings;
-  if (!enabled || t3ProfileProblem(config)) return { plan: null, why: 'off' };
+  if (!enabled || t3ProfileProblem(config)) return none('off');
   const profile = t3ProfileOnDisk(config);
   const setup = onboarding.read();
   const agreed = setup.status === 'in_progress' ? setup.preferences.maintenanceConsent : null;
   if (agreed?.profile === profile) {
-    return agreed.sorting ? { plan: agreed.plan, profile } : { plan: null, why: 'not_agreed' };
+    return agreed.sorting ? { plan: agreed.plan, profile } : none('not_agreed');
   }
   const plan = automation.planInUse();
-  if (!plan) return { plan: null, why: 'no_plan' };
-  return sorting ? { plan, profile } : { plan: null, why: 'not_agreed' };
+  if (!plan) return none('no_plan');
+  return sorting ? { plan, profile } : none('not_agreed');
 }
 
 /**

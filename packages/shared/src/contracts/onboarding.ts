@@ -255,6 +255,8 @@ export interface TidyingPlans {
   profile: string;
   /** Why there are none, or why they may be out of date, in plain words. Empty when T3 named them just now. */
   notes: string[];
+  /** There is no T3 on this computer, so there is nothing to list. A plan on another computer cannot tidy here. */
+  noT3?: true;
 }
 
 export const SCAN_MACHINE_STATES = ['read', 'sending', 'offline', 'signed_out', 'off'] as const;
