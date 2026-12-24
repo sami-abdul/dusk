@@ -7,6 +7,7 @@ import {
   classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle, isOperatorRootThread, NON_ROOT_THREAD_PREFIXES, type ThreadOrigin,
 } from '../config.js';
 import { cutText, keeping, readableText, shortTitle, withoutLongBlanks } from '../long-texts.js';
+import { personTimeZone } from '../person-time.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
 import { isImplicitReferenceApproval, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
@@ -7931,13 +7932,8 @@ async function readT3History(
       cardMarks: options?.cardMarksByThread?.get(th.thread_id),
       metadataUnavailable: filterMeta.metadataUnavailable || filterMeta.metadataUnavailableThreads.has(th.thread_id),
     };
-    const evalResult = await evaluateT3ThreadAsksAsync({
-      threadId: th.thread_id,
-      threadTitle: th.title,
-      messages: threadMsgs,
-      dispatches,
-      ...reading,
-    });
+    const evalResult = await keptThreads.worked(th.thread_id, threadMsgs, JSON.stringify([th.title, [...dispatches], reading, personTimeZone()]), () =>
+      evaluateT3ThreadAsksAsync({ threadId: th.thread_id, threadTitle: th.title, messages: threadMsgs, dispatches, ...reading }));
     if (scannedIds.has(th.thread_id)) {
       threadEvalInputsByThread.set(th.thread_id, {
         messages: threadMsgs,

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync, StatementSync } from 'node:sqlite';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as history from '../adapters/t3-history.js';
+import { KeptThreads } from '../collectors/t3-kept-threads.js';
 import { loadConfig } from '../config.js';
 import { createApp } from '../index.js';
 import type { RuntimeConfig } from '../types.js';
@@ -45,6 +46,8 @@ const nothing = () => ({
   rowsRead: 0,
   rowsWritten: 0,
   lettersParsed: 0,
+  /** Threads whose messages were gone through for asks and answers. */
+  threadsWorkedOut: 0,
   filesRead: 0,
   statesBuilt: 0,
 });
@@ -77,6 +80,12 @@ function countWork() {
     if (counting) cost.lettersParsed += String(text).length;
     return original(text, reviver);
   });
+  replace(KeptThreads.prototype, 'worked', (original) => function (this: KeptThreads, thread, messages, also, work) {
+    return original.call(this, thread, messages, also, () => {
+      if (counting && messages.length > 0) cost.threadsWorkedOut += 1;
+      return work();
+    });
+  } as typeof original);
   replace(fs, 'readFileSync', (original) => ((...args: Parameters<typeof fs.readFileSync>) => {
     if (counting) cost.filesRead += 1;
     return original(...args);
@@ -186,14 +195,14 @@ describe('the work a large inbox takes', () => {
   it('stays small for a pass that finds nothing new', async () => {
     expect(server.store.listCards('open').length).toBeGreaterThan(20);
     expectWithin('A pass that finds nothing new', await quietPass(), {
-      historyReads: 0, statements: 700, rowsRead: 2100, rowsWritten: 30, lettersParsed: 1_600_000, filesRead: 75, statesBuilt: 0,
+      historyReads: 0, statements: 700, rowsRead: 1900, rowsWritten: 20, lettersParsed: 800_000, threadsWorkedOut: 0, filesRead: 75, statesBuilt: 0,
     });
   });
 
   it('stays small for the full state when nothing changed', async () => {
     await fullState();
     expectWithin('The full state', await fullState(), {
-      historyReads: 0, statements: 45, rowsRead: 450, rowsWritten: 0, lettersParsed: 18_000, filesRead: 0, statesBuilt: 1,
+      historyReads: 0, statements: 45, rowsRead: 450, rowsWritten: 0, lettersParsed: 18_000, threadsWorkedOut: 0, filesRead: 0, statesBuilt: 1,
     });
   });
 
@@ -208,6 +217,8 @@ describe('the work a large inbox takes', () => {
     });
 
     beforeAll(async () => {
+      // The first closes the copies of open questions, which no thread asks. That is news for the second.
+      await quietPass();
       await quietPass();
       await fullState();
     });
@@ -234,7 +245,7 @@ describe('the work a large inbox takes', () => {
     writer.close();
     // Whether T3 changed, and the list of threads with all that goes with it.
     expectWithin('A pass while agents work', await quietPass(), {
-      historyReads: 2, statements: 700, rowsRead: 5300, rowsWritten: 100, lettersParsed: 900_000, filesRead: 20, statesBuilt: 0,
+      historyReads: 2, statements: 700, rowsRead: 5300, rowsWritten: 100, lettersParsed: 900_000, threadsWorkedOut: 3, filesRead: 20, statesBuilt: 0,
     });
     expect(calls.slice(from).filter(([, args]) => args.at(-1)!.includes('WITH ranked AS'))).toEqual([]);
     expect(waits()).toBe(false);

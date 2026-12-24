@@ -162,6 +162,8 @@ export interface KeptThread {
   counted: RawCollectedMsgRow[];
   /** How many of the thread's messages were read to find them. */
   scanned: number;
+  /** What was worked out from the messages that count, and what else it rests on. */
+  result?: { with: string; value: unknown };
 }
 
 /**
@@ -212,6 +214,17 @@ export class KeptThreads {
   keep(through: number, threads: ReadonlyMap<string, KeptThread>): void {
     this.through = through;
     this.threads = threads;
+  }
+
+  /**
+   * What `work` finds in the messages of a thread that count. It is worked out again only for other messages,
+   * or when `also`, all else it rests on, is another. Callers read the result and change nothing in it.
+   */
+  async worked<T>(threadId: string, messages: readonly RawCollectedMsgRow[], also: string, work: () => Promise<T>): Promise<T> {
+    const kept = this.threads.get(threadId);
+    if (kept?.counted !== messages) return work();
+    if (kept.result?.with !== also) kept.result = { with: also, value: await work() };
+    return kept.result.value as T;
   }
 }
 
