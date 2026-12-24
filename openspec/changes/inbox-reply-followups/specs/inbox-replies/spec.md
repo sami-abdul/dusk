@@ -23,6 +23,10 @@ Text a person typed for an Inbox card SHALL be either in that card's reply box o
 - **WHEN** three messages for one ask wait, and the person presses Edit on the second
 - **THEN** the words of the second and the third are in the box in that order, next to what was typed there since, and only the first goes out by itself
 
+#### Scenario: Dusk is updated while a message waits
+- **WHEN** a page from before this change holds a message that did not go out, and is loaded again after the update
+- **THEN** the message is under the conversation, says that Dusk was updated, and goes out only after the person edited it
+
 #### Scenario: Remove by mistake
 - **WHEN** a person removes a message that waits and presses Undo
 - **THEN** it is back in its place and goes out as before
@@ -58,6 +62,10 @@ A message SHALL get its ID when the person presses Send and SHALL keep it in T3.
 - **WHEN** this device has no connection to its own T3 for more than a minute and the `t3` command gives no answer
 - **THEN** the message, or the default, says that it may have arrived and to check the thread, and is sent again only when the person says so
 
+#### Scenario: No answer again after the person looked
+- **WHEN** the person sends such a message again, and T3 gives no answer once more
+- **THEN** the message stops again and says to check the thread, because the look counted for that try alone
+
 #### Scenario: One message stops in front of others
 - **WHEN** T3 refuses a message, and behind it wait one for the same ask and one for a newer ask of that card
 - **THEN** the one for the newer ask goes out, and the other says that it waits for the one above
@@ -67,7 +75,7 @@ A message SHALL get its ID when the person presses Send and SHALL keep it in T3.
 - **THEN** T3 has it once
 
 ### Requirement: A Reply Belongs To The Ask It Was Sent For
-A message SHALL carry the ask that was on the card when the person pressed Send, and SHALL reach T3 only while the thread still waits on that ask, in the words the person read. When the ask moved, changed or was answered first, the message SHALL stop, say so and offer Edit and Remove, and it SHALL leave only once what was typed in it is back in the box. Text in the reply box SHALL stay when the ask changes, with a line that says so until the person edits, sends or clears it. Choices made for the older ask SHALL be dropped, and an answer typed into one of its questions SHALL move to the box with the number of its question when there were several.
+A message SHALL carry the ask that was on the card when the person pressed Send, and SHALL reach T3 only while the thread still waits on that ask, in the words the person read. When the ask moved, changed or was answered first, the message SHALL stop, say so and offer Edit and Remove, and it SHALL leave only once what was typed in it is back in the box. Text, files and lane in the reply box SHALL stay when the ask changes, with a line that says so until the person edits, sends or clears the text or the files. Choices made for the older ask SHALL be dropped, and an answer typed into one of its questions SHALL move to the box with the number of its question when there were several.
 
 #### Scenario: Answered on the phone first
 - **WHEN** a person answers a card on a phone while a message for the same ask waits on the computer
@@ -87,7 +95,31 @@ A message SHALL carry the ask that was on the card when the person pressed Send,
 
 #### Scenario: An answer is refused
 - **WHEN** an answer to one of several questions is refused, because the ask changed, the card closed or another window answered that question
-- **THEN** the typed words are in the box with the number of their question, also after a reload
+- **THEN** the answer waits under the conversation and says why, also after a reload, and Edit puts its words in the box with the number of their question
+
+#### Scenario: Files for a changed ask
+- **WHEN** a person attached a file, and the agent asks something newer on that card
+- **THEN** the file is still attached, with a line that says to check it before it goes out
+
+#### Scenario: A change to a draft that something came after
+- **WHEN** a person asks for a change to a draft, and something was said in its thread after that draft
+- **THEN** nothing is sent, the card shows what was said, and the person either asks for the change anyway or has their words back in the box
+
+#### Scenario: A question back in the person's own words
+- **WHEN** a person answers "Not sure. What do you recommend?" to the one question of a card
+- **THEN** T3 has the words, and the card stays open, whichever version of the page sent them
+
+#### Scenario: One reply to several questions
+- **WHEN** a person defers the first of two questions and then sends "Use staging" in their own words, both while Dusk is away
+- **THEN** both messages reach T3 once Dusk is back, and the card stays open with its two questions
+
+#### Scenario: The question left beside a confirmed draft
+- **WHEN** a card asks to send a draft and to pick a menu, the person confirms the draft in Comms, and then sends "The second menu." on the card
+- **THEN** T3 has the words, and the card closes
+
+#### Scenario: Edit of a message whose files do not fit
+- **WHEN** a message with five files waits, the box holds five others, and the person presses Edit
+- **THEN** the message stays where it is, and a notice says that up to eight files go out at once
 
 #### Scenario: Undo after the agent asked again
 - **WHEN** a person hides a card, the agent asks the same again, and the person presses Undo
@@ -108,6 +140,10 @@ A message SHALL carry the ask that was on the card when the person pressed Send,
 #### Scenario: An answer that is on its way
 - **WHEN** a person answered one of three questions, and T3 does not have the answer yet
 - **THEN** that question shows the answer as given and offers no other, also after a reload, and the other two can be answered
+
+#### Scenario: Words of the person's own that are on their way
+- **WHEN** a person typed "Which one is cheaper?" to the one question of a card, and T3 does not have it yet
+- **THEN** the message waits under the conversation, and the question still offers its choices
 
 ### Requirement: Text Of A Closed Card Is Kept
 When a card closes while it holds unsent text, the text SHALL move to the box of the same thread's next open ask, with the line that the ask changed. Without one, it SHALL show in the Inbox under "Not sent" with the thread's title, Copy and Delete. A card that is open on screen with text in its box SHALL stay on screen when it closes, and say that it is closed. Done, Snooze and Hide SHALL leave a card open while a message is on its way to it, and say so.
@@ -185,7 +221,7 @@ A card of a linked machine SHALL have the same reply box, decisions, messages an
 
 #### Scenario: A draft that Comms keeps too
 - **WHEN** a person confirms such a draft on a card that this device's own link keeps
-- **THEN** it is confirmed the way Comms does it, by the record that both share, and never over the link
+- **THEN** it is confirmed the way Comms does it, by the record that both share
 
 #### Scenario: A page from before the update
 - **WHEN** a page that was opened before the update sends a reply to the address it still knows
