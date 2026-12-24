@@ -459,8 +459,7 @@ function claudeSteps(): (line: string) => unknown[] {
 /** What the program says at its end, in the last line that tells what came of it. Null when it only went through some steps. */
 function claudeEnd(output: string) {
   const steps = output.trimEnd().split('\n').map(readJson);
-  const last = steps.at(-1);
-  return steps.findLast((step) => step?.type === 'result') ?? (last?.type ? null : last);
+  return steps.findLast((step) => step?.type === 'result') ?? (steps.some((step) => step?.type) ? null : steps.at(-1));
 }
 
 // The caller supplies both the CLI's JSON schema and a validator bound to this batch of IDs.
@@ -577,9 +576,10 @@ export async function runStructuredLlm<T>(
     }
     const envelope = { claude: claudeEnd, codex: readJson, antigravity: antigravityAnswer }[start.agent](run.stdout);
     if (envelope?.is_error) return { ok: false, error: NO_ANSWER, sent: true };
+    const isRead = start.agent === 'codex' ? envelope !== run.stdout : envelope !== null && typeof envelope === 'object';
     const value = envelope?.structured_output ?? envelope?.result ?? envelope;
     return accepted(typeof value === 'string' ? readJson(value) : value) ??
-      { ok: false, error: UNREADABLE, sent: true, ...(envelope && typeof envelope === 'object' ? { unusable: true } : {}) };
+      { ok: false, error: UNREADABLE, sent: true, ...(isRead ? { unusable: true } : {}) };
   } catch {
     // Only what comes before the start can throw to here.
     return { ok: false, error: signal?.aborted ? INTERRUPTED : NO_ROOM };

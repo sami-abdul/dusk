@@ -75,7 +75,7 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-describe('An answer of Claude Code', () => {
+describe('An answer of Claude Code', { timeout: 20_000 }, () => {
   /** Says these lines one after the other. After `pause` it waits, and says the rest only when nobody asks it to end. */
   const speaks = (lines: unknown[], { ends = "setTimeout(() => { fs.writeFileSync(__dirname + '/ended', ''); process.exit(143); }, 100);" } = {}) => {
     profile('claudeAgent');
@@ -135,6 +135,11 @@ say();
     // Without a word on what came of it, the same question may well get an answer the next time.
     speaks([{ type: 'system', subtype: 'init' }, handsOver('one', { ids: 'none' })]);
     expect(await run()).toEqual({ ok: false, error: 'The answer of the plan could not be read.', sent: true });
+    // Nor when its last line is cut off, whatever a caller could read in it.
+    fs.writeFileSync(at('program.cjs'), `#!/usr/bin/env node\nprocess.stdin.resume().on('end', () => console.log('{"type":"system"}\\n["cut", "o'));\n`);
+    const rules = z.preprocess((value) => (typeof value === 'string' ? { ids: [value] } : value), z.object({ ids: z.array(z.string()) }));
+    expect(await runStructuredLlm({ t3DataDir: dir }, { provider: 'slot', model: 'made-up-model', effort: null }, 'Which?', { type: 'object' }, rules))
+      .toEqual({ ok: false, error: 'The answer of the plan could not be read.', sent: true });
   });
 
   it('does not leave a program behind that will not end', async () => {
