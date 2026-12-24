@@ -9,6 +9,7 @@ When something in the list is wrong, such as two customers' work in one workstre
 - It opens at the right, over the page, and stays while the person goes from page to page. The page beside it can still be used. Escape closes it. On a phone it fills the screen.
 - The box says what the words are about: the card or the workstream that is open, or what the person pressed. A cross takes that away.
 - Each thing that was done is a line with "Undo", and the page behind the chat shows it at once. A question back has buttons. An agent that was started in T3 is a line that leads to its card.
+- What is written while Dusk does not answer waits in the conversation and goes out by itself, as a reply to a card does.
 - "Tell the maintenance agent" stands at the head of each card, behind More on a phone, and in the menu of each workstream, of each group, and of each repository and project in a panel. It opens the chat with that thing in the box.
 - Settings lists, under Tidying, what the person told the agent about their work in general, each with a way to change and to remove it.
 
@@ -28,6 +29,7 @@ What the agent can do, how it asks the plan and what it may never do belongs to 
 - `web/src/components/settings/RememberedSection.tsx`, `web/src/components/AutomationSettingsView.tsx`: the list under Tidying.
 - `web/src/lib/maintenance-api.ts`, `web/src/lib/maintenance-chat.ts`: the requests, and one state for the button, the menus and the chat.
 - `web/src/lib/live-events.ts`: the event that says the conversation changed.
+- `web/src/lib/sending.ts`: the time between two tries, which words of the chat that wait for Dusk keep as well.
 - `web/src/App.tsx`, `web/src/components/CommandPalette.tsx`, `web/src/components/ShortcutsModal.tsx`, `docs/shortcuts.md`: the button, the key, the entry in Search, and where a line of an answer leads.
 - `docs/features.md`: what the maintenance agent does and where it stands.
 - `web/src/components/workstreams/WorkMenu.tsx`, `web/src/components/workstreams/WorkstreamsPage.tsx`, `web/src/components/workstreams/useWorkJump.ts`: the entry in the menus, what is open, and the way to a group.

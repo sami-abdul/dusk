@@ -75,7 +75,7 @@ What stands in the box SHALL survive closing the chat, going to another page and
 
 #### Scenario: Dusk refuses
 - **WHEN** Dusk answers that it does not take a message
-- **THEN** the message stands as not sent with that reason, "Send again", "Edit" and "Remove"
+- **THEN** the message stays in the conversation as not sent, with that reason, "Send again", "Edit" and "Remove"
 
 ### Requirement: One Conversation on Every Device
 Every open page SHALL show the same conversation, and SHALL show a change on another device within two seconds. "New conversation" SHALL empty it everywhere. What was done SHALL stay done and in Recent activity.
