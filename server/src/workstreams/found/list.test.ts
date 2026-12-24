@@ -1,10 +1,12 @@
-import { workstreamsAnswerSchema } from '@dusk/shared/schemas';
+import { BRAND } from '@dusk/shared/brand';
+import { foundWorkstreamDetailSchema, workstreamsAnswerSchema } from '@dusk/shared/schemas';
+import { NO_BUILDS } from '@dusk/shared/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { away, busy, machine, many, project, pull, reviews, row, scattered, source, thread } from '../../__tests__/made-up-work.js';
 import { STARTING_WORKSPACES } from '../../config.js';
 import { Store } from '../../db.js';
 import type { MachineThreadList } from '../../t3-host/aggregator.js';
-import type { WorkFacts } from './facts.js';
+import type { BoardRow, WorkFacts } from './facts.js';
 import { pullsOf } from './seen.js';
 import { FoundWorkstreams, type FoundDependencies } from './service.js';
 import type { WorkSource } from './source.js';
@@ -131,6 +133,22 @@ describe('the list', () => {
     const once = start(source(life));
     await look(once);
     expect(once.answer()).toMatchObject({ groups, workstreams });
+  });
+
+  it('takes the rows that an earlier version stored, which knew no progress and no builds', async () => {
+    const first = start(source(busy()));
+    const { workstreams } = await look(first);
+    const opened = workstreams.map(({ id }) => foundWorkstreamDetailSchema.strict().parse(first.detail(id)));
+    expect(opened.flatMap(({ tasks }) => tasks)).not.toEqual([]);
+    first.stop();
+    const { list } = store.db.prepare('SELECT list FROM work_list').get() as { list: string };
+    const earlier = JSON.stringify(JSON.parse(list, (key, value) => (['progress', 'stages'].includes(key) ? undefined : value)));
+    expect(earlier.length).toBeLessThan(list.length);
+    store.db.prepare('UPDATE work_list SET list = ?').run(earlier);
+    const again = start(source({}, { isRead: () => false }));
+    expect(workstreamsAnswerSchema.parse(again.answer()).workstreams).toEqual(workstreams);
+    expect(again.answer().workstreams[0]).toMatchObject({ progress: null, stages: NO_BUILDS });
+    for (const { id } of workstreams) foundWorkstreamDetailSchema.strict().parse(again.detail(id));
   });
 
   it.each([['a busy life', busy], ['a scattered one', scattered]] as const)('of %s is the same after a restart, whichever machine or tool is away', async (_name, make) => {
@@ -274,8 +292,7 @@ describe('the list', () => {
     isBroken = true;
     const { finding, workstreams: after } = await look(found);
     expect(after).toEqual(workstreams);
-    expect(finding).toMatchObject({ state: 'failed', by: 'rules', note: expect.stringMatching(/^Something went wrong .+ This is the list from before\. Try again in a moment\.$/) });
-    expect(finding.note).not.toContain('Private');
+    expect(finding).toMatchObject({ state: 'failed', by: 'rules', note: `Something went wrong while ${BRAND.name} sorted your work.` });
     expect(warn).toHaveBeenCalledTimes(1);
     // The list is the one from before after a restart too, and that look is long over.
     found.stop();
@@ -540,6 +557,40 @@ describe('what each machine and tool last said', () => {
     await look(found);
     expect(called(found, 'Shop').counts.tasks).toBeLessThan(workstreams.find(({ name }) => name === 'Shop')!.counts.tasks);
     await vi.waitFor(() => expect(inStore('Product photos')).toBe(false));
+  });
+
+  it('stands beside the part that a tool sent since the start, until that part is all that counts', async () => {
+    const life = busy();
+    const accounts = new Map([['plane', 'linked:1']]);
+    const first = start(source(life, { away: () => away({ accounts }) }));
+    await look(first);
+    first.stop();
+    const part = (...tasks: string[]) => [
+      ...life.board.filter(({ tracker }) => tracker !== 'plane'),
+      { ...row('plane:planeProjects', 'Shop', null, [['SHOP-1', 'Product photos'], ...tasks.map((key) => [key, `New one, ${key}`] as [string, string])]), unmatchedPrs: [pull('contoso/shop-web', 12, 'Gift cards')] },
+    ];
+    const from = source({ ...life, board: part('SHOP-2') }, { away: () => away({ accounts, tools: new Set(['plane']) }) });
+    const found = start(from);
+    const shop = () => { const { tasks, pullRequests } = called(found, 'Shop').counts; return [tasks, pullRequests]; };
+    const before = called(first, 'Shop').counts;
+    await look(found);
+    expect(names(found)).toEqual(names(first));
+    expect(shop()).toEqual([before.tasks + 1, before.pullRequests + 1]);
+    // Another part comes, and then a smaller one.
+    for (const tasks of [['SHOP-2', 'SHOP-3'], []]) {
+      from.now({ board: part(...tasks) });
+      await look(found);
+      expect(shop()).toEqual([before.tasks + 2, before.pullRequests + 1]);
+    }
+    found.stop();
+    const { seen } = store.db.prepare(`SELECT seen FROM work_seen WHERE source = 'board'`).get() as { seen: string };
+    const stored = JSON.parse(seen) as BoardRow[];
+    // Nothing of it is there twice.
+    expect(stored.map(({ id }) => id).sort()).toEqual(life.board.map(({ id }) => id).sort());
+    expect(stored.find(({ title }) => title === 'Shop')).toMatchObject({ issues: [{ issueKey: 'SHOP-1' }, { issueKey: 'SHOP-2' }, { issueKey: 'SHOP-3' }], unmatchedPrs: [{ number: 12 }] });
+    const later = start(source({ ...life, board: part() }, { away: () => away({ accounts }) }));
+    await look(later);
+    expect(called(later, 'Shop').counts.tasks).toBe(1);
   });
 
   it('takes no pull request of another GitHub account back', async () => {

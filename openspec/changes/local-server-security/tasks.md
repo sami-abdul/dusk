@@ -47,3 +47,4 @@
 ## 6. Broken values
 
 - [x] 6.1 Failing tests and fix: one date or number that cannot be read, in WhatsApp's file and in the note on a shared mailbox
+- [x] 6.2 Failing tests and fix: one T3 thread that cannot be read, on this computer and on a linked machine
