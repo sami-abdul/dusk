@@ -102,6 +102,17 @@ describe('An open conversation', () => {
     expect((await read())[1]).toBe(1);
     expect((await read())[1]).toBe(0);
 
+    // T3 no longer tells what this one thread does, until news of it has Dusk ask again.
+    t3.ends('pages');
+    await later();
+    writes('pages', 'I said this to nobody.', { silent: true });
+    expect(await read()).toEqual(['I said this to nobody.', 1]);
+    expect((await read())[1]).toBe(1);
+    t3.send(t3.updated(t3.rows.get('pages')!));
+    await later();
+    expect((await read())[1]).toBe(1);
+    expect((await read())[1]).toBe(0);
+
     // T3 writes for seconds and says nothing.
     writes('pages', 'Nobody heard this.', { silent: true });
     history.stores(5000);

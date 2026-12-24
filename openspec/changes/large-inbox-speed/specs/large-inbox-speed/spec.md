@@ -34,6 +34,14 @@ On a host with a reader for T3's history, the server SHALL start it only after T
 - **WHEN** the reader cannot answer several questions in one start
 - **THEN** it is asked each one alone in the same pass, and what can be read is read
 
+#### Scenario: An open conversation while T3 can be heard
+- **WHEN** a page shows a conversation of this computer, and T3 says over the paired link that it wrote for other threads, or that the agent of this one used a tool
+- **THEN** no reader starts for that page, and what the agent says next shows no later than before
+
+#### Scenario: An open conversation while T3 cannot be heard
+- **WHEN** the paired link is away, or T3 writes for two seconds without a word on it
+- **THEN** the conversation is read from T3's history each time the page asks after T3 wrote, as on a computer without that link
+
 #### Scenario: T3 updates itself
 - **WHEN** T3 comes back with newer tables
 - **THEN** the next read takes the messages of every thread, and a T3 whose numbers went away is read without them in the same pass, with no alert about the reader

@@ -236,6 +236,11 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     updated: (row: Listed, sequence = ++state.sequence) => ({ kind: 'thread.updated', sequence, location: 'active', thread: row }),
     /** Sends an event on one thread's live stream, when Dusk still has it open. */
     live: (threadId: string, type: string, payload: object) => chunk(threadId, { kind: 'event', sequence: ++state.sequence, event: { type, payload } }),
+    /** T3 ends one thread's live stream, and nothing else. */
+    ends(threadId: string) {
+      put({ _tag: 'Exit', requestId: streams.get(threadId), exit: { _tag: 'Success' } });
+      streams.delete(threadId);
+    },
     /** What keeps a connection open and says nothing about T3. */
     ping: () => socket!.ping(),
     drop: () => socket!.terminate(),
