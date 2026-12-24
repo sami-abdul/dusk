@@ -68,7 +68,8 @@ export function CardGlassToaster({ onJumpToCard, frontRef, ...props }: CardGlass
                       }}
                       className="line-clamp-2 cursor-pointer rounded-md text-left underline decoration-current/30 underline-offset-2 transition-[text-decoration-color] hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)]"
                     >
-                      <InlineMarkdown plainLinks text={card.cardTitle ?? 'Open the card'} />
+                      {/* In quotes it reads as a name, and not as what the action led to. */}
+                      {card.cardTitle ? <>“<InlineMarkdown plainLinks text={card.cardTitle} />”</> : 'Open the card'}
                     </button>
                     {item.description && <span className="opacity-70">{item.description}</span>}
                   </GlassToastDescription>

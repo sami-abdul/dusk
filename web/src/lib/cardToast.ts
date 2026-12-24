@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import type { ToastOptions } from '@ui-sdk/react/toast';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { cardHeadline } from './card-kinds';
+import type { Source } from './environments-api';
 import type { InboxCard } from './types';
 
 /**
@@ -20,13 +21,19 @@ export type CardToastOptions = Omit<ToastOptions<ReactNode>, 'data'> & {
   data?: Record<string, unknown>;
 };
 
-/** The card a toast is about, under the name its row in the list has. */
+/**
+ * The card a toast is about, under the headline its row in the list has. Where that headline is a state of the
+ * thread, as "Run failed" or "Review command in T3", the thread names the card: under "Reply sent to Laptop" it
+ * would read as what became of the reply.
+ */
 export function cardToastRef(
   card: Pick<InboxCard, 'id' | 'title' | 'summary'> & Partial<InboxCard>
 ): CardToastLinkData {
-  const { kind, source, metadata } = card;
+  const { kind, source, metadata, threadTitle } = card;
+  const saysState = kind === 'failed_run' || (metadata?.environment as Partial<Source> | undefined)?.request;
   const headline = kind && source && metadata ? cardHeadline({ ...card, kind, source, metadata }) : card.summary;
-  return { cardId: card.id, cardTitle: headline?.trim() || card.title?.trim() || undefined };
+  const name = (saysState && threadTitle?.trim()) || headline?.trim() || card.title?.trim();
+  return { cardId: card.id, cardTitle: name || undefined };
 }
 
 /**

@@ -528,6 +528,14 @@ async function main() {
       await until(isOpen(ids[2]), 'Open comes back with the same card');
       await browser.navigate(synthetic.baseUrl);
       await until(isOpen(ids[2]), 'a reload comes back to the same card');
+      // A menu fades out with the focus still in it, and the very next key is for the page again.
+      await cdp.press('p');
+      await cdp.waitFor(`document.querySelector('[role="menu"]')?.contains(document.activeElement)`, 'the menu of P with the focus');
+      await cdp.press('Escape');
+      await cdp.press('j');
+      await until(isOpen(ids[3]), 'J opens the next card while the menu of P fades out');
+      await cdp.press('k');
+      await until(isOpen(ids[2]), 'and K the card before it');
       // Every action has a notice of its own. Together they fit a low window, and Z goes from the last to the first.
       await cdp.setViewport({ width: 1280, height: 640, scale: 1 });
       for (const gone of [1, 2, 3]) {

@@ -97,10 +97,7 @@ export function handleInboxQueueNavigationKey(args: {
     (typeof Element !== 'undefined' && isTypingTarget(event.target)) ||
     Boolean((event.target as HTMLElement | null)?.isContentEditable) ||
     Boolean(targetEl?.closest('input, textarea, select, [contenteditable]'));
-  const targetIsOverlay =
-    (typeof Element !== 'undefined' && isOverlayTarget(event.target)) ||
-    Boolean(targetEl?.closest('[role="dialog"], [role="menu"], [role="listbox"], [data-lightbox]'));
-  if (targetIsTyping || targetIsOverlay) {
+  if (targetIsTyping || isOverlayTarget(event.target)) {
     return { selectedId: null, synced: false };
   }
   if (!isPlainKey(event as KeyboardEvent) || event.shiftKey || selectMode || cards.length === 0) {
@@ -570,7 +567,7 @@ export function InboxView({
     // The card of a machine that is connected again is not kept.
     const connectedAgain = !now && (before.metadata.environment as Source | undefined)?.signIn;
     if (connectedAgain || now?.resolutionNote === 'recovered_automatically') {
-      toast.success('Card closed, its cause is gone', { description: before.title });
+      toast.success('Card closed, its cause is gone', { description: `“${before.title}”` });
     }
   }, [snapshot.cards, activeCard, cardShown]);
 

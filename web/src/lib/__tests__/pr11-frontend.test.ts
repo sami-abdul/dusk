@@ -54,6 +54,7 @@ import { NoAnswerError } from '@/lib/reach';
 import type {
   DashboardSnapshot,
   HealthCheck,
+  InboxCard,
   SubscriptionStatus,
   ThreadMessageItem,
 } from '@/lib/types';
@@ -571,6 +572,17 @@ describe('cardToast jump metadata builder and extractor', () => {
       cardId: 'c-9',
       cardTitle: 'Follow up with team',
     });
+  });
+
+  it('names a card by its thread where the headline is a state and no name', () => {
+    const title = 'Build the app for the store';
+    const about = (card: Partial<InboxCard>) =>
+      cardToastRef({ id: 'c', title: `${title}: x`, summary: 'Run failed', source: 't3', metadata: {}, threadTitle: title, ...card }).cardTitle;
+    expect(about({ kind: 'failed_run' })).toBe(title);
+    expect(about({ kind: 'decision', summary: 'Review command in T3', metadata: { environment: { request: true } } })).toBe(title);
+    // An agent's own question names the card as its row does.
+    expect(about({ kind: 'decision', summary: 'Pick a colour', metadata: { environment: { request: false } } })).toBe('Pick a colour');
+    expect(about({ kind: 'failed_run', threadTitle: null })).toBe('Run failed');
   });
 });
 

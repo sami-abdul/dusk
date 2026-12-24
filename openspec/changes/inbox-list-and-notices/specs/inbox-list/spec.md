@@ -46,7 +46,7 @@ A row that leaves SHALL NOT keep its space while it fades, and headings SHALL mo
 - **THEN** the list of that workspace is there at once, with no gap where cards of the other one stood
 
 ### Requirement: A notice names the action, the card and the way back
-After Done, Snooze, Hide, Reopen or a batch of these, a notice SHALL say what happened and to which card or how many cards, and SHALL offer Undo. Undo SHALL put each card back exactly as it was, with its earlier tab, snooze time and closing note. In the Inbox it SHALL open the card, unless the person is selecting cards or has a file waiting to be sent. Undo SHALL stay possible with a key after the notice is gone, one action after the other, the last one first. A card that changed in the meantime SHALL stay as it is, and the notice SHALL say so.
+After Done, Snooze, Hide, Reopen or a batch of these, a notice SHALL say what happened and to which card or how many cards, and SHALL offer Undo. A notice about a card SHALL name it in quotes, so its name does not read as the result: by its headline, or by its thread where the headline is a state such as "Run failed". Undo SHALL put each card back exactly as it was, with its earlier tab, snooze time and closing note. In the Inbox it SHALL open the card, unless the person is selecting cards or has a file waiting to be sent. Undo SHALL stay possible with a key after the notice is gone, one action after the other, the last one first. A card that changed in the meantime SHALL stay as it is, and the notice SHALL say so.
 
 #### Scenario: Undo after Snooze
 - **WHEN** a person snoozes a card and presses Undo in the notice
@@ -59,6 +59,10 @@ After Done, Snooze, Hide, Reopen or a batch of these, a notice SHALL say what ha
 #### Scenario: Newer question after Reopen
 - **WHEN** a person reopens a card, its agent asks something new there, and the person presses Undo
 - **THEN** the card stays in Open with the new question, and the notice says that it has changed since
+
+#### Scenario: Answer to a failed run
+- **WHEN** a person answers a run that failed
+- **THEN** the notice says that the reply was sent and names the thread, and "Run failed" does not stand below it
 
 #### Scenario: Batch
 - **WHEN** a person marks two selected cards done

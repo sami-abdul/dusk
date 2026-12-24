@@ -304,8 +304,8 @@ describe('an alert that closes by itself', () => {
     // The card of a machine is not kept once the machine is connected again.
     await receive(gone('alert').filter((card) => card.id !== 'pair'));
     expect(closed()).toEqual([
-      ['Card closed, its cause is gone', 'Sign in to Gemini again'],
-      ['Card closed, its cause is gone', 'Connect Studio again'],
+      ['Card closed, its cause is gone', '“Sign in to Gemini again”'],
+      ['Card closed, its cause is gone', '“Connect Studio again”'],
     ]);
   });
 
