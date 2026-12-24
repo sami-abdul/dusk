@@ -902,6 +902,13 @@ export function noteRead(evidence: ThreadEvidence, { messages, runs }: { message
   return { messages: said, marks: noteWindow(evidence, said, limit) };
 }
 
+/**
+ * When a person wrote the words of a message. One that waits in T3's queue can be changed there: it keeps the time at
+ * which it was first written, and T3's list gives the time of the change.
+ */
+export const wordedAt = ({ writtenAt, updatedAt }: Pick<MessageMark, 'writtenAt' | 'updatedAt'>): string =>
+  (time(updatedAt) > time(writtenAt) ? updatedAt : writtenAt);
+
 /** What T3's list says of a thread: when a person last wrote in it, and when it last changed. */
 export function noteHuman(evidence: ThreadEvidence, at: string | null | undefined, listedAt?: string): void {
   evidence.humanAt = Math.max(evidence.humanAt, time(at));

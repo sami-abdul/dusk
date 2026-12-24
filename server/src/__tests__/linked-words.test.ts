@@ -36,13 +36,13 @@ function thread(id = 'shop') {
   const row = () => {
     const latest = runs.at(-1)!;
     const active = runs.find(isActive);
-    const mine = messages.filter((m) => m.role === 'user');
+    // T3 goes by when a message was last changed, and one that waits can be changed.
+    const changed = (which: (m: Said) => boolean) => messages.filter((m) => m.role === 'user' && which(m)).map((m) => m.updatedAt).sort().at(-1) ?? null;
     return listed(id, 'New shop', {
       status: active?.status ?? latest.status, activeRunId: active?.id ?? null,
       latestRunId: latest.id, latestRunStartedAt: latest.startedAt, latestRunCompletedAt: latest.completedAt,
       updatedAt: messages.reduce((last, m) => (m.updatedAt > last ? m.updatedAt : last), at(0)),
-      latestUserMessageAt: mine.at(-1)?.createdAt ?? null,
-      latestUserAuthoredMessageAt: mine.findLast((m) => m.createdBy === 'user')?.createdAt ?? null,
+      latestUserMessageAt: changed(() => true), latestUserAuthoredMessageAt: changed((m) => m.createdBy === 'user'),
     });
   };
   const t3 = {
@@ -302,9 +302,19 @@ describe('Words typed in the T3 of another machine', () => {
     d.says({ 1: 'accept on all', 2: 'take blue' });
     await soon(() => expect(d.list()).toEqual([]));
     t3.says({ ...t3.messages.find(({ id }) => id === 'words-1')!, text: 'take blue', updatedAt: at(6) });
+    t3.lists();
     await soon(() => expect(d.asked).toHaveLength(2));
     d.says({ 2: 'take blue' });
     await soon(() => expect(d.list()).toEqual([['ask-1', [1]]]));
+    // It is no newer message, although T3's list gives a later time for it.
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now + 31_000);
+    d.machines.check();
+    expect(d.list()).toEqual([['ask-1', [1]]]);
+    t3.run({ id: 'run-3', status: 'cancelled', completedAt: at(8) });
+    t3.lists();
+    await soon(() => expect(d.list()).toEqual([['ask-1', [1, 2]]]));
+    expect(d.asked).toHaveLength(2);
   });
 });
 

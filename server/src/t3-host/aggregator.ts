@@ -18,7 +18,7 @@ import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shar
 import {
   anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, finishedInTurn, isHeld, isPlaceholder, latestClosing, laterHuman, newestAsking,
   newestOf, notAnswers, noteHuman, noteMessage, noteRead, onRun, openClosingAsk, openPlainAsk, replyCovers, resolveRun, runMovedOn, sameFailure,
-  sameMomentBefore, stands, tellsOfFailure, time, wasAnswered, withAsides, BEHIND, LEFT_LIST, NOT_PENDING, RECOVERED, UNDONE,
+  sameMomentBefore, stands, tellsOfFailure, time, wasAnswered, withAsides, wordedAt, BEHIND, LEFT_LIST, NOT_PENDING, RECOVERED, UNDONE,
   type AskContent, type AskInput, type Aside, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
   type StoredAsk, type ThreadEvidence,
 } from './asks.js';
@@ -142,9 +142,10 @@ function wasUnread(talk: Talk, mark: MessageMark, at: number): boolean {
 /** How long T3 may take to send the words of a message that its list only gives the time of. After that the time alone counts. */
 const WORDS_FOLLOW_MS = 30_000;
 const isLate = ({ unseen }: Pick<Thread, 'unseen'>) => unseen !== null && Date.now() - unseen.since >= WORDS_FOLLOW_MS;
+/** Whether the newest message of a person that T3's list tells of is here. */
+const isHere = ({ marks, humanAt }: ThreadEvidence) => marks.some((mark) => mark.human && time(wordedAt(mark)) >= humanAt);
 /** Whether a person wrote something whose words are still on their way. */
-const isBehindWords = ({ unseen, evidence }: Talk) => unseen !== null && !isLate({ unseen }) &&
-  !evidence.marks.some((mark) => mark.human && mark.at >= evidence.humanAt);
+const isBehindWords = ({ unseen, evidence }: Talk) => unseen !== null && !isLate({ unseen }) && !isHere(evidence);
 
 const runList = (state: Thread): RunStart[] => [...state.runStarts].map(([id, startedAt]) => ({ id, startedAt }));
 
@@ -307,7 +308,7 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   if (row.latestVisibleMessage) noteMessage(evidence, row.latestVisibleMessage);
   const wroteBefore = evidence.humanAt;
   noteHuman(evidence, row.latestUserAuthoredMessageAt, row.updatedAt);
-  const isUnseen = evidence.humanAt > wroteBefore && !evidence.marks.some((mark) => mark.human && mark.at >= evidence.humanAt);
+  const isUnseen = evidence.humanAt > wroteBefore && !isHere(evidence);
   const latestVisibleMessage = row.latestVisibleMessage ?? existing?.row.latestVisibleMessage;
   const behind = existing?.behind ?? new Set<string>();
   const isNews = !existing || !isDeepStrictEqual(runOf(existing.row), runOf(row));
@@ -1397,7 +1398,7 @@ export class EnvironmentAggregator {
       const reach = reachOf(talk, mark);
       // T3 can leave out the run of a message that was taken out of the queue. Then it is as it was said before.
       return reach === 'never' || ((reach === null || isReaders) && answers.isGone(key, mark.id));
-    }).map(({ id, at }) => ({ id, at })) : [];
+    }).map((mark) => ({ id: mark.id, at: time(wordedAt(mark)) })) : [];
   }
 
   /** Says which of the person's messages the agent got, where the history reader does not say it. */
@@ -1420,8 +1421,9 @@ export class EnvironmentAggregator {
     const key = this.keyOf(environmentId, nativeThreadId);
     const writtenAt = time(content.writtenAt ?? askAt);
     return talk.evidence.marks.filter((mark) => {
-      if (!mark.words?.trim() || mark.at <= time(stored?.reopenedAt) || gone.some(({ id }) => id === mark.id)) return false;
-      const isLater = mark.at >= writtenAt;
+      const at = time(wordedAt(mark));
+      if (!mark.words?.trim() || at <= time(stored?.reopenedAt) || gone.some(({ id }) => id === mark.id)) return false;
+      const isLater = at >= writtenAt;
       if (!isLater && !kept.has(mark.id) && !wasUnread(talk, mark, writtenAt)) return false;
       const sent = this.store.replyByMessage(key, mark.id);
       return !sent || (sent.askMessageId !== askId && (!isLater || !stored || time(sent.sentAt) < time(stored.createdAt)));
@@ -1441,8 +1443,8 @@ export class EnvironmentAggregator {
     const isBehind = stored?.status === 'open' && isBehindWords(talk);
     if (!marks.length && !kept.length && !isBehind) return NO_WORDS;
     const shown = this.cards.asShown(ask);
-    const read = marks.length ? answers.look(shown, marks.map(({ id, words, writtenAt }) => ({ messageId: id, text: words!, at: writtenAt }))) : null;
-    const asides: Aside[] = marks.filter(({ id }) => read?.words.get(id) !== 'rules').map(({ id, at }) => ({ id, at }));
+    const read = marks.length ? answers.look(shown, marks.map((mark) => ({ messageId: mark.id, text: mark.words!, at: wordedAt(mark) }))) : null;
+    const asides: Aside[] = marks.filter(({ id }) => read?.words.get(id) !== 'rules').map((mark) => ({ id: mark.id, at: time(wordedAt(mark)) }));
     if (stored?.status !== 'open') return { read, asides };
     // After a start T3's list says when the person wrote, before T3 sends the words that were read back then.
     for (const { messageId: id, writtenAt } of kept) if (!marks.some((mark) => mark.id === id)) asides.push({ id, at: time(writtenAt) });
