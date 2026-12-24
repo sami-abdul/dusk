@@ -149,9 +149,12 @@ describe('what stands above and in place of the list', () => {
   });
 
   it('misses no plan where there is no T3 to have one', () => {
-    const list = { ...some, finding: { ...some.finding, by: 'rules' as const, plan: null, reason: 'no_t3' as const, note: 'There is no T3 on this computer, so no plan sorts your work.' } };
-    expect(text(page(list))).toContain('|Online shop|');
-    expect(page(list, { onOpenPlan: nothing })).not.toContain('data-work-note');
+    const finding = { by: 'rules', plan: null, reason: 'no_t3', note: 'There is no T3 on this computer, so no plan sorts your work.' } as const;
+    expect(told(finding)).toContain('|Online shop|');
+    expect(page({ ...some, finding: { ...some.finding, ...finding } }, { onOpenPlan: nothing })).not.toContain('data-work-note');
+    // And an empty page asks for no thread there
+    expect(told(finding, { configured: [] }, answer([], []))).toContain('|No workstreams yet|Connect GitHub, Linear or Plane, and your work comes up here.|');
+    expect(told(finding, {}, answer([], []))).toContain('|No workstreams yet|Start an issue or a pull request, and your work comes up here.|');
   });
 
   it('names the machines and tools whose work is missing or old', () => {
