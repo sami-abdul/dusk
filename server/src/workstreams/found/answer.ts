@@ -318,7 +318,7 @@ export class Answering {
       const about = [...pull.tasks].flatMap((id) => tasks.get(id)?.place ?? []);
       if (about.length || ![...pull.threads].some((ref) => placed.has(ref))) for (const id of about.length ? about : [pull.place]) openAt.add(id);
     }
-    const isOpenNow = (thread: Thread) => isOpen(thread) || thread.pulls.size > 0 || (!thread.own && (thread.running || thread.movedAt > this.facts.now - LATELY));
+    const isOpenNow = (thread: Thread) => thread.pulls.size > 0 || (thread.own ? isOpen(thread) : thread.running || thread.movedAt > this.facts.now - LATELY);
     return new Map([...this.asked.rows.values()].map((row) => {
       const its = row.stream.threads.flatMap((ref) => threads.get(ref) ?? []).filter(isOpenNow).map((thread) => follows(row.stream, thread));
       const at = row.stream.places.filter((share) => openAt.has(share.id) && (this.isOwn(share) || places.get(share.id)?.kind !== 'repository')).map(({ id }) => id);
