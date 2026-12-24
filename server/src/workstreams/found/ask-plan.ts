@@ -36,8 +36,12 @@ function unasked(why: Extract<SortingPlan, { plan: null }>['why'], config: PlanA
  * sorting never moves on to another plan: the person agreed that this one gets the names, and no other.
  */
 async function ready(planner: PlanAsking['planner'], plan: MaintenanceModelConfig): Promise<{ name: string | null } | WhyNot> {
-  const { candidates, live } = await planner.candidates({ inUse: () => plan });
-  const its = candidates.find(({ providerInstanceId }) => providerInstanceId === plan.providerInstanceId);
+  const { candidates, leftOut, live } = await planner.candidates({ inUse: () => plan });
+  const isPicked = ({ providerInstanceId }: { providerInstanceId: string }) => providerInstanceId === plan.providerInstanceId;
+  // T3 has it, and its program cannot run here.
+  const cannot = leftOut.find(isPicked);
+  if (cannot) return { reason: 'no_plan', note: [`${cannot.displayName} cannot sort your work.`, cannot.reason, cannot.advice].filter(Boolean).join(' ') };
+  const its = candidates.find(isPicked);
   // With no plan in sight T3 is silent, and that says nothing against the picked one. It may still answer.
   if (!candidates.length || (!its && !live)) return { name: null };
   if (!its) return { reason: 'no_plan', note: 'The plan you picked is no longer in T3. Pick another one.' };

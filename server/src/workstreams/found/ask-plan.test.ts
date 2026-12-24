@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { PlanProblem } from '@dusk/shared/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NO_ANSWER, NOT_STARTED, UNREADABLE, type LlmResult, type runStructuredLlm } from '../../services/automation-llm.js';
 import { MaintenancePlanner } from '../../services/maintenance-plans.js';
@@ -17,13 +18,13 @@ const plan = (instanceId: string, usedPercent: number, more: Partial<T3ProviderL
   instanceId, driver: 'claudeAgent', displayName: NAMES[instanceId], enabled: true, status: 'ready', auth: 'authenticated',
   limits: { windows: [{ kind: 'weekly', label: 'Week', usedPercent, resetsAt: null }], needsUsageAccess: false, unavailable: null }, ...more,
 });
-const planner = (t3: T3ProviderLimits[] | null, models = ['opus', 'haiku']) => new MaintenancePlanner({
+const planner = (t3: T3ProviderLimits[] | null, models = ['opus', 'haiku'], problem: PlanProblem | null = null) => new MaintenancePlanner({
   getCatalog: async () => ({ live: t3 !== null, providers: (t3 ?? []).map(({ instanceId, driver }) => ({
     providerInstanceId: instanceId, driver, displayName: NAMES[instanceId], shortBadge: '', accentColor: null, enabled: true, status: 'unknown' as const,
     models: models.map((id) => ({ id, label: id, options: [] })),
   })) }),
   t3Limits: async () => t3 && t3.map((one) => ({ ...one, models: models.map((id) => ({ id, name: id, options: [] })) })) as unknown as T3ProviderLimits[],
-  listSubscriptions: () => [], canRun: () => true,
+  listSubscriptions: () => [], problem: () => problem,
 });
 
 const ANSWER = { groups: [], workstreams: [{ name: 'Shop', group: 'G1', has: ['W1'] }] };
@@ -59,6 +60,8 @@ describe('asking the plan that the person picked', () => {
     ['it is signed out', { planner: planner([plan('studio', 100, { auth: 'unauthenticated' }), plan('dana', 0)]) }, { reason: 'no_answer', note: 'Studio Max is signed out in T3, so it did not sort your work.' }],
     ['it is off in T3', { planner: planner([plan('studio', 0, { enabled: false }), plan('dana', 0)]) }, { reason: 'no_answer', note: 'Studio Max is turned off in T3, so it did not sort your work.' }],
     ['T3 no longer has it', { planner: planner([plan('dana', 0)]) }, { reason: 'no_plan', note: 'The plan you picked is no longer in T3. Pick another one.' }],
+    ['its program cannot run here', { planner: planner([plan('studio', 0)], undefined, { reason: 'Its program is missing.', advice: 'Install it.' }) }, { reason: 'no_plan', note: 'Studio Max cannot sort your work. Its program is missing. Install it.' }],
+    ['no plan like it can tidy', { planner: planner([plan('studio', 0, { driver: 'cursor' }), plan('dana', 0)]) }, { reason: 'no_plan', note: 'Studio Max cannot sort your work. Tidying runs on Claude and Codex plans only.' }],
     ['it lost its model', { planner: planner([plan('studio', 0), plan('dana', 0)], ['haiku']) }, { reason: 'no_plan', note: 'Studio Max no longer offers the model you picked. Pick another one.' }],
   ])('sends nothing when %s, also not to another plan', async (_what, more, why) => {
     const { ask, sent, told } = asker(undefined, more);
