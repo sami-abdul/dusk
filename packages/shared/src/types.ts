@@ -648,6 +648,8 @@ export interface ReplyFailure {
    * When a repeat leaves this out, nothing new is known about the tries before it.
    */
   mayHaveArrived?: boolean;
+  /** The same message would be refused again. The person has to change it first. */
+  needsEdit?: boolean;
 }
 
 // ---- Live events (GET /api/events) ----

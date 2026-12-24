@@ -24,13 +24,21 @@ The text for the agent was tried with a real model against a made-up tracker bef
 
 **What the agent asks stands in the card itself.** It is the newest ask, and an older one that still waits keeps its own card. The ask's own card leaves the list while the card of the tasks is open, and an answer there goes to it, so its questions, its defaults and its rules stay those of any ask. A sign-in and a draft for somebody else keep their own cards, because they have buttons and a confirmation that words do not replace. Rejected: two cards for one piece of work.
 
-**A thread that T3 no longer lists frees the card.** The person can have deleted, archived or settled it. The next words then start an agent anew. Nothing is freed while the machine is away.
+**Only T3's own answer says that it has the first words.** T3 can make a thread and fail on its first message. Its list then shows a thread without a run, and the same start goes on from there. So a thread on the list ends nothing. The words are kept and go out again until T3 said that it took them.
 
-**A request that is under way goes over to the next day's card.** The list of due tasks gets a new card each day. The request moves in the step that closes the old card and files the new one, before any page hears of either. An agent is under way until somebody saw it finish. How its last run stood is kept with the request, so that a restart or a machine that is away changes nothing. An agent at rest stays with the card of its day. Rejected: leaving a running one behind, because the new card would offer to start a second agent on the same tasks.
+**A thread that T3 no longer lists frees the card.** The person can have deleted, archived or settled it. The next words then start an agent anew. A thread that never had a run frees it too, three minutes after the start. Nothing is freed while the machine is away.
+
+**A first message whose outcome nobody knows goes to no other agent by itself.** The card can have another agent by the time the message is tried again. The person then edits the words and sends them to that one. Rejected: handing them on as more words, because the first agent may have them too, and both would do the same.
+
+**A request names its cards, and a card of due tasks is never free while an agent is under way with one of them.** The list of due tasks gets a new card each day. In a workspace with two tools the card of today can come while that of yesterday still waits for the second tool. So a request is kept under its thread, with the tasks that its agent heard of. Whenever a card of due tasks is read, an agent that is under way with one of these is its agent too, wherever it began. That card is written down as one more of the agent's in the same step, so it still shows what the agent said once that is through. An agent at rest stays with the cards it has. Rejected: moving the request from the card that closes to the next one, because there are moments with both cards and moments with neither, and each of them offered a second agent for the same tasks. Also rejected: working it out alone and writing nothing down, because the answer would leave the card as soon as the agent is through.
+
+**An agent is under way until somebody saw it finish.** How its last run stood, and since when, is kept with the request, so that a restart or a machine that is away changes nothing. Words that went out since then make another run. The record of sent replies knows of them, whichever way they went. Rejected: a note on each of these ways, because the next new way would forget it.
 
 **The end of a run reads the tool again, once, while the card is open.** Rejected: reading it while the agent works, because the tasks change one by one and the tool has a limit.
 
 **The data block names the tasks the person saw.** The page sends their IDs with the press. A task that became due since is not in it, so "the rest" never means more than was on the screen. When all that the person saw are gone, nothing starts, because "close them all" is no order for those that came later. When more words follow and tasks have come to the card since, they carry the new list. A press in the moment after the list changed sends nothing, as with a question that changed, because nobody can have seen it yet.
+
+**The server says when the same words would be refused again.** The card then lets the person edit them and does not offer to send them as they are. Rejected: a page that tells it from the tasks on the card, because a task that comes back does not make an old list right.
 
 **A card with somebody's message has no box.** What is typed on it could be for the person who wrote or for an agent, and nobody may mix up the two. The card says who gets the answer and leads to Comms.
 

@@ -118,12 +118,6 @@ function Row({ id, at, text, delivery: { state, label, why, busy = false }, chil
   );
 }
 
-/** Whether the words would start an agent on tasks that have all left the card. The same words would be refused again. */
-const isForGoneTasks = ({ request }: Outgoing, { metadata: { trackerItemIds: now } }: InboxCard): boolean => {
-  const { start, tasks } = request.to === 'reply' ? request.options : {};
-  return Boolean(start && tasks?.length && Array.isArray(now) && !tasks.some((id) => now.includes(id)));
-};
-
 export interface OutgoingRowsProps {
   card: InboxCard;
   /** What the conversation shows by itself. */
@@ -179,7 +173,7 @@ export function OutgoingRows({ card, shown, onEdit }: OutgoingRowsProps) {
   };
 
   const rowOf = (message: Outgoing) => {
-    const { id, at, text, stopped, later, ask: answers } = message;
+    const { id, at, text, stopped, needsEdit, later, ask: answers } = message;
     // One that is held back itself keeps nobody waiting who answers another ask.
     const before = mine.findLast((one) => one.at < at && (one.ask === answers || !isHeld(one, mine)));
     const delivery = deliveryOf(message, before, now, online);
@@ -191,7 +185,7 @@ export function OutgoingRows({ card, shown, onEdit }: OutgoingRowsProps) {
         {delivery.state !== 'sending' && (
           <>
             {/* About a draft that something came after, the card itself asks first. */}
-            {stopped && !later && answers === ask && !isForGoneTasks(message, card) && (
+            {stopped && !needsEdit && !later && answers === ask && (
               <Button type="button" size="compact" variant="secondary" leadingIcon={RotateCw} data-retry-message={id} onClick={() => sendAgain(id)}>
                 Send again
               </Button>

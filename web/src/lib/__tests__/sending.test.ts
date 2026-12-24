@@ -261,6 +261,20 @@ describe('a message from the Inbox', () => {
     ]);
   });
 
+  it('that starts an agent around midnight leads to the card of the next day, which has it too', async () => {
+    const page = await openWindow();
+    answers = [({ clientRequestId }) => {
+      request = { press: clientRequestId, machine: 'Laptop', project: 'Shop' };
+      openCards = ['card', 'tomorrow'];
+      const snapshot = state();
+      snapshot.cards[0].status = 'done';
+      return Response.json({ ok: true, messageId: 'message-1', askSuperseded: false, snapshot });
+    }];
+    write(page, 'Close them');
+    await pass();
+    expect(page.toast.success.mock.calls).toEqual([['An agent works on it', { cardId: 'tomorrow', cardTitle: 'Alpha', description: 'On Laptop, in Shop.' }]]);
+  });
+
   it('that starts an agent says where it works, and what became of the words when none started', async () => {
     const start: Partial<Outgoing> = { machine: null, request: { to: 'reply', message: 'Close them', options: { expectedAskMessageId: null, start: { environmentId: 'laptop', projectId: 'shop' }, tasks: ['one'] } } };
     openCards = ['card'];

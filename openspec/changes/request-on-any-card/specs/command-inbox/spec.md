@@ -48,7 +48,7 @@ The block SHALL name the tasks that the person saw when they pressed Send and th
 
 #### Scenario: All of them are gone
 - **WHEN** the person sends "close them all" for two tasks, and by the time it arrives both are closed and another one is due
-- **THEN** nothing starts, the words stay on the card as not sent, and it says that its tasks changed
+- **THEN** nothing starts, the words stay on the card as not sent, it says that its tasks changed, and it lets the person edit them but not send them as they are
 
 #### Scenario: A task that comes right before the press
 - **WHEN** a fourth task comes to the card, and the person presses Send in the same second
@@ -57,7 +57,7 @@ The block SHALL name the tasks that the person saw when they pressed Send and th
 ### Requirement: A Card Goes On With Its Agent
 A card whose words started a thread SHALL belong to that thread. It SHALL say how the agent stands: that it starts, works, asks something, has answered, stopped with an error, or that its machine is away. It SHALL show the conversation, with the person's words in place of the whole first message and a way to see the rest. The newest of what the thread asks SHALL stand in this card and not in one of its own, except a sign-in and a draft, whatever group the thread is in. An older one that still waits SHALL have a card of its own, and SHALL stand in this one once the newer one is closed. An alert for it SHALL name this card and lead to it. More words SHALL go to the same thread. While it asks something they SHALL be the answer to that and close it, like any reply, and otherwise they SHALL carry the tasks that came to the card since. Words from a page that has not heard of the question yet SHALL stay, and nothing SHALL go out.
 
-When a run of the agent ends while the card is open, the tool of the card SHALL be read again. Tasks that are done or not due any more SHALL leave the card, and a card without tasks SHALL close. An agent SHALL go with its tasks: when its card closes and another open one has tasks that it was told of, as on the next day, it SHALL belong to that one from the same moment on, so that nobody sees that card free. This SHALL hold until somebody saw the agent finish, so also while it starts, asks, or its machine is away. A request SHALL be forgotten together with its card. Once T3 no longer lists the thread while its machine is connected, the next words SHALL start a new one.
+When a run of the agent ends while the card is open, the tool of the card SHALL be read again. Tasks that are done or not due any more SHALL leave the card, and a card without tasks SHALL close. An agent SHALL go with its tasks: an open card of due tasks SHALL belong to an agent that is under way and was told of one of them on another card, as on the next day, from the first moment on, so that nobody finds it free and starts a second one. An agent SHALL count as under way until somebody saw it finish, so also while it starts, asks, has got more words, or its machine is away. A card that belonged to it once SHALL stay with it when it is through. A request SHALL be forgotten together with the last of its cards. Once T3 no longer lists the thread while its machine is connected, the next words SHALL start a new one.
 
 #### Scenario: Done
 - **WHEN** the agent closes all tasks of the card and stops
@@ -78,6 +78,10 @@ When a run of the agent ends while the card is open, the tool of the card SHALL 
 #### Scenario: Midnight
 - **WHEN** the card of the next day comes while the agent starts, works, or is on a machine that is away
 - **THEN** that card shows the agent from its first moment on, and words on it go to the same thread
+
+#### Scenario: Midnight with two tools
+- **WHEN** a workspace has tasks from Linear and from Plane, an agent works on both, and after midnight only Linear has answered
+- **THEN** the card of the new day and the one of yesterday, which still waits for Plane, both show that agent, and neither starts another one
 
 #### Scenario: More words
 - **WHEN** the person types "also move APP-14 to Friday" while or after the agent works

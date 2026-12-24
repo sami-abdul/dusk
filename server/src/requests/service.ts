@@ -27,6 +27,12 @@ const LOOK_EVERY_MS = 400;
 /** The IDs of the tasks on a card. */
 const idsOn = ({ metadata: { trackerItemIds: ids } }: InboxCard): string[] => (Array.isArray(ids) ? ids.map(String) : []);
 
+/** The agent of a card, with what its machine says of its thread now. */
+interface Agent { request: KeptRequest; now: StartedThread }
+
+/** Why nothing goes out. With `needsEdit` the same words would be refused again. */
+export interface Refused { refused: string; needsEdit?: true }
+
 export interface RequestDeps {
   store: Store;
   config: Pick<RuntimeConfig, 't3EnvironmentId'>;
@@ -70,18 +76,20 @@ export class CardRequests {
    * starts: words about tasks that are gone are no order for those that came later, and no agent works out of sight.
    */
   begin(card: InboxCard, press: string, { words, all }: { words: string; all: string },
-    { environmentId, projectId, plan }: { environmentId: string; projectId: string; plan?: NewThread['plan'] }, seen?: readonly string[]): KeptRequest | { refused: string } {
+    { environmentId, projectId, plan }: { environmentId: string; projectId: string; plan?: NewThread['plan'] }, seen?: readonly string[]): KeptRequest | Refused {
     const hidden = this.deps.hiddenGroups();
     if (isHidden(card, hidden)) return { refused: 'This card is in a hidden group now. Show that group first.' };
     const place = this.deps.machines.startsIn(environmentId, projectId);
-    if (!place || isHidden(place.project, hidden)) return { refused: 'That project is no longer there. Pick another one.' };
+    if (!place || isHidden(place.project, hidden)) return { refused: 'That project is no longer there. Edit your words and pick another one.', needsEdit: true };
     const tasks = this.tasksOn(card, seen);
-    if (card.kind === 'tracker_triage' && !tasks.length) return { refused: 'The tasks on this card changed meanwhile. Look at them, then edit your words and send them again.' };
+    if (card.kind === 'tracker_triage' && !tasks.length) {
+      return { refused: 'The tasks on this card changed meanwhile. Look at them, then edit your words and send them again.', needsEdit: true };
+    }
     const { threadId, messageId } = startIds(environmentId, projectId, press, words);
     const request: KeptRequest = {
-      cardId: card.id, press, words, text: requestWords(all, card, tasks), environmentId, machine: place.machine, projectId, project: place.project.title,
+      cardIds: [card.id], press, words, text: requestWords(all, card, tasks), environmentId, machine: place.machine, projectId, project: place.project.title,
       plan: plan ?? null, worktree: card.kind !== 'tracker_triage' && this.givesWorktree(environmentId, place.project), threadId, messageId,
-      told: tasks.map(({ id }) => id), askedAt: new Date().toISOString(), startedAt: null, run: null, runId: null,
+      told: tasks.map(({ id }) => id), askedAt: new Date().toISOString(), startedAt: null, run: null, runId: null, runAt: null,
     };
     this.kept.keep(request);
     return request;
@@ -99,9 +107,9 @@ export class CardRequests {
     return tasks.some(({ id }) => !told.includes(id)) ? moreWords(words, card, tasks) : words;
   }
 
-  /** Notes that T3 has words for the agent of a card, which went out with these tasks. */
-  heard(card: InboxCard, seen?: readonly string[]): void {
-    const request = this.kept.of(card.id);
+  /** Notes that the agent in a thread, as `keyOf` names it, got words with these tasks of a card. */
+  heard(threadKey: string, card: InboxCard, seen?: readonly string[]): void {
+    const request = this.kept.all().find((one) => this.keyOf(one) === threadKey);
     if (request) this.kept.tell(request, [...new Set([...request.told, ...this.tasksOn(card, seen).map(({ id }) => id)])]);
   }
 
@@ -111,31 +119,67 @@ export class CardRequests {
   }
 
   /**
-   * Whether T3 has the thread of a request. `gone`: its machine is there and does not list it, or is no longer in
-   * Connections. `unknown`: nobody can say now.
+   * Whether T3 has the thread of a request, with an agent in it. `gone`: its machine is there and does not list it, or is
+   * no longer in Connections. `unknown`: nobody can say now. A thread without a run counts as not listed until T3 has said
+   * that it took the words, because it can make a thread and fail on its first message.
    */
-  whereabouts(request: KeptRequest, now = this.lookUp(request)): 'there' | 'gone' | 'unknown' {
+  private whereabouts(request: KeptRequest, now: StartedThread | null): 'there' | 'gone' | 'unknown' {
     if (!now) return 'gone';
-    if (now.there !== false) return now.there ? 'there' : 'unknown';
-    return request.run || Date.now() - Date.parse(request.startedAt ?? request.askedAt) > LISTED_MS ? 'gone' : 'unknown';
+    if (now.there === null) return 'unknown';
+    if (now.there && (now.run !== 'none' || request.startedAt)) return 'there';
+    return request.runId || Date.now() - Date.parse(request.startedAt ?? request.askedAt) > LISTED_MS ? 'gone' : 'unknown';
   }
 
-  /** Whether a card has no agent, or none any more. */
-  private isFree(cardId: string): boolean {
-    const request = this.kept.of(cardId);
-    return !request || this.whereabouts(request) === 'gone';
+  /**
+   * The agents of cards, as they stand at one moment. A card's own is the last one that began there or went along with
+   * tasks of it, as long as T3 has the thread. A card of due tasks without one belongs to an agent that is under way with
+   * any of them, wherever that began, so nobody finds it free and starts a second one on the same task.
+   */
+  private agents(cards = () => this.deps.store.listCards('open')): (card: InboxCard) => Agent | null {
+    const there = this.kept.all().flatMap((request) => {
+      const now = this.lookUp(request);
+      return now && this.whereabouts(request, now) !== 'gone' ? [{ request, now }] : [];
+    });
+    let underWay: Agent[] | null = null;
+    return (card) => {
+      const own = there.find(({ request }) => request.cardIds.includes(card.id));
+      if (own || !there.length || card.kind !== 'tracker_triage' || card.status !== 'open') return own ?? null;
+      underWay ??= there.filter((agent) => this.isUnderWay(agent, cards()));
+      const tasks = underWay.length ? this.tasksOn(card) : [];
+      const its = ({ request }: Agent) => tasks.filter(({ id }) => request.told.includes(id)).length;
+      return underWay.filter(its).sort((a, b) => its(b) - its(a))[0] ?? null;
+    };
   }
 
-  /** Whether an agent has more to do. It has until somebody saw it finish, so also while it starts or its machine is away. */
-  private isUnderWay(request: KeptRequest): boolean {
-    const now = this.lookUp(request);
-    if (this.whereabouts(request, now) === 'gone') return false;
-    const run = now?.there ? now.run : request.run;
-    return (run !== 'over' && run !== 'failed') || this.asksOf(request).length > 0;
+  /** The agent that words on a card go to. Null when they start one. */
+  agentOf(card: InboxCard): KeptRequest | null {
+    return this.agents()(card)?.request ?? null;
+  }
+
+  /** The last agent of a card, also when T3 has it no more. */
+  lastOf(card: InboxCard): KeptRequest | null {
+    return this.kept.all().find(({ cardIds }) => cardIds.includes(card.id)) ?? null;
+  }
+
+  /** Whether nobody knows yet that T3 has the words of a request. */
+  isUnclear(request: KeptRequest): boolean {
+    return !request.startedAt && this.whereabouts(request, this.lookUp(request)) === 'unknown' && !request.runId;
+  }
+
+  /**
+   * Whether an agent has more to do. It has until somebody saw it finish, so also while it starts, while its machine is
+   * away, and after words that went out since its last run, because those make another one.
+   */
+  private isUnderWay({ request, now }: Agent, cards: readonly InboxCard[]): boolean {
+    const { environmentId, threadId, runAt } = request;
+    const { run, runId } = now.there ? now : request;
+    if (run !== 'over' && run !== 'failed') return true;
+    const isToldMore = runId === request.runId && runAt !== null && this.deps.store.repliedSince([threadId, scoped(environmentId, threadId)], runAt);
+    return isToldMore || this.asksOf(request, cards).length > 0;
   }
 
   /** What the thread of a request asks and words answer, the newest first. */
-  asksOf(request: KeptRequest, cards = this.deps.store.listCards('open')): InboxCard[] {
+  asksOf(request: KeptRequest, cards: readonly InboxCard[] = this.deps.store.listCards('open')): InboxCard[] {
     const here = request.environmentId === this.deps.config.t3EnvironmentId;
     return cards.filter((card) => {
       if (card.status !== 'open' || isHostAlert(card) || !isAnsweredInWords(card)) return false;
@@ -154,17 +198,17 @@ export class CardRequests {
    * other card that takes words says where they would start an agent.
    */
   show<T extends DashboardSnapshot>(base: T): T {
-    const kept = this.kept.all();
-    if (!base.cards.some((card) => kept.has(card.id) || (card.status === 'open' && takesRequest(card)))) return base;
+    if (!base.cards.some(takesRequest)) return base;
     const state = { ...base, cardPlans: this.deps.plansFor(this.deps.machines.starters()) };
-    const stored = kept.size ? this.deps.store.listCards('open') : [];
+    const stored = this.kept.all().length ? this.deps.store.listCards('open') : [];
+    const agentOf = this.agents(() => stored);
     const folded = new Set<string>();
     const place = this.places(state);
     const joined = state.cards.map((card) => {
       if (!takesRequest(card)) return card;
-      const request = kept.get(card.id);
-      const now = request && this.lookUp(request);
-      if (!request || !now || this.whereabouts(request, now) === 'gone') return card.status === 'open' ? { ...card, start: place(card) } : card;
+      const agent = agentOf(card);
+      if (!agent) return card.status === 'open' ? { ...card, start: place(card) } : card;
+      const { request, now } = agent;
       // An older ask keeps the card of its own, or nobody would find it before the newest is answered. The list leaves out
       // an ask when its thread is in a hidden group or snoozed in T3. Here it stands all the same, or this card would take
       // no words and not say why.
@@ -219,7 +263,7 @@ export class CardRequests {
 
   /** To call on any news. It looks a moment later, once for all that came until then. */
   noticed(): void {
-    if (this.looking || !this.kept.all().size) return;
+    if (this.looking || !this.kept.all().length) return;
     this.looking = setTimeout(() => {
       this.looking = undefined;
       this.look();
@@ -231,41 +275,38 @@ export class CardRequests {
   }
 
   /**
-   * Notes which agents started and how their last run stands, and reads the tools of an open card again when one ends, as
-   * the agent changed what they say. A request goes with its card.
+   * Notes how the last run of each agent stands, and reads the tools of its open cards again when one ends, as the agent
+   * changed what they say. A request goes with the last of its cards.
    */
   look(): void {
     const { store, readAgain } = this.deps;
     const toRead = new Set<string>();
-    for (const request of [...this.kept.all().values()]) {
-      const card = store.getCardById(request.cardId);
-      if (!card) {
+    for (const request of this.kept.all()) {
+      const cards = request.cardIds.flatMap((id) => store.getCardById(id) ?? []);
+      if (!cards.length) {
         this.kept.drop(request);
         continue;
       }
       const now = this.lookUp(request);
-      if (!now?.there) continue;
-      if (!request.startedAt) this.kept.started(request);
-      if (now.run === request.run && now.runId === request.runId) continue;
+      if (!now?.there || now.run === 'none' || (now.run === request.run && now.runId === request.runId)) continue;
       this.kept.stands(request, now);
-      if (card.status === 'open' && (now.run === 'over' || now.run === 'failed')) for (const id of this.toolsOf(card)) toRead.add(id);
+      if (now.run === 'works') continue;
+      for (const id of cards.filter(({ status }) => status === 'open').flatMap((card) => this.toolsOf(card))) toRead.add(id);
     }
+    this.follow();
     for (const id of toRead) void readAgain(id).catch((err) => console.warn('[requests] Could not read a tool again:', err));
   }
 
   /**
-   * To call in the step that brings the cards of due tasks in line, before anybody hears of it: an agent that is under way
-   * goes on with its tasks. When its card closed and another one has them, as on the next day, that one is its card now, so
-   * nobody finds it free and starts a second agent.
+   * An open card of due tasks that belongs to the agent of another card, such as that of yesterday, is one of its own from
+   * then on, so it still shows what the agent said once that is through. To call in the step that brings those cards in
+   * line, before anybody hears of it.
    */
   follow(): void {
-    const { store } = this.deps;
-    for (const request of [...this.kept.all().values()]) {
-      const card = store.getCardById(request.cardId);
-      if (card?.kind !== 'tracker_triage' || card.status === 'open' || card.status === 'snoozed' || !this.isUnderWay(request)) continue;
-      const its = (one: InboxCard) => idsOn(one).filter((id) => request.told.includes(id)).length;
-      const [next] = store.listCards('open').filter((one) => one.kind === 'tracker_triage' && its(one) && this.isFree(one.id)).sort((a, b) => its(b) - its(a));
-      if (next) this.kept.move(request, next.id);
+    const agentOf = this.agents();
+    for (const card of this.deps.store.listCards('open')) {
+      const request = card.kind === 'tracker_triage' && agentOf(card)?.request;
+      if (request && !request.cardIds.includes(card.id)) this.kept.join(request, card.id);
     }
   }
 

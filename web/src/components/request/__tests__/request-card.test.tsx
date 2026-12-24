@@ -194,15 +194,16 @@ describe('A card of due tasks', () => {
     expect(told('error')).toEqual([['Pick a project first', 'The agent starts in it. What you typed is kept.']]);
   });
 
-  it('offers no second try of words whose tasks have all left the card, only to change them', async () => {
-    answer = () => json({ error: 'The tasks on this card changed meanwhile.', dispatchFailedBeforeDelivery: true }, 409);
+  it('offers no second try of words that would be refused again, only to change them, also when a task of theirs is due again', async () => {
+    answer = () => json({ error: 'The tasks on this card changed meanwhile.', dispatchFailedBeforeDelivery: true, needsEdit: true }, 409);
     const page = await open(dueCard());
     await write(page, ORDER);
     await press(page);
     const offers = () => ['data-retry-message', 'data-edit-message'].map((what) => page.markup().includes(what));
-    expect(offers()).toEqual([true, true]);
-    await page.show(dueCard({ metadata: { trackerItemIds: ['linear:3'] } }));
-    expect(offers()).toEqual([false, true]);
+    for (const ids of [['linear:3'], ['linear:1', 'linear:3']]) {
+      await page.show(dueCard({ metadata: { trackerItemIds: ids } }));
+      expect(offers()).toEqual([false, true]);
+    }
     expect(words(page.markup())).toContain('Not sent The tasks on this card changed meanwhile.');
   });
 

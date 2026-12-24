@@ -2543,7 +2543,9 @@ export async function createApp(opts?: {
     const { message, start, tasks, clientRequestId: press = crypto.randomUUID() } = body;
     /** Whether nothing of this press went out before. Known once the tries before this one were looked up. */
     let isFirst = false;
-    const refuse = (error: string, code = 409) => reply.code(code).send({ error, dispatchFailedBeforeDelivery: true, ...(isFirst && { mayHaveArrived: false }) });
+    const refuse = (error: string, { code = 409, needsEdit }: { code?: number; needsEdit?: true } = {}) => reply.code(code).send({
+      error, dispatchFailedBeforeDelivery: true, ...(isFirst && { mayHaveArrived: false }), ...(needsEdit && { needsEdit }),
+    });
     const sent = (messageId: string) => ({
       ok: true, keptOpen: true, allResolved: false, askSuperseded: false, dispatchedMessage: message, messageId, snapshot: sync.emitSnapshot(),
     });
@@ -2563,54 +2565,57 @@ export async function createApp(opts?: {
 
     const words = [...(body.lane ? [`${body.lane} lane`] : []), message].join('\n\n');
     const same = cardRequests.kept.pressed(press, words);
-    if (same) return same.startedAt ? sent(same.messageId) : begin(same);
+    if (same?.startedAt) return sent(same.messageId);
+    if (same) {
+      if ((cardRequests.agentOf(card) ?? same).threadId === same.threadId) return begin(same);
+      // T3 may have them, and then the other agent would do again what they ask for.
+      unclearTries.add(req);
+      return refuse('Another agent works on this card by now. Edit your words to send them to that one.', { needsEdit: true });
+    }
     const ids = replyIds('reply', card.id, press, message, sentLane ?? '', ...body.attachments.map((att) => att.path));
     const attempt: Attempt = { kind: 'reply', cardId: card.id, clientRequestId: press, messageId: ids.messageId, looked: body.confirmNotDelivered };
     const earlier = await earlierTry(req, reply, attempt);
     if (earlier === 'answered') return reply;
     if (earlier && earlier.state !== 'absent') {
-      cardRequests.heard(card, tasks);
+      if (earlier.sent) cardRequests.heard(earlier.sent.threadId, card, tasks);
       return alreadySent(attempt, earlier.sent, message);
     }
     isFirst = !unclearTries.has(req);
     if (card.status !== 'open') return refuse('This card is no longer open');
     if (isMessageCard(card)) return refuse('Nothing was sent. This is somebody\'s message, and you answer it in Comms.');
 
-    const request = cardRequests.kept.of(card.id);
-    const whereabouts = request && cardRequests.whereabouts(request);
-    const environmentId = (whereabouts !== 'gone' && request?.environmentId) || start?.environmentId || request?.environmentId;
-    if (body.attachments.length && environmentId !== config.t3EnvironmentId) return refuse('Files stay on this computer. Send your words without them.');
+    const agent = cardRequests.agentOf(card);
+    // The next agent starts where the last one did, unless the page says otherwise.
+    const last = agent ?? cardRequests.lastOf(card);
+    const where = !agent && start ? start : last && { environmentId: last.environmentId, projectId: last.projectId, plan: last.plan ?? undefined };
+    if (body.attachments.length && where?.environmentId !== config.t3EnvironmentId) return refuse('Files stay on this computer. Send your words without them.', { needsEdit: true });
     const files = body.attachments.map((att) => resolveUploadedAttachmentPath(att.path, uploadsDir));
-    if (files.includes(null)) return refuse('Attachment path must be a valid uploaded file', 400);
+    if (files.includes(null)) return refuse('Attachment path must be a valid uploaded file', { code: 400, needsEdit: true });
     const all = [words, ...(files.length ? [`Attached files:\n${files.map((path) => `- ${path}`).join('\n')}`] : [])].join('\n\n');
 
-    if (request && whereabouts !== 'gone') {
-      if (!request.startedAt && whereabouts === 'unknown') {
-        return refuse(`${request.machine} has not said yet whether the words before these started an agent.`, 503);
-      }
+    if (agent) {
+      if (cardRequests.isUnclear(agent)) return refuse(`${agent.machine} has not said yet whether the words before these started an agent.`, { code: 503 });
       // What it asks has a card of its own here, and the page sends an answer to that one.
-      if (cardRequests.asksOf(request).length) return refuse('The agent asked something meanwhile. Look at it, then send again.');
-      const text = cardRequests.more(request, card, all, tasks);
-      const threadId = cardRequests.keyOf(request);
+      if (cardRequests.asksOf(agent).length) return refuse('The agent asked something meanwhile. Look at it, then send again.');
+      const text = cardRequests.more(agent, card, all, tasks);
+      const threadId = cardRequests.keyOf(agent);
       const done = await sendNamed(req, reply, { card: { ...card, threadId }, attempt, ids, earlier, words: text, openAsk: null },
-        () => environments.tell(request.environmentId, request.threadId, text, ids));
+        () => environments.tell(agent.environmentId, agent.threadId, text, ids));
       if (!done) return reply;
-      cardRequests.heard(card, tasks);
+      cardRequests.heard(threadId, card, tasks);
       store.recordAudit({ action: 't3_reply', targetType: 'card', targetId: card.id, summary: sentFrom.reply(card), detail: message.slice(0, 240) });
       sync.emitTimelineUpdated({ threadIds: [threadId], dbChanged: true, updatedAt: new Date().toISOString() });
       return sent(done.messageId);
     }
 
-    // The thread before is gone in T3. The next one starts where that one did, unless the page says otherwise.
-    const where = start ?? (request && { environmentId: request.environmentId, projectId: request.projectId, plan: request.plan ?? undefined });
-    if (!where) return refuse('No agent works on this card. Edit your words and send them again to start one.');
+    if (!where) return refuse('No agent works on this card. Edit your words and send them again to start one.', { needsEdit: true });
     try {
       store.assertWritable();
     } catch {
       throw new ClientRequestStorageError();
     }
     const next = cardRequests.begin(card, press, { words, all }, where, tasks);
-    return 'refused' in next ? refuse(next.refused) : begin(next);
+    return 'refused' in next ? refuse(next.refused, next) : begin(next);
   }
 
   app.post('/api/cards/:id/reply', { preSerialization: sayOutcome }, async (req, reply) => {

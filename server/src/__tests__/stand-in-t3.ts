@@ -229,9 +229,10 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     started: [] as Fields[],
     /**
      * What gets lost of the next message or start: T3's answer to it, or the command before T3 has it. The connection breaks with
-     * it. Or the reason: T3 made the thread, and says only that something failed.
+     * it. Or the reason: T3 made the thread, and says only that something failed. Or the words of a start as well: T3 made the
+     * thread and failed on its first message, which the same start brings later.
      */
-    loses: null as 'answer' | 'command' | 'reason' | null,
+    loses: null as 'answer' | 'command' | 'reason' | 'words' | null,
     /** The branches of its projects. The first is checked out. Without any there is no commit yet, and T3 checks no base then. */
     branches: ['main', 'spring-sale'],
     /** What a new thread starts with. A new T3 is set like this. */
@@ -760,12 +761,16 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
 
   /** The thread that each start made. T3 takes the ID of one once too, and names that thread again. With another thread's ID beside it, it refuses. */
   const started = new Map<string, string>();
-  function launch(command: Fields): object {
+  function launch(command: Fields, losesWords: boolean): object {
     const { commandId, projectId, threadId, title, modelSelection, runtimeMode, interactionMode, workspaceStrategy: place, initialMessage } = command;
     const refused = (message: string) => fail('OrchestrationV2ThreadLaunchError', { commandId, projectId, message });
     const made = (id: string, resumed: boolean) => success({ threadId: id, projection: read(id), resumed });
     const before = started.get(commandId);
-    if (before) return before === threadId ? made(before, true) : refused('Failed to launch thread');
+    if (before && before !== threadId) return refused('Failed to launch thread');
+    if (before) {
+      if (!threads.get(before)!.messages.length) write({ ...initialMessage, threadId });
+      return made(before, true);
+    }
     const project = projects.get(projectId);
     if (!project || threads.has(threadId)) return refused('Failed to launch thread');
     const { instanceId } = modelSelection;
@@ -787,7 +792,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     const id = threadId.slice(0, 8);
     hold({ id: threadId, title, projectId, providerInstanceId: modelSelection.instanceId, modelSelection, runtimeMode, interactionMode, status: 'idle',
       updatedAt: date, branch: own ? place.branch ?? `t3code/${id}` : null, worktreePath: own ? `/work/worktrees/${id}` : null });
-    write({ ...initialMessage, threadId });
+    if (losesWords) tell(SHELL, undefined, complete(SHELL, { kind: 'thread.updated', thread: threads.get(threadId)!.told }));
+    else write({ ...initialMessage, threadId });
     return made(threadId, false);
   }
 
@@ -896,8 +902,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       if (tag === COMMAND || tag === LAUNCH) {
         const { loses } = state;
         state.loses = null;
-        const answer = loses !== 'command' && (tag === LAUNCH ? launch(payload) : take(payload));
-        if (loses === 'reason') return exit(fail('OrchestrationV2ThreadLaunchError', { message: 'Failed to launch thread' }));
+        const answer = loses !== 'command' && (tag === LAUNCH ? launch(payload, loses === 'words') : take(payload));
+        if (loses === 'reason' || loses === 'words') return exit(fail('OrchestrationV2ThreadLaunchError', { message: 'Failed to launch thread' }));
         return answer && !loses ? exit(answer) : client.terminate();
       }
       const { threadId } = payload;

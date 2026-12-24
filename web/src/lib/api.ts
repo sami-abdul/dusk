@@ -350,7 +350,10 @@ export async function apiFetch<T>(url: string, init?: RequestInit, onPart?: () =
           uncertainConfirmation = err.uncertainConfirmation === true;
           if (err.retryable === false) retryable = false;
           if (typeof err.messageId === 'string' && err.messageId) messageId = err.messageId;
-          outcome = { repeat: err.repeat === true, mayHaveArrived: typeof err.mayHaveArrived === 'boolean' ? err.mayHaveArrived : undefined };
+          outcome = {
+            repeat: err.repeat === true, mayHaveArrived: typeof err.mayHaveArrived === 'boolean' ? err.mayHaveArrived : undefined,
+            ...(err.needsEdit === true && { needsEdit: true }),
+          };
           if (err.code === LATER_ACTIVITY_CODE) {
             laterActivity = readDraftLaterActivity(err.laterActivity) ?? undefined;
           }

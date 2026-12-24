@@ -1195,6 +1195,12 @@ export class Store {
     ).all(threadId) as { id: string }[]).map((row) => row.id);
   }
 
+  /** Whether a reply went out since then to a thread that goes by any of these IDs, as far as nobody heard that it did not. */
+  repliedSince(threadIds: readonly string[], since: string): boolean {
+    const last = this.db.prepare('SELECT MAX(created_at) AS at FROM dispatched_replies WHERE thread_id = ?');
+    return threadIds.some((id) => ((last.get(id) as { at: string | null }).at ?? '') >= since);
+  }
+
   /** Notes when T3 wrote one of them. */
   noteReplyWritten(messageId: string, writtenAt: string): void {
     this.db.prepare('UPDATE dispatched_replies SET written_at = ? WHERE message_id = ?').run(writtenAt, messageId);

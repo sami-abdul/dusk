@@ -35,8 +35,9 @@ function leftOn(card: InboxCard | undefined): string | undefined {
 
 function sayArrived(message: Outgoing, result: CardReplyResult | CardDecideResult): void {
   const { cards } = result.snapshot;
-  // Around midnight the tasks and their agent can be on the card of the next day by now.
-  const started = cards.find(({ request }) => request?.press === message.id);
+  // After midnight the tasks and their agent are on the card of the next day too, and the one that has closed still names them.
+  const its = cards.filter(({ request }) => request?.press === message.id);
+  const started = its.find(({ status }) => status === 'open') ?? its[0];
   if (started) {
     const { machine, project } = started.request!;
     cardToast.success('An agent works on it', { ...linkTo(message), cardId: started.id, description: `On ${machine}, in ${project}.` });
@@ -95,7 +96,7 @@ async function tryNext(cardId: string, alone: boolean): Promise<void> {
     result = await bring(message);
   } catch (err) {
     const status = err instanceof ApiError ? err.status : 0;
-    const { error, repeat, mayHaveArrived } = replyFailure(err);
+    const { error, repeat, mayHaveArrived, needsEdit } = replyFailure(err);
     const failed = change(id, (one) => ({
       ...one,
       since: undefined,
@@ -104,7 +105,7 @@ async function tryNext(cardId: string, alone: boolean): Promise<void> {
       mayHaveArrived: mayHaveArrived ?? one.mayHaveArrived ?? false,
       sentAnyway: one.sentAnyway && !mayHaveArrived,
       // Whoever is not let in is asked to sign in, and that says nothing of the message.
-      ...(status !== 401 && { reason: error, stopped: !repeat, later: err instanceof ApiError ? err.laterActivity : undefined }),
+      ...(status !== 401 && { reason: error, stopped: !repeat, needsEdit, later: err instanceof ApiError ? err.laterActivity : undefined }),
     }));
     if (failed?.stopped) sayStopped(failed, status);
     return;
