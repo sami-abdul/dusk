@@ -1,6 +1,6 @@
 import { sha256Hex } from '@dusk/shared/decisions';
 import {
-  APPROVAL_DECISIONS, isApprovalKind, type Approval, type ApprovalAnswer, type ApprovalChoice, type ApprovalDecision, type CardApproval,
+  APPROVAL_DECISIONS, approvalOf as shownApproval, isApprovalKind, type Approval, type ApprovalAnswer, type ApprovalChoice, type ApprovalDecision, type CardApproval,
 } from '@dusk/shared/t3-approvals';
 import { z } from 'zod';
 import { NOT_PENDING } from './asks.js';
@@ -96,7 +96,4 @@ export const changedWords = (before: Pick<KeptApproval, 'version'> | null | unde
   Boolean(before?.version && now?.version && before.version !== now.version);
 
 /** The approval that a card shows, or null for any other card. */
-export function approvalOf(card: { metadata: Record<string, unknown> }): KeptApproval | null {
-  const approval = card.metadata.t3Approval as KeptApproval | null | undefined;
-  return approval && isApprovalKind(approval.kind) ? approval : null;
-}
+export const approvalOf = (card: { metadata: Record<string, unknown> }) => shownApproval(card) as KeptApproval | null;

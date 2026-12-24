@@ -5,7 +5,6 @@ import { isHostAlert, onlyClosesByItself } from '@dusk/shared';
 import { hasDraft } from '@/components/decision/useDecisionDraft';
 import { Kbd } from '@/components/FluidLabel';
 import { answeredElsewhere, listsDecisions } from '@/components/inbox/card-actions';
-import { parseT3Approval } from '@/components/inbox/ApprovalRequestBanner';
 import { asksInT3 } from '@/components/inbox/T3Question';
 import { SectionLabel } from '@/components/SectionLabel';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
@@ -106,8 +105,8 @@ function offersOf(card: InboxCard): Offer[] {
   if (card.status !== 'open') return [];
   if (isHostAlert(card)) return onlyClosesByItself(card) ? [] : ['done'];
   if (!cardFace(card).agent || answeredElsewhere(card, hasDraft(card))) return ['done', 'rank'];
-  // A question of T3 itself is answered in its form, a sign-in in T3, and there is no reply box.
-  if (asksInT3(card) && !parseT3Approval(card.metadata)) return ['done', 'rank'];
+  // What T3 itself asks is answered in its form on the card, or in T3, and there is no reply box.
+  if (asksInT3(card)) return ['done', 'rank'];
   return ['done', 'rank', 'reply', 'compose', ...(listsDecisions(card) ? ['decide' as const] : [])];
 }
 

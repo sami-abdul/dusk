@@ -14,6 +14,11 @@ const REASONS: Record<string, string> = {
   declined_in_t3: 'declined in T3',
   connected_in_t3: 'connected in T3',
   not_connected_in_t3: 'T3 could not connect the machine',
+  allowed_in_dusk: 'allowed here',
+  allowed_in_t3: 'allowed in T3',
+  allowed_for_session_in_dusk: 'allowed here for the session',
+  allowed_for_session_in_t3: 'allowed in T3 for the session',
+  cancelled_in_t3: 'cancelled in T3',
   t3_request_withdrawn: 'T3 stopped asking before it got an answer',
   t3_request_completed: 'no longer asked in T3',
   t3_request_cancelled: 'the agent was stopped before it got an answer',
@@ -49,7 +54,8 @@ const REASONS: Record<string, string> = {
 const BY_ITSELF = /^(?:t3_request_|not_connected_in_t3$|superseded_in_t3$|behind_another_ask$|run_recovered$|archived_or_deleted$|settled_in_t3$|machine_removed$|superseded_duplicate$|capped_by_per_thread_limit$|non_user_thread_filtered$|no_operator_action_needed$)/;
 
 /** Whether T3 is done with what it asked for on a card, by the note that closed it. It takes no other answer then. */
-export const isOverInT3 = (note: string | null) => /^(?:t3_request_|(?:answered|saved|declined|connected|not_connected)_in_)/.test(note ?? '');
+export const isOverInT3 = (note: string | null) =>
+  /^(?:t3_request_|(?:answered|saved|declined|connected|not_connected|allowed|allowed_for_session|cancelled)_in_)/.test(note ?? '');
 
 /** What a closed card says it is: "Done" for what a person did or answered, "Closed" for what ended without them. */
 export const doneLabel = (note: string | null): 'Done' | 'Closed' => (note && BY_ITSELF.test(note) ? 'Closed' : 'Done');

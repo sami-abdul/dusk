@@ -15,10 +15,6 @@ import {
 } from '@/components/composer/ModelEffortPicker';
 import { planLogo } from '@/components/logos/marks';
 import {
-  ApprovalRequestBanner,
-  parseT3Approval,
-} from '@/components/inbox/ApprovalRequestBanner';
-import {
   computeRailBadges,
   computeViewBadges,
   getActionableHealthSummary,
@@ -386,10 +382,10 @@ describe('cardToast jump metadata builder and extractor', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 4. ComposerEdgeBanners, ApprovalRequestBanner & AutomationSettings helpers
+// 4. ComposerEdgeBanners & AutomationSettings helpers
 // ---------------------------------------------------------------------------
 
-describe('Edge banners, T3 runtime request banner, and Automation settings normalizer', () => {
+describe('Edge banners, and Automation settings normalizer', () => {
   it('normalizes active subscription status from either SubscriptionStatus or ProviderCatalogEntry', () => {
     expect(
       resolveActiveSubBannerState(
@@ -470,31 +466,5 @@ describe('Edge banners, T3 runtime request banner, and Automation settings norma
     expect(state.tasks.map((t) => t.id)).toEqual(['reconcile_cards', 'future_custom_sweeper']);
     expect(state.tasks.map((t) => t.label)).toEqual(['Clear old asks', 'Custom Sweeper']);
     expect(state.recentRuns.map((run) => run.taskLabel)).toEqual(['Clear old asks']);
-  });
-
-  it('keeps native T3 approval requests distinct from chat sends', () => {
-    // A question has its form in T3Question.tsx, and a sign-in its words in T3SignIn.tsx. Neither takes anything from this record.
-    for (const type of ['user_input_request', 'secret_request']) expect(parseT3Approval({ t3RuntimeRequest: { type, label: 'Which one?' } })).toBeNull();
-    const approvalReq = parseT3Approval({
-      t3RuntimeRequest: {
-        kind: 'approval_request',
-        title: 'Run database migration',
-        command: 'pnpm db:migrate',
-      },
-    });
-    expect(approvalReq?.kind).toBe('approval_request');
-    const html = renderToStaticMarkup(
-      createElement(
-        FluidProvider,
-        null,
-        createElement(ApprovalRequestBanner, {
-          request: approvalReq!,
-          threadLink: 'https://t3.example/thread/42',
-        })
-      )
-    );
-    expect(html).toContain('Open in T3 to approve or deny');
-    expect(html).toContain('Native T3 approval');
-    expect(html).not.toContain('>Deny<');
   });
 });

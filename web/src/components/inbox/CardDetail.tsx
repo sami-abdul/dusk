@@ -5,6 +5,7 @@ import { AgentWorkingRow } from '@/components/chat/AgentWorkingRow';
 import { ChatThread } from '@/components/chat/ChatThread';
 import { DraftEditor } from '@/components/chat/DraftEditor';
 import { clipLine, draftIdsOf, isCut, needsReplyContext, RUN_STOPPED, type DraftLaterActivity } from '@dusk/shared';
+import { approvalOf } from '@dusk/shared/t3-approvals';
 import { signInOf } from '@dusk/shared/t3-sign-ins';
 import { CardDrafts } from '@/components/comms/CardDrafts';
 import { isOperatorTurn } from '@/components/composer/reply-matching';
@@ -28,7 +29,7 @@ import { fieldIn, fieldKeeper, footIn, placeKeeper, whatIsAsked } from '@/compon
 import { hasMultipleDecisionAsksInPlay } from '@/components/decision/logic';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { InTheBrowser } from '@/components/inbox/InTheBrowser';
-import { ApprovalRequestBanner, parseT3Approval } from '@/components/inbox/ApprovalRequestBanner';
+import { T3Approval } from '@/components/inbox/T3Approval';
 import { AnswerInT3, asksInT3, questionOf, T3Question } from '@/components/inbox/T3Question';
 import { T3SignIn } from '@/components/inbox/T3SignIn';
 import { WaitsBelow, waitsBelow } from '@/components/inbox/WaitsBelow';
@@ -287,9 +288,9 @@ export function CardDetail({
   const inT3 = asksInT3(card);
   const waits = inT3 && (open || card.status === 'snoozed');
   const signIn = signInOf(card);
+  const approval = approvalOf(card);
   /** Whether what T3 asks has its form in the conversation. */
-  const hasForm = Boolean(question || signIn?.form);
-  const approval = useMemo(() => (card.metadata.environment ? null : parseT3Approval(card.metadata)), [card.metadata]);
+  const hasForm = Boolean(question || approval || signIn?.form);
   const snapshotActiveRun = useMemo(() => {
     if (!card.threadId) return null;
     return (
@@ -1204,6 +1205,8 @@ export function CardDetail({
                 <T3Question card={card} question={question} online={online} onSnapshot={onSnapshot} />
               ) : message.variant === 'ask' && signIn && (open || signIn.words) ? (
                 <T3SignIn card={card} signIn={signIn} online={online} onSnapshot={onSnapshot} />
+              ) : message.variant === 'ask' && approval ? (
+                <T3Approval card={card} asked={approval} online={online} onSnapshot={onSnapshot} />
               ) : undefined
             }
             renderFooter={(message) => {
@@ -1222,13 +1225,6 @@ export function CardDetail({
               const limit = failure && limitLine(failure, nowMs);
               if (limit) {
                 blocks.push(<p key="run-limit" data-run-limit className="mt-2 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">{limit}</p>);
-              }
-              if (approval) {
-                blocks.push(
-                  <div key="runtime-req" className="mt-3">
-                    <ApprovalRequestBanner request={approval} threadLink={card.threadLink} />
-                  </div>
-                );
               }
               if (linkedTrackers.length > 0) {
                 blocks.push(
@@ -1541,10 +1537,10 @@ export function CardDetail({
             </div>
           )}
           {tight ? !waits && showDecisions && <div ref={setSendSlot} className="shrink-0 empty:hidden" /> : decisionPanel}
-          {waits && !hasForm && !approval ? (
-            <AnswerInT3 why={source || signIn ? null : 'This question cannot be shown here.'} kept={signIn?.kept} machine={source?.environmentName} threadLink={card.threadLink} />
+          {waits && !hasForm ? (
+            <AnswerInT3 why={source || signIn ? null : 'This cannot be shown here.'} kept={signIn?.kept} machine={source?.environmentName} threadLink={card.threadLink} />
           ) : elsewhere ? open && !inT3 && <AnswerElsewhere source={elsewhere} />
-          : face.agent && (!waits || approval) && <div data-composer-dock className="shrink-0">
+          : face.agent && !waits && <div data-composer-dock className="shrink-0">
             <PromptComposer
               ref={composerRef}
               card={card}

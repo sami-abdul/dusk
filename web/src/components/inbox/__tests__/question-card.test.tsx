@@ -1,7 +1,7 @@
 import { act, type ComponentProps, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BRAND } from '@dusk/shared';
+import { BRAND, type T3Health } from '@dusk/shared';
 import { questionsMark, readQuestions, type CardQuestion } from '@dusk/shared/t3-asks';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import type { QuestionFormProps } from '@/components/inbox/QuestionForm';
@@ -90,8 +90,15 @@ const words = (html: string) => html.replace(/<style.*?<\/style>/gs, '').replace
 const bubble = (html: string) => html.split('data-chat-variant="ask"')[1]!.split('data-chat-variant=')[0]!;
 const dock = (html: string) => html.split('data-detail-dock')[1]!;
 /** The form of a card with what it may do now. */
-const form = (card: InboxCard, extra: { online?: boolean; onSnapshot?(snapshot: DashboardSnapshot): void } = {}) =>
-  (T3Question({ card, question: ASKED, online: true, onSnapshot() {}, ...extra }) as ReactElement<QuestionFormProps>).props;
+function form(card: InboxCard, { t3 = t3State(), ...extra }: { online?: boolean; t3?: T3Health; onSnapshot?(snapshot: DashboardSnapshot): void } = {}): QuestionFormProps {
+  let shown!: QuestionFormProps;
+  function Look() {
+    shown = (T3Question({ card, question: ASKED, online: true, onSnapshot() {}, ...extra }) as ReactElement<QuestionFormProps>).props;
+    return null;
+  }
+  renderToStaticMarkup(<T3State.Provider value={t3}><Look /></T3State.Provider>);
+  return shown;
+}
 
 describe.each(['link', 'reader'] as const)('the card of a question that T3 waits on, by the %s', (where) => {
   it('has the form where the question stands, by itself, and no other way to answer', async () => {
@@ -124,7 +131,7 @@ describe.each(['link', 'reader'] as const)('the card of a question that T3 waits
   it('leads to T3 when the question cannot be shown, and takes no message for it', async () => {
     const html = await page(askCard(where, { summary: 'The agent asks something in T3', body: 'The agent asks something in T3' }, { question: null }));
     expect(words(bubble(html))).toContain('The agent asks something in T3');
-    expect(words(dock(html))).toContain(`${where === 'link' ? 'Answer this one' : 'This question cannot be shown here. Answer it'} in T3. Open in T3`);
+    expect(words(dock(html))).toContain(`${where === 'link' ? 'Answer this one' : 'This cannot be shown here. Answer it'} in T3. Open in T3`);
     expect(dock(html)).toMatch(/data-answer-in-t3.*href="https:\/\/app\.t3\.codes\/threads\/studio\/colours"/s);
     expect(html).not.toMatch(/data-prompt-composer|data-decision-panel|<textarea|data-send-answers/);
   });
@@ -214,5 +221,11 @@ describe('an answer from the card', () => {
       expect(line(form(askCard(where), { online: false }))).toBe(`${BRAND.name} cannot be reached right now. What you choose is kept, and you can send it once it is back.`);
       expect(form(askCard(where)).blocked).toBeNull();
     }
+    // T3 on this computer, for a card that its own history reader filed. One that is in no connection may run all the same.
+    const closed = t3State();
+    closed.machines[0]!.state = 'history';
+    expect(line(form(askCard('reader'), { t3: closed }))).toBe('T3 cannot be reached right now. What you choose is kept, and you can send it once it is back.');
+    expect(form(askCard('link'), { t3: closed }).blocked).toBeNull();
+    expect(form(askCard('reader'), { t3: { ...closed, machines: closed.machines.slice(1) } }).blocked).toBeNull();
   });
 });

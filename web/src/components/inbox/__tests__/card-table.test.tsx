@@ -32,11 +32,15 @@ const alert = (patch: Partial<InboxCard>) => without({ kind: 'connector_alert', 
 const REQUEST = { requestId: 'request-1', type: 'user_input_request' };
 const QUESTIONS = readQuestions([{ id: 'shelf', question: 'Which shelf goes first?', options: [{ label: 'The upper one', description: '' }] }])!;
 const ASKED = { requestId: 'request-1', mark: questionsMark('request-1', QUESTIONS), questions: QUESTIONS };
+const APPROVAL = { ...REQUEST, type: 'approval_request' };
+const KEY = { id: 'key-1', kind: 'secret', label: 'The key of the shop', words: { reason: 'To put the new page online.', url: null, code: null, isWhole: true,
+  fields: [{ name: null, label: 'The key of the shop', isHidden: true, isOptional: false, placeholder: null }] }, form: { mark: 'a'.repeat(64), isReadable: false } };
 const PULL = 'https://github.com/northwind/shop/pull/7';
 
 /**
  * Every kind of card: the word for it, and all of these that it has to offer: a list of its `questions`, the `form` that T3 asks
- * with, a reply `box`, a `tip` to connect a tool that it names, and the button to where it is answered instead.
+ * with, the `approval` or the `sign-in` that T3 waits for, a reply `box`, a `tip` to connect a tool that it names, and the button
+ * to where it is answered instead.
  */
 const TABLE: [string, InboxCard, kind: string, offers: string[]][] = [
   ['an agent that asks', card(), 'Question', ['questions', 'box', 'tip']],
@@ -44,7 +48,9 @@ const TABLE: [string, InboxCard, kind: string, offers: string[]][] = [
   ['a sign-in that an agent waits for', card({ kind: 'auth_grant', items: [item('Sign in to the registry')] }), 'Sign-in or access', ['questions', 'box', 'tip']],
   ['a question in a form of T3', card({ metadata: { t3RuntimeRequest: REQUEST, t3Question: ASKED } }), 'Question', ['form', 'tip']],
   ['a question that only T3 can show', card({ metadata: { t3RuntimeRequest: REQUEST } }), 'Question', ['tip', 'Open in T3']],
-  ['a command that needs a yes', card({ kind: 'auth_grant', metadata: { t3RuntimeRequest: { ...REQUEST, type: 'approval_request', command: 'npm test' } } }), 'Approval', ['box', 'tip', 'Open in T3 to approve or deny']],
+  ['a command that needs a yes', card({ kind: 'auth_grant', metadata: { t3RuntimeRequest: APPROVAL, t3Approval: { requestId: 'request-1', kind: 'command', version: 'version-1' } } }), 'Approval', ['approval', 'tip']],
+  ['an approval that only T3 can show', card({ kind: 'auth_grant', metadata: { t3RuntimeRequest: APPROVAL } }), 'Approval', ['tip', 'Open in T3']],
+  ['a key that T3 asks for', card({ kind: 'auth_grant', metadata: { t3RuntimeRequest: { requestId: 'key-1', type: 'secret_request' }, t3SignIn: KEY } }), 'Sign-in or access', ['sign-in', 'tip']],
   ['a pull request to merge', card({ kind: 'pr_review', summary: 'Merge pull request 7?', items: [item('Merge pull request 7?')] }), 'Pull request', ['questions', 'box']],
   ['a deploy that names no pull request', card({ kind: 'pr_review', summary: 'Deploy the shop?', items: [item('Deploy the shop?')] }), 'Question', ['questions', 'box']],
   ['a run that failed', card({ kind: 'failed_run', items: [] }), 'Failed run', ['box', 'tip']],
@@ -100,6 +106,8 @@ describe('what a card is and what it has to offer', () => {
       expect([
         ...(html.includes('data-decision-panel') ? ['questions'] : []),
         ...(html.includes('data-question-form') ? ['form'] : []),
+        ...(html.includes('data-approval=') ? ['approval'] : []),
+        ...(html.includes('data-sign-in-form') ? ['sign-in'] : []),
         ...(html.includes('data-prompt-composer') ? ['box'] : []),
         ...(html.includes('data-connector-nudge=') ? ['tip'] : []),
         ...there,

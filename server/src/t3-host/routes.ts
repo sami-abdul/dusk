@@ -1373,7 +1373,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const { environmentId, threadId, adapter } = askerOf(card);
       if (environmentId === config.t3EnvironmentId && adapter?.status !== 'online' && itemId !== null && t3HistoryAvailable(config)) {
         const { isOver, approval } = await readT3Approval(config, threadId, requestId, itemId);
-        return { approval, kept: isOver ? 'over' : 'not_connected', tried: null };
+        return { approval, kept: isOver ? 'over' : !adapter?.paired ? 'not_connected' : adapter.canReply ? 'away' : 'read_only', tried: null };
       }
       return overLink(card, async ({ adapter: machine, news }) => {
         const now = await machine.request(threadId, requestId, itemId);
@@ -1382,7 +1382,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         if (now && isOver && card.status !== 'done') news({ type: 'runtime-request.updated', threadId, request: now });
         const tried = now && deps.store.answers.get<ApprovalAnswer>(card.threadId!, requestId);
         return {
-          approval: now?.approval ?? null, kept: isOver ? 'over' : machine.canReply ? null : 'read_only',
+          approval: now?.approval ?? null,
+          kept: isOver ? 'over' : !machine.canReply ? 'read_only' : now.responseCapability?.type === 'not_resumable' ? 'gone' : null,
           tried: tried && tried.mark === versionOf(now) ? tried.drafts : null,
         };
       }, 'read from');

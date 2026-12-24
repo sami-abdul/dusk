@@ -29,7 +29,7 @@ export function partThatSays<T extends { textContent: string | null }>(parts: re
  */
 export function whatIsAsked(ask: Element, answers: HTMLElement | null, words: string): Element | null {
   if (answers && answers.offsetHeight > 0) return answers;
-  return ask.querySelector('[data-question-form], [data-sign-in], [data-runtime-request], [data-tracker-triage]')
+  return ask.querySelector('[data-question-form], [data-sign-in], [data-approval], [data-tracker-triage]')
     ?? partThatSays([...ask.querySelectorAll(BLOCKS)], words);
 }
 

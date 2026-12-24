@@ -80,8 +80,11 @@ export interface Approval {
 export interface ApprovalNow {
   /** Null when T3 does not have all of it, or Dusk cannot show all of it. */
   approval: Approval | null;
-  /** Why it cannot be answered here, or null. `over`: T3 no longer waits for an answer. */
-  kept: 'over' | 'read_only' | 'not_connected' | null;
+  /**
+   * Why it cannot be answered here, or null. `over`: T3 no longer waits for an answer. `gone`: the session of the agent has
+   * ended, so T3 takes none. `away`: T3 on this computer does not answer just now, and its history said the words.
+   */
+  kept: 'over' | 'gone' | 'read_only' | 'not_connected' | 'away' | null;
   /** What a person said to these very words, when that set out and nobody knows whether it arrived. Only this can be sent again. */
   tried: ApprovalAnswer | null;
 }
@@ -94,4 +97,10 @@ export interface CardApproval {
   version: string | null;
   /** Whether an answer set out and nobody knows if it arrived. A page reads which one it was together with the words. */
   isUnsure?: true;
+}
+
+/** The approval that a card shows, or null for any other card. */
+export function approvalOf(card: { metadata: Record<string, unknown> }): CardApproval | null {
+  const approval = card.metadata.t3Approval as CardApproval | null | undefined;
+  return approval && isApprovalKind(approval.kind) ? approval : null;
 }

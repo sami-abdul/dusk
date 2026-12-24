@@ -1,5 +1,6 @@
 import { isHostAlert } from '@dusk/shared';
 import { plainWords } from '@dusk/shared/markdown';
+import { approvalOf } from '@dusk/shared/t3-approvals';
 import type { InboxCard } from '@/lib/types';
 import type { Tone } from '@/components/ToneBadge';
 import { getRemainingDecisionItems, type UrgencyLevel } from '@/lib/urgency';
@@ -39,7 +40,7 @@ export function cardFace(
   const asked = [card.summary, ...card.items.map(({ ask }) => ask)].join('\n');
   return {
     kind: isHostAlert(card) ? KIND_WORDS.connector_alert
-      : request?.type === 'approval_request' ? 'Approval'
+      : approvalOf(card) || request?.type === 'approval_request' ? 'Approval'
         // Its kind also covers merges and deploys that name no pull request.
         : card.kind === 'pr_review' && !PULL_REQUEST.test(asked) ? KIND_WORDS.decision
           : service ?? KIND_WORDS[card.kind],

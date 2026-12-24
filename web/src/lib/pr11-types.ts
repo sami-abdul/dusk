@@ -61,22 +61,7 @@ export interface ModelEffortSelection {
 }
 
 // ---------------------------------------------------------------------------
-// 2. An approval that T3 waits for (card.metadata.t3RuntimeRequest)
-// ---------------------------------------------------------------------------
-
-export interface T3ApprovalRequest {
-  kind: 'approval_request';
-  id?: string;
-  requestId?: string;
-  title: string;
-  reason?: string | null;
-  command?: string | null;
-  detail?: string | null;
-  t3Url?: string | null;
-}
-
-// ---------------------------------------------------------------------------
-// 3. Unified Automation & Cleanup Settings
+// 2. Unified Automation & Cleanup Settings
 // ---------------------------------------------------------------------------
 
 export type AutomationIntervalMinutes = 0 | 2 | 5 | 10 | 15 | 30 | 60;
@@ -110,7 +95,7 @@ export interface AutomationRunResult {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Shared Active Subscription Helper Type (for ComposerEdgeBanners)
+// 3. Shared Active Subscription Helper Type (for ComposerEdgeBanners)
 // ---------------------------------------------------------------------------
 
 export type ActiveSubscriptionLike =
