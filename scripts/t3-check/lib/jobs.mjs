@@ -15,10 +15,10 @@ const SETUPS = {
 };
 export const setups = Object.keys(SETUPS);
 /** Each of these has a rig of its own, so the answer comes when the longest one is done. */
-const WORK = ['connect,contract', 'restarts', 'stay', 'update'];
+const WORK = ['connect,open,contract,workstreams', 'restarts', 'stay', 'update'];
 
 export const JOBS = setups.flatMap((setup) => WORK.map((parts) => (
-  { name: `${setup}, ${parts.replace(',', ' and ')}`, args: [parts, ...SETUPS[setup]].join(' ') })));
+  { name: `${setup}, ${new Intl.ListFormat('en-GB').format(parts.split(','))}`, args: [parts, ...SETUPS[setup]].join(' ') })));
 /** The setup of a job, by its name. The other jobs of a run have none. */
 export const setupOf = (job) => /^(.+?), /.exec(job)?.[1];
 

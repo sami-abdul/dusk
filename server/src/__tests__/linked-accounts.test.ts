@@ -185,7 +185,7 @@ describe('linked-account readers', () => {
     const limited = fakeHttp(() => ({ status: 403, body: { message: 'API rate limit exceeded for user ID 1.' } }));
     const res = await readGitHub(cred('github'), { http: limited.http, ghApi: noGh });
     expect(res.authFailed).toBeFalsy();
-    expect(res.error).toMatch(/rate limited/);
+    expect(res).toMatchObject({ error: 'asks to be read less often for a while', waitMs: 60_000 });
     const tooMany = fakeHttp(() => ({ status: 429, body: null }));
     expect((await readGitHub(cred('github'), { http: tooMany.http, ghApi: noGh })).authFailed).toBeFalsy();
   });
@@ -403,6 +403,17 @@ describe('credentials from the connector store', () => {
       ['plane', 'api_key'],
     ]);
     expect(list[1].settings).toEqual({ workspace: 'team' });
+  });
+
+  it('tells two accounts apart by the ID or the name the service gives, and knows when it gives neither', () => {
+    const tokenStore = new EncryptedTokenStore({ vaultDir: null, masterKey: crypto.randomBytes(32) });
+    const connectorStore = new ConnectorStore(':memory:');
+    tokenStore.setToken(token('github'));
+    // Two people can have this name at GitLab.
+    tokenStore.setToken(token('gitlab', { authMode: 'remote_oauth', accountLabel: 'Dana Reyes', signIn: { accountId: '7' } as StoredOAuthToken['signIn'] }));
+    tokenStore.setToken(token('outlook-zoho', { accountLabel: 'Outlook OAuth' }));
+    const accounts = new Map(connectorCredentialSource({ connectorStore, tokenStore }).list().map((c) => [c.connectorId, c.account]));
+    expect(accounts).toEqual(new Map([['github', 'me@github'], ['gitlab', '7'], ['outlook-zoho', null]]));
   });
 });
 
@@ -642,11 +653,13 @@ describe('new installs with no settings files', () => {
 
     it('asks nothing of the person while Plane only fails to say whose key it is', async () => {
       const unreachable = () => { throw new TypeError('fetch failed'); };
-      for (const owner of [() => new Response('', { status: 500 }), () => new Response('', { status: 429 }), unreachable]) {
+      for (const owner of [() => new Response('', { status: 500 }), unreachable]) {
         const result = await read({ operatorNames: [] }, { owner });
         expect(result.error).toMatch(/^Plane users\/me unavailable/);
         expect([result.why, result.repair]).toEqual([undefined, undefined]);
       }
+      const limited = await read({ operatorNames: [] }, { owner: () => new Response('', { status: 429, headers: { 'retry-after': '600' } }) });
+      expect([limited.why, limited.repair]).toEqual([`Plane asks to be read less often for a while. ${BRAND.name} tries again by itself.`, undefined]);
     });
   });
 
@@ -693,10 +706,10 @@ describe('new installs with no settings files', () => {
     expect((await none.get()).configured).toEqual([]);
   });
 
-  it('a signed-out GitHub CLI reads as a refused sign-in, not a server error', async () => {
+  it('a signed-out GitHub CLI reads as a refused sign-in, and one that got no answer as none', async () => {
     const { parseGhApiOutput } = await import('../adapters/gh-api.js');
-    expect(parseGhApiOutput('', 'To get started with GitHub CLI, please run:  gh auth login', 4).status).toBe(401);
-    expect(parseGhApiOutput('', 'connection reset', 1).status).toBe(500);
+    expect(parseGhApiOutput('', 'To get started with GitHub CLI, please run:  gh auth login', 4)?.status).toBe(401);
+    expect(parseGhApiOutput('', 'error connecting to api.github.com', 1)).toBeNull();
     expect(parseGhApiOutput('HTTP/2.0 200 OK\r\n\r\n{"items":[]}', '', 0)).toEqual({ status: 200, body: { items: [] } });
     const ghApi: GhApi = async () => ({ status: 401, body: null });
     const res = await readGitHub(cred('github', { via: 'gh_cli', token: null }), { http: fakeHttp(() => ({ status: 500, body: null })).http, ghApi });
@@ -1190,14 +1203,14 @@ describe('follow-ups from the account-swap review', () => {
     const store = new Store(path.join(root, 'inbox.sqlite'));
     const mk = (site: string) => linkedItemCard(
       { connectorId: 'jira', externalId: `${site}/T-1`, reason: 'Due', title: 'T-1', where: null, url: `https://${site}/browse/T-1`, from: null, updatedAt: null },
-      'workspace-a', new Date().toISOString());
+      'workspace-a', new Date().toISOString(), 'dana');
     const a = mk('a.test');
     const b = mk('b.test');
     const first = store.upsertCard(a).card;
     store.updateCardStatus(first.id, 'done');
     store.upsertCard(b);
     // A full read of site B says nothing about site A's items.
-    store.resolveStaleLinkedItems(new Set([b.fingerprint]), new Set(['jira']), new Map([['jira', 'b.test/']]));
+    store.resolveStaleLinkedItems(new Set([b.fingerprint]), new Set(['jira']), new Map([['jira', { scope: 'b.test/', account: 'dana' }]]));
     expect(store.upsertCard(a).card.status).toBe('done');
   });
 
@@ -1206,10 +1219,10 @@ describe('follow-ups from the account-swap review', () => {
     const store = new Store(path.join(root, 'inbox.sqlite'));
     const card = linkedItemCard(
       { connectorId: 'gitlab', externalId: 'git.example.test/sub/todo-1', reason: 'To do', title: 't', where: null, url: 'https://git.example.test/sub/x', from: null, updatedAt: null },
-      'workspace-a', new Date().toISOString());
+      'workspace-a', new Date().toISOString(), 'dana');
     const stored = store.upsertCard(card).card;
     store.updateCardStatus(stored.id, 'done');
-    store.resolveStaleLinkedItems(new Set(), new Set(['gitlab']), new Map([['gitlab', 'git.example.test/']]));
+    store.resolveStaleLinkedItems(new Set(), new Set(['gitlab']), new Map([['gitlab', { scope: 'git.example.test/', account: 'dana' }]]));
     expect(store.upsertCard(card).card.status).toBe('done');
   });
 

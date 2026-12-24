@@ -106,8 +106,13 @@ function statusOf({ tasks, pullRequests }: FoundWorkstream['counts'], waits: rea
   return parts.length ? sentence([`${listed(parts)} ${tasks + pullRequests === 1 ? 'is' : 'are'} open`]) : null;
 }
 
+/** What a line of Markdown says: a link by its label, and none of the marks around the words. */
+const wordsOf = (line: string) => line
+  .replace(/\[([^[\]]+)\]\((?:[^)\s\]]|\](?!\())+\)/gu, '$1')
+  .replace(/^(?:#+|[-*>])\s+|\*\*|`/gu, '')
+  .replace(/(?<![\p{L}\p{N}*])\*(\S(?:[^*]*\S)?)\*(?![\p{L}\p{N}*])/gu, '$1');
 const cut = (text: string) => {
-  const [line] = text.trim().split('\n');
+  const line = wordsOf(text.trim().split('\n')[0]);
   return line.length > STEP_CHARS ? `${line.slice(0, STEP_CHARS).replace(/\s+\S*$/u, '')}…` : line;
 };
 

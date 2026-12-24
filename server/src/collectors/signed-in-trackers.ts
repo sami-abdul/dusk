@@ -80,6 +80,7 @@ export function signedInTracker(signIn: SignIn, tracker: Tracker, generation: nu
           repair,
           error: error.problem === 'signed_out' ? `${NAMES[tracker]} HTTP 401` : `${NAMES[tracker]} ${readProblemWords(tracker, error)}`,
           why: failedReadWords(tracker, error),
+          waitMs: error.waitMs,
         };
       }
       const today = getTodayPkt();

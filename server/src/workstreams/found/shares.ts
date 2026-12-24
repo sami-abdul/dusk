@@ -14,9 +14,13 @@ export interface PlaceShare {
   main?: true;
   /** Of a repository: the starts of the branches that are this one's, as in `boiler-shop/fix-the-cart`. */
   starts?: string[];
+  /** The person said that it belongs here, and that goes before all that a title or a thread says. */
+  given?: true;
 }
 
 interface Holder {
+  /** What it is a part of, when it is not all of a workstream. */
+  laid?: object;
   group?: string | null;
   threads: Iterable<string>;
   places: Iterable<PlaceShare>;
@@ -41,6 +45,15 @@ const push = <K, V>(all: Map<K, V[]>, key: K, one: V) => {
   else all.set(key, [one]);
 };
 
+/** How surely a part of a project picks a task: by the name before the colon of its title, or by one in it. The longer name is the surer one. */
+const pickBy = ({ by }: WorkPlacePart, words: readonly string[], key: string, task: Task) => (task.area !== '' && task.area === key ? 1_000 : by === 'name' && says(task.words, words) ? key.length : 0);
+/** Whether a place, or the part of it, has this task of its. */
+export function picks({ part, tasks }: PlaceShare, task: Task): boolean {
+  if (!part || part.by === 'chosen') return !part || tasks?.includes(task.id) === true;
+  const words = keyWords(part.text);
+  return pickBy(part, words, words.join(' '), task) > 0;
+}
+
 /** Who lives where, with what is needed to ask about each task. */
 function residents<H extends Holder>(work: Work, holders: readonly H[]) {
   const at = new Map<string, { holder: H; place: PlaceShare; words: readonly string[] | null; key: string; picked: ReadonlySet<string> }[]>();
@@ -55,8 +68,8 @@ function residents<H extends Holder>(work: Work, holders: readonly H[]) {
 }
 
 /**
- * Who works on each task, of those that live in its project. A title that names one of them decides first, then a
- * thread or a person that picked the task, then whoever has the whole project. Nobody is guessed.
+ * Who works on each task, of those that live in its project. What the person picked themself decides first, then a title
+ * that names one of them, then a thread that picked the task, then whoever has the whole project. Nobody is guessed.
  */
 export function* holdTasks<H extends Holder>(work: Work, holders: readonly H[], at = residents(work, holders)): Slices<Map<string, H[]>> {
   const held = new Map<string, H[]>();
@@ -66,13 +79,15 @@ export function* holdTasks<H extends Holder>(work: Work, holders: readonly H[], 
     let sure = 0;
     for (const { holder, place, words, key } of here) {
       if (!words) continue;
-      const how = task.area !== '' && task.area === key ? 1_000 : place.part!.by === 'name' && says(task.words, words) ? key.length : 0;
+      const how = pickBy(place.part!, words, key, task);
       if (how > sure) [named, sure] = [[holder], how];
       else if (how && how === sure) named.push(holder);
     }
-    const picking = named.length ? [] : here.filter(({ picked }) => picked.has(task.id));
+    const picking = here.filter(({ picked }) => picked.has(task.id));
+    const given = picking.filter(({ place }) => place.given);
+    const others = picking.length ? picking : here.filter(({ place }) => !place.part);
     // One can live in two parts of a project, and has a task once.
-    held.set(task.id, [...new Set(named.length ? named : (picking.length ? picking : here.filter(({ place }) => !place.part)).map(({ holder }) => holder))]);
+    held.set(task.id, [...new Set(named.length && !given.length ? named : (given.length ? given : others).map(({ holder }) => holder))]);
   });
   return held;
 }
@@ -104,9 +119,9 @@ export function* sharing<H extends Holder, G>(work: Work, holders: readonly H[],
   yield* each(work.pulls.values(), (pull) => {
     const here = at.get(pull.place) ?? [];
     // Several can share a repository. What it is about decides, then who opened it, and the repository only when it is one's own.
-    const main = here.filter(({ place }) => place.main);
-    const [first = main.length === 1 ? [main[0].holder] : []] = [
-      [...pull.tasks].flatMap((id) => byTask.get(id) ?? []), here.filter(({ place }) => pull.start && place.starts?.includes(pull.start)).map(({ holder }) => holder),
+    const main = here.filter(({ place }) => place.main).map(({ holder }) => holder);
+    const [first = new Set(main.map((holder) => holder.laid ?? holder)).size === 1 ? main : []] = [
+      here.filter(({ place }) => place.given).map(({ holder }) => holder), [...pull.tasks].flatMap((id) => byTask.get(id) ?? []), here.filter(({ place }) => pull.start && place.starts?.includes(pull.start)).map(({ holder }) => holder),
       [...pull.threads].flatMap((ref) => byThread.get(ref) ?? []),
     ].map((all) => all.filter(({ group }) => mayHold(work, group, pull.place))).filter(({ length }) => length);
     put('pulls', pull, [...new Set(first)], pull.place);

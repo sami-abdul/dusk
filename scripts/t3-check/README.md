@@ -29,10 +29,12 @@ watches for ten minutes instead of four.
 | Part | What it does |
 |---|---|
 | `connect` | Setup ends, and Dusk finds T3 and pairs by itself. The linked machine connects over each route alone, without the one it would take first, and when the one in use is cut. |
+| `open` | "Open in T3" on a card of each machine is pressed in a browser without T3's app, and has to show that thread on T3's own page. While T3 is closed, the button has to be gone. |
 | `restarts` | Dusk and both T3 servers restart alone and in all six orders. The linked machine goes away and comes back with an ask that was made meanwhile. Every ask alerts once. |
 | `stay` | Dusk is looked at twice a second. Answers are typed on its page and have to arrive once, in the right thread, also long after the agent asked. Runs fail, cards are snoozed, projects are added, and nothing else may change. |
 | `update` | An older Dusk that alerted for its asks is updated to the commit. Threads and cards stay, a card that was done or snoozed stays away, and nothing alerts again. |
 | `contract` | Both T3 servers are asked for all that Dusk relies on in T3's own interface: who may do what, what is refused and in which words, and what comes in which order. The list is `server/src/__tests__/t3-contract.ts` of the commit. |
+| `workstreams` | The person's work is found on both machines, and a repository that both have is one workstream. One of the linked machine is dismissed as out of date. It stays away while an agent works there, after a restart and while that machine is gone, and comes back with its name when the person writes in its thread there. |
 
 Each part is one file in `parts/`: a list of points, each with a title, what to do and what must be
 true. A point that fails stops no other. `lib/jobs.mjs` says which parts share a rig. `lib/scene.mjs` knows what Dusk has to show of every thread, and
@@ -46,7 +48,7 @@ export T3_RIG_PROGRAM=~/.t3/runtime/versions     # or: node scripts/t3-rig/rig.m
 pnpm build && node scripts/t3-check/check.mjs
 ```
 
-It needs what [the rig](../t3-rig/README.md) needs, and Chrome or Chromium for `stay`. Without a T3
+It needs what [the rig](../t3-rig/README.md) needs, and Chrome or Chromium for `open` and `stay`. Without a T3
 program it says so in one line and passes. `node scripts/t3-check/check.mjs restarts --keep` does one part
 and leaves the rig up, so you can look at it. It goes down when nobody used it for 20 minutes. The part
 `update` has to be the first one named, as it begins with an older version.

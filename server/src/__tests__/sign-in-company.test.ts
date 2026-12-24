@@ -2,7 +2,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { gitlabTodos } from '../connectors/sign-in/gitlab.js';
-import { callService, LIST_ANSWER, retryAfterMs, ServiceError, SMALL_ANSWER, type CallLimits } from '../connectors/sign-in/http.js';
+import { askedWaitMs, callService, LIST_ANSWER, ServiceError, SMALL_ANSWER, type CallLimits } from '../connectors/sign-in/http.js';
 import { findIssuer, metadataUrl, registerApp, type OAuthDeps } from '../connectors/sign-in/oauth.js';
 import { isReadingCall, itemLink, serviceAddress, SIGN_IN_SERVICE_IDS, SIGN_IN_SERVICES } from '../connectors/sign-in/services.js';
 import { cleanDay, cleanId, cleanMoment, cleanText } from '../connectors/sign-in/text.js';
@@ -121,9 +121,32 @@ describe('every answer has an end', () => {
     expect(String(error)).toBe('ServiceError: The service call ended with: unexpected');
   });
 
+  const nowMs = Date.parse('2026-12-23T10:00:00Z');
+  const asked = (headers: Record<string, string>) => askedWaitMs(new Headers(headers), nowMs);
+
   it('waits as long as the service asks, an hour at most', () => {
-    const at = (value: string) => retryAfterMs(new Headers({ 'retry-after': value }), Date.parse('2026-12-23T10:00:00Z'));
+    const at = (value: string) => asked({ 'retry-after': value });
     expect([at('30'), at('Wed, 23 Dec 2026 10:02:00 GMT'), at('999999'), at('soon'), at('-5'), at('Wed, 23 Dec 2026 09:00:00 GMT')]).toEqual([30_000, 120_000, 3_600_000, null, null, null]);
+  });
+
+  it.each([
+    ['GitHub and Plane', { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': `${nowMs / 1000 + 120}` }],
+    ['Jira', { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '2026-12-23T10:02:00Z' }],
+    ['GitLab', { 'RateLimit-Remaining': '0', 'RateLimit-Reset': `${nowMs / 1000 + 120}`, 'RateLimit-ResetTime': 'Wed, 23 Dec 2026 10:02:00 GMT' }],
+    ['Linear', { 'X-RateLimit-Requests-Remaining': '0', 'X-RateLimit-Requests-Reset': `${nowMs + 120_000}`, 'X-RateLimit-Complexity-Remaining': '90', 'X-RateLimit-Complexity-Reset': `${nowMs + 900_000}` }],
+  ])('waits until the limit that is used up starts again, as %s says it', (_, headers) => {
+    expect(asked(headers)).toBe(120_000);
+    expect(asked({ ...headers, 'Retry-After': '7' })).toBe(7_000);
+  });
+
+  it('waits for the last of two limits that are used up, and for none that is not', () => {
+    const limits = (requests: string, points: string) => asked({
+      'X-RateLimit-Requests-Remaining': requests, 'X-RateLimit-Requests-Reset': `${nowMs + 60_000}`,
+      'X-RateLimit-Complexity-Remaining': points, 'X-RateLimit-Complexity-Reset': `${nowMs + 90_000}`,
+    });
+    expect([limits('0', '0'), limits('0', '5'), limits('5', '5')]).toEqual([90_000, 60_000, null]);
+    expect(asked({ 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': `${nowMs / 1000 - 5}` })).toBeNull();
+    expect(asked({ 'X-RateLimit-Reset': `${nowMs / 1000 + 120}` })).toBeNull();
   });
 });
 

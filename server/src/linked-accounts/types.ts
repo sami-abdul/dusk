@@ -16,6 +16,7 @@ export interface LinkedCredential {
   token: string | null;
   /** Non-secret settings stored beside a pasted key, such as a Jira site or a GitLab address. */
   settings: Record<string, string>;
+  /** Tells this account from others of the same service, by its ID or name there. Null when the service gave neither. */
   account: string | null;
   /**
    * The connector's generation when the credential was listed. Each connect and disconnect starts a
@@ -42,6 +43,7 @@ export interface LinkedHttpRequest {
 }
 
 export interface LinkedHttpResponse {
+  /** How long the service asks to wait, when it does. */
   retryAfterMs?: number;
   /** How long the whole list is, when the service says so beside one page of it. */
   total?: number;
@@ -54,7 +56,7 @@ export type LinkedHttp = (req: LinkedHttpRequest) => Promise<LinkedHttpResponse>
 
 /**
  * Runs `gh api <path>` with the GitHub CLI's own sign-in until `signal` stops it, with `query` for the path
- * `graphql`. Null when `gh` is not installed.
+ * `graphql`. Null when `gh` is not installed. It fails when GitHub sent no answer, as a request does.
  */
 export type GhApi = (path: string, signal?: AbortSignal, query?: string) => Promise<LinkedHttpResponse | null>;
 
@@ -78,7 +80,8 @@ export interface LinkedItem {
   externalId: string;
   /**
    * The id an earlier version gave this item, before it named the site. A card under that id whose
-   * link is this item's link becomes this item's card, so a card the user closed stays closed.
+   * link is this item's link becomes this item's card, so a card the user closed stays closed. An
+   * item without a link has to have the card's title, and the card no link either.
    */
   legacyExternalId?: string;
   /** Other ids earlier versions gave this item, tried after `legacyExternalId`, in order. */
@@ -105,6 +108,19 @@ export interface LinkedSites {
   more?: boolean;
 }
 
+/** Where earlier versions kept the card of an item that has another id by now. They did not cut the card's `title`. */
+export interface OldLinkedCard {
+  fingerprints: string[];
+  url: string | null;
+  title: string;
+}
+
+/** Whose items a whole read listed: the sites it read, and the mark of the account. */
+export interface LinkedReadFrom {
+  scope?: string | LinkedSites;
+  account: string;
+}
+
 export interface LinkedReadResult {
   /** Acknowledge reader progress only after sync stores the rows and cards. */
   afterStored?: () => void;
@@ -119,6 +135,8 @@ export interface LinkedReadResult {
   error?: string | null;
   /** The same failure as the tool's own row says it: what happened, and what to do. */
   why?: string;
+  /** How long the service asks to be left alone. */
+  waitMs?: number;
   /** Set when the list may lack items, as when a later page did not come, so one missing here may still be open. */
   truncated?: boolean;
   /**
