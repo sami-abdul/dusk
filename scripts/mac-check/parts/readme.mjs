@@ -98,18 +98,16 @@ export default async function run(report, { repo, out, home, temp }) {
 
   await report.point('Health says how full the memory is, as macOS does', async () => {
     const { state, summary } = (await api('/api/snapshot')).health.find((one) => one.id === 'host:local-resources');
-    const [, used, all] = /^(\d+) of (\d+) GB of memory in use\.$/.exec(summary) ?? [];
-    check(all, `Health says "${summary}", which names no memory.`);
+    const [, used, all] = /RAM ([\d.]+)\/(\d+) GiB/.exec(summary);
     const read = (command, ...args) => execFileSync(command, args, { encoding: 'utf8' }).trim();
     const stat = read('/usr/bin/vm_stat');
     const pages = (name) => Number(new RegExp(`^${name}: +(\\d+)\\.$`, 'm').exec(stat)[1]) * Number(/page size of (\d+)/.exec(stat)[1]) / 1024 ** 3;
     // Counted from the other end: all of it, without what is free and what macOS only keeps at hand.
     const taken = all - ['Pages free', 'File-backed pages', 'Pages purgeable'].reduce((sum, name) => sum + pages(name), 0);
     const level = Number(read('/usr/sbin/sysctl', '-n', 'kern.memorystatus_vm_pressure_level'));
-    const lines = `${APP}: ${summary} Its state is ${state}. macOS: about ${taken.toFixed(1)} GB are taken, and its level of pressure is ${level}.`;
+    const lines = `${APP}: ${summary}, ${state}. macOS: about ${taken.toFixed(1)} GiB are taken, and its level of pressure is ${level}.`;
     fs.writeFileSync(path.join(out, 'memory.txt'), [lines, stat, read('/usr/bin/memory_pressure', '-Q')].join('\n\n'));
-    // Health rounds to whole numbers.
-    check(Math.abs(used - taken) < 2 && (state === 'ok') === (level < 4), lines);
+    check(Math.abs(used - taken) < 1.5 && (state === 'ok') === (level < 4), lines);
     return lines;
   }, { needs: installed });
 
