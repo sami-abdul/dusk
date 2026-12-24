@@ -29,6 +29,12 @@ export interface PlacedHit extends WorkHit {
   day: WhenHeading;
 }
 
+/** A line for what a group needs the person for in none of its workstreams, and how many rows of its day stand above it. */
+export interface GroupNeed {
+  group: WorkGroup;
+  under: number;
+}
+
 /** One part of the list: a group, the pinned ones, or a day on which the person is needed. */
 export interface WorkSection {
   /** The ID of the group or of the day, or `pinned`. */
@@ -42,7 +48,7 @@ export interface WorkSection {
   rows: PlacedHit[];
   /** Those that one line stands for until it is pressed. */
   quiet: PlacedHit[];
-  /** What belongs to the group and to none of its workstreams. In a search, how much of that has the words. With neither task nor pull request, a thread there needs the person. */
+  /** What belongs to the group and to none of its workstreams. In a search, how much of that has the words. With nothing counted, its line is there for `nextNeeded` alone. */
   loose: WorkGroup['loose'] | null;
   /** The newest of those that a search found, and the words that it found them by. */
   looseFound: { first: WorkFound; words: string } | null;
@@ -51,7 +57,7 @@ export interface WorkSection {
   /** What the group needs the person for in what belongs to none of its workstreams. Null once that is dealt with and its line is still there. */
   nextNeeded?: WorkstreamNeed | null;
   /** On a day: the groups that need the person then for something like that, or did until they dealt with it. */
-  groups: WorkGroup[];
+  groups: GroupNeed[];
 }
 
 export const PINNED = 'pinned';
@@ -79,20 +85,23 @@ export interface WorkOrder {
   groups: Map<string, number>;
   /** The place of each row, how pressing it was when it got that place, on which day, and whether it was among the quiet ones. */
   rows: Map<string, { at: number; folded: boolean } & Pick<PlacedHit, 'level' | 'day'>>;
-  /** Each group with a line for what needs the person in none of its workstreams, and the day over that line. Null where the group itself stands over it. */
-  needs: Map<string, WhenHeading | null>;
+  /** The place among the rows of each line for what a group needs the person for, and its day. Null where the group itself stands over it. */
+  needs: Map<string, { at: number; day: WhenHeading | null }>;
 }
 
-const needLines = ({ id, day, groups, nextNeeded }: WorkSection): [string, WhenHeading | null][] =>
-  day ? groups.map((group) => [group.id, day]) : nextNeeded === undefined ? [] : [[id, null]];
+/** What stands in one part of the list, from the top down: its rows, and the lines of what groups need the person for. */
+const linesOf = ({ id, rows, quiet, groups, nextNeeded }: WorkSection): ({ hit: PlacedHit; folded: boolean } | { needs: string })[] => {
+  const after = (under: number) => groups.flatMap((line) => (line.under === under ? [{ needs: line.group.id }] : []));
+  return [
+    ...rows.flatMap((hit, at) => [...after(at), { hit, folded: false }]), ...after(rows.length),
+    ...quiet.map((hit) => ({ hit, folded: true })), ...(nextNeeded === undefined ? [] : [{ needs: id }]),
+  ];
+};
 
 export function orderOf(sections: readonly WorkSection[]): WorkOrder {
-  const rows = sections.flatMap(({ rows: shown, quiet }) => [...shown.map((hit) => ({ hit, folded: false })), ...quiet.map((hit) => ({ hit, folded: true }))]);
-  return {
-    groups: new Map(sections.map(({ id }, at) => [id, at])),
-    rows: new Map(rows.map(({ hit: { row, level, day }, folded }, at) => [row.id, { at, level, day, folded }])),
-    needs: new Map(sections.flatMap(needLines)),
-  };
+  const order: WorkOrder = { groups: new Map(), rows: new Map(), needs: new Map() };
+  takeIn(order, sections);
+  return order;
 }
 /**
  * Gives a place to what came into the list since, right where it stands: what is new, and a row that came out from behind
@@ -100,15 +109,18 @@ export function orderOf(sections: readonly WorkSection[]): WorkOrder {
  */
 export function takeIn(order: WorkOrder, sections: readonly WorkSection[]): void {
   let nextGroup = Math.max(-1, ...order.groups.values()) + 1;
-  let nextRow = Math.max(-1, ...[...order.rows.values()].map(({ at }) => at)) + 1;
+  let next = Math.max(-1, ...[...order.rows.values(), ...order.needs.values()].map(({ at }) => at)) + 1;
   for (const section of sections) {
-    const { id, rows, quiet } = section;
-    if (!order.groups.has(id)) order.groups.set(id, nextGroup++);
-    for (const [group, day] of needLines(section)) if (!order.needs.has(group)) order.needs.set(group, day);
-    for (const { row, level, day } of [...rows, ...quiet]) {
+    if (!order.groups.has(section.id)) order.groups.set(section.id, nextGroup++);
+    for (const line of linesOf(section)) {
+      if ('needs' in line) {
+        if (!order.needs.has(line.needs)) order.needs.set(line.needs, { at: next++, day: section.day });
+        continue;
+      }
+      const { hit: { row, level, day }, folded } = line;
       const place = order.rows.get(row.id);
       if (place && !(place.folded && level !== QUIET)) continue;
-      order.rows.set(row.id, { at: nextRow++, level, day, folded: quiet.some((hit) => hit.row.id === row.id) });
+      order.rows.set(row.id, { at: next++, level, day, folded });
     }
   }
 }
@@ -267,19 +279,23 @@ export function listWork({ groups, rows }: ShownWork, { tab, query, nowMs, insid
   const needs = ({ name, nextNeeded }: WorkGroup) => nextNeeded !== null && holds(words, [name, nextNeeded.what]);
 
   if (tab === 'needs_you') {
-    const days = new Map<string, Pick<WorkSection, 'rows' | 'groups'> & { day: WhenHeading }>();
-    const on = (day: WhenHeading) => {
-      if (!days.has(day.id)) days.set(day.id, { day, rows: [], groups: [] });
-      return days.get(day.id)!;
-    };
-    for (const { hit } of [...found].sort((a, b) => a.at - b.at || compareCardWhen(a.when, b.when))) on(hit.day).rows.push(hit);
-    for (const group of groups) {
-      const day = order?.needs.get(group.id) ?? (needs(group) ? whenOf(group.nextNeeded, nowMs).heading : null);
-      if (day) on(day).groups.push(group);
+    const lines = [
+      ...found.map(({ hit, when, at }) => ({ hit, group: null, day: hit.day, when, at })),
+      ...groups.flatMap((group) => {
+        const [when, place] = [whenOf(group.nextNeeded, nowMs), order?.needs.get(group.id)];
+        const day = place?.day ?? (needs(group) ? when.heading : null);
+        return day ? [{ hit: null, group, day, when, at: place?.at ?? LAST }] : [];
+      }),
+    ].sort((a, b) => a.at - b.at || compareCardWhen(a.when, b.when));
+    const days = new Map<string, WorkSection & { day: WhenHeading }>();
+    for (const { hit, group, day } of lines) {
+      if (!days.has(day.id)) days.set(day.id, { ...none, id: day.id, name: day.label, kind: 'day', day, count: 0, rows: [], groups: [] });
+      const its = days.get(day.id)!;
+      its.count += 1;
+      if (hit) its.rows.push(hit);
+      else its.groups.push({ group, under: its.rows.length });
     }
-    return [...days.values()]
-      .sort((a, b) => whenBucketRank(a.day.kind) - whenBucketRank(b.day.kind) || a.day.id.localeCompare(b.day.id))
-      .map(({ day, ...its }) => ({ ...none, ...its, id: day.id, name: day.label, kind: 'day', day, count: its.rows.length + its.groups.length }));
+    return [...days.values()].sort((a, b) => whenBucketRank(a.day.kind) - whenBucketRank(b.day.kind) || a.id.localeCompare(b.id));
   }
 
   const sections = groups.flatMap((group): WorkSection[] => {
@@ -288,9 +304,9 @@ export function listWork({ groups, rows }: ShownWork, { tab, query, nowMs, insid
     // What was read of it can be from before the last of it went to a workstream
     const some = group.loose.tasks + group.loose.pullRequests > 0;
     const { loose: its, looseFound } = searched && some ? looseWith(words, group.name, without?.(group.id)) : { loose: whole && some ? group.loose : null, looseFound: null };
-    // What needs the person there has a line also where nothing else is loose, and keeps it once it is dealt with
+    // What needs the person there has a line also where nothing else is loose or was found, and keeps it once it is dealt with
     const kept = order?.needs.has(group.id) ?? false;
-    const loose = its ?? (tab === 'all' && (kept || needs(group)) ? group.loose : null);
+    const loose = its ?? (tab === 'all' && (kept || needs(group)) ? { tasks: 0, pullRequests: 0 } : null);
     const context = searched && group.context && holds(words, [group.context]) ? partWith(words, group.context) : null;
     if (own.length === 0 && !loose && !context) return [];
     const isQuiet = ({ folded, now }: Found) => folded ?? (folds && now === QUIET);

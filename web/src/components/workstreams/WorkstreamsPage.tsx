@@ -28,12 +28,12 @@ import {
   answered, describeWork, dismissWork, hideGroup, looksGood, mergeWork, movePlaceInto, moveWork, moveWorkToNewGroup, pinWork, placeAlone, renameWork, restoreWork, type WorkChange,
 } from '@/lib/workstreams-changes';
 import {
-  WORK_TABS, contentsOf, countWork, firstToShow, inTab, listWork, orderOf, partShown, partsOf, rests, rowsInOrder, shownWork, takeIn, type PanelPart, type WorkTab,
+  WORK_TABS, contentsOf, countWork, firstToShow, inTab, listWork, orderOf, partShown, partsOf, rests, rowsInOrder, shownWork, takeIn, type PanelPart, type WorkSection, type WorkTab,
 } from '@/lib/workstreams-list';
 import { nextLineOf, onTheirClock } from '@/lib/workstreams-need';
 import { counted, lookingWords, todayKey } from '@/lib/workstreams-words';
 import { DismissedList, HiddenGroups } from './AwayList';
-import { needBeside, putOffIn, waitingIn, waitingOf, type PutOff } from './asks';
+import { isOpenAgain, needBeside, putOffIn, waitingIn, waitingOf, type PutOff } from './asks';
 import { ContextField } from './ContextField';
 import { GroupPanel } from './GroupPanel';
 import { LeftWordsNote } from './LeftWordsNote';
@@ -227,8 +227,9 @@ export function WorkstreamsPage({
   const workOf = (id: string | null | undefined) => answer.workstreams.find((one) => one.id === id);
   const groupOf = (id: string) => answer.groups.find((one) => one.id === id);
   const looking = lookingWords(answer.finding);
-  /** Nothing was found so far, in any group. */
-  const nothing = answer.workstreams.length === 0 && answer.groups.every(({ loose }) => loose.tasks + loose.pullRequests === 0);
+  /** Nothing was found so far, in any group. Before the first look every question is in no workstream, and the way to that look matters more. */
+  const nothing = answer.workstreams.length === 0
+    && answer.groups.every(({ loose, nextNeeded }) => loose.tasks + loose.pullRequests === 0 && (!nextNeeded || answer.finding.state === 'never'));
 
   const row = chosen?.kind === 'work' ? shown.rows.find(({ id }) => id === chosen.id) : undefined;
   const group = chosen?.kind === 'group' ? shown.groups.find(({ id }) => id === chosen.id) : undefined;
@@ -252,6 +253,10 @@ export function WorkstreamsPage({
     const later = putOff && !open.some(({ id }) => id === putOff.id) && putOffIn(held, putOff);
     return later ? [...open, later] : open;
   }, [held, group, panelRow, answer.workstreams, putOff]);
+  const openAgain = putOff && held ? isOpenAgain(held, putOff) : false;
+  useEffect(() => {
+    if (openAgain) setNeeded((now) => (now?.putOff ? { ...now, putOff: { ...now.putOff, until: null } } : now));
+  }, [openAgain]);
   const { left: unsent, drop: dropUnsent } = useWordsBack({ rows: answer.workstreams, round, again: work.again, spare: looked?.card });
   const parts = panelRow
     ? partsOf({ ...panelRow, asks: waiting.length, nextNeeded: needBeside(panelRow.nextNeeded, waiting, held ?? []) }, details.work(panelRow.id))
@@ -553,9 +558,10 @@ export function WorkstreamsPage({
     if (covered || listed.length === 0) return;
     const from = aimed();
     const at = listed.findIndex(({ id }) => from?.kind === 'work' && id === from.id);
-    // The name of a group stands above its first row, and on a day its line stands below them
-    const part = sections.findIndex(({ id, groups }) => from?.kind === 'group' && (id === from.id || groups.some((group) => group.id === from.id)));
-    const above = from?.kind === 'group' ? rowsInOrder(sections.slice(0, sections[part]?.kind === 'day' ? part + 1 : Math.max(0, part)), quiet).length : from ? stood.current : 0;
+    // The name of a group stands above its first row, and on a day its line stands among them
+    const lineIn = ({ groups }: WorkSection) => groups.find(({ group }) => group.id === from?.id);
+    const part = Math.max(0, sections.findIndex((one) => from?.kind === 'group' && (one.id === from.id || lineIn(one))));
+    const above = from?.kind === 'group' ? rowsInOrder(sections.slice(0, part), quiet).length + (sections[part] && lineIn(sections[part])?.under || 0) : from ? stood.current : 0;
     // The first press on a page where nobody chose anything goes to the first row
     const to = at >= 0 ? at + by : by < 0 ? above - 1 : above;
     goTo(listed[Math.max(0, Math.min(listed.length - 1, to))].id);

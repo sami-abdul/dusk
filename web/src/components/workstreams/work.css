@@ -290,11 +290,11 @@ button.work-nextup:focus-visible { outline: 2px solid var(--brand); outline-offs
 .work-fold[aria-expanded="true"] > svg { rotate: 90deg; }
 [data-work-folds] .work-fold { gap: 6px; }
 [data-work-folds] .work-fold:is([data-work-loose], [data-work-group-found], [data-work-group-need]) { gap: 12px; padding-left: 34px; }
-/* When it needs the person stands where a row has it, before the room of the pull requests and of the time */
+/* When it needs the person stands where a row has it, before the room of the pull requests and of the time, and with it the line is as high as a row */
 .work-fold-need { position: relative; }
-.work-fold-need > .work-need { position: absolute; z-index: 2; top: 6px; right: 104px; width: 216px; margin: 0; }
-.work-fold-need > .work-fold { padding-right: 332px; }
-.work-fold-need .work-need-what { display: none; }
+.work-fold-need > .work-need { position: absolute; z-index: 2; top: 8px; right: 104px; width: 216px; margin: 0; }
+.work-fold-need > .work-fold { align-items: flex-start; height: 53px; padding-top: 8px; padding-right: 332px; line-height: 20px; }
+.work-fold-need > .work-fold > svg { margin-top: 3px; }
 .work-fold b { color: var(--ink-secondary); font-variation-settings: "wght" 500; font-weight: 400; }
 
 /* A list with less room, beside a panel that can be written in: where it stands has a line of its own, and what comes next is left to the panel */
@@ -327,11 +327,12 @@ button.work-nextup:focus-visible { outline: 2px solid var(--brand); outline-offs
   .work-need-words { overflow: hidden; font-size: 13px; line-height: 19px; text-overflow: ellipsis; white-space: nowrap; }
   [data-work-need="look"] > .work-need-words { display: -webkit-box; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .work-need .work-need-when, .work-need .work-need-what { display: inline; font-size: inherit; line-height: inherit; white-space: inherit; }
-  .work-need-colon { position: static; }
+  .work-need-colon { position: static; clip-path: none; }
   .work-more > div > div { padding-left: 58px; }
   .work-fold { gap: 10px; padding: 0 10px; }
-  .work-fold-need > .work-need { position: static; width: auto; margin: -8px 10px 8px 36px; }
-  .work-fold-need > .work-fold { padding-right: 10px; }
+  .work-fold-need > .work-need { position: relative; top: auto; right: auto; display: block; width: calc(100% - 46px); margin: -8px 10px 8px 36px; }
+  .work-fold-need > .work-fold { align-items: center; height: 44px; padding-block: 0; padding-right: 10px; }
+  .work-fold-need > .work-fold > svg { margin-top: 0; }
   .work-group { padding-left: 10px; }
   .work-nextup { margin: 8px 2px 0; }
   .work-nextup-words { display: -webkit-box; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }

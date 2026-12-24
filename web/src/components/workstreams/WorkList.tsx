@@ -7,8 +7,8 @@ import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hove
 import { useHold } from '@/hooks/useHold';
 import { whenCut } from '@/lib/cut-text';
 import { isNewGroup } from '@/lib/workstreams-changes';
-import type { WorkHit, WorkSection } from '@/lib/workstreams-list';
-import { NO_NEED, needWords, whatOf } from '@/lib/workstreams-need';
+import type { GroupNeed, WorkHit, WorkSection } from '@/lib/workstreams-list';
+import { NO_NEED, needWords } from '@/lib/workstreams-need';
 import type { WorkstreamNeed } from '@/lib/types';
 import { finishedCardId } from '@/lib/finished-card';
 import { looseLine } from '@/lib/workstreams-words';
@@ -159,6 +159,13 @@ export function WorkList({
       {open === hit.row.id ? children : undefined}
     </WorkRow>
   );
+  const needLine = ({ group: { id, name, nextNeeded } }: GroupNeed) => (
+    <WithNeed key={`group:${id}`} need={nextNeeded} nowMs={nowMs} onNeed={() => needGroup(id)}>
+      <FoldLine index={index++} register={hover.registerItem} icon={CircleDashed as typeof ChevronRight} data-work-group-need={id} data-work-chosen={is(chosen, 'group', id) ? '' : undefined} onPress={() => needGroup(id)}>
+        <b>{name}</b>&ensp;·&ensp;not in a workstream
+      </FoldLine>
+    </WithNeed>
+  );
   return (
     <div ref={hoverRef} {...hover.handlers} data-work-folds={phone ? undefined : ''} className="relative">
       <FluidHoverHighlight hover={hover} hidden={moving} className="rounded-[11px]" />
@@ -181,14 +188,13 @@ export function WorkList({
               </FoldLine>
             )}
             {/* A row that stands outside its group says which one that is */}
-            {rows.map((hit) => row(hit, kind !== 'group'))}
-            {groups.map((group) => (
-              <WithNeed key={group.id} need={group.nextNeeded} nowMs={nowMs} onNeed={() => needGroup(group.id)}>
-                <FoldLine index={index++} register={hover.registerItem} icon={CircleDashed as typeof ChevronRight} data-work-group-need={group.id} data-work-chosen={is(chosen, 'group', group.id) ? '' : undefined} onPress={() => needGroup(group.id)}>
-                  <b>{group.name}</b>&ensp;{group.nextNeeded && whatOf(group.nextNeeded)}
-                </FoldLine>
-              </WithNeed>
+            {rows.map((hit, at) => (
+              <Fragment key={hit.row.id}>
+                {groups.filter(({ under }) => under === at).map(needLine)}
+                {row(hit, kind !== 'group')}
+              </Fragment>
             ))}
+            {groups.filter(({ under }) => under === rows.length).map(needLine)}
             {quiet.length > 0 && (
               <Fragment>
                 <FoldLine index={index++} register={hover.registerItem} aria-expanded={shown} data-work-quiet={id} onPress={() => onUnfold(id)}>
@@ -208,8 +214,8 @@ export function WorkList({
                   data-work-chosen={is(chosen, 'group', id) && pressed === 'loose' ? '' : undefined}
                   onPress={() => (looseLine(loose) ? openGroup('loose', { words: looseFound?.words })(id) : needGroup(id))}
                 >
-                  <b>{looseLine(loose) || 'A thread'}</b>&ensp;without a workstream
-                  {looseFound ? <>&ensp;·&ensp;{looseFound.first.ref} {looseFound.first.text}</> : nextNeeded && <>&ensp;·&ensp;{whatOf(nextNeeded)}</>}
+                  {looseLine(loose) ? <><b>{looseLine(loose)}</b>&ensp;without a workstream</> : <b>Not in a workstream</b>}
+                  {looseFound && <>&ensp;·&ensp;{looseFound.first.ref} {looseFound.first.text}</>}
                 </FoldLine>
               </WithNeed>
             )}

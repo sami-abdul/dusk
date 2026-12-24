@@ -52,7 +52,7 @@ it('says beside what belongs to no workstream when that needs the person, and pu
   await view.again(list('north', listWork(shown, { tab: 'needs_you', query: '', nowMs: NOW })));
   const line = withData(view.now(), 'data-work-group-need')!;
   await press(line, 'onPress');
-  expect([onNeed.mock.calls.length, line['data-work-chosen'], wordsOf(line.children)]).toEqual([2, '', 'Northwind\u2002Renew the certificate']);
+  expect([onNeed.mock.calls.length, line['data-work-chosen'], wordsOf(line.children)]).toEqual([2, '', 'Northwind\u2002·\u2002not in a workstream']);
   // There the heading is the day, so a row says which group it is of
   expect([wordsOf(view.now()).includes('Tue 29 Dec'), nameBeside()]).toEqual([true, 'north']);
 });
@@ -62,11 +62,11 @@ it('has a line for a group that needs the person for a thread alone, and leads t
   const order = orderOf(listWork(before, { tab: 'all', query: '', nowMs: NOW }));
   const line = () => withData(view.now(), 'data-work-loose')!;
   await view.again(list(null, listWork(before, { tab: 'all', query: '', nowMs: NOW, order })));
-  expect(wordsOf(line().children)).toBe('A thread\u2002without a workstream\u2002·\u2002Pick a colour');
+  expect(wordsOf(line().children)).toBe('Not in a workstream');
   await press(line(), 'onPress');
   expect([onNeed.mock.calls, onOpenGroup.mock.calls]).toEqual([[[{ kind: 'group', id: 'north' }]], []]);
   await view.again(list(null, listWork(after, { tab: 'all', query: '', nowMs: NOW, order })));
-  expect([wordsOf(line().children), find(view.now(), (props) => props.need === null) !== null]).toEqual(['A thread\u2002without a workstream', true]);
+  expect([wordsOf(line().children), find(view.now(), (props) => props.need === null) !== null]).toEqual(['Not in a workstream', true]);
 });
 
 it('lets nobody change a new group before the server has given it an ID', async () => {

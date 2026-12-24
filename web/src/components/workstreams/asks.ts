@@ -33,7 +33,7 @@ export function needBeside(need: WorkstreamNeed | null, shown: readonly InboxCar
   return !card || card.status === 'snoozed' ? need : null;
 }
 
-/** A question that the person had put off, as it stood when they asked for it. */
+/** A question that the person had put off when they asked for it, and until when. Null once it was open again. */
 export interface PutOff {
   id: string;
   until: string | null;
@@ -42,6 +42,10 @@ export interface PutOff {
 /** That question, as long as it is still to be answered. Put off anew it is out of the way again. */
 export const putOffIn = (cards: readonly InboxCard[], { id, until }: PutOff): InboxCard | undefined =>
   cards.find((card) => card.id === id && (card.status === 'open' || (card.status === 'snoozed' && card.snoozedUntil === until)));
+
+/** Whether it is open again, and so a question like any other: put off anew it goes, also until the hour that it had before. */
+export const isOpenAgain = (cards: readonly InboxCard[], { id, until }: PutOff): boolean =>
+  until !== null && cards.some((card) => card.id === id && card.status === 'open');
 
 /**
  * In the order of Needs you, and after them one that the person put off. Where a thread has asked more than once, the newest

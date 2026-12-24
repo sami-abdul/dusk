@@ -50,6 +50,9 @@ describe('the list', () => {
   it('says a question once, also where the server names it as the next step', () => {
     const asked = { ...shop, next: { text: `Answer: ${shop.nextNeeded!.what}`, url: null } };
     expect(rowOf(page(answer(groups, [asked])), 'shop')).toContain('|Online shop|Two reviews wait for you.|Needs you now|:|Which day should it go live?|');
+    // What is to be done with a pull request is more than its title
+    const merge = { ...shop, next: { text: 'Merge: New checkout', url: null }, nextNeeded: need('New checkout', { now: true }) };
+    expect(rowOf(page(answer(groups, [merge])), 'shop')).toContain('|Next|Merge: New checkout|Needs you now|:|New checkout|');
   });
 
   it('has an arrow for the tasks and a button for the pull requests, each only where there are some', () => {
@@ -183,6 +186,12 @@ describe('what stands above and in place of the list', () => {
     expect(told({}, { syncedAt: null })).toContain('|Not checked yet|Check now|');
     // The threads of T3 come by themselves
     expect(told({}, { configured: [], syncedAt: null })).not.toMatch(/checked|Check now/);
+  });
+
+  it('has a list where a question of a thread is all there is, unless nobody has looked for work yet', () => {
+    const asked = answer([group('north', 'Northwind', { nextNeeded: need('Pick a colour', { now: true }) })], []);
+    expect(text(page(asked))).toContain('|Not in a workstream|Needs you now|:|Pick a colour|');
+    expect(text(page({ ...asked, finding: { ...asked.finding, state: 'never', by: null, foundAt: null } }))).toContain('|No workstreams yet|');
   });
 
   it('shows the first look, and what to do when it found nothing', () => {

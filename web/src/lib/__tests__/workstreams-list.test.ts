@@ -84,10 +84,21 @@ describe('when the person is needed', () => {
   ];
   const shown = shownWork({ groups: [groups[0], { ...groups[1], nextNeeded: on(25, { what: 'Renew the certificate' }) }], workstreams: dated });
   const byDay = (more: Partial<ListedWork> = {}, of = shown) => list({ tab: 'needs_you', ...more }, of)
-    .map(({ name, day, count, rows: its, groups: whole }) => [name, day?.standing, count, ...its.map(({ row: { id } }) => id), ...whole.map(({ id }) => `+${id}`)].join(' '));
+    .map(({ name, day, count, rows: its, groups: whole }) => {
+      const lines = its.map(({ row: { id } }) => id);
+      for (const { group: { id }, under } of [...whole].reverse()) lines.splice(under, 0, `+${id}`);
+      return [name, day?.standing, count, ...lines].join(' ');
+    });
+  const withNeeds = (...its: (WorkstreamNeed | null)[]) => ({ ...shown, groups: shown.groups.map((one, index) => ({ ...one, nextNeeded: its[index] })) });
 
   it('puts the tab under one heading for each day, the first need first, and none of an empty day', () => {
     expect(byDay()).toEqual(['Overdue overdue 1 late', 'Today today 2 noon evening', 'Tomorrow later 2 friday +harbor', 'Tue 29 Dec later 2 tuesday rests', 'No date no_date 1 undated']);
+  });
+
+  it('puts what is in no workstream among the rows of its day, where its hour belongs, and keeps it there', () => {
+    const [both, order] = [withNeeds(at(24, 9), at(24, 16)), orderOf(list({ tab: 'needs_you' }, withNeeds(null, at(24, 16))))];
+    expect(byDay({}, both).slice(0, 2)).toEqual(['Overdue overdue 2 late +north', 'Today today 3 noon +harbor evening']);
+    expect(byDay({ order }, withNeeds(null, at(24, 23)))[1]).toBe('Today today 3 noon +harbor evening');
   });
 
   it('counts in the tab only what needs them today, with what is in no workstream', () => {
@@ -106,15 +117,14 @@ describe('when the person is needed', () => {
   });
 
   it('keeps the line of a group where it is once that is dealt with, also of one that came in since', () => {
-    const with1 = (...its: (WorkstreamNeed | null)[]) => ({ ...shown, groups: shown.groups.map((one, at) => ({ ...one, nextNeeded: its[at] })) });
     const [renew, look] = [on(25, { what: 'Renew the certificate' }), need('Look at the new colours', { now: true })];
-    const order = orderOf(list({ tab: 'needs_you' }, with1(null, renew)));
-    const both = list({ tab: 'needs_you', order }, with1(look, renew));
+    const order = orderOf(list({ tab: 'needs_you' }, withNeeds(null, renew)));
+    const both = list({ tab: 'needs_you', order }, withNeeds(look, renew));
     takeIn(order, both);
-    const lines = (...its: (WorkstreamNeed | null)[]) => byDay({ order }, with1(...its)).filter((line) => line.includes('+'));
+    const lines = (...its: (WorkstreamNeed | null)[]) => byDay({ order }, withNeeds(...its)).filter((line) => line.includes('+'));
     const places = ['Today today 3 noon evening +north', 'Tomorrow later 2 friday +harbor'];
     expect([lines(look, renew), lines(null, null)]).toEqual([places, places]);
-    expect(byDay({}, with1(null, null)).join()).not.toContain('+');
+    expect(byDay({}, withNeeds(null, null)).join()).not.toContain('+');
   });
 
   it('lists a group that needs the person for a thread of its own, before those that do not need them today, and keeps that line too', () => {
@@ -126,6 +136,9 @@ describe('when the person is needed', () => {
     expect(lines(null, { order: orderOf(list({}, three(now))) })).toEqual([['fern', '', null], ...rest]);
     // A search finds it by its words, and no other tab has it
     expect([lines(now, { query: 'colour' }), lines(now, { query: 'zebra' }), lines(now, { tab: 'moving' })]).toEqual([[['fern', '', 'Pick a colour']], [], rest]);
+    // Its tasks have none of those words, so the line does not count them
+    const counted = shownWork({ groups: [group('fern', 'Fern & Field', { loose: { tasks: 3, pullRequests: 1 }, nextNeeded: now })], workstreams: [] });
+    expect([list({}, counted), list({ query: 'colour' }, counted)].map(([{ loose }]) => looseLine(loose!))).toEqual(['3 tasks and 1 pull request', '']);
   });
 
   it('keeps the heading of the first one there and finds a row by what it needs the person for', () => {

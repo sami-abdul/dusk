@@ -123,8 +123,9 @@ export const WorkRow = memo(function WorkRow({
   const need = rowNeed(row, nowMs);
   /** How to look at what is done, where the day of a later ask has the place for that. */
   const look = done && need.tone !== 'look' ? done.look : null;
-  /** Left out where it says once more what the person is needed for, as in "Answer: Which day?". */
-  const next = done ? look : row.next && !(need.what && whatOf({ what: row.next.text }).endsWith(need.what)) ? row.next.text : null;
+  const step = row.next && whatOf({ what: row.next.text });
+  /** Left out where it says once more what the person is needed for. */
+  const next = done ? look : row.next && step !== need.what && step !== `Answer: ${need.what}` ? row.next.text : null;
   const [moved, movedWord] = done ? [done.at, 'Done'] : [row.movedAt, 'Last moved'];
   const { waitsOn } = row;
   const pullCount = row.counts.pullRequests;

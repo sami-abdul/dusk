@@ -79,7 +79,7 @@ Every row of Workstreams SHALL say at one fixed place when the person is needed 
 - **THEN** the panel shows the card of that question
 
 ### Requirement: The Tab By Day
-The tab "Needs you" SHALL list all work that needs the person under the headings of the list of Needs you, each with its count, and none that is empty. Its number SHALL count what is overdue or for today. What a group needs them for in none of its workstreams SHALL stand under its day, with the name of the group. In the other tabs the groups of the person SHALL stay as they are, and in each group the row that needs them first SHALL stand first. A row that needs them on any day SHALL NOT be folded away with the quiet ones. Where all work is listed, a group SHALL also have a line for what it needs them for in none of its workstreams, even when no task and no pull request is there. While the panel is open, a row or such a line SHALL keep its place once the person has answered. At midnight every row SHALL go under its new day, but not while a pointer, a finger or the keyboard is at work in the list.
+The tab "Needs you" SHALL list all work that needs the person under the headings of the list of Needs you, each with its count, and none that is empty. Its number SHALL count what is overdue or for today. What a group needs them for in none of its workstreams SHALL stand under its day with the name of the group, among the rows by its time. In the other tabs the groups of the person SHALL stay as they are, and in each group the row that needs them first SHALL stand first. A row that needs them on any day SHALL NOT be folded away with the quiet ones. Where all work is listed, a group SHALL also have a line for what it needs them for in none of its workstreams, even when no task, no pull request and no workstream is there. While the panel is open, a row or such a line SHALL keep its place once the person has answered. At midnight every row SHALL go under its new day, but not while a pointer, a finger or the keyboard is at work in the list.
 
 #### Scenario: Days of every kind
 - **WHEN** one workstream has a late task, one a question for today, one a task for Friday, and one a review without a day
@@ -91,7 +91,11 @@ The tab "Needs you" SHALL list all work that needs the person under the headings
 
 #### Scenario: A thread in no workstream
 - **WHEN** a thread of "Harbor Studio" that is in none of its workstreams asks something for today
-- **THEN** the list of all work has a line in that group that says "A thread without a workstream", what is asked and "Needs you today", and a press on it opens the card of the question
+- **THEN** the list of all work has a line "Not in a workstream" in that group, with "Needs you today" and what is asked, and a press on it opens the card of the question
+
+#### Scenario: Between two rows
+- **WHEN** that question is for 16:00 today, one workstream needs the person at 13:00 and another one at 20:00
+- **THEN** its line stands between the rows of those two under Today, and names the group
 
 #### Scenario: Midnight
 - **WHEN** the page is open at midnight, nobody is at work in the list, and a task is due on the new day

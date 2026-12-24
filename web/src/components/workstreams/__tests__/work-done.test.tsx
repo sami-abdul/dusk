@@ -2,11 +2,11 @@ import { act } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { find, installBrowser, mount } from '@/components/comms/__tests__/harness';
 import { toast } from '@/components/liquid-glass/glass-toast';
-import { NOW, answer, fromApp, group, piece, row } from '@/lib/__tests__/work-builders';
+import { NOW, answer, fromApp, group, need, piece, question, row } from '@/lib/__tests__/work-builders';
 import { finishedCard } from '@/lib/finished-card';
 import * as api from '@/lib/found-workstreams-api';
 import { arrived, askOf, noteArrival, noteShown, outgoing, send } from '@/lib/outgoing';
-import type { FinishedWork, WorkstreamsAnswer, WorkstreamsChanged } from '@/lib/types';
+import type { FinishedWork, InboxCard, WorkstreamsAnswer, WorkstreamsChanged } from '@/lib/types';
 import type { WorkSection } from '@/lib/workstreams-list';
 import { WorkList } from '../WorkList';
 import { WorkPanel } from '../WorkPanel';
@@ -25,6 +25,7 @@ const seen = answer(groups, [...others, row('booked', 'north', { standing: 'wait
 const commit = { current: null };
 
 let known: WorkstreamsAnswer;
+let cards: InboxCard[];
 const change = async (post: () => Promise<WorkstreamsChanged>, also?: (changed: WorkstreamsChanged) => void) => {
   const changed = await post();
   known = changed;
@@ -33,7 +34,7 @@ const change = async (post: () => Promise<WorkstreamsChanged>, also?: (changed: 
 };
 const page = () => WorkstreamsPage({
   work: { answer: known, round: 1, failed: false, reading: false, checking: false, asking: false, again: nothing, checkNow: nothing, sort: nothing, change },
-  commit, workspaceFilter: 'all', nowMs: NOW, asks: fromApp([]),
+  commit, workspaceFilter: 'all', nowMs: NOW, asks: fromApp(cards),
 });
 let view: Awaited<ReturnType<typeof mount<ReturnType<typeof page>>>>;
 const rows = () => (find(view.now(), (_, type) => type === WorkList)!.sections as WorkSection[]).flatMap((section) => section.rows.map((hit) => hit.row));
@@ -55,6 +56,7 @@ beforeEach(async () => {
   vi.mocked(api.readFoundWorkstream).mockReturnValue(new Promise(nothing));
   vi.mocked(api.seenFinished).mockResolvedValue({ ...seen, undo: 'good' });
   known = done;
+  cards = [];
   view = await mount(page);
 });
 afterEach(async () => {
@@ -122,4 +124,18 @@ it('says that the agent has it as soon as T3 has what to change, before the serv
   await act(async () => noteArrival(outgoing()[0], 'message-1'));
   expect(rows()[0]).toMatchObject({ id: 'booked', standing: 'moving', status: 'The agent has it.', finished: [] });
   expect(names().slice(1)).toEqual(['gifts:moving', 'stores:waiting']);
+});
+
+it('shows a question that was put off once its row was pressed for it, and lets it go when it is put off anew, also until the same hour', async () => {
+  const monday = '2026-12-28T04:00:00.000Z';
+  const now = async (more: Partial<InboxCard>) => {
+    cards = [question('green', 'Which shade of green?', more)];
+    await view.again(page);
+    return (panel() as unknown as { cards: InboxCard[] }).cards.map(({ id }) => id);
+  };
+  known = answer(groups, [row('booked', 'north', { nextNeeded: need('Which shade of green?', { day: '2026-12-28', is: 'from', card: 'green' }) })]);
+  const later = { status: 'snoozed', snoozedUntil: monday } as const;
+  expect(await now(later)).toEqual([]);
+  await act(async () => (find(view.now(), (_, type) => type === WorkList) as { onNeed: (one: { kind: 'work'; id: string }) => void }).onNeed({ kind: 'work', id: 'booked' }));
+  expect([await now(later), await now({}), await now(later)]).toEqual([['green'], ['green'], []]);
 });
