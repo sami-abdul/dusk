@@ -54,13 +54,17 @@ export function leftoverWords(id: SignInServiceId, earlier = false): string {
 /** The person has to sign in again. */
 export const signedOutWords = (id: SignInServiceId) => `${toolName(id)} no longer accepts this sign-in. Sign in again in Settings, Connectors.`;
 
+/** A service that asks for a pause, as the rest of a sentence that starts with the tool's name, and with what Dusk does about it. */
+export const LESS_OFTEN = 'asks to be read less often for a while';
+export const lessOftenWords = (tool: string) => `${tool} ${LESS_OFTEN}. ${BRAND.name} tries again by itself.`;
+
 /** A failed read, as the rest of a sentence that starts with the tool's name. */
 export function readProblemWords(id: SignInServiceId, error: ServiceError): string {
   switch (error.problem) {
     case 'unreachable':
       if (!error.answered) return 'did not answer';
       break;
-    case 'busy': return 'asks to be read less often for a while';
+    case 'busy': return LESS_OFTEN;
     case 'forbidden':
       return id === 'gitlab' ? 'lets this sign-in read only when a group you are in allows it' : 'does not let this sign-in read';
     case 'no_site': return 'has no site this sign-in can reach';
