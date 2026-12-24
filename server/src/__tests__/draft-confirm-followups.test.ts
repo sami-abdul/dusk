@@ -40,7 +40,7 @@ vi.mock('../services/push.js', () => ({
  * landing, `named` does so after it gave the message an ID, and `down` finds no T3. With `waits` it can
  * also be held up: `slow` waits for the file `go` between landing and answering, and with the file `hold`
  * a sync waits before it reads the messages, and leaves the file `held`. Such a reader needs a process
- * for each read, so only two tests take it.
+ * for each read, so only a few tests take it.
  */
 const fixtureCli = (waits = false) => `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -1144,15 +1144,24 @@ describe('a DONE that answers a note', { timeout: 60_000 }, () => {
     expect([state(first.id), state(second)]).toEqual(['archived', 'approved']);
   });
 
-  it('keeps a draft whose card was opened again by hand after the answer', async () => {
+  it.each([[''], [', also while a sync that knew the answer reads the DONE']])('keeps a draft whose card was opened again by hand%s', async (during) => {
     say('m-wa', 'assistant', DANA);
     say('m-em', 'assistant', MAIL);
     await start();
     const [wa, em] = [draftBy('WhatsApp').id, draftBy('Email').id];
     expect((await onCard(wa, { message: 'Leave this one, I will call.' })).statusCode).toBe(200);
-    expect((await post(`/api/cards/${encodeURIComponent(cardOf(wa).id)}/status`, { status: 'open' })).statusCode).toBe(200);
     expect((await confirm(em)).statusCode).toBe(200);
+    if (during) {
+      fs.writeFileSync(file('t3.cjs'), fixtureCli(true), { mode: 0o700 });
+      fs.writeFileSync(file('hold'), '');
+    }
     await sayNow('m-done', DONE);
+    const reading = during ? sync() : null;
+    if (reading) await vi.waitFor(() => expect(fs.existsSync(file('held'))).toBe(true), { timeout: 20_000 });
+    expect((await post(`/api/cards/${encodeURIComponent(cardOf(wa).id)}/status`, { status: 'open' })).statusCode).toBe(200);
+    fs.rmSync(file('hold'), { force: true });
+    await reading;
+    expect([state(wa), cardOf(wa).status]).toEqual(['pending_review', 'open']);
     await sync();
     expect([state(wa), cardOf(wa).status]).toEqual(['pending_review', 'open']);
   });

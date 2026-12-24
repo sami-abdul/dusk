@@ -58,7 +58,7 @@ When the operator asks for a change that T3 already has for the same draft, the 
 - **THEN** the second page shows the earlier request and nothing is posted
 
 ### Requirement: A Question Can Be Answered
-A draft the operator was asked about, or whose note was not sent or got no answer, SHALL stay as it is for 30 minutes, also when the agent finished or wrote a newer draft. Its Inbox card SHALL stay as well, unless the newer draft came with the same ask and took the card over. A note that goes through SHALL end this. The draft SHALL still close when its own message changes. A draft that was archived SHALL be confirmed or sent back through the same check as a pending one. Only a draft already confirmed SHALL be refused for its state.
+A draft the operator was asked about, whose note was not sent or got no answer, or whose answered card they opened again, SHALL stay as it is for 30 minutes, also when the agent finished or wrote a newer draft. Its Inbox card SHALL stay as well, unless the newer draft came with the same ask and took the card over. A note that goes through SHALL end this. The draft SHALL still close when its own message changes. A draft that was archived SHALL be confirmed or sent back through the same check as a pending one. Only a draft already confirmed SHALL be refused for its state.
 
 #### Scenario: The agent finished just before the confirm
 - **WHEN** the operator is asked because the agent wrote DONE, and a sync then runs
@@ -127,8 +127,8 @@ A DONE from the agent that answers a note about a draft SHALL leave open every d
 - **THEN** the first draft and its card still wait
 
 #### Scenario: Opened again after the answer
-- **WHEN** the operator answers the card of a draft in other words, opens the card again, confirms another draft, and the agent answers DONE
-- **THEN** the first draft and its card still wait
+- **WHEN** the operator answers the card of a draft in other words, confirms another draft, the agent answers DONE, and the operator opens the card again, also while a sync is reading
+- **THEN** the first draft and its card wait again
 
 #### Scenario: An older draft with another ask
 - **WHEN** two drafts with different asks wait for one person and channel, the operator confirms the newer one, and the agent answers DONE

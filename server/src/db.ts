@@ -947,8 +947,8 @@ export class Store {
   }
 
   /**
-   * The operator was asked whether to go on with this draft, or their note about it did not go out.
-   * Until they had time to answer, a sync leaves the draft and its card alone.
+   * The operator was asked whether to go on with this draft, their note about it did not go out, or they
+   * took back their answer to it. Until they had time to answer, a sync leaves the draft and its card alone.
    */
   holdDraft(draftId: string): void {
     for (const [id, until] of this.heldDrafts) if (until <= Date.now()) this.heldDrafts.delete(id);
@@ -2013,7 +2013,10 @@ export class Store {
       if (draft.state === (closed ? 'pending_review' : 'archived')) {
         this.updateCommsState(draft.id, closed ? 'archived' : 'pending_review');
       }
-      if (!closed) this.db.prepare('UPDATE dispatched_replies SET answered_draft_id = NULL WHERE answered_draft_id = ?').run(draft.id);
+      if (closed) continue;
+      // A sync that is reading now still knows the answer, so the draft is held.
+      const taken = this.db.prepare('UPDATE dispatched_replies SET answered_draft_id = NULL WHERE answered_draft_id = ?').run(draft.id);
+      if (taken.changes) this.holdDraft(draft.id);
     }
   }
 
