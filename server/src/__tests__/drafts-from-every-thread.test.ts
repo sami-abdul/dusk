@@ -204,6 +204,57 @@ describe('A draft in a thread', () => {
   });
 });
 
+describe('A draft in a thread that an agent opened', () => {
+  const ID = 'thread:mcp:worker:0';
+  /** The thread as T3 holds it. The agent of another one begins it, and then everybody says something. */
+  const byAgent = (title: string, ...says: Says[]): [Listed, Said[]] => {
+    const [row, [first, ...rest]] = thread(ID, title, ...says);
+    const wrote = says.findLastIndex(([role]) => role === 'user') + 1;
+    return [{ ...row, createdBy: 'agent', creationSource: 'mcp', latestUserAuthoredMessageAt: wrote ? at(wrote) : null },
+      [{ ...first, createdBy: 'agent', senderThreadId: 'lead' }, ...rest]];
+  };
+  const TO_OMAR = draft('Omar Lindt', 'Hi Omar, the header is live.');
+
+  it('is for the person from their first word there on, whether the history reader read the thread or T3\'s own connection', async () => {
+    const history = ownHistory();
+    const studio = await anotherMachine();
+    const [read, linked] = [await dusk(null, database(), history.config), await dusk(studio)];
+    const holds = async ([row, messages]: [Listed, Said[]], ...requests: object[]) => {
+      history.hold(row, messages);
+      await read.sync.syncNow();
+      studio.hold({ ...row, pendingRuntimeRequest: requests[0] ?? null }, messages, requests);
+      studio.send(studio.updated(studio.rows.get(ID)!));
+      await linked.shows(row.title);
+    };
+
+    // T3 waits for a yes there, which is for a person, whosever the thread is.
+    const approval = { id: 'approval', kind: 'command', status: 'pending', createdAt: at(1) };
+    await holds(byAgent('T3 waits', ['assistant', HELLO]), approval);
+    await vi.waitFor(() => expect(studio.state.subscribed).toEqual([ID]), { timeout: 5000 });
+    await holds(byAgent('T3 still waits', ['assistant', HELLO]), approval);
+    expect([await words(read), await words(linked)]).toEqual([[], []]);
+
+    await holds(byAgent('Header', ['assistant', HELLO], ['user', 'Omar needs one too.'], ['assistant', TO_OMAR]));
+    for (const d of [read, linked]) await shows(d, 'Omar Lindt: Hi Omar, the header is live.');
+  });
+
+  it('is not for the person from before that, also while what they wrote waits in T3\'s queue', async () => {
+    const studio = await anotherMachine();
+    const [row, messages] = byAgent('Header', ['assistant', HELLO], ['user', 'Omar needs one too.']);
+    const running = { ...row, status: 'running', activeRunId: 'run-1', latestRunId: 'run-1' };
+    const [first, before, wrote] = messages;
+    studio.state.runs.set(ID, [{ id: 'run-1', status: 'running', startedAt: at(0) }, { id: 'run-2', status: 'queued', startedAt: null, userMessageId: wrote.id }]);
+    studio.hold(running, [{ ...first, runId: 'run-1' }, { ...before, runId: 'run-1' }, { ...wrote, runId: 'run-2' }]);
+    const d = await dusk(studio);
+    await vi.waitFor(() => expect(studio.state.subscribed).toEqual([ID]), { timeout: 5000 });
+    studio.send(studio.updated({ ...running, title: 'Still the header' }));
+    await d.shows('Still the header');
+    expect(await words(d)).toEqual([]);
+    studio.live(ID, 'message.updated', { ...said('next', 'assistant', TO_OMAR, 3), runId: 'run-1' });
+    await shows(d, 'Omar Lindt: Hi Omar, the header is live.');
+  });
+});
+
 describe('Two drafts for one person in one message', () => {
   const WHICH = ASKS('Which one shall I send?');
   const OPTIONS = ['Hi Dana, shall we meet on Monday?', 'Hi Dana, does Monday suit you?'];

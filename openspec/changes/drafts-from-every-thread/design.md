@@ -36,6 +36,8 @@ Both ways read long messages and threads in bounded time. Over the link the draf
 
 For both ways one look at a thread files at most its newest 500 drafts. Those that wait already stay and still count as waiting, so a thread that is read as it grows keeps all of them, also when a newer one for the same person is about something else. Rejected: putting the oldest away once more than 500 wait, because a draft would then be gone without a word.
 
+In a thread that an agent or a scheduled task opened, a draft is for whoever opened it until the person writes there. The link has such a thread while T3 waits for a person in it, and files none of its drafts. Once the person wrote, both ways read the drafts from their first word on, as they do with asks.
+
 The reader looks at threads of the last 14 days, and at older ones with something open. The link does the same, so an old thread does not fill Comms on the first connection.
 
 A thread's row is named as its card is: by T3's own ID on this computer, with the machine in front elsewhere. A machine can turn out to be this computer after its threads were filed under the machine's name. Those rows, and the notes sent about them, then take the name without the machine. That comes before the cards of its threads are filed, which find their drafts by the thread.

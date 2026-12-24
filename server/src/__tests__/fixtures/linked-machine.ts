@@ -516,11 +516,12 @@ export function ownHistory(id = 'studio') {
     hold(row: Listed, messages: readonly Said[]) {
       db.exec('BEGIN');
       db.prepare(`INSERT OR REPLACE INTO orchestration_v2_projection_threads VALUES (?, 'project-1', ?, 'claudeAgent', 'claude', ?, ?, NULL, NULL)`)
-        .run(row.id, row.title, String(row.updatedAt), JSON.stringify({ createdBy: 'user', settledAt: row.settledAt, pullRequests: row.pullRequests }));
+        .run(row.id, row.title, String(row.updatedAt), JSON.stringify({ createdBy: row.createdBy, settledAt: row.settledAt, pullRequests: row.pullRequests }));
       db.prepare('DELETE FROM orchestration_v2_projection_messages WHERE thread_id = ?').run(row.id);
       for (const m of messages) {
         db.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, NULL, ?, 0, ?, ?, ?)')
-          .run(m.id, row.id, m.role, m.createdAt, m.updatedAt, JSON.stringify({ createdBy: m.createdBy, text: m.text, updatedAt: m.updatedAt, streaming: m.streaming }));
+          .run(m.id, row.id, m.role, m.createdAt, m.updatedAt,
+            JSON.stringify({ createdBy: m.createdBy, senderThreadId: m.senderThreadId, text: m.text, updatedAt: m.updatedAt, streaming: m.streaming }));
       }
       db.exec('COMMIT');
     },

@@ -63,3 +63,4 @@
 - [x] 8.7 A draft waits on whenever its message did not come, such as while the agent writes on in it, unless T3 says that the message went
 - [x] 8.8 A draft and a question in plain words beside it wait and end together, and what a draft asks makes no card
 - [x] 8.9 A message that cannot be read keeps the drafts of its thread as they are, on a linked machine as on this computer
+- [x] 8.10 A thread that an agent opened brings no drafts until the person writes there, and then those from their first word on

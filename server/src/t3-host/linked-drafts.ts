@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { localHistoryState } from '../adapters/t3-history.js';
 import { asksAbout, draftNames, waitingDrafts, type DraftMessage, type DraftThread, type StoredDraft } from '../collectors/thread-drafts.js';
 import { evaluateT3ThreadAsks, matchDispatchedReplies } from '../collectors/t3.js';
-import { classifyWorkspace } from '../config.js';
+import { classifyWorkspace, threadOwner, type ThreadOrigin } from '../config.js';
 import type { Store } from '../db.js';
 import { readableText } from '../long-texts.js';
 import type { CommsItem, InboxCard, RuntimeConfig } from '../types.js';
@@ -28,8 +28,8 @@ function newestOf(marks: readonly MessageMark[]): readonly MessageMark[] {
 
 /** A machine's thread, as far as its drafts go. */
 export interface ThreadWithDrafts {
-  row: Pick<ShellThread, 'id' | 'title' | 'updatedAt'>;
-  evidence: Pick<ThreadEvidence, 'marks' | 'undone'>;
+  row: ThreadOrigin & Pick<ShellThread, 'updatedAt' | 'isAgents'>;
+  evidence: Pick<ThreadEvidence, 'marks' | 'undone' | 'humanAt'>;
   /** T3 has sent the messages of this thread since the machine connected. */
   read: boolean;
   /** Runs that wait in T3's queue: the agent has not seen their messages yet. */
@@ -72,8 +72,9 @@ export class LinkedDrafts {
 
   /** Files the drafts of a thread that changed. Returns whether it had to look at them. */
   look(environmentId: string, thread: ThreadWithDrafts): boolean {
-    if (!thread.read || !this.keeps(environmentId)) return false;
     const { row, evidence } = thread;
+    // An agent's thread is here only while T3 itself waits for a person in it. What the agent writes there is for another one.
+    if (!thread.read || row.isAgents || !this.keeps(environmentId)) return false;
     // A person's message can have no words, such as a picture alone.
     const counts = (m: MessageMark) => m.text !== null && !isTakenBack(thread, m) && !thread.queue.has(m.runId ?? '');
     const marks = evidence.marks.filter(counts);
@@ -87,7 +88,7 @@ export class LinkedDrafts {
     const stored = this.store.threadDrafts(threadId);
     const waiting = stored.filter((d) => d.state === 'pending_review');
     const recent = Date.now() - time(row.updatedAt) < RECENT_MS;
-    const newest = newestOf(evidence.marks);
+    const newest = newestOf(this.forThePerson(thread));
     // One on which a rule fails can say anything of the drafts, so they stay as they are until all can be read.
     const looks = !newest.some((m) => m.unread && counts(m)) && (waiting.length > 0 || (recent && marks.some((m) => m.draft)));
     if (looks) {
@@ -111,6 +112,16 @@ export class LinkedDrafts {
     this.seen.set(key, says);
     if (waiting.some((d) => this.store.isDraftHeld(d.id))) this.again.add(key);
     return looks;
+  }
+
+  /**
+   * The messages that count for the person, as in the history reader. In a thread that somebody else opened they are those from
+   * the person's first word there on, and what the agent was still writing then.
+   */
+  private forThePerson({ row, evidence: { marks, humanAt } }: ThreadWithDrafts): readonly MessageMark[] {
+    if (threadOwner(this.config, { ...row, latestUserAuthoredMessageAt: null }) === 'person') return marks;
+    const since = Math.min(humanAt, ...marks.map((m) => (m.human ? m.at : Infinity)));
+    return marks.filter((m) => m.at >= since);
   }
 
   /**

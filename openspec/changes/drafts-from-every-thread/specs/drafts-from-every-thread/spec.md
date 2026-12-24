@@ -15,6 +15,11 @@ Dusk SHALL file every draft that an agent addressed to a person in a finished me
 - **WHEN** this computer has no history reader and is paired with its own T3
 - **THEN** a draft in one of its own threads shows the same way
 
+#### Scenario: A thread that an agent opened
+- **WHEN** an agent or a scheduled task opens a thread and writes a draft there, also while T3 waits in it for a person's approval
+- **THEN** Comms does not show the draft, whichever way Dusk read the thread
+- **AND** once the person writes there, Comms shows the drafts from their first word on, and none from before
+
 #### Scenario: Half a message
 - **WHEN** the agent is still writing the message
 - **THEN** nothing is filed until the message is finished
