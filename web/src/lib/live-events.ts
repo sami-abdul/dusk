@@ -1,4 +1,6 @@
+import { stateName } from '@dusk/shared';
 import { watchDusk } from './away';
+import { stateFrom } from './known-state';
 import type { DashboardSnapshot, TimelineUpdatedEvent, WorkstreamSource, WorkstreamsUpdatedEvent } from './types';
 
 type TimelineListener = (event: TimelineUpdatedEvent) => void;
@@ -76,6 +78,10 @@ export function notifyLiveSnapshot(snapshot: DashboardSnapshot): void {
 }
 
 export const SSE_HEARTBEAT_WATCHDOG_MS = 35_000;
+/** The stream opens without the newest state when no answer with it begins within this time. */
+const STATE_WAIT_MS = 3_000;
+/** The same when an answer has begun, and no more of it comes for this long. */
+const STUCK_STATE_MS = 35_000;
 
 export interface EventSourceLike {
   readonly readyState: number;
@@ -91,24 +97,28 @@ export interface ManagedSseStreamOptions {
   watchdogMs?: number;
   initialRetryDelayMs?: number;
   maxRetryDelayMs?: number;
-  closedReadyState?: number;
   createEventSource?: (url: string) => EventSourceLike;
-  /** Returns `true` when the snapshot event was valid and counts as live stream activity. */
-  onSnapshotData: (rawData: string) => boolean;
+  /** The newest state the page has. The server then sends what changed since, and not all of it again. */
+  knownState?: () => DashboardSnapshot | null;
+  /** Gets each new state whole. Returns `true` when it was valid and counts as live stream activity. */
+  onState: (state: unknown) => boolean;
   onTimelineUpdatedData?: (rawData: string) => void;
   onWorkstreamsUpdatedData?: (rawData: string) => void;
   onCatalogData?: (rawData: string) => void;
-  onFetchSnapshot: () => Promise<void> | void;
+  /**
+   * Loads the state, before each connection. The stream then sends what changed since. It calls `comes`
+   * when the server answers and for each part of the state that comes.
+   */
+  onFetchSnapshot: (comes: () => void, signal: AbortSignal) => Promise<void> | void;
   onDisconnectedChange: (disconnected: boolean) => void;
   onActivity?: () => void;
 }
 
 export interface ManagedSseStream {
   /**
-   * Connects now rather than at the next try. A connection that opened after `goneAt`, when Dusk was
-   * last found gone, and waits for its first event is left alone: that event holds everything, and
-   * takes its time on a slow phone. So is one that was started after `askedAt`, when the page asked
-   * for the sign of life that came now.
+   * Connects now rather than at the next try. A connection that waits for the state and heard of it
+   * after `goneAt`, when Dusk was last found gone, is left alone: that takes its time on a slow phone.
+   * So is one that was started after `askedAt`, when the page asked for the sign of life that came now.
    */
   again: (goneAt: number, askedAt: number) => void;
   stop: () => void;
@@ -124,16 +134,14 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
   const watchdogMs = opts.watchdogMs ?? SSE_HEARTBEAT_WATCHDOG_MS;
   const initialRetryDelayMs = opts.initialRetryDelayMs ?? 2_000;
   const maxRetryDelayMs = opts.maxRetryDelayMs ?? 15_000;
-  const closedReadyState =
-    opts.closedReadyState ??
-    (typeof EventSource !== 'undefined' ? EventSource.CLOSED : 2);
   const createEventSource =
     opts.createEventSource ?? ((targetUrl: string) => new EventSource(targetUrl));
 
   let active = true;
   let startedAt = 0;
-  /** When the connection opened, while its first event is still on its way. */
+  /** The last sign of the state while it is on its way, with an answer or as the first event. */
   let fillingSince: number | null = null;
+  let load: AbortController | null = null;
   let es: EventSourceLike | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
@@ -157,7 +165,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
     watchdogTimer = null;
     if (!active) return;
     opts.onDisconnectedChange(true);
-    reconnect();
+    start();
   };
 
   const armWatchdog = () => {
@@ -166,14 +174,45 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
     watchdogTimer = setTimeout(handleStall, watchdogMs);
   };
 
-  const connect = () => {
+  /**
+   * Loads the state and opens the stream, which leads on from there. An answer is compressed for a page
+   * on another device and the stream is not, so what a page missed comes with the answer. The stream
+   * waits as long as more of it comes, however slow the network. When nothing comes, the stream opens
+   * without it and brings the state itself.
+   */
+  const start = () => {
+    if (!active) return;
+    clearReconnectTimer();
+    disarmWatchdog();
+    es?.close();
+    es = null;
+    load?.abort();
+    load = new AbortController();
+    fillingSince = null;
+    startedAt = Date.now();
+    let waiting = (reconnectTimer = setTimeout(connect, STATE_WAIT_MS));
+    const comes = () => {
+      if (reconnectTimer !== waiting) return;
+      clearTimeout(waiting);
+      fillingSince = Date.now();
+      waiting = reconnectTimer = setTimeout(connect, STUCK_STATE_MS);
+    };
+    void Promise.resolve(opts.onFetchSnapshot(comes, load.signal)).finally(() => {
+      if (reconnectTimer === waiting) connect();
+    });
+  };
+
+  const connect = ({ whole = false } = {}) => {
     if (!active) return;
     clearReconnectTimer();
     disarmWatchdog();
     es?.close();
     fillingSince = null;
     startedAt = Date.now();
-    const source = createEventSource(url);
+    /** The last state this stream sent, and at first the one the page has. Its changes lead on from there. */
+    let latest = whole ? null : opts.knownState?.() ?? null;
+    const since = latest && stateName(latest);
+    const source = createEventSource(`${url}?changes=1${since ? `&since=${encodeURIComponent(since)}` : ''}`);
     es = source;
     armWatchdog();
 
@@ -200,13 +239,29 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
       recordLiveActivity();
     };
 
-    source.addEventListener('snapshot', (ev) => {
+    const takeState = (ev: Event) => {
       if (!active || es !== source) return;
-      const valid = opts.onSnapshotData((ev as MessageEvent).data);
-      if (valid) {
-        recordLiveActivity();
+      let message: unknown;
+      try {
+        message = JSON.parse((ev as MessageEvent).data);
+      } catch {
+        opts.onDisconnectedChange(true);
+        return;
       }
-    });
+      const state = stateFrom(message, latest);
+      if (state === null) {
+        connect({ whole: true });
+        return;
+      }
+      // Also one that the page does not take: what the server sends next leads on from there.
+      latest = state as DashboardSnapshot;
+      if (!opts.onState(state)) return;
+      // An answer that began too late to wait for would bring the same once more.
+      load?.abort();
+      recordLiveActivity();
+    };
+    source.addEventListener('snapshot', takeState);
+    source.addEventListener('changes', takeState);
 
     source.addEventListener('timeline_updated', (ev) => {
       if (!active || es !== source) return;
@@ -230,36 +285,26 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
       if (!active || es !== source) return;
       fillingSince = null;
       opts.onDisconnectedChange(true);
-      // Browsers permanently close EventSource on non-200 responses (e.g. HTTP 503); explicitly reconnect with backoff.
-      if (source.readyState === closedReadyState) {
-        disarmWatchdog();
-        source.close();
-        es = null;
-        clearReconnectTimer();
-        const delay = retryDelayMs;
-        retryDelayMs = Math.min(maxRetryDelayMs, Math.round(retryDelayMs * 1.6));
-        reconnectTimer = setTimeout(() => {
-          reconnectTimer = null;
-          reconnect();
-        }, delay);
-      }
+      // The browser gives up after some errors. After others it connects again with the same address,
+      // which names the state the page had back then, so the page does it itself.
+      disarmWatchdog();
+      source.close();
+      es = null;
+      clearReconnectTimer();
+      reconnectTimer = setTimeout(start, retryDelayMs);
+      retryDelayMs = Math.min(maxRetryDelayMs, Math.round(retryDelayMs * 1.6));
     };
   };
 
-  const reconnect = () => {
-    if (!active) return;
-    void opts.onFetchSnapshot();
-    connect();
-  };
-
-  connect();
+  start();
 
   return {
     again: (goneAt, askedAt) => {
-      if (startedAt < askedAt && (fillingSince === null || fillingSince <= goneAt)) reconnect();
+      if (startedAt < askedAt && (fillingSince === null || fillingSince <= goneAt)) start();
     },
     stop: () => {
       active = false;
+      load?.abort();
       disarmWatchdog();
       clearReconnectTimer();
       es?.close();

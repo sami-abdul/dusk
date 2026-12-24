@@ -385,7 +385,8 @@ function buildAllowedHostnames(tailscaleUrl: string): Set<string> {
   const hosts = new Set<string>(['127.0.0.1', 'localhost', '::1']);
   if (tailscaleUrl) {
     try {
-      hosts.add(new URL(tailscaleUrl).hostname.toLowerCase());
+      // Without the brackets of an IPv6 address, as `extractHostnameFromHostHeader` gives it.
+      hosts.add(new URL(tailscaleUrl).hostname.toLowerCase().replace(/^\[|\]$/g, ''));
     } catch {
       // ignore
     }
@@ -1364,6 +1365,11 @@ export async function createApp(opts?: {
     return state;
   });
   sync.subscribe(() => pages.changed());
+  // A page that says which state it has gets what changed since, in every answer that holds the state.
+  app.addHook('preSerialization', async (req, _reply, payload) => {
+    const has = req.headers['x-state'];
+    return has === undefined ? payload : pages.answer(payload, has);
+  });
   sync.subscribeTimeline((event) => pages.send('timeline_updated', event));
   /** The cards with an answer on its way. A card takes one at a time, whichever route brings it. */
   const inFlightCardMutations = new Set<string>();
@@ -2055,7 +2061,9 @@ export async function createApp(opts?: {
   app.get('/api/snapshot', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const { includeHidden } = req.query as { includeHidden?: string };
-    return sync.buildSnapshot({ includeHidden: includeHidden === '1' || includeHidden === 'true' });
+    if (includeHidden !== '1' && includeHidden !== 'true') return sync.buildSnapshot();
+    // Without a name, because no page shows these rows and nothing may lead on from here
+    return { ...sync.buildSnapshot({ includeHidden: true }), snapshotSeq: undefined };
   });
 
   registerContextRoutes(app, { contexts, sync });
@@ -2210,7 +2218,9 @@ export async function createApp(opts?: {
       return reply.code(429).send({ error: 'Too many active event streams' });
     }
     reply.hijack();
-    pages.open(req.raw, reply.raw);
+    // A page from before an update of the server names nothing and gets whole states, as it knows them.
+    const { changes, since } = req.query as { changes?: unknown; since?: unknown };
+    pages.open(req.raw, reply.raw, { changes: changes === '1', since });
     // A browser that connects or reconnects gets T3 read again, not answers kept from earlier.
     // A pass already running refuses the forced read, so what is kept is dropped first and the next
     // tick reads everything.
