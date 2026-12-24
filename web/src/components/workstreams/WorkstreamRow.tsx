@@ -26,6 +26,11 @@ function External({ url, title, children, className }: {
     : <span className={className}>{children}</span>;
 }
 
+/** What a finger may press around a title: the padding above it, and the 10px between it and a review below. */
+const TITLE_REACH = 'relative pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-top-3.5 pointer-coarse:after:-bottom-2.5';
+/** A review takes the press on the 18px below it, and leaves the gap above to the title. Rows of links keep that much apart. */
+const PILL_REACH = 'relative pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:top-0 pointer-coarse:after:-bottom-[18px]';
+
 function StatusDot({ color }: { color: string | null }) {
   return <span aria-hidden className="inline-block size-2 shrink-0 rounded-full ring-1 ring-hairline"
     style={{ backgroundColor: color || 'var(--ink-muted)' }} />;
@@ -35,7 +40,7 @@ function Reviews({ pull }: { pull: TrackerPullRequest }) {
   const ref = pull.repository + '#' + pull.number;
   return pull.pills.map(pill => (
     <External key={pill.kind} url={pull.url} title={ref + ' · ' + pull.title}
-      className="max-w-full rounded-lg hover:underline underline-offset-2">
+      className={`max-w-full rounded-lg hover:underline underline-offset-2 ${PILL_REACH}`}>
       <span style={TONE_STYLES[tones[pill.kind]]}
         className="inline-flex max-w-full items-center gap-1.5 rounded-lg px-2 py-1 text-caption font-medium">
         <GitPullRequest className="size-3.5 shrink-0" aria-hidden />
@@ -56,7 +61,7 @@ export function IssueRow({ issue }: { issue: TrackerIssue }) {
   return (
     <li className="grid min-w-0 items-start gap-x-4 gap-y-2 py-3.5 @2xl:grid-cols-[minmax(0,1fr)_9rem_8rem_4.5rem]">
       <div className="min-w-0">
-        <External url={issue.url} className="group inline-flex max-w-full flex-wrap items-baseline gap-x-2 gap-y-1 rounded-md hover:text-brand-ink">
+        <External url={issue.url} className={`group inline-flex max-w-full flex-wrap items-baseline gap-x-2 gap-y-1 rounded-md hover:text-brand-ink ${TITLE_REACH}`}>
           <span className="inline-flex items-center gap-2 font-mono text-caption font-medium text-ink-secondary">
             <span role="img" aria-label={issue.priority + ' priority'} title={issue.priority + ' priority'}
               className="size-2 rounded-full ring-1 ring-hairline-strong"
@@ -68,7 +73,7 @@ export function IssueRow({ issue }: { issue: TrackerIssue }) {
           </span>
         </External>
         {issue.pullRequests.length > 0 && (
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 pointer-coarse:mt-2.5 pointer-coarse:gap-x-2.5 pointer-coarse:gap-y-[18px]">
             {issue.pullRequests.map(pr => <Reviews key={pr.url} pull={pr} />)}
           </div>
         )}
@@ -101,10 +106,10 @@ function Issues({ row }: { row: TrackerWorkstream }) {
       {row.unmatchedPrs.length > 0 && (
         <section className="border-hairline py-3.5 not-first:border-t">
           {row.issues.length > 0 && <h3 className="mb-2 text-caption font-semibold text-ink-secondary">Open PRs</h3>}
-          <ul className="space-y-2">
+          <ul className="space-y-2 pointer-coarse:space-y-8">
             {row.unmatchedPrs.map(pr => (
-              <li key={pr.url} className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <External url={pr.url} className="min-w-0 underline-offset-2 hover:text-brand-ink hover:underline [overflow-wrap:anywhere]">
+              <li key={pr.url} className="flex flex-wrap items-center gap-x-3 gap-y-1 pointer-coarse:gap-y-2.5">
+                <External url={pr.url} className={`min-w-0 underline-offset-2 hover:text-brand-ink hover:underline [overflow-wrap:anywhere] ${TITLE_REACH}`}>
                   <span className="mr-2 font-mono text-caption text-ink-secondary">{pr.repository !== row.title && pr.repository}#{pr.number}</span>
                   {pr.title}
                 </External>

@@ -11,14 +11,17 @@ import {
   Search,
   Server,
   Settings,
+  X,
 } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { Kbd } from '@/components/FluidLabel';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { SignalMeter } from '@/components/SignalMeter';
 import { ToneBadge } from '@/components/ToneBadge';
+import { Button } from '@/components/ui/button';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { useFinger } from '@/hooks/useMediaQuery';
 import { cardHeadline, URGENCY_TONE } from '@/lib/card-kinds';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, Workstream } from '@/lib/types';
@@ -84,12 +87,12 @@ function ResultRow({
         )}
       </span>
       <div className="relative z-10 min-w-0 flex-1">
-        <div className="truncate font-medium text-[var(--ink)]">
+        <div className="truncate font-medium text-[var(--ink)] max-sm:line-clamp-2 max-sm:whitespace-normal">
           <InlineMarkdown plainLinks text={item.label} />
         </div>
         <div className="truncate text-xs text-[var(--ink-tertiary)]">{item.sublabel}</div>
       </div>
-      <span className="relative z-10 flex shrink-0 items-center gap-1.5">
+      <span className="relative z-10 flex shrink-0 items-center gap-1.5 max-sm:flex-col max-sm:items-end max-sm:gap-0.5">
         {item.urgency && urgencyStyle && (
           <ToneBadge
             data-palette-urgency={item.urgency}
@@ -129,6 +132,7 @@ export function CommandPalette({
   onOpenActivity?: () => void;
   onNewWorkstream?: () => void;
 }) {
+  const touch = useFinger();
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -489,10 +493,16 @@ export function CommandPalette({
                   setQuery(e.target.value);
                   setSelectedId(null);
                 }}
-                placeholder="Search asks, threads, drafts, connectors..."
+                placeholder={touch ? 'Search asks, threads, drafts' : 'Search asks, threads, drafts, connectors...'}
                 className="flex-1 bg-transparent text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none"
               />
-              <Kbd>Esc</Kbd>
+              {touch ? (
+                <Button type="button" size="icon-compact" variant="ghost" aria-label="Close search" className="-my-1.5 -mr-2" onClick={onClose}>
+                  <X />
+                </Button>
+              ) : (
+                <Kbd>Esc</Kbd>
+              )}
             </div>
             <div className="max-h-[55vh] overflow-y-auto p-2">
               <div

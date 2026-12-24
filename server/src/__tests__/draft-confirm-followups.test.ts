@@ -814,6 +814,61 @@ describe('a draft and its Inbox card stay together', { timeout: 60_000 }, () => 
     expect(state(em)).toBe('approved');
   });
 
+  it.each<[string, (id: string) => ReturnType<typeof act>, string]>([
+    ['confirmed', confirm, 'approved'],
+    ['sent back', (id) => revise(id, 'Shorter, please.'), 'archived'],
+  ])('keeps a card that asks for more when its draft was %s in Comms and the agent is done with that', async (_how, tell, now) => {
+    say('m-em', 'assistant', MAIL_AND_MENU);
+    const [draft] = await start();
+    expect((await tell(draft.id)).statusCode).toBe(200);
+    await sayNow('m-done', DONE);
+    await sync();
+    await sync();
+    expect([state(draft.id), cardOf(draft.id).status]).toEqual([now, 'open']);
+    const message = 'The second menu.';
+    const { messageId } = (await onCard(draft.id, { message })).json().laterActivity;
+    expect((await onCard(draft.id, { message, sendAnyway: messageId })).statusCode).toBe(200);
+    expect([cardOf(draft.id).status, inT3().at(-1)]).toEqual(['done', expect.stringContaining(message)]);
+  });
+
+  it('closes a card whose other question was answered on it when its draft is confirmed in Comms', async () => {
+    say('m-em', 'assistant', MAIL_AND_MENU);
+    const [draft] = await start();
+    const { id, askMessageId } = cardOf(draft.id);
+    const picked = await post(`/api/cards/${encodeURIComponent(id)}/decide`, { expectedAskMessageId: askMessageId,
+      decisions: [{ index: 1, choice: 'override', overrideText: 'The second menu.' }] });
+    expect(picked.json()).toMatchObject({ ok: true, allResolved: false });
+    expect((await confirm(draft.id)).statusCode).toBe(200);
+    expect([cardOf(draft.id).status, state(draft.id)]).toEqual(['done', 'approved']);
+  });
+
+  it.each([
+    ['1. Send both drafts to Dana Reyes 2. Pick the menu for the evening'],
+    ['1. Is this all right for Dana Reyes? 2. Pick the menu for the evening'],
+  ])('keeps a card with two drafts that asks for something else too: %s', async (asks) => {
+    say('m-two', 'assistant', draftText('Dana Reyes', 'Email', 'Hello Dana, here is the plan.', asks)
+      .replace('NEEDS YOU', '**Draft for Dana Reyes, WhatsApp**\n\nHi Dana, see the mail.\n\nNEEDS YOU'));
+    await start();
+    const [em, wa] = [draftBy('Email').id, draftBy('WhatsApp').id];
+    for (const id of [em, wa]) expect((await confirm(id)).statusCode).toBe(200);
+    await sync();
+    expect([cardOf(em).status, state(em), state(wa)]).toEqual(['open', 'approved', 'approved']);
+    expect((await onCard(em, { message: 'The second menu.' })).statusCode).toBe(200);
+    expect(cardOf(em).status).toBe('done');
+  });
+
+  it('closes a card that asks for the two drafts of its message with the first one, while the second waits in Comms', async () => {
+    say('m-two', 'assistant', draftText('Dana Reyes', 'Email', 'Hello Dana, here is the plan.',
+      '1. Send the Email draft to Dana Reyes 2. Send the WhatsApp draft to Dana Reyes')
+      .replace('NEEDS YOU', '**Draft for Dana Reyes, WhatsApp**\n\nHi Dana, see the mail.\n\nNEEDS YOU'));
+    await start();
+    const [em, wa] = [draftBy('Email').id, draftBy('WhatsApp').id];
+    expect(cardOf(em).items).toHaveLength(2);
+    expect((await confirm(em)).statusCode).toBe(200);
+    await sync();
+    expect([cardOf(em).status, state(em), state(wa)]).toEqual(['done', 'approved', 'pending_review']);
+  });
+
   it.each(['done', 'hidden'])('archives the draft when its card is marked %s, and brings it back with the card', async (status) => {
     say('m-wa', 'assistant', DANA);
     const [draft] = await start();
@@ -1146,7 +1201,12 @@ describe('a DONE that answers a note', { timeout: 60_000 }, () => {
     expect([state(first.id), state(second)]).toEqual(['archived', 'approved']);
   });
 
-  it('finishes it too when a newer version closed its card while the answer went out', async () => {
+  it.each<[string, (card: { id: string; askMessageId?: string | null }) => ReturnType<typeof post>]>([
+    ['in other words', (card) => post(`/api/cards/${encodeURIComponent(card.id)}/reply`, { message: 'Make it shorter.' })],
+    ['with a choice of its own', (card) => post(`/api/cards/${encodeURIComponent(card.id)}/decide`, {
+      decisions: [{ index: 0, choice: 'override', overrideText: 'Make it shorter.' }], expectedAskMessageId: card.askMessageId,
+    })],
+  ])('finishes one answered %s too when a newer version closed its card while the answer went out', async (_how, answerCard) => {
     say('m-1', 'assistant', DANA);
     const [first] = await start();
     const { localReply } = server.environments;
@@ -1155,7 +1215,7 @@ describe('a DONE that answers a note', { timeout: 60_000 }, () => {
       await sync();
       return localReply(...answer);
     });
-    const answer = await onCard(first.id, { message: 'Make it shorter.' });
+    const answer = await answerCard(cardOf(first.id));
     expect(answer.json()).toMatchObject({ ok: true, askSuperseded: true });
     const second = drafts().find((d) => d.id !== first.id)!.id;
     expect((await confirm(second)).statusCode).toBe(200);

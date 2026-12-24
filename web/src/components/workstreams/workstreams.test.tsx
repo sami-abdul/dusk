@@ -9,7 +9,7 @@ import { FluidProvider } from '@/lib/fluid-provider';
 import { notifyWorkstreamsUpdated } from '@/lib/live-events';
 import type { ContextVisibilityEntry } from '@/lib/types';
 import { fetchWorkstreams, type TrackerIssue, type TrackerPullRequest, type TrackerSnapshot, type TrackerWorkstream } from '@/lib/workstreams-api';
-import { WorkstreamsBoard, WorkstreamsView } from '../WorkstreamsView';
+import { TrackerBoard, TrackerBoardView } from './TrackerBoard';
 import { ContextPicker } from './ContextPicker';
 import { filterWorkstreams, summarize, withoutSources, type WorkstreamFilters } from './filters';
 import { IssueRow, WorkstreamList } from './WorkstreamRow';
@@ -150,13 +150,13 @@ describe('tracker tab', () => {
       }
     }
   }
-  async function open(props: Partial<ComponentProps<typeof WorkstreamsBoard>> = {}) {
+  async function open(props: Partial<ComponentProps<typeof TrackerBoard>> = {}) {
     let view: ReactNode;
-    let receive: (props: Partial<ComponentProps<typeof WorkstreamsBoard>>) => void;
+    let receive: (props: Partial<ComponentProps<typeof TrackerBoard>>) => void;
     await mount(() => {
       const [current, setCurrent] = useState(props);
       receive = setCurrent;
-      view = WorkstreamsBoard({ ...board, ...current });
+      view = TrackerBoard({ ...board, ...current });
       return null;
     });
     return {
@@ -164,7 +164,7 @@ describe('tracker tab', () => {
       press: (label: string) => act(async () => find(label, view)!.onClick!()),
       pick: (label: string, value: string) => act(async () => find(label, view)!.onChange!({ target: { value } })),
       toggle: (id: string) => act(async () => find('list', view)!.onToggle!(id)),
-      change: (next: Partial<ComponentProps<typeof WorkstreamsBoard>>) => act(async () => receive(next)),
+      change: (next: Partial<ComponentProps<typeof TrackerBoard>>) => act(async () => receive(next)),
     };
   }
 
@@ -182,13 +182,13 @@ describe('tracker tab', () => {
   });
 
   it('distinguishes setup, unavailable sources and empty filters', () => {
-    const empty = render(<WorkstreamsBoard {...board} contexts={contextsHiding('one', 'care')} />);
+    const empty = render(<TrackerBoard {...board} contexts={contextsHiding('one', 'care')} />);
     expect(empty).toContain('No matching workstreams');
     expect(empty).not.toMatch(/Payments|Tickets|Morgan|Connectors/);
-    const first = render(<WorkstreamsBoard {...board} onOpenConnectors={vi.fn()} data={{ ...data, configured: [], workstreams: [] }} />);
+    const first = render(<TrackerBoard {...board} onOpenConnectors={vi.fn()} data={{ ...data, configured: [], workstreams: [] }} />);
     expect(first).toContain('Connect GitHub, Linear or Plane, and they show up here.');
     expect(first).toContain('Connect a tool</');
-    const partial = render(<WorkstreamsBoard {...board} data={{ ...data, unavailable: ['github'] }} />);
+    const partial = render(<TrackerBoard {...board} data={{ ...data, unavailable: ['github'] }} />);
     expect(partial).toContain('Could not refresh GitHub. Some results may be out of date or missing. Try refreshing again.');
     expect(partial).toContain('Payments');
     expect(partial).not.toMatch(/t3-thread:|Settle|workers running|Open in T3|New workstream/i);
@@ -196,7 +196,7 @@ describe('tracker tab', () => {
 
   it('says what to do for a tracker that waits for a new sign-in, which a refresh cannot help', () => {
     const waits = (over: Partial<TrackerSnapshot>, shown = contexts) =>
-      render(<WorkstreamsBoard {...board} contexts={shown} data={{ ...data, unavailable: ['linear'], signedOut: ['linear'], ...over }} />);
+      render(<TrackerBoard {...board} contexts={shown} data={{ ...data, unavailable: ['linear'], signedOut: ['linear'], ...over }} />);
     const words = `${BRAND.name} can no longer read Linear. Connect it again in Settings, Connectors.`;
     const kept = waits({});
     expect(kept).toContain(`${words} Its issues here may be out of date.`);
@@ -222,7 +222,7 @@ describe('tracker tab', () => {
   });
 
   it('says how many issues of a tracker could not be read', async () => {
-    const lacks = (unreadable: TrackerSnapshot['unreadable']) => render(<WorkstreamsBoard {...board} data={{ ...data, unreadable }} />);
+    const lacks = (unreadable: TrackerSnapshot['unreadable']) => render(<TrackerBoard {...board} data={{ ...data, unreadable }} />);
     expect(lacks(undefined)).not.toContain('could not be read');
     const one = lacks({ linear: 1 });
     expect(one).toContain('1 open issue from Linear could not be read. Open Linear to see it.');
@@ -232,7 +232,7 @@ describe('tracker tab', () => {
     expect(both).toContain('2 open issues from Linear could not be read. Open Linear to see them.');
     expect(both).toContain('3 open issues from Plane could not be read. Open Plane to see them.');
     // Disconnecting one takes its line off at once, before the next read.
-    const without = render(<WorkstreamsBoard {...board} data={withoutSources({ ...data, unreadable: { linear: 2, plane: 3 } }, ['linear'])} />);
+    const without = render(<TrackerBoard {...board} data={withoutSources({ ...data, unreadable: { linear: 2, plane: 3 } }, ['linear'])} />);
     expect(without).toContain('3 open issues from Plane');
     expect(without).not.toContain('from Linear');
     // Someone who looks at one tool alone reads nothing about the other.
@@ -295,7 +295,7 @@ describe('tracker tab', () => {
 
   it('says that no pull request waits when GitHub is the only connected tool', () => {
     const empty = { ...onlyGitHub, workstreams: [] };
-    const html = render(<WorkstreamsBoard {...board} onOpenConnectors={vi.fn()} data={empty} />);
+    const html = render(<TrackerBoard {...board} onOpenConnectors={vi.fn()} data={empty} />);
     expect(html).toContain('No pull request waits on you');
     expect(html).toContain('For issues, connect Linear or Plane.');
     expect(html).not.toContain('Connect a tool');
@@ -303,7 +303,7 @@ describe('tracker tab', () => {
 
   it('offers the tools whose rows it holds', () => {
     const tools = (snapshot: TrackerSnapshot) =>
-      [...render(<WorkstreamsBoard {...board} data={snapshot} />).matchAll(/<option value="(all|plane|linear|github)"[^>]*>(?:All tools|Plane|Linear|GitHub)</g)].map(match => match[1]);
+      [...render(<TrackerBoard {...board} data={snapshot} />).matchAll(/<option value="(all|plane|linear|github)"[^>]*>(?:All tools|Plane|Linear|GitHub)</g)].map(match => match[1]);
     expect(tools(data)).toEqual(['all', 'plane', 'linear']);
     expect(tools({ ...data, configured: ['linear', 'github'], workstreams: [row, ...onlyGitHub.workstreams] })).toEqual(['all', 'linear', 'github']);
   });
@@ -395,7 +395,7 @@ describe('context picker', () => {
 });
 
 describe('contexts in the Workstreams tab', () => {
-  type Board = ReactElement<ComponentProps<typeof WorkstreamsBoard>>;
+  type Board = ReactElement<ComponentProps<typeof TrackerBoard>>;
   const url = '/api/workstreams/tracker';
   const http = vi.fn<typeof fetch>();
   /** The rows as the server has them. */
@@ -429,7 +429,7 @@ describe('contexts in the Workstreams tab', () => {
     await mount(() => {
       const [current, setCurrent] = useState(contexts);
       receive = setCurrent;
-      view = WorkstreamsView({ contexts: current });
+      view = TrackerBoardView({ contexts: current });
       return null;
     });
   }

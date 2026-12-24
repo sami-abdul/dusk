@@ -1,8 +1,9 @@
-import { useSyncExternalStore, type ComponentProps } from 'react';
+import type { ComponentProps } from 'react';
+import { Menu as PlainMenu } from '@/components/Menu';
 import { Button as StockButton } from '@/components/ui/button';
-import { DropdownMenu } from '@/components/ui/dropdown';
 import { MenuItem as StockMenuItem } from '@/components/ui/menu-item';
 import { TabsItem as StockTabsItem } from '@/components/ui/tabs';
+import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
 import { cn } from '@/lib/utils';
 
@@ -11,17 +12,7 @@ import { cn } from '@/lib/utils';
  * and on a tablet, each one is at least 44px high.
  */
 
-const FINGER_QUERY = `${PHONE_QUERY}, (pointer: coarse)`;
-const canMatch = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function';
-const read = () => canMatch() && window.matchMedia(FINGER_QUERY).matches;
-const subscribe = (onChange: () => void) => {
-  if (!canMatch()) return () => {};
-  const query = window.matchMedia(FINGER_QUERY);
-  query.addEventListener('change', onChange);
-  return () => query.removeEventListener('change', onChange);
-};
-
-export const useFingers = (): boolean => useSyncExternalStore(subscribe, read, read);
+export const useFingers = (): boolean => useMediaQuery(`${PHONE_QUERY}, (pointer: coarse)`);
 
 const isIcon = (size: ComponentProps<typeof StockButton>['size']) => size === 'icon' || size === 'icon-compact';
 
@@ -32,8 +23,8 @@ export function Button({ size = 'compact', className, ...props }: ComponentProps
     : <StockButton {...props} size="default" className={cn('h-11', className)} />;
 }
 
-export function Menu(props: Omit<ComponentProps<typeof DropdownMenu>, 'size'>) {
-  return <DropdownMenu {...props} size={useFingers() ? 'default' : 'compact'} />;
+export function Menu(props: Omit<ComponentProps<typeof PlainMenu>, 'size'>) {
+  return <PlainMenu {...props} size={useFingers() ? 'default' : 'compact'} />;
 }
 
 export function MenuItem({ className, ...props }: ComponentProps<typeof StockMenuItem>) {

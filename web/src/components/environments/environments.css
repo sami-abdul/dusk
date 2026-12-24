@@ -99,7 +99,8 @@ button.env-detail:hover strong { color: var(--brand-ink); }
   margin: auto;
   position: fixed;
   width: min(450px, calc(100% - 24px));
-  max-height: 90dvh;
+  /* It stands in the middle of what the line at the top leaves, so both ends keep the larger distance of the two. */
+  max-height: min(90dvh, 100dvh - var(--away-height, 0px) - 2 * max(var(--edge-top, env(safe-area-inset-top, 0px)), env(safe-area-inset-bottom, 0px)));
   padding: clamp(16px, 4vw, 24px);
   background: var(--surface-raised);
   color: var(--ink);
@@ -107,7 +108,7 @@ button.env-detail:hover strong { color: var(--brand-ink); }
   border: 1px solid var(--hairline-strong);
   border-radius: 20px;
 }
-.env-dialog::backdrop { background: rgb(var(--overlay) / 28%); }
+.env-dialog::backdrop { background: rgb(0 0 0 / 30%); }
 .env-dialog p:not([role="alert"]) { color: var(--ink-secondary); text-wrap: pretty; }
 /* Every button is tall enough for a thumb */
 @media (pointer: coarse) {
