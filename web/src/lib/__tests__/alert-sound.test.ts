@@ -206,6 +206,20 @@ describe('the sound for a new card', () => {
     expect(made[0].resume).toHaveBeenCalledTimes(1);
   });
 
+  it('asks within the press also when the rest from before it never came, as in Safari', async () => {
+    const { allowSoundWithAPress, soundReady } = await start();
+    lets = false;
+    const asked = soundReady();
+    made[0].suspend.mockImplementationOnce(() => new Promise<void>(() => undefined));
+    await vi.advanceTimersByTimeAsync(500);
+    expect([await asked, made[0].state]).toEqual([false, 'suspended']);
+    lets = true;
+    made[0].resume.mockClear();
+    allowSoundWithAPress();
+    press('pointerdown');
+    expect(made[0].resume).toHaveBeenCalledTimes(1);
+  });
+
   it('is none in a browser without audio, and nothing fails', async () => {
     vi.stubGlobal('AudioContext', undefined);
     const { playSound, soundReady } = await start();

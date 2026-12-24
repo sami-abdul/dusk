@@ -82,8 +82,8 @@ function release(): void {
 async function starts(within: number): Promise<boolean> {
   needed += 1;
   try {
-    // Safari calls one that is about to rest still running.
-    if (resting) await inTime(resting, SAYS_IN_MS);
+    // Safari calls one that is about to rest still running. For one that never ran it says only much later that it rests.
+    if (resting && audio?.state === 'running') await inTime(resting, SAYS_IN_MS);
     audio ??= new AudioContext();
     if (audio.state !== 'running') await inTime(audio.resume(), within);
   } catch {
