@@ -28,11 +28,17 @@ function serve(...cards: InboxCard[]) {
   const trouble: ('down' | 'lost' | 'cut' | [status: number, error: string] | null)[] = [];
   const change = (id: string, to: Partial<InboxCard>) => kept.set(id, { ...kept.get(id)!, ...to, updatedAt: new Date().toISOString() });
   const isClosed = ({ status }: InboxCard) => status === 'done' || status === 'hidden';
+  /** What the agent of a card asks, by their IDs. It stands in that card while it is open. */
+  const askIn = new Map<string, string>();
+  const withAsk = (one: InboxCard): InboxCard => {
+    const ask = kept.get(askIn.get(one.id) ?? '');
+    return ask && !isClosed(ask) ? { ...one, request: { state: 'asks', ask } as InboxCard['request'] } : one;
+  };
   /** With only the newest 60 of the closed cards. */
   const snapshot = () => ({
     syncedAt: '2026-12-24T05:00:00.000Z', counts: {}, pushStatus: {}, voiceStatus: {}, workspaces, workstreams: [],
     projects: [], comms: [], health: [], subscriptions: [], trackers: [], rules: [...rules], recentAudit: [],
-    cards: [...[...kept.values()].filter((one) => !isClosed(one)), ...[...kept.values()].filter(isClosed).slice(-60)],
+    cards: [...[...kept.values()].filter((one) => !isClosed(one) && ![...askIn.values()].includes(one.id)).map(withAsk), ...[...kept.values()].filter(isClosed).slice(-60)],
   });
   const conflict = { status: 409, body: { error: 'This card changed. Refresh before updating it.' } };
   const answer = ({ path, ...body }: Asked): { status?: number; body: object } => {
@@ -90,7 +96,7 @@ function serve(...cards: InboxCard[]) {
     const text = JSON.stringify(body);
     return new Response(wrong === 'cut' ? text.slice(0, 40) : text, { status, headers: { 'content-type': 'application/json' } });
   });
-  return { card: (id: string) => kept.get(id)!, change, rules, workspaces, asked, trouble };
+  return { card: (id: string) => kept.get(id)!, change, rules, workspaces, asked, askIn, trouble };
 }
 
 /** The notices on the screen, the newest first, in the words a person reads. */
@@ -539,6 +545,22 @@ describe('a card that the words of the person closed', () => {
   it('says so when something that was not sent is still in it', () => {
     sayAnswered([closed('a', 'accept on all')], show, true);
     expect(notices()).toEqual(['Your answer closed this card | Pick a colour for a | What you had begun to write is still there. | Undo']);
+  });
+
+  it('is told as a question when an agent asked it in the card that it works on, and Undo opens it there', async () => {
+    const { now, words } = closed('ask', 'the blue one');
+    const dusk = serve(card('due'), now);
+    dusk.askIn.set('due', 'ask');
+    const one = { card: { ...card('ask'), id: 'due' }, now, words };
+    sayAnswered([one], show);
+    expect(notices()).toEqual(['Your answer settled this question | Pick a colour for ask | You wrote “the blue one”. | Undo']);
+    await press();
+    expect(dusk.asked[0].entries).toMatchObject([{ id: 'ask', status: 'open', expectedStatus: 'done' }]);
+    expect(notices()).toEqual(['Back in Open | Pick a colour for ask']);
+    expect(shown.at(-1)?.cards.map(({ id, request }) => [id, request?.ask?.id])).toEqual([['due', 'ask']]);
+    expect(opened).toHaveBeenCalledExactlyOnceWith('due');
+    sayAnswered([one, closed('b', 'yes')], show);
+    expect(notices()[0]).toBe('Your answers settled 2 questions | Undo');
   });
 
   it('comes back with the key Z too, together with others that closed at once', async () => {

@@ -65,6 +65,44 @@ describe('the news of it', () => {
   });
 });
 
+describe('what an agent asks in the card that it works on', () => {
+  const ask = { ...open, id: 'card-ask', askCreatedAt: '2026-12-24T09:50:00.000Z' };
+  const answered = { ...closed, id: 'card-ask', askCreatedAt: ask.askCreatedAt } as InboxCard;
+  /** The page with the card, what stands in it, and the other cards. */
+  const page = (asked?: InboxCard, ...others: InboxCard[]) =>
+    ({ syncedAt: AT, cards: [{ ...open, id: 'card-due', request: { state: asked ? 'asks' : 'working', ask: asked } }, ...others] }) as unknown as DashboardSnapshot;
+  const asks = ({ cards }: DashboardSnapshot) => cards[0].request?.ask?.id;
+  let stop = () => undefined as void;
+  afterEach(() => stop());
+
+  it('stays there for as long as somebody is at it, and is told once it goes', () => {
+    let here = true;
+    stop = watchCard('card-due', () => here);
+    const now = page(undefined, answered);
+    const shown = withOpenOnes(page(ask), now);
+    expect(shown.cards[0].request).toMatchObject({ state: 'asks', ask: { ...answered, status: 'open', resolvedAt: null, resolutionNote: null } });
+    // It is in the list of the closed ones already.
+    expect(shown.cards[1]).toBe(answered);
+    expect(answeredSince(page(ask), shown, new Set())).toEqual([]);
+    expect(asks(withOpenOnes(shown, page(undefined, answered)))).toBe('card-ask');
+    here = false;
+    expect(withOpenOnes(shown, now)).toBe(now);
+    // The notice leads to the card on the page, and Undo opens the ask.
+    expect(answeredSince(page(ask), now, new Set())).toEqual([{ card: { ...ask, id: 'card-due' }, now: answered, words: 'accept on all' }]);
+    expect(answeredSince(now, now, new Set())).toEqual([]);
+  });
+
+  it('makes room for something newer that the agent asks, and not for something older', () => {
+    stop = watchCard('card-due', () => true);
+    const [newer, older] = ['2026-12-24T10:01:00.000Z', '2026-12-24T09:00:00.000Z'].map((askCreatedAt) => ({ ...open, id: 'card-other', askCreatedAt }) as InboxCard);
+    expect(asks(withOpenOnes(page(ask), page(newer, answered)))).toBe('card-other');
+    expect(asks(withOpenOnes(page(ask), page(older, answered)))).toBe('card-ask');
+    // A press closed it, or nobody saw it.
+    expect(asks(withOpenOnes(page(ask), page(undefined, { ...pressed, id: 'card-ask' } as InboxCard)))).toBeUndefined();
+    expect(asks(withOpenOnes(page(), page(undefined, answered)))).toBeUndefined();
+  });
+});
+
 describe('a page with that card open', () => {
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -78,12 +116,14 @@ describe('a page with that card open', () => {
   const show = () => undefined;
   const reading = { reading: { since: AT } };
   let now: InboxCard | undefined;
+  /** The other cards, if they are not the usual one. */
+  let others: InboxCard[] | undefined;
   function OpenCard({ card }: { card: InboxCard }) {
     useStaysFor(card.id, useReading(card), useRef(null));
     return null;
   }
   function Page({ card }: { card: InboxCard }) {
-    now = useStillOpen(state(card), show)!.cards[0];
+    now = useStillOpen(others ? { ...state(card), cards: [card, ...others] } : state(card), show)!.cards[0];
     return now.status === 'open' ? createElement(OpenCard, { card: now }) : null;
   }
 
@@ -107,6 +147,22 @@ describe('a page with that card open', () => {
     expect(now!.status).toBe('done');
     expect(sayAnswered).toHaveBeenCalledTimes(1);
     await act(async () => root.unmount());
+  });
+
+  it('moves the card of an agent as well when what that asked in it only stays for the person', async () => {
+    const { root, receive } = openPage();
+    const press = vi.fn();
+    const stop = watchCard('card-1', () => true);
+    const ask = { ...open, id: 'card-2', askCreatedAt: AT } as InboxCard;
+    await receive({ ...open, request: { state: 'asks', ask } } as InboxCard);
+    others = [{ ...closed, id: 'card-2', askCreatedAt: AT } as InboxCard];
+    await receive({ ...open, request: { state: 'working' } } as InboxCard);
+    expect(now!.request?.ask?.id).toBe('card-2');
+    await act(async () => unlessKept('card-1', press));
+    expect(press).toHaveBeenCalledTimes(1);
+    others = undefined;
+    await act(async () => root.unmount());
+    stop();
   });
 
   it('lets it go with the state that says the last words are read', async () => {

@@ -2,6 +2,7 @@ import { type RefObject, useEffect, useLayoutEffect, useMemo, useReducer, useRef
 import type { ClosedByWords } from '@dusk/shared';
 import { hasDraft } from '@/components/decision/useDecisionDraft';
 import { sayAnswered, type Answered } from './card-moves';
+import { askedOn, waitsAs } from './card-request';
 import type { DashboardSnapshot, InboxCard } from './types';
 
 /**
@@ -51,8 +52,10 @@ export function watchCard(cardId: string, atIt: AtIt): () => void {
   };
 }
 
-/** The cards that words closed and this window still shows open. */
+/** The cards that this window shows as they were before words closed them, or closed what they show of their agent. */
 let kept: ReadonlySet<string> = new Set();
+/** Those of them that are closed. */
+let closedOnes: ReadonlySet<string> = new Set();
 export const isKept = (cardId: string): boolean => kept.has(cardId);
 /** Whether one of them has nobody at it any more. */
 const isOver = () => ![...kept].every(isAtIt);
@@ -64,7 +67,7 @@ export function letGo(cardId: string): void {
 }
 
 /** Does this with a card. One that words closed already, and that only stayed for what the person has in it, goes instead. */
-export const unlessKept = <T>(cardId: string, act: () => T): T | void => (isKept(cardId) ? letGo(cardId) : act());
+export const unlessKept = <T>(cardId: string, act: () => T): T | void => (closedOnes.has(cardId) ? letGo(cardId) : act());
 
 /** Keeps a card here while the person speaks to it, until what they said had the time to reach its field. */
 export function useStaysWhile(cardId: string, speaking: boolean): void {
@@ -104,20 +107,37 @@ export function useStaysFor(cardId: string, busy: boolean, detail: RefObject<HTM
 
 const closedBy = ({ status, metadata }: InboxCard) => (status === 'done' ? (metadata.closedByWords as ClosedByWords | undefined) : undefined);
 
-/** The state as this window shows it. A card that words closed is still open there while somebody is at it. */
+const asOpen = (card: InboxCard): InboxCard => ({ ...card, status: 'open', resolvedAt: null, resolutionNote: null });
+
+/**
+ * The state as this window shows it. A card that words closed is still open there while somebody is at it. So is what the agent
+ * of a card asked in it, unless that agent asks something newer.
+ */
 export function withOpenOnes(before: DashboardSnapshot | null, now: DashboardSnapshot, atIt = isAtIt): DashboardSnapshot {
-  const stays = (card: InboxCard) =>
-    closedBy(card) !== undefined && atIt(card.id) && before?.cards.some(({ id, status }) => id === card.id && status === 'open');
-  if (!now.cards.some(stays)) return now;
-  return { ...now, cards: now.cards.map((card) => (stays(card) ? { ...card, status: 'open', resolvedAt: null, resolutionNote: null } : card)) };
+  const keep = (card: InboxCard): InboxCard => {
+    const { request } = card;
+    const was = atIt(card.id) && before?.cards.find(({ id, status }) => id === card.id && status === 'open');
+    if (!was) return card;
+    if (closedBy(card)) return asOpen(card);
+    const ask = now.cards.find(({ id }) => id === was.request?.ask?.id);
+    if (!ask || !closedBy(ask) || card.status !== 'open' || !request || (request.ask && request.ask.askCreatedAt > ask.askCreatedAt)) return card;
+    return { ...card, request: { ...request, state: 'asks', ask: asOpen(ask) } };
+  };
+  const cards = now.cards.map(keep);
+  return cards.some((card, at) => card !== now.cards[at]) ? { ...now, cards } : now;
 }
 
-/** The cards that words closed since the state before. `held` are those that were already closed then and only stayed for somebody. */
+/**
+ * The cards that words closed since the state before, as the page showed them. `held` are those that were already closed then
+ * and only stayed for somebody.
+ */
 export function answeredSince(before: DashboardSnapshot, now: DashboardSnapshot, held: ReadonlySet<string>): Answered[] {
+  const showing = ({ cards }: DashboardSnapshot, id: string) => cards.find((card) => card.status === 'open' && waitsAs(card).includes(id));
   return now.cards.flatMap((one) => {
     const closed = closedBy(one);
-    const card = closed && before.cards.find(({ id, status }) => id === one.id && status === 'open');
-    return card && (held.has(one.id) || Date.parse(now.syncedAt) - Date.parse(closed.at) < NEWS_MS) ? [{ card, now: one, words: closed.words }] : [];
+    const card = closed && !showing(now, one.id) ? showing(before, one.id) : undefined;
+    if (!closed || !card || !(held.has(card.id) || Date.parse(now.syncedAt) - Date.parse(closed.at) < NEWS_MS)) return [];
+    return [{ card: card.id === one.id ? card : askedOn(card), now: one, words: closed.words }];
   });
 }
 
@@ -137,7 +157,9 @@ export function useStillOpen(snapshot: DashboardSnapshot | null, show: (snapshot
     const was = before.current;
     const stayed = kept;
     before.current = shown;
-    kept = new Set(shown === snapshot ? [] : shown?.cards.filter((card, index) => card !== snapshot?.cards[index]).map(({ id }) => id));
+    const changed = snapshot?.cards.filter((card, index) => card !== shown?.cards[index]) ?? [];
+    kept = new Set(changed.map(({ id }) => id));
+    closedOnes = new Set(changed.filter(closedBy).map(({ id }) => id));
     // The open card was drawn with this state first, and what it stayed for may have ended with it.
     if (isOver()) lookAgain();
     if (!was || !shown) return;

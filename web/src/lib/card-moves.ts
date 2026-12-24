@@ -100,7 +100,8 @@ export const buildCardStatusGuard = (card: Pick<InboxCard, 'status' | 'updatedAt
   expectedAskMessageId: card.askMessageId ?? null,
 });
 
-const cardIn = (snapshot: DashboardSnapshot, id: string) => snapshot.cards.find((card) => card.id === id);
+/** What an agent asks may stand in the card that it works on. */
+const cardIn = ({ cards }: DashboardSnapshot, id: string) => cards.find((card) => card.id === id) ?? cards.find(({ request }) => request?.ask?.id === id)?.request?.ask;
 const stands = (snapshot: DashboardSnapshot, id: string, status: CardStatus, snoozedUntil: string | null = null) => {
   const card = cardIn(snapshot, id);
   return card?.status === status && (card.snoozedUntil ?? null) === snoozedUntil;
@@ -349,21 +350,25 @@ function sayClosed(title: string, left: CardStateSnapshot[], show: Show, { card,
 export const sayTidied = (left: CardStateSnapshot[], show: Show, told: Told): void =>
   sayClosed(`${left.length} card${left.length === 1 ? '' : 's'} closed`, left, show, told);
 
-/** A card as it was, as it is now, and what the person wrote that closed it. */
+/** A card as the page showed it, as it is now under its own ID, and what the person wrote that closed it. */
 export interface Answered {
   card: InboxCard;
   now: InboxCard;
   words: string;
 }
 
-/** Says which cards closed because of what the person wrote to them. `unsent`: they had begun to write more there. */
+/**
+ * Says which cards closed because of what the person wrote to them. What an agent asked in the card that it works on closes
+ * by itself, and that card stays. `unsent`: they had begun to write more there.
+ */
 export function sayAnswered(closed: Answered[], show: Show, unsent = false): void {
   const [{ card, words }] = closed;
-  const left = closed.map((one) => wayBack(one.card, one.now));
+  const left = closed.map((one) => wayBack({ ...one.card, id: one.now.id }, one.now));
+  const isQuestion = closed.some((one) => one.card.id !== one.now.id);
   const said = excerptOf(plainWords(words), 140);
   const line = unsent ? 'What you had begun to write is still there.' : undefined;
-  if (closed.length > 1) sayClosed(`Your answers closed ${closed.length} cards`, left, show, { line });
-  else sayClosed('Your answer closed this card', left, show, { card, line: line ?? (said && `You wrote “${said}”${/[.!?]$/.test(said) ? '' : '.'}`) });
+  if (closed.length > 1) sayClosed(isQuestion ? `Your answers settled ${closed.length} questions` : `Your answers closed ${closed.length} cards`, left, show, { line });
+  else sayClosed(isQuestion ? 'Your answer settled this question' : 'Your answer closed this card', left, show, { card, line: line ?? (said && `You wrote “${said}”${/[.!?]$/.test(said) ? '' : '.'}`) });
 }
 
 /** Gives a card another priority and says so. */
