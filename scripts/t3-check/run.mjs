@@ -28,7 +28,8 @@ const stop = (line) => {
   console.error(line);
   process.exit(2);
 };
-const tell = (line) => console.log(`${new Date().toTimeString().slice(0, 5)}  ${line}`);
+const clock = (at) => new Date(at).toTimeString().slice(0, 5);
+const tell = (line) => console.log(`${clock(Date.now())}  ${line}`);
 const run = (command, args) => spawnSync(command, args, { encoding: 'utf8' });
 const must = (command, args, problem) => {
   const { status, stdout, stderr } = run(command, args);
@@ -50,13 +51,18 @@ must('gh', ['api', `repos/${repository}/commits/${encodeURIComponent(opt.with)}`
 async function until(path, look, problem) {
   const ask = question(`repos/${repository}/actions/${path}`);
   for (let heard = Date.now(); ;) {
+    let pause = 10_000 + 10_000 * Math.random();
     try {
       if (look(ask())) return;
       heard = Date.now();
     } catch (error) {
-      if (Date.now() - heard > PATIENCE) stop(`${problem}\n${error.message}`);
+      if (error.until) {
+        tell(`GitHub takes no more calls from this login until ${clock(error.until)}. This goes on then.`);
+        pause += Math.max(0, error.until - Date.now());
+        heard = Date.now() + pause;
+      } else if (Date.now() - heard > PATIENCE) stop(`${problem}\n${error.message}`);
     }
-    await new Promise((resolve) => setTimeout(resolve, 10_000 + 10_000 * Math.random()));
+    await new Promise((resolve) => setTimeout(resolve, pause));
   }
 }
 

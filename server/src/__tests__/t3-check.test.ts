@@ -229,6 +229,21 @@ describe('a run at GitHub', () => {
     expect(asked).toEqual(['If-None-Match: ', ...Array(3).fill('If-None-Match: W/"one"')]);
   });
 
+  it('is left alone until the time GitHub names, once the calls of the login are used up', () => {
+    const until = (stderr: string, ...head: string[]) => {
+      try {
+        return question('runs/7', () => ({ status: 1, stdout: ['HTTP/2.0 403 Forbidden', ...head, '', '{}'].join('\r\n'), stderr }))();
+      } catch (error) {
+        return (error as { until?: number }).until;
+      }
+    };
+    const [none, reset, used] = ['X-Ratelimit-Remaining: 0', 'X-Ratelimit-Reset: 9000', 'gh: API rate limit exceeded (HTTP 403)'];
+    expect(until(used, none, reset)).toBe(9_000_000);
+    expect(until(used, none, reset, 'Retry-After: 30')! - Date.now()).toBeCloseTo(30_000, -3);
+    expect(until(used, 'X-Ratelimit-Remaining: 12', reset)! - Date.now()).toBeCloseTo(60_000, -3);
+    expect(until('gh: Not Found (HTTP 404)', none, reset)).toBeUndefined();
+  });
+
   it('refuses a commit that is no full name', () => {
     const plan = (COMMIT: string) => spawnSync(process.execPath, [path.join(scripts, 't3-check/plan.mjs')], { encoding: 'utf8', env: { COMMIT } });
     expect(plan('main; rm -rf .')).toMatchObject({ status: 2, stderr: expect.stringContaining('full 40 characters') });
