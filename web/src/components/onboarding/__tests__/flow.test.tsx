@@ -25,7 +25,7 @@ import { TidyingStep } from '../TidyingStep';
 import { LIST_NOT_READ_AGAIN } from '../../tidying/plans';
 import { useOnboardingController, type OnboardingController } from '../useOnboardingController';
 import { claudePick, codexPick, scanResult, setupMap, stateDto } from './fixtures';
-import { byAttr, byType, call, click, mount, press, reply, settle, stubWindow, target, unmountAll, type Mounted } from './harness';
+import { byAttr, byType, call, click, comeBack, mount, press, reply, settle, stubWindow, target, unmountAll, type Mounted } from './harness';
 
 const http = vi.fn<typeof fetch>();
 let win: ReturnType<typeof stubWindow>;
@@ -1377,6 +1377,47 @@ describe('when setup opens', () => {
     // The message stays, with the restart it speaks of one press away.
     expect(toast.error).toHaveBeenCalledWith('Setup saved, not applied yet', {
       description: 'Applies on restart', duration: Infinity, action: { label: 'Restart Dusk', onAction: restartWithToast },
+    });
+  });
+
+  describe('a skip that did not reach Dusk', () => {
+    const SKIP = 'POST /api/onboarding/complete';
+    let there: boolean;
+    beforeEach(async () => {
+      there = false;
+      const skipped = stateDto({ status: 'skipped', shouldAutoStart: false, mobile: { paired: false, nudgeDismissed: false, showPill: true } });
+      route({
+        'GET /api/health': () => reply({ ok: true }),
+        'GET /api/onboarding/state': () => reply({ ok: true, state: stateDto() }),
+        'POST /api/onboarding/reset': () => reply({ ok: true, state: stateDto() }),
+        [SKIP]: () => (there ? reply({ ok: true, state: skipped, applied: true, applyError: null }) : reply({ ok: false, error: 'Closing' }, 503)),
+      });
+      await mountController();
+      await settle();
+      await call(ctl.finish, { outcome: 'skipped', state: null });
+      await settle();
+    });
+
+    it('shuts setup all the same, and is sent again once Dusk is back, until it arrives', async () => {
+      expect(ctl.mode).toBeNull();
+      expect(ctl.showPill).toBe(false);
+      await comeBack();
+      expect(sent(SKIP)).toHaveLength(2);
+      there = true;
+      await comeBack();
+      expect(sent(SKIP)).toEqual([{ skipped: true }, { skipped: true }, { skipped: true }]);
+      expect(ctl.showPill).toBe(true);
+      await comeBack();
+      expect(sent(SKIP)).toHaveLength(3);
+    });
+
+    it('is not sent any more once the person started setup again', async () => {
+      there = true;
+      await call(ctl.restart);
+      await settle();
+      await comeBack();
+      expect(sent(SKIP)).toHaveLength(1);
+      expect(ctl.mode).toBe('first-run');
     });
   });
 

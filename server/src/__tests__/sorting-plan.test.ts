@@ -103,9 +103,15 @@ describe('the plan that may sort the work', () => {
     expect(mayPlanSort()).toEqual({ plan: null, why: 'no_plan' });
   });
 
-  it('is none once the person skips the rest of setup', async () => {
-    await setup(agreed(studio));
+  it('is none once the person skips the rest of setup, also when another window with setup finishes after that', async () => {
+    const { version } = await setup(agreed(studio));
     await finish({ skipped: true });
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'no_plan' });
+    // That window takes over what setup holds by now, and its next press finishes with that.
+    const late = await server.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { expectedVersion: version } });
+    expect(late.statusCode).toBe(409);
+    expect(late.json().state.preferences).toMatchObject({ maintenanceModel: null, maintenanceConsent: null });
+    await finish();
     expect(mayPlanSort()).toEqual({ plan: null, why: 'no_plan' });
   });
 
@@ -190,14 +196,27 @@ describe('the plan that may sort the work', () => {
     expect(mayPlanSort()).toEqual({ plan: null, why: 'not_agreed' });
   });
 
-  it('is none when an earlier build, which knows nothing of the mark, picked another plan since', async () => {
+  /** What an earlier build, which knows nothing of the mark, leaves behind when a plan is picked there. */
+  const pickInEarlierBuild = ({ providerInstanceId: provider, model, effort }: MaintenanceModelConfig) => {
+    store.setMeta('automation_settings', JSON.stringify({ provider, model, effort }));
+    store.setMeta('automation_plan_chosen', JSON.stringify({ provider, model, profile: 'A' }));
+  };
+
+  it('is none when an earlier build picked another plan since', async () => {
     await pickInSettings(studio, { sorting: true });
-    store.setMeta('automation_settings', JSON.stringify({ provider: 'dana', model: 'm', effort: null }));
-    store.setMeta('automation_plan_chosen', JSON.stringify({ provider: 'dana', model: 'm', profile: 'A' }));
+    pickInEarlierBuild(dana);
     expect(mayPlanSort()).toEqual({ plan: null, why: 'not_agreed' });
     // Nor when a window which that build left open saves the first plan again in this one.
     const again = new AutomationService(store, config, () => {});
     expect(again.update({ provider: 'studio', model: 'm', effort: null }, { profile: 'A' })).toMatchObject({ provider: 'studio', sorting: false });
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'not_agreed' });
+  });
+
+  it('stays none when that build picks the first plan again, after this one had started in between', async () => {
+    await pickInSettings(studio, { sorting: true });
+    pickInEarlierBuild(dana);
+    new AutomationService(store, config, () => {});
+    pickInEarlierBuild(studio);
     expect(mayPlanSort()).toEqual({ plan: null, why: 'not_agreed' });
   });
 

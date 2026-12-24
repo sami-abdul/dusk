@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The Agreement Says What Sorting Sends
-Wherever a plan is picked or offered, the sentence beside the button SHALL also say what sorting the person's work sends to it: the titles of threads, tasks and pull requests and the names of projects and repositories. An agreement SHALL keep that this was said. Nothing SHALL go to a plan for sorting without such an agreement to that very plan, under the T3 profile on disk, and nothing while tidying is off or paused. No other plan SHALL sort when that one cannot run, and the sentence SHALL NOT say that one does. An agreement made in setup SHALL count from the moment the person presses the button, not only once setup is finished, and SHALL end when the person changes the plan, there or in Settings, goes on without one or skips setup.
+Wherever a plan is picked or offered, the sentence beside the button SHALL also say what sorting the person's work sends to it: the titles of threads, tasks and pull requests and the names of projects and repositories. An agreement SHALL keep that this was said. Nothing SHALL go to a plan for sorting without such an agreement to that very plan, under the T3 profile on disk, and nothing while tidying is off or paused. No other plan SHALL sort when that one cannot run, and the sentence SHALL NOT say that one does. An agreement made in setup SHALL count from the moment the person presses the button, not only once setup is finished, and SHALL end when the person changes the plan, there or in Settings, goes on without one or skips setup. In a window that goes on after another one skipped or finished setup, it SHALL count once that window finishes. A skip that does not reach Dusk SHALL be sent again as soon as Dusk is back.
 
 An agreement from an earlier build, which did not say it, SHALL go on for tidying and SHALL NOT count for sorting. Settings SHALL then show the button beside the sentence for the plan in use, so that one press lets it sort too.
 
@@ -30,3 +30,4 @@ An agreement from an earlier build, which did not say it, SHALL go on for tidyin
 #### Scenario: Setup skipped after the button
 - **WHEN** the person presses "Tidy with Studio Max" and then skips the rest of setup
 - **THEN** no plan is recorded, and none may sort their work
+- **AND** another window with setup that is finished afterwards does not bring Studio Max back

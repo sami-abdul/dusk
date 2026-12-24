@@ -379,8 +379,9 @@ export class OnboardingStore {
   }
 
   /**
-   * Finishes onboarding. Completing commits the draft so the inbox applies it; skipping keeps
-   * whatever was committed before and only stops onboarding from opening on load.
+   * Finishes onboarding. Completing commits the draft so the inbox applies it. Skipping keeps
+   * whatever was committed before, stops onboarding from opening on load and ends an agreement to a
+   * plan made in it, so another window that goes on with setup does not bring that one back.
    */
   complete(input: OnboardingCompleteInput): {
     record: OnboardingRecord;
@@ -400,7 +401,7 @@ export class OnboardingStore {
         status: keepsCompletion ? 'completed' : skipped ? 'skipped' : 'completed',
         currentStep: skipped ? current.currentStep : savedStep('alerts'),
         autoStart: false,
-        preferences: draft,
+        preferences: skipped && !keepsCompletion ? withoutPlan(draft) : draft,
         committedPreferences: committed,
         mobileNudgeDismissed: input.mobileNudgeDismissed ?? current.mobileNudgeDismissed,
         completedAt: keepsCompletion ? current.completedAt : this.nowIso(),

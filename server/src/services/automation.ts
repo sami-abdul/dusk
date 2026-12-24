@@ -322,6 +322,9 @@ export class AutomationService {
     // Reworded in place: a card the person closed stays closed when the next pass writes it again.
     for (const id of [PICK_CARD_ID, PLAN_CARD_ID]) store.rewordCard(id, (text) => inTodaysWords(text));
     this.save();
+    // A mark that ended while an earlier build ran goes from the disk too, or it would count again as
+    // soon as that build picks the first plan once more.
+    this.saveSorting();
   }
 
   private save() {
@@ -330,14 +333,18 @@ export class AutomationService {
     this.store.setMeta(SETTINGS_KEY, JSON.stringify(stored));
   }
 
+  private saveSorting() {
+    this.store.setMeta(SORTING_KEY, JSON.stringify(Object.fromEntries(this.picks.sorting)));
+  }
+
   private savePicks() {
-    const { byProfile, sorting, newest } = this.picks;
+    const { byProfile, newest } = this.picks;
     const plan = newest === null ? undefined : byProfile.get(newest);
     Object.assign(this.state, plan ?? NO_PLAN);
     // Together, because a record that does not match the settings loads as no pick.
     this.store.transaction(() => {
       this.store.setMeta(PICKS_KEY, JSON.stringify(Object.fromEntries(byProfile)));
-      this.store.setMeta(SORTING_KEY, JSON.stringify(Object.fromEntries(sorting)));
+      this.saveSorting();
       if (plan) this.store.setMeta(CHOSEN_KEY, JSON.stringify({ provider: plan.provider, model: plan.model, profile: newest }));
       else this.store.deleteMeta(CHOSEN_KEY);
       this.save();
