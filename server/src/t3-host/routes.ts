@@ -1014,7 +1014,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     /** Every plan of a machine as its T3 last named them, and whether it is there to say so now. Null for a machine that is not in Connections. */
     machinePlans(environmentId: string): { plans: readonly T3ProviderLimits[]; now: boolean } | null {
       const adapter = hosts.get(environmentId);
-      return adapter ? { plans: adapter.sentLimits ?? aggregate.plans(environmentId), now: adapter.sentLimits !== null } : null;
+      return adapter ? { plans: adapter.sentLimits ?? aggregate.lastPlans(environmentId), now: adapter.sentLimits !== null } : null;
     },
     /** Where the person opens a machine's threads: in T3's app, or in T3 on the web. */
     linkOut: (environmentId: string) => hosts.get(environmentId)?.host.linkOut ?? 'app',

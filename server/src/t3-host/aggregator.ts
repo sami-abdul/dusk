@@ -555,7 +555,7 @@ export class EnvironmentAggregator {
   }
 
   /** A machine's plans as T3 last named them, also while it is away. */
-  plans(id: string): readonly T3ProviderLimits[] { return this.hosts.get(id)?.plans ?? []; }
+  lastPlans(id: string): readonly T3ProviderLimits[] { return this.hosts.get(id)?.plans ?? []; }
 
   /** The projects of every machine where threads start over the connection, by their title, with the plan T3 would pick now. */
   private projects(): T3Project[] {
