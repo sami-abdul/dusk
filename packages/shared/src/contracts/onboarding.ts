@@ -166,8 +166,10 @@ export interface TidyingModel {
   id: string;
   label: string;
   efforts: { value: string; label: string }[];
-  /** The lightest level, or null when the model takes none. */
+  /** Medium, or the model's own default where it has no such level. Null when it takes none. */
   recommendedEffort: string | null;
+  /** How much is left for this model, where that is not what `quota` of the plan says. */
+  quota?: MaintenanceModelCandidate['quota'];
 }
 
 export interface MaintenanceModelCandidate {
@@ -177,8 +179,9 @@ export interface MaintenanceModelCandidate {
   accentColor: string | null;
   driver: string;
   status: 'ok' | 'limited' | 'signed_out' | 'unknown';
+  /** How much is left for the model tidying would run: the one it runs on now, or else the recommended one. */
   quota: {
-    /** 100 minus the usage of the fullest quota window; null when neither T3 nor the kit gives a number. */
+    /** 100 minus the usage of the fullest window that counts; null when neither T3 nor the kit gives a number. */
     headroomPct: number | null;
     fiveHourUsedPct: number | null;
     sevenDayUsedPct: number | null;
@@ -191,11 +194,13 @@ export interface MaintenanceModelCandidate {
     note: string | null;
     /** When a plan that is out of room has room again, as far as T3 or the kit says. */
     resetsAt?: string | null;
-    /** Some of its models have less room than `headroomPct`. Only the list where a person picks a plan says so. */
+    /** Some of its models have less room than `headroomPct`. Only a list of whole plans says so, in the reply box and on Health. */
     someLess?: boolean;
+    /** Only this model is out of room: the plan has some left for its others. */
+    oneModel?: boolean;
   };
   models: TidyingModel[];
-  /** The lightest model, and its lightest thinking level. */
+  /** What tidying starts with on this plan until the person picks something else. */
   recommendedModel: string;
   recommendedEffort: string | null;
   /** The thinking levels of `recommendedModel`. A page an earlier build left open still reads them here. */
@@ -203,7 +208,7 @@ export interface MaintenanceModelCandidate {
   effortChoices: { value: string; label: string }[];
 }
 
-/** A plan of the T3 on this computer with the room it has, whether or not tidying can run on it. */
+/** A plan of the T3 on this computer with the room it has as a whole, whether or not tidying can run on it. */
 export type T3Plan = Pick<
   MaintenanceModelCandidate, 'providerInstanceId' | 'displayName' | 'shortBadge' | 'accentColor' | 'driver' | 'quota'
 >;

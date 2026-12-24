@@ -40,6 +40,7 @@ export const tidyingFaultSchema = z.object({
       note: z.string().nullable(),
       resetsAt: z.string().nullable().optional(),
       someLess: z.boolean().optional(),
+      oneModel: z.boolean().optional(),
     }),
   }).nullable(),
   covered: z.boolean(),
