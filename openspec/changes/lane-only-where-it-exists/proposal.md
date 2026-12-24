@@ -10,7 +10,7 @@ The reply field of every card has a "Lane" button with "min lane" and "max lane"
 - `GET /api/health` lists `lanes` with the other optional tools, and `docs/settings.md` names it in their table.
 - The picture in the README shows the reply field as a newcomer sees it.
 
-On a computer with the kit nothing changes.
+On a computer with the kit nothing changes. That holds for cards of another, linked computer too: T3 does not say what is installed there, so they go by the computer Dusk runs on. The change `one-kind-of-card` takes the lane off those cards.
 
 ## Capabilities
 
