@@ -147,7 +147,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const hosts = new Map<string, T3HostAdapter>();
   const oldUntil = { asks: oldAsksUntil(deps.store), reports: oldAsksUntil(deps.store, 'reports'), plain: oldAsksUntil(deps.store, 'plain') };
   const asks = new EnvironmentAskStore(deps.store.db);
-  const aggregate = new EnvironmentAggregator(config, asks, deps.store, () => sync.groupOf());
+  const aggregate = new EnvironmentAggregator(config, asks, deps.store, () => sync.groupOf(), deps.answers ?? null);
   aggregate.oldUntil = oldUntil;
   const closing = new AbortController();
   const signal = (ms = 8000) => AbortSignal.any([closing.signal, AbortSignal.timeout(ms)]);
@@ -1292,7 +1292,9 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       try {
         if (!adapter) throw unreachable(name);
         const sent = await adapter.whole(adapter.dispatch({ environmentId, threadId, text, requestId: commandId, confirmed: true }, messageId, (live) => {
-          const closed = more ? null : closedBy(live);
+          // This also hands over what the person wrote by now, which `late` goes by.
+          const now = closedBy(live);
+          const closed = more ? null : now;
           const there = closed ? null : aggregate.sentAlready(source, messageId, live, alike);
           const why = closed ? whyClosed(closed, name) : there ? null : late?.();
           if (!why) return there;
@@ -1334,7 +1336,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     /** A person closed or opened cards by hand, so the asks of linked ones follow. */
     cardsMoved: () => aggregate.check(),
     /** Something besides T3 says now what counts in the thread with this key, so its asks are weighed again. */
-    heard: (_threadKey: string) => aggregate.check(),
+    heard: (threadKey: string) => aggregate.heard(threadKey),
     /**
      * Sends what a person chose on the card of a question over the link to its machine, and returns what the agent got. It
      * fails with an `UnknownOutcome` when that may have arrived. After any other error nothing went out.

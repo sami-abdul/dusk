@@ -20,12 +20,43 @@ A draft of a message to somebody and a question in T3's own form SHALL keep thei
 - **THEN** every item stays open
 
 #### Scenario: The last open item
-- **WHEN** the words settle the last open item of a card
+- **WHEN** the words settle the last open item of a card with several items
 - **THEN** the card leaves the list, and Undo brings it back
+
+#### Scenario: A card with one item
+- **WHEN** the person answers a card that asks one thing
+- **THEN** it leaves the list as soon as the answer is sent, as before, and comes back when the plan is sure that nothing was settled
 
 #### Scenario: An item that speaks for the person
 - **WHEN** the agent's message says that any reply settles all of its items, and the person writes "What is item 2 about?"
 - **THEN** every item stays open
+
+### Requirement: Lines With the Numbers of the Items
+When a message consists of lines that each begin with the number of an item on the card, each such line SHALL settle its item as soon as T3 has the message, whether or not a plan can read. An item without a line SHALL stay open.
+
+A line that puts its item off, asks something or could mean something else SHALL NOT settle it by itself. A plan SHALL read such a message, and when none can, the other lines SHALL count. A bare "ok" SHALL count as such a line where only the person can do what the item asks for.
+
+A line that the person types for an item SHALL count more than a button that they press for the same item and send with it, Defer as well as an answer. The agent SHALL get the line without what the button says.
+
+#### Scenario: Five lines for five items
+- **WHEN** a card has five items, and the person answers "1. yes" to "5. Tuesday" in five lines while the agent is busy and the message waits in T3's queue
+- **THEN** all five close at once and the card leaves the list, on this computer and over a link, and no plan is asked
+
+#### Scenario: Four lines for five items
+- **WHEN** the person answers four of the five in this way
+- **THEN** these four close at once, and the fifth stays open
+
+#### Scenario: A line that is no answer
+- **WHEN** one of the lines is "3. later" or "3. ?"
+- **THEN** the plan reads the message, and item 3 stays open unless the plan is sure that it is settled
+
+#### Scenario: A button and a line for the same item
+- **WHEN** the person presses Defer on the first of three items, types "1. Move to Tuesday next week." and a line for each of the other two, and sends both
+- **THEN** all three close at once, and the agent gets the three lines alone
+
+#### Scenario: A line that asks, beside a button
+- **WHEN** the person has chosen an answer for item 1 and types "1. which one is cheaper?"
+- **THEN** the agent gets the question alone, and item 1 stays open
 
 ### Requirement: The Rules Wait for the Reading
 While a plan can read the words, a rule SHALL NOT close a card with several open items. The card SHALL say that the answer is being read, for about ten seconds at most. After that it SHALL be as the rules say, and a reading that comes later SHALL still count. When no plan can read, the rules SHALL decide at once, as before.
@@ -107,7 +138,7 @@ A card that the words closed SHALL stay in the window where the person is still 
 - **THEN** the card stays, says that the answer is being read, and the item that they ask about opens again on it
 
 ### Requirement: A Repeated Ask Stays Closed
-When the agent repeats a settled item in a message that it wrote before it had read the person's answer, that item SHALL stay closed. What it asks for the first time in that message SHALL be open, whatever the person had written before: words settle nothing that is newer than they are. Words that the person changes while they wait in T3's queue are from when they changed them.
+When the agent repeats a settled item in a message that it wrote before it had read the person's answer, that item SHALL stay closed. What it asks for the first time in that message SHALL be open, whatever the person had written before: words settle nothing that is newer than they are. An ask is there once its message is finished. Words that the person changes while they wait in T3's queue are from when they changed them.
 
 A settled item SHALL come back when the agent asks for it again after it had read the answer, and when the answer never reaches the agent, because it was taken out of T3's queue or failed there.
 
@@ -139,7 +170,7 @@ Words that the person writes in T3 itself SHALL be read in the same way, on this
 - **THEN** both items are closed, each with the words that settled it
 
 ### Requirement: A Reading Does Nothing Else
-A reading SHALL send nothing and press nothing. The plan SHALL get no tools, only the words of this one ask, of the answer and of what the person wrote to the same agent just before. Links, keys, codes and what the person names as a password SHALL stay out of it, and a word that may be a password SHALL settle nothing. It SHALL happen only while the person has agreed that the plan they picked reads what comes in for them. The words that anybody agrees to from now on SHALL name their answers. Nobody who agreed before SHALL be asked again: these are their own words, and they go to the plan they picked.
+A reading SHALL send nothing and press nothing. The plan SHALL get no tools, only the words of this one ask, of the answer and of what the person wrote about the same ask before. Links, keys, codes and what the person names as a password SHALL stay out of it, and a word that may be a password SHALL settle nothing. It SHALL happen only while the person has agreed that the plan they picked reads what comes in for them. The words that anybody agrees to from now on SHALL name their answers. Nobody who agreed before SHALL be asked again: these are their own words, and they go to the plan they picked.
 
 What the agent wrote SHALL NOT decide what the person's words settle, and what the agent only quotes SHALL NOT go to the plan.
 

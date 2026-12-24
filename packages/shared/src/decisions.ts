@@ -6,6 +6,7 @@
  * answers look stale, so treat each input format as a storage format.
  */
 
+import type { Needed } from './contracts/needed.js';
 import type { AskItem, EnvironmentSource, InboxCard, NeedsOperatorItem, OfferedAnswer } from './types.js';
 
 // Available in Node and in every browser. Declared here because shared code loads neither set of types.
@@ -62,15 +63,26 @@ export interface StoredAnsweredDecision {
 /** `metadata.closedByWords` of a card that is done because the plan read that the person's own words settled what was left. */
 export interface ClosedByWords {
   at: string;
+  /** When the person wrote them. They can have taken a while to get to the agent, so what is newer than they are goes by this. */
+  writtenAt?: string;
   words: string;
   /** The ID that message has in T3. */
   said?: string;
+}
+
+/** An item that the person moved to another day in their own words. It is still open, and nothing is needed for it until then. */
+export interface MovedDecision extends Needed {
+  /** When they wrote these words. */
+  movedAt: string;
+  itemHash: string;
 }
 
 export interface StoredAnsweredDecisionsState {
   askMessageId: string | null;
   items: Record<string, StoredAnsweredDecision>;
   revisions?: Record<string, string>;
+  /** By index, like `items`. An item stands in one of the two at most. */
+  moved?: Record<string, MovedDecision>;
   /** Older clients could defer an untouched item without sending any version fields. */
   legacyPending?: number[];
 }

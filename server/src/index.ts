@@ -9,6 +9,7 @@ import type { T3ProviderLimits } from './t3-host/provider-limits.js';
 import { asksTheSame, choicesFor, choseTheSame, howItEnded, maskIn, questionOf, told, type KeptQuestion } from './t3-host/questions.js';
 import { replyIds, startIds, type ReplyIds } from './t3-host/reply-ids.js';
 import { HostError, textHash, threadId as t3Id, UnknownOutcome } from './t3-host/types.js';
+import { withTypedAnswers } from './answers/numbered.js';
 import { AnswerReader, closedByWords, isClosedByWords, type WordsOnTheirWay } from './answers/reader.js';
 import { answerPrompt, answerSchema, answerValidator, type ReadAnswer } from './answers/question.js';
 import { PlanAtOnce } from './services/ask-at-once.js';
@@ -38,6 +39,7 @@ import {
   environmentIdSchema,
   LATER_ACTIVITY_CODE,
   takeDefaultRequestSchema,
+  undoMoveRequestSchema,
   type CardExpectations,
 } from '@dusk/shared/schemas';
 import cors from '@fastify/cors';
@@ -748,8 +750,9 @@ export async function createApp(opts?: {
     },
     changed: (threadId) => {
       sync.announce();
-      if (threadId.startsWith('@')) environments.heard(threadId);
-      else sync.weighAgain();
+      // On this computer the link files what the history reader leaves out.
+      environments.heard(threadId);
+      if (!threadId.startsWith('@')) sync.weighAgain();
     },
   });
   sync.answers = answers;
@@ -3185,8 +3188,8 @@ export async function createApp(opts?: {
   app.post('/api/cards/:id/decide', { preSerialization: sayOutcome }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const sentByPage = cardDecideRequestSchema.parse(req.body);
-    const body = withKnownLane(sentByPage);
-    const pressMs = pressedAt(body);
+    const pressed = withKnownLane(sentByPage);
+    const pressMs = pressedAt(pressed);
 
     const rejectNativeDecision = (current: InboxCard) => reply.code(409).send({
       error: 'Native T3 requests cannot be answered through /decide. Use the prompt controls above or open the thread in T3.',
@@ -3198,17 +3201,19 @@ export async function createApp(opts?: {
       return reply.code(409).send({ error: 'Another decision is already in flight for this card', repeat: true });
     }
     inFlightCardMutations.add(id);
+    let words: ReturnType<typeof answers.begin> | null = null;
     try {
-      const ids = replyIds('decide', id, body.clientRequestId ?? crypto.randomUUID(),
-        JSON.stringify([body.decisions, body.note, sentByPage.lane, body.attachments]));
+      const ids = replyIds('decide', id, pressed.clientRequestId ?? crypto.randomUUID(),
+        JSON.stringify([pressed.decisions, pressed.note, sentByPage.lane, pressed.attachments]));
       const attempt: Attempt = {
-        kind: 'decide', cardId: id, clientRequestId: body.clientRequestId, messageId: ids.messageId, looked: body.confirmNotDelivered,
+        kind: 'decide', cardId: id, clientRequestId: pressed.clientRequestId, messageId: ids.messageId, looked: pressed.confirmNotDelivered,
       };
       const earlier = await earlierTry(req, reply, attempt);
       if (earlier === 'answered') return reply;
       const card = store.getCardById(id);
       if (!card) return reply.code(404).send({ error: 'Card not found' });
       if (isHostAlert(card)) return reply.code(409).send(asksNothing);
+      const body = withTypedAnswers(card, pressed);
       const source = linkedSource(card);
       const expectedAskMsgId = card.askMessageId ?? null;
       const tried = earlier?.sent ?? null;
@@ -3307,11 +3312,15 @@ export async function createApp(opts?: {
         if (!progress.ok) return reply.code(progress.status).send({ error: progress.error });
         composed.allResolved = progress.allResolved;
       }
+      // Of what the person typed beside their buttons a plan reads the lines for the items that nothing else answers.
+      if (body.toRead && !arrived) {
+        words = answers.begin(card, composed.message, new Date(pressMs).toISOString(), { closes: false, close: () => {} }, body.decisions.map(({ index }) => index));
+      }
       if (source && !arrived) {
-        const { words, bare, alike } = linkedAnswer(card, composed.message, body.decisions.map(({ index }) => index));
-        composed.message = words;
+        const { words: message, bare, alike } = linkedAnswer(card, composed.message, body.decisions.map(({ index }) => index));
+        composed.message = message;
         const sent = await sendOverLink(req, reply, {
-          card, source, attempt, ids, earlier, words, alike, leavesOpen: !composed.allResolved,
+          card, source, attempt, ids, earlier, words: message, alike, leavesOpen: !composed.allResolved,
           bare: bare || body.decisions.some(({ choice }) => choice === 'approve' || choice === 'default' || choice === 'offered'),
           late: () => overtaken(card, body, pressMs, { presses: false })?.error ?? null,
         });
@@ -3402,6 +3411,7 @@ export async function createApp(opts?: {
         draftAnswered(card, sentAt);
       }
       answers.notePress(card, messageId, composed.message, new Date(pressMs).toISOString(), body.decisions.map(({ index }) => index));
+      if (messageId) words?.sent(messageId, sentAt ?? new Date(pressMs).toISOString());
       if (source && composed.allResolved) environments.answered(source);
 
       store.recordAudit({
@@ -3429,6 +3439,7 @@ export async function createApp(opts?: {
         snapshot,
       };
     } finally {
+      words?.over();
       inFlightCardMutations.delete(id);
     }
   });
@@ -3762,6 +3773,22 @@ export async function createApp(opts?: {
       detail: body.snoozedUntil ?? body.note ?? null,
     });
 
+    return { ok: true, snapshot: sync.emitSnapshot() };
+  });
+
+  /** The person takes back the day that their own words gave an item. The words are with the agent already. */
+  app.post('/api/cards/:id/undo-move', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const { index, day, messageId } = undoMoveRequestSchema.parse(req.body);
+    const card = store.getCardById(id);
+    if (!card) return reply.code(404).send({ error: 'Card not found' });
+    const needed = card.items[index]?.needed;
+    if (needed?.saidBy !== 'person' || needed.day !== day || needed.messageId !== messageId) {
+      return reply.code(409).send({ error: 'This item changed. Refresh before you take the day off it.' });
+    }
+    answers.undoMove(card, index);
+    store.reconcileWorkstreamsFromOpenCards();
+    store.recordAudit({ action: 'undo_move', targetType: 'card', targetId: id, summary: `Back to its own date: ${card.title}`, detail: null });
     return { ok: true, snapshot: sync.emitSnapshot() };
   });
 

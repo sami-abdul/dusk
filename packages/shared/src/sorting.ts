@@ -4,7 +4,7 @@
  */
 
 import type {
-  CommsItem, DashboardSnapshot, HealthCheck, InboxCard, MachineHealth, SubscriptionStatus, T3Health, TidyingFault, Workstream,
+  CommsItem, DashboardSnapshot, HealthCheck, InboxCard, MachineHealth, NeedsOperatorItem, SubscriptionStatus, T3Health, TidyingFault, Workstream,
 } from './types.js';
 
 export type UrgencyLevel = 'urgent' | 'high' | 'normal' | 'low';
@@ -54,6 +54,20 @@ export function getRemainingDecisionItems(
 type DueCard = Pick<InboxCard, 'dueAt' | 'items'> &
   Partial<Pick<InboxCard, 'askMessageId' | 'metadata' | 'defaultDeadlinePkt'>>;
 
+/** Whether the person moved this item to a day that is still more than a day away. */
+export const isPutOff = ({ needed, deadlineAt }: Pick<NeedsOperatorItem, 'needed' | 'deadlineAt'>, nowMs = Date.now()): boolean =>
+  needed?.saidBy === 'person' && Date.parse(deadlineAt ?? '') - nowMs > 86_400_000;
+
+/**
+ * The open items whose time counts for their card. One that the person moved to a later day says nothing for the others: while
+ * one without a day is open, the card waits now.
+ */
+export function dueItems<Item extends Pick<NeedsOperatorItem, 'needed' | 'deadlineAt' | 'deadlinePkt'>>(open: readonly Item[], nowMs = Date.now()): Item[] {
+  const items = open.filter((item) => Boolean(item && typeof item === 'object'));
+  const waits = items.some((item) => !isPutOff(item, nowMs) && !item.deadlineAt);
+  return waits ? items.filter((item) => !isPutOff(item, nowMs)) : items;
+}
+
 /** Use the same clock and its own label for the badge, queue, and rail. */
 function effectiveDeadline(card: DueCard, nowMs: number): { ms: number | null; label: string | null } {
   const rawItems = Array.isArray(card.items) ? card.items : [];
@@ -77,10 +91,7 @@ function effectiveDeadline(card: DueCard, nowMs: number): { ms: number | null; l
   if (!rawItems.length) {
     consider(card.dueAt, card.defaultDeadlinePkt);
   } else {
-    for (const item of items) {
-      if (!item || typeof item !== 'object') continue;
-      consider(item.deadlineAt, item.deadlinePkt);
-    }
+    for (const item of dueItems(items, nowMs)) consider(item.deadlineAt, item.deadlinePkt);
     // Some older cards have a clock only at card level.
     if (
       items.length > 0 &&

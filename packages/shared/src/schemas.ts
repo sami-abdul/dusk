@@ -652,6 +652,13 @@ export const takeDefaultRequestSchema = z.object({
 })
 .optional();
 
+/** `POST /api/cards/:id/undo-move`. It names the move that the person saw, by the day and the message of its `needed`. */
+export const undoMoveRequestSchema = z.object({
+  index: z.number().int().min(0),
+  day: z.string(),
+  messageId: nullableText,
+});
+
 /** `POST /api/cards/:id/status`. */
 export const cardStatusRequestSchema = cardExpectations.extend({
   status: cardStatus,
