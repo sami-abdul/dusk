@@ -12,11 +12,15 @@ A button with a speech bubble SHALL stand in the row of "Tidy now" on every page
 - **THEN** a notice names the first thing that was done and how many more there are, and the button shows a dot until the chat is opened
 
 ### Requirement: The Chat Lies Beside the Work
-On a computer the chat SHALL lie over the right part of the page, about 400 pixels wide, and the rest of the page SHALL stay in use. It SHALL stay open while the person goes to another page or opens another card. Escape SHALL close it and give the focus back. A button in it that goes away with its press SHALL leave the focus in the chat. After a reload it SHALL be open as it was, without taking the focus. The line that says that Dusk is away SHALL cover no part of it. A notice of a new card SHALL stand next to it where the window has room for both. On a phone it SHALL fill the screen above the keyboard, and the back gesture SHALL close it. A card under it SHALL count as not on the screen.
+On a computer the chat SHALL lie over the right part of the page, about 400 pixels wide, and the rest of the page SHALL stay in use. It SHALL stay open while the person goes to another page or opens another card. Escape SHALL close it and give the focus back. A button in it that goes away with its press SHALL leave the focus in the chat. After a reload it SHALL be open as it was, without taking the focus. The line that says that Dusk is away SHALL cover no part of it. Where the panel of a workstream lies over the page, the chat SHALL take its place and give it back on closing, and it SHALL close when the person wants to read or write something in that panel. A notice of a new card SHALL stand next to it where the window has room for both. On a phone it SHALL fill the screen above the keyboard, and the back gesture SHALL close it. A card under it SHALL count as not on the screen.
 
 #### Scenario: Another page
 - **WHEN** the chat is open and the person goes from Needs you to Workstreams
 - **THEN** the chat stays as it is, with the conversation and what was typed
+
+#### Scenario: The panel of a workstream
+- **WHEN** the person presses "Add context" in the menu of a workstream while the chat is open
+- **THEN** the chat closes, and the caret stands in the field for the context
 
 #### Scenario: Escape
 - **WHEN** the caret stands in the box and the person presses Escape

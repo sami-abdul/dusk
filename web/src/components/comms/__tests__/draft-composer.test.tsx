@@ -1,7 +1,7 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { ComposerFrame } from '@/components/comms/ComposerFrame';
-import { DraftComposer, type DraftComposerProps } from '@/components/comms/DraftComposer';
+import { WholeDraft, type DraftComposerProps } from '@/components/comms/DraftComposer';
 import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-confirm';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api } from '@/lib/api';
@@ -35,8 +35,8 @@ describe('a draft that closed while the operator was in the middle of it', () =>
     };
     if (copied) holdDraft(item.id, { mayBeOut: true });
     before(item);
-    const view = await mount(() => DraftComposer(props));
-    const after = () => DraftComposer({ ...props, closed: true, waiting: new Set() });
+    const view = await mount(() => WholeDraft(props));
+    const after = () => WholeDraft({ ...props, closed: true, waiting: new Set() });
     return { ...view, item, props, isHeld: () => isDraftHeld(item.id), close: () => view.again(after), comeBack: () => mount(after) };
   };
   const slide = (tree: unknown) =>
@@ -60,7 +60,7 @@ describe('a draft that closed while the operator was in the middle of it', () =>
     const { now, again, close, props } = await open();
     await close();
     expect(said(now())[0]).toBe('Draft, closed');
-    await again(() => DraftComposer(props));
+    await again(() => WholeDraft(props));
     expect(said(now())[0]).toBe('Draft, not sent');
   });
 
@@ -148,7 +148,7 @@ describe('the note that asks the agent for a change', () => {
     Object.assign(window, { matchMedia: () => ({ matches: finger, addEventListener() {}, removeEventListener() {} }) });
     vi.stubGlobal('requestAnimationFrame', vi.fn());
     const item = draft({ id: 'asking', contact: 'Dana Reyes', threadId: 'thread-asking', text: 'Thursday works for us.' });
-    const { now, unmount } = await mount(() => DraftComposer({
+    const { now, unmount } = await mount(() => WholeDraft({
       item, closed: false, waiting: new Set([item.id]), to: 'Dana Reyes', account: null, offline: false, stamp: '1',
       onSnapshot: vi.fn(), onConfirmed: vi.fn(), onUnsaved: vi.fn(),
     }));

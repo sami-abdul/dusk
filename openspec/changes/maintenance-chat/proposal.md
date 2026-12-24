@@ -33,7 +33,7 @@ What the agent can do, how it asks the plan and what it may never do belongs to 
 - `web/src/lib/chunk-recovery.ts`: a part of the page that was loaded ahead opens without a placeholder.
 - `web/src/App.tsx`, `web/src/components/CommandPalette.tsx`, `web/src/components/ShortcutsModal.tsx`, `docs/shortcuts.md`: the button, the key, the entry in Search, and where a line of an answer leads.
 - `docs/features.md`: what the maintenance agent does and where it stands.
-- `web/src/components/workstreams/WorkMenu.tsx`, `web/src/components/workstreams/WorkstreamsPage.tsx`, `web/src/components/workstreams/useWorkJump.ts`: the entry in the menus, what is open, and the way to a group.
+- `web/src/components/workstreams/WorkMenu.tsx`, `web/src/components/workstreams/WorkstreamsPage.tsx`, `web/src/components/workstreams/useWorkJump.ts`: the entry in the menus, what is open, the way to a group, and the place that the panel shares with the chat.
 - `web/src/components/inbox/CardDetail.tsx`, `web/src/components/inbox/AlertCard.tsx`, `web/src/components/inbox/PhoneCardHead.tsx`, `web/src/components/InboxView.tsx`: the same for cards.
 - `web/src/components/chat/ChatBubble.tsx`, `web/src/components/chat/ChatThread.tsx`, `web/src/components/chat/OutgoingRows.tsx`: parts that the chat shares with the cards.
 - `web/src/components/NewCardNotices.tsx`: a notice of a new card stands next to the open chat, not on it.

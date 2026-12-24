@@ -2,9 +2,10 @@ import { BRAND } from '@dusk/shared/brand';
 import { localDayKey } from '@/components/chat/grouping';
 import { capital, sinceWords, whenWords } from './comms-words';
 import type {
-  DismissedWorkstream, FoundTask, FoundWorkstream, ReviewPill, WorkGroup, WorkPlace, WorkstreamsFinding, WorkstreamSource, WorkstreamStanding, WorkstreamWait,
+  DismissedWorkstream, FoundPullRequest, FoundTask, FoundWorkstream, ReviewPill, WorkGroup, WorkPlace, WorkstreamsFinding, WorkstreamSource, WorkstreamStanding,
+  WorkstreamWait,
 } from './types';
-import { isLate } from './workstreams-list';
+import { isLate, pillsInOrder, reviewersOf } from './workstreams-list';
 
 /** The sentences of the Workstreams page. One place, so the row, the panel and the phone agree. */
 
@@ -74,15 +75,31 @@ export function taskState(task: Pick<FoundTask, 'dueDate' | 'stateGroup' | 'stat
   return { text: task.stateName, tone: 'plain' };
 }
 
-const PILL_WORDS: Record<Exclude<ReviewPill['kind'], 'blocked_on_reviewer'>, string> = {
-  review_by_you: 'Review by you', review_required: 'Needs a review', changes_requested: 'Changes asked for', checks_failing: 'Checks fail',
-  conflicts: 'Merge conflict', ready_to_merge: 'Ready to merge', approved: 'Approved', draft: 'Draft', open: 'Open',
+// ---- A pull request, and what waits ----
+
+const PULL_WORDS: Record<ReviewPill['kind'], string> = {
+  review_by_you: 'waiting on your review', blocked_on_reviewer: 'needs a review', review_required: 'needs a review', changes_requested: 'changes asked for',
+  checks_failing: 'tests failing', conflicts: 'merge conflict', ready_to_merge: 'ready to merge', approved: 'approved', draft: 'draft', open: 'open',
 };
-/** The names in "PR open · Code review blocked on Theo Marchetti, Mira Olsen" */
-export const reviewersIn = ({ label }: ReviewPill) =>
-  label.replace(/^PR open · /, '').replace(/^(Code review blocked on|Waits on|Blocked on)\s+/i, '').split(/,\s*/).filter(Boolean);
-export const pillWords = (pill: ReviewPill) =>
-  pill.kind === 'blocked_on_reviewer' ? `Waits on ${namesInShort(reviewersIn(pill))}` : PILL_WORDS[pill.kind] ?? pill.label;
+/** How a pull request stands, what the person has to do first: "Waiting on your review, tests failing, last moved on Monday". */
+export function pullWords(pull: FoundPullRequest, waits: readonly WorkstreamWait[], nowMs: number): string {
+  const others = reviewersOf(pull, waits);
+  const kinds = pillsInOrder(pull.pills).map(({ kind }) => kind);
+  // GitHub can have the person under a name of theirs. What waits says who is meant, so then it waits on nobody else.
+  const stands = kinds.filter((kind) => kind !== 'blocked_on_reviewer' || others.length > 0 || !kinds.includes('review_by_you')).map((kind) =>
+    (kind !== 'blocked_on_reviewer' || others.length === 0 ? PULL_WORDS[kind] : `waiting on ${others.length === 1 ? `${others[0]}'s review` : `reviews by ${namesInShort(others)}`}`));
+  return capital([...(stands.length > 0 ? stands : ['open']), ...(pull.movedAt ? [`last moved ${whenWords(pull.movedAt, nowMs)}`] : [])].join(', '));
+}
+
+/** How something stands that waits, under its title. Its tool only says when it last moved. */
+export function waitLineWords({ on, kind, since }: WorkstreamWait, nowMs: number): string {
+  if (kind === 'late' || kind === 'due') return `${kind === 'late' ? 'Was due' : 'Due'} ${whenWords(since, nowMs)}`.trim();
+  const whose = on === 'you' ? 'you' : on;
+  return `Waiting on ${kind === 'review' ? (on === 'you' ? 'your review' : `${on}'s review`) : whose}${since ? `, last moved ${whenWords(since, nowMs)}` : ''}`;
+}
+/** The same in few words beside its title, for what waits on the person. */
+export const briefWaitWords = (wait: WorkstreamWait, nowMs: number): string =>
+  wait.kind === 'late' || wait.kind === 'due' ? waitLineWords(wait, nowMs) : `Your ${wait.kind === 'review' ? 'review' : 'answer'}${wait.since ? `, moved ${whenWords(wait.since, nowMs)}` : ''}`;
 
 /** What moving a place does to the others that hold it, said before the press. */
 export const SHARED_PLACE = 'Other workstreams use it too. Once you move it, it belongs to one alone.';

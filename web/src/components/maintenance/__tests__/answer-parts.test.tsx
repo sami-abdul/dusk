@@ -78,7 +78,7 @@ describe('what was done', () => {
 
   it('has the focus on its line once Undo is pressed, because the button goes away', async () => {
     const changes = await partOf({ done }, 'Changes');
-    const [lineAt, focus] = [(props: { ref?: unknown }) => props.ref as { current: object }, vi.fn()];
+    const [lineAt, focus] = [(props: Record<string, unknown>) => props.ref as { current: object }, vi.fn()];
     const [{ props, type }] = findAll(changes.view(), (one) => one.props.change !== undefined);
     const first = await mount(() => (type as (props: object) => ReactNode)(props));
     lineAt(byAttr(first.view(), 'data-maintenance-change')).current = { focus };

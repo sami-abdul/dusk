@@ -4,6 +4,7 @@ import { ChevronRight, CircleDashed, NotebookPen } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useHold } from '@/hooks/useHold';
+import { whenCut } from '@/lib/cut-text';
 import { isNewGroup } from '@/lib/workstreams-changes';
 import type { WorkHit, WorkSection } from '@/lib/workstreams-list';
 import { looseLine } from '@/lib/workstreams-words';
@@ -48,7 +49,7 @@ function GroupLine({ index, register, id, name, count, chosen, held, naming, onO
       <h2 className="flex min-w-0">
         {naming
           ? <NameField value={name} label={`New name for ${name}`} max={WORK_NAME_MAX} className="work-name-field" typed={typedName} onDone={(next, byKey) => onNamed(one, next, byKey)} />
-          : <button type="button" className="work-group-name" title={name}>{name}</button>}
+          : <button type="button" className="work-group-name" {...whenCut(name)}>{name}</button>}
       </h2>
       {count > 0 && <span className="work-group-count">{count}</span>}
       <DotsButton name={name} held={held} onPress={(button) => onMenu(one, button)} />
@@ -69,6 +70,8 @@ export interface WorkListProps extends LineActs {
   drags: boolean;
   /** The workstream that shows its tasks. */
   open: string | null;
+  /** Whether the panel shows the pull requests of the chosen one. */
+  pulls: boolean;
   /** On a phone a press opens a page and nothing unfolds. */
   phone: boolean;
   /** The groups whose quiet ones show. */
@@ -78,6 +81,8 @@ export interface WorkListProps extends LineActs {
   nowMs: number;
   hoverRef: RefObject<HTMLDivElement | null>;
   onOpen: (id: string) => void;
+  onFold: (id: string) => void;
+  onPulls: (id: string) => void;
   /** `words` are what a search found among the work of the group that belongs to no workstream. */
   onOpenGroup: (groupId: string, words?: string) => void;
   onNear: (id: string) => void;
@@ -88,7 +93,7 @@ export interface WorkListProps extends LineActs {
 
 /** The groups with their workstreams. The quiet ones of a group stand behind one line. */
 export function WorkList({
-  sections, groupName, chosen, held, naming, drags, open, phone, unfolded, moving, nowMs, hoverRef, onOpen, onOpenGroup, onNear, onUnfold, onMenu, onNamed, typedName, children,
+  sections, groupName, chosen, held, naming, drags, open, pulls, phone, unfolded, moving, nowMs, hoverRef, onOpen, onFold, onPulls, onOpenGroup, onNear, onUnfold, onMenu, onNamed, typedName, children,
 }: WorkListProps) {
   const hover = useFluidHover(hoverRef, { axis: 'y' });
   /** The line of a group that was pressed. Its name and what belongs to no workstream open the same panel, and one of them is marked. */
@@ -106,6 +111,7 @@ export function WorkList({
       index={index++}
       chosen={is(chosen, 'work', hit.row.id)}
       open={phone ? null : open === hit.row.id}
+      pulls={pulls && is(chosen, 'work', hit.row.id)}
       groupName={pinned ? groupName(hit.row.groupId) : null}
       held={is(held, 'work', hit.row.id)}
       naming={is(naming, 'work', hit.row.id)}
@@ -113,6 +119,8 @@ export function WorkList({
       nowMs={nowMs}
       registerItem={hover.registerItem}
       onOpen={onOpen}
+      onFold={onFold}
+      onPulls={onPulls}
       onNear={onNear}
       onMenu={onMenu}
       onNamed={onNamed}
@@ -122,7 +130,7 @@ export function WorkList({
     </WorkRow>
   );
   return (
-    <div ref={hoverRef} {...hover.handlers} className="relative">
+    <div ref={hoverRef} {...hover.handlers} data-work-folds={phone ? undefined : ''} className="relative">
       <FluidHoverHighlight hover={hover} hidden={moving} className="rounded-[11px]" />
       {sections.map(({ id, name, pinned, count, rows, quiet, loose, looseFound, found }) => {
         const shown = unfolded.has(id);
