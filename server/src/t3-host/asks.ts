@@ -4,7 +4,9 @@ import { RUN_STOPPED, type RunFailure } from '@dusk/shared/types';
 import { ASKED_AGAIN } from '../activity.js';
 import { readPlainAsk, type PlainAsk } from '../collectors/plain-ask.js';
 import { asksAllOf } from '../collectors/reports.js';
-import { isOver, isScheduledPrompt, parseClosingBlock, tellUnread, type DraftBlock, type ParsedClosingBlock } from '../collectors/t3.js';
+import {
+  besideClosing, isOver, isScheduledPrompt, parseClosingBlock, tellUnread, type DraftBlock, type ParsedClosingBlock,
+} from '../collectors/t3.js';
 import { collected, draftsIn, DRAFT_START } from '../collectors/thread-drafts.js';
 import type { Store } from '../db.js';
 import type { NeedsOperatorItem } from '../types.js';
@@ -723,6 +725,8 @@ export interface MessageMark {
   closing: ReturnType<typeof parseClosingBlock>;
   /** What a message without a closing block asks at its end. */
   plain: PlainAsk | null;
+  /** Its closing block says DONE and asks nothing, and the text beside it puts a question to the person all the same. That is no ask of its own. */
+  asksBeside?: boolean;
   /** A rule failed on it, so nobody knows whether it asks something. It closes no ask, and none before it opens again. */
   unread?: boolean;
   /** The agent addressed a draft to somebody in it. */
@@ -828,8 +832,12 @@ function passingIn(closing: ParsedClosingBlock | null, text: string): MessageMar
   return closing.state === 'RUNNING' && !holdsDraft(text) ? 'report' : 'wish';
 }
 
-type ReadMessage = Pick<MessageMark, 'closing' | 'plain' | 'passing' | 'unread' | 'text' | 'drafts'>;
+type ReadMessage = Pick<MessageMark, 'closing' | 'plain' | 'passing' | 'asksBeside' | 'unread' | 'text' | 'drafts'>;
 const SAYS_NOTHING: ReadMessage = { closing: null, plain: null, passing: null, text: null };
+
+/** Whether these closing lines say DONE, ask for nothing, leave nothing open, and name nothing that the agent goes on with by itself. */
+const isDone = (closing: MessageMark['closing']): boolean =>
+  closing?.state === 'DONE' && !closing.items.length && !closing.leavesOpen && !closing.goesOn;
 
 /**
  * What a message says, and what the agent asks in it. One on which a rule fails asks nothing, so it keeps no other
@@ -839,8 +847,11 @@ function asksOf({ id, role, text }: Message, writtenAt: string): ReadMessage {
   try {
     const read = collected(text);
     const closing = role === 'assistant' ? parseClosingBlock(read.text, writtenAt) : null;
-    // The closing lines decide alone where a message has them.
-    return { ...read, closing, plain: closing || role !== 'assistant' ? null : readPlainAsk(besideDrafts(read)), passing: passingIn(closing, text) };
+    // The closing lines decide alone where a message has them. Whether its work is done is another matter.
+    return {
+      ...read, closing, plain: closing || role !== 'assistant' ? null : readPlainAsk(besideDrafts(read)), passing: passingIn(closing, text),
+      asksBeside: isDone(closing) && besideClosing(besideDrafts(read)).map((part) => readPlainAsk(part, { isDone: true })).some((ask) => ask?.sure && !ask.offer),
+    };
   } catch (error) {
     tellUnread(`message ${id}`, error);
     return { ...SAYS_NOTHING, unread: true, text };
@@ -869,7 +880,7 @@ export function markOf(message: Message, threadId?: string, held?: MessageMark):
   const { length } = message.text.trim();
   const same = held && held.updatedAt === message.updatedAt && held.streaming === streaming && held.length === length;
   const read: ReadMessage = same ? held : finished || sent ? asksOf(message, writtenAt) : SAYS_NOTHING;
-  const { closing, plain, passing, unread } = read;
+  const { closing, plain, passing, asksBeside, unread } = read;
   const draft = finished && message.text.includes(DRAFT_START);
   // An agent that goes on after its thread moved names itself as the sender.
   const byAgent = sent && Boolean(message.linkedSender || (message.senderThreadId && message.senderThreadId !== threadId));
@@ -877,7 +888,7 @@ export function markOf(message: Message, threadId?: string, held?: MessageMark):
   return {
     id: message.id, updatedAt: message.updatedAt, writtenAt, finishedAt: message.updatedAt,
     at: time(human ? writtenAt : message.updatedAt),
-    human, agent: message.role === 'assistant', sent, byAgent, streaming, length, closing, plain, unread, draft,
+    human, agent: message.role === 'assistant', sent, byAgent, streaming, length, closing, plain, asksBeside, unread, draft,
     text: closing || plain || unread ? message.text : draft || sent ? read.text : null,
     ...(draft && read.drafts ? { drafts: read.drafts } : {}),
     forCards: message.role !== 'assistant' || (finished && FOR_CARDS.test(message.text)), runId: message.runId ?? null,
@@ -1250,6 +1261,18 @@ export function latestClosing(evidence: ThreadEvidence): MessageMark | null {
   }
   return null;
 }
+
+/** Whether one time is after another. T3 writes them all in one form, and then the texts say it without being read as times, which is slow. */
+const isAfter = (one: string, other: string) => (one.length === other.length && one.endsWith('Z') && other.endsWith('Z') ? one > other : time(one) > time(other));
+
+/** What the agent wrote last, by when it began each message: T3 can touch an old one again. Every news of a machine asks it of every thread. */
+export function lastSaid(marks: readonly MessageMark[]): MessageMark | null {
+  let last: MessageMark | null = null;
+  for (const mark of marks) if (mark.agent && !mark.streaming && mark.length && !(last && isAfter(last.writtenAt, mark.writtenAt))) last = mark;
+  return last;
+}
+/** Whether a message ends with DONE, asks the person for nothing, and leaves nothing that the agent goes on with by itself. */
+export const saysDone = ({ closing, asksBeside }: MessageMark): boolean => isDone(closing) && !asksBeside;
 
 /**
  * The people's messages that T3's order lists before an ask and that were written the same moment as

@@ -13,6 +13,8 @@ const LIST_AGAIN = 'The new price list still waits for your approval, so that we
 const LOGO = 'Say which logo the summer page gets.';
 const COLOUR = 'Say "blue" or "green" for the header.';
 const MERGE = (n: number) => `Reply "Merge ${n}", pull request ${n} is ready.`;
+/** Eleven that a list by kind and by time would show before a plain decision: sign-ins, and answers that are overdue. */
+const PRESSING: Point[] = Array.from({ length: 11 }, (_, i) => (i % 2 ? `Sign in to shop account ${i}.` : [MERGE(i), 'merge it, at 00:01 PKT.']));
 
 let side: Side;
 const { all, waiting, asks, only, agent, reports, saysNext, types, post, decides, closes, opens, snoozes } = talk(() => side);
@@ -54,6 +56,13 @@ describe.each([...SIDES, ['on this computer in the quick reading', () => onThisC
       expect(all()).toHaveLength(12);
       await types('Merge 12');
       expect(ends()).toEqual([...Array.from({ length: 11 }, (_, i) => [MERGE(i + 1), 'asked_again_later']), [MERGE(12), 'answered_in_t3']]);
+      await changesNothing();
+    });
+
+    it('is the newest of twelve too when that is a plain decision after sign-ins and answers that are overdue', async () => {
+      for (const point of PRESSING) await stops(point);
+      await stops(DAY);
+      expect(asks()).toEqual([[DAY]]);
       await changesNothing();
     });
 
@@ -341,15 +350,33 @@ describe('on this computer', { timeout: 60_000 }, () => {
     }
   });
 
-  it('files each question of a conversation that nobody looked at, and shows the newest', async () => {
-    // Several came between two readings.
-    for (const ask of [DAY, LIST, LOGO]) {
+  it('shows only the newest question of a conversation that nobody looked at', async () => {
+    // Twelve came between two readings.
+    for (const ask of [...PRESSING, LOGO]) {
       await side.say('user', 'agent', 'Go on.');
       await side.say('assistant', 'agent', `It goes on.\n\n${lines('NEEDS YOU', [ask])}`);
     }
     await side.read();
     expect(asks()).toEqual([[LOGO]]);
     expect(activity()).toEqual([]);
+    await changesNothing();
+  });
+});
+
+describe('on a linked machine', { timeout: 60_000 }, () => {
+  let there: Awaited<ReturnType<typeof onALinkedMachine>>;
+  happens(async () => (there = await onALinkedMachine()));
+
+  it('closes the newest question when the person goes back in T3 to before it, and the one before it stays closed', async () => {
+    await stops(DAY);
+    await stops(LIST);
+    there.t3.goesBack(1);
+    await vi.waitFor(() => expect(ends()).toEqual([[DAY, 'asked_again_later'], [LIST, 'superseded_in_t3']]), { timeout: 5000 });
+    await saysNext('The export goes on.');
+    expect(ends()).toEqual([[DAY, 'asked_again_later'], [LIST, 'superseded_in_t3']]);
+    await changesNothing();
+    await undo();
+    expect(asks()).toEqual([[DAY]]);
     await changesNothing();
   });
 });

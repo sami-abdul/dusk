@@ -6,7 +6,7 @@ import {
   savedStep, stepSavedAs, threadBuild,
   type ActiveRunInfo, type AskItem, type AskReading, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState, type AutomationTaskConfig,
   type CommsAbout, type CommsItem, type CommsMessage, type CommsPerson, type ContextVisibilityState, type ContextVisibilityUpdate, type DashboardSnapshot, type EnvironmentPatch, type EnvironmentRoute,
-  type FoundWorkstream, type FoundWorkstreamDetail, type WorkBuild, type WorkBuildsAnswer, type WorkGroup, type WorkGroupDetail, type WorkMessagesAnswer,
+  type FinishedReport, type FoundWorkstream, type FoundWorkstreamDetail, type WorkBuild, type WorkBuildsAnswer, type WorkGroup, type WorkGroupDetail, type WorkMessagesAnswer,
   type WorkModule, type WorkPlace, type WorkReview, type WorkstreamsAnswer, type WorkstreamsChanged,
   type HealthCheck, type HealthResponse, type HostCapabilities, type InboxCard, type LinkedEnvironment, type NeedsOperatorItem,
   type OnboardingPreferences, type OnboardingStateDto, type OpenPullRequest, type PageAlertAnswer, type PairRequest, type PreferenceRule, type RouteHint,
@@ -37,6 +37,7 @@ describe('schemas and types', () => {
     expectTypeOf<Out<typeof schemas.dashboardSnapshotSchema>>().toEqualTypeOf<DashboardSnapshot>();
     expectTypeOf<Out<typeof schemas.environmentPatchSchema>>().toEqualTypeOf<EnvironmentPatch>();
     expectTypeOf<Out<typeof schemas.environmentRouteSchema>>().toEqualTypeOf<EnvironmentRoute>();
+    expectTypeOf<Out<typeof schemas.finishedReportSchema>>().toEqualTypeOf<FinishedReport>();
     expectTypeOf<Out<typeof schemas.foundWorkstreamSchema>>().toEqualTypeOf<FoundWorkstream>();
     expectTypeOf<Out<typeof schemas.foundWorkstreamDetailSchema>>().toEqualTypeOf<FoundWorkstreamDetail>();
     expectTypeOf<Out<typeof schemas.healthCheckSchema>>().toEqualTypeOf<HealthCheck>();

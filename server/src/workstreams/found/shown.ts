@@ -1,5 +1,6 @@
 import { NO_BUILDS, WORK_PLACE_KINDS, WORKSTREAM_STANDINGS } from '@dusk/shared/types';
 import type { FoundTask, FoundWorkstream, FoundWorkstreamDetail, WorkPlace } from '../../types.js';
+import type { StandingPiece } from '../finished/finished.js';
 import { placeKey } from './kept.js';
 import type { FoundList, Listed, ListedWorkstream } from './look.js';
 import { picks, type PlaceShare, type Share } from './shares.js';
@@ -10,14 +11,17 @@ import { isoOf, standingOf, waitsIn, type Now, type OpenAsk } from './standing.j
 type Detail = Pick<FoundWorkstreamDetail, 'waits' | 'tasks' | 'pullRequests'>;
 const HOUR = 3_600_000;
 const NOTHING: Share = { threads: [], tasks: [], pulls: [] };
-/** A row that an earlier version put away has neither of them. */
-const UNTOLD = { progress: null, stages: NO_BUILDS } satisfies Partial<FoundWorkstream>;
+/** A row that an earlier version put away has none of them. */
+const UNTOLD = { finished: [], progress: null, stages: NO_BUILDS } satisfies Partial<FoundWorkstream>;
 
-/** The asks of a workstream's threads, the most urgent first. */
-function asksOf({ one, share }: Listed, asks: readonly OpenAsk[]): OpenAsk[] {
-  if (!asks.length) return [];
-  const refs = new Set([...one.threads, ...share?.threads.map(({ ref }) => ref) ?? []]);
-  return asks.filter(({ ref }) => refs.has(ref));
+/** The threads of a workstream, each as `<environmentId>:<threadId>`. */
+export const refsOf = ({ one, share }: Listed): string[] => [...new Set([...one.threads, ...share?.threads.map(({ ref }) => ref) ?? []])];
+
+/** What of it came from the workstream's threads, in the order that it had. */
+function from<T extends { ref: string }>(row: Listed, all: readonly T[]): T[] {
+  if (!all.length) return [];
+  const refs = new Set(refsOf(row));
+  return all.filter(({ ref }) => refs.has(ref));
 }
 
 /** The ID of a place on the page. Two workstreams can each have picked tasks of one project. */
@@ -50,8 +54,11 @@ const known = new WeakMap<Listed, { at: string; shown: FoundWorkstream }>();
 function showRow(row: Listed, list: FoundList | null, rows: readonly Listed[], asks: readonly OpenAsk[], now: Now): FoundWorkstream {
   const { one, share } = row;
   const said = { id: one.id, groupId: one.group, name: one.name, namedBy: one.namedBy, context: one.context, pinned: one.pinned, backSince: one.backSince };
-  // Until the first look after a start it is as it was last on the screen.
-  if (!share) return { ...UNTOLD, ...(one.shown ?? unread(asks, now)), ...said };
+  // Until the first look after a start it is as it was last on the screen, but for what is asked there now.
+  if (!share) {
+    const { standing, status, next, waitsOn, asks: count, askCards } = unread(asks, now);
+    return { ...UNTOLD, ...(one.shown ?? unread(asks, now)), ...(asks.length ? { standing, status, next, waitsOn, asks: count, askCards } : {}), ...said };
+  }
   const at = JSON.stringify([now.today, Math.floor(now.now / HOUR), asks]);
   const before = known.get(row);
   if (before?.at === at) return before.shown;
@@ -60,9 +67,16 @@ function showRow(row: Listed, list: FoundList | null, rows: readonly Listed[], a
   return shown;
 }
 
+/** A row with the work that waits in it for the person's look, the newest first. What needs them there goes before that. */
+function withFinished(row: FoundWorkstream, all: readonly StandingPiece[]): FoundWorkstream {
+  const finished = all.map(({ piece }) => piece);
+  if (!finished.length) return row;
+  return { ...row, finished, ...(row.standing === 'needs_you' ? {} : { standing: 'done', status: finished[0].what, waitsOn: [] }) };
+}
+
 /** All rows of the list, in the order to show them within their group. */
-export const showRows = (rows: readonly Listed[], list: FoundList | null, asks: readonly OpenAsk[], now: Now): FoundWorkstream[] =>
-  rows.map((row) => showRow(row, list, rows, asksOf(row, asks), now)).sort((a, b) => Number(b.pinned) - Number(a.pinned)
+export const showRows = (rows: readonly Listed[], list: FoundList | null, asks: readonly OpenAsk[], now: Now, finished: readonly StandingPiece[] = []): FoundWorkstream[] =>
+  rows.map((row) => withFinished(showRow(row, list, rows, from(row, asks), now), from(row, finished))).sort((a, b) => Number(b.pinned) - Number(a.pinned)
     || WORKSTREAM_STANDINGS.indexOf(a.standing) - WORKSTREAM_STANDINGS.indexOf(b.standing)
     || (b.movedAt ?? '').slice(0, 10).localeCompare((a.movedAt ?? '').slice(0, 10)) || a.name.localeCompare(b.name));
 

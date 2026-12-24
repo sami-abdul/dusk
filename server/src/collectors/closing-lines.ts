@@ -31,6 +31,8 @@ export interface ClosingPair {
   intro: string | null;
   /** The same above the defaults. */
   defaultIntro: string | null;
+  /** The lines of each default in it, without the marks of a list. */
+  defaults: string[][];
 }
 
 const ASK = /^Needs operator:\s*(.*)$/i;
@@ -48,6 +50,9 @@ export function closingRow(line: string): ClosingRow {
     depth: line.match(/^[ \t]*/)![0].replace(/\t/g, '    ').length,
     text: line.trim()
       .replace(/^\*\*(NEEDS YOU|DONE|RUNNING|FAILED)\*\*$/, '$1')
+      // The mark of a list or a heading before the label, and stars around the whole line.
+      .replace(/^(?:[-*\u2022]|#{1,6})\s+(?=(?:\*\*)?(?:Needs operator|Default)(?:\*\*)?:)/i, '')
+      .replace(/^\*\*((?:Needs operator|Default):(?:(?!\*\*).)+)\*\*$/i, '$1')
       .replace(/^\*\*(Needs operator|Default)(?::\*\*|\*\*:)\s*/i, '$1: ')
       // "Default 2: use Monday" is the second of a list.
       .replace(/^Default\s+(?:for\s+)?#?(\d{1,2}):\s*/i, 'Default: $1. '),
@@ -335,7 +340,9 @@ function assignDefaults(entries: Entry[], given: Entry[]): (string | null)[] {
   return entries.map(() => asOneText(given));
 }
 
-function readList(line: string, below: ClosingRow[]): ClosingPair {
+type Points = Omit<ClosingPair, 'defaults'>;
+
+function readList(line: string, below: ClosingRow[]): Points {
   let rows = below.slice(below.findIndex((row) => row.text));
   let lead = line;
   if (!lead && !markOf(rows[0].text)) {
@@ -378,7 +385,7 @@ function readList(line: string, below: ClosingRow[]): ClosingPair {
  * A question on the line itself, which goes on up to its default. The default goes on up to a blank line.
  * The line may hold several questions, as "(1) ... (2) ..." does.
  */
-function readText(line: string, below: ClosingRow[]): ClosingPair {
+function readText(line: string, below: ClosingRow[]): Points {
   let ask = line;
   let rawDefault: string | null = null;
   const end = below.findIndex((row) => !row.text || DEFAULT.test(row.text));
@@ -400,7 +407,7 @@ function readText(line: string, below: ClosingRow[]): ClosingPair {
   return { isChoice: false, intro: null, defaultIntro: null, points: ask ? [{ number: null, ask, more: [], rawDefault, said }] : [] };
 }
 
-function readPair(line: string, below: ClosingRow[], goesOn: boolean): ClosingPair {
+function readPair(line: string, below: ClosingRow[], goesOn: boolean): Points {
   const first = below.find((row) => row.text);
   const mark = first && !DEFAULT.test(first.text) ? markOf(first.text) : null;
   if (line) return mark && (announces(line) || /[?\uff1f]$/.test(line)) ? readList(line, below) : readText(line, below);
@@ -412,15 +419,35 @@ function readPair(line: string, below: ClosingRow[], goesOn: boolean): ClosingPa
   return !mark && NOTHING.test(withoutMarks(first.text)) ? readText(first.text, below.slice(below.indexOf(first) + 1)) : readList('', below);
 }
 
-/** Every `Needs operator:` in the rows below the closing word. `goesOn`: that word is RUNNING or DONE. */
+/** The lines of every default in these rows, each up to the first blank one below its words. */
+function linesOfDefaults(rows: ClosingRow[]): string[][] {
+  const all: string[][] = [];
+  let isOpen = false;
+  for (const { text } of rows) {
+    const own = text.match(DEFAULT);
+    if (own && !isOpen) all.push([]);
+    isOpen = Boolean(own) || (isOpen && (Boolean(text) || !all.at(-1)!.some(Boolean)));
+    const line = own ? own[1].trim() : text;
+    if (isOpen) all.at(-1)!.push(markOf(line)?.words ?? line);
+  }
+  return all;
+}
+
+/**
+ * Every `Needs operator:` in the rows below the closing word, and a `Default:` without one. `goesOn`: that word is
+ * RUNNING or DONE.
+ */
 export function readClosingPairs(rows: ClosingRow[], goesOn: boolean): ClosingPair[] {
   const pairs: ClosingPair[] = [];
-  let start = -1;
-  for (let at = 0; at <= rows.length; at++) {
-    const ask = rows[at]?.text.match(ASK);
-    if (rows[at] && !ask && !ENDS_PAIR.test(rows[at].text)) continue;
-    if (start >= 0) pairs.push(readPair(rows[start].text.match(ASK)![1].trim(), rows.slice(start + 1, at), goesOn));
-    start = ask ? at : -1;
+  let start = 0;
+  for (let at = 1; at <= rows.length; at++) {
+    if (rows[at] && !ASK.test(rows[at].text) && !ENDS_PAIR.test(rows[at].text)) continue;
+    const ask = rows[start].text.match(ASK);
+    const part = rows.slice(start, at);
+    const defaults = linesOfDefaults(part);
+    if (ask) pairs.push({ ...readPair(ask[1].trim(), part.slice(1), goesOn), defaults });
+    else if (defaults.length) pairs.push({ ...readText('', []), defaults });
+    start = at;
   }
   return pairs;
 }

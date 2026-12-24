@@ -57,6 +57,8 @@ export interface ParsedClosingBlock {
   hadExplicitAskLine: boolean;
   /** Its line says that there is nothing new, so what was open before it still is. */
   leavesOpen?: boolean;
+  /** In a block that asks for nothing: by its default the agent does something next by itself. */
+  goesOn?: boolean;
 }
 
 export function classifyDefaultAction(
@@ -180,6 +182,17 @@ const namesNumberedItems = (ask: string | null) =>
   /\b(?:items?\s+\d|decisions?\s+\d|numbered\s+(?:items|decisions|options|defaults)|each\s+(?:item|decision|option|default)|(?:items|decisions|options|defaults)\s+above)\b/i.test(
     ask ?? ''
   );
+
+/** The words that say like "none" that there is no default. */
+const NO_DEFAULT = /^(?:no(?=\s*(?:[.,;:!]|$))|n\s*\/\s*a|not applicable|no default|tbd|to be (?:decided|determined)|undecided)(?![\w-])/i;
+/** A default without the marks around its words. */
+const plainDefault = (rawDef: string) => rawDef.replace(/[*_`"\u201c\u201d]/g, '').trim().replace(NO_DEFAULT, 'none');
+
+/** Whether the agent does something by this default. By "none", "-", "wait" and "none, because main is red" nothing happens. In doubt it does. */
+function namesStep(rawDef: string): boolean {
+  const line = plainDefault(rawDef);
+  return /[\p{L}\p{N}]/u.test(line) && (Boolean(proposedDefaultAction(line)) || !ownDefault({ defaultAction: '', defaultNote: line })?.rests);
+}
 
 function extractBodyNumberedDecisions(
   bodyBeforeClosing: string,
@@ -389,11 +402,11 @@ export function isNoOpAsk(ask: string): boolean {
   const remainder = trimmed.slice(leadMatch[0].length).trim();
   if (!remainder) return true;
 
-  // Never treat a trailing contrast, command, URL, or concrete operator action as a no-op
-  if (/`[^`]+`|https?:\/\//i.test(remainder)) return false;
+  // Never treat a trailing question, contrast, command, URL, or concrete operator action as a no-op
+  if (/[?\uff1f\u061f]|`[^`]+`|https?:\/\//i.test(remainder)) return false;
   if (/\b(?:but|except|however|unless|if|until|only)\b/i.test(remainder)) return false;
   if (
-    /\b(?:confirm|approve|override|reply|decide|choose|pick|select|press\s+\w+|run|login|log\s+in|sign\s+in|grant|auth(?:orize|enticate)?|reauth|oauth|sso|token|credential|send|review|merge|deploy|restart|fix|share|provide|upload|click|accept|enable|disable|rotate|revoke)\b/i.test(
+    /\b(?:confirm|approve|override|reply|decide|choose|pick|select|press\s+\w+|run|login|log\s+in|sign\s+in|grant|auth(?:orize|enticate)?|reauth|oauth|sso|token|credential|send|review|merge|deploy|restart|fix|share|provide|upload|click|accept|enable|disable|rotate|revoke|tell(?!\s+you\b)|say|want|prefer)\b/i.test(
       remainder
     )
   ) {
@@ -2380,6 +2393,15 @@ const CLOSING_CHARS = 3500;
 /** Many long questions below it push the word further up. */
 const LONG_CLOSING_CHARS = 12_000;
 
+/** A link or "#12" with a few words before it, or a path alone behind a colon: "PR: https://…, checks green", "Branch: feat/new-price". */
+const NAMES_PLACE = /^[^\p{L}\p{N}]*(?:[\p{L}\p{N}]+[^\p{L}\p{N}]+){0,6}?(?:https?:\/\/|#\d)|^[^:]{1,40}:\s*`?[\w.-]+\/[\w./-]+`?\.?$/iu;
+const NAMES_STEP = /\b(?:I|we|will|then|next|once|after|when|until|tonight|tomorrow|later|soon|at \d+)\b/i;
+/** Whether a line says where something is, and nothing that the agent does with it. */
+const isPlace = (line: string) => NAMES_PLACE.test(line) && !NAMES_STEP.test(line.replace(/https?:\/\/\S+/g, ' '));
+/** The words of a default where nothing is asked. Right under "Default: none" can stand where the work is, which is no part of it. */
+const withoutPlaces = ([first, ...below]: readonly string[]) => below.reduce(
+  (said, line) => (/^(?:none|nothing|wait)?\W*$/i.test(plainDefault(said)) && isPlace(line) ? said : `${said} ${line}`.trim()), first);
+
 export function parseClosingBlock(
   text: string,
   anchorIso?: string,
@@ -2408,10 +2430,10 @@ function readClosingBlock(
   if (stateIdx === -1) return null;
   const state = rows[stateIdx].text as ParsedClosingBlock['state'];
   // Under these two "none" is the usual word, in many shapes.
-  const goesOn = state === 'RUNNING' || state === 'DONE';
-  const isNothing = (ask: string, said = ask) => asksNothingNew(said) || (goesOn ? asksNothing(said) : isNoOpAsk(ask));
+  const inPassing = state === 'RUNNING' || state === 'DONE';
+  const isNothing = (ask: string, said = ask) => asksNothingNew(said) || (inPassing ? asksNothing(said) : isNoOpAsk(ask));
 
-  const pairs = readClosingPairs(rows.slice(stateIdx + 1), goesOn);
+  const pairs = readClosingPairs(rows.slice(stateIdx + 1), inPassing);
   const hadExplicitAskLine = pairs.some((pair) => pair.points.length > 0);
   const numbers = pairs.flatMap((pair) => pair.points.map((point) => point.number));
   const keepsNumbers = pairs.length === 1 && !numbers.includes(null) && new Set(numbers).size === numbers.length;
@@ -2481,7 +2503,7 @@ function readClosingBlock(
 
     // 2. Check numbered decision blocks in the message body before the closing block. An agent that goes on
     // often numbers what it does, so there the ask has to speak of the numbers.
-    if (!goesOn || namesNumberedItems(closingAsk)) {
+    if (!inPassing || namesNumberedItems(closingAsk)) {
       const bodyBeforeClosing = cleaned.slice(0, tailOffset) + lines.slice(0, stateIdx).join('\n');
       const bodyDecisions = extractBodyNumberedDecisions(
         bodyBeforeClosing,
@@ -2496,7 +2518,9 @@ function readClosingBlock(
   }
 
   const leavesOpen = !items.length && pairs.some((pair) => pair.points.some((point) => asksNothingNew(point.said)));
-  return { state, items, hadExplicitAskLine, ...(leavesOpen ? { leavesOpen } : {}) };
+  // Where nothing is asked, the default can still say what the agent does next.
+  const goesOn = !items.length && pairs.some((pair) => pair.defaults.some((said) => namesStep(withoutPlaces(said))));
+  return { state, items, hadExplicitAskLine, ...(leavesOpen ? { leavesOpen } : {}), ...(goesOn ? { goesOn } : {}) };
 }
 
 const STATE_LINE = /^\s*(\*\*)?(?:NEEDS YOU|DONE|RUNNING|FAILED)\1\s*$/;
@@ -2526,6 +2550,16 @@ export function withoutClosingLines(draft: string, endsMessage = false): string 
     end = i;
   }
   return draft.split('\n').slice(0, end).join('\n').trim();
+}
+
+const CLOSING_LINE = /^\s*(?:(?:[-*\u2022]|#{1,6})\s+)?(?:\*\*)?(?:Needs operator|Default)(?:\*\*)?:/i;
+
+/** What the agent says above its closing lines, and what below them. */
+export function besideClosing(text: string): string[] {
+  const lines = text.split('\n');
+  const seen = text.replace(FENCED_CODE, (code) => code.replace(/[^\n]/g, 'x')).split('\n');
+  const at = seen.findLastIndex((line) => STATE_LINE.test(line));
+  return at < 0 ? [text] : [lines.slice(0, at), lines.slice(at + 1).filter((line) => !CLOSING_LINE.test(line))].map((part) => part.join('\n'));
 }
 
 /** A draft in an agent's message. `raw` still has the closing lines, as older versions stored it. One that was cut ends with the mark of that. */
@@ -5151,7 +5185,8 @@ export function theirAsk(words: PersonsWords, own: AskedAt, others: readonly Ask
   const isBySummary = [ask, ...known.map((one) => one.ask)].some((one) => says(one.summary));
   const isNamed = (one: OpenAsk) => (sentFor ? one.askMessageId === sentFor : isBySummary ? says(one.summary) : says(...one.items.map((item) => item.ask)));
   const named = known.filter((one) => isNamed(one.ask));
-  const isMeant = (one: AskedAt) => !one.isInPassing || numberedAnswers(one.ask, words.text, words.at) !== null;
+  const hasNumbers = (one: AskedAt) => numberedAnswers(one.ask, words.text, words.at) !== null;
+  const isMeant = (one: AskedAt) => !one.isInPassing || hasNumbers(one);
   if (writtenAt < at) {
     const before = sentFor || named.length || isNamed(ask) ? named.at(-1) : known.findLast(isMeant) ?? known.at(-1);
     return before ? { ...words, to: before.ask } : words;
@@ -5166,7 +5201,11 @@ export function theirAsk(words: PersonsWords, own: AskedAt, others: readonly Ask
   const later = known.filter((one) => one.at > at);
   const last = later.findLast(isMeant) ?? (own.isInPassing ? later.at(-1) : undefined);
   const stopped = own.isInPassing ? known.findLast((one) => one.at < at && !one.isInPassing) : undefined;
-  return { ...words, ...(last ? { after: last.ask } : {}), ...(stopped?.waitedAt?.(writtenAt) ? { beside: stopped.ask } : {}) };
+  const beside = stopped?.waitedAt?.(writtenAt) ? stopped : undefined;
+  // What the agent stopped for and what it asked in passing wait side by side, and lines with numbers answer one of them.
+  const other = own.isInPassing ? (beside && !hasNumbers(own) && hasNumbers(beside) ? beside : undefined) : last?.isInPassing ? last : undefined;
+  if (other) return { ...words, to: other.ask, isElsewhere: true };
+  return { ...words, ...(last ? { after: last.ask } : {}), ...(beside ? { beside: beside.ask } : {}) };
 }
 
 function doesHeaderName(headerText: string, candidates: readonly string[]): boolean {
