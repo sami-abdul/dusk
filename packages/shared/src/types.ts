@@ -138,6 +138,8 @@ export interface InboxCard {
   request?: CardRequest;
   /** Where words on this card start an agent. Null while no machine starts threads. Left out where no agent takes them. */
   start?: RequestPlace | null;
+  /** The picked plan reads right now which of the items the person's own words settle, for about ten seconds at most. */
+  reading?: { since: string };
   /** What the picked plan read in the message behind this card. Without it, the card is as the rules made it. */
   askReading?: AskReading;
   /** Since when the picked plan reads that message. The buttons wait for it for `ASK_READ_WAIT_MS` at most. */

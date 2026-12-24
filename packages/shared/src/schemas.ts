@@ -145,6 +145,7 @@ export const inboxCardSchema = z.object({
   reopenedAt: z.string().optional(),
   request: cardRequestSchema.optional(),
   start: z.object({ environmentId: z.string(), projectId: nullableText }).nullable().optional(),
+  reading: z.object({ since: z.string() }).optional(),
   askReading: askReadingSchema.optional(),
   askReadSince: z.string().optional(),
 }) satisfies z.ZodType<InboxCard>;
@@ -561,9 +562,16 @@ export type CardExpectations = z.output<typeof cardExpectations>;
  */
 const expectedTextHash = z.string().length(64).optional();
 
+/**
+ * How long ago the person pressed, since an answer can wait for a connection. No time of day, because the page's clock may
+ * stand wrong. What they pressed wins over what they wrote before it, and over nothing they wrote later.
+ */
+const waitedMs = z.number().int().min(0).optional();
+
 /** `POST /api/cards/:id/reply`. */
 export const cardReplyRequestSchema = z.object({
   message: z.string().max(REPLY_MAX_CHARS).trim().min(1),
+  waitedMs,
   clientRequestId: z.string().trim().min(1).max(200).optional(),
   markDone: z.boolean().optional().default(true),
   confirmSent: z.boolean().optional().default(false),
@@ -647,6 +655,7 @@ export const cardDecideRequestSchema = z.object({
     .optional()
     .default([]),
   markDone: z.boolean().optional(),
+  waitedMs,
   clientRequestId: z.string().min(1).max(128).optional(),
   confirmNotDelivered: z.boolean().optional().default(false),
 });
@@ -671,6 +680,13 @@ export const takeDefaultRequestSchema = z.object({
     .optional(),
 })
 .optional();
+
+/** `POST /api/cards/:id/undo-move`. It names the move that the person saw, by the day and the message of its `needed`. */
+export const undoMoveRequestSchema = z.object({
+  index: z.number().int().min(0),
+  day: z.string(),
+  messageId: nullableText,
+});
 
 /** `POST /api/cards/:id/status`. */
 export const cardStatusRequestSchema = cardExpectations.extend({

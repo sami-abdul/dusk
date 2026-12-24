@@ -13,6 +13,7 @@ import {
   emptyDraft,
   isDraftEmpty,
   isRowDraftStale,
+  openedByWords,
   parseStoredDraft,
   pendingRows,
   rowAskText,
@@ -86,6 +87,12 @@ export function useDecisionDraft(card: InboxCard | null) {
   const rows: RowModel[] = useMemo(() => (card ? buildRowModels(card) : []), [card]);
   const rowsRef = useRef<RowModel[]>(rows);
   rowsRef.current = rows;
+  const rowsBefore = useRef(rows);
+  useLayoutEffect(() => {
+    const before = rowsBefore.current;
+    rowsBefore.current = rows;
+    setDraft((current) => openedByWords(current, before, rows));
+  }, [rows]);
   const shown = useRef(card);
   shown.current = card;
   // Words spoken at an earlier look at this card can arrive now. The next letter would write over them.

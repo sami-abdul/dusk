@@ -4,7 +4,8 @@
  */
 
 import type {
-  CommsItem, DashboardSnapshot, HealthCheck, InboxCard, MachineHealth, Priority, SubscriptionStatus, T3Health, TidyingFault, Workstream,
+  CommsItem, DashboardSnapshot, HealthCheck, InboxCard, MachineHealth, NeedsOperatorItem, Priority, SubscriptionStatus, T3Health, TidyingFault,
+  Workstream,
 } from './types.js';
 import {
   compareCardWhen,
@@ -60,6 +61,20 @@ export function getRemainingDecisionItems(
 
 type DueCard = Pick<InboxCard, 'dueAt' | 'items'> &
   Partial<Pick<InboxCard, 'askMessageId' | 'metadata' | 'defaultDeadlinePkt' | 'kind' | 'priority' | 'askReading'>>;
+
+/** Whether the person moved this item to a day that is still more than a day away. */
+export const isPutOff = ({ needed, deadlineAt }: Pick<NeedsOperatorItem, 'needed' | 'deadlineAt'>, nowMs = Date.now()): boolean =>
+  needed?.saidBy === 'person' && Date.parse(deadlineAt ?? '') - nowMs > 86_400_000;
+
+/**
+ * The open items whose time counts for their card. One that the person moved to a later day says nothing for the others: while
+ * one without a day is open, the card waits now.
+ */
+export function dueItems<Item extends Pick<NeedsOperatorItem, 'needed' | 'deadlineAt' | 'deadlinePkt'>>(open: readonly Item[], nowMs = Date.now()): Item[] {
+  const items = open.filter((item) => Boolean(item && typeof item === 'object'));
+  const waits = items.some((item) => !isPutOff(item, nowMs) && !item.deadlineAt);
+  return waits ? items.filter((item) => !isPutOff(item, nowMs)) : items;
+}
 
 export function getNearestDueMs(card: DueCard, nowMs = Date.now(), timeZone?: string): number | null {
   const { item } = whenCardNeeded(card, nowMs, timeZone);
