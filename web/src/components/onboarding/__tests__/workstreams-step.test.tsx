@@ -837,6 +837,17 @@ describe('leaving the workstreams step', () => {
       await settle();
       return () => (times === 1 ? free[0] : free);
     };
+    /** The next request has no answer until the function is called that this returns. */
+    const later = () => {
+      let answer = () => {};
+      http.mockImplementationOnce((url, init) => new Promise((done) => {
+        answer = () => {
+          const { body, status } = server.handle(String(url), init?.method, init?.body as string)!;
+          done(reply(body, status));
+        };
+      }));
+      return async () => { await act(async () => answer()); await settle(); };
+    };
     const sent = (text: string | null, was: string | null = null, id = 'w2') => `PATCH ${id} ${JSON.stringify({ context: text, contextWas: was })}`;
     const [ONE, MORE] = ['Invoices of the shop', 'Invoices of the shop and the cafés'];
     beforeEach(() => { drawn = null; });
@@ -894,17 +905,10 @@ describe('leaving the workstreams step', () => {
       const screen = await openAll();
       server.refusals.push(NOT_SAVED);
       await write(screen, 'work:w2', ONE);
-      let answer = () => {};
-      http.mockImplementationOnce((url, init) => new Promise((done) => {
-        answer = () => {
-          const { body, status } = server.handle(String(url), init?.method, init?.body as string)!;
-          done(reply(body, status));
-        };
-      }));
+      const answer = later();
       const free = await pressContinue();
       await typeIn(MORE);
-      await act(async () => answer());
-      await settle();
+      await answer();
       expect([free(), open(), typedContext('work', 'w2'), refused(screen)]).toEqual([false, ['work:w2', MORE], { text: MORE, was: ONE }, '']);
       expect((await pressContinue())()).toBe(true);
       expect([changes(), server.list.workstreams[1].context, typedContext('work', 'w2')]).toEqual([[sent(ONE), sent(ONE), sent(MORE, ONE)], MORE, null]);
@@ -949,6 +953,14 @@ describe('leaving the workstreams step', () => {
       await click(at(screen, 'back work:w2'));
       await come();
       expect(open()).toEqual(['work:w2', ONE]);
+      // Another window takes it out while Continue waits
+      const answer = later();
+      const free = await pressContinue();
+      server.list = { ...server.list, workstreams: server.list.workstreams.filter(({ id }) => id !== 'w2') };
+      await news();
+      server.refusals.push({ ...NOT_SAVED, status: 404, error: 'This workstream is no longer in the list.' });
+      await answer();
+      expect([free(), refused(screen), typedContext('work', 'w2')?.text]).toEqual([true, '', ONE]);
     });
 
     it('closes an open menu, which the field of a saved one waits for', async () => {
