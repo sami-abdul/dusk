@@ -180,7 +180,7 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
           <div className="flex flex-wrap items-center gap-3">
             {data?.syncedAt && (
               <span className="text-caption text-ink-secondary" aria-live="polite">
-                Synced <time dateTime={data.syncedAt} title={new Date(data.syncedAt).toLocaleString()}>{formatRelativeTime(data.syncedAt)}</time>
+                Checked <time dateTime={data.syncedAt} title={new Date(data.syncedAt).toLocaleString()}>{formatRelativeTime(data.syncedAt)}</time>
               </span>
             )}
             <Button type="button" size="compact" variant="tertiary" leadingIcon={RefreshCw} loading={busy} onClick={refresh}>Refresh</Button>

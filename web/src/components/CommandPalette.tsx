@@ -158,7 +158,7 @@ export function CommandPalette({
     const mentioned: PaletteResult[] = [];
     /**
      * A command is found by its keys and by the words of its name. Enter takes the first line, so a command
-     * that only mentions a typed word, as the sync does "threads", stands below the cards and threads.
+     * that only mentions a typed word, as "Open recent activity" does "recent", stands below the cards and threads.
      */
     const command = (keys: string, item: PaletteResult) => {
       const allBegin = (text: string) =>
