@@ -1,6 +1,6 @@
 import {
-  BRAND, isActionableHealthCheck, isNonOkConnectorCheck, isTrackerAuthError, toolState,
-  type ActionableHealthSummary, type ConnectorSetupResponse, type HealthCheck, type MachineHealth, type RouteKind, type T3Fault,
+  alertKind, alertWords, BRAND, cameInPart, isActionableHealthCheck, isNonOkConnectorCheck, isOwnTool, toolState,
+  type ActionableHealthSummary, type ConnectorSetupResponse, type FixPlace, type HealthCheck, type MachineHealth, type RouteKind, type T3Fault,
   type T3Health, type T3Plans, type TidyingFault, type WhatsAppStatusResponse,
 } from '@dusk/shared';
 import { formatLocalTime, localDateOffset } from '@/lib/api';
@@ -10,16 +10,14 @@ import { hasPicks, onDuskMac, rowWords, stateWords } from '../whatsapp/whatsapp-
 
 /**
  * What Health and the strip over the other pages say. The rows in the state keep the texts the server
- * stored, because the tidying reads those. A person never sees them: every sentence is made here.
+ * stored, because the tidying reads those. A person never sees them: every sentence is made here, or in
+ * the shared words for alerts when the same thing has a card in the Inbox.
  */
 
 const { name } = BRAND;
 
 /** `ok` is only for a state that was read and is good. */
 export type HealthTone = 'ok' | 'high' | 'neutral';
-
-/** The part of Settings where something is fixed. */
-export type FixPlace = 'connections' | 'connectors' | 'tidying-plan';
 
 /** One thing that needs a look, with the one place where it is fixed, when there is one. */
 export interface HealthEntry {
@@ -34,8 +32,7 @@ export interface HealthEntry {
 
 type Words = Pick<HealthEntry, 'title' | 'line'> & { fix?: HealthEntry['fix'] };
 
-const CONNECT_AGAIN = { text: 'Connect again', to: 'connectors' } as const;
-const SIGN_IN_LINE = 'Your agents cannot use this plan until then. Sign in to it in T3.';
+const OPEN_TOOL = { text: 'Open in Settings', to: 'connectors' } as const;
 /** Said of what this app does not read itself, so it cannot promise another try. */
 const AGENTS_READ = 'Your agents read it on their own';
 
@@ -86,63 +83,38 @@ function leftOut(summary: string): string | null {
   // An account read with a sign-in names it after the count of its items.
   const named = /^\d+ items? needs? you\. (.+)$/.exec(summary);
   if (named) return named[1];
-  if (!/\bpartial\b/i.test(summary)) return null;
+  if (!cameInPart(summary)) return null;
   return /\bleft out\b/.test(summary) ? 'What could not be read is missing here.' : 'What could not be read shows as it was.';
 }
+
+/** Rows that mean the same in every state, in the words of their alert. */
+const ALWAYS_THE_SAME = new Set(['t3:history-reader', 't3:runtime-requests', 'linked:collection', 'connector:whatsapp-bridge']);
 
 function checkWords(check: HealthCheck): Words {
   const tool = toolName(check);
   const broken = check.state === 'broken';
   const again = `${name} tries again by itself.`;
-  switch (check.id) {
-    case 't3:history-reader':
-      return { title: "T3's history could not be read", line: `Some cards may be missing. ${again}` };
-    case 't3:runtime-requests':
-      return { title: "T3's open questions could not be read", line: `An agent that waits for you may be missing. ${again}` };
-    case 'wattson:logins':
-      return { title: 'A plan needs a new sign-in', line: SIGN_IN_LINE };
-    case 'linked:collection':
-      return {
-        title: 'Your tools could not be read', line: `${name} could not open their saved sign-ins. The cards you have stay.`,
-        fix: { text: 'Open your tools', to: 'connectors' },
-      };
-    case 'connector:whatsapp': {
-      // The words of its own panel, which says the rest.
-      const state = WHATSAPP_MAC_STATES.find((known) => known === check.detail) ?? 'unreadable';
-      const { title, lines } = stateWords({ state, selection: { allChats: true, chatIds: [] } }, onDuskMac());
-      return { title, line: lines[0], fix: broken ? { text: 'See what to do', to: 'connectors' } : null };
-    }
-    case 'connector:whatsapp-bridge':
-      return {
-        title: 'No new WhatsApp messages for a while',
-        line: check.lastSuccessAt ? `The last one came in at ${formatLocalTime(check.lastSuccessAt)}.` : 'Check the program that brings them in.',
-      };
+  if (check.id === 'connector:whatsapp') {
+    // The words of its own panel, which says the rest.
+    const state = WHATSAPP_MAC_STATES.find((known) => known === check.detail) ?? 'unreadable';
+    const { title, lines } = stateWords({ state, selection: { allChats: true, chatIds: [] } }, onDuskMac());
+    return { title, line: lines[0], fix: broken ? { text: 'See what to do', to: 'connectors' } : null };
   }
-  if (check.id.startsWith('sub-auth:')) return { title: `Sign in to ${check.id.slice('sub-auth:'.length)} again`, line: SIGN_IN_LINE };
+  const kind = alertKind(check);
+  if (kind || ALWAYS_THE_SAME.has(check.id)) {
+    const { title, line, fix } = alertWords(check, kind === 'auth_grant');
+    if (check.id === 'connector:whatsapp-bridge') {
+      return { title, line: check.lastSuccessAt ? `The last one came in at ${formatLocalTime(check.lastSuccessAt)}.` : line };
+    }
+    // Where its card in the Inbox has "Check again", this page has the tool's row.
+    return { title, line, fix: fix ?? (isOwnTool(check.id) ? OPEN_TOOL : null) };
+  }
   if (check.state === 'unknown') return { title: `${tool} was not checked yet`, line: toolId(check) ? again : `${AGENTS_READ}.` };
-  if (toolId(check)) {
-    const old = 'You see what it sent last.';
-    if (broken && check.id.startsWith('linked:')) {
-      return { title: `Connect ${tool} again`, line: `It no longer lets ${name} in, so nothing new comes in from it.`, fix: CONNECT_AGAIN };
-    }
-    // One project that refuses says nothing about the key when the others were read.
-    const missing = leftOut(check.summary);
-    if (missing) {
-      const fix = broken ? { text: 'Open in Settings', to: 'connectors' } as const : null;
-      return { title: `Not everything in ${tool} could be read`, line: `${missing} ${again}`, fix };
-    }
-    if (broken && isTrackerAuthError(check.summary)) {
-      return { title: `${tool} does not accept the key`, line: 'Nothing new comes in from it until you connect it again.', fix: CONNECT_AGAIN };
-    }
-    if (broken) {
-      return { title: `${tool} could not be read for a while`, line: `${old} ${name} keeps trying.`, fix: { text: 'Open in Settings', to: 'connectors' } };
-    }
-    return { title: `${tool} could not be read`, line: `${old} ${again}` };
-  }
-  // What the agents of this computer read by themselves, such as a mailbox for their notes.
-  if (broken && /^re-?auth/i.test(check.repairHint ?? '')) return { title: `Sign in to ${tool} again`, line: 'Your agents cannot read it until then.' };
-  if (!broken) return { title: `${tool} was not read in full`, line: `${AGENTS_READ}, and something may be missing.` };
-  return { title: `${tool} does not work`, line: `${AGENTS_READ}, and could not. Ask them what is wrong.` };
+  if (!toolId(check)) return { title: `${tool} was not read in full`, line: `${AGENTS_READ}, and something may be missing.` };
+  // One project that refuses says nothing about the key when the others were read.
+  const missing = leftOut(check.summary);
+  if (missing) return { title: `Not everything in ${tool} could be read`, line: `${missing} ${again}`, fix: broken ? OPEN_TOOL : null };
+  return { title: `${tool} could not be read`, line: `You see what it sent last. ${again}` };
 }
 
 function tidyingWords({ plan, covered }: TidyingFault): Words {
@@ -157,6 +129,12 @@ function tidyingWords({ plan, covered }: TidyingFault): Words {
     : quota.exhausted ? `${displayName} is out of room`
     : `T3 cannot use ${displayName}`;
   return { title, line: untilItRuns(plan, covered), fix };
+}
+
+/** A plan that is signed out and has no row of its own. */
+function signInWords(plan: string): Words {
+  const { title, line } = alertWords({ id: `sub-auth:${plan}`, name: plan, summary: '', detail: null }, true);
+  return { title, line };
 }
 
 /**
@@ -178,7 +156,7 @@ export function healthEntries(summary: ActionableHealthSummary): HealthEntry[] {
     })),
     ...summary.reauthChecks.map((row) => check(row, 'urgent')),
     ...summary.signedOutSubscriptions.map((sub): HealthEntry => ({
-      id: `signed-out:${sub.id}`, tone: 'urgent', picture: { icon: 'account' }, title: `Sign in to ${sub.name} again`, line: SIGN_IN_LINE, fix: null,
+      id: `signed-out:${sub.id}`, tone: 'urgent', picture: { icon: 'account' }, fix: null, ...signInWords(sub.name),
     })),
     ...summary.faultyConnectors.map((row) => check(row, 'urgent')),
     ...summary.nonOkConnectors.map((row) => check(row, 'high')),

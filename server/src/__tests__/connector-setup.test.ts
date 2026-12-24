@@ -20,7 +20,8 @@ import {
   type HealthProbeTransport,
   type OAuthHttpTransport,
 } from '../connectors/index.js';
-import { linkedItemCard, signInAlertCard } from '../linked-accounts/cards.js';
+import { linkedHealthCheck, linkedItemCard } from '../linked-accounts/cards.js';
+import { alertCard } from '../services/alert-cards.js';
 import { ruleMatchesCard } from '../services/preferences.js';
 import type { RuntimeConfig } from '../types.js';
 import { accountsBench, type AccountsBench } from './fakes/bench.js';
@@ -404,16 +405,17 @@ describe('Outlook, which was once one tool with Zoho Mail', () => {
     const rule = (matchField: 'sender' | 'source', matchValue: string) =>
       ({ id: 'r', ruleType: 'demote', matchField, matchValue, priorityOverride: 'low', reason: '', active: true, createdAt: '' }) as const;
     const now = '2026-12-23T09:00:00.000Z';
-    const alert = signInAlertCard('outlook-zoho', 'Sign in again.', 'studio', now);
+    const signIn = (id: string) => alertCard({ workspaces: [] }, linkedHealthCheck(id, 'broken', 'Sign in again.', now));
+    const alert = signIn('outlook-zoho');
     const item = (from: string | null) =>
       linkedItemCard({ connectorId: 'outlook-zoho', externalId: 'm-1', reason: 'Reply', title: 'Review date', where: null, from, url: null, updatedAt: now }, 'studio', now);
-    expect(alert.sender).toBe('Outlook');
+    expect(alert.sender).toBe('Outlook account');
     expect(ruleMatchesCard(rule('sender', formerName), alert)).toBe(true);
     expect(ruleMatchesCard(rule('source', formerName), item('Dana Reyes'))).toBe(true);
     expect(ruleMatchesCard(rule('source', 'outlook-zoho'), item('Dana Reyes'))).toBe(true);
     // A rule about the tool itself never reached the people who write through it.
     expect(ruleMatchesCard(rule('sender', formerName), item('dana@outlook.example'))).toBe(false);
-    expect(ruleMatchesCard(rule('sender', formerName), signInAlertCard('slack', 'Sign in again.', 'studio', now))).toBe(false);
+    expect(ruleMatchesCard(rule('sender', formerName), signIn('slack'))).toBe(false);
   });
 });
 

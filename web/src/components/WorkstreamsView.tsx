@@ -147,6 +147,9 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
 const control = 'h-9 min-w-0 rounded-xl border border-hairline-strong bg-surface px-3 text-body text-ink focus-visible:border-brand';
 const sourceNames = { plane: 'Plane', linear: 'Linear', github: 'GitHub' };
 const sources = Object.keys(sourceNames) as WorkstreamSource[];
+/** GitHub's stand under the issues of the other tools too. */
+const hasPullRequest = ({ unmatchedPrs, issues }: TrackerSnapshot['workstreams'][number]) =>
+  unmatchedPrs.length > 0 || issues.some(issue => issue.pullRequests.length > 0);
 
 export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspaceFilter, contexts, onOpenConnectors }:
   WorkstreamsViewProps & { data?: TrackerSnapshot; busy: boolean; failed: boolean; refresh: () => void; assign: AssignContext }) {
@@ -189,7 +192,8 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
         {data?.signedOut?.map(source => (
           <p key={source} role="status" className={notice}>
             {BRAND.name} can no longer read {sourceNames[source]}. Connect it again in Settings, Connectors.
-            {rows.some(row => row.tracker === source) && ' Its issues here may be out of date.'}
+            {rows.some(row => source === 'github' ? hasPullRequest(row) : row.tracker === source) &&
+              ` Its ${source === 'github' ? 'pull requests' : 'issues'} here may be out of date.`}
           </p>
         ))}
         {(['plane', 'linear'] as const).map(source => {

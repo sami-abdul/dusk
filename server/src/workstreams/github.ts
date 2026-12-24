@@ -226,7 +226,7 @@ export const MERGE_STATE_MS = 3_000;
 const undecided = (pr: GitHubPr) => pr.waitsFor === 'step' && !pr.isDraft && pr.mergeStateStatus === 'UNKNOWN';
 
 /** The open pull requests that wait on the person whose GitHub account is connected. `previous` is the last such read. */
-export async function readWaiting(ask: LinkedGitHub['ask'], config: ReviewConfig, previous: GitHubPr[] = []): Promise<GitHubPr[]> {
+export async function readWaiting(ask: NonNullable<LinkedGitHub['ask']>, config: ReviewConfig, previous: GitHubPr[] = []): Promise<GitHubPr[]> {
   async function read(): Promise<GitHubPr[]> {
     const answer = await ask(waitingQuery);
     // The account is the GitHub CLI's, and this computer has none any more.
@@ -251,6 +251,9 @@ export async function readWaiting(ask: LinkedGitHub['ask'], config: ReviewConfig
 }
 
 const repoName = /^[\w.-]+\/[\w.-]+$/;
+/** One name for a repository, which the settings files and GitHub may write differently. */
+export const repoKey = normalize;
+/** `whole` holds the repositories whose open pull requests are all here. */
 export async function readGitHub(config: TrackerConfig, run: Gh = gh, previous: GitHubPr[] = []) {
   const repos = new Set(config.workspaces.flatMap(w => w.githubRepos ?? []).map(normalize).filter(s => repoName.test(s)));
   const orgs = new Set(config.workspaces.flatMap(w => w.githubOrgs ?? []).map(normalize).filter(s => /^[\w-]+$/.test(s)));
@@ -276,16 +279,19 @@ export async function readGitHub(config: TrackerConfig, run: Gh = gh, previous: 
     }
   });
   if (partial) for (const pr of previous) repos.add(pr.repository);
+  const whole = new Set<string>();
   const results = await mapLimited([...repos].sort(), 4, async repo => {
     try {
-      return await fetchRepo(repo, run);
+      const open = await fetchRepo(repo, run);
+      whole.add(repoKey(repo));
+      return open;
     } catch (err) {
       if (isMissing(err)) return [];
       partial = true;
       return previous.filter(pr => pr.repository === repo);
     }
   });
-  return { prs: results.flat(), partial };
+  return { prs: results.flat(), partial, whole };
 }
 
 function repoOwner(workspaces: TrackerWorkspace[], repository: string) {
