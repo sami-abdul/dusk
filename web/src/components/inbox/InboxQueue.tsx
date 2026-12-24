@@ -1,5 +1,5 @@
 import { isHostAlert } from '@dusk/shared';
-import { useCallback, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react';
 import { AnimatePresence, LayoutGroup, motion, useIsPresent } from 'motion/react';
 import { AlertCircle, AlertTriangle, Check, CheckCheck, Clock, Loader2, RotateCcw, Search, X } from 'lucide-react';
 import { useOutboxBadges, type CardOutboxBadge } from '@/components/composer/useOutbox';
@@ -274,6 +274,7 @@ function QueueList({
   hidden,
   selectMode,
   above,
+  empty,
   row,
 }: {
   /** Where the scroll position is kept. Null while a filter narrows the list: it starts at its top. */
@@ -287,6 +288,7 @@ function QueueList({
   selectMode: boolean;
   /** Stands before the cards and scrolls with them. */
   above: ReactNode;
+  empty: ReactNode;
   row: (card: InboxCard, index: number, registerItem: RegisterItem) => ReactNode;
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -348,17 +350,30 @@ function QueueList({
     keepPlace();
   }, [selectMode]);
 
-  // Cards and headings that come in above, such as after Undo, push the open row down. When it was in
-  // view it stays in view. When the person had scrolled away from it, the list stays where it is.
-  const groups: Pick<OpenCardSection, 'cards'>[] = sections ?? [{ cards }];
-  const order = groups.map((group) => group.cards.map((card) => card.id).join('|')).join('||');
-  useLayoutEffect(() => {
+  /** When the open row was in view it stays in view. When the person had scrolled away from it, the list stays where it is. */
+  const holdOpenRow = () => {
     const scroller = scrollerRef.current;
     if (!scroller?.clientHeight) return;
     const off = openRowOff();
     if (openRowInViewRef.current && !selectMode && off) scroller.scrollTop += off + Math.sign(off) * 8;
     keepPlace();
-  }, [order]);
+  };
+  const holdOpenRowRef = useRef(holdOpenRow);
+  holdOpenRowRef.current = holdOpenRow;
+
+  // Cards and headings that come in above, such as after Undo, push the open row down.
+  const groups: Pick<OpenCardSection, 'cards'>[] = sections ?? [{ cards }];
+  const order = groups.map((group) => group.cards.map((card) => card.id).join('|')).join('||');
+  useLayoutEffect(holdOpenRow, [order]);
+
+  // So does a list that loses room, such as to the bar that says that T3 is not connected, or to a smaller window.
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller || typeof ResizeObserver === 'undefined') return;
+    const watching = new ResizeObserver(() => holdOpenRowRef.current());
+    watching.observe(scroller);
+    return () => watching.disconnect();
+  }, []);
 
   let rowIndex = 0;
   const panel = TAB_ORDER.indexOf(statusTab);
@@ -374,9 +389,11 @@ function QueueList({
     >
       {above}
       {cards.length === 0 ? (
-        <p data-queue-empty className="px-4 py-10 text-center text-[13px] text-[var(--ink-tertiary)]">
-          {selectMode ? 'No cards to select here.' : `No ${statusTab} cards in this view.`}
-        </p>
+        empty || (
+          <p data-queue-empty className="px-4 py-10 text-center text-[13px] text-[var(--ink-tertiary)]">
+            {selectMode ? 'No cards to select here.' : `No ${statusTab} cards in this view.`}
+          </p>
+        )
       ) : (
         <div
           ref={listRef}
@@ -442,6 +459,8 @@ export interface InboxQueueProps {
   selectedIds: Set<string>;
   selectedCount: number;
   batchBusy: boolean;
+  /** What to say of an empty list where no card can stand next to it. */
+  empty?: ReactNode;
   onToggleSelectMode: () => void;
   onToggleSelected: (id: string) => void;
   onSelectAll: (all: boolean) => void;
@@ -472,6 +491,7 @@ export function InboxQueue({
   selectedIds,
   selectedCount,
   batchBusy,
+  empty,
   onToggleSelectMode,
   onToggleSelected,
   onSelectAll,
@@ -697,6 +717,7 @@ export function InboxQueue({
           hidden={hiddenOnMobile}
           selectMode={selectMode}
           above={above}
+          empty={empty}
           row={row}
         />
       </LayoutGroup>
