@@ -12,7 +12,7 @@ import { alertKind, isOwnTool, passesByItself, PICK_PLAN, type AlertFix, type Al
 import { BRAND } from '@dusk/shared/brand';
 import {
   SETTINGS_AUTOMATION_TAB, TIDYING_DISCLOSURE,
-  type AutomationSuggestedPlan, type MaintenanceModelCandidate, type MaintenanceModelConfig,
+  type AutomationSuggestedPlan, type MaintenanceModelCandidate, type MaintenanceModelConfig, type PlanProblem,
 } from '@dusk/shared/types';
 import { hasWhatsAppMedia, isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import type { AboutDeps } from '../comms/about.js';
@@ -518,7 +518,7 @@ export class AutomationService {
     if (this.state.providerNote?.startsWith(PAUSED)) this.note(null);
     if (!this.planner) return this.currentPick() ?? rulesOnly;
     const asked = profileOnDisk(this.config);
-    const { candidates, live } = await this.planner.candidates({ inUse: () => this.planInUse() });
+    const { candidates, leftOut, live } = await this.planner.candidates({ inUse: () => this.planInUse() });
     // Read the saved plan after the wait: the operator may have picked one while T3 answered.
     const saved = this.currentPick() ?? rulesOnly;
     for (const { providerInstanceId, displayName } of candidates) this.planNames.set(providerInstanceId, displayName);
@@ -557,26 +557,38 @@ export class AutomationService {
     if (this.state.providerNote === WAITING_NOTE) this.note(null);
     // With no plan in sight, T3 is not answering or not set up here: that proves nothing against a
     // saved plan, and is no reason for a card. Setup says plainly when no subscription can tidy. The
-    // same goes for a list T3 did not send itself, when the saved plan is one that only T3 names, and
-    // when it names the plan without the saved model.
+    // same goes for a list T3 did not send itself, when it lacks the saved plan and its program could
+    // start, and when it names the plan without the saved model. A saved plan listed with a reason cannot run.
     const savedProvider = candidates.find((c) => c.providerInstanceId === saved.provider);
-    if (candidates.length === 0 || (!live && !savedProvider && this.planner.mayHave(saved.provider))) return saved;
+    const row = leftOut.find((p) => p.providerInstanceId === saved.provider);
+    const unlisted = !live && !savedProvider && !row;
+    const problem = unlisted ? this.planner.problem(saved.provider) : null;
+    if (unlisted && !problem) return this.back(saved);
+    if (!row && candidates.length === 0) return saved;
+    const left = row ?? (problem && this.planner.mayHave(saved.provider) ? { displayName: 'The saved plan', ...problem } : null);
     const current = !live || savedProvider?.models.some((m) => m.id === saved.model) ? savedProvider : undefined;
     if (!best) {
-      this.raisePlanCard(ranked, saved.provider);
+      this.raisePlanCard(ranked, saved.provider, left);
       this.note(NONE_NOTE);
       return rulesOnly;
     }
     this.closeCard(PLAN_CARD_ID);
-    if (current?.quota.healthy) {
-      // Back on the saved plan: a note about moving to another one is out of date.
-      if (this.state.providerNote?.includes(' this time.') || this.state.providerNote?.startsWith(NONE_CAN)) this.note(null);
-      return saved;
-    }
-    const why = current ? planProblem(current, saved.provider) : savedProvider ? 'no longer offers the saved model' : 'is no longer in T3';
-    this.note(`${current?.displayName ?? savedProvider?.displayName ?? 'The saved plan'} ${why}, so tidying used ${best.displayName} this time. It goes back once the saved plan can serve.`);
+    if (current?.quota.healthy) return this.back(saved);
+    const why = current ? planProblem(current, saved.provider)
+      : savedProvider ? 'no longer offers the saved model' : left ? 'cannot tidy' : 'is no longer in T3';
+    this.note(joined(
+      `${(savedProvider ?? left)?.displayName ?? 'The saved plan'} ${why}, so tidying used ${best.displayName} this time. It goes back once the saved plan can serve.`,
+      row ? null : left?.reason ?? null,
+    ));
     const pick = candidateChoice(best);
     return { provider: pick.providerInstanceId, model: pick.model, effort: pick.effort };
+  }
+
+  /** Tidying runs on the saved plan again, so the card and a note about another plan are out of date. */
+  private back<T>(saved: T): T {
+    this.closeCard(PLAN_CARD_ID);
+    if (this.state.providerNote?.includes(' this time.') || this.state.providerNote?.startsWith(NONE_CAN)) this.note(null);
+    return saved;
   }
 
   private raisePickCard(best: MaintenanceModelCandidate, live: boolean) {
@@ -590,12 +602,15 @@ export class AutomationService {
       PICK_PLAN);
   }
 
-  private raisePlanCard(ranked: readonly MaintenanceModelCandidate[], saved: string) {
-    const summary = `${NONE_CAN}: ${ranked.map((c) => `${c.displayName} ${planProblem(c, saved)}`).join('; ')}.`;
+  /** `left` is the saved plan when it is one that tidying cannot use. */
+  private raisePlanCard(ranked: readonly MaintenanceModelCandidate[], saved: string, left?: (PlanProblem & { displayName: string }) | null) {
+    const others = ranked.map((c) => `${c.displayName} ${planProblem(c, saved)}`).join('; ');
+    const summary = joined(`${NONE_CAN}${others && `: ${others}`}.`, left ? `${left.displayName}: ${left.reason}` : null);
     // Only the picked model is full, so a pick in Settings helps at once and nobody has to wait.
     const other = ranked.find((c) => c.providerInstanceId === saved && c.models.some((m) => m.quota?.healthy));
     this.upsertHealthCard(PLAN_CARD_ID, 'health:maintenance-plan', 'maintenance-plan', 'Give tidying a plan', summary,
-      summary + `\n\n${other ? `Another model of ${other.displayName} has room.` : `${PUT_RIGHT} Settings shows the plan ${BRAND.name} uses.`}`,
+      summary + `\n\n${other ? `Another model of ${other.displayName} has room.`
+        : joined(left?.advice ?? null, others ? PUT_RIGHT : null, `Settings shows the plan ${BRAND.name} uses.`)}`,
       { text: other ? 'Pick another model' : 'See your plans', to: 'tidying-plan' });
   }
 
