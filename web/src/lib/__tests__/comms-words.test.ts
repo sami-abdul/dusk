@@ -82,6 +82,7 @@ describe('whose turn it is, in one line', () => {
       bridge_stub: 'A system notice came 2 hours ago. It needs no answer.',
       handled_by_team: 'A teammate answered. The last message came 2 hours ago.',
       resolved_by_reconciler: 'It was answered already. The last message came 2 hours ago.',
+      for_someone_else: 'The last message came 2 hours ago. It was for somebody else.',
     };
     for (const [waitReason, line] of Object.entries(reasons)) {
       const quiet = chat({ id: waitReason, contact: 'Dana Reyes', lines: [[2 * HOUR, 'them', 'x']], waits: false, direction: 'inbound', waitReason: waitReason as CommsItem['waitReason'] });

@@ -1315,13 +1315,13 @@ async function main() {
     });
 
     // ── 14. One tap accepts a safe default, from the phone ──
-    await section('take default: one tap sends the safe default', async () => {
+    await section('approve default: one tap sends the safe default', async () => {
       await openCard(CARD.artifacts);
-      // The glass button also carries its label for screen readers, so its text reads twice
-      const takeDefault = `Array.from(document.querySelectorAll('[data-decision-panel] button')).some((b) => b.innerText.includes('Take default'))`;
-      await until(takeDefault, 'a card with one safe default offers Take default');
+      // The button in the row has the same words and only chooses. The one at the head sends.
+      const approve = '[data-decision-panel] [data-approve-defaults] button';
+      await until(`Boolean(document.querySelector(${q(approve)})?.innerText.includes('Approve default'))`, 'a card with one safe default offers Approve default');
       check((await text('[data-decision-default]')).includes('Agent will: Save it to the shared folder at 17:00 PKT'), 'the default it takes is spelled out');
-      await cdp.clickText('Take default', '[data-decision-panel]');
+      await cdp.click(approve, 'Approve default');
       const path = `/api/cards/${CARD.artifacts}/decide`;
       await waitRequest(path);
       const body = requestsTo(path)[0].body;
