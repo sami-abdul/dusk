@@ -14,6 +14,7 @@ import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { readTogether, type Row } from './t3-joined-reads.js';
 import { KeptThreads, T3_READ_ALL_MS } from './t3-kept-threads.js';
+import { asCollectedText } from '@dusk/shared/long-text';
 import type {
   ActiveRunInfo,
   CardKind,
@@ -2752,13 +2753,6 @@ const sameContact = (a: string, b: string) =>
 const sameChannel = (a: string, b: string) =>
   normalizeCommsChannel(a).toLowerCase() === normalizeCommsChannel(b).toLowerCase();
 
-/** A message's text as the collector reads it: a very long one keeps its start and its end. */
-export function asCollectedText(text: string): string {
-  const chars = Array.from(text);
-  if (chars.length <= 24000) return text;
-  return `${chars.slice(0, 10000).join('')}\n...[truncated]...\n${chars.slice(-13500).join('')}`;
-}
-
 /**
  * Whether a message row is still part of the thread: not deleted, cancelled or rolled back, itself or
  * through its run. A rollback in T3 marks the run `rolled_back` and keeps its messages. A message can
@@ -4046,12 +4040,13 @@ export async function getThreadTimelineMessages(
   return result ? result.messages : null;
 }
 
+/** One message with its whole text. Null when T3's history cannot be read, undefined when the thread has none with this ID. */
 export async function getThreadSingleMessage(
   config: RuntimeConfig,
   threadId: string,
   messageId: string
-): Promise<ThreadMessageItem | null> {
-  if (!isValidThreadId(threadId) || !isMessageId(messageId)) return null;
+): Promise<ThreadMessageItem | null | undefined> {
+  if (!isValidThreadId(threadId) || !isMessageId(messageId)) return undefined;
   const escThread = threadId.replace(/'/g, "''");
   const escMsg = messageId.replace(/'/g, "''");
   const res = await runT3Sql<RawTimelineMsgRow>(
@@ -4073,7 +4068,8 @@ export async function getThreadSingleMessage(
       AND message_id = '${escMsg}'
     LIMIT 1`
   );
-  if (res.error || res.rows.length === 0) return null;
+  if (res.error) return null;
+  if (res.rows.length === 0) return undefined;
   const m = res.rows[0];
   return {
     id: m.message_id,
