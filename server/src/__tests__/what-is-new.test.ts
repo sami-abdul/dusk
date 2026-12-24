@@ -274,6 +274,12 @@ const HAPPENINGS: Record<string, (id: string, r: ReturnType<typeof random>) => v
   'nothing Dusk knows': (id) => { note(id, 'thread.painted', { id }); },
 };
 
+/**
+ * T3 names each change in its log. By the number of messages a look still finds one that has no name there. One message
+ * less and another one more look like none, until everything is read again.
+ */
+const UNNAMED = ['a message the log does not name', 'a message is taken out'];
+
 describe('what T3 wrote since the last look', () => {
   /** A look of the server that read before, which finds the same as one that never did. */
   async function look(open: string[] = [], what?: string) {
@@ -305,8 +311,13 @@ describe('what T3 wrote since the last look', () => {
     await read(warm = server());
     for (let round = 0; round < 6; round++) {
       for (const act of afterwards.splice(0)) act();
+      const unnamed = new Map<string, string>();
       const names = Array.from({ length: 1 + round }, () => {
-        const [name, id] = [r.one(Object.keys(HAPPENINGS)), r.one(threads)];
+        let [name, id] = [r.one(Object.keys(HAPPENINGS)), r.one(threads)];
+        if (UNNAMED.includes(name)) {
+          if (!unnamed.has(id)) unnamed.set(id, name);
+          name = unnamed.get(id)!;
+        }
         HAPPENINGS[name](id, r);
         return `${name} in ${id}`;
       });
