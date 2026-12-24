@@ -100,16 +100,8 @@ export class OnboardingAwarePushService extends PushService {
     return quietHoursInForce(this.runtimeConfig, this.onboarding.committedPreferences());
   }
 
-  private allows(card: InboxCard): boolean {
+  protected override allows(card: InboxCard): boolean {
     const committed = this.onboarding.committedPreferences();
     return (!committed || alertAllows(committed.alerts, card.kind)) && !this.askedWhileOff(card);
-  }
-
-  override wouldNotify(card: InboxCard, nowDate = new Date()): boolean {
-    return this.allows(card) && super.wouldNotify(card, nowDate);
-  }
-
-  override async notifyForCard(card: InboxCard, nowDate = new Date()): Promise<boolean> {
-    return this.allows(card) && super.notifyForCard(card, nowDate);
   }
 }
