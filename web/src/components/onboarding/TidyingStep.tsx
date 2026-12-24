@@ -5,6 +5,7 @@ import { PlanCards } from '../tidying/PlanCards';
 import { tidyingAnswer, tidyingOffer, TIDYING_STEP, type FlowState, type TidyingAnswer, type TidyingOffer } from './flow-state';
 import type { MaintenanceModelConfig } from './onboarding-types';
 import { StepLayout } from './StepLayout';
+import { useFootHeight } from './useFootHeight';
 
 const ASK_ID = 'onb-tidy-ask';
 
@@ -78,6 +79,7 @@ export function TidyingStep({
   const elsewhere = elsewhereText(flow.elsewhere, offer, answer);
   const label = buttonLabel(answer, reading);
   const said = footText(answer, flow.scan);
+  const { float, foot } = useFootHeight();
 
   return (
     <StepLayout
@@ -97,7 +99,7 @@ export function TidyingStep({
         </button>
       }
     >
-      <div className="onb-float" data-fit data-onb-tidying aria-busy={reading}>
+      <div ref={float} className="onb-float" data-fit data-onb-tidying aria-busy={reading}>
         <div className="onb-float-head">
           <span className="onb-float-title">Your plans in T3</span>
         </div>
@@ -131,7 +133,7 @@ export function TidyingStep({
           )}
         </div>
 
-        <div className="onb-float-foot" data-has-plan data-stacked={said === TIDYING_DISCLOSURE || undefined}>
+        <div ref={foot} className="onb-float-foot" data-has-plan data-stacked={said === TIDYING_DISCLOSURE || undefined}>
           {/* What tidying sends sits by the button that agrees to it, so both are on screen when it is pressed. */}
           <p className="onb-note onb-foot-plan" data-onb-tidy-foot={answer?.kind ?? 'off'}>
             {said}

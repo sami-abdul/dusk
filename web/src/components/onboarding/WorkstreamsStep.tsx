@@ -17,6 +17,7 @@ import { WorkMenu, type OpenMenu, type WorkAct } from '../workstreams/WorkMenu';
 import { FOUND_NAME } from '../workstreams/WorkRow';
 import { WORK_STEP } from './flow-state';
 import { StepLayout } from './StepLayout';
+import { useFootHeight } from './useFootHeight';
 import { arrangeWork, awayText, countsText, missingText, noteText, reasonText, threadsText, toolTexts, wordsFor, type WorkView } from './work-step';
 
 /** A workstream or a group on this screen, by its kind and its ID. */
@@ -316,6 +317,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
       </div>
     );
   };
+  const { float, foot } = useFootHeight();
   const again = !answer ? { busy: work.reading, press: work.again, words: 'Try again' } : { busy: looking, press: () => void look(), words: 'Look again' };
   const awayLine = (key: Key, name: string, what: string, words: string, press: () => void) => (
     <li key={key} className="onb-work-row">
@@ -360,7 +362,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
         </button>
       }
     >
-      <div className="onb-float" data-fit data-onb-work={view} aria-busy={view === 'loading' || looking}>
+      <div ref={float} className="onb-float" data-fit data-onb-work={view} aria-busy={view === 'loading' || looking}>
         <div className="onb-float-head">
           <span className="onb-float-title">Your workstreams</span>
           {(looking || sorted) && answer && (
@@ -442,7 +444,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
           )}
         </div>
 
-        <div className="onb-float-foot">
+        <div ref={foot} className="onb-float-foot">
           {/* Both places are there from the start, so a screen reader hears what comes into them. */}
           <div className="onb-work-said">
             <p role="status" data-work-said>{note && !note.refused ? noteText(note) : ''}</p>

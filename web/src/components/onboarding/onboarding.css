@@ -821,17 +821,17 @@
 .onb-svc-form .onb-btn { align-self: flex-start; }
 .onb-foot-note { font-size: 11px; color: var(--ink-tertiary); }
 
-/* The workstreams: a box for each group, a row for each workstream */
+/* The workstreams: a box for each group, a row for each workstream. The page of that name calls its own rows
+   `work-row`, and both can be open in one visit, so these have names of their own. */
 .onb-float[data-onb-work] { max-width: 452px; }
-.work-pill-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .onb-float[data-onb-work] .onb-float-title { flex: none; }
 .onb-float[data-onb-work] .onb-pill { min-width: 0; }
-.work-group { margin-top: 12px; }
-.work-group ~ .work-group { margin-top: 14px; }
-.work-group-head { position: relative; display: flex; align-items: center; gap: 6px; min-height: 26px; padding: 0 5px 0 11px; }
-.work-group-head > h2 { flex: 1; min-width: 0; margin: 0; font-size: 12px; font-weight: 600; line-height: 18px; color: var(--ink-secondary); }
-.work-group > ul,
-.work-hidden > ul {
+.onb-work-pill { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.onb-work-group { margin-top: 12px; }
+.onb-work-group ~ .onb-work-group { margin-top: 14px; }
+.onb-work-head { position: relative; display: flex; align-items: center; gap: 6px; min-height: 26px; padding: 0 5px 0 11px; }
+.onb-work-head > h2 { flex: 1; min-width: 0; margin: 0; font-size: 12px; font-weight: 600; line-height: 18px; color: var(--ink-secondary); }
+.onb-work-list {
   list-style: none;
   margin: 2px 0 0;
   padding: 0;
@@ -839,17 +839,19 @@
   border-radius: 12px;
   background: var(--surface-raised);
 }
-.work-row { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 7px 5px 7px 11px; }
-.work-row + .work-row { border-top: 1px solid var(--hairline); }
-.work-row > div { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; }
-.work-row .work-name { font-size: 13px; font-weight: 600; line-height: 18px; color: var(--ink); }
-.work-counts { font-size: 11.5px; line-height: 16px; color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
-.work-loose { padding: 7px 11px; font-size: 11.5px; line-height: 16px; color: var(--ink-secondary); }
+.onb-work-row { position: relative; min-width: 0; padding: 7px 5px 7px 11px; }
+.onb-work-row + .onb-work-row { border-top: 1px solid var(--hairline); }
+.onb-work-line { position: relative; display: flex; align-items: center; min-width: 0; }
+.onb-work-line > div { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; margin-right: 6px; }
+.onb-work-row .onb-work-name { font-size: 13px; font-weight: 600; line-height: 18px; color: var(--ink); }
+.onb-work-counts { max-width: 100%; font-size: 11.5px; line-height: 16px; color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
+.onb-work-loose { padding: 7px 11px; font-size: 11.5px; line-height: 16px; color: var(--ink-secondary); }
 /* A long name is cut and has its whole text as a tooltip. The button reaches past its words, so it is easy to hit. */
-.work-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-button.work-name {
+.onb-work-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.onb-work-name {
   appearance: none;
   border: 0;
+  min-height: 0;
   margin: 0 -5px;
   max-width: calc(100% + 10px);
   padding: 0 5px;
@@ -860,57 +862,41 @@ button.work-name {
   text-align: left;
   cursor: text;
 }
-button.work-name:hover { background: var(--hover); }
-.onb-icon-btn.work-more { width: 26px; height: 26px; border-radius: 8px; }
-.onb-icon-btn.work-more svg { width: 15px; height: 15px; }
-.onb-icon-btn.work-more[data-state="open"] { background: var(--hover); color: var(--ink); }
-/* The field takes the place of the name to the pixel, so nothing moves */
-.work-field { display: block; width: 100%; }
-.work-field > input {
-  display: block;
-  width: calc(100% + 5px);
-  height: 18px;
-  margin: 0 0 0 -5px;
-  padding: 0 5px;
-  border: 0;
-  border-radius: 5px;
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  outline: 1.5px solid var(--brand);
-  outline-offset: 1px;
-}
-.work-group-head .work-field > input { font-size: 12px; }
-.work-field > input[aria-invalid] { outline-color: var(--u-urgent); }
-.work-field > input[aria-busy] { color: var(--ink-tertiary); }
-.work-field > [role="alert"] { display: block; margin-top: 5px; font-size: 11.5px; font-weight: 400; line-height: 16px; color: var(--u-urgent-ink); }
+button.onb-work-name:hover { background: var(--hover); }
+.onb-icon-btn.onb-work-btn { width: 26px; height: 26px; border-radius: 8px; }
+.onb-icon-btn.onb-work-btn svg { width: 15px; height: 15px; }
+.onb-icon-btn.onb-work-btn[aria-expanded="true"] { background: var(--hover); color: var(--ink); }
+/* The field takes the place of the name, letter on letter, so nothing moves */
+input.onb-work-field { display: block; width: calc(100% + 6px); height: 20px; margin: -1px 0 -1px -6px; padding: 0 5px; border-radius: 6px; font: inherit; font-size: 13px; font-weight: 600; line-height: 18px; }
+.onb-work-head input.onb-work-field { font-size: 12px; }
+.onb-work-context { margin: 0 3px 3px -8px; }
+.onb-work-head + .onb-work-context { margin: 0 3px 10px; }
 /* The row that was just changed lights up once */
-:is(.work-row, .work-group-head)[data-changed] { isolation: isolate; }
-:is(.work-row, .work-group-head)[data-changed]::before { content: ""; position: absolute; z-index: -1; inset: 1px; border-radius: 10px; background: var(--selected); opacity: 0; }
-.work-hidden { margin-top: 14px; }
-.work-hidden > .onb-link { padding-left: 8px; }
-.work-hidden > .onb-link svg { transition: transform 140ms ease; }
-.work-hidden > .onb-link[aria-expanded="true"] svg { transform: rotate(90deg); }
-.work-hidden > ul { margin-top: 6px; }
-.work-hidden .work-row { padding-right: 8px; }
-.work-hidden .work-name { color: var(--ink-secondary); }
-.work-waits { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
-.work-waits > div { display: flex; flex-direction: column; gap: 7px; padding: 11px; border: 1px solid var(--hairline); border-radius: 12px; }
-.work-none { padding: 14px 0 4px; font-size: 12.5px; line-height: 18px; color: var(--ink-secondary); }
-.onb-status.work-none { display: flex; align-items: flex-start; }
-.onb-status.work-none svg { margin-top: 2px; }
+:is(.onb-work-row, .onb-work-head)[data-changed] { isolation: isolate; }
+:is(.onb-work-row, .onb-work-head)[data-changed]::before { content: ""; position: absolute; z-index: -1; inset: 1px; border-radius: 10px; background: var(--selected); opacity: 0; }
+/* What the person took out, folded at the end */
+.onb-work-away { margin-top: 14px; }
+.onb-work-away > .onb-link { padding-left: 8px; }
+.onb-work-away > .onb-link svg { transition: transform 140ms ease; }
+.onb-work-away > .onb-link[aria-expanded="true"] svg { transform: rotate(90deg); }
+.onb-work-away > ul { margin-top: 6px; }
+.onb-work-away .onb-work-row { padding-right: 8px; }
+.onb-work-away .onb-work-name { color: var(--ink-secondary); }
+.onb-work-waits { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.onb-work-waits > div { display: flex; flex-direction: column; gap: 7px; padding: 11px; border: 1px solid var(--hairline); border-radius: 12px; }
+.onb-work-none { padding: 14px 0 4px; font-size: 12.5px; line-height: 18px; color: var(--ink-secondary); }
+.onb-status.onb-work-none { display: flex; align-items: flex-start; }
+.onb-status.onb-work-none svg { margin-top: 2px; }
 /* What came of a change, by the main button */
-.work-said { flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px; font-size: 12px; line-height: 16px; color: var(--ink); }
-.work-said > p { min-width: 0; margin: 0; overflow-wrap: anywhere; text-wrap: pretty; }
-.work-said > p:empty { display: none; }
-.work-said > [role="alert"] { color: var(--u-urgent-ink); }
-.work-said > .onb-btn { flex: none; }
+.onb-work-said { flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px; font-size: 12px; line-height: 16px; color: var(--ink); }
+.onb-work-said > p { min-width: 0; margin: 0; overflow-wrap: anywhere; text-wrap: pretty; }
+.onb-work-said > p:empty { display: none; }
+.onb-work-said > [role="alert"] { color: var(--u-urgent-ink); }
+.onb-work-said > .onb-btn { flex: none; }
 .onb-float[data-onb-work] > .onb-float-foot > .onb-btn { flex: none; }
 /* Why the list is as it is, under the copy on the left */
-.work-why { margin: 0; max-width: 290px; font-size: 12.5px; line-height: 1.5; color: var(--ink-secondary); }
-.work-why > p { margin: 0 0 8px; }
+.onb-work-why { margin: 0; max-width: 290px; font-size: 12.5px; line-height: 1.5; color: var(--ink-secondary); }
+.onb-work-why > p { margin: 0 0 8px; }
 
 /* Alerts and the phone */
 .onb-quiet {
@@ -1066,11 +1052,11 @@ button.work-name:hover { background: var(--hover); }
 @keyframes onb-drift-rev { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(-9px); } }
 @keyframes onb-glow { 0%, 100% { opacity: 0.55; transform: scale(1); } 50% { opacity: 0.95; transform: scale(1.05); } }
 @keyframes onb-wave { 0%, 100% { transform: scaleY(0.4); } 50% { transform: scaleY(1.15); } }
-@keyframes work-changed { 0% { opacity: 0; } 12%, 45% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes onb-work-changed { 0% { opacity: 0; } 12%, 45% { opacity: 1; } 100% { opacity: 0; } }
 @keyframes onb-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 
 @media (prefers-reduced-motion: no-preference) {
-  :is(.work-row, .work-group-head)[data-changed]::before { animation: work-changed 1.8s ease-out both; }
+  :is(.onb-work-row, .onb-work-head)[data-changed]::before { animation: onb-work-changed 1.8s ease-out both; }
   .onb-cloud-a { animation: onb-drift 11s ease-in-out infinite; }
   .onb-cloud-b { animation: onb-drift-rev 14s ease-in-out infinite; }
   .onb-sun { animation: onb-glow 7s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
@@ -1123,16 +1109,35 @@ button.work-name:hover { background: var(--hover); }
     background: var(--surface-raised);
   }
   .onb-float .plan-none { padding-bottom: 14px; }
-  /* A card brought into view, by a pick or the Tab key, stops above that foot, also where a narrow phone breaks its sentence into more lines */
-  .onb-float[data-onb-tidying] :is(.plan-card, .plan-main, .plan-action) { scroll-margin-bottom: 250px; }
-  .onb-float[data-onb-work] :is(button, input) { scroll-margin-block: 12px 130px; }
+  /* A card or a row brought into view, by a pick or the Tab key, stops above that foot */
+  .onb-float[data-onb-tidying] :is(.plan-card, .plan-main, .plan-action) { scroll-margin-bottom: calc(var(--foot-height, 200px) + 6px); }
+  .onb-float[data-onb-work] :is(button, input, textarea) { scroll-margin-block: 12px calc(var(--foot-height, 130px) + 6px); }
   .onb-float[data-onb-work] .onb-float-body { padding-bottom: 14px; }
   .onb-float[data-onb-work] > .onb-float-foot > .onb-btn { justify-content: center; min-height: 40px; }
-  .work-said { flex: none; justify-content: space-between; }
-  .work-said:not(:has(> p:not(:empty))) { display: none; }
-  .work-why { max-width: none; }
+  .onb-work-said { flex: none; justify-content: space-between; }
+  .onb-work-said:not(:has(> p:not(:empty))) { display: none; }
+  .onb-work-why { max-width: none; }
   .onb-foot-plan { flex: none; }
   .onb-float-foot[data-has-plan] > .onb-btn { justify-content: center; min-height: 44px; }
+}
+
+/* A phone held sideways: the head and the foot would leave the middle no room, so the whole card scrolls */
+@media (min-width: 761px) and (max-height: 520px) {
+  .onb-float:is([data-onb-tidying], [data-onb-work]) { flex: none; max-height: none; }
+  .onb-float:is([data-onb-tidying], [data-onb-work]) > .onb-float-body { overflow: visible; -webkit-mask-image: none; mask-image: none; }
+  /* A list of work can be long, so the way on stays in sight */
+  .onb-float[data-onb-work] { padding-bottom: 0; }
+  .onb-float[data-onb-work] > .onb-float-foot {
+    position: sticky;
+    z-index: 1;
+    bottom: 0;
+    margin: 0 -15px;
+    padding: 8px 15px 9px;
+    border-top: 1px solid var(--hairline);
+    border-radius: 0 0 15px 15px;
+    background: var(--surface-raised);
+  }
+  .onb-float[data-onb-work] :is(button, input, textarea) { scroll-margin-block: 12px calc(var(--foot-height, 60px) + 6px); }
 }
 
 /* The connect screen: the list of T3 machines, one row each, and the two ways on */
@@ -1170,13 +1175,18 @@ button.work-name:hover { background: var(--hover); }
 .onb-connect-foot > .onb-btn { margin-left: auto; }
 /* Every button is tall enough for a thumb, and a field does not zoom the page */
 @media (pointer: coarse) {
-  .onb-icon-btn.work-more { width: 44px; height: 44px; margin: -8px -5px -8px 0; }
-  .work-group-head { min-height: 32px; }
-  /* All of a row but its menu is the name to press */
-  .work-row button.work-name::after { content: ""; position: absolute; inset: 0 44px 0 0; }
-  .work-group-head button.work-name { padding-block: 7px; margin-block: -7px; }
-  .work-field > input, .work-group-head .work-field > input { height: 28px; font-size: 16px; }
-  .work-hidden > .onb-link, .work-hidden .onb-btn, .work-said > .onb-btn { min-height: 44px; }
+  .onb-icon-btn.onb-work-btn { width: 44px; height: 44px; margin-block: -8px; }
+  .onb-work-line > .onb-work-btn:last-child, .onb-work-head > .onb-work-btn { margin-right: -5px; }
+  .onb-work-line > div { margin-right: 0; }
+  .onb-work-head { min-height: 32px; }
+  /* All of a row but its buttons is the name to press */
+  .onb-work-row button.onb-work-name::after { content: ""; position: absolute; inset: -7px 83px -7px -11px; }
+  .onb-work-head button.onb-work-name { padding-block: 7px; margin-block: -7px; }
+  /* The field is as high as the name and what stands under it, so the row stays as it is */
+  input.onb-work-field { height: 44px; margin-block: -5px -4px; }
+  .onb-work-line input.onb-work-field + .onb-work-counts { display: none; }
+  .onb-work-head input.onb-work-field { margin-block: -6px; }
+  .onb-work-away > .onb-link, .onb-work-away .onb-btn, .onb-work-said > .onb-btn { min-height: 44px; }
   :is(.onb-machines, .onb-connect-foot) :is(.onb-btn, .onb-link), [data-onb-pair-toggle],
   .onb-pair-panel :is(.onb-btn, .onb-input, .onb-segment > button) { min-height: 44px; }
   .onb-pair-panel .onb-segment > button { padding-inline: 16px; }
