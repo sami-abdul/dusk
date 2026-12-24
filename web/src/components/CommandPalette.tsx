@@ -87,12 +87,12 @@ function ResultRow({
         )}
       </span>
       <div className="relative z-10 min-w-0 flex-1">
-        <div className="truncate font-medium text-[var(--ink)]">
+        <div className="truncate font-medium text-[var(--ink)] max-sm:line-clamp-2 max-sm:whitespace-normal">
           <InlineMarkdown plainLinks text={item.label} />
         </div>
         <div className="truncate text-xs text-[var(--ink-tertiary)]">{item.sublabel}</div>
       </div>
-      <span className="relative z-10 flex shrink-0 items-center gap-1.5">
+      <span className="relative z-10 flex shrink-0 items-center gap-1.5 max-sm:flex-col max-sm:items-end max-sm:gap-0.5">
         {item.urgency && urgencyStyle && (
           <ToneBadge
             data-palette-urgency={item.urgency}
