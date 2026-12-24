@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BRAND } from '@dusk/shared/brand';
 import { useSignInChanges } from '@/components/access/usePhoneCode';
 import { toast } from '@/components/liquid-glass/glass-toast';
@@ -15,6 +15,8 @@ export function previewRequested(search: string): boolean {
   const value = new URLSearchParams(search).get(ONBOARDING_QUERY);
   return value === '1' || value === 'true' || value === 'preview';
 }
+
+const replayAskedFor = () => typeof window !== 'undefined' && previewRequested(window.location.search);
 
 /** The address without the preview flag, or null when it carries none. */
 export function withoutPreviewParam(href: string): string | null {
@@ -56,31 +58,35 @@ export function useOnboardingController({ enabled }: { enabled: boolean }): Onbo
   const [skipLost, setSkipLost] = useState(false);
   const stateRef = useRef(state);
   stateRef.current = state;
+  /** The inbox whose setup had its turn in this page, by when that inbox was made. */
+  const met = useRef<string | null>(null);
 
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
-    const preview = typeof window !== 'undefined' && previewRequested(window.location.search);
     onboardingApi.getState().then(
       (next) => {
-        if (cancelled) return;
-        // Setup that was due before was closed in this page, and stays closed.
-        const wasDue = stateRef.current?.shouldAutoStart;
-        setState(next);
-        if (!wasDue) setMode((current) => current ?? initialMode(next, preview, letInByCode()));
+        if (!cancelled) setState(next);
       },
       () => {
         // Without its state, onboarding stays closed unless a replay was asked for.
-        if (!cancelled && preview) setMode((current) => current ?? 'preview');
+        if (!cancelled && replayAskedFor()) setMode((current) => current ?? 'preview');
       }
     );
     return () => {
       cancelled = true;
     };
   }, [enabled, reads]);
-  // Dusk may have been started over while it was away. Then it has to be set up again, which this page does not know.
-  // The answer to a skip that is sent again says how setup stands as well.
+  // Dusk may have been started over while it was away. The answer to a skip that is sent again says how setup stands too.
   useAgainWhenBack(true, () => { if (!skipLost) setReads((n) => n + 1); });
+
+  // An inbox that this page has not met opens the setup it waits for, at the first read as well as after Dusk was started
+  // over. A replay is closed first. Setup that was closed here stays closed, also while another device runs it again.
+  useLayoutEffect(() => {
+    if (!state || mode === 'preview' || met.current === state.createdAt) return;
+    met.current = state.createdAt;
+    setMode((current) => current ?? initialMode(state, replayAskedFor(), letInByCode()));
+  }, [state, mode]);
 
   // Once a phone is signed in, wherever its code was shown, the reminder has nothing left to say.
   useSignInChanges(() => {

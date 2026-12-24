@@ -1361,38 +1361,67 @@ describe('when setup opens', () => {
   });
 
   describe('in a page that stays open while Dusk is away', () => {
-    const setUp = stateDto({ status: 'completed', shouldAutoStart: false });
+    const setUp = stateDto({ status: 'completed', shouldAutoStart: false, mobile: { paired: false, nudgeDismissed: false, showPill: true } });
+    /** What Dusk says once it was started over: another inbox, which nobody has set up. */
+    const startedOver = stateDto({ createdAt: '2026-12-20T15:00:00.000Z' });
     let state: OnboardingStateDto | null;
     beforeEach(() => route({
       'GET /api/health': () => reply({ ok: true }),
       'GET /api/onboarding/state': () => (state ? reply({ ok: true, state }) : reply({ ok: false, error: 'Closing' }, 503)),
     }));
+    const openPage = async (first: OnboardingStateDto | null) => {
+      state = first;
+      await mountController();
+      await settle();
+    };
 
     it('opens setup once Dusk was started over, and not after a restart alone', async () => {
-      state = setUp;
-      await mountController();
-      await settle();
+      await openPage(setUp);
       await comeBack();
       expect(ctl.mode).toBeNull();
-      state = stateDto();
+      state = startedOver;
       await comeBack();
       expect(ctl.mode).toBe('first-run');
-      expect(ctl.state).toEqual(state);
-    });
-
-    it('keeps setup shut where it was closed', async () => {
-      state = stateDto();
-      await mountController();
-      await settle();
+      expect(ctl.state).toEqual(startedOver);
+      // It opens once. Whoever closes it is not asked again.
       await call(ctl.finish, { outcome: 'closed', state: null });
       await comeBack();
       expect(ctl.mode).toBeNull();
     });
 
-    it('opens setup when Dusk could not say before that it is due', async () => {
-      state = null;
-      await mountController();
+    it('opens it whatever the page asked for when it heard of that', async () => {
+      await openPage(setUp);
+      state = startedOver;
+      // Somebody comes back to the window, and the page asks whether a phone has signed in.
+      await act(async () => win.listeners.get('focus')!.forEach((heard) => heard({})));
       await settle();
+      expect(ctl.mode).toBe('first-run');
+    });
+
+    it('opens it after a replay that is open meanwhile', async () => {
+      await openPage(setUp);
+      await call(ctl.openPreview);
+      state = startedOver;
+      await comeBack();
+      expect(ctl.mode).toBe('preview');
+      await call(ctl.finish, { outcome: 'closed', state: null });
+      expect(ctl.mode).toBe('first-run');
+    });
+
+    it('keeps setup shut where it was closed, and where another device runs it again', async () => {
+      await openPage(stateDto());
+      await call(ctl.finish, { outcome: 'closed', state: null });
+      await comeBack();
+      expect(ctl.mode).toBeNull();
+
+      await openPage(setUp);
+      state = { ...setUp, status: 'not_started', shouldAutoStart: true };
+      await comeBack();
+      expect(ctl.mode).toBeNull();
+    });
+
+    it('opens setup when Dusk could not say before that it is due', async () => {
+      await openPage(null);
       expect(ctl.mode).toBeNull();
       state = stateDto();
       await comeBack();

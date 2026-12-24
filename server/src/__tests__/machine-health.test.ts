@@ -84,14 +84,18 @@ describe('how T3 stands', () => {
 
   it('says that the threads of this computer show while its history is read, however it was let in and whatever keeps it out', () => {
     const reason = 'Its T3 ended this connection.';
-    const here = (status: HostStatus, connection: Partial<MachineConnection> = {}) => {
-      const { state, machines } = health([machine('Zebra', status, { thisDevice: true, connection }), machine('Studio', 'degraded')], { readsHistory: true });
+    const here = (status: HostStatus, connection: Partial<MachineConnection> = {}, tookNone = false) => {
+      const { state, machines } = health([machine('Zebra', status, { thisDevice: true, connection, tookNone }), machine('Studio', 'degraded')], { readsHistory: true });
       return [state, machines[0].state, machines[0].silent, machines[0].reason];
     };
     expect(here('degraded')).toEqual(['connected', 'history', true, null]);
     // Why it could not be paired anew says nothing while it is only closed.
     expect(here('degraded', { state: 'refused', reason: SAY.code })).toEqual(['connected', 'history', true, null]);
     expect(here('sign_in', { reason })).toEqual(['connected', 'history', true, reason]);
+    // One that answers each check and takes no connection is tried again and again, and its threads show all along.
+    expect(here('degraded', { state: 'connecting' }, true)).toEqual(['connected', 'history', true, null]);
+    // One that has just opened is on its way.
+    expect(here('degraded', { state: 'connecting' })).toEqual(['connecting', 'connecting', false, null]);
     expect(health([machine('Studio', 'sign_in', { connection: { reason } })], { readsHistory: true }).machines[0]).toMatchObject({ state: 'refused', reason });
   });
 

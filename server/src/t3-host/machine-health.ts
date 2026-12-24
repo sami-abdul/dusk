@@ -38,7 +38,9 @@ function machineHealth({ view, downMs, tookNone }: MachineInput, readsHistory: b
   // A press that got no answer does not undo that the T3 there ended the connection.
   if (!thisDevice && status === 'sign_in' && state === 'asleep') shown = 'refused';
   // The history of T3 on this computer is read all the same, so its threads show. Only an answer does not get through.
-  const isShown = thisDevice && readsHistory && (shown === 'asleep' || shown === 'refused');
+  // One that answers each check and takes no connection is as far away as one that sleeps.
+  const isAway = shown === 'asleep' || shown === 'refused' || (shown === 'connecting' && tookNone);
+  const isShown = thisDevice && readsHistory && isAway;
   return {
     id, name, kind, thisDevice, route, state: isShown ? 'history' : shown,
     reason: ASLEEP.has(reason) || closed || (isShown && shown === 'asleep') ? null : reason,
