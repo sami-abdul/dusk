@@ -585,6 +585,25 @@ describe('a list that stays open', () => {
     expect(await list.html('linear')).toContain('Sign in again');
   });
 
+  it('keeps what a scan found when an older answer comes late, and asks again for what that answer had', async () => {
+    const scan = held<ConnectorSetupResponse>();
+    const late = held<ConnectorSetupResponse>();
+    let now = unscanned([github(), connected]);
+    const getSetup = vi.fn(async () => now);
+    const list = await open({ getSetup, runMachineCheck: () => scan.promise });
+    getSetup.mockReturnValueOnce(late.promise);
+    await live('09:00:00');
+    now = setupOf([foundGitHub(), ranOut]);
+    await act(async () => scan.give(setupOf([foundGitHub(), connected])));
+    await settle();
+    expect(await list.html('github')).toContain('Found on this Mac');
+    expect(await list.html('linear')).toContain('Sign in again');
+    await act(async () => late.give(setupOf([github(), connected])));
+    await settle();
+    expect(await list.html('github')).toContain('Found on this Mac');
+    expect(await list.html('linear')).toContain('Sign in again');
+  });
+
   it('leaves a list that could not be loaded to Try again', async () => {
     const getSetup = vi.fn(async () => setupOf([connected])).mockRejectedValueOnce(new NoAnswerError(null));
     const list = await open({ getSetup });

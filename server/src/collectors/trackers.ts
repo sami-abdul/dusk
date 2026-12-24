@@ -36,10 +36,10 @@ function mapPlanePriority(p: string | null | undefined): Priority {
 
 const GENERIC_OPERATOR_PRONOUNS = new Set(['me', 'you', 'i', 'myself', 'operator']);
 
-/** The names in the settings that can stand for one person. A new install has only words such as "me". */
+/** The names in the settings that stand for one person. A new install has only words such as "me". */
 function namesOfOperator(config: RuntimeConfig): string[] {
   return config.operatorNames.map((name) => name.trim().toLowerCase())
-    .filter((name) => name.length >= 3 && !GENERIC_OPERATOR_PRONOUNS.has(name));
+    .filter((name) => name !== '' && !GENERIC_OPERATOR_PRONOUNS.has(name));
 }
 
 function operatorMatchRank(
@@ -60,8 +60,9 @@ function operatorMatchRank(
     if (matchesEmail) return 2;
     if (lowEmail) return 0;
   }
-  // Exact or whole-word match against non-generic configured operator names (rank 1)
-  return namesOfOperator(config).some((clean) => lowName === clean || lowName.split(/\s+/).includes(clean)) ? 1 : 0;
+  // Exact or whole-word match against non-generic configured operator names (rank 1). One of two letters
+  // names somebody too, but it could be a part of anybody's name, so nobody is found by it.
+  return namesOfOperator(config).some((clean) => clean.length >= 3 && (lowName === clean || lowName.split(/\s+/).includes(clean))) ? 1 : 0;
 }
 
 /** A linked account's credential for a tracker, used when no settings file holds a key. */

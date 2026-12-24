@@ -611,7 +611,8 @@ describe('new installs with no settings files', () => {
     });
 
     it('says what to set when nobody in Plane fits, and never takes the owner of the key instead', async () => {
-      for (const settings of [{ operatorNames: ['Lee Park'] }, { operatorNames: [], operatorEmail: 'lee@northwind.example' }]) {
+      // A name too short to look for names somebody all the same.
+      for (const settings of [{ operatorNames: ['Lee Park'] }, { operatorNames: ['Li'] }, { operatorNames: [], operatorEmail: 'lee@northwind.example' }]) {
         expect(await read(settings)).toEqual({
           mine: [], error: 'Plane operator could not be matched in members', asked: false,
           why: `Nobody in Plane has the name or email you set. ${REPAIR}`, repair: REPAIR,

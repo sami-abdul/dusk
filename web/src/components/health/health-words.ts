@@ -114,8 +114,8 @@ function checkWords(check: HealthCheck): Words {
   // One project that refuses says nothing about the key when the others were read.
   const missing = leftOut(check.summary);
   if (missing) return { title: `Not everything in ${tool} could be read`, line: `${missing} ${again}`, fix: broken ? OPEN_TOOL : null };
-  // The read's own words, as its alert has them, can name what no new try puts right.
-  return { title: `${tool} could not be read`, line: check.detail ?? `You see what it sent last. ${again}` };
+  // The read's own words can name what no new try puts right. Its alert has the same ones, and the same button.
+  return { title: `${tool} could not be read`, line: check.detail ?? `You see what it sent last. ${again}`, fix: alertWords(check, false).fix };
 }
 
 function tidyingWords({ plan, covered }: TidyingFault): Words {

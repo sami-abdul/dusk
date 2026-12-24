@@ -56,6 +56,7 @@
 - [x] 9.1 An open list of tools, in setup or in Settings, follows what Dusk last read and checked, without being loaded again
 - [x] 9.2 A Plane key in the settings file needs no word about whose it is. Where Plane does not say and the settings do not fit, the row and Health say what to add and where
 - [x] 9.3 `docs/settings.md` names the entries that say who the person is in Plane
+- [x] 9.4 Health says from the first failed read on what the row of the tool says, with the button to Settings where that puts it right
 
 ## Left for later
 

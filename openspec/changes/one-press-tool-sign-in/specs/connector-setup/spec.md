@@ -65,6 +65,13 @@ While the list of tools is open, in setup or in Settings, its rows SHALL follow 
 - **WHEN** Dusk has checked nothing new
 - **THEN** the page asks for nothing
 
+### Requirement: Health Says What the Row of a Tool Says
+While a tool cannot be read and the read has words of its own for that, Health SHALL say what the tool's row says, from the first failed read on. Where those words say to connect the tool with a key, Health SHALL have the button that leads to its row.
+
+#### Scenario: An answer that cannot be read
+- **WHEN** a signed-in Jira sends an answer that Dusk cannot read
+- **THEN** its row and Health both say so and what to do if it stays, and Health has a button that opens Jira in Settings
+
 ### Requirement: Whose Items a Plane Key Brings
 With a Plane key in the settings file, Dusk SHALL read the items of the person the settings name, by email or by name. When the settings name nobody, it SHALL ask Plane whose key it is and read that person's items. When the settings name somebody who is not in the Plane workspace, or a name that several people there have, or when they name nobody and Plane does not say whose key it is, the tool's row and Health SHALL say so and SHALL say what to add, in which file. They SHALL NOT say then that Dusk tries again by itself.
 

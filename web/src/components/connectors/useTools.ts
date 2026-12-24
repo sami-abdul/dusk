@@ -102,7 +102,10 @@ export function words(err: unknown): string {
 }
 const placesOf = (setup: ConnectorSetupResponse): ToolPlace[] => setup.services.map((s) => ({ id: s.id, state: toolState(s) }));
 
-/** What says that a row may be different now: when the server last checked everything, and how each account was then. */
+/**
+ * What says that a row may be different now: how each account is, and when the server last read T3 or everything,
+ * for what no account's state tells, such as a scan on another device.
+ */
 const accountsAt = ({ syncedAt, health }: DashboardSnapshot): string =>
   JSON.stringify([syncedAt, ...health.filter((row) => row.category === 'connector').map(({ id, state, summary }) => [id, state, summary])]);
 
@@ -205,7 +208,11 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
         const next = await latest(() => api.runMachineCheck(saidYes.current));
         saidYes.current = false;
         if (!alive.current) return;
+        // A question for the list that is still under way can bring an older answer than this one, so it is asked again.
+        const underWay = asked.current > answered.current;
+        answered.current = ++asked.current;
         take(next);
+        if (underWay) void refresh();
         setPlaces((prev) => (pressed || !prev || !listInUse() ? placesOf(next) : prev));
       } catch (err) {
         if (alive.current) setScanError(`Could not look for tools. ${words(err)}`);
@@ -214,7 +221,7 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
         if (alive.current) setScanning(false);
       }
     },
-    [api, latest, take]
+    [api, latest, refresh, take]
   );
 
   const start = useCallback(async () => {
