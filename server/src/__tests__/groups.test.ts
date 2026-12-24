@@ -42,6 +42,7 @@ let list: Filing;
 let routes: Record<string, WorkspaceRoute>;
 let asked: number;
 let version: number;
+let began: number;
 
 const nameOf = (place: FiledPlace) =>
   place.kind === 'repository' ? place.key : place.kind === 'task' ? `${place.tracker}:${place.key}` : `${place.environmentId}:${place.projectId}`;
@@ -83,7 +84,7 @@ beforeEach(() => {
     workspaces: [workspace('acme', 'Acme'), workspace('services', 'Services', { context: 'Studio' }), workspace('launch', 'Launch', { context: 'Studio' })],
   } as unknown as RuntimeConfig;
   routes = {};
-  [asked, version] = [0, 0];
+  [asked, version, began] = [0, 0, Date.now()];
   listed({});
   start();
 });
@@ -93,7 +94,8 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+/** Counted from the start of each test, so rows of the same minute keep the order they were written in. */
+const minutesAgo = (minutes: number) => new Date(began - minutes * 60_000).toISOString();
 /** A stored card. The key and the link of a thread are as each reader writes them. */
 function addCard(id: string, extra: Partial<InboxCard> = {}): InboxCard {
   return store.upsertCard({
@@ -215,6 +217,17 @@ describe('another list', () => {
     const once = asked;
     for (let i = 0; i < 20; i += 1) [look(), contexts.hiddenGroups(), contexts.pushFilter(), contexts.groupOf()];
     expect([once, asked]).toEqual([5, 5]);
+  });
+
+  it('is read for the lists without the long texts of each row', () => {
+    const { db } = store;
+    const prepare = vi.spyOn(db, 'prepare');
+    store.listSnapshotCards(60, ['group_h']);
+    store.listComms(['group_h']);
+    const lists = prepare.mock.calls.map(([sql]) => sql).filter((sql) => sql.startsWith('SELECT id FROM'));
+    prepare.mockRestore();
+    expect(lists).toHaveLength(4);
+    for (const sql of lists) expect(JSON.stringify(db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...sql.match(/\?/g)!.map(() => 1)))).toContain('COVERING INDEX');
   });
 
   it('leaves everything of a machine that is away where it stood, also over a restart', () => {

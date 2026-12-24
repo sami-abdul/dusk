@@ -645,6 +645,12 @@ export class Store {
       const columns = this.db.prepare(`PRAGMA table_info(${table})`).all();
       if (!columns.some((c) => c.name === 'group_id')) this.db.exec(`ALTER TABLE ${table} ADD COLUMN group_id TEXT`);
     }
+    // What each snapshot reads of every row. The group stands behind the long texts of a row, and reading past those takes long.
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_cards_listed
+        ON cards(status, updated_at, group_id, source_ref, resolution_note, priority, due_at, ask_created_at, thread_id, id);
+      CREATE INDEX IF NOT EXISTS idx_comms_listed ON comms_items(direction, state, updated_at, group_id, workspace, id);
+    `);
 
     // Normalize legacy lowercase channel labels in comms_items
     this.db.exec(`

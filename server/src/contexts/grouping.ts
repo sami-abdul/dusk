@@ -27,6 +27,10 @@ type Table = keyof typeof FILED;
 const TABLES = Object.keys(FILED) as Table[];
 type Says = readonly (string | null)[];
 
+/** The SQL for that. Only a card that counts due tasks is asked which ones, since the others can hold long texts there. */
+const saysOf = (table: Table, row: string) => FILED[table].map((column) =>
+  (column === 'metadata_json' ? `CASE ${row}.kind WHEN 'tracker_triage' THEN ${row}.metadata_json END` : `${row}.${column}`));
+
 /** Undefined while nobody can say, such as for a machine that is away. Null for what the list has nowhere. */
 type Found = string | null | undefined;
 
@@ -210,12 +214,11 @@ export class Grouping {
     const name = `group_of_${table}`;
     db.function(name, { varargs: true }, (stood, workspace, ...says) =>
       this.groupOf(table, stood as string | null, String(workspace), says as Says, true));
-    const columns = ['workspace', ...FILED[table]];
-    const of = (row: string) => columns.map((column) => `${row}.${column}`).join(', ');
+    const of = (row: string) => [`${row}.workspace`, ...saysOf(table, row)].join(', ');
     const file = (stood: string) => `BEGIN UPDATE ${table} SET group_id = ${name}(${stood}, ${of('NEW')}) WHERE id = NEW.id; END;`;
     db.exec(`
       CREATE TEMP TRIGGER ${table}_filed AFTER INSERT ON main.${table} ${file('NEW.group_id')}
-      CREATE TEMP TRIGGER ${table}_filed_anew AFTER UPDATE OF ${columns.join(', ')} ON main.${table}
+      CREATE TEMP TRIGGER ${table}_filed_anew AFTER UPDATE OF ${['workspace', ...FILED[table]].join(', ')} ON main.${table}
         WHEN (${of('OLD')}) IS NOT (${of('NEW')}) ${file('CASE WHEN OLD.workspace = NEW.workspace THEN NEW.group_id END')}
     `);
   }
@@ -223,24 +226,24 @@ export class Grouping {
   /** `settings` is where the settings file had the workspaces before, when that is not where it has them now. */
   private fileAgain(table: Table, settings: Settings): void {
     const { db } = this.store;
-    const says = FILED[table].map((column, index) => `${column} AS says_${index}`).join(', ');
-    const rows = db.prepare(`SELECT id, group_id, workspace, ${says} FROM ${table}`).all() as Record<string, string | null>[];
+    const says = saysOf(table, table).map((sql, index) => `${sql} AS says_${index}`).join(', ');
+    const waits = table === 'cards' ? "status IN ('open', 'snoozed')" : '0';
+    const rows = db.prepare(`SELECT id, group_id, workspace, ${waits} AS waits, ${says} FROM ${table}`).all() as Record<string, string | null>[];
     const write = db.prepare(`UPDATE ${table} SET group_id = ? WHERE id = ?`);
     const mayAlert = this.alertsNow();
-    for (const { id, group_id: stood, workspace, ...rest } of rows) {
+    for (const { id, group_id: stood, workspace, waits: isWaiting, ...rest } of rows) {
       const isBySettings = settings[workspace!] === stood;
       const group = this.groupOf(table, isBySettings ? null : stood, workspace!, Object.values(rest));
       if (group === stood) continue;
-      if (table === 'cards') this.keepQuiet(id!, stood ?? this.contextOf(workspace!), mayAlert);
+      if (isWaiting) this.keepQuiet(id!, stood ?? this.contextOf(workspace!), mayAlert);
       write.run(group, id);
     }
   }
 
-  /** A card that could not alert where it stood does not begin to in another group: what it asks is no news. */
+  /** A waiting card that could not alert where it stood does not begin to in another group: what it asks is no news. */
   private keepQuiet(id: string, stood: string | null, mayAlert: (card: InboxCard) => boolean): void {
     const card = this.store.getCardById(id)!;
-    const waits = card.status === 'open' || card.status === 'snoozed';
-    if (!waits || Date.now() - Date.parse(card.askCreatedAt) < NEWS_MS) return;
+    if (Date.now() - Date.parse(card.askCreatedAt) < NEWS_MS) return;
     if (!mayAlert({ ...card, groupId: stood })) this.store.markPushSent(pushKey(card), id);
   }
 }
