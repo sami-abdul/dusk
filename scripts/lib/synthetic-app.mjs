@@ -553,7 +553,8 @@ if (args[0] === 'thread' && args[1] === 'send') {
   });
 } else {
   log('calls.jsonl', { args });
-  process.stdout.write('{}');
+  // T3 answers with a list when it is asked for the machines that it links to.
+  process.stdout.write(args[0] === 'environment' ? '[]' : '{}');
 }
 `;
 
@@ -867,6 +868,8 @@ function threadRows(nowMs, mediaPath) {
           'The package registry sign-in expired during the nightly build. I cannot publish until it is renewed.\n\nNEEDS YOU\nNeeds operator: Sign in to the package registry again.\nDefault: none, I wait for you.'
         ),
       ],
+      // More than a screen of a phone, so what stands at its end is out of sight from its beginning.
+      'thread-e2e-banner': Array.from({ length: 24 }, (_, i) => agent(`msg-ban-${i + 1}`, (40 - i) * MINUTE, `Sketch ${i + 1} of the banner is ready.`)),
     },
     cutoverAsk,
     reportAsk,

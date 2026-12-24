@@ -16,6 +16,7 @@ import type {
   AutomationSettingsPatch,
   AutomationSettingsState,
   AutomationTaskConfig,
+  TidyingOutcome,
   ProviderCatalogEntry,
 } from './pr11-types';
 import type { DashboardSnapshot } from './types';
@@ -191,13 +192,34 @@ function readSettingsResponse(raw: unknown, mutation = false): AutomationSetting
   return normalizeAutomationSettings(raw);
 }
 
+/** What the other parts of a run did, by the error that says that one part failed. */
+export const tidiedBefore = (err: unknown): TidyingOutcome | null =>
+  err instanceof ApiError && 'tidied' in err ? (err.tidied as TidyingOutcome) : null;
+
+const HOLDS: readonly unknown[] = ['pause', 'off', 'pick', 'room', 'parts'];
+
+/** What came of a run. An answer without it, as an earlier version gives, still has its summary. */
+function outcomeFrom({ ok, closed, did, unfinished, hold, already, summary }: Record<string, unknown>): TidyingOutcome {
+  const text = (value: unknown) => (typeof value === 'string' ? value : '');
+  if (!Array.isArray(closed)) {
+    return { closed: [], did: ok === false ? '' : text(summary), unfinished: ok === false ? text(summary) : '', hold: null };
+  }
+  return {
+    closed: closed.filter((card) => isRecord(card) && isNonemptyString(card.id) && isNonemptyString(card.status)),
+    did: text(did),
+    unfinished: text(unfinished),
+    hold: HOLDS.includes(hold) ? (hold as TidyingOutcome['hold']) : null,
+    ...(already === true && { already }),
+  };
+}
+
 async function runAutomation(taskId?: string) {
   const raw = await pr11Fetch<unknown>('/api/automation/run', {
     method: 'POST',
     body: JSON.stringify({ taskId }),
   });
   if (isRecord(raw) && raw.ok === false) {
-    throw new ApiError(isNonemptyString(raw.summary) ? raw.summary : 'It stopped with an error.', 200);
+    throw Object.assign(new ApiError(isNonemptyString(raw.summary) ? raw.summary : 'It stopped with an error.', 200), { tidied: outcomeFrom(raw) });
   }
   if (
     !isRecord(raw) ||
@@ -218,6 +240,7 @@ async function runAutomation(taskId?: string) {
     runs: raw.runs,
     run: raw.runs[0],
     snapshot: raw.snapshot,
+    outcome: outcomeFrom(raw),
   } satisfies AutomationRunResult;
 }
 

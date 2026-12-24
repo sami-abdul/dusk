@@ -1156,7 +1156,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
 
   // Keep the existing receipt, stale-ask and duplicate protections for upgraded local cards.
   return {
-    /** Paired machines' live thread lists, for setup's import preview. */
+    /** Paired machines' live thread lists, for setup and the search for workstreams. */
     threadLists: () => aggregate.threadLists(),
     /** What each machine's T3 says of its projects and threads, for the finding of workstreams, and a text that changes with it. */
     workLists: () => aggregate.workLists(),

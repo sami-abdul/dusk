@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { busy, facts, machine, many, project, pull, reviews, row, thread } from '../../__tests__/made-up-work.js';
-import type { WorkspaceDefinition } from '../../types.js';
+import { busy, facts, machine, many, mixed, project, pull, reviews, row, thread, workspace } from '../../__tests__/made-up-work.js';
 import { gather, type WorkFacts } from './facts.js';
 import { sortByRules } from './rules.js';
 import { shareOut } from './shares.js';
@@ -61,10 +60,6 @@ describe('a busy life', () => {
     for (const name of [...groups, ...workstreams].map((one) => one.name)) expect(name).not.toMatch(/studio|laptop|no project|[-_/]|\bhq\b|misc/i);
   });
 });
-
-const workspace = (id: string, label: string, more: object = {}): WorkspaceDefinition => ({
-  id, label, description: '', threadTitlePatterns: [], commsFilePatterns: [], trackerSources: [], isolated: false, ...more,
-} as WorkspaceDefinition);
 
 /** Has a settings file with groups of their own, and one Linear team for everything at the clinic. */
 const settled = () => facts({
@@ -169,40 +164,6 @@ describe('a crowded life', () => {
   it('counts a thread of an agent as the person\'s once they write in it', () => {
     expect(inside(crowded(), 'Checkout rewrite')).toMatchObject({ threads: 7, places: ['acme/cart'] });
   });
-});
-
-/** A client that the settings file calls by three letters and keeps apart, with repositories under a longer name, and a product beside it. */
-const mixed = () => facts({
-  ownWorkspaces: true,
-  workspaces: [
-    workspace('abc', 'ABC', { threadTitlePatterns: ['^abc'], trackerSources: ['plane'], isolated: true }),
-    workspace('globex', 'Globex', { threadTitlePatterns: ['globex', 'portal'], trackerSources: ['linear'], githubOrgs: ['globex'], fallback: true }),
-  ],
-  machines: [machine('Studio', [
-    project('api', 'abc-api', 'abc-laboratories/abc-api'), project('web', 'abc-web', 'abc-laboratories/abc-web'), project('rec', 'recorder', 'abc-laboratories/recorder'),
-    project('portal', 'patient-portal', 'abc-laboratories/patient-portal'), project('bill', 'billing-service', 'globex/billing-service'), project('engine', 'engine-core', 'globex/engine-core'),
-    project('cli', 'cli', 'orbit-tools/cli'), project('docs', 'docs', 'orbit-tools/docs'), project('forms', 'abc-forms', 'abc-laboratories/abc-forms'),
-  ], [
-    thread('api', 'WIKI HQ', { id: 'wiki', pinned: true, made: 60 }), ...many(9, (letter) => thread('api', `Page ${letter}`, { by: 'agent', from: 'Studio:wiki' })),
-    ...['ABC: Intake', 'ABC: Lab orders', 'ABC: Insurance', 'ABC: Consent'].map((title, i) => thread('api', title, { made: 20, ...(i ? {} : { id: 'intake' }) })),
-    thread('api', 'Checking the old exports: what is left', { by: 'agent', made: 45, said: 1 }), thread('web', 'Look at the fonts', { made: 2 }),
-    ...many(4, (letter) => thread('rec', `Cut part ${letter}`, { by: 'agent' })), ...many(6, (letter) => thread('portal', `Form ${letter}`, { by: 'agent', from: 'Studio:intake' })),
-    thread('bill', 'Globex: Invoices', { id: 'invoices', made: 30 }), ...many(3, (letter) => thread('bill', `Invoice table ${letter}`, { by: 'agent', from: 'Studio:invoices' })),
-    thread('api', 'Copy the login', { by: 'agent', from: 'Studio:invoices', pulls: [['abc-laboratories/abc-api', 70, 'Copy the login']] }),
-    thread('engine', 'Rocket HQ', { made: 40, moved: 6, settled: true }), thread('engine', 'Tidy the core', { by: 'agent', pulls: [['globex/engine-core', 8, 'Tidy the core']] }),
-    thread('cli', 'Add a flag', { by: 'agent', pulls: [['orbit-tools/cli', 9, 'Add a flag']] }), thread('docs', 'Correct a page', { by: 'agent', pulls: [['orbit-tools/docs', 5, 'Correct a page']] }),
-  ])],
-  board: [
-    row('plane:planeProjects', 'What Wiki knows', null, [['WIKI-1', 'Collect the pages'], ['WIKI-2', 'Ask the nurses']], 'abc'),
-    row('plane:planeProjects', 'ABC Command Centre', null, [['ABC-1', 'Plan the week', { by: 'Dana Reyes' }]], 'abc'),
-    row('plane:planeProjects', 'Recorder', null, [['REC-1', 'Longer recordings'], ['REC-2', 'Intake: old import', { state: 'completed' }]], 'abc'),
-    row('plane:planeProjects', 'Rollout', null, [['RO-1', 'Pick a date'], ['RO-2', 'Tell everyone']], 'abc'), row('plane:planeProjects', 'Rollout - Labels', null, [['LAB-1', 'Print them']], 'abc'),
-    row('plane:planeProjects', 'Rollout - Training', null, many(4, (letter, i) => [`TRA-${i}`, `Lesson ${letter}`]), 'abc'),
-    row('plane:planeProjects', 'Rollout - Devices', null, many(5, (letter, i) => [`DEV-${i}`, `Order device ${letter}`]), 'abc'),
-    row('plane:planeProjects', 'Old forms', null, [['OLD-1', 'Throw them away', { state: 'completed', moved: 3 }]], 'abc'),
-    row('linear:linearProjects', 'Money flows', null, [['GLO-1', 'Invoices: retry'], ['GLO-2', 'Invoices: reminders'], ['GLO-3', 'Invoices: VAT'], ['GLO-4', 'Ask the bank', { pulls: [pull('globex/billing-service', 3, 'GLO-4 Ask the bank')] }]], 'globex'),
-    row('linear:linearProjects', 'Orbit tools', null, [['GLO-7', 'Name the release']], 'globex'),
-  ],
 });
 
 /** The settings of somebody with a client that is kept apart, and nothing in them yet. */

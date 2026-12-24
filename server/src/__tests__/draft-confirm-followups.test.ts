@@ -889,11 +889,11 @@ describe('a draft and its Inbox card stay together', { timeout: 60_000 }, () => 
   it('brings the draft back with its card when the rule that hid the card is turned off', async () => {
     say('m-wa', 'assistant', DANA);
     const [draft] = await start();
-    const hidden = await post(`/api/cards/${encodeURIComponent(cardOf(draft.id).id)}/status`, {
-      status: 'hidden', rememberRule: { matchField: 'thread_id', matchValue: 'th-1', reason: 'Not now' },
-    });
+    // Versions before this one hid a card and made its rule in one step.
+    await post(`/api/cards/${encodeURIComponent(cardOf(draft.id).id)}/status`, { status: 'hidden', note: 'suppressed_by_rule' });
+    const { rule } = (await post('/api/rules', { ruleType: 'suppress', matchField: 'thread_id', matchValue: 'th-1' })).json();
     expect([state(draft.id), cardOf(draft.id).status]).toEqual(['archived', 'hidden']);
-    const off = await server.app.inject({ method: 'PATCH', url: `/api/rules/${hidden.json().createdRuleId}`, payload: { active: false } });
+    const off = await server.app.inject({ method: 'PATCH', url: `/api/rules/${rule.id}`, payload: { active: false } });
     expect(off.statusCode).toBe(200);
     expect([state(draft.id), cardOf(draft.id).status]).toEqual(['pending_review', 'open']);
   });

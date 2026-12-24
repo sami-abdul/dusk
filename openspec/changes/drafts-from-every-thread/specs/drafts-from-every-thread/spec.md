@@ -71,6 +71,10 @@ Both ways of reading SHALL decide alike which drafts still wait. A draft that th
 - **WHEN** a person goes back in T3 to before a draft that waits, and the agent writes another one for the same person
 - **THEN** the first one cannot be marked as sent meanwhile, and the second one takes its place
 
+#### Scenario: A message that cannot be read
+- **WHEN** a draft waits, a later message of its thread cannot be read, and the agent says DONE after that
+- **THEN** the draft stays in Comms, on a linked machine as on this computer, until every message can be read
+
 #### Scenario: An old thread
 - **WHEN** a linked machine is paired and one of its threads was last used a month ago
 - **THEN** a draft in that thread is not filed

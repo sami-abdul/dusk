@@ -87,9 +87,10 @@ export class LinkedDrafts {
     const stored = this.store.threadDrafts(threadId);
     const waiting = stored.filter((d) => d.state === 'pending_review');
     const recent = Date.now() - time(row.updatedAt) < RECENT_MS;
-    const looks = waiting.length > 0 || (recent && marks.some((m) => m.draft));
+    const newest = newestOf(evidence.marks);
+    // One on which a rule fails can say anything of the drafts, so they stay as they are until all can be read.
+    const looks = !newest.some((m) => m.unread && counts(m)) && (waiting.length > 0 || (recent && marks.some((m) => m.draft)));
     if (looks) {
-      const newest = newestOf(evidence.marks);
       // The others are read now, or gone: a message that was taken back, or that is still known and holds no draft any more.
       const known = new Map(evidence.marks.map((m) => [m.id, m]));
       const unread = waiting.filter(({ sourceMessageId: id, createdAt }) => {

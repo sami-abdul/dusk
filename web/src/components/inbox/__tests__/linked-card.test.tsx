@@ -12,7 +12,6 @@ import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
 import { AlertCard } from '@/components/inbox/AlertCard';
 import { buildCardChat, CardDetail } from '@/components/inbox/CardDetail';
-import { HideCardForm } from '@/components/inbox/HideCardForm';
 import { clearThreadTimelineCache } from '@/components/inbox/useThreadTimeline';
 import { InboxView } from '@/components/InboxView';
 import * as toastModule from '@/components/liquid-glass/glass-toast';
@@ -491,7 +490,7 @@ describe('the card of a paired machine', () => {
     }
   });
 
-  it('has the keys of every card: E is done with it, P opens its priorities and X opens Hide', async () => {
+  it('has the keys of every card: E is done with it, P opens its priorities and X hides it', async () => {
     const card = linkedCard();
     const sent: string[] = [];
     const talk = read;
@@ -510,9 +509,8 @@ describe('the card of a paired machine', () => {
     await type('p');
     expect(opened()).toBe(1);
     await type('x');
-    expect(findAll(page.view(), (el) => el.type === HideCardForm)).toHaveLength(1);
     await type('e');
-    expect(sent).toEqual(['done']);
+    expect(sent).toEqual(['hidden', 'done']);
   });
 
   it('changes by its own ID as it is shown, and Undo takes Done and Snooze back', async () => {
