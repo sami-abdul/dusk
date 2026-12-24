@@ -29,5 +29,5 @@ Thread and comms history SHALL render through one shared `ChatThread`: agent or 
 ## REMOVED Requirements
 
 ### Requirement: Dual Quota Bars, Batch Subscription Failover, and Tracker Rescheduling
-**Reason**: Dusk no longer has any of it. Health shows what is broken, without quota bars or tracker tables, as "Simplified Queue, Workstreams, and Health Surfaces" says.
+**Reason**: Dusk no longer has any of it. Health says in words how much is left of each plan, and has no bars, no tracker tables and no switch for many threads at once.
 **Migration**: A thread's plan is changed in the reply box of its card. A tracker card can be closed or moved to tomorrow from the card itself.
