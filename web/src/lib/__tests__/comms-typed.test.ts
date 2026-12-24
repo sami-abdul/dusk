@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   forgetTyped,
+  isReplyByAgent,
+  markReplyByAgent,
   markReplyOpened,
   readDraftText,
   readReply,
@@ -136,6 +138,18 @@ describe('what was typed and not sent', () => {
     expect([readReply(moved), [...replyOpenedWith(moved)!]]).toEqual(['I look at it tonight.', ['m1']]);
     writeReply(moved, '');
     expect([readReply(moved), readReply(asked), replyOpenedWith(asked)]).toEqual(['', '', null]);
+  });
+
+  it('counts as an agent’s words until the box is empty, however much of them is changed', () => {
+    const asked = { id: `by-agent-${thread}`, workspace: 'studio' };
+    const moved = { ...asked, workspace: 'northwind' };
+    writeReply(asked, 'Thursday works.');
+    expect(isReplyByAgent(asked)).toBe(false);
+    markReplyByAgent(asked);
+    writeReply(asked, 'Friday works.');
+    expect(isReplyByAgent(moved)).toBe(true);
+    writeReply(asked, ' ');
+    expect(isReplyByAgent(asked)).toBe(false);
   });
 
   it('comes along from an earlier version, whatever workspace its message is in now, and stays gone once it is sent', async () => {

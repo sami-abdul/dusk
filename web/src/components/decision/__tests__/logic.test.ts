@@ -597,6 +597,17 @@ describe('selections sent to the server', () => {
     expect(willResolve(rows, partial)).toBe(false);
     expect(remainingAfter(rows, partial)).toBe(2);
   });
+
+  it('keeps an item open that the words typed on it move to another day, and shows its line as the agent gets it', () => {
+    const tasks = buildRowModels(card([item('Call the bank'), item('Sign the lease')]));
+    const typed = (text: string) => buildSelections(tasks, {
+      ...emptyDraft('msg_1'), rows: { '0': { choice: 'done', text: '' }, '1': { choice: 'override', text } },
+    }).selections;
+    const moved = typed('Move to Tuesday next week');
+    expect([previewReply(tasks, moved), willResolve(tasks, moved), remainingAfter(tasks, moved)]).toEqual(['1. Done.\n2. Move to Tuesday next week', false, 1]);
+    const signed = typed('Signed on Tuesday');
+    expect([previewReply(tasks, signed), willResolve(tasks, signed)]).toEqual(['1. Done.\n2. Answer: Signed on Tuesday', true]);
+  });
 });
 
 describe('reply preview', () => {

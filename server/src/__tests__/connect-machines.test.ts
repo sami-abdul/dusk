@@ -172,7 +172,7 @@ describe('One press connects a machine', () => {
     expect(first.looking).toBe(first.machines.length < 3);
     await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(3), PATIENT);
     const ready = { state: 'ready', route: null, reason: null, fix: 'press' };
-    expect(await dusk.map()).toEqual({ scannedAt: null, looking: false, tailscale: true, machines: [
+    expect(await dusk.map()).toEqual({ scannedAt: null, looking: false, tailscale: true, t3: 'ready', machines: [
       { environmentId: 'laptop', label: 'Laptop', source: 'this_device', paired: false, routes: [{ kind: 'local', origin: null }], connection: ready },
       { environmentId: 'studio', label: 'Studio', source: 'linked', paired: false, routes: [{ kind: 'tailscale', origin: TAILSCALE }], connection: ready },
       { environmentId: 'mini', label: 'Mini', source: 'linked', paired: false,
@@ -2855,8 +2855,9 @@ describe('A machine that T3 links to and that was left out', () => {
     expect(offers(dusk)).toEqual([['open', null]]);
     await dusk.close();
     d.laptop.state.links = [];
-    // T3 is closed when Dusk starts, and names no machine.
+    // T3 is closed when Dusk starts, and names no machine. Dusk tries it at the port it had as well.
     d.runs(1024);
+    d.laptop.state.hangsUp = true;
     const again = await d.open();
     const pressed = async () => { const { status, body } = await again.press('studio'); return [status, body.error]; };
     expect(await pressed()).toEqual([404, 'T3 has not listed its machines yet. Open it if it is closed, then try again.']);
@@ -2866,6 +2867,7 @@ describe('A machine that T3 links to and that was left out', () => {
     await again.environments.checkLocal();
     expect(offers(again)).toEqual([['open', null]]);
 
+    d.laptop.state.hangsUp = false;
     d.runs();
     await again.call('POST', '/probe-all');
     await again.until('laptop', 'connected');

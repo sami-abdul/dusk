@@ -1,6 +1,6 @@
 import { pr11Api } from './pr11-api';
 import { NoAnswerError, reach } from './reach';
-import type { CardQuestion, CardStateSnapshot, DecisionSelection, HealthResponse, ReplyFailure, SignInAnswer, T3Drafts } from '@dusk/shared';
+import type { CardQuestion, CardStateSnapshot, DecisionSelection, HealthResponse, Needed, ReplyFailure, SignInAnswer, T3Drafts } from '@dusk/shared';
 import { BRAND, KEEP_NOTHING_HEADER, LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import { namesState, newestState, noteState, withWholeState } from './known-state';
 import type { ActiveRunInfo, CardStatus, DashboardSnapshot, PreferenceRule, Priority, ThreadMessageItem } from './types';
@@ -478,6 +478,8 @@ export const api = {
       lane?: 'min' | 'max' | null;
       attachments?: ReplyAttachment[];
       clientRequestId?: string;
+      /** How long ago the person sent it. What they have written to the agent since then counts more. */
+      waitedMs?: number;
       signal?: AbortSignal;
     }
   ) =>
@@ -509,6 +511,7 @@ export const api = {
         ...(opts.expectedBodyHash ? { expectedBodyHash: opts.expectedBodyHash } : {}),
         attachments: opts.attachments ?? [],
         ...(opts.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
+        waitedMs: opts.waitedMs,
       }),
     }).then(assertMutationResult),
 
@@ -532,6 +535,8 @@ export const api = {
       markDone?: boolean;
       confirmNotDelivered?: boolean;
       clientRequestId?: string;
+      /** How long ago the person pressed. What they have written to the agent since then counts more. */
+      waitedMs: number;
       signal?: AbortSignal;
     }
   ) =>
@@ -548,6 +553,7 @@ export const api = {
         markDone: payload.markDone,
         ...(payload.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
         clientRequestId: payload.clientRequestId,
+        waitedMs: payload.waitedMs,
       }),
     }).then(assertMutationResult),
 
@@ -609,6 +615,13 @@ export const api = {
           ? { expectedAskMessageId: opts.expectedAskMessageId }
           : {}),
       }),
+    }).then(assertMutationResult),
+
+  /** Gives an item its old day back. Takes the move that the person sees, so another one stays. */
+  undoMove: (id: string, index: number, { day, messageId }: Pick<Needed, 'day' | 'messageId'>) =>
+    apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/cards/${encodeURIComponent(id)}/undo-move`, {
+      method: 'POST',
+      body: JSON.stringify({ index, day, messageId }),
     }).then(assertMutationResult),
 
   batchSetCardStatus: (
@@ -689,7 +702,7 @@ export const api = {
 
   confirmComms: (
     id: string,
-    action: 'approved_sent' | 'archive' | 'request_revision',
+    action: 'approved_sent' | 'archive' | 'request_revision' | 'dismiss' | 'undismiss',
     revisionNote?: string,
     opts?: {
       expectedBodyHash?: string;

@@ -18,6 +18,19 @@
   font-weight: 550;
 }
 .env-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+/* A computer without a T3: one line and its ways out, in place of the map or under it. */
+.env-without {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 20px;
+  padding: 14px 16px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--hairline);
+  border-radius: 16px;
+}
+.env-without p { flex: 1 1 280px; line-height: 19px; }
 .env-plot {
   position: relative;
   background: radial-gradient(var(--hairline-strong) .7px, transparent .9px) center / 16px 16px var(--surface-subtle);
