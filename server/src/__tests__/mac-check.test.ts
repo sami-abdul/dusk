@@ -12,7 +12,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../.
 const folder = path.join(root, 'scripts', 'mac-check');
 const load = (file: string) => import(new URL(`../../../scripts/mac-check/lib/${file}`, import.meta.url).href);
 const { commands, readme } = await load('readme.mjs');
-const { PARTS } = await load('machines.mjs');
+const { BY_ITSELF, PARTS } = await load('machines.mjs');
 const { readResults, statusName } = await load('results.mjs');
 const { Report } = await load('report.mjs');
 const { runWatched } = await load('watched.mjs');
@@ -128,6 +128,7 @@ describe('the answer of the Mac check', () => {
     const name = `${BRAND.name.toLowerCase()}/mac`;
     expect(statusName(PARTS)).toBe(name);
     expect(statusName(['tests'])).toBe(`${name} (tests)`);
+    expect(statusName(BY_ITSELF)).toBe(`${name} (by itself)`);
   });
 });
 
@@ -167,6 +168,13 @@ describe('the parts of the Mac check', () => {
     report.finish();
     expect(Report.goOn(folder).finished).toBe(true);
     fs.rmSync(folder, { recursive: true });
+  });
+
+  it('leave two of the five Macs free when a change on main starts them', () => {
+    const planned = execFileSync(process.execPath, [path.join(folder, 'plan.mjs'), '', ''], { encoding: 'utf8', env: { GITHUB_EVENT_NAME: 'push' } });
+    expect(JSON.parse(/^machines=(.*)$/m.exec(planned)![1])).toHaveLength(3);
+    expect(/^parts=(.*)$/m.exec(planned)![1]).toBe(BY_ITSELF.join(','));
+    expect(PARTS.filter((part: string) => !BY_ITSELF.includes(part))).toEqual(['t3', 'linked', 'old-copy', 'tidying']);
   });
 
   it('run on the kind of Mac that was asked for, and an unknown one is refused by name', () => {

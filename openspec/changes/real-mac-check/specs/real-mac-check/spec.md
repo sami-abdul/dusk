@@ -23,7 +23,7 @@ The check SHALL report every point on its own and go on after a failure. Points 
 - **THEN** the result names that part as failed with the points it had reported and the reason, and the parts after it run on the same Mac
 
 ### Requirement: Quiet, Safe And Public Runs
-A run SHALL end green and publish its outcome as the commit status `dusk/mac`, unless the repository's setting asks for red runs. It SHALL use no secret and no account, SHALL give a fork nothing, SHALL use only GitHub's own actions pinned to a commit, and SHALL NOT run in a private repository. It SHALL NOT store T3's program in the repository, a cache or a result.
+A run SHALL end green and publish its outcome as the commit status `dusk/mac`, unless the repository's setting asks for red runs. It SHALL use no secret and no account, SHALL give a fork nothing, SHALL use only GitHub's own actions pinned to a commit, and SHALL NOT run in a private repository. It SHALL NOT store T3's program in the repository, a cache or a result. A run that a change on `main` starts SHALL leave two of the account's five Macs free, and SHALL have a status of its own.
 
 #### Scenario: A point fails
 - **WHEN** a point fails and the setting for red runs is off

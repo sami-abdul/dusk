@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { APP } from '../../lib/product.mjs';
-import { PARTS } from './machines.mjs';
+import { BY_ITSELF, PARTS } from './machines.mjs';
 
 /**
  * Reads the results in a folder. Silence is not success: a part without a result, or one that was cut
@@ -46,7 +46,8 @@ export const cutShort = (ok, failed, rest) => `Stopped before its end, with ${ok
 /** The status a run of these parts has. Only a run of every part speaks for the commit as a whole. */
 export function statusName(parts) {
   const name = `${APP.toLowerCase()}/mac`;
-  return PARTS.every((part) => parts.includes(part)) ? name : `${name} (${parts.join(', ')})`;
+  const are = (list) => list.length === parts.length && list.every((part) => parts.includes(part));
+  return are(PARTS) ? name : `${name} (${are(BY_ITSELF) ? 'by itself' : parts.join(', ')})`;
 }
 
 const cell = (text) => text.replace(/\|/g, '\\|').replace(/[<>]/g, (c) => (c === '<' ? '&lt;' : '&gt;')).replace(/\n/g, '<br>');
