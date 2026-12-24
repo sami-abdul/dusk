@@ -10,7 +10,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 const REPO = path.resolve(import.meta.dirname, '../../..');
 const git = (...args: string[]) => execFileSync('git', ['-C', REPO, ...args], { maxBuffer: 1e9 });
 const lines = (out: Buffer) => out.toString().split('\n').filter(Boolean);
-const { isChanged, MADE, PARTS, sourceFiles, versionOf } = await import(path.join(REPO, 'scripts/lib/code.mjs'));
+const { MADE, PARTS, sourceFiles, touchedFiles, versionOf } = await import(path.join(REPO, 'scripts/lib/code.mjs'));
 
 /** The newest commit as a person has it after they unpacked it. */
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'handed-out-'));
@@ -56,10 +56,10 @@ describe('The file that people get', () => {
       fs.mkdirSync(path.dirname(path.join(folder, file)), { recursive: true });
       fs.writeFileSync(path.join(folder, file), 'mine');
     }
-    const changed = () => isChanged(folder, sourceFiles(folder, PARTS));
-    expect(await changed()).toBe(false);
+    const touched = () => touchedFiles(folder, sourceFiles(folder, PARTS));
+    expect(await touched()).toEqual([]);
     fs.appendFileSync(path.join(folder, 'README.md'), 'mine');
-    expect(await changed()).toBe(true);
+    expect(await touched()).toEqual(['README.md']);
   });
 
   it('builds no tests', () => {

@@ -29,7 +29,7 @@ export function unsortable(config: { workspaces: readonly TrackerSelectors[] }, 
   if (tracker !== 'linear' && tracker !== 'plane') return null;
   const [scope, word] = UNKNOWN_GROUPS[tracker];
   return selectorsUse(config.workspaces, tracker, scope)
-    ? `A workspace here picks ${NAMES[tracker]} issues by ${word}, which ${BRAND.name} can read only with a key`
+    ? `Your settings file picks ${NAMES[tracker]} issues by ${word}, which ${BRAND.name} can read only with a key`
     : null;
 }
 
@@ -80,6 +80,7 @@ export function signedInTracker(signIn: SignIn, tracker: Tracker, generation: nu
           repair,
           error: error.problem === 'signed_out' ? `${NAMES[tracker]} HTTP 401` : `${NAMES[tracker]} ${readProblemWords(tracker, error)}`,
           why: failedReadWords(tracker, error),
+          waitMs: error.waitMs,
         };
       }
       const today = getTodayPkt();

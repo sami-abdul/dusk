@@ -41,13 +41,14 @@ function speaker(sessionId, turn) {
       update({ sessionUpdate: 'tool_call_update', toolCallId: toolCall.toolCallId, status: allowed ? 'completed' : 'failed' });
       return allowed;
     },
-    async ask(question, options) {
+    async ask(question, options, form) {
       const field = options.length ? { type: 'string', title: question, enum: options } : { type: 'string', title: question };
       const answer = await request('elicitation/create', {
         sessionId, mode: 'form', message: question,
-        requestedSchema: { type: 'object', properties: { answer: field }, required: ['answer'] },
+        requestedSchema: { type: 'object', ...(form ?? { properties: { answer: field }, required: ['answer'] }) },
       });
-      return answer?.action === 'accept' ? String(answer.content?.answer ?? '') : null;
+      if (answer?.action !== 'accept') return null;
+      return form ? JSON.stringify(answer.content ?? {}) : String(answer.content?.answer ?? '');
     },
   };
 }

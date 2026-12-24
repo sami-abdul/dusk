@@ -627,12 +627,12 @@ it('hides a context on every paired machine while their feeds keep running, and 
   expect(raw.cards.map((c: InboxCard) => c.threadId)).toEqual(['@workstation-alpha/same-thread']);
   expect(raw.activeRuns).toEqual([]);
 
-  // A machine to pair again holds up every context, so its card shows wherever it was filed.
+  // A machine to pair again holds up every context, so its card shows wherever it was filed, and names no group.
   other.state.reject = true;
   await app.inject({ method: 'POST', url: '/api/environments/probe-all' });
-  expect((await feed()).cards.find((c: InboxCard) => c.kind === 'auth_grant')).toMatchObject({ workspace: 'alpha' });
+  expect((await feed()).cards.find((c: InboxCard) => c.kind === 'auth_grant')).toMatchObject({ groupId: null });
   expect(sync.buildSnapshot().cards.filter((c) => c.kind === 'auth_grant')).toMatchObject([
-    { title: 'Connect workstation-alpha again', workspace: 'alpha' },
+    { title: 'Connect workstation-alpha again', groupId: null },
   ]);
 
   const restored = await setHidden(false);
@@ -2618,10 +2618,6 @@ describe('Rule 4: an action goes to the card\'s own machine or it is refused', (
     const settle = await app.inject({ method: 'POST', url: '/api/threads/' + row.id + '/settle' });
     expect(settle.statusCode).toBe(403);
     expect(settle.json()).toMatchObject({ error: T3_FOLDER_ACTION, requiresT3Action: true });
-    const answer = await app.inject({ method: 'POST', url: '/api/threads/' + row.id + '/requests/request-1/respond',
-      payload: { answers: { colour: 'blue' }, expectedQuestionsHash: 'a'.repeat(64) } });
-    expect(answer.statusCode).toBe(503);
-    expect(answer.json()).toMatchObject({ error: T3_FOLDER_ACTION, requiresT3Action: true });
     expect(existsSync(calls)).toBe(false);
   });
 });

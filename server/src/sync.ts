@@ -51,6 +51,7 @@ import { CommsPeople } from './comms/people.js';
 import { AccountReads, type FiledAccount } from './linked-accounts/account-reads.js';
 import type { LinkedAccountsProvider, ToolReads } from './linked-accounts/index.js';
 import { classifyWorkspace, T3_PROFILE_MISMATCH, t3ProfileState } from './config.js';
+import type { GroupOf } from './contexts/grouping.js';
 import type { Store } from './db.js';
 import { KeptConversations } from './kept-conversations.js';
 import { quietHoursToPkt } from './onboarding/quiet-hours.js';
@@ -62,6 +63,7 @@ import type { PushService } from './services/push.js';
 import type { VoiceService } from './services/voice.js';
 import { linkedSource } from './t3-host/linked-source.js';
 import type { PlanReport } from './t3-host/plan-checks.js';
+import { questionOf } from './t3-host/questions.js';
 import { computerName } from './this-computer.js';
 import type { WhatsAppIntake } from './whatsapp/intake.js';
 import type {
@@ -77,10 +79,11 @@ import type {
   TrackerItem,
 } from './types.js';
 import {
-  filterCardsForView,
-  filterItemsByVisibleWorkspaces,
-  isWorkspaceHidden,
+  cardsForView,
   ContextService,
+  dueCardForView,
+  isHidden,
+  outsideHidden,
 } from './contexts/service.js';
 
 const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
@@ -128,14 +131,14 @@ const T3_LOOK_MS = 10_000;
 const T3_JOIN_MS = 250;
 
 export class SyncEngine {
-  /** Adds paired machines' threads to a snapshot. It leaves out the same workspaces the snapshot did. */
-  environmentFeed?: (base: DashboardSnapshot, hiddenWorkspaceIds: ReadonlySet<string>) => DashboardSnapshot;
+  /** Adds paired machines' threads to a snapshot. It leaves out the same groups the snapshot did. */
+  environmentFeed?: (base: DashboardSnapshot, hiddenGroups: ReadonlySet<string>) => DashboardSnapshot;
   /** Whether a card is on the list now. One of a paired machine that is turned off is not, and does not alert. */
   environmentShows?: (card: InboxCard) => boolean;
   /** Paired machines that must be connected again, as cards that alert. They are not stored. */
   environmentAlerts?: () => InboxCard[];
-  /** The workspace of a paired machine's thread key, such as `@machine/thread`, when it is known. */
-  environmentThreadWorkspace?: (key: string) => string | null;
+  /** The group of a paired machine's thread key, such as `@machine/thread`, when it is known. */
+  environmentThreadGroup?: (key: string) => string | null;
   /** The plans that T3 calls signed out on a paired machine, and those of this computer that nobody has to sign in to. The kit's readings go first. */
   environmentPlans?: (readings: readonly SubscriptionStatus[]) => PlanReport;
   /** Has a paired machine's T3 look again at one plan. */
@@ -241,6 +244,7 @@ export class SyncEngine {
       store, config,
       provider: () => this.linkedAccounts,
       healthAlertsOn: () => isAutomationTaskEnabled(store, 'triage_degraded_health'),
+      hiddenGroups: () => this.contexts.hiddenGroups(),
       onFiled: (filed) => this.accountFiled(filed),
     });
   }
@@ -250,9 +254,11 @@ export class SyncEngine {
     return this.accountReads.restart(connectorId);
   }
 
-  /** Moves an account's messages to the workspace the person chose for it, and shows them there. */
+  /** Moves what came in from an account to the group the person chose for it, and shows it there. */
   accountRouted(connectorId: string): void {
-    if (this.accountReads.reroute(connectorId)) this.announce();
+    this.accountReads.reroute(connectorId);
+    this.contexts.rerouted();
+    this.announce();
   }
 
   /** Shows a change a tracker accepted at once. The answer to the person never waits for the tracker's next read. */
@@ -292,17 +298,22 @@ export class SyncEngine {
     };
   }
 
-  /** The workspaces of hidden contexts, which every view and live stream leaves out. */
-  hiddenWorkspaceIds(): ReadonlySet<string> {
-    return new Set(this.contexts.getState().hiddenWorkspaceIds);
+  /** The hidden groups, which every view and live stream leaves out. */
+  hiddenGroups(): ReadonlySet<string> {
+    return this.contexts.hiddenGroups();
+  }
+
+  /** In which group a thread stands that is not stored, by the list as it is now. */
+  groupOf(): GroupOf {
+    return this.contexts.groupOf();
   }
 
   emitTimelineUpdated(event: TimelineUpdatedEvent): void {
-    // A hidden context's thread IDs stay off the live stream, as they stay out of the snapshot.
-    const hidden = new Set(this.contexts.getState().hiddenWorkspaceIds);
+    // A hidden group's thread IDs stay off the live stream, as they stay out of the snapshot.
+    const hidden = this.contexts.hiddenGroups();
     if (hidden.size > 0) {
-      const workspaces = this.threadWorkspaces();
-      const threadIds = event.threadIds.filter((id) => !isWorkspaceHidden(workspaces(id) ?? '', hidden));
+      const groups = this.threadGroups();
+      const threadIds = event.threadIds.filter((id) => !isHidden({ groupId: groups(id) }, hidden));
       if (threadIds.length === 0 && event.threadIds.length > 0) return;
       event = { ...event, threadIds };
     }
@@ -330,28 +341,30 @@ export class SyncEngine {
   }
 
   /**
-   * Looks up the workspace each thread belongs to: a paired machine's from its live thread list,
-   * this device's from its workstreams and then its cards. Unknown threads return null.
+   * Looks up the group each thread stands in: a paired machine's from its live thread list, this
+   * device's from its workstreams and then its cards. Unknown threads return null.
    */
-  private threadWorkspaces(): (threadId: string) => string | null {
-    let local: Map<string, string> | null = null;
+  private threadGroups(): (threadId: string) => string | null {
+    let local: Map<string, string | null> | null = null;
     return (threadId) => {
-      if (threadId.startsWith('@')) return this.environmentThreadWorkspace?.(threadId) ?? null;
+      if (threadId.startsWith('@')) return this.environmentThreadGroup?.(threadId) ?? null;
       if (!local) {
         local = new Map();
         const rows = this.store.db
-          .prepare('SELECT thread_id, workspace FROM cards WHERE thread_id IS NOT NULL ORDER BY updated_at')
-          .all() as { thread_id: string; workspace: string }[];
-        for (const row of rows) local.set(row.thread_id, row.workspace);
-        for (const w of this.store.listWorkstreams()) local.set(w.threadId, w.workspace);
+          .prepare('SELECT thread_id, group_id FROM cards WHERE thread_id IS NOT NULL ORDER BY updated_at')
+          .all() as { thread_id: string; group_id: string | null }[];
+        for (const row of rows) local.set(row.thread_id, row.group_id);
+        for (const w of this.store.listWorkstreams()) local.set(w.threadId, w.groupId ?? null);
       }
       return local.get(threadId) ?? null;
     };
   }
 
-  /** Sends the alerts of cards that were just filed, such as a paired machine's, unless their context is hidden. */
+  /** Sends the alerts of cards that were just filed, such as a paired machine's, unless their group is hidden. */
   notifyCards(cards: readonly InboxCard[]): void {
-    const allowed = cards.filter(this.contexts.pushFilter());
+    const mayAlert = this.contexts.pushFilter();
+    // The list can be newer than the card. Then the stored one stands in its new group already.
+    const allowed = cards.filter((card) => mayAlert(this.store.getCardById(card.id) ?? card));
     if (allowed.length === 0) return;
     void Promise.allSettled(allowed.map((card) => Promise.race([
       this.push.notifyForCard(card),
@@ -1606,7 +1619,7 @@ export class SyncEngine {
 
   private async syncAll(notifyPush: boolean, { cached = false, accounts = true } = {}): Promise<void> {
     const startedAt = performance.now();
-    const reads = accounts ? this.accountReads.start({ notify: notifyPush }) : null;
+    const reads = accounts ? this.accountReads.start({ notify: notifyPush, timed: cached }) : null;
     await this.runOrJoinPass(notifyPush, cached);
     if (!reads || this.closing) return;
     this.watchT3During(reads, notifyPush);
@@ -2328,21 +2341,32 @@ export class SyncEngine {
     this.announce();
   }
 
+  /** The card of a question says what set out for these very words while nobody knows whether that arrived. */
+  private withTriedAnswer(card: InboxCard): InboxCard {
+    const question = card.status === 'open' || card.status === 'snoozed' ? questionOf(card) : null;
+    const tried = question && card.threadId ? this.store.answers.get(card.threadId, question.requestId) : null;
+    return tried?.drafts && tried.mark === question?.mark
+      ? { ...card, metadata: { ...card.metadata, t3Question: { ...question, tried: tried.drafts, ...(tried.taken && { taken: true }) } } } : card;
+  }
+
   /**
-   * What the app shows. Hidden contexts are left out here and nowhere earlier, so collectors,
+   * What the app shows. Hidden groups are left out here and nowhere earlier, so collectors,
    * automation and the stored rows treat them like any other.
    */
   buildSnapshot({ includeHidden = false } = {}): DashboardSnapshot {
     const contextVisibility = this.contexts.getState();
-    const hiddenIds = includeHidden ? [] : contextVisibility.hiddenWorkspaceIds;
-    const hidden = new Set(hiddenIds);
-    const workspaces = this.config.workspaces.filter((ws) => !isWorkspaceHidden(ws.id, hidden));
-    const shownCards = filterCardsForView(
-      this.store.listSnapshotCards(60, hiddenIds), hidden, workspaces[0]?.id
-    );
+    const hidden: ReadonlySet<string> = includeHidden ? new Set() : this.contexts.hiddenGroups();
+    const hiddenIds = [...hidden];
+    const hiddenWorkspaces = new Set(includeHidden ? [] : contextVisibility.hiddenWorkspaceIds);
+    const workspaces = this.config.workspaces.filter((ws) => !hiddenWorkspaces.has(ws.id));
+    const allTrackers = this.store.listTrackerItems();
+    const tasks = new Map(allTrackers.map((item) => [item.id, item]));
+    const allRules = this.store.listRules();
+    const shownCards = cardsForView(this.store.listSnapshotCards(60, hiddenIds), hidden).flatMap((card) =>
+      card.kind === 'tracker_triage' ? dueCardForView(card, tasks, hidden, allRules) ?? [] : card);
     // Tell the client which items the decide endpoint treats as sensitive, with the same rule.
     const cards = shownCards.map((card) => {
-      const hydrated = ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests));
+      const hydrated = this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests)));
       return hydrated.items.length === 0
         ? hydrated
         : {
@@ -2353,19 +2377,19 @@ export class SyncEngine {
             })),
           };
     });
-    const workstreams = filterItemsByVisibleWorkspaces(this.store.listWorkstreams(), hidden);
+    const workstreams = outsideHidden(this.store.listWorkstreams(), hidden);
     // The page starts a new thread in one of these, and only T3's history reader can check a project for
     // that. So the ones kept from a time with the reader are not sent without it.
     const projects = t3HistoryAvailable(this.config)
-      ? filterItemsByVisibleWorkspaces(this.store.listProjects(), hidden)
+      ? outsideHidden(this.store.listProjects(), hidden)
       : [];
     const comms = this.store.listComms(hiddenIds);
     const health = [...this.store.listHealthChecks(), ...(this.whatsapp?.health?.() ?? [])];
     const t3 = this.environmentHealth?.();
     const subscriptions = this.store.listSubscriptions();
     const tidyingFault = this.tidyingFault?.(subscriptions);
-    const trackers = filterItemsByVisibleWorkspaces(this.store.listTrackerItems(), hidden);
-    const rules = this.store.listRules().filter((r) => !r.workspace || !isWorkspaceHidden(r.workspace, hidden));
+    const trackers = outsideHidden(allTrackers, hidden);
+    const rules = outsideHidden(allRules, hidden);
     const recentAudit = this.store.listRecentAudit(30, hiddenIds);
 
     const openCards = cards.filter((c) => c.status === 'open');
@@ -2377,15 +2401,13 @@ export class SyncEngine {
       trackers.filter((t) => t.ownerBucket === 'others').length;
 
     const healthIssues = health.filter(isActionableHealthIssue).length + t3Faults(t3).length;
-    const commsActionableByWorkspace = Object.fromEntries(
-      Object.entries(this.store.countActionableCommsByWorkspace()).filter(([id]) => !isWorkspaceHidden(id, hidden))
-    );
+    const commsActionableByWorkspace = this.store.countActionableCommsByWorkspace(hiddenIds);
 
     const coverage = this.store.getMeta('t3_coverage');
-    // A hidden context's runs stay out too: their thread and run IDs would name its work.
-    const workspaceOf = this.threadWorkspaces();
+    // A hidden group's runs stay out too: their thread and run IDs would name its work.
+    const groupOf = this.threadGroups();
     const activeRunsByThread = Object.fromEntries(
-      [...this.activeRunsByThread].filter(([threadId]) => !hidden.size || !isWorkspaceHidden(workspaceOf(threadId) ?? '', hidden))
+      [...this.activeRunsByThread].filter(([threadId]) => !hidden.size || !isHidden({ groupId: groupOf(threadId) }, hidden))
     );
     const snapshot: DashboardSnapshot = {
       ...(coverage ? { t3Coverage: JSON.parse(coverage) } : {}),
@@ -2414,7 +2436,7 @@ export class SyncEngine {
       workstreams,
       projects,
       comms,
-      people: this.people.list(hiddenIds),
+      people: this.people.list(hidden),
       health,
       ...(t3 ? { t3 } : {}),
       ...(tidyingFault ? { tidyingFault } : {}),

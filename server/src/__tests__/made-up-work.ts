@@ -172,6 +172,23 @@ export const scattered = () => facts({
   ],
 });
 
+/** Two pieces of work in one repository, whose threads name tasks of one project, and none of them the same. A third one shares the other repositories. */
+export const neighbours = () => facts({
+  machines: [
+    machine('Studio', [project('pf', 'platform', 'northwind/platform'), project('api', 'api', 'northwind/api'), project('site', 'site', 'northwind/site')], [
+      thread('pf', 'Northwind: Order desk', { id: 'orders', made: 30, issues: ['NW-1', 'NW-2', 'REL-1'] }), thread('pf', 'Northwind: Staff rota', { id: 'rota', made: 20, issues: ['NW-3', 'NW-4'] }),
+      thread('api', 'Northwind: Price list', { id: 'prices', made: 12 }), ...many(2, (letter, i) => thread('site', `Price table, part ${letter}`, { by: 'agent', from: 'Studio:prices', moved: i })),
+      ...many(3, (letter, i) => thread('api', `Order slip, part ${letter}`, { by: 'agent', from: 'Studio:orders', moved: i })), ...many(2, (letter, i) => thread('site', `Order form, part ${letter}`, { by: 'agent', from: 'Studio:orders', moved: i })),
+      ...many(2, (letter, i) => thread('pf', `Holidays, part ${letter}`, { by: 'agent', from: 'Studio:rota', moved: i })),
+    ]),
+  ],
+  board: [
+    row('linear:linearProjects', 'Order desk', 'Northwind', [['OD-1', 'Take orders by phone', { by: 'Dana Reyes' }], ['OD-2', 'Sum up the day']]),
+    row('linear:linearProjects', 'Autumn', 'Northwind', [['NW-1', 'Print the slips'], ['NW-2', 'Sound for a new slip'], ['NW-3', 'Swap two shifts'], ['NW-4', 'Show the holidays'], ['NW-5', 'Move the servers']]),
+    row('plane:planeModules', 'First release', 'Northwind', [['REL-1', 'A logo on the slips'], ['REL-2', 'Terms of use'], ['REL-3', 'Help pages'], ['REL-4', 'Mail to everybody']]),
+  ],
+});
+
 /** Nothing is away but this. */
 export const away = (these: Partial<Away> = {}): Away => ({ machines: new Set(), tools: new Set(), accounts: new Map(), isNameless: false, ...these });
 
@@ -181,7 +198,7 @@ export function source(given: Partial<WorkFacts> = {}, more: Partial<WorkSource>
   let revision = 0;
   return {
     facts: () => facts(known), stamp: () => `${revision}`, away: () => away(), isRead: () => true, isThere: () => true,
-    asks: () => [], placeOf: () => null, ...more,
+    asks: () => [], threadNow: () => null, ...more,
     now(news: Partial<WorkFacts>) {
       known = { ...known, ...news };
       revision++;

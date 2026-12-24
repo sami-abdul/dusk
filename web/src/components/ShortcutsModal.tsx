@@ -5,6 +5,8 @@ import { isHostAlert, onlyClosesByItself } from '@dusk/shared';
 import { hasDraft } from '@/components/decision/useDecisionDraft';
 import { Kbd } from '@/components/FluidLabel';
 import { answeredElsewhere, listsDecisions } from '@/components/inbox/card-actions';
+import { parseT3RuntimeRequest } from '@/components/inbox/SecretRequestBanner';
+import { asksInT3 } from '@/components/inbox/T3Question';
 import { SectionLabel } from '@/components/SectionLabel';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { spring } from '@/lib/springs';
@@ -38,6 +40,22 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ['P'], label: 'Set its priority', needs: 'rank' },
       { keys: ['X'], label: 'Hide it', needs: 'rank' },
       { keys: ['Z'], label: 'Undo Done, Snooze, Hide or Reopen' },
+    ],
+  },
+  {
+    title: 'Workstreams',
+    items: [
+      { keys: ['J', '↓'], label: 'Next workstream' },
+      { keys: ['K', '↑'], label: 'Previous workstream' },
+      { keys: ['↵'], label: 'Show its tasks and pull requests' },
+      { keys: ['C'], label: 'Write what it is about' },
+      { keys: ['R'], label: 'Rename it' },
+      { keys: ['P'], label: 'Pin it to the top' },
+      { keys: ['G'], label: 'Move it to another group' },
+      { keys: ['M'], label: 'Merge it into another one' },
+      { keys: ['D'], label: 'Dismiss it' },
+      { keys: ['⌘Z'], label: 'Take back the last change' },
+      { keys: ['/'], label: 'Search the page' },
     ],
   },
   {
@@ -83,6 +101,8 @@ function offersOf(card: InboxCard, trackers: TrackerItem[]): Offer[] {
   if (card.status !== 'open') return [];
   if (isHostAlert(card)) return onlyClosesByItself(card) ? [] : ['done'];
   if (answeredElsewhere(card, hasDraft(card))) return ['done', 'rank'];
+  // A question of T3 itself is answered in its form, and there is no reply box.
+  if (asksInT3(card) && !parseT3RuntimeRequest(card.metadata)) return ['done', 'rank'];
   return ['done', 'rank', 'reply', 'compose', ...(listsDecisions(card, trackers) ? ['decide' as const] : [])];
 }
 

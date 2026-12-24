@@ -152,7 +152,7 @@ export default async function run(report, { repo, out, home, temp }) {
       `this Mac is ${(await machine(thisMac)).id}`,
       `cards for ${(await holds(threads)).carded.join(', ')}`,
       `rules: ${rules.map((rule) => rule.matchValue).sort().join(', ')}`,
-      `hidden workspaces: ${contextVisibility.hiddenContextIds.join(', ')}`,
+      `hidden groups: ${contextVisibility.hiddenContextIds.join(', ')}`,
       `quiet from ${start} to ${end}`,
       `setup ${state.status}`,
     ].join('\n');

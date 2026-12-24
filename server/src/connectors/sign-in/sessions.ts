@@ -229,7 +229,11 @@ export class SignInSessions {
     let running = this.renewals.get(key);
     if (!running) {
       const pause = this.pauses.get(id);
-      if (pause?.key === key && this.deps.now() < pause.until) return Promise.reject(pause.error);
+      const left = pause?.key === key ? pause.until - this.deps.now() : 0;
+      if (pause && left > 0) {
+        const { problem, retryAfterMs, answered } = pause.error;
+        return Promise.reject(new ServiceError(problem, retryAfterMs === null ? null : left, answered));
+      }
       running = this.renewNow(id, generation, stale).catch((error: unknown) => {
         if (error instanceof ServiceError && error.problem !== 'signed_out' && error.problem !== 'gone') {
           this.pauses.set(id, { key, until: this.deps.now() + Math.max(RENEW_PAUSE_MS, error.retryAfterMs ?? 0), error });

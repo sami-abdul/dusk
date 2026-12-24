@@ -1,6 +1,9 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { workstreamsAnswerSchema } from '@dusk/shared/schemas';
 import { afterEach, expect, it, vi } from 'vitest';
-import { anotherMachine, cleanUp, DONE, dusk, listed, NEEDS, said } from '../../__tests__/fixtures/linked-machine.js';
+import { anotherMachine, cleanup, cleanUp, DONE, dusk, listed, NEEDS, said } from '../../__tests__/fixtures/linked-machine.js';
 
 afterEach(cleanUp);
 
@@ -29,3 +32,49 @@ it('finds the work on a linked machine, with what is asked there, and has it aft
   expect(after.workstreams.map(({ id, name, groupId }) => [id, name, groupId])).toEqual(workstreams.map(({ id, name, groupId }) => [id, name, groupId]));
   expect([after.groups.map(({ id }) => id), after.finding.state]).toEqual([groups.map(({ id }) => id), 'done']);
 }, 20_000);
+
+/** The folder of the T3 on this computer, with one plan. Its program puts all that it is asked about into one workstream, and keeps the questions. */
+function t3Folder(profile: string) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-sorter-'));
+  cleanup.push(() => fs.rmSync(root, { recursive: true, force: true }));
+  const [binaryPath, log] = [path.join(root, 'plan.cjs'), path.join(root, 'questions')];
+  fs.mkdirSync(path.join(root, 'home'));
+  fs.mkdirSync(log);
+  fs.writeFileSync(path.join(root, 'environment-id'), profile);
+  fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ providerInstances: { studio: { driver: 'claudeAgent', displayName: 'Studio Max', config: { homePath: path.join(root, 'home'), binaryPath } } } }));
+  fs.writeFileSync(binaryPath, `#!${process.execPath}
+    const fs = require('node:fs');
+    const question = fs.readFileSync(0, 'utf8');
+    fs.writeFileSync(${JSON.stringify(log)} + '/' + fs.readdirSync(${JSON.stringify(log)}).length, question);
+    const { list } = JSON.parse(question.slice(question.lastIndexOf('\\n') + 1));
+    process.stdout.write(JSON.stringify({ structured_output: { groups: [], workstreams: [{ name: 'Online shop', group: list[0].group, has: list.map(({ id }) => id) }] } }));`, { mode: 0o700 });
+  return { root, questions: () => fs.readdirSync(log).map((name) => fs.readFileSync(path.join(log, name), 'utf8')) };
+}
+
+it('sorts with the plan that the person picked as soon as they agree, and holds that over a restart without asking again', async () => {
+  const t3 = await anotherMachine();
+  t3.hold(listed('checkout', 'Northwind: Checkout'), [said('u1', 'user', 'Take the blue button', 0)]);
+  t3.hold(listed('returns', 'Northwind: Returns'), [said('u2', 'user', 'Check them', 0)]);
+  const { root, questions } = t3Folder(t3.id);
+  const inbox = await dusk(t3, undefined, { t3DataDir: root });
+  await vi.waitFor(async () => expect(await inbox.threads()).toEqual(['checkout', 'returns']), { timeout: 5000 });
+  const list = async (of = inbox) => workstreamsAnswerSchema.strict().parse((await of.call('GET', '/workstreams')).body);
+  await inbox.call('POST', '/workstreams/find');
+  await vi.waitFor(async () => expect((await list()).finding.state).toBe('done'), { timeout: 5000 });
+  const before = await list();
+  expect([before.workstreams.map(({ name }) => name), before.finding]).toMatchObject([['Checkout', 'Returns'], { by: 'rules', reason: 'no_plan', note: 'No plan is picked to sort your work.' }]);
+  expect(questions()).toEqual([]);
+
+  expect((await inbox.call('PATCH', '/automation/settings', { provider: 'studio', model: 'm', effort: null, profile: t3.id, sorting: true })).status).toBe(200);
+  await vi.waitFor(async () => expect((await list()).finding).toMatchObject({ state: 'done', by: 'plan', plan: 'Studio Max', reason: null, note: null }), { timeout: 10_000 });
+  const { groups, workstreams, unsorted } = await list();
+  expect([groups.map(({ name }) => name), workstreams.map(({ name, namedBy, counts }) => [name, namedBy, counts.threads]), unsorted]).toEqual([['Northwind'], [['Online shop', 'plan', 2]], 0]);
+  expect(questions()).toHaveLength(1);
+  expect(questions()[0]).toContain('Northwind: Checkout');
+  expect(questions()[0]).not.toMatch(/blue button|Check them|github\.com|\/work\/|run:/);
+
+  await inbox.close();
+  const again = await dusk(null, inbox.dbPath, { t3DataDir: root });
+  expect(await list(again)).toMatchObject({ groups, workstreams, finding: { state: 'done', by: 'plan', plan: 'Studio Max' } });
+  expect(questions()).toHaveLength(1);
+}, 30_000);
