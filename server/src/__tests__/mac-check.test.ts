@@ -18,7 +18,7 @@ const { commands, readme } = await load('readme.mjs');
 const { BY_ITSELF, PARTS } = await load('machines.mjs');
 const { readResults, statusName } = await load('results.mjs');
 const { download, insist, installWith } = await load('outside.mjs');
-const { openPage, passOver } = await load('browsers.mjs');
+const { EXPECTED, openPage, realFaults } = await load('browsers.mjs');
 const { Report } = await load('report.mjs');
 const { runWatched } = await load('watched.mjs');
 const plan = (...args: string[]) => execFileSync(process.execPath, [path.join(folder, 'plan.mjs'), ...args], { encoding: 'utf8', env: {} });
@@ -236,14 +236,32 @@ describe('the parts of the Mac check', () => {
     const { faults } = await openPage({ newContext: async () => ({ newPage: async () => page }) });
     await new Report('A part', folder).point('Start over', () => void page.emit('pageerror', new Error('gone')));
     expect(faults).toEqual(['error on the page: gone, in "Start over"']);
-
-    // Of what came after a certain moment, only the answer it could not help is taken out.
-    const thread = '/api/threads/%40studio%2Flaunch/messages';
-    const notFound = 'console: Failed to load resource: the server responded with a status of 404 (Not Found)';
-    faults.push(`404 GET ${thread}`, `503 GET ${thread}`, notFound, '404 GET /api/snapshot');
-    passOver(faults, 2, 404);
-    expect(faults.slice(1)).toEqual([`404 GET ${thread}`, `503 GET ${thread}`, '404 GET /api/snapshot']);
     fs.rmSync(folder, { recursive: true });
+  });
+
+  it('take an answer 503 for no fault only when the page got that conversation afterwards', async () => {
+    const page = Object.assign(new EventEmitter(), { url: () => 'http://127.0.0.1:8470/' });
+    const visit = await openPage({ newContext: async () => ({ newPage: async () => page }) });
+    const answers = (status: number, asked: string) => page.emit('response', {
+      status: () => status, url: () => `http://127.0.0.1:8470${asked}`, request: () => ({ method: () => 'GET' }),
+    });
+    const real = () => realFaults(visit).map((one: string) => one.replace(/, in ".*"$/, ''));
+    const thread = '/api/threads/%40studio%2Flaunch/messages';
+    answers(200, thread);
+    answers(503, `${thread}?limit=16`);
+    page.emit('console', { type: () => 'error', text: () => 'Failed to load resource: the server responded with a status of 503' });
+    expect(real()).toEqual([`503 GET ${thread}`]);
+    answers(200, `${thread}?limit=16`);
+    expect(real()).toEqual([]);
+    // Everything else is a fault, also when it works the next time.
+    for (const [status, asked] of [[404, thread], [503, '/api/snapshot']] as const) {
+      answers(status, asked);
+      answers(200, asked);
+    }
+    expect(real()).toEqual([`404 GET ${thread}`, '503 GET /api/snapshot']);
+    visit.faults[1] = `${EXPECTED}${visit.faults[1]}`;
+    expect(real()).toEqual(['503 GET /api/snapshot']);
+    expect(visit.faults).toHaveLength(3);
   });
 
   it('go on when a program they ask goes away at that moment', () => {

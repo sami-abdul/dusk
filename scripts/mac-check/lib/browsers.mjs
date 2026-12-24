@@ -27,7 +27,7 @@ export function installBrowsers(temp) {
 
 /**
  * A page that notes what a person would only see as "it does not work": errors, and requests that fail, each with
- * the point it came in.
+ * the point it came in. `answered` says for each question how many faults there were when it last got a good answer.
  * `notes` holds what is this machine's fault and not the page's: its graphics card is a virtual one, and WebKit
  * loses it now and then.
  */
@@ -41,36 +41,40 @@ export async function openPage(browser, { width = 1440, height = 900, dark = fal
   const page = await context.newPage();
   const faults = [];
   const notes = [];
+  const answered = new Map();
   const met = (fault) => faults.push(`${fault}, in "${pointNow()}"`);
   const where = () => new URL(page.url()).search || new URL(page.url()).pathname;
   page.on('pageerror', (err) => met(`error on the page: ${err.message}`));
   page.on('console', (message) => {
     if (message.type() !== 'error') return;
     if (/^WebGL: context lost/.test(message.text())) notes.push(`${message.text()} on ${where()}`);
-    else met(`console: ${message.text()}`);
+    // What did not load is noted below, with its address.
+    else if (!/^Failed to load resource:/.test(message.text())) met(`console: ${message.text()}`);
   });
   page.on('response', (response) => {
-    if (response.status() >= 400) met(`${response.status()} ${response.request().method()} ${new URL(response.url()).pathname}`);
+    const question = `${response.request().method()} ${new URL(response.url()).pathname}`;
+    if (response.status() >= 400) met(`${response.status()} ${question}`);
+    else answered.set(question, faults.length);
   });
   page.on('requestfailed', (request) => {
     const reason = request.failure()?.errorText ?? '';
     // The live stream is cut when the page moves on, which is no fault.
     if (!/abort|cancel/i.test(reason)) met(`no answer: ${request.method()} ${new URL(request.url()).pathname} ${reason}`);
   });
-  return { page, faults, notes, close: () => context.close() };
+  return { page, faults, answered, notes, close: () => context.close() };
 }
 
-/** What an open page met, without what a restart cuts off: it asks for that again. Each once for a point. */
-export const realFaults = (faults) => [...new Set(faults)].filter((one) => !/ERR_CONNECTION_REFUSED|ERR_CONNECTION_RESET|ERR_EMPTY_RESPONSE|ERR_INCOMPLETE_CHUNKED_ENCODING/.test(one));
+/** Before a fault that the check itself had to cause. It stays in the list, so that the list shows it. */
+export const EXPECTED = 'as it should be: ';
 
 /**
- * Takes out of `faults` what the page met since `from` as it asked for a conversation that the check itself had put
- * out of reach: 404 from an inbox that does not know the thread, 503 while its T3 is away.
+ * What an open page met, without what it got over by itself: what a restart cut off, and a conversation of a T3 that
+ * was away. That is 503 until the page asks again and has it. Each once for a point.
  */
-export function passOver(faults, from, status) {
-  const answer = new RegExp(`^${status} GET /api/threads/|status of ${status} `);
-  faults.push(...faults.splice(from).filter((one) => !answer.test(one)));
-}
+export const realFaults = ({ faults, answered }) => [...new Set(faults.filter((one, at) => {
+  const conversation = /^503 (GET \/api\/threads\/\S+\/messages), /.exec(one)?.[1];
+  return !one.startsWith(EXPECTED) && !(answered.get(conversation) > at) && !/ERR_CONNECTION_REFUSED|ERR_CONNECTION_RESET|ERR_EMPTY_RESPONSE|ERR_INCOMPLETE_CHUNKED_ENCODING/.test(one);
+}))];
 
 const MAIN_BUTTON = '[data-onb-step] :is([data-onb-continue], [data-onb-finish])';
 

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { APP } from '../../lib/product.mjs';
 import { ADDRESS, api, BASE, buildApp, waitFor } from '../lib/app.mjs';
-import { answerCard, goToStep, installBrowsers, openPage, passOver, realFaults, walkScreens, walkSetup } from '../lib/browsers.mjs';
+import { answerCard, goToStep, installBrowsers, openPage, realFaults, walkScreens, walkSetup } from '../lib/browsers.mjs';
 import { takeAway } from '../lib/commands.mjs';
 import { cardOf, cards, holds, machine, machineIs, thisMac } from '../lib/inbox.mjs';
 import { everyProcess, holdStill } from '../lib/processes.mjs';
@@ -23,7 +23,7 @@ export default async function run(report, { repo, out, home, temp }) {
   let terminal;
   let browser;
   let page;
-  let faults;
+  let visit;
   const isStudio = (one) => one.id === studioId;
   const shot = (name) => page.screenshot({ quality: 80, path: path.join(out, `${name}.jpg`) });
   const words = async () => (await page.locator('body').innerText()).replace(/\n{2,}/g, '\n').trim();
@@ -64,7 +64,8 @@ export default async function run(report, { repo, out, home, temp }) {
     await terminal.run(`export NODE_EXTRA_CA_CERTS=${JSON.stringify(studio.authority)}`);
     await startDusk();
     browser = await browsers.chrome.launch();
-    ({ page, faults } = await openPage(browser));
+    visit = await openPage(browser);
+    ({ page } = visit);
   }, { needs: made });
   const ground = `A fresh ${APP}, and Chrome`;
 
@@ -169,56 +170,56 @@ export default async function run(report, { repo, out, home, temp }) {
     check(await cardOf(threads[name], 45), `The ask "${name}" did not reach the inbox.`);
     return `a new ask reached the inbox ${((Date.now() - from) / 1000).toFixed(1)} s after it was started`;
   };
-  /** Tries a point in which one of the two is away for a while. Dusk has no conversation from it then, and says 503. */
-  const whileAway = (title, work) => report.point(title, async () => {
-    const met = faults.length;
-    try {
-      return await work();
-    } finally {
-      passOver(faults, met, 503);
-    }
-  }, { needs: there });
-
-  await whileAway('The second T3 stops and starts again', async () => {
+  /** What an open card says while the conversation of its thread cannot be read. */
+  const note = () => page.locator('[data-thread-state="error"]');
+  await report.point('The second T3 stops and starts again', async () => {
+    const card = await cardOf(threads.question);
     await studio.stop();
     const from = Date.now();
     let said;
-    for (let i = 0; i < 240 && (said = (await machine(isStudio))?.status) === 'online'; i++) await sleep(250);
-    const noticed = (Date.now() - from) / 1000;
-    await page.goto(`${BASE}/?view=inbox`, { waitUntil: 'domcontentloaded' });
-    const card = await cardOf(threads.question);
-    await page.locator(`[data-card-id="${card.id}"]`).first().click({ timeout: 15_000 });
-    const note = page.locator('[data-thread-state="error"]');
-    const told = await note.innerText({ timeout: 20_000 }).catch(() => '');
-    await shot('7-second-gone');
-    check(/cannot be reached right now/.test(told), `The open card does not say that its machine is away, but "${told}". On the screen:\n${await words()}`);
-    check(said !== 'online', `${APP} still shows it as online a minute after it stopped.`);
-    await staysFor(5);
-    const answered = await studio.start();
+    let noticed;
+    let told;
+    let answered;
+    try {
+      for (let i = 0; i < 240 && (said = (await machine(isStudio))?.status) === 'online'; i++) await sleep(250);
+      noticed = (Date.now() - from) / 1000;
+      await page.goto(`${BASE}/?view=inbox`, { waitUntil: 'domcontentloaded' });
+      check(said !== 'online', `${APP} still shows it as online a minute after it stopped.`);
+      await staysFor(5);
+      await page.locator(`[data-card-id="${card.id}"]`).first().click({ timeout: 15_000 });
+      told = await note().innerText({ timeout: 20_000 }).catch(() => '');
+      await shot('7-second-gone');
+      check(/cannot be reached right now/.test(told), `The open card does not say that its machine is away, but "${told}". On the screen:\n${await words()}`);
+    } finally {
+      // The points after this one need it.
+      answered = await studio.start();
+    }
     const back = await machineIs(isStudio, 'online', 180);
-    // What the person wrote is there again as soon as the conversation is, and the note is gone.
-    const again = Date.now();
-    await page.locator('[data-chat-side="out"]').first().waitFor({ timeout: 30_000 }).catch(() => {});
-    await note.waitFor({ state: 'detached', timeout: 10_000 }).catch(() => {});
-    const read = (Date.now() - again) / 1000;
+    const since = Date.now();
+    // What the person wrote is there again as soon as the conversation is.
+    const asked = page.locator('[data-chat-side="out"]');
+    await asked.first().waitFor({ timeout: 30_000 }).catch(() => {});
+    await note().waitFor({ state: 'detached', timeout: 10_000 }).catch(() => {});
+    const read = (Date.now() - since) / 1000;
     await shot('7-second-back');
-    check((await page.locator('[data-chat-side="out"]').count()) > 0 && (await note.count()) === 0, `The open card has no conversation ${read.toFixed(0)} s after its machine came back. On the screen:\n${await words()}`);
+    check((await asked.count()) > 0 && (await note().count()) === 0, `The open card has no conversation although its machine is back. On the screen:\n${await words()}`);
     await staysFor(15);
-    return `${APP} showed "${said}" after ${noticed.toFixed(1)} s and kept every thread and card. T3 answered after ${answered.toFixed(1)} s, ${APP} was back ${back.toFixed(1)} s later. The open card said "${told.split('\n')[0]}", and had its conversation ${read.toFixed(1)} s after that. ${await newAsk(studio, 'Shorten the welcome mail')}`;
-  });
+    return `${APP} showed "${said}" after ${noticed.toFixed(1)} s and kept every thread and card. T3 answered after ${answered.toFixed(1)} s, ${APP} was back ${back.toFixed(1)} s later. The open card said "${told.split('\n')[0]}" and had its conversation ${read.toFixed(1)} s after that. ${await newAsk(studio, 'Shorten the welcome mail')}`;
+  }, { needs: there });
 
-  await whileAway("This Mac's T3 quits, and the second machine stays", async () => {
+  await report.point("This Mac's T3 quits, and the second machine stays", async () => {
     await laptop.stop();
     await sleep(5000);
     const alone = (await machine(isStudio))?.status;
     check(alone === 'online', `The second machine shows as "${alone}" while only this Mac's T3 is closed.`);
     const said = await newAsk(studio, 'Test the search box');
+    check((await note().count()) === 0, `The open card is of the second machine and says: ${(await note().allInnerTexts()).join(' ')}`);
     check((await laptop.start()) !== null, 'T3 did not open again.');
     const back = await machineIs(thisMac, 'online', 120);
     return `While T3 was closed on this Mac, ${said}. This Mac was back after ${back.toFixed(1)} s.`;
-  });
+  }, { needs: there });
 
-  await whileAway(`${APP} restarts, and both machines come back`, async () => {
+  await report.point(`${APP} restarts, and both machines come back`, async () => {
     await terminal.interrupt();
     await startDusk();
     const first = await machineIs(thisMac, 'online', 60);
@@ -226,9 +227,9 @@ export default async function run(report, { repo, out, home, temp }) {
     const seconds = await complete();
     await staysFor(15);
     return `This Mac after ${first.toFixed(1)} s, the second one ${second.toFixed(1)} s later, all threads and cards ${seconds.toFixed(1)} s after that. ${await newAsk(studio, 'Fix the date on the receipt')}`;
-  });
+  }, { needs: there });
 
-  await whileAway('This Mac sleeps for three minutes and wakes', async () => {
+  await report.point('This Mac sleeps for three minutes and wakes', async () => {
     await page.goto(`${BASE}/?view=inbox`, { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(2500);
     // What the page says on top of everything while it gets no answer, and when.
@@ -280,7 +281,7 @@ export default async function run(report, { repo, out, home, temp }) {
     check(more.length === 0, `${story}\nCards that came with waking: ${more.map((one) => `"${one.title}" (${one.kind})`).join(', ')}`);
     check((await page.locator('[data-away-strip]').count()) === 0, `${story}\nThat line is still there.`);
     return story;
-  });
+  }, { needs: there });
 
   await report.point('Every main screen, with both machines', async () => {
     await walkScreens(page, BASE, { shot: (name) => shot(`8-${name}`) });
@@ -291,8 +292,8 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: connected });
 
   await report.point('The page met no fault', () => {
-    fs.writeFileSync(path.join(out, 'page-faults.txt'), faults.join('\n'));
-    const real = realFaults(faults);
+    fs.writeFileSync(path.join(out, 'page-faults.txt'), visit.faults.join('\n'));
+    const real = realFaults(visit);
     check(real.length === 0, real.join('\n'));
   }, { needs: connected });
 

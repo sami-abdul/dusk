@@ -86,12 +86,13 @@ export default async function run(report, { repo, out, home, temp }) {
 
   let browser;
   let page;
-  let faults;
+  let visit;
   const shot = (name) => page.screenshot({ quality: 80, path: path.join(out, `${name}.jpg`) });
   const words = async () => (await page.locator('body').innerText()).replace(/\n{2,}/g, '\n').trim();
   await report.point('Chrome is there', async () => {
     browser = await installBrowsers(temp).chrome.launch();
-    ({ page, faults } = await openPage(browser));
+    visit = await openPage(browser);
+    ({ page } = visit);
   });
   /** Opens the page anew: it has to be the inbox and not setup. */
   const opens = async (name) => {
@@ -228,8 +229,8 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: brought });
 
   await report.point('The page met no fault', () => {
-    fs.writeFileSync(path.join(out, 'page-faults.txt'), faults.join('\n'));
-    const real = realFaults(faults);
+    fs.writeFileSync(path.join(out, 'page-faults.txt'), visit.faults.join('\n'));
+    const real = realFaults(visit);
     check(real.length === 0, real.join('\n'));
   }, { needs: updated });
 

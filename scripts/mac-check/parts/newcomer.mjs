@@ -11,7 +11,7 @@ import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { APP } from '../../lib/product.mjs';
 import { api, BASE, job, listener, waitFor } from '../lib/app.mjs';
-import { answerCard, installBrowsers, openPage, passOver, realFaults, walkSetup } from '../lib/browsers.mjs';
+import { answerCard, EXPECTED, installBrowsers, openPage, realFaults, walkSetup } from '../lib/browsers.mjs';
 import { agree, build, said, takeAway, watchSilence } from '../lib/commands.mjs';
 import { cardOf, holds, machine, machineIs, thisMac } from '../lib/inbox.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
@@ -115,11 +115,12 @@ export default async function run(report, { repo, out, home, temp }) {
 
   let browser;
   let page;
-  let faults;
+  let visit;
   const shot = (name) => page.screenshot({ quality: 80, path: path.join(out, `${name}.jpg`) });
   await report.point('Chrome is there', async () => {
     browser = await installBrowsers(temp).chrome.launch();
-    ({ page, faults } = await openPage(browser));
+    visit = await openPage(browser);
+    ({ page } = visit);
   });
 
   // ---- What it looks at, for every kind of copy ----
@@ -312,14 +313,14 @@ export default async function run(report, { repo, out, home, temp }) {
   let undo;
   await report.point(startOver, async () => {
     const command = leaving('start-over.sh');
-    const met = faults.length;
+    const met = visit.faults.length;
     const answer = await agree(terminal, command);
     check(answer.status === 0, `$ ${command}\n${said(answer)}`);
     undo = /run: (sh \S*scripts\/start-over\.sh --with \S+)/.exec(answer.output)?.[1];
     check(undo, `It does not say how to take the old inbox back.\n${said(answer)}`);
     await page.goto(BASE, { waitUntil: 'domcontentloaded' });
-    // The page was open until now, and an empty inbox does not know the thread it asked about.
-    passOver(faults, met, 404);
+    // The page was open until now, and an empty inbox does not know the thread it asked about. That is no fault.
+    for (let at = met; at < visit.faults.length; at++) visit.faults[at] = visit.faults[at].replace(/^404 GET \/api\/threads\//, `${EXPECTED}$&`);
     await page.locator('[data-onboarding]').waitFor({ timeout: 20_000 });
     await shot('8-started-over');
     return `$ ${command}\n${said(answer)}`;
@@ -454,8 +455,8 @@ export default async function run(report, { repo, out, home, temp }) {
   });
 
   await report.point('The page met no fault', () => {
-    fs.writeFileSync(path.join(out, 'page-faults.txt'), faults.join('\n'));
-    const real = realFaults(faults);
+    fs.writeFileSync(path.join(out, 'page-faults.txt'), visit.faults.join('\n'));
+    const real = realFaults(visit);
     check(real.length === 0, real.join('\n'));
   }, { needs: ready });
 
