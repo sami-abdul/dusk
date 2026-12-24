@@ -341,4 +341,17 @@ describe.skipIf(process.platform === 'win32' || !process.execve)('a real process
     expect(program.lines).toContain('closed');
     expect(outcome).toBe('SIGKILL');
   }, 25_000);
+
+  it('ends after a stop that never finishes closing, and says so', async () => {
+    const program = run(path.join(root, 'stuck.mts'), `
+      import { installShutdownHandlers } from ${module('index.ts')};
+      setInterval(() => {}, 1_000);
+      installShutdownHandlers({ close: () => new Promise(() => {}) }, 200);
+      console.log('ready');
+    `);
+    await vi.waitFor(() => expect(program.lines, program.stderr()).toContain('ready'), { timeout: 10_000 });
+    program.child.kill('SIGINT');
+    expect(await program.ended).toBe('SIGKILL');
+    expect(program.stderr()).toContain(' took too long to close, so it was ended.');
+  }, 25_000);
 });

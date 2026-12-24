@@ -15,6 +15,7 @@ import {
   anotherMachine, at, cleanUp, cleanup, database, DONE, dusk, FAILED, later, listed, NEEDS, pair, project, said, type Listed,
   type Machine, type Said,
 } from './fixtures/linked-machine.js';
+import { SHORT_LIST } from './t3-contract.js';
 
 afterEach(cleanUp);
 
@@ -392,7 +393,7 @@ describe('Cards that closed because their thread was missing from T3\'s list', (
     expect(await again.cards()).toEqual(['colour', 'stock', 'totals']);
   }, 20_000);
 
-  it('take no answer once T3 no longer sends the ask, since only its list says who wrote and that may be behind', async () => {
+  it('take no answer once nothing T3 sends says whether somebody answered', async () => {
     const t3 = await anotherMachine();
     const progress = Array.from({ length: 75 }, (_, i) => said('progress-' + i, 'assistant', 'Printed more', 25 + i));
     t3.hold(listed('labels', 'Order labels'), progress);
@@ -402,7 +403,7 @@ describe('Cards that closed because their thread was missing from T3\'s list', (
     // The row that says so cannot be read, so the one Dusk holds is older.
     t3.send(t3.updated({ ...t3.rows.get('labels')!, status: { state: 'completed' }, latestUserAuthoredMessageAt: at(23) }));
     await later();
-    expect(await inbox.answer('labels', 'Print them all')).toEqual([409, 'The thread changed. Review the latest message in T3.']);
+    expect(await inbox.answer('labels', 'Print them all')).toEqual([409, expect.stringContaining('Look in T3, and answer there.')]);
     expect(t3.state.answers).toEqual([]);
   }, 20_000);
 
@@ -825,7 +826,8 @@ describe('The first list of a machine', () => {
   it('is asked for without the threads the inbox never shows', async () => {
     const t3 = await twoThreads();
     await connect(t3);
-    expect(t3.state.listOptions).toEqual([{ omitIdleSubagents: true, omitOlderSettled: true }]);
+    // The checks that a real T3 has to pass ask for the same list.
+    expect(t3.state.listOptions).toEqual([SHORT_LIST]);
   }, 20_000);
 
   it('gets all the time it needs while it is arriving', async () => {

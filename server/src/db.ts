@@ -470,6 +470,10 @@ export class Store {
         ask_message_id TEXT,
         client_request_id TEXT,
         resolve_on_echo INTEGER NOT NULL DEFAULT 0,
+        -- The ask of a paired link that still waits after this message, such as after a question back, and
+        -- when T3 wrote such a message, once T3 has shown it.
+        open_ask TEXT,
+        written_at TEXT,
         created_at TEXT NOT NULL,
         -- For a note about a draft: the draft, for a change request a hash of what was asked, and when
         -- the operator heard that it went out. Its reply_id names this record.
@@ -602,7 +606,9 @@ export class Store {
       this.db.exec('ALTER TABLE subscriptions ADD COLUMN quota_exhausted INTEGER NOT NULL DEFAULT 0');
     }
     const drCols = this.db.prepare('PRAGMA table_info(dispatched_replies)').all() as { name: string }[];
-    for (const column of ['message_id', 'reply_id', 'ask_message_id', 'client_request_id', 'draft_id', 'draft_change', 'draft_told_at', 'answered_draft_id']) {
+    const replyColumns = ['message_id', 'reply_id', 'ask_message_id', 'client_request_id', 'open_ask', 'written_at', 'draft_id', 'draft_change',
+      'draft_told_at', 'answered_draft_id'];
+    for (const column of replyColumns) {
       if (!drCols.some((c) => c.name === column)) {
         this.db.exec(`ALTER TABLE dispatched_replies ADD COLUMN ${column} TEXT`);
       }
@@ -982,6 +988,35 @@ export class Store {
 
   isDraftHeld(draftId: unknown): boolean {
     return typeof draftId === 'string' && (this.heldDrafts.get(draftId) ?? 0) > Date.now();
+  }
+
+  /**
+   * Notes, before a reply goes out, the ask that still waits after it, or none. To T3 every reply is a
+   * person's message, so a paired link would otherwise take a question back for the answer.
+   */
+  leavesAskOpen(id: string, askId: string | null): void {
+    this.db.prepare('UPDATE dispatched_replies SET open_ask = ? WHERE id = ?').run(askId, id);
+  }
+
+  /** The replies on a thread that left their ask open, by their ID in T3. */
+  repliesLeavingAskOpen(threadId: string): { id: string; writtenAt: string | null }[] {
+    return this.db.prepare(
+      `SELECT message_id AS id, written_at AS writtenAt FROM dispatched_replies
+       WHERE thread_id = ? AND open_ask IS NOT NULL AND message_id IS NOT NULL`
+    ).all(threadId) as { id: string; writtenAt: string | null }[];
+  }
+
+  /** Notes when T3 wrote one of them. */
+  noteReplyWritten(messageId: string, writtenAt: string): void {
+    this.db.prepare('UPDATE dispatched_replies SET written_at = ? WHERE message_id = ?').run(writtenAt, messageId);
+  }
+
+  /** How many answers in a person's own words or choices an ask had. A default and a confirmed draft name their own request. */
+  repliesInOwnWords(cardId: string, askMessageId: string | null): number {
+    const row = this.db.prepare(
+      'SELECT COUNT(*) AS n FROM dispatched_replies WHERE card_id = ? AND ask_message_id IS ? AND client_request_id IS NOT reply_id'
+    ).get(cardId, askMessageId) as { n: number };
+    return row.n;
   }
 
   /**
@@ -4196,6 +4231,7 @@ export class Store {
   }
 
   /**
+   * Newest first, also of what happened in the same millisecond.
    * Leaves out entries about a hidden workspace's rows. Once such a row is gone, its entries show.
    * The hidden targets are one list of plain keys, which SQLite builds once and can look up fast.
    */
@@ -4216,8 +4252,8 @@ export class Store {
                  WHERE workspace IN hidden AND thread_id IS NOT NULL
                    AND thread_id NOT IN (SELECT thread_id FROM workstreams)
              )
-             ORDER BY created_at DESC LIMIT ?`
-          : 'SELECT * FROM audit_log ORDER BY created_at DESC LIMIT ?'
+             ORDER BY created_at DESC, rowid DESC LIMIT ?`
+          : 'SELECT * FROM audit_log ORDER BY created_at DESC, rowid DESC LIMIT ?'
       )
       .all(...hiddenWorkspaces, limit) as Record<string, unknown>[];
     return rows.map((r) => ({

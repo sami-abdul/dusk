@@ -325,7 +325,8 @@ async function run(dir, line, cleanups, stopped) {
   note('memory at the end, MB', { now: mb(residentBytes(server.pid).now), peak: mb(residentBytes(server.pid).peak) });
 }
 
-const REPLY_BOX = '[data-composer-input] textarea';
+/** Where a person answers a card, and one that came over the link to a machine, whose answer goes out after a second look. */
+const REPLY_BOX = '[data-composer-input] textarea, article label > textarea';
 
 /**
  * Counts what a person feels: the time from each press until the frame that answers it, including
@@ -437,9 +438,12 @@ async function measurePage(baseUrl, work, server, cleanups) {
       note(`typing ${letters.length} letters, ${when}`, { lost: letters.length - typed.length, 'middle letter ms': typing.middle, 'slowest letter ms': typing.slowest, 'longest task ms': typing.longest });
       // The reply is sent: the box empties and the thread shows the words at once, the card closes when T3 has them.
       const open = await js(`document.querySelectorAll('[data-queue-row]').length`);
+      const twice = !(await js(`Boolean(document.querySelector('[data-composer-input]'))`));
+      if (twice) await cdp.clickText('Review reply');
       const sentAt = await js('performance.now()');
-      await cdp.press('Enter');
-      await cdp.waitFor(`document.querySelector('${REPLY_BOX}')?.value === ''`, 'the reply to leave the box', 20_000);
+      if (twice) await cdp.clickText('Confirm and send');
+      else await cdp.press('Enter');
+      await cdp.waitFor(`!document.querySelector('${REPLY_BOX}')?.value`, 'the reply to leave the box', 20_000);
       const left = await js('performance.now()');
       await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length < ${open}`, 'the answered card to close', 60_000);
       const closed = await js('performance.now()');
@@ -453,16 +457,19 @@ async function measurePage(baseUrl, work, server, cleanups) {
     await busy;
     const metrics = async () => Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map((m) => [m.name, m.value]));
     await cdp.send('Performance.enable');
-    const quietBefore = await metrics();
-    await sleep(20_000);
-    const quietAfter = await metrics();
-    note('page left open, T3 quiet', { 'core %': round(((quietAfter.TaskDuration - quietBefore.TaskDuration) / 20) * 100), 'memory MB': mb(quietAfter.JSHeapUsedSize) });
-    const running = work(20);
-    const busyBefore = await metrics();
-    await sleep(18_000);
-    const busyAfter = await metrics();
-    note('page left open, agents at work', { 'core %': round(((busyAfter.TaskDuration - busyBefore.TaskDuration) / 18) * 100), 'memory MB': mb(busyAfter.JSHeapUsedSize) });
-    await running;
+    // A card is open, so the server keeps up with its conversation too.
+    const leftOpen = async (when, during) => {
+      const [before, serverBefore, started] = [await metrics(), processorSeconds(server.pid), performance.now()];
+      await during();
+      const [after, serverAfter, seconds] = [await metrics(), processorSeconds(server.pid), (performance.now() - started) / 1000];
+      const share = (from, to) => round(((to - from) / seconds) * 100);
+      note(`page left open, ${when}`, {
+        'core %': share(before.TaskDuration, after.TaskDuration), 'memory MB': mb(after.JSHeapUsedSize),
+        'server %': share(serverBefore.own, serverAfter.own), 'programs %': share(serverBefore.started, serverAfter.started),
+      });
+    };
+    await leftOpen('T3 quiet', () => sleep(20_000));
+    await leftOpen('agents at work', () => work(30));
     note('page errors', browser.pageErrors.length);
   } finally {
     await close();

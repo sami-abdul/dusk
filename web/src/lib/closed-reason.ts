@@ -13,8 +13,8 @@ const REASONS: Record<string, string> = {
 /** Notes of a button a person pressed, which "Done" or "Hidden" says already. */
 const OWN_DOING = ['marked_done_in_inbox', 'batch_done_in_inbox', 'hidden_by_operator', 'batch_hidden_in_inbox'];
 
-/** What to say after "Done" or "Hidden", or null when there is nothing to add. */
+/** What to say after "Done" or "Hidden", or null when there is nothing to add. What a person answered stays as they wrote it. */
 export function closedReason(note: string | null): string | null {
   if (!note || OWN_DOING.includes(note)) return null;
-  return REASONS[note] ?? note.replaceAll('_', ' ');
+  return REASONS[note] ?? (/^[a-z0-9]+(_[a-z0-9]+)+$/.test(note) ? note.replaceAll('_', ' ') : note);
 }
