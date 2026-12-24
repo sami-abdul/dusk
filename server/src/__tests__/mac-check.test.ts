@@ -17,7 +17,7 @@ const load = (file: string) => import(new URL(`../../../scripts/mac-check/lib/${
 const { commands, readme } = await load('readme.mjs');
 const { BY_ITSELF, PARTS } = await load('machines.mjs');
 const { readResults, statusName } = await load('results.mjs');
-const { download, insist, installWith } = await load('outside.mjs');
+const { download, insist, installWith, typeLines } = await load('outside.mjs');
 const { openPage, realFaults } = await load('browsers.mjs');
 const { allBack, closes, Report } = await load('report.mjs');
 const { runWatched } = await load('watched.mjs');
@@ -177,6 +177,18 @@ describe('what the Mac check gets from outside', () => {
     // An installer that got around a lost file by itself has done its work.
     const around = { status: 0, output: 'curl: (22) The requested URL returned error: 404\nNow using node v26.15.1' };
     expect(await installWith(window(around), line, { pauseMs: 1 })).toEqual(around);
+  });
+
+  it('is asked for again when the line of a guide that downloads it fails, and the other lines are typed once', async () => {
+    const typed: string[] = [];
+    const type = async (line: string) => {
+      typed.push(line);
+      if (line === 'sh install.sh' || typed.length === 2) throw new Error(`$ ${line} ended with 1`);
+      return `$ ${line}`;
+    };
+    expect(await typeLines(type, ['mkdir dusk', 'curl -L it | tar -x'], { pauseMs: 1 })).toEqual(['$ mkdir dusk', '$ curl -L it | tar -x']);
+    await expect(typeLines(type, ['sh install.sh', 'mkdir dusk'], { pauseMs: 1 })).rejects.toThrow('$ sh install.sh ended with 1');
+    expect(typed).toEqual(['mkdir dusk', 'curl -L it | tar -x', 'curl -L it | tar -x', 'sh install.sh']);
   });
 
   it('is asked for again by a program such as npm, which gives up at once, and the log shows each try', () => {
