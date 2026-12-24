@@ -36,7 +36,7 @@ const NUMBER_FIRST = /^(?:#?\d{1,3}[.)]\s+|#\d{1,4}[\s:–—-]+|\p{Lu}{1,2}\d{1
 const NUMBER_LAST = /\s+(?:\p{Lu}{1,2}\d{1,3}[a-z]?|#\d+)$/u;
 
 const flat = (text: string) => text.replace(/\s+/gu, ' ').trim();
-const trimmed = (text: string) => flat(text.replace(/^[\s"'“”„«»‹›`*_~.,;:!|/\\–—-]+|[\s"'“”„«»‹›`*_~.,;:!|/\\–—-]+$/gu, ''));
+const trimmed = (text: string) => flat(text.replace(/^[\s"'“”„«»‹›`*_~.,;:!|/\\–—-]+|(?<![\s"'“”„«»‹›`*_~.,;:!|/\\–—-])[\s"'“”„«»‹›`*_~.,;:!|/\\–—-]+$/gu, ''));
 
 /** A title without pictures, marks and numbers around it. */
 export function tidy(title: string): string {
