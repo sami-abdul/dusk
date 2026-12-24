@@ -4,7 +4,7 @@ Takes a new T3 user from opening Dusk to a working inbox in six screens, showing
 ## ADDED Requirements
 
 ### Requirement: Six-Screen First Run
-On a new install Dusk SHALL show six screens in this order: sample inbox, connect T3, the plan for tidying, connectors, import preview, then alerts and phone. The operator SHALL be able to go back, skip setup and finish later. Progress SHALL be stored on the server, so it survives a reload and a server restart and a phone sees the same state as a desktop. Choices SHALL stay a draft until the last screen commits them, and a write from a window holding an older version SHALL be refused.
+On a new install Dusk SHALL show six screens in this order: sample inbox, connect T3, the plan for tidying, connectors, the operator's workstreams, then alerts and phone. The operator SHALL be able to go back, skip setup and finish later. Progress SHALL be stored on the server, so it survives a reload and a server restart and a phone sees the same state as a desktop. Choices SHALL stay a draft until the last screen commits them, except what the operator changes in the list of workstreams, which counts at once. A write from a window holding an older version SHALL be refused.
 
 #### Scenario: Interrupted setup
 - **WHEN** the operator reloads the page on the third screen
@@ -48,16 +48,12 @@ The connect screen SHALL list this device, every machine in Settings, Connection
 - **WHEN** the operator opens the connect screen during a replay
 - **THEN** nothing on it pairs or changes a machine
 
-### Requirement: Import Preview Before Any Change
-Before anything is saved, Dusk SHALL show how many threads the operator has in T3 and which machine they came from. Reading SHALL NOT change anything in T3, and the scan SHALL refuse any statement that could write. Background cleanup SHALL use a subscription the operator already has in T3, ranked by the quota it has left, and SHALL NOT ask for another API key.
+### Requirement: Setup Only Reads T3
+Reading T3 for setup SHALL NOT change anything in T3, and the scan SHALL refuse any statement that could write. Background cleanup SHALL use a subscription the operator already has in T3, ranked by the quota it has left, and SHALL NOT ask for another API key.
 
-#### Scenario: Operator leaves during the preview
-- **WHEN** the operator closes the preview without finishing setup
-- **THEN** the real inbox is unchanged and T3 has received nothing
-
-#### Scenario: Host without T3
-- **WHEN** no T3 answers on the host
-- **THEN** the preview shows a sample and says so
+#### Scenario: Operator leaves before the end
+- **WHEN** the operator closes setup on the screen with their workstreams
+- **THEN** the cards in the real inbox are unchanged and T3 has received nothing
 
 ### Requirement: Quiet Alerts and Phone Pairing
 The last screen SHALL turn on alerts for asks that block an agent and for urgent failures, and SHALL leave routine agent turns muted. The committed choices SHALL decide which Tier-1 pushes are sent. Quiet hours SHALL be set in the operator's own time zone. The screen SHALL show how Dusk gets on a phone, with the code that `phone-access` describes.
