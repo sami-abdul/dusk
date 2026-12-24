@@ -268,16 +268,25 @@ class Sorter {
   private about(title: string): About {
     // "Acme:Patient app" is divided too, since Acme is known. Another colon without a space can stand in a name.
     const [, start, rest] = /^([^:]{2,40}):(?=\p{L})(.+)$/u.exec(title) ?? [];
-    const { area, name } = partsOf(start && this.groups.named(start) ? `${start}: ${rest}` : title);
+    const { area, name, detail } = partsOf(start && this.groups.named(start) ? `${start}: ${rest}` : title);
     const whole = area && this.groups.named(`${area} ${name}`);
-    if (whole && this.groups.isName(keyWords(`${area} ${name}`), whole.key)) return { group: whole.key, text: whole.name, full: whole.name, words: whole.words };
+    if (whole && this.groups.isName(keyWords(`${area} ${name}`), whole.key)) {
+      if (!detail) return { group: whole.key, text: whole.name, full: whole.name, words: whole.words };
+      const text = shown(detail);
+      return { group: whole.key, text, full: `${whole.name} ${inside(text)}`, words: keyWords(text) };
+    }
     const isGroup = area !== null && this.groups.knows(area);
+    const owner = isGroup ? this.groups.named(area) : undefined;
     // One start alone is no group. "Kitchen: tiles" is about the kitchen tiles, and "Launch: Orbit" about Orbit.
     const said = shown(area && !isGroup && !isKind(area) ? `${area} ${inside(name)}` : name);
-    const before = this.groups.before(said.split(' ').map(nameKey));
-    const text = before ? after(said.split(' '), before.words.length).join(' ').replace(/^[^\p{L}\p{N}]+/u, '') : said;
-    const group = (isGroup ? this.groups.named(area)?.key : null) ?? before?.key ?? null;
-    return { group, text, full: isGroup ? `${shown(area)} ${inside(text)}` : said, words: keyWords(text) };
+    // "Acme: Launch security" under "Acme: Launch" is about "Security", not "Launch security".
+    const joined = owner ? `${shown(area!)} ${said}` : '';
+    const cut = owner ? withoutGroup(joined, owner.name) : said;
+    const stripped = cut !== joined ? cut : said;
+    const before = this.groups.before(stripped.split(' ').map(nameKey));
+    const text = before ? after(stripped.split(' '), before.words.length).join(' ').replace(/^[^\p{L}\p{N}]+/u, '') : stripped;
+    const group = owner?.key ?? before?.key ?? null;
+    return { group, text, full: isGroup ? `${shown(area)} ${inside(text)}` : stripped, words: keyWords(text) };
   }
 
   /** The group of one of the person's threads. What stands before its name decides, then where the person filed it. */

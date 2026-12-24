@@ -161,6 +161,24 @@ describe('the one owner of a row', () => {
     expect(owners.ownerOf(by('Launch: Security'))).toBe('launch');
     expect(owners.namesOf('fabrikam-labs')).toEqual(['Fabrikam', 'fabrikam-labs']);
   });
+
+  it('takes a word before titles for the whole account only when it works in several places there', () => {
+    const one = know(life([['fl-care/app', 'Doorman: Bells'], ['fl-care/app', 'Doorman: Locks'], ['fl-care/site', 'Fix the footer']]));
+    expect(one.owners.namesOf('fl-care')).toEqual(['fl-care']);
+    expect(one.owners.productsOf('fl-care')).toEqual(['Doorman']);
+    const several = know(life([['fl-care/app', 'Fabrikam: Booking'], ['fl-care/wiki', 'Fabrikam: Wiki']]));
+    expect(several.owners.namesOf('fl-care')).toEqual(['Fabrikam', 'fl-care']);
+    expect(several.owners.productsOf('fl-care')).toEqual([]);
+  });
+
+  it('keeps the owner of a repository when only one title there begins with another word', () => {
+    const { owners, by } = know(life([
+      ['fabrikam-labs/app', 'Fabrikam: Booking'], ['fabrikam-labs/app', 'Fabrikam: Wiki'],
+      ['fabrikam-labs/app', 'Kitchen: Tiles'], ['fabrikam-labs/app', 'Garden: Beds'], ['fabrikam-labs/app', 'Garden: Shed'],
+    ]));
+    expect(owners.ownerOf(by('Kitchen: Tiles'))).toBe('fabrikam-labs');
+    expect(owners.ownerOf(by('Garden: Beds'))).toBe('garden');
+  });
 });
 
 describe('two owners', () => {
@@ -212,6 +230,23 @@ describe('two owners', () => {
   it('are two groups of the settings file', () => {
     const { owners, at } = know(clients({ own: true }));
     expect(owners.areTwo(at('Rocket'), at('Boiler Shop'))).toBe(true);
+  });
+
+  it('are not tied by a folder or a repository of the person\'s own', () => {
+    const { owners, at, by } = know(life([
+      ['danareyes/home', 'Northwind: Offer'], ['danareyes/home', 'Contoso: Offer'],
+      ['misc', 'Northwind: Prices'], ['misc', 'Contoso: Prices'],
+    ]));
+    const all = (...some: Things[]): Things => ({ threads: some.flatMap(({ threads }) => [...threads]), places: some.flatMap(({ places }) => [...places]) });
+    expect(owners.areTied(all(by('Northwind: Offer'), at('danareyes/home')), all(by('Contoso: Offer'), at('danareyes/home')))).toBe(false);
+    expect(owners.areTwo(all(by('Northwind: Offer'), at('danareyes/home')), all(by('Contoso: Offer'), at('danareyes/home')))).toBe(true);
+    expect(owners.areTied(all(by('Northwind: Prices'), at('misc')), all(by('Contoso: Prices'), at('misc')))).toBe(false);
+    expect(owners.areTwo(all(by('Northwind: Prices'), at('misc')), all(by('Contoso: Prices'), at('misc')))).toBe(true);
+    // Nor does a pull request in the person's own repository tie another client there to a project.
+    const served = know(life([
+      ['danareyes/home', 'Northwind: Offer', ['NW-1']], ['danareyes/home', 'Contoso: Offer'],
+    ], [row('linear:linearProjects', 'Billing', null, [['NW-1', 'Offer']])]));
+    expect(served.owners.areTied(all(served.by('Contoso: Offer'), served.at('danareyes/home')), served.at('Billing'))).toBe(false);
   });
 
   it.each([['Northwind', 'northwind-labs', true], ['Acme', 'acme-health', true], ['PCC', 'patient-care-centre', true], ['Launch', 'lauder', false], ['Fabrikam', 'boiler-shop', false]])('%s and %s: %s', (one, other, expected) => {

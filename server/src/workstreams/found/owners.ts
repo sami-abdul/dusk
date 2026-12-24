@@ -252,14 +252,15 @@ export class Owners {
     return this.namesFor(a, b).length > 0 && this.namesFor(b, a).length > 0 && (this.isSaid(a, b) || this.isSaid(b, a));
   }
 
-  /** Whether a thread, a branch or a pull request works in both. */
+  /** Whether a thread, a branch or a pull request works in both. A folder or the person's own repository ties nothing. */
   areTied(one: Things, other: Things): boolean {
+    const isReal = (id: string) => { const place = this.work.places.get(id); return place !== undefined && (place.scope !== null || this.accountAt.has(id)); };
     const [here, there] = [one, other].map(({ places }) => new Set([...places].map(({ id }) => id)));
     const isTie = ({ threads }: Things, own: ReadonlySet<string>, others: ReadonlySet<string>) => [...threads].some((ref) => {
       const thread = this.work.threads.get(ref);
       const at = thread ? this.placesOf(thread).flat() : [];
-      return at.some((id) => others.has(id)) && (thread!.own || at.some((id) => own.has(id)));
-    }) || [...own].some((id) => [...this.work.places.get(id)?.serves.keys() ?? []].some((project) => others.has(project)));
+      return at.some((id) => isReal(id) && others.has(id)) && (thread!.own || at.some((id) => own.has(id)));
+    }) || [...own].some((id) => isReal(id) && [...this.work.places.get(id)?.serves.keys() ?? []].some((project) => others.has(project)));
     return isTie(one, here, there) || isTie(other, there, here);
   }
 

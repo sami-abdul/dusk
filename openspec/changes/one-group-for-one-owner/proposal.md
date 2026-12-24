@@ -9,16 +9,17 @@ Dusk knows whose most things are by now, and still put some workstreams of a cli
 - A group is called as the person writes it before their titles, and not as an account is called.
 - What can be anybody's joins neither of two owners who have its name, also when the name has two words, when it goes on after that name, and when it is what several projects begin with.
 - A group of the settings file that is called like an account says whose the projects in it are. One task that was named by the way no longer does.
-- "In progress", "On hold" and a sprint are no owners.
+- "In progress", "On hold" and a sprint are no owners, and a folder or the person's own repository does not tie two owners.
+- A workstream's name never repeats its group at the start (unless the person gave that name), and names are unique within each group rather than over the whole list.
 
 ## Capabilities
 
 ### New Capabilities
 
 ### Modified Capabilities
-- `found-workstreams`: which group a workstream of a known owner stands in, and what a group is called.
+- `found-workstreams`: which group a workstream of a known owner stands in, what a group is called, and how names avoid repeating their group within a group.
 
 ## Impact
 
-- `server/src/workstreams/found/rules.ts`, `owners.ts` and `groups.ts`.
-- Some workstreams move to another group at the next look. Where the person moved one themself, it stays.
+- `server/src/workstreams/found/rules.ts`, `owners.ts`, `groups.ts`, `names.ts`, `last.ts`, `answer.ts`, `look.ts` and `question.ts`.
+- Some workstreams move to another group or lose a repeated group prefix at the next look. Where the person moved or named one themself, it stays.

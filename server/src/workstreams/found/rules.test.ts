@@ -630,6 +630,141 @@ describe('groups', () => {
       machines: [machine('Studio', [project('a', 'projects')], [thread('a', 'Kitchen: tiles'), thread('a', 'Launch: Orbit'), thread('a', 'Website: fix the footer')])],
     }))).toEqual({ Work: ['Kitchen tiles', 'Orbit', 'Website'] });
   });
+
+  it('leave a folder whole when taking one client row out would drop the others into Personal', () => {
+    const given = facts({
+      machines: [machine('Studio', [project('app', 'app', 'fabrikam-labs/app'), project('wiki', 'wiki', 'fabrikam-labs/wiki'), project('tools', 'Doorman'), project('shop', 'shop', 'contoso/shop')], [
+        ...titled('app', 'Fabrikam: Booking'), ...titled('wiki', 'Fabrikam: Wiki'), thread('shop', 'Lamps', { made: 20, pinned: true }),
+        thread('tools', 'Bells', { made: 20, pinned: true, issues: ['DO-1'] }), thread('tools', 'Hinges', { made: 20, pinned: true }), thread('tools', 'Locks', { made: 20, pinned: true }),
+        thread('app', 'Fix the menu', { by: 'agent', moved: 1, pulls: steps('fabrikam-labs/app') }),
+      ])],
+      board: [doors],
+    });
+    expect(list(given)).toEqual({ Doorman: ['Bells', 'Hinges', 'Locks'], Fabrikam: ['Booking', 'Wiki'], Personal: ['Lamps'] });
+  });
+
+  it('keep two moved rows of one name apart and say their product in the name', () => {
+    const given = facts({
+      machines: [machine('Studio', [project('app', 'app', 'fabrikam-labs/app'), project('wiki', 'wiki', 'fabrikam-labs/wiki'), project('shop', 'shop', 'contoso/shop')], [
+        ...titled('app', 'Fabrikam: Booking'), ...titled('wiki', 'Fabrikam: Wiki'), thread('shop', 'Lamps', { made: 20, pinned: true }),
+        thread('app', 'Fix the menu', { by: 'agent', moved: 1, pulls: steps('fabrikam-labs/app') }),
+      ])],
+      board: [
+        doors,
+        row('plane:planeProjects', 'Doorman - Website', null, [['DW-1', 'New header']]),
+        row('plane:planeProjects', 'Doorman - Bells', null, [['DB-1', 'Louder chime']]),
+        row('plane:planeProjects', 'Till - Website', null, [['TW-1', 'Price page']]),
+        row('plane:planeProjects', 'Till - Receipts', null, [['TR-1', 'Print PDF']]),
+      ],
+    });
+    expect(list(given).Fabrikam.filter((name) => /website/i.test(name)).sort()).toEqual(['Doorman website', 'Till website']);
+  });
+
+  it('do not let a product in one repository take over the other repositories of the account', () => {
+    expect(groupsOf({ app: 'fl-care/app' }, titled('app', 'Doorman: Bells', 'Doorman: Locks'), ['fl-care/doors', 'fl-care/keys', 'fl-care/site']))
+      .toEqual({ Doorman: ['Bells', 'Locks'], 'Fl care': ['Doors', 'Keys', 'Site'], Personal: ['Lamps'] });
+  });
+
+  it('keep folder groups with one client while the login is unknown or the client has a second account', () => {
+    const { machines: [studio], ...rest } = products();
+    const withoutContoso = (extraProjects: typeof studio.projects, extraThreads: typeof studio.threads, more: Partial<WorkFacts> = {}) => ({
+      ...rest, ...more, machines: [{ ...studio, projects: [...studio.projects.filter(({ id }) => id !== 'shop'), ...extraProjects], threads: [...studio.threads.filter(({ projectId }) => projectId !== 'shop'), ...extraThreads] }],
+    });
+    // Unknown login: another repository can be the person's own, so there is only one client.
+    expect(list(withoutContoso([project('notes', 'notes', 'dr-builds/notes')], [thread('notes', 'Notes', { made: 20, pinned: true })], { me: { names: [], logins: [], isUnsure: true } })))
+      .toEqual({ Doorman: ['Bells', 'Hinges', 'Locks'], Fabrikam: ['Booking', 'Wiki'], Personal: ['Notes'] });
+    // A second account of the same client is no second client.
+    expect(list(withoutContoso([project('site', 'site', 'fabrikam/site')], [thread('site', 'Site', { made: 20, pinned: true })])))
+      .toEqual({ Doorman: ['Bells', 'Hinges', 'Locks'], Fabrikam: ['Booking', 'Site', 'Wiki'] });
+  });
+
+  it('keep a client\'s row out of Personal when only one title begins with another word', () => {
+    expect(groupsOf({ app: 'fabrikam-labs/app', wiki: 'fabrikam-labs/wiki' }, [...titled('app', 'Fabrikam: Booking', 'Kitchen: Tiles'), ...titled('wiki', 'Fabrikam: Wiki')]))
+      .toEqual({ Fabrikam: ['Booking', 'Kitchen tiles', 'Wiki'], Personal: ['Lamps'] });
+  });
+
+  it('file loose threads and places of a client with their group also without a sure row for that account', () => {
+    const given = facts({
+      machines: [machine('Studio', [project('home', 'home', 'danareyes/home'), project('all', 'fabrikam-labs', 'fabrikam-labs/fabrikam-labs'), project('shop', 'shop', 'contoso/shop')], [
+        thread('home', 'Fabrikam: Booking', { made: 20, issues: ['BK-1'] }), thread('home', 'Fabrikam: Wiki', { made: 20, issues: ['WK-1'] }),
+        thread('all', 'Why is it so slow?', { id: 'loose' }), thread('shop', 'Lamps', { made: 20, pinned: true }),
+      ])],
+      board: [row('plane:planeProjects', 'Booking', null, [['BK-1', 'Book it']]), row('plane:planeProjects', 'Wiki', null, [['WK-1', 'Write it']])],
+    });
+    const { groups, homes } = sortByRules(given);
+    const fabrikam = groups.find(({ name }) => name === 'Fabrikam')!;
+    expect(fabrikam.threads).toEqual(['Studio:loose']);
+    expect(homes.get('repository:github.com/fabrikam-labs/fabrikam-labs')).toBe(fabrikam.key);
+  });
+
+  it('keep a loose thread of a client out of Personal in a folder whose only row is private', () => {
+    const given = facts({
+      machines: [machine('Studio', [project('app', 'app', 'fabrikam-labs/app'), project('wiki', 'wiki', 'fabrikam-labs/wiki'), project('misc', 'projects'), project('shop', 'shop', 'contoso/shop')], [
+        ...titled('app', 'Fabrikam: Booking'), ...titled('wiki', 'Fabrikam: Wiki'), thread('shop', 'Lamps', { made: 20, pinned: true }),
+        thread('misc', 'Lisbon trip', { made: 20, pinned: true }), thread('misc', 'Why is it so slow?', { id: 'slow', issues: ['OLD-1'] }),
+        thread('app', 'Fix the menu', { by: 'agent', moved: 1, pulls: steps('fabrikam-labs/app') }),
+      ])],
+      board: [doors, row('plane:planeProjects', 'Old doors', null, [['OLD-1', 'Oil it', { state: 'completed', moved: 40 }]])],
+    });
+    const { groups } = sortByRules(given);
+    expect(groups.find(({ name }) => name === 'Fabrikam')!.threads).toEqual(['Studio:slow']);
+  });
+
+  it('bring what nobody can be named for along when a tracker\'s group is called like the client, and respect borders', () => {
+    expect(short(
+      ...['Gates', 'Fences'].map((title, i) => row('plane:planeProjects', title, 'Fab OS', [[`OUT-${i}`, 'Paint it']])),
+      row('linear:linearProjects', 'Fence posts', 'Fab OS', [['FP-1', 'Cut them']]),
+    )).toEqual({ Fab: ['Booking', 'Doors', 'Fence posts', 'Fences', 'Gates', 'Wiki'], Personal: ['Lamps'] });
+
+    // A border keeps a piece with a place from another group out of an isolated client group.
+    const bordered = facts({
+      ownWorkspaces: true,
+      workspaces: [
+        workspace('fab', 'Fab', { isolated: true }), workspace('shared', 'Shared', { githubRepos: ['danareyes/shared'] }), workspace('home', 'Home', { fallback: true }),
+      ],
+      machines: [machine('Studio', [project('app', 'app', 'fab-care/app'), project('wiki', 'wiki', 'fab-care/wiki'), project('sh', 'shared', 'danareyes/shared')], [
+        ...titled('app', 'Fab: Booking'), ...titled('wiki', 'Fab: Wiki'), thread('sh', 'Fab OS: Gates', { made: 20, pinned: true }),
+        thread('app', 'Fix the menu', { by: 'agent', moved: 1, pulls: steps('fab-care/app') }),
+      ])],
+      board: [doors, ...['Gates', 'Fences', 'Posts'].map((title, i) => row('plane:planeProjects', title, 'Fab OS', [[`OUT-${i}`, 'Paint it']]))],
+    });
+    expect(inside(bordered, 'Fab OS gates').places).toContain('danareyes/shared');
+    expect(list(bordered).Shared).toEqual(['Fab OS gates']);
+    expect(list(bordered).Fab).not.toContain('Gates');
+  });
+
+  it('need more than half of an owner\'s rows and a known login to take an unlabelled group for theirs', () => {
+    const withGroup = (threads: Parameters<typeof machine>[2], more: Partial<WorkFacts> = {}) =>
+      groupsOf({ app: 'fabrikam-labs/app' }, threads, ['fabrikam-labs/site'], more);
+    // 2 of 4 in Autumn is half, not more than half, so Site stays in Personal.
+    expect(withGroup([...['Bells', 'Locks'].map((name) => thread('app', name, { made: 20, group: 'Autumn' })), thread('app', 'Hinges', { made: 20, group: 'Winter' })]))
+      .toEqual({ Autumn: ['Bells', 'Locks'], Personal: ['Lamps', 'Site'], Winter: ['Hinges'] });
+    // 3 of 5 is more than half, so Site joins Autumn.
+    expect(withGroup([...['Bells', 'Locks', 'Keys'].map((name) => thread('app', name, { made: 20, group: 'Autumn' })), thread('app', 'Hinges', { made: 20, group: 'Winter' })]))
+      .toEqual({ Autumn: ['Bells', 'Keys', 'Locks', 'Site'], Personal: ['Lamps'], Winter: ['Hinges'] });
+    // Even 3 of 4 does not move Site while nobody knows the person's login.
+    expect(withGroup(['Bells', 'Locks', 'Keys'].map((name) => thread('app', name, { made: 20, group: 'Hobby' })), { me: { names: ['Dana Reyes'], logins: [], isUnsure: true } }))
+      .toEqual({ Hobby: ['Bells', 'Keys', 'Locks'], Personal: ['Lamps', 'Site'] });
+  });
+
+  it('never repeat their group in a name, and let two groups each have a Website', () => {
+    const given = facts({
+      ownWorkspaces: true,
+      workspaces: [
+        workspace('launch', 'Acme: Launch', { threadTitlePatterns: ['^launch:'], githubRepos: ['danareyes/a', 'danareyes/b'], linearTeams: ['Launch'] }),
+        workspace('other', 'Fabrikam', { githubOrgs: ['fabrikam-labs'] }),
+        workspace('home', 'Home', { fallback: true }),
+      ],
+      machines: [machine('Studio', [
+        project('a', 'a', 'danareyes/a'), project('b', 'b', 'danareyes/b'), project('fw', 'website', 'fabrikam-labs/website'), project('cw', 'website', 'contoso/website'),
+      ], [
+        thread('a', 'Launch: Security', { made: 20 }), thread('b', 'Acme: Launch website', { made: 20 }),
+        thread('fw', 'Fabrikam: Website', { made: 20 }), thread('cw', 'Fix the footer', { made: 20 }),
+      ])],
+      board: [row('linear:linearTeams', 'Launch', null, [['LA-1', 'Security: audit']], 'launch')],
+    });
+    expect(list(given)).toEqual({ 'Acme: Launch': ['Security', 'Website'], Fabrikam: ['Website'], Home: ['Contoso website'] });
+  });
 });
 
 describe('repositories', () => {

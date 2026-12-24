@@ -283,6 +283,53 @@ describe('the list', () => {
     expect(all).toEqual(expect.arrayContaining(['Menu', 'Rota', 'Stock', 'Budget']));
   });
 
+  it('cuts the group name off a stored name at the next look, keeps one the person gave, lets two groups share a name, and keeps Website 2', async () => {
+    const workspaces = [
+      { ...STARTING_WORKSPACES[0], id: 'launch', label: 'Acme: Launch', threadTitlePatterns: ['^launch:'] },
+      { ...STARTING_WORKSPACES[0], id: 'other', label: 'Fabrikam', githubOrgs: ['fabrikam-labs'] },
+      { ...STARTING_WORKSPACES[0], id: 'third', label: 'Contoso', githubOrgs: ['contoso'] },
+    ];
+    const given = {
+      workspaces, ownWorkspaces: true,
+      machines: [machine('Studio', [project('a', 'a', 'danareyes/a'), project('b', 'b', 'fabrikam-labs/website'), project('c', 'c', 'contoso/website')], [
+        thread('a', 'Launch: Security', { made: 20 }), thread('b', 'Fabrikam: Website', { made: 20 }), thread('c', 'Contoso: Website', { made: 20 }),
+      ])],
+    };
+    const from = source(given);
+    const first = start(from, { config: { workspaces } });
+    await look(first);
+    expect(names(first)).toEqual({ 'Acme: Launch': ['Security'], Fabrikam: ['Website'], Contoso: ['Website'] });
+    // Pretend an earlier version had stored the long name with the group in front, kept across an automatic look.
+    const { list: raw } = store.db.prepare('SELECT list FROM work_list').get() as { list: string };
+    const stored = JSON.parse(raw);
+    stored.workstreams = stored.workstreams.map((one: { name: string; threads: string[]; places: unknown[] }) =>
+      (one.name === 'Security' ? { ...one, name: 'Acme: Launch security', given: { own: { threads: one.threads, places: one.places } } } : one));
+    store.db.prepare('UPDATE work_list SET list = ?').run(JSON.stringify(stored));
+    first.stop();
+    freeze();
+    const again = start(from, { config: { workspaces } });
+    again.start();
+    await pass(1_100);
+    expect(names(again)).toEqual({ 'Acme: Launch': ['Security'], Fabrikam: ['Website'], Contoso: ['Website'] });
+    // A second Website arriving in a group that already has one becomes Website 2 and stays Website 2 on later automatic looks.
+    const [studioMac] = given.machines;
+    const fabSite = again.answer().workstreams.find(({ groupId, name }) => groupId === 'other' && name === 'Website')!;
+    again.change(fabSite.id, { groupId: 'launch' });
+    from.now({ machines: [{ ...studioMac, projects: [...studioMac.projects, project('d', 'd', 'danareyes/d')], threads: [...studioMac.threads, thread('d', 'Launch: Website', { made: 2 })] }] });
+    again.noticed();
+    await pass(60_000);
+    expect(names(again)['Acme: Launch']).toEqual(['Security', 'Website', 'Website 2']);
+    from.now({ machines: [{ ...studioMac, projects: [...studioMac.projects, project('d', 'd', 'danareyes/d')], threads: [...studioMac.threads, thread('d', 'Launch: Website', { made: 2 }), thread('a', 'Launch: Check', { made: 1 })] }] });
+    again.noticed();
+    await pass(60_000);
+    expect(names(again)['Acme: Launch']).toEqual(['Check', 'Security', 'Website', 'Website 2']);
+    vi.useRealTimers();
+    // A name that the person gave themself stays as they wrote it.
+    again.change(called(again, 'Security').id, { name: 'Acme: Launch security' });
+    await look(again);
+    expect(names(again)['Acme: Launch']).toContain('Acme: Launch security');
+  });
+
   it('says so in words when something goes wrong, and keeps the list', async () => {
     const life = busy();
     let isBroken = false;

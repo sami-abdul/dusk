@@ -218,6 +218,25 @@ describe('a second look', () => {
     expect(list.Retail).toEqual(BY_RULES.Contoso);
   });
 
+  it('puts new work of a client into the group where the last answer kept the rest of it', async () => {
+    const base = facts({
+      machines: [machine('Studio', [project('a', 'app', 'fl-care/app'), project('b', 'wiki', 'fl-care/wiki'), project('s', 'shop', 'contoso/shop')], [
+        thread('a', 'Fabrikam: Booking', { made: 20 }), thread('b', 'Fabrikam: Wiki', { made: 20 }), thread('s', 'Lamps', { made: 20, pinned: true }),
+      ])],
+    });
+    const { result } = await askPlan(base, (ids) => but(ids, ['Booking', 'Wiki'].map((name) => ({ name, group: 'N1', has: [ids.row(name)] })), [{ id: 'N1', name: 'Clinics' }]));
+    const [studioMac] = base.machines;
+    const grown = { ...base, machines: [{ ...studioMac, projects: [...studioMac.projects, project('c', 'alerts', 'fl-care/alerts')], threads: [...studioMac.threads, thread('c', 'Fabrikam: Alerts', { made: 2 })] }] };
+    const { list, work, rules } = await askPlan(grown, () => null, { last: result.last, ask: silent });
+    expect(list).toEqual({ Clinics: ['Alerts', 'Booking', 'Wiki'], Personal: ['Lamps'] });
+    const laid = atOnce(layOver(grown, work, { sorted: rules, hidden: new Set() }, result.last!));
+    expect(laid.fresh.size).toBeGreaterThan(0);
+    // Nothing goes along into the group for the rest.
+    const inRest = await askPlan(base, (ids) => but(ids, ['Booking', 'Wiki'].map((name) => ({ name, group: ids.group('Personal'), has: [ids.row(name)] }))));
+    const afterRest = await askPlan(grown, () => null, { last: inRest.result.last, ask: silent });
+    expect(afterRest.list).toEqual({ Fabrikam: ['Alerts'], Personal: ['Booking', 'Lamps', 'Wiki'] });
+  });
+
   it.each([['with two clients', busy], ['with a settings file', studio]] as const)('gives the same list again when nobody answers, %s', async (_whose, make) => {
     const given = make();
     for (let seed = 1; seed <= 12; seed++) {

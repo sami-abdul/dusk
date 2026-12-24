@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { withoutGroup } from './groups.js';
 import { areAlike, branchStart, isFolder, isHead, isName, isPeriod, nameKey, partsOf, saysTime, shown, slugWords, spell, withoutMoment, withoutVerb } from './names.js';
 
 describe('names of work', () => {
@@ -89,5 +90,26 @@ describe('names of work', () => {
       expect(withoutMoment(title)).toBe('morning check');
     }
     expect(['Patient app 2', 'Move to Python 3.12'].map(saysTime)).toEqual([false, false]);
+  });
+
+  it.each([
+    ['Acme: Launch security', 'Acme: Launch', 'Security'],
+    ['Launch: Security', 'Acme: Launch', 'Security'],
+    ['Acme - Launch - Security', 'Acme: Launch', 'Security'],
+    ['Acme / Security', 'Acme', 'Security'],
+    ['Acme security', 'Acme', 'Security'],
+    ['Acme Labs: Security', 'Acme', 'Security'],
+    ['Acme: Security', 'Acme Labs', 'Security'],
+    ["Acme's website", 'Acme', 'Website'],
+    ['Acme: Website 2', 'Acme', 'Website 2'],
+    ['Website 2', 'Acme', 'Website 2'],
+    ['Acme 2', 'Acme', 'Acme 2'],
+    ['Acme 2: Website', 'Acme', 'Acme 2: Website'],
+    ['Acme and Globex', 'Acme', 'Acme and Globex'],
+    ['Acme', 'Acme', 'Acme'],
+    ['Personal taxes', 'Personal', 'Personal taxes'],
+    ['Work: Billing', 'Work', 'Work: Billing'],
+  ])('cuts the group "%s" in "%s" to "%s"', (name, group, expected) => {
+    expect(withoutGroup(name, group)).toBe(expected);
   });
 });

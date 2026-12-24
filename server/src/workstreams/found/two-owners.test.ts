@@ -64,15 +64,22 @@ describe('the question about two clients who call their things alike', () => {
   });
 
   it('names no account of a hidden group behind a project, also when a repository of it stands in no entry', () => {
-    const given = (isMore = false) => facts({
+    const given = (isMore = false, group?: string) => facts({
       machines: [machine('Studio', [project('s', 'shop-web', 'ctso-labs/shop-web'), project('home', 'home', 'danareyes/home'), project('tools', 'tools', 'ctso-labs/tools')], [
-        thread('s', 'Contoso: Newsletter', { made: 20 }), thread('s', 'Contoso: Shop', { made: 20 }), thread('home', 'Rota', { made: 20, issues: ['KI-4'] }),
+        thread('s', 'Contoso: Newsletter', { made: 20 }), thread('s', 'Contoso: Shop', { made: 20 }), thread('home', 'Rota', { made: 20, group, issues: ['KI-4'] }),
         ...['a', 'b', 'c'].map((letter, i) => thread('s', `Step ${letter}`, { by: 'agent', pulls: [['ctso-labs/shop-web', i + 1, `KI-${i + 1} Swap`]] })), ...(isMore ? [thread('tools', 'Look at the logs', { by: 'agent', moved: 1 })] : []),
       ])],
       board: [row('linear:linearProjects', 'Rota', null, many(4, (letter, i) => [`KI-${i + 1}`, `Swap shift ${letter}`]))],
     });
-    expect(ask(given()).data).toMatch(/Rota \(Linear, ctso-labs\)/);
-    for (const isMore of [false, true]) expect(ask(given(isMore), { hidden: new Set(['found:contoso']) }).data).toMatch(/Rota \(Linear\)/);
+    // Without a group of its own, what surely belongs to the hidden client goes along into their hidden group.
+    expect(ask(given(), { hidden: new Set(['found:contoso']) }).data).not.toMatch(/Rota|ctso-labs/i);
+    // Filed elsewhere it stays in the list, without naming the hidden client's account.
+    expect(ask(given(false, 'Kitchen')).data).toMatch(/Rota \(Linear, ctso-labs\)/);
+    for (const isMore of [false, true]) {
+      const asked = ask(given(isMore, 'Kitchen'), { hidden: new Set(['found:contoso']) }).data;
+      expect(asked).toMatch(/Rota \(Linear\)/);
+      expect(asked).not.toMatch(/ctso-labs/i);
+    }
   });
 
   it('says the team of a project that no repository speaks for', () => {
@@ -146,7 +153,7 @@ describe('the question about two clients who call their things alike', () => {
 describe('where a thread works for two owners', () => {
   const life = tying(clients());
   const LOCKS = ['boiler-shop/agents', 'fabrikam-labs/api', 'plane: API'];
-  const joining = (more: (ids: Ids) => string[] = () => []) => askPlan(life, (ids) => but(ids, [{ name: 'Door locks', group: ids.group('Fabrikam labs'), has: [ids.row('API'), ids.place('boiler-shop/agents'), ...more(ids)] }]));
+  const joining = (more: (ids: Ids) => string[] = () => []) => askPlan(life, (ids) => but(ids, [{ name: 'Door locks', group: ids.group('Fabrikam'), has: [ids.row('API'), ids.place('boiler-shop/agents'), ...more(ids)] }]));
   const locks = (got: Got) => rowsOf(got).find(({ name }) => name === 'Door locks')?.has;
 
   it('an answer makes one of both, and that stays when the pull request is merged', async () => {
@@ -182,7 +189,7 @@ describe('where a thread works for two owners', () => {
     isApart(await joining(more));
     const { result: { last }, ...got } = await joining();
     for (const open of [true, false]) {
-      const again = await askPlan(tying(clients(), open), (ids) => but(ids, [{ name: 'Door locks', group: ids.group('Fabrikam labs'), has: [ids.row('Door locks'), ...more(ids)] }]), { last });
+      const again = await askPlan(tying(clients(), open), (ids) => but(ids, [{ name: 'Door locks', group: ids.group('Fabrikam'), has: [ids.row('Door locks'), ...more(ids)] }]), { last });
       expect(rowsOf(again).map(({ has }) => has).sort()).toEqual(rowsOf(got).map(({ has }) => has).sort());
     }
   });
@@ -202,7 +209,7 @@ describe('where a thread works for two owners', () => {
     const { machines: [one], ...rest } = tying(clients(), false);
     const more = { ...rest, machines: [{ ...one, projects: [...one.projects, project('c-locks', 'door-locks', 'contoso/door-locks')], threads: [...one.threads, thread('c-locks', 'Contoso: Door locks', { made: 1 }), thread('c-locks', 'Contoso: Keys', { made: 1 })] }] };
     expect(locks(await askPlan(more, () => null, { last, ask: silent }))).toEqual(LOCKS);
-    const got = await askPlan(more, (ids) => but(ids, [{ name: 'Door locks', group: ids.group('Fabrikam labs'), has: [ids.row('Door locks'), ids.thread('Contoso: Door locks')] }]), { last });
+    const got = await askPlan(more, (ids) => but(ids, [{ name: 'Door locks', group: ids.group('Fabrikam'), has: [ids.row('Door locks'), ids.thread('Contoso: Door locks')] }]), { last });
     expect(withThis(got, 'plane: API')).toEqual([LOCKS]);
   });
 
