@@ -3,7 +3,7 @@ import type { Store } from '../db.js';
 import { extractDecisionProgress } from '../services/decisions.js';
 import { closedByThread, linkedSource } from '../t3-host/linked-source.js';
 import type { InboxCard } from '../types.js';
-import { answerQuestion, checked, itemsOf, ownWords, safeWords, type AnswerQuestion, type AnswerReading, type AskItem } from './question.js';
+import { answerQuestion, beginning, checked, itemsOf, ownWords, safeWords, type AnswerQuestion, type AnswerReading, type AskItem } from './question.js';
 import { AnswerReadings, type Reading, type Verdict } from './readings.js';
 
 /** What a person wrote to the agent, as T3 holds it. `text` as T3 shows it, with the line above it that is none of theirs. */
@@ -79,6 +79,10 @@ const OLDEST_MS = 12 * 3_600_000;
 const SINCE_KEY = 'answers_read_since';
 /** How much of the person's words a card keeps. */
 const KEPT_WORDS = 500;
+/** How much of an earlier message is of use for a later one. */
+const REMEMBERED = 2_000;
+/** How many messages to one agent are read in an hour. The others leave room for all other threads. */
+const MOST_IN_HOUR = 30;
 /** How soon a reading looks again whether the answer on its way has arrived. */
 const BUSY_MS = 50;
 
@@ -102,8 +106,11 @@ interface Going {
   isUndone: boolean;
   /** Written after other words had closed the card already. Only a question back opens it again. */
   isMore: boolean;
-  /** What the word rules do with it, for words that Dusk sends. Null for words from T3: there the reader of T3 has its own. */
-  byRule: WordRule & { done: boolean } | null;
+  /**
+   * What the word rules do with it, for words that Dusk sends. Null for words from T3: there the reader of T3 has its own.
+   * `waits`: they were held back while several items were open.
+   */
+  byRule: WordRule & { done: boolean; waits: boolean } | null;
   stop: AbortController;
   timers: NodeJS.Timeout[];
   ended: { items: Record<string, Verdict>; asksBack: boolean } | 'none' | null;
@@ -112,8 +119,16 @@ interface Going {
 /** What a card takes from a message that was read. */
 type Said = Pick<Going, 'messageId' | 'text' | 'writtenAt' | 'byRule'>;
 
-const nameOf = (threadId: string, messageId: string, askMessageId: string) => [threadId, messageId, askMessageId].join('\n');
+const nameOf = (...ids: string[]) => ids.join('\n');
 const hashOf = (text: string) => sha1Hex(ownWords(text).replace(/\s+/g, ' ')).slice(0, 16);
+/** The person's words as a card keeps them. */
+const keptWords = (text: string) => safeWords(beginning(ownWords(text), REMEMBERED)).slice(0, KEPT_WORDS);
+
+/** What was read of a message whose whole text is not at hand any more. */
+const quotesOf = (items: Reading['items']) => [...new Set(Object.values(items).map((verdict) => verdict.words).filter(Boolean))].join(' ');
+
+/** The words that closed a card, while nothing else has moved it since. */
+export const closedByWords = ({ metadata }: Pick<InboxCard, 'metadata'>) => metadata.closedByWords as ClosedByWords | undefined;
 
 /**
  * Reads what a person writes to an agent that waits for them, and folds in Dusk what their words settle. The picked plan
@@ -124,10 +139,16 @@ export class AnswerReader {
   private readonly going = new Set<Going>();
   /** What no plan could read. It is not asked again, and the word rules decide. */
   private readonly leftToRules = new Set<string>();
+  /** Asks that a reader of T3 found together with an answer, and since when they wait for their card. */
+  private readonly unfiled = new Map<string, number>();
+  /** When a plan was asked about each thread in the last hour. */
+  private readonly askedAt = new Map<string, number[]>();
   /** Whether a plan could be asked when that was last looked up, and until when that holds. */
   private asked = { can: false, until: 0 };
   /** The last words to each agent since the start, oldest first: a second message often goes on from the first. */
   private readonly lastWords = new Map<string, { id: string | null; text: string }[]>();
+  /** Threads with something new, until `changed` has heard of them. */
+  private readonly news = new Set<string>();
   private readonly readings: AnswerReadings;
   private readonly from: number;
   private readonly waitMs: number;
@@ -143,6 +164,19 @@ export class AnswerReader {
 
   close() {
     for (const one of this.going) this.end(one);
+    this.news.clear();
+  }
+
+  /** Says that something is new in a thread, once what runs now is over: a reader of T3 may be in the middle of it. */
+  private tell(threadId: string) {
+    if (!this.news.size) {
+      setImmediate(() => {
+        const threads = [...this.news];
+        this.news.clear();
+        for (const one of threads) this.deps.changed(one);
+      });
+    }
+    this.news.add(threadId);
   }
 
   /**
@@ -156,12 +190,14 @@ export class AnswerReader {
     return this.asked.can;
   }
 
-  /** Since when a plan reads words for this card, while the word rules wait for it. */
-  readingOf(card: Pick<InboxCard, 'status' | 'threadId' | 'askMessageId'>): { since: string } | undefined {
-    if (card.status !== 'open' || !card.askMessageId) return undefined;
-    const since = [...this.going].filter((one) => !one.isLate && !one.isUndone && one.threadId === card.threadId && one.asks.has(card.askMessageId!))
+  /** Since when a plan reads words for this card, or is about to, while the word rules wait for it. */
+  readingOf({ status, threadId, askMessageId }: Pick<InboxCard, 'status' | 'threadId' | 'askMessageId'>): { since: string } | undefined {
+    if (status !== 'open' || !threadId || !askMessageId) return undefined;
+    const since = [...this.going].filter((one) => !one.isLate && !one.isUndone && one.threadId === threadId && one.asks.has(askMessageId))
       .map((one) => one.since).sort()[0];
-    return since ? { since } : undefined;
+    if (since) return { since };
+    const unfiled = this.unfiled.get(nameOf(threadId, askMessageId));
+    return unfiled !== undefined && Date.now() - unfiled < this.waitMs ? { since: new Date(unfiled).toISOString() } : undefined;
   }
 
   // ---- Words that Dusk sends ----
@@ -181,6 +217,7 @@ export class AnswerReader {
     const one = this.start(card, { messageId: null, text, at: new Date().toISOString() }, rule);
     if (!one) return null;
     const keepsOpen = this.openCount(card) > 1;
+    one.byRule!.waits = keepsOpen;
     return {
       keepsOpen,
       sent: (messageId, at) => {
@@ -239,10 +276,10 @@ export class AnswerReader {
     this.readings.mark(threadId, messageId, 'gone');
     let changed = false;
     for (const { askMessageId } of read) {
-      const card = this.deps.store.getCardByAsk(threadId, askMessageId);
-      if (card?.askMessageId === askMessageId) changed = this.withdraw(card, messageId, true) || changed;
+      const card = this.cardOf(threadId, askMessageId);
+      if (card) changed = this.withdraw(card, messageId, true) || changed;
     }
-    if (changed) this.deps.changed(threadId);
+    if (changed) this.tell(threadId);
   }
 
   /**
@@ -252,7 +289,7 @@ export class AnswerReader {
   takenBack({ id, threadId, askMessageId, metadata }: InboxCard): void {
     if (!threadId || !askMessageId) return;
     for (const one of this.going) if (one.threadId === threadId && one.asks.has(askMessageId)) one.isUndone = true;
-    const said = (metadata.closedByWords as ClosedByWords | undefined)?.said;
+    const said = closedByWords({ metadata })?.said;
     if (!said) return;
     this.readings.mark(threadId, said, 'undone');
     const card = this.deps.store.getCardById(id);
@@ -346,14 +383,14 @@ export class AnswerReader {
   /** The words of a message as its card keeps them: all that was read of it, or what was pressed. */
   private shown({ threadId, messageId, items }: Reading): string {
     const whole = this.lastWords.get(threadId)?.find((one) => one.id === messageId)?.text;
-    return (whole ? safeWords(ownWords(whole)) : [...new Set(Object.values(items).map((verdict) => verdict.words).filter(Boolean))].join(' ')).slice(0, KEPT_WORDS);
+    return whole ? keptWords(whole) : quotesOf(items).slice(0, KEPT_WORDS);
   }
 
   private remember(threadId: string, id: string, text: string) {
     const words = this.lastWords.get(threadId) ?? [];
     if (words.some((one) => one.id === id)) return;
     this.lastWords.delete(threadId);
-    this.lastWords.set(threadId, [...words, { id, text }].slice(-6));
+    this.lastWords.set(threadId, [...words, { id, text: beginning(ownWords(text), REMEMBERED) }].slice(-6));
     if (this.lastWords.size > 300) this.lastWords.delete(this.lastWords.keys().next().value!);
   }
 
@@ -375,56 +412,94 @@ export class AnswerReader {
       one.asks.set(askMessageId, ask);
       return waiting(one);
     }
-    if (this.leftToRules.has(nameOf(threadId, words.messageId, askMessageId) + wordsHash)) return 'rules';
+    const name = nameOf(threadId, words.messageId, askMessageId) + wordsHash;
+    if (this.leftToRules.has(name)) return 'rules';
     const at = Date.parse(words.at);
     if (!(at >= this.from) || Date.now() - at > OLDEST_MS) return 'rules';
+    const card = this.cardOf(threadId, askMessageId);
+    if (!card) return itemsOf(ask).length > 1 && this.waitsForCard(threadId, askMessageId) ? 'wait' : 'rules';
+    this.unfiled.delete(nameOf(threadId, askMessageId));
     // Nobody waits for it on a card that is off the list.
-    const card = this.deps.store.getCardByAsk(threadId, askMessageId);
-    if (card?.askMessageId === askMessageId && card.status !== 'open' && card.status !== 'snoozed') return 'rules';
+    if (card.status !== 'open' && card.status !== 'snoozed') return 'rules';
     const one = this.start(ask, words, null, known);
+    if (!one) this.leaveToRules(name);
     return one ? waiting(one) : 'rules';
+  }
+
+  private cardOf(threadId: string, askMessageId: string): InboxCard | null {
+    const card = this.deps.store.getCardByAsk(threadId, askMessageId);
+    return card?.askMessageId === askMessageId ? card : null;
+  }
+
+  /**
+   * The group of a card says whether a plan may read it. So an ask that was answered before it had one stays open until the
+   * next look at the thread, and until then nobody is told of it. An ask that gets no card is left to the rules.
+   */
+  private waitsForCard(threadId: string, askMessageId: string): boolean {
+    const name = nameOf(threadId, askMessageId);
+    const since = this.unfiled.get(name);
+    if (since !== undefined) return Date.now() - since < this.waitMs;
+    if (this.unfiled.size > 300) this.unfiled.delete(this.unfiled.keys().next().value!);
+    this.unfiled.set(name, Date.now());
+    this.tell(threadId);
+    return true;
+  }
+
+  private leaveToRules(name: string) {
+    if (this.leftToRules.size > 2_000) this.leftToRules.clear();
+    this.leftToRules.add(name);
+  }
+
+  private hasRoom(threadId: string): boolean {
+    const times = (this.askedAt.get(threadId) ?? []).filter((at) => Date.now() - at < 3_600_000);
+    if (times.length >= MOST_IN_HOUR) return false;
+    this.askedAt.delete(threadId);
+    this.askedAt.set(threadId, [...times, Date.now()]);
+    if (this.askedAt.size > 300) this.askedAt.delete(this.askedAt.keys().next().value!);
+    return true;
   }
 
   private start(ask: OpenAsk, { messageId, text, at }: { messageId: string | null; text: string; at: string },
     rule: WordRule | null, known: Reading['items'] = {}): Going | null {
     const threadId = ask.threadId!;
     const askMessageId = ask.askMessageId!;
-    const store = this.deps.store;
-    const card = () => {
-      const now = store.getCardByAsk(threadId, askMessageId);
-      return now?.askMessageId === askMessageId ? now : null;
-    };
-    const stored = card();
-    const progress = stored ? extractDecisionProgress(stored).items : {};
-    const open = itemsOf(ask).filter((item) => !progress[item.index] && !known[item.mark]);
-    // A second message to a card that words had closed is about what they settled.
-    const isMore = !open.length && rule !== null;
-    const items = isMore ? itemsOf(ask).filter((item) => progress[item.index]?.by === 'words') : open;
-    const before = (this.lastWords.get(threadId) ?? []).filter((one) => one.id !== messageId).map((one) => ownWords(one.text));
-    const question = answerQuestion(items, ask.body, before, ownWords(text));
-    if (!question) return null;
+    const card = this.cardOf(threadId, askMessageId);
+    if (!card) return null;
+    const { workspace, groupId = null } = card;
+    const progress = extractDecisionProgress(card).items;
+    // A second message to a card that words had closed is about what they settled, and never about what was pressed.
+    const isMore = rule !== null && card.status === 'done';
+    const items = itemsOf(ask).filter(({ index, mark }) => !known[mark] && (!progress[index] || (isMore && progress[index].by === 'words')));
+    const before = (this.lastWords.get(threadId) ?? []).filter((one) => one.id !== messageId).map((one) => one.text);
+    // Words that Dusk sends were written on this very card. In T3 they can be for what the agent asked last.
+    const later = rule ? [] : this.deps.store.asksAfter(card, at);
+    const question = answerQuestion(items, ask.body, before, ownWords(text), later);
+    if (!question || !this.hasRoom(threadId)) return null;
     const one: Going = {
       threadId, messageId, text, wordsHash: hashOf(text), writtenAt: at, since: new Date().toISOString(), asks: new Map([[askMessageId, ask]]),
       known, question, items, isLate: false, isUndone: false, isMore,
-      byRule: rule && { ...rule, done: false }, stop: new AbortController(), timers: [], ended: null,
+      byRule: rule && { ...rule, done: false, waits: false }, stop: new AbortController(), timers: [], ended: null,
     };
     this.going.add(one);
     const about: AboutReading = {
       key: `answer:${nameOf(threadId, messageId ?? one.since + text, askMessageId)}`,
-      workspace: stored?.workspace ?? ask.workspace, groupId: stored?.groupId ?? null,
-      // The person closed the card meanwhile, or pressed the last button on it.
+      workspace, groupId,
       stillWanted: () => {
-        const now = card();
-        return this.going.has(one) && !one.isUndone && (!now || now.status === 'open' || now.status === 'snoozed' || this.isClosedByRule(one, now));
+        const now = this.cardOf(threadId, askMessageId);
+        // A plan may read it where it was, and nobody knows that yet of where it is now.
+        if (!now || (now.groupId ?? null) !== groupId || now.workspace !== workspace || !this.going.has(one) || one.isUndone) return false;
+        if (now.status === 'open' || now.status === 'snoozed') return true;
+        // The person closed the card meanwhile, or pressed the last button on it.
+        return one.isMore ? closedByWords(now) !== undefined : this.isClosedByRule(one, now);
       },
     };
-    const later = (ms: number, then: () => void) => {
+    const after = (ms: number, then: () => void) => {
       const timer = setTimeout(then, ms);
       timer.unref();
       one.timers.push(timer);
     };
-    later(this.waitMs, () => this.late(one));
-    later(GIVE_UP_MS, () => one.stop.abort());
+    after(this.waitMs, () => this.late(one));
+    after(GIVE_UP_MS, () => one.stop.abort());
     void this.deps.read(question, one.stop.signal, about).catch(() => null).then((reading) => {
       if (!this.going.has(one)) return;
       const said = reading && checked(question, reading);
@@ -448,31 +523,39 @@ export class AnswerReader {
     if (one.isLate) return;
     one.isLate = true;
     this.useRule(one);
-    this.deps.changed(one.threadId);
+    this.tell(one.threadId);
   }
 
   private useRule(one: Going) {
-    if (!one.byRule || one.byRule.done || !one.byRule.closes || one.messageId === null || one.isUndone) return;
-    one.byRule.done = true;
-    one.byRule.close(one.messageId, one.writtenAt);
+    const { byRule, messageId } = one;
+    if (!byRule || byRule.done || !byRule.closes || messageId === null || one.isUndone) return;
+    byRule.done = true;
+    byRule.close(messageId, one.writtenAt);
+    // The person pressed send a while ago, so the card says which words close it now, and the page offers Undo.
+    for (const card of byRule.waits ? this.cardsOf(one) : []) {
+      if (card.status !== 'done' || card.resolvedAt !== one.writtenAt) continue;
+      const by: ClosedByWords = { at: new Date().toISOString(), words: keptWords(one.text), said: messageId };
+      this.deps.store.updateCardMetadata(card.id, { ...card.metadata, closedByWords: by });
+    }
+  }
+
+  /** The cards that show an ask of this message now. */
+  private cardsOf(one: Going): InboxCard[] {
+    return [...one.asks.keys()].map((askMessageId) => this.cardOf(one.threadId, askMessageId)).filter((card) => card !== null);
   }
 
   /** Writes down what a reading said, once T3 has the words too, and nothing else is on its way for the card. */
   private settleIfRead(one: Going) {
     if (one.ended === null || one.messageId === null || !this.going.has(one)) return;
     const { threadId, messageId, ended } = one;
-    const cards = [...one.asks.keys()].flatMap((askMessageId) => {
-      const card = this.deps.store.getCardByAsk(threadId, askMessageId);
-      return card?.askMessageId === askMessageId ? [card] : [];
-    });
+    const cards = this.cardsOf(one);
     if (cards.some((card) => this.deps.isBusy(card.id))) {
       one.timers.push(setTimeout(() => this.settleIfRead(one), BUSY_MS).unref());
       return;
     }
     this.end(one);
     if (ended === 'none') {
-      if (this.leftToRules.size > 2_000) this.leftToRules.clear();
-      for (const askMessageId of one.asks.keys()) this.leftToRules.add(nameOf(threadId, messageId, askMessageId) + one.wordsHash);
+      for (const askMessageId of one.asks.keys()) this.leaveToRules(nameOf(threadId, messageId, askMessageId) + one.wordsHash);
       one.isLate = true;
       this.useRule(one);
     } else {
@@ -484,7 +567,7 @@ export class AnswerReader {
       }
       if (state === 'read') for (const card of cards) (one.isMore ? this.reconsider(card, one, ended) : this.settle(card, one, ended.items));
     }
-    this.deps.changed(threadId);
+    this.tell(threadId);
   }
 
   // ---- What it does to the card ----
@@ -498,10 +581,9 @@ export class AnswerReader {
 
   /** The same for a message whose reading counts once more. */
   private settleAgain({ threadId, messageId, askMessageId, items, writtenAt }: Reading) {
-    const card = this.deps.store.getCardByAsk(threadId, askMessageId);
-    const text = this.lastWords.get(threadId)?.find((one) => one.id === messageId)?.text ??
-      [...new Set(Object.values(items).map((verdict) => verdict.words).filter(Boolean))].join(' ');
-    if (card?.askMessageId === askMessageId) this.settle(card, { messageId, text, writtenAt, byRule: null }, items);
+    const card = this.cardOf(threadId, askMessageId);
+    const text = this.lastWords.get(threadId)?.find((one) => one.id === messageId)?.text ?? quotesOf(items);
+    if (card) this.settle(card, { messageId, text, writtenAt, byRule: null }, items);
   }
 
   private settle(card: InboxCard, one: Said, said: Record<string, Verdict>) {
@@ -530,9 +612,11 @@ export class AnswerReader {
       delete progress.revisions[index];
     }
     const marks = new Set(open.map((item) => item.mark));
+    const said = closedByWords(card)?.said;
     const { closedByWords: _, ...metadata } = card.metadata;
     store.transaction(() => {
-      // What had settled them before counts no more.
+      // What had settled them before counts no more, also when the word rules had closed the card with it.
+      if (said) store.replyLeavesOpen(card.threadId!, said, card.askMessageId!);
       for (const reading of this.readings.ofAsk(card.threadId!, card.askMessageId!)) {
         const items = Object.entries(reading.items).map(([mark, verdict]) => [mark, marks.has(mark) ? { settled: 'no' as const, words: '' } : verdict]);
         this.readings.put({ ...reading, items: Object.fromEntries(items) });
@@ -549,14 +633,16 @@ export class AnswerReader {
     const { store } = this.deps;
     const messageId = one.messageId!;
     const progress = extractDecisionProgress(card);
+    // When they answered is when they wrote it, and what a press is held against. An item never goes back to an earlier answer.
     const newest = Math.max(0, ...settled.map((item) => Date.parse(progress.revisions[item.index] ?? '') || 0));
-    const at = new Date(Math.max(Date.now(), newest + 1)).toISOString();
+    const at = new Date(Math.max(Date.parse(one.writtenAt), newest + 1)).toISOString();
     for (const { index, number, mark, words } of card.items.length ? settled : []) {
       progress.items[index] = { choice: 'override', text: words, answeredAt: at, itemHash: mark, itemNumber: number, by: 'words', said: messageId };
       progress.revisions[index] = at;
       if (progress.legacyPending) progress.legacyPending = progress.legacyPending.filter((pending) => pending !== index);
     }
-    const words = safeWords(ownWords(one.text)).slice(0, KEPT_WORDS);
+    const words = keptWords(one.text);
+    const { closedByWords: _, ...metadata } = card.metadata;
     store.transaction(() => {
       // While something is open, T3's own list must not take this message for the whole answer.
       store.replyLeavesOpen(card.threadId!, messageId, then === 'close' ? null : card.askMessageId ?? null);
@@ -567,8 +653,8 @@ export class AnswerReader {
       }
       if (then === 'open') this.openAgain(card);
       store.updateCardMetadata(card.id, {
-        ...card.metadata, ...(card.items.length && settled.length ? { answeredDecisions: progress } : {}),
-        ...(then === 'close' ? { closedByWords: { at, words, said: messageId } satisfies ClosedByWords } : {}),
+        ...metadata, ...(card.items.length && settled.length ? { answeredDecisions: progress } : {}),
+        ...(then === 'close' ? { closedByWords: { at: new Date().toISOString(), words, said: messageId } satisfies ClosedByWords } : {}),
       });
       store.reconcileWorkstreamsFromOpenCards();
       if (then || settled.length) {
@@ -596,18 +682,18 @@ export class AnswerReader {
     const { store } = this.deps;
     const progress = extractDecisionProgress(card);
     const mine = Object.keys(progress.items).filter((index) => progress.items[index].by === 'words' && progress.items[index].said === messageId);
-    const closed = card.status === 'done' && (card.metadata.closedByWords as ClosedByWords | undefined)?.said === messageId;
+    const closed = card.status === 'done' && closedByWords(card)?.said === messageId;
     for (const index of mine) {
       delete progress.items[index];
       delete progress.revisions[index];
     }
-    const { closedByWords, ...metadata } = card.metadata;
+    const { closedByWords: by, ...metadata } = card.metadata;
     store.transaction(() => {
       store.replyLeavesOpen(card.threadId!, messageId, card.askMessageId ?? null);
       if (opens && closed) this.openAgain(card);
       if (mine.length || closed) {
         store.updateCardMetadata(card.id, {
-          ...metadata, ...(closed || !closedByWords ? {} : { closedByWords }), ...(mine.length ? { answeredDecisions: progress } : {}),
+          ...metadata, ...(closed || !by ? {} : { closedByWords: by }), ...(mine.length ? { answeredDecisions: progress } : {}),
         });
       }
       store.reconcileWorkstreamsFromOpenCards();

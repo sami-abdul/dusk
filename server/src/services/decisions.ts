@@ -42,13 +42,20 @@ export interface DecisionCompositionError {
   error: string;
 }
 
-export function staleDecisionError(itemNumber: number): DecisionCompositionError {
+/** `answer`: what the item has now. */
+export function staleDecisionError(itemNumber: number, answer?: StoredAnsweredDecision): DecisionCompositionError {
   return {
     ok: false,
     status: 409,
-    error: `Item ${itemNumber} was already answered or updated. Refresh to review the latest decision before sending.`,
+    error: answer?.by === 'words'
+      ? `You wrote “${answer.text.slice(0, 80)}” about item ${itemNumber} meanwhile. Look at it again before you send this.`
+      : `Item ${itemNumber} was already answered or updated. Refresh to review the latest decision before sending.`,
   };
 }
+
+/** Whether the person pressed after they wrote the words that a plan read as this answer. Their page may not have heard of it yet. */
+export const isPressedAfter = (answer: StoredAnsweredDecision | undefined, pressedAt: number | null): boolean =>
+  answer?.by === 'words' && pressedAt !== null && pressedAt > Date.parse(answer.answeredAt);
 
 export function extractDecisionProgress(
   card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>,
@@ -195,10 +202,12 @@ export function mergeDecisionProgress(
   };
 }
 
+/** `pressedAt`: when the person pressed, or null when nobody knows. */
 export function validateAndComposeDecisions(
   card: InboxCard,
   payload: DecisionRequestPayload,
-  uploadsDir: string
+  uploadsDir: string,
+  pressedAt: number | null = null
 ): DecisionCompositionResult | DecisionCompositionError {
   const note = (payload.note ?? '').trim();
   const rawAttachments = payload.attachments ?? [];
@@ -254,10 +263,9 @@ export function validateAndComposeDecisions(
     const item = card.items[d.index];
     const itemNum = item.itemNumber ?? d.index + 1;
     const revision = previous.revisions[d.index] ?? null;
-    // A press wins over what a plan read in the person's words, which the page may not have heard of yet.
-    if (revision !== (d.expectedPriorAnsweredAt ?? null) && previous.items[d.index]?.by !== 'words' &&
+    if (revision !== (d.expectedPriorAnsweredAt ?? null) && !isPressedAfter(previous.items[d.index], pressedAt) &&
         !(previous.legacyPending?.includes(d.index) && unversionedSelection(payload, d))) {
-      return staleDecisionError(itemNum);
+      return staleDecisionError(itemNum, previous.items[d.index]);
     }
     // An intentional change needs a fresh version even in the same clock tick.
     if (revision) {
