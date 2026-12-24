@@ -1,7 +1,10 @@
-import { act, Children, isValidElement, type ReactNode } from 'react';
+import { act, Children, isValidElement, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommandPalette } from '@/components/CommandPalette';
+import { clearDraft, EMPTY_FORM, forgetPendingStart, send, writeDraft } from '@/components/new-thread/starts';
+import { toast } from '@/components/liquid-glass/glass-toast';
+import { pr11Api } from '@/lib/pr11-api';
 import type { DashboardSnapshot } from '@/lib/types';
 
 const site = { id: 'p-site', title: 'Northwind site', workspace: 'work', defaultProvider: null, defaultModel: null };
@@ -10,6 +13,7 @@ const nothing = () => {};
 type Props = Record<string, unknown> & { children?: ReactNode; item?: { id: string; label: string; sublabel: string } };
 let root: Root;
 let tree: ReactNode;
+let setOpen: (open: boolean) => void;
 
 const inside = (node: ReactNode): Props[] =>
   Children.toArray(node).filter(isValidElement<Props>).flatMap(({ props }) => [props, ...inside(props.children)]);
@@ -19,15 +23,18 @@ const typeWords = (value: string) => act(async () => {
   (inside(tree).find((props) => props.role === 'combobox')!.onChange as (e: object) => void)({ target: { value } });
 });
 
-async function open(projects: DashboardSnapshot['projects'], threads: string[] = []) {
+async function open(projects: DashboardSnapshot['projects'], threads: string[] = [], machines: string[] = []) {
   const snapshot = {
     workspaces: [{ id: 'work', label: 'Work' }],
     workstreams: threads.map((title) => ({ id: title, title, workspace: 'work' })),
     projects, cards: [], comms: [], health: [], trackers: [], recentAudit: [],
+    t3: { state: machines.length ? 'offline' : 'missing', otherProfile: false, machines: machines.map((id) => ({ id })) },
   } as unknown as DashboardSnapshot;
   function Harness() {
+    const [open, change] = useState(true);
+    setOpen = change;
     tree = CommandPalette({
-      open: true, snapshot, onClose: nothing, onNavigate: nothing, onSelectCard: nothing, onSelectComms: nothing,
+      open, snapshot, onClose: nothing, onNavigate: nothing, onSelectCard: nothing, onSelectComms: nothing,
       onSyncNow: nothing, onOpenActivity: nothing, onNewWorkstream: nothing,
     });
     return null;
@@ -42,21 +49,49 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await act(async () => root.unmount());
+  for (const scope of ['all', 'work']) clearDraft(scope);
+  forgetPendingStart();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 describe('the command palette', () => {
-  it('offers a new thread only where Dusk knows a project', async () => {
+  it('offers a new thread where Dusk knows a project, or a machine of which the window says why none can start', async () => {
     await open([site, { ...site, id: 'p-app' }]);
     expect(shown().act_new_workstream.sublabel).toBe('In one of your 2 T3 projects');
-    await open([site]);
+    await open([site], [], ['env-studio']);
     expect(shown().act_new_workstream.sublabel).toBe('In your T3 project');
+    await open([], [], ['env-studio']);
+    expect(shown().act_new_workstream.sublabel).toBe('No project to start it in right now');
 
-    // As on a computer without T3's history reader, the only source of projects.
+    // As on a computer without T3.
     await open([]);
     expect(Object.keys(shown())).toEqual(['act_sync', 'act_history', 'act_settings']);
     await typeWords('new thread');
     expect(shown()).toEqual({});
+  });
+
+  it('leads back to a text and to a start that are not settled, also once no machine is left', async () => {
+    vi.spyOn(toast, 'warning').mockReturnValue('shown');
+    const form = { ...EMPTY_FORM, projectId: 'p-site', message: 'Build the winter sale page.' };
+    const line = async () => {
+      await act(async () => setOpen(false));
+      await act(async () => setOpen(true));
+      return shown().act_new_workstream?.sublabel;
+    };
+    await open([]);
+    expect(await line()).toBeUndefined();
+    writeDraft('all', form);
+    expect(await line()).toBe('Your text is still there');
+    clearDraft('all');
+    expect(await line()).toBeUndefined();
+
+    vi.spyOn(pr11Api, 'startThreadWithEffort').mockRejectedValue(new TypeError('Failed to fetch'));
+    await send({ id: 'ws-1', scope: 'work', form, inWorktree: false, project: 'Northwind site', machine: null, running: true }, nothing);
+    expect(await line()).toBe('It is not known whether the last one started');
+    // The window opens with that start, whatever could start now.
+    await open([site]);
+    expect(shown().act_new_workstream.sublabel).toBe('It is not known whether the last one started');
   });
 
   it.each([
