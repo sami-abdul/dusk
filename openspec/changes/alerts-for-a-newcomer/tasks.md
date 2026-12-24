@@ -23,5 +23,5 @@
 ## 5. Checks
 
 - [x] 5.1 Tests that fail without each repair
-- [ ] 5.2 Real browsers with Dusk itself on GitHub's machines: Chrome, Debian's Chromium, Edge, Brave, Firefox and Safari
+- [x] 5.2 Real browsers with Dusk itself on GitHub's machines: Chrome, Debian's Chromium, Edge, Brave, Firefox and Safari
 - [x] 5.3 Pictures of the last screen and of Settings, before and after, at three widths, light and dark
