@@ -264,7 +264,7 @@ export function App() {
   const authLockRef = useRef(false);
   const [authNonce, setAuthNonce] = useState(0);
   const [view, setView] = useState<ViewId>(() => viewFromLocation(window.location.search));
-  // Settings opens on Automation & Rules unless a link, such as a connector suggestion, names a section.
+  // Settings opens on its first tab unless a link, such as a connector suggestion, names a section.
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(() =>
     viewFromLocation(window.location.search) === 'settings' ? sectionFromLocation(window.location.search) ?? 'general' : 'general'
   );
