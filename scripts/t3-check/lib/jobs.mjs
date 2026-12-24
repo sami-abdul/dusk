@@ -23,9 +23,10 @@ export const setupOf = (job) => /^(.+?), /.exec(job)?.[1];
 
 /**
  * Every point once, with its state in each setup. One that several jobs tried counts as failed when one
- * of them failed. A job that left nothing, or broke off, is a failed point of its own.
+ * of them failed. A job that left nothing, or broke off, is a failed point of its own, unless the run
+ * was `stopped`.
  */
-export function lines(results) {
+export function lines(results, stopped = false) {
   const points = new Map();
   const add = (title, setup, state) => {
     if (!points.has(title)) points.set(title, {});
@@ -33,7 +34,7 @@ export function lines(results) {
   };
   for (const [name, { points: tried, finished }] of results) {
     for (const { title, state } of tried) add(title, setupOf(name), state);
-    if (!finished) add(`"${name}" ran to its end`, setupOf(name), 'failed');
+    if (!finished) add(`"${name}" ran to its end`, setupOf(name), stopped ? 'not reached' : 'failed');
   }
   return points;
 }

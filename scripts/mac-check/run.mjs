@@ -100,11 +100,11 @@ let round = 0;
 do {
   round += 1;
   last = await once(outcome?.unfinished ?? parts, round, last?.commit);
-  outcome = readResults(folder, parts);
+  outcome = readResults(folder, parts, { stopped: last.short });
   if (outcome.unfinished.length === 0 || !last.short) break;
   console.log(`GitHub had too few Macs. Without a result: ${outcome.unfinished.join(', ')}.${round < ROUNDS ? ' They start again.' : ''}`);
 } while (round < ROUNDS);
-const { failed, line } = outcome;
+const { failed, unfinished, line } = outcome;
 for (const { part, title, saw } of failed) console.log(`\nFAILED  ${part}: ${title}\n${saw.split('\n').map((text) => `        ${text}`).join('\n')}`);
 console.log(`\n${line}\nLogs and pictures: ${folder}`);
 // Each run answered for its own parts. Together they answer for all of them.
@@ -115,4 +115,4 @@ if (round > 1) {
     console.error('The commit did not get this answer as its status.');
   }
 }
-process.exit(failed.length > 0 ? 1 : 0);
+process.exit(failed.length + unfinished.length > 0 ? 1 : 0);

@@ -40,7 +40,8 @@ describe('the README the Mac check types', () => {
 
   it('names the commands the check looks for in a sentence', () => {
     const says = (page: typeof text, title: string) => page.all.find((section: { title: string }) => section.title === title).text;
-    expect(says(text, 'Install')).toMatch(/`tar -xzf ~\/Downloads\/[^`]+`/);
+    // Safari leaves a .tar of the .tar.gz that somebody sent, so the name has to fit both.
+    expect(text.unpackFile()).toBe('tar -xf ~/Downloads/dusk.tar* -C ~/dusk');
     expect(says(more, 'More about updates')).toMatch(/`sh scripts\/update\.sh ~[^`]+`/);
     expect(says(more, 'More about updates')).toMatch(/`git pull[^`]+`/);
   });
@@ -57,21 +58,22 @@ describe('the README the Mac check types', () => {
 describe('the answer of the Mac check', () => {
   const ok = { title: 'pnpm install', state: 'ok', saw: '' };
   /** The answer when each file holds what a Mac left: `{ '1/readme': { … } }`. */
-  const answer = (left: Record<string, unknown>, expected: string[], attempt?: string) => {
+  const answer = (left: Record<string, unknown>, expected: string[], more?: { attempt?: string; stopped?: boolean }) => {
     const results = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-'));
     for (const [part, result] of Object.entries(left)) {
       fs.mkdirSync(path.join(results, part), { recursive: true });
       fs.writeFileSync(path.join(results, part, 'result.json'), typeof result === 'string' ? result : JSON.stringify(result));
     }
-    const { line, failed, unfinished } = readResults(results, expected, attempt);
+    const { line, failed, unfinished, state } = readResults(results, expected, more);
     fs.rmSync(results, { recursive: true });
-    return { line, unfinished, failed: failed.map((point: { part: string; title: string }) => `${point.part}: ${point.title}`) };
+    return { line, state, unfinished, failed: failed.map((point: { part: string; title: string }) => `${point.part}: ${point.title}`) };
   };
 
   it('counts a part that left nothing as failed, and names every failed point', () => {
     const points = [{ title: 'pnpm build', state: 'failed', saw: 'no' }, { title: 'pnpm start', state: 'not reached', saw: '' }];
     expect(answer({ readme: { finished: true, points } }, ['readme', 'tests'])).toEqual({
       line: '2 of 3 points failed: readme, tests',
+      state: 'failure',
       failed: ['readme: pnpm build', 'tests: it left no result'],
       unfinished: ['tests'],
     });
@@ -80,6 +82,7 @@ describe('the answer of the Mac check', () => {
   it('counts a part that was cut off as failed, also when every point so far was ok', () => {
     expect(answer({ readme: { points: [ok] } }, ['readme'])).toEqual({
       line: '1 of 2 points failed: readme',
+      state: 'failure',
       failed: ['readme: it broke off after 1 points'],
       unfinished: ['readme'],
     });
@@ -94,12 +97,24 @@ describe('the answer of the Mac check', () => {
 
   it('takes the later round of a part that ran twice', () => {
     const left = { '1/readme': { points: [ok] }, '2/readme': { finished: true, points: [ok, ok] }, '1/tests': { finished: true, points: [ok] } };
-    expect(answer(left, ['readme', 'tests'])).toEqual({ line: 'All 3 points are ok: readme, tests', failed: [], unfinished: [] });
+    expect(answer(left, ['readme', 'tests'])).toEqual({ line: 'All 3 points are ok: readme, tests', state: 'success', failed: [], unfinished: [] });
+  });
+
+  it('has none yet for a run that was stopped, and a fault that was seen before stays one', () => {
+    const left = { readme: { finished: true, points: [ok, ok] }, tests: { points: [ok] } };
+    const parts = ['readme', 'tests', 'voice'];
+    expect(answer(left, parts, { stopped: true })).toEqual({
+      line: 'Stopped before its end, with 3 points ok and none failed. No answer for tests, voice', state: 'pending', failed: [], unfinished: ['tests', 'voice'],
+    });
+    expect(answer({ ...left, tests: { points: [ok, { ...ok, state: 'failed' }] } }, parts, { stopped: true })).toMatchObject({
+      line: 'Stopped before its end, with 3 points ok and 1 failed. No answer for tests, voice', state: 'failure', failed: ['tests: pnpm install'],
+    });
+    expect(answer({ readme: left.readme }, ['readme'], { stopped: true })).toMatchObject({ line: 'All 2 points are ok: readme', state: 'success' });
   });
 
   it('takes nothing an earlier attempt left when it is told which one counts', () => {
     const left = { readme: { finished: true, attempt: '1', points: [ok] }, tests: { finished: true, attempt: '2', points: [ok] } };
-    expect(answer(left, ['readme', 'tests'], '2')).toMatchObject({ failed: ['readme: it left no result'], unfinished: ['readme'] });
+    expect(answer(left, ['readme', 'tests'], { attempt: '2' })).toMatchObject({ failed: ['readme: it left no result'], unfinished: ['readme'] });
     expect(answer(left, ['readme', 'tests'])).toMatchObject({ failed: [] });
   });
 

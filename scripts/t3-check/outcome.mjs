@@ -12,13 +12,13 @@ import { JOBS, STATUS, lines, setups, verdict } from './lib/jobs.mjs';
 const { CHECKS, COMMIT, GITHUB_REPOSITORY, GITHUB_RUN_ATTEMPT, GITHUB_STEP_SUMMARY, GH_TOKEN, RUN_URL } = process.env;
 // Jobs that are started again leave the others' results as they are. But when a job was cancelled, what
 // an earlier attempt of the run left is no answer to this one.
-const outcome = readResults(process.argv[2], JOBS.map(({ name }) => name), CHECKS === 'cancelled' ? GITHUB_RUN_ATTEMPT : undefined);
-const { results } = outcome;
-outcome.line = verdict(results);
+const outcome = readResults(process.argv[2], JOBS.map(({ name }) => name), CHECKS === 'cancelled' ? { stopped: true, attempt: GITHUB_RUN_ATTEMPT } : {});
+const { results, open } = outcome;
+if (!open) outcome.line = verdict(results);
 const row = (cells) => `| ${cells.join(' | ')} |`;
 const table = [
   row([...setups, 'Point']), row([...setups, ''].map(() => '---')),
-  ...[...lines(results)].map(([title, states]) => row([...setups.map((setup) => mark[states[setup]] ?? ''), title])),
+  ...[...lines(results, open)].map(([title, states]) => row([...setups.map((setup) => mark[states[setup]] ?? ''), title])),
 ];
 for (const [name, result] of results) result.part = `${name}: ${result.part ?? 'nothing'}`;
 console.log(`${outcome.line}\n${table.join('\n')}`);

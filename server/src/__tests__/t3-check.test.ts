@@ -210,6 +210,8 @@ describe('a run at GitHub', () => {
     results.get(there[1])!.finished = false;
     expect([...lines(results).keys()]).toEqual([`"${here[0]}" ran to its end`, 'It connects', `"${there[1]}" ran to its end`]);
     expect(verdict(results)).toBe('2 of 3 points failed');
+    // Nobody saw them fail when the whole run was stopped.
+    expect(new Map(lines(results, true)).get(`"${here[0]}" ran to its end`)).toEqual({ [setups[0]]: 'not reached' });
   });
 
   it('is asked how it goes at no cost while nothing changes', () => {
