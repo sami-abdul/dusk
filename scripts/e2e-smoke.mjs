@@ -1092,6 +1092,13 @@ async function main() {
           check(await js(`[...document.querySelectorAll('[data-work-side="page"] *')].every((n) => n.scrollWidth <= n.clientWidth || !['auto', 'scroll'].includes(getComputedStyle(n).overflowX))`), 'and nothing in it scrolls sideways');
           await cdp.click('[aria-label="Back to all workstreams"]');
           await until(`!document.querySelector('[data-work-side="page"]')`, 'and closes again');
+          await cdp.setViewport({ width: 320, height: 400, scale: 2, mobile: true });
+          await sleep(350);
+          check(
+            await js(`(() => { const notes = [...document.querySelectorAll('[data-work-note]')]; return notes.length > 0 && notes.every((note) => note.clientHeight > note.querySelector('p').offsetHeight + 8); })()`),
+            'a notice above a list that is longer than the screen is as high as its words'
+          );
+          await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
         }
       }
       await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount - 3}`, 'phone queue');
