@@ -40,7 +40,7 @@ A button that the person presses SHALL count and SHALL go to the agent, whatever
 
 The item of the button SHALL stay open when the words beside it surely move it: when it goes on `Not now` or waits for the person to do something first, and when the card has only this item and the words say no more than "Move it to Tuesday". Any other words that move something SHALL be read for each item of the card, those with an answer too, and the card SHALL stay until they are read. When they move an item, it SHALL be open under its new day. When they move nothing on the card, the card SHALL close as the buttons said, with Undo.
 
-When nobody can read them, a card with one item SHALL close by its button, and a card with several SHALL stay open.
+When nobody can read them, a card with one item SHALL close by its button, and a card with several SHALL stay open. When Dusk stops while they are read, they SHALL be read after its next start, and the card SHALL stay until then.
 
 Of what the person types on an item itself, the first line SHALL be about that item. When only a later line moves something else, the item SHALL be answered, and the words SHALL be read as above.
 

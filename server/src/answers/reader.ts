@@ -175,6 +175,8 @@ interface Going {
   asks: Map<string, OpenAsk>;
   /** What the person pressed in the same message, by the marks of the items. */
   beside: { toRead: ReadonlySet<string>; pressed: ReadonlyMap<string, string | null>; mayMove: boolean } | null;
+  /** Once all of its card is answered, that is open for these words alone, and closes when they move nothing. */
+  isWaitedFor: boolean;
   numbered: Numbered | null;
   /** No plan gets it: its lines say all there is to say, or none can read the rest. */
   isPlain: boolean;
@@ -194,7 +196,7 @@ interface Going {
 }
 
 /** What a card takes from a message that was read. */
-type Said = Pick<Going, 'messageId' | 'text' | 'writtenAt' | 'sentAt'> & Partial<Pick<Going, 'beside'>>;
+type Said = Pick<Going, 'messageId' | 'text' | 'writtenAt' | 'sentAt'> & Partial<Pick<Going, 'beside' | 'isWaitedFor'>>;
 
 /** What the person wrote to an agent, or pressed on one of its cards. */
 interface Remembered {
@@ -904,6 +906,8 @@ export class AnswerReader {
         mayMove: beside.mayMove, toRead: new Set(items.filter(({ index }) => beside.toRead.includes(index)).map(({ mark }) => mark)),
         pressed: new Map(items.filter(({ index }) => index in beside.pressed).map(({ index, mark }) => [mark, beside.pressed[index]])),
       },
+      // Dusk can have stopped while a plan read them. What was pressed beside them is on the card then.
+      isWaitedFor: beside ? beside.mayMove : messageId !== null && this.readings.get(threadId, messageId, ask.askMessageId!)?.state === 'going',
       numbered, isPlain: false, isAsked: false, isLate: false, isUndone: false, byRule: rule && { ...rule, done: false, waits: false }, stop: new AbortController(), timers: [], ended: null,
     };
     const asked = mayAsk ? this.questionOf(one) : null;
@@ -935,7 +939,8 @@ export class AnswerReader {
   /**
    * What the plan is asked about a message: the items of the ask it was written to, as they stood then. What earlier words of the
    * person had settled goes along, since later ones can open it again. What a button answered goes along only where the words may
-   * move it. `nothing`: the person has gone on from all of it since. Null when it cannot be put to a plan.
+   * move it, which words by themselves can do too. `nothing`: the person has gone on from all of it since. Null when it cannot be put
+   * to a plan.
    */
   private questionOf(one: Going): { question: AnswerQuestion; items: AskedItem[]; card: InboxCard } | 'nothing' | null {
     const { threadId, messageId, text, writtenAt, ask, after, isForIt, byRule, beside } = one;
@@ -944,16 +949,17 @@ export class AnswerReader {
     const written = Date.parse(writtenAt);
     const isBefore = (at: string) => Date.parse(at) <= written;
     const closedWith = isClosedByWords(card) && closedAt(card) <= written ? closedByWords(card)!.words : null;
-    const { items: answers } = extractDecisionProgress(card);
-    const settled = new Map(itemsOf(card).map(({ index, mark }) => [mark, answers[index]]));
+    const { items: answers, revisions } = extractDecisionProgress(card);
+    const settled = new Map(itemsOf(card).map(({ index, mark }) => [mark, answers[index] && { ...answers[index], answeredAt: revisions[index] ?? answers[index].answeredAt }]));
+    const mayMove = beside ? beside.mayMove : movesAway(ownWords(text));
     const items = itemsOf(ask).flatMap((item): AskedItem[] => {
       const button = beside?.pressed.get(item.mark);
       if (button === null) return beside!.toRead.has(item.mark) ? [{ ...item, settledBy: null }] : [];
-      if (button !== undefined) return beside!.mayMove ? [{ ...item, settledBy: button, isPressed: true }] : [];
+      if (button !== undefined) return mayMove ? [{ ...item, settledBy: button, isPressed: true }] : [];
       const by = settled.get(item.mark);
       if (!by || !isBefore(by.answeredAt)) return [{ ...item, settledBy: closedWith }];
       if (by.by === 'words') return [{ ...item, settledBy: by.text }];
-      return beside?.mayMove || one.numbered?.items[item.mark]?.settled === 'moved' ? [{ ...item, settledBy: by.text, isPressed: true }] : [];
+      return mayMove || one.numbered?.items[item.mark]?.settled === 'moved' ? [{ ...item, settledBy: by.text, isPressed: true }] : [];
     });
     const isOver = this.overruled(card, writtenAt, messageId);
     if (items.every(({ mark }) => isOver(mark))) return 'nothing';
@@ -1111,7 +1117,7 @@ export class AnswerReader {
       }
     } else {
       // A plan can miss what the words move, and then the ask stays, as it does without a plan. Where a button has answered each item, it goes by the button.
-      const isAnswered = one.beside?.mayMove && this.cardsOf(one).every((card) => this.openCount(card) === 0);
+      const isAnswered = one.isWaitedFor && this.cardsOf(one).every((card) => this.openCount(card) === 0);
       const isMissed = movesAway(ownWords(one.text)) && !one.after && !isAnswered && Object.values(ended.items).every((verdict) => verdict.settled !== 'yes' && !isPutOffBy(verdict));
       if (isMissed) ended.items = Object.fromEntries(Object.entries(ended.items).map(([mark, verdict]) => [mark, asKept(one.text, verdict)]));
       // The same words can have been read for another ask that has these items.
@@ -1196,11 +1202,12 @@ export class AnswerReader {
   private settle(card: InboxCard, one: Said, said: Reading['items']) {
     if (card.metadata.t3RuntimeRequest) return;
     const isByRule = this.isClosedBy(one.messageId!, card);
-    const { items } = extractDecisionProgress(card);
+    const { items, revisions } = extractDecisionProgress(card);
     const all = itemsOf(card);
     // Who gives an item that they had settled another day, takes the answer back, also one that they pressed in the same message.
-    const isNewer = (mark: string, at: string | undefined) => !at || Date.parse(at) < Date.parse(one.writtenAt) || (one.beside?.pressed.has(mark) ?? false);
-    const again = all.filter(({ index, mark }) => said[mark]?.settled === 'again' || (said[mark]?.settled === 'moved' && isNewer(mark, items[index]?.answeredAt)));
+    const isNewer = ({ index, mark }: AskItem) => !items[index] || one.beside?.pressed.has(mark) ||
+      Date.parse(items[index].answeredAt) < Date.parse(one.writtenAt) || revisions[index] === one.writtenAt;
+    const again = all.filter((item) => said[item.mark]?.settled === 'again' || (said[item.mark]?.settled === 'moved' && isNewer(item)));
     if (!isByRule && card.status !== 'open' && card.status !== 'snoozed') {
       if (!again.length || !isClosedByWords(card)) return;
       this.reopen(card, again, one.writtenAt);
@@ -1219,7 +1226,7 @@ export class AnswerReader {
     if (!isAll && stands) return;
     // Buttons answered all of it, and the card was open only until somebody had read whether the words beside them move something.
     const isAnswered = isAll && !open.length;
-    if (!settled.length && !back.length && !moved.length && (isAnswered ? isByRule || !one.beside?.mayMove : !isByRule)) return;
+    if (!settled.length && !back.length && !moved.length && (isAnswered ? isByRule || !one.isWaitedFor : !isByRule)) return;
     this.write(card, one, settled.map((item) => ({ ...item, words: said[item.mark].words })), back, moved.map((item) => ({ ...item, verdict: said[item.mark] })),
       isAll ? 'close' : isByRule ? 'open' : null);
   }

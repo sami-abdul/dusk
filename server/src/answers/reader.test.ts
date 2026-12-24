@@ -739,6 +739,45 @@ it('keeps an ask put off when this stops while a plan reads the words of its car
   expect(later.isPutOff(card)).toBe(false);
 });
 
+it('takes back what a button answered when words by themselves move it, and for nothing else', async () => {
+  const { answers, asked, says, file, now, folded, press } = reader();
+  const card = file('ask-1');
+  for (const number of [1, 2]) press(now(card), number, soonAfter(), `button ${number}`);
+  answers.look(card, [wrote('Move the first one to Tuesday after all.')]);
+  expect(asked[0].question.items.map(({ number, settledBy }) => [number, settledBy])).toEqual([[1, 'button 1'], [2, 'button 2'], [3, null]]);
+  says({}, { again: [2], moved: { 1: { words: 'Move the first one to Tuesday after all', day: TUESDAY } } });
+  await soon(() => expect(now(card).items.map(({ needed }) => needed?.day)).toEqual([TUESDAY, undefined, undefined]));
+  expect(folded(card)).toEqual(['button 2']);
+  // Any other words are not asked about it.
+  answers.look(card, [wrote('What does the second one cost?')]);
+  expect(asked[1].question.items.map(({ number }) => number)).toEqual([1, 3]);
+});
+
+it.each([
+  ['closes it when they move nothing', true, {}, ['done', '0 1 2', undefined, false]],
+  ['opens what they move', true, { moved: { 1: { words: 'Move the first one to Tuesday after all', day: TUESDAY } } }, ['open', '1 2', TUESDAY, false]],
+  ['says why it is open when no plan can read any more', false, {}, ['open', '0 1 2', undefined, true]],
+])('has words beside the last buttons of a card read once more when this stopped meanwhile, and %s', async (_name, canRead, says, expected) => {
+  const { answers, store, file, now, press } = reader();
+  const card = file('ask-1');
+  press(now(card), 1, soonAfter(), 'I did it.');
+  const words = wrote('2. Done.\n3. Done.\n\nMove the first one to Tuesday after all.', { isForIt: true });
+  const onTheirWay = answers.begin(now(card), words.text, words.at, { closes: false, close: () => {} }, { toRead: [], mayMove: true, pressed: { 1: 'I did it.', 2: 'I did it.' } });
+  for (const number of [2, 3]) press(now(card), number, words.at, 'I did it.');
+  onTheirWay.sent(words.messageId, soonAfter());
+  answers.close();
+
+  const reads = plan();
+  const later = new AnswerReader({ store, canRead: () => canRead, read: reads.readAnswer, isBusy: () => false, asksBack: isQuestion, answered: () => {}, changed: () => {} });
+  open.push(later);
+  expect(later.keptBy(now(card))).toEqual({ messageId: words.messageId, quote: 'Move the first one to Tuesday after all.' });
+  later.look(now(card), [words]);
+  if (canRead) reads.says({ 2: '2. Done.', 3: '3. Done.' }, says);
+  const answered = () => Object.keys((now(card).metadata.answeredDecisions as StoredAnsweredDecisionsState).items).join(' ');
+  await soon(() => expect([now(card).status, answered(), now(card).items[0].needed?.day, !!later.keptBy(now(card))]).toEqual(expected));
+  expect(reads.asked).toHaveLength(canRead ? 1 : 0);
+});
+
 it('keeps an ask put off when no plan can tell what was moved, or to which day, and says nothing for words that move nothing', () => {
   for (const [text, isPutOff] of [['Move it all to Tuesday next week.', true], ['1. Move to Tuesday next week.', true], ['Move the folder to the archive.', false], ['later', false]] as const) {
     const { answers, file } = reader({ canRead: () => false });
