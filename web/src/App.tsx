@@ -1122,25 +1122,27 @@ export function App() {
             ) : view !== 'health' && view !== 'settings' && areAllContextsHidden(snapshot) ? (
               <AllContextsHidden onOpenSettings={() => setView('settings')} />
             ) : view === 'inbox' ? (
-              <InboxView
-                snapshot={snapshot}
-                workspaceFilter={workspaceFilter}
-                selectedCardId={selectedCardId}
-                jumpRequest={jumpRequest}
-                onJumpHandled={() => setJumpRequest(null)}
-                paletteOpen={paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen}
-                onSelectCard={setSelectedCardId}
-                onSnapshot={setSnapshot}
-                onOpenHealth={() => setView('health')}
-                onOpenTidyingPlan={openTidyingPlan}
-                onBusyChange={setInboxBusy}
-                providerCatalog={providerCatalog}
-                onRefreshCatalog={refreshProviderCatalog}
-                connectorNudges={connectorNudges}
-                onOpenComms={handleJumpToComms}
-                onOpenConnectors={openConnectors}
-                onCover={setBarsCovered}
-              />
+              <ChunkErrorBoundary key="inbox" label="Inbox" resetKey={`${selectedCardId} ${jumpRequest?.nonce}`}>
+                <InboxView
+                  snapshot={snapshot}
+                  workspaceFilter={workspaceFilter}
+                  selectedCardId={selectedCardId}
+                  jumpRequest={jumpRequest}
+                  onJumpHandled={() => setJumpRequest(null)}
+                  paletteOpen={paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen}
+                  onSelectCard={setSelectedCardId}
+                  onSnapshot={setSnapshot}
+                  onOpenHealth={() => setView('health')}
+                  onOpenTidyingPlan={openTidyingPlan}
+                  onBusyChange={setInboxBusy}
+                  providerCatalog={providerCatalog}
+                  onRefreshCatalog={refreshProviderCatalog}
+                  connectorNudges={connectorNudges}
+                  onOpenComms={handleJumpToComms}
+                  onOpenConnectors={openConnectors}
+                  onCover={setBarsCovered}
+                />
+              </ChunkErrorBoundary>
             ) : view === 'workstreams' ? (
               <ChunkErrorBoundary key="workstreams" label="Workstreams">
                 <Suspense fallback={<ViewSkeleton view="workstreams" />}>

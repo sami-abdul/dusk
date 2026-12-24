@@ -313,4 +313,6 @@ export interface SetupMap {
   scannedAt: string | null;
   /** T3 is still being asked which machines it links to, so more may come. */
   looking: boolean;
+  /** Tailscale is on here, so a look through it can find more. */
+  tailscale: boolean;
 }

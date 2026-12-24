@@ -464,6 +464,8 @@ export interface DashboardSnapshot {
     model: string;
     warm?: boolean;
   };
+  /** The agents of this computer know lanes. Missing where they do not. */
+  lanes?: boolean;
 }
 
 // ---- Replies and decisions ----
@@ -504,7 +506,7 @@ export const LIVE_EVENT_NAMES = [
 
 // ---- Optional host integrations (GET /api/health) ----
 
-export const HOST_CAPABILITY_NAMES = ['quota', 'watch', 'vault', 'voice'] as const;
+export const HOST_CAPABILITY_NAMES = ['quota', 'watch', 'vault', 'voice', 'lanes'] as const;
 export type HostCapabilityName = (typeof HOST_CAPABILITY_NAMES)[number];
 
 /** Which optional tools this host has. Booleans only: the endpoint needs no sign-in. */

@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { buildThreads, threadToOpen } from '@/lib/comms-people';
+import { buildThreads, threadToOpen, type PeopleDirectory } from '@/lib/comms-people';
 import { aboutLine, factWords, fullMoment, momentWords, onChannel, plainLine, plannedWords, readWords, shortAge, shortName, sinceWords, standingOf, whenWords, type StandingContext } from '@/lib/comms-words';
 import type { CommsItem } from '@/lib/types';
-import { ago, chat, DAY, directoryOf, draft, HOUR, NOW } from './comms-builders';
+import { ago, chat, closedMeanwhile, DAY, directoryOf, draft, HOUR, NOW } from './comms-builders';
 
 /** The line above the messages of the only person in these conversations. */
-function lineFor(items: CommsItem[], context?: StandingContext, waitingSince?: string): string {
-  const { people, items: known } = directoryOf(items);
+function lineFor(items: CommsItem[] | PeopleDirectory, context?: StandingContext, waitingSince?: string): string {
+  const { people, items: known } = Array.isArray(items) ? directoryOf(items) : items;
   const person = waitingSince ? { ...people[0]!, waitingSince } : people[0]!;
   const { lead, detail } = standingOf(person, threadToOpen(buildThreads(person, known), 'all')!, NOW, context);
   return `${lead}. ${detail}`;
@@ -59,6 +59,17 @@ describe('whose turn it is, in one line', () => {
   it('names a draft that is left after the operator answered', () => {
     const left = [asked, draft({ id: 'answer', contact: 'Dana Reyes' })];
     expect(lineFor(left, { answeredAt: ago(1) })).toBe('Draft to check. You answered 1 minute ago. The draft below was not sent.');
+  });
+
+  it('asks about a draft that closed meanwhile, and names it when another one waits', () => {
+    const copied = draft({ id: 'copied', contact: 'Dana Reyes', threadId: 'thread-1', text: 'Hi Dana,\nThursday works for us, and we keep Friday free.' });
+    const newer = draft({ id: 'newer', contact: 'Dana Reyes', threadId: 'thread-1', minutesAgo: 1 });
+    expect(lineFor(closedMeanwhile(copied, []))).toBe('Draft closed. Say below whether you sent it.');
+    expect(lineFor(closedMeanwhile(copied, [newer]))).toBe('Draft closed. Say below whether you sent “Hi Dana, Thursday works for us, and we…”.');
+    expect(lineFor(closedMeanwhile(copied, [asked]))).toBe('Your turn. Dana wrote 3 hours ago. A draft closed. Say below whether you sent it.');
+    expect(lineFor(closedMeanwhile(copied, [asked]), { answeredAt: ago(1) })).toBe('Draft closed. You answered 1 minute ago. Say below whether you sent it.');
+    // As it last looked it asks nothing any more
+    expect(lineFor(closedMeanwhile(copied, []), { status: 'gone' })).toBe('Closed. This is how it last looked.');
   });
 
   it('says why a conversation needs no answer, for every reason the reader knows', () => {
