@@ -16,6 +16,7 @@
 - [x] 2.3 A test that fails when a tool in the catalog or a plan Dusk knows falls back to letters
 - [x] 2.4 Look at every logo large and at its real size, in light and dark
 - [x] 2.5 The plan and model list names each plan next to its logo, and says when one cannot serve
+- [x] 2.6 The same list says how much is left in each plan, and when a full one has room again
 
 ## 3. The yes before the scan
 

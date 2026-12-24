@@ -189,6 +189,8 @@ export interface MaintenanceModelCandidate {
     note: string | null;
     /** When a plan that is out of room has room again, as far as T3 or the kit says. */
     resetsAt?: string | null;
+    /** Some of its models have less room than `headroomPct`. Only the list where a person picks a plan says so. */
+    someLess?: boolean;
   };
   models: TidyingModel[];
   /** The lightest model, and its lightest thinking level. */

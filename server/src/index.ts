@@ -3691,6 +3691,12 @@ export async function createApp(opts?: {
     return { ok: true, providers, profile: providers[0]?.profile ?? t3ProfileOnDisk(config) };
   });
 
+  // How much is left in each plan now, for the list where a person picks one.
+  app.get('/api/providers/room', async (_req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    return { rooms: await maintenancePlanner.rooms() };
+  });
+
   app.post('/api/threads/start', async (req, reply) => {
     const emptyToUndefined = (v: unknown) =>
       typeof v === 'string' && v.trim() === '' ? undefined : v;
