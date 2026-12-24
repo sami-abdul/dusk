@@ -373,8 +373,9 @@ describe('The card of a linked machine', () => {
     expect(await ask('Why?')).toMatchObject({ status: 200, ok: true, keptOpen: true });
     t3.agent('Step 2 of what I was at.');
     await vi.waitFor(() => expect(cardOf(t3, inbox).buriedTurns).toBe(1), { timeout: 5000 });
-    // The second window quotes the ask by now, which the first one had no reason to do.
-    expect(await ask('Why?')).toMatchObject({ status: 200, ok: true, keptOpen: true });
+    // The second window quotes the ask by now, which the first one had no reason to do. It hears which message T3 has.
+    const [{ id: messageId }] = inbox.store.repliesLeavingAskOpen(THREAD);
+    expect(await ask('Why?')).toMatchObject({ status: 200, ok: true, keptOpen: true, messageId });
     expect(t3.answers()).toEqual(['Why?']);
     expect(await ask('And on a phone?')).toMatchObject({ status: 200, ok: true });
     expect(await ask('And on a phone?')).toMatchObject({ status: 200, ok: true });
@@ -393,6 +394,23 @@ describe('The card of a linked machine', () => {
     await inbox.online();
     expect(await decide()).toMatchObject({ status: 200, ok: true, allResolved: false });
     expect(t3.answers()).toHaveLength(1);
+  });
+
+  it.each<[string, 'reply' | 'decide', (words: string, card: InboxCard) => object]>([
+    ['words', 'reply', (message) => ({ message, markDone: false })],
+    ['a choice', 'decide', (overrideText, card) => ({ decisions: [{
+      index: 0, choice: 'override', overrideText, expectedAsk: card.items[0].ask,
+      expectedPriorAnsweredAt: extractValidAnsweredDecisions(card)[0]?.answeredAt,
+    }] })],
+  ])('has %s again that the person goes back to, also while everything before still waits for the agent', async (_what, route, body) => {
+    const { t3, inbox } = await studio({}, THREE);
+    t3.state.busy = true;
+    const say = (words: string) => send(inbox, cardOf(t3, inbox), route, { clientRequestId: randomUUID(), ...body(words, cardOf(t3, inbox)) });
+    for (const words of ['use blue', 'use red', 'use blue']) expect(await say(words)).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual(['blue', 'red', 'blue'].map((colour) => expect.stringContaining(colour)));
+    // A second window that says the same has the message that stands last.
+    expect(await say('use blue')).toMatchObject({ status: 200, messageId: inbox.store.repliesLeavingAskOpen(THREAD).at(-1)!.id });
+    expect(t3.answers()).toHaveLength(3);
   });
 
   it('has an answer of its own for the next ask, also when the same words still wait for the agent', async () => {

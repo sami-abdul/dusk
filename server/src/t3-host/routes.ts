@@ -896,7 +896,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         if (!adapter) throw unreachable(name);
         const sent = await adapter.dispatch({ environmentId, threadId, text, requestId: commandId, confirmed: true }, messageId, (live) => {
           const closed = closedBy(live);
-          if (!closed) return aggregate.sentAlready(source, live, alike);
+          if (!closed) return aggregate.sentAlready(source, messageId, live, alike);
           // What keeps the answer back is news for the card too, which the person looks at next.
           publish(environmentId, { type: 'projection', threadId, projection: live });
           return new HostError(whyClosed(closed, name), 409);

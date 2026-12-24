@@ -710,14 +710,19 @@ export class EnvironmentAggregator {
 
   /**
    * What T3 calls the message another window sent on this ask in one of these wordings, as long as the agent has
-   * written nothing to it. That one can wait behind a run that goes on, with news of that run below it. The same
-   * words on the next ask are an answer of their own.
+   * written nothing to it. That one can wait behind a run that goes on, with news of that run below it. Only the
+   * last thing said from here on this ask counts: after "Red", "Blue" is an answer of its own, whatever came
+   * before. `messageId` is what T3 calls the one that sets out now.
    */
-  sentAlready({ environmentId, threadId, askId }: LinkedSource, { messages, runs }: Projection, wordings: readonly string[]): string | null {
-    const ours = new Set(this.asides(environmentId, threadId).filter((aside) => aside.askId === askId).map(({ id }) => id));
-    const unread = runs.filter(({ id, status, startedAt = null }) => (active.has(status) || status === 'queued') &&
-      !messages.some((m) => m.role === 'assistant' && onRun(markOf(m), { id, startedAt })));
-    return messages.find((m) => ours.has(m.id) && wordings.includes(m.text) && unread.some((run) => run.userMessageId === m.id))?.id ?? null;
+  sentAlready({ environmentId, threadId, askId }: LinkedSource, messageId: string, { messages, runs }: Projection, wordings: readonly string[]): string | null {
+    // In the order they set out, and by T3's times where it shows both. One that it does not show may be on its way.
+    const last = this.asides(environmentId, threadId).filter((aside) => aside.askId === askId && aside.id !== messageId)
+      .reduce<Aside | null>((latest, next) => (latest?.at && next.at && latest.at > next.at ? latest : next), null);
+    const said = messages.find((m) => m.id === last?.id && wordings.includes(m.text));
+    const run = said && runs.find(({ userMessageId, status }) => userMessageId === said.id && (active.has(status) || status === 'queued'));
+    if (!run) return null;
+    const read = messages.some((m) => m.role === 'assistant' && onRun(markOf(m), { id: run.id, startedAt: run.startedAt ?? null }));
+    return read ? null : said.id;
   }
 
   /** Why the ask of a linked card takes no answer any more, as this inbox knows it, or null while it waits for one. */

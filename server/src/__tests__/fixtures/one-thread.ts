@@ -257,8 +257,8 @@ esac
   cleanup.push(close);
   const post = async (url: string, payload: object) => {
     const res = await app.inject({ method: 'POST', url, payload });
-    const { error, repeat, mayHaveArrived, ok, keptOpen, allResolved, askSuperseded, dispatchFailedBeforeDelivery, dispatchedMessage } = res.json();
-    return { status: res.statusCode, error, repeat, mayHaveArrived, ok, keptOpen, allResolved, askSuperseded, dispatchFailedBeforeDelivery, dispatchedMessage };
+    const { error, repeat, mayHaveArrived, ok, keptOpen, allResolved, askSuperseded, dispatchFailedBeforeDelivery, dispatchedMessage, messageId } = res.json();
+    return { status: res.statusCode, error, repeat, mayHaveArrived, ok, keptOpen, allResolved, askSuperseded, dispatchFailedBeforeDelivery, dispatchedMessage, messageId };
   };
   const online = () => vi.waitFor(async () => {
     await app.inject({ method: 'POST', url: '/api/environments/probe-all' });

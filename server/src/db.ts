@@ -1002,7 +1002,7 @@ export class Store {
   repliesLeavingAskOpen(threadId: string): { id: string; askId: string; writtenAt: string | null }[] {
     return this.db.prepare(
       `SELECT message_id AS id, open_ask AS askId, written_at AS writtenAt FROM dispatched_replies
-       WHERE thread_id = ? AND open_ask IS NOT NULL AND message_id IS NOT NULL`
+       WHERE thread_id = ? AND open_ask IS NOT NULL AND message_id IS NOT NULL ORDER BY rowid`
     ).all(threadId) as { id: string; askId: string; writtenAt: string | null }[];
   }
 

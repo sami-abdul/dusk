@@ -1653,12 +1653,12 @@ export async function createApp(opts?: {
    * Sends an answer to a card of a paired link, over that link alone and under our own ID, so T3 has it once
    * however often it goes out. `leavesOpen`: its ask still waits after it. `bare`: it approves or takes a default,
    * or its words do not say what they answer. `alike`: how another window may have worded it, which has an ID of its own.
-   * Returns when it first went out, or null once `reply` says why it did not.
+   * Returns when it first went out and what T3 calls it, or null once `reply` says why it did not.
    */
   async function sendOverLink(req: FastifyRequest, reply: FastifyReply, { card, source, attempt, ids, earlier, words, leavesOpen, bare, alike = [] }: {
     card: InboxCard; source: LinkedSource; attempt: Attempt; ids: ReplyIds;
     earlier: { sent: SentReply | null } | null; words: string; leavesOpen: boolean; bare: boolean; alike?: string[];
-  }): Promise<string | null> {
+  }): Promise<{ sentAt: string; messageId: string } | null> {
     const fail = (error: HostError) => {
       const dispatchFailedBeforeDelivery = !(error instanceof UnknownOutcome);
       reply.code(error.status).send({ error: error.message, dispatchFailedBeforeDelivery });
@@ -1672,8 +1672,9 @@ export async function createApp(opts?: {
     if (!record) return fail(new HostError(MAY_BE_THERE, 409));
     // Only the person's own look at the thread settles that the earlier try did not arrive.
     if (!earlier) unclearTries.delete(req);
+    let messageId: string;
     try {
-      const messageId = await environments.answer(source, words, ids, { bare, alike });
+      messageId = await environments.answer(source, words, ids, { bare, alike });
       // Another window sent the same words, and the record of that message says all there is to say.
       if (messageId !== ids.messageId) store.deleteDispatchedReply(record.id);
     } catch (error) {
@@ -1685,7 +1686,7 @@ export async function createApp(opts?: {
       return fail(error);
     }
     recordOutcome(key, 'confirmed');
-    return record.sentAt;
+    return { sentAt: record.sentAt, messageId };
   }
 
   /** Closes a card with what a person answered. Returns whether it still showed that ask. */
@@ -2524,16 +2525,16 @@ export async function createApp(opts?: {
         const keptOpen = leavesOpen(card, body);
         const answer = body.confirmSent ? { words: finalMessage, bare: finalMessage === unquotedMessage } : linkedAnswer(card, finalMessage);
         finalMessage = answer.words;
-        const sentAt = await sendOverLink(req, reply, { card, source, attempt, ids, earlier, ...answer, leavesOpen: keptOpen });
-        if (!sentAt) return reply;
-        const shown = keptOpen ? stillShows(store.getCardById(id), card) : finish(card, unquotedMessage, sentAt);
+        const sent = await sendOverLink(req, reply, { card, source, attempt, ids, earlier, ...answer, leavesOpen: keptOpen });
+        if (!sent) return reply;
+        const shown = keptOpen ? stillShows(store.getCardById(id), card) : finish(card, unquotedMessage, sent.sentAt);
         store.recordAudit({
           action: 't3_reply', targetType: 'card', targetId: id, summary: `Replied to ${card.threadTitle ?? card.threadId}`,
           detail: card.kind === 'auth_grant' ? null : finalMessage.slice(0, 240),
         });
         const snapshot = sync.emitSnapshot();
         sync.emitTimelineUpdated({ threadIds: [card.threadId], dbChanged: true, updatedAt: new Date().toISOString() });
-        return { ok: true, keptOpen, askSuperseded: !shown, dispatchedMessage: finalMessage, messageId: ids.messageId, snapshot };
+        return { ok: true, keptOpen, askSuperseded: !shown, dispatchedMessage: finalMessage, messageId: sent.messageId, snapshot };
       }
 
       const requestKey = clientRequestKey(body.clientRequestId, 'reply', id);
@@ -3081,13 +3082,12 @@ export async function createApp(opts?: {
       if (source && !arrived) {
         const { words, bare, alike } = linkedAnswer(card, composed.message, body.decisions.map(({ index }) => index));
         composed.message = words;
-        const wentOutAt = await sendOverLink(req, reply, {
+        const sent = await sendOverLink(req, reply, {
           card, source, attempt, ids, earlier, words, alike, leavesOpen: !composed.allResolved,
           bare: bare || body.decisions.some(({ choice }) => choice === 'approve' || choice === 'default'),
         });
-        if (!wentOutAt) return reply;
-        sentAt = wentOutAt;
-        messageId = ids.messageId;
+        if (!sent) return reply;
+        ({ sentAt, messageId } = sent);
       } else {
         if (earlier?.state !== 'recorded' && !reserveCardRequest(decideRequestKey, body.confirmNotDelivered, retry)) {
           return reply.code(409).send({ error: 'This decision was already dispatched. Check the thread before retrying.' });
@@ -3364,11 +3364,11 @@ export async function createApp(opts?: {
 
       if (source) {
         dispatchMsg = linkedAnswer(card, dispatchMsg).words;
-        const wentOutAt = await sendOverLink(req, reply, {
+        const sent = await sendOverLink(req, reply, {
           card, source, attempt, ids, earlier, words: dispatchMsg, leavesOpen: false, bare: true,
         });
-        if (!wentOutAt) return reply;
-        sentAt = wentOutAt;
+        if (!sent) return reply;
+        sentAt = sent.sentAt;
       } else if (card.threadId) {
         const defaultExclusion = await checkThreadExclusionStatus(config, card.threadId);
         if (defaultExclusion === 'unavailable') {

@@ -125,7 +125,7 @@ A card of a linked machine SHALL have the same reply box, messages and lines as 
 
 #### Scenario: The same question back in two windows
 - **WHEN** two windows send the same words for one ask of a linked machine, and the agent has written nothing to the first one yet, also when that one waits behind a run that goes on
-- **THEN** T3 has one message, and the same words sent later, or for the next ask, are another one
+- **THEN** T3 has one message, and the same words sent later, for the next ask, or after something else was said on this one, are another one
 
 #### Scenario: A draft confirmed in two windows
 - **WHEN** two windows confirm that the draft on a card of a linked machine was sent
