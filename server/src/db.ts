@@ -67,6 +67,9 @@ function nextCardVersion(previous: string, nowMs = Date.now()): string {
 const isBeforeReopening = (at: string, reopenedAt: string | null | undefined): boolean =>
   Boolean(reopenedAt) && !(Date.parse(at) > Date.parse(reopenedAt!));
 
+/** A card that opens, or that something else closes, is no longer closed by the person's words. */
+const NOT_BY_WORDS = "metadata_json = json_remove(metadata_json, '$.closedByWords')";
+
 /** The answers a card has, and beside them those its reader brings for items that nobody has touched on it. */
 function withOthers(kept: ReturnType<typeof extractDecisionProgress>, input: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>) {
   const brought = extractDecisionProgress(input);
@@ -1851,7 +1854,7 @@ export class Store {
     const resolvedAt = status === 'done' ? opts?.resolvedAt ?? now : status === 'hidden' ? now : null;
     this.db
       .prepare(
-        `UPDATE cards SET status = ?, resolved_at = ?, resolution_note = ?, snoozed_until = ?, updated_at = ? WHERE id = ?`
+        `UPDATE cards SET status = ?, resolved_at = ?, resolution_note = ?, snoozed_until = ?, updated_at = ?, ${NOT_BY_WORDS} WHERE id = ?`
       )
       .run(
         status,
@@ -1888,7 +1891,7 @@ export class Store {
         'SELECT id, status, snoozed_until, resolved_at, resolution_note, ask_message_id FROM cards WHERE id = ?'
       );
       const upd = this.db.prepare(
-        `UPDATE cards SET status = ?, resolved_at = ?, resolution_note = ?, snoozed_until = ?, updated_at = ? WHERE id = ?`
+        `UPDATE cards SET status = ?, resolved_at = ?, resolution_note = ?, snoozed_until = ?, updated_at = ?, ${NOT_BY_WORDS} WHERE id = ?`
       );
       for (const id of uniqueIds) {
         const existing = sel.get(id) as
@@ -1938,7 +1941,7 @@ export class Store {
       // so routine 30s background sync re-upserts do not break Undo while real status/decision changes are preserved.
       const updGuarded = this.db.prepare(
         `UPDATE cards
-         SET status = ?, snoozed_until = ?, resolved_at = ?, resolution_note = ?, updated_at = ?
+         SET status = ?, snoozed_until = ?, resolved_at = ?, resolution_note = ?, updated_at = ?, ${NOT_BY_WORDS}
          WHERE id = ?
            AND (? IS NULL OR status = ?)
            AND (? = 0 OR COALESCE(snoozed_until, '') = COALESCE(?, ''))

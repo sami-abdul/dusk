@@ -34,10 +34,13 @@ const cut = (text: string, most: number) => (text.length > most ? `${text.slice(
 /** The end of a text: an agent asks last. */
 const end = (text: string, most: number) => (text.length > most ? `…${text.slice(1 - most)}` : text);
 
-/** The line Dusk puts above an answer by itself. It names the first item, whichever one is meant. */
-const OWN_LINE = /^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?[^\n\]]+\](?:\r?\n)+/i;
-/** What the person wrote, without the line above it that is none of theirs. */
-export const ownWords = (text: string) => text.replace(OWN_LINE, '').trim();
+/**
+ * What stands around the person's words and is none of theirs: a lane, the line that names the ask, which may not be the one
+ * they mean, and the files that go with them.
+ */
+const ABOVE = /^(?:(?:min|max)\s+lane\s+(?=\[Re:))?(?:\[Re:(?:\s*\n)?[^\n\]]+\](?:\r?\n)+)?(?:(?:min|max) lane\s*\n\s*)?/i;
+const BELOW = /\n\nAttached files:\n(?:- [^\n]+(?:\n|$))+\s*$/i;
+export const ownWords = (text: string) => text.replace(ABOVE, '').replace(BELOW, '').trim();
 
 /** A password or a code that the person gives an agent, by the word before it or by how it looks. */
 const SECRET = /(\b(?:pass(?:word|phrase|code)?|passwor[dt]|kennwort|pin|otp|code|token|secret|key)\b\s*(?:is|ist|es|:|=)?\s*)(?!is\b|ist\b)(\S*\d\S*|["'`]\S+["'`])/gi;

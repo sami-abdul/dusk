@@ -60,6 +60,12 @@ export class AnswerReadings {
       .all(threadId, messageId) as Row[]).map(fromRow);
   }
 
+  /** Every message that was read for an ask, oldest first. */
+  ofAsk(threadId: string, askMessageId: string): Reading[] {
+    return (this.db.prepare('SELECT * FROM answer_readings WHERE thread_id = ? AND ask_message_id = ? ORDER BY rowid')
+      .all(threadId, askMessageId) as Row[]).map(fromRow);
+  }
+
   put({ threadId, messageId, askMessageId, wordsHash, items, writtenAt, state }: Reading): void {
     this.db.prepare(`INSERT INTO answer_readings (thread_id, message_id, ask_message_id, words_hash, items_json, written_at, state, read_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (thread_id, message_id, ask_message_id) DO UPDATE SET words_hash = excluded.words_hash,

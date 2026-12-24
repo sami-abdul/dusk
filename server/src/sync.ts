@@ -4,6 +4,7 @@ import type { T3Health, TidyingFault } from '@dusk/shared/types';
 import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
 import type { AnswerReader } from './answers/reader.js';
 import { localHistoryState, readerProfileKey, t3HistoryAvailable } from './adapters/t3-history.js';
+import type { AnswerReader } from './answers/reader.js';
 import { classifyStoredCommsItem } from './collectors/comms.js';
 import {
   buildVaultConnectorHealthAndAlerts,
@@ -170,6 +171,8 @@ export class SyncEngine {
   }));
   /** How T3 and each machine in Connections stand now. */
   environmentHealth?: () => T3Health;
+  /** Reads what the person writes to their agents, and folds what their words settle. */
+  answers?: AnswerReader;
   /** The plan picked for tidying while it cannot run. */
   tidyingFault?: (subscriptions: readonly SubscriptionStatus[]) => TidyingFault | null;
   /** Whether tidying runs now. */
@@ -193,6 +196,8 @@ export class SyncEngine {
   private fastInFlight: Promise<T3FastWatchResult> | null = null;
   private closing = false;
   private queuedResync = false;
+  /** A pass that weighs the threads again waits for the one that runs. */
+  private weighing = false;
   private queuedNotifyPush = false;
   /** Whether every sync queued behind the running one came from the 30-second timer. */
   private queuedCached = true;
@@ -376,7 +381,7 @@ export class SyncEngine {
   notifyCards(cards: readonly InboxCard[]): void {
     const mayAlert = this.contexts.pushFilter();
     // The list can be newer than the card. Then the stored one stands in its new group already.
-    const allowed = cards.filter((card) => mayAlert(this.store.getCardById(card.id) ?? card));
+    const allowed = cards.filter((card) => mayAlert(this.store.getCardById(card.id) ?? card) && !this.answers?.readingOf(card));
     this.alert(allowed.map((card) => this.push.notifyForCard(card)));
   }
 
@@ -410,7 +415,8 @@ export class SyncEngine {
    */
   private pushOpenCards(only: (card: InboxCard) => boolean = () => true, decidedOnKeptReads = false): void {
     const filter = this.contexts.pushFilter();
-    const shown = this.store.listCards('open').filter((card) => this.environmentShows?.(card) ?? true);
+    // A card may be about to close with what the person wrote. It alerts once it is known that something is open.
+    const shown = this.store.listCards('open').filter((card) => (this.environmentShows?.(card) ?? true) && !this.answers?.readingOf(card));
     let stored = [...shown, ...(this.environmentAlerts?.() ?? [])].filter(filter).filter(only);
     // A card read from answers kept against the fingerprint may be stale: its thread renamed to an
     // excluded title, or its ask answered, in a way the fingerprint does not see. Such a card alerts
@@ -1283,6 +1289,24 @@ export class SyncEngine {
   private lookAtT3(): void {
     if (this.lookEveryMs === null) return;
     void this.syncT3Fast().catch((err) => console.warn('[sync] T3 read between two ticks failed:', err));
+  }
+
+  /**
+   * Weighs this computer's threads once more, after the pass that runs now, because something besides T3 says what counts
+   * in one of them. Several calls before that make one pass.
+   */
+  weighAgain(): void {
+    if (this.weighing || this.closing || !t3HistoryAvailable(this.config)) return;
+    this.weighing = true;
+    void (async () => {
+      for (;;) {
+        const running = this.inFlight ?? this.fastInFlight;
+        if (!running || this.closing) break;
+        await running.catch(() => undefined);
+      }
+      this.weighing = false;
+      await this.syncT3Fast({ force: true });
+    })().catch((err) => console.warn('[sync] T3 read after an answer failed:', err));
   }
 
   /** How long nothing has to be read, because T3 says by itself what changes, or is about to be looked at for that. */
@@ -2417,7 +2441,10 @@ export class SyncEngine {
       card.kind === 'tracker_triage' ? dueCardForView(card, tasks, hidden, allRules) ?? [] : card);
     // Tell the client which items the decide endpoint treats as sensitive, with the same rule.
     const cards = shownCards.map((card) => {
-      const hydrated = this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests)));
+      const reading = this.answers?.readingOf(card);
+      const hydrated = {
+        ...this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests))), ...(reading ? { reading } : {}),
+      };
       return hydrated.items.length === 0
         ? hydrated
         : {
