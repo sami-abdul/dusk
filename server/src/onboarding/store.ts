@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { isDeepStrictEqual } from 'node:util';
 import { consentFor, mergePreferences as mergeDraft, type MaintenanceConsent } from '@dusk/shared/types';
 import type { Store } from '../db.js';
 import type { CardKind } from '../types.js';
@@ -451,15 +452,19 @@ export class OnboardingStore {
   }
 
   /**
-   * Settings put a plan to use, or took it away. A setup that is under way takes that too, as it takes one
-   * picked in another setup window, so the plan agreed to there before does not come back over it.
+   * Settings put a plan to use, or took it away. The draft takes that too, as it takes one picked in
+   * another setup window, so the plan agreed to in setup before does not come back over it. The same plan
+   * from a page that did not say what sorting sends keeps the agreement that did, as it does in Settings.
    */
   planPicked(consent: MaintenanceConsent | null): void {
     this.store.transaction(() => {
       const current = this.read();
-      if (current.status !== 'in_progress') return;
-      const preferences = { ...current.preferences, maintenanceModel: consent?.plan ?? null, maintenanceConsent: consent };
-      this.write({ ...current, preferences });
+      const before = current.preferences.maintenanceConsent;
+      const agreed = consent && before?.sorting && before.profile === consent.profile
+        && before.plan.providerInstanceId === consent.plan.providerInstanceId ? { ...consent, sorting: before.sorting } : consent;
+      const preferences = { ...current.preferences, maintenanceModel: agreed?.plan ?? null, maintenanceConsent: agreed };
+      // With nothing new to show, a setup window that is open can still save.
+      if (!isDeepStrictEqual(preferences, current.preferences)) this.write({ ...current, preferences });
     });
   }
 

@@ -266,6 +266,10 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
       picks.byProfile.delete(chosen.profile);
     }
   }
+  // An earlier build changes a pick and knows nothing of its mark, which ends with the pick all the same.
+  for (const [profile, plan] of picks.sorting) {
+    if (picks.byProfile.get(profile)?.provider !== plan) picks.sorting.delete(profile);
+  }
   const state: AutomationSettingsState = {
     enabled: options.enabled ?? true, ...plan, intervalMinutes: options.intervalMinutes ?? 15, tasks: defaults,
     recentRuns: (Array.isArray(saved.recentRuns) ? saved.recentRuns : []).filter((run) => run && typeof run === 'object').slice(0, 20)

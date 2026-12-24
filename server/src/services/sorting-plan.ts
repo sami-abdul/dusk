@@ -39,19 +39,23 @@ export function sortingPlan({ config, onboarding, automation }: SortingPlanDeps)
 }
 
 /**
+ * Whether the plan that may sort is still the same one. Two T3 profiles can each have a plan of the same
+ * ID, and a pick made before T3 named its profile goes to the first one it names.
+ */
+function sameSorter(before: SortingPlan, now: SortingPlan): boolean {
+  return before.plan !== null && now.plan !== null && before.plan.providerInstanceId === now.plan.providerInstanceId
+    && (before.profile === now.profile || before.profile === 'local');
+}
+
+/**
  * Answers with what to call after every save that can change which plan may sort. As soon as one may
  * that could not before, `sort` runs, so the work is sorted by the time the person comes to it.
  */
 export function sortOnceAgreed(deps: SortingPlanDeps, sort: () => void): () => void {
-  // With its profile, since two T3 profiles can each have a plan of the same ID.
-  const mayNow = () => {
-    const may = sortingPlan(deps);
-    return may.plan && `${may.profile} ${may.plan.providerInstanceId}`;
-  };
-  let before = mayNow();
+  let before = sortingPlan(deps);
   return () => {
-    const now = mayNow();
-    if (now !== null && now !== before) sort();
+    const now = sortingPlan(deps);
+    if (now.plan && !sameSorter(before, now)) sort();
     before = now;
   };
 }
