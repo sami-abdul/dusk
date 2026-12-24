@@ -68,10 +68,11 @@ import {
 import { notifyEditableContainerUnmounting } from '@/lib/shortcut-guard';
 import type { Source } from '@/lib/environments-api';
 import { IN_THE_BROWSER, threadWords, useOpenInT3 } from '@/lib/open-in-t3';
-import { useArrived } from '@/lib/outgoing';
+import { nextOf, useArrived } from '@/lib/outgoing';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { useCanReach } from '@/lib/reach';
 import { spring } from '@/lib/springs';
+import { useReading, useStaysFor } from '@/lib/still-open';
 import type { DashboardSnapshot, InboxCard, Priority, ThreadMessageItem, TrackerItem } from '@/lib/types';
 import { getUrgencyLevel } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
@@ -1015,6 +1016,11 @@ export function CardDetail({
   }, [busy, onBusyChange]);
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
 
+  const reading = useReading(card);
+  // What the person wrote can close the card some seconds later. Not while they write more, or have something open.
+  const onItsWay = nextOf(card.id) !== null || messageQueue.items.some(({ delivery }) => delivery === 'sending' || delivery === 'queued');
+  useStaysFor(card.id, !leaving && (busy || decision.dirty || onItsWay || snoozeOpen || priorityOpen || moreOpen), detailRef);
+
   const { link: threadLink, inBrowser: threadInBrowser, place: threadPlace } = useOpenInT3()(card.threadLink);
 
   // Decisions that still need the person: no complete answer is chosen yet, or the chosen one has to be reviewed.
@@ -1084,6 +1090,8 @@ export function CardDetail({
   );
   const decisionPanel = showDecisions && (
     <DecisionPanel
+      cardId={card.id}
+      reading={reading}
       state={decision}
       disabled={reply.sending || Boolean(reply.unconfirmed) || reply.missingFiles.length > 0}
       sending={reply.sending}

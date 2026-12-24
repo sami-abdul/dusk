@@ -4679,6 +4679,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
         queue: queueState,
       });
       panelTree = DecisionPanel({
+        cardId: activeCard.id,
         state: decisionState,
         disabled: false,
         sending: false,

@@ -25,7 +25,8 @@ const linkTo = ({ cardId, title }: Outgoing) => ({ cardId, cardTitle: title });
 /** What stays to do on a card after an answer. Without anything it closes, and the next one opens. */
 function leftOn(cardId: string, { cards }: DashboardSnapshot): string | undefined {
   const card = cards.find(({ id }) => id === cardId);
-  if (card?.status !== 'open') return undefined;
+  // While the plan reads the answer nobody knows how many it leaves.
+  if (card?.status !== 'open' || card.reading) return undefined;
   const left = getRemainingDecisionItems(card).length;
   return left === 0 ? 'This card stays open.' : `${left} ${left === 1 ? 'item is' : 'items are'} still open on this card.`;
 }

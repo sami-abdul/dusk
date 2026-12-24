@@ -17,6 +17,9 @@ import {
   type StoredAnswer,
 } from './logic';
 
+/** The person's own words that settled an item, or null when a button did. */
+const wordsOf = ({ by, text }: StoredAnswer): string | null => (by === 'words' && text.trim()) || null;
+
 function answerSummary(answer: StoredAnswer): string {
   switch (answer.choice) {
     case 'default':
@@ -85,6 +88,10 @@ export interface DecisionRowProps {
   draft: RowDraft;
   /** False for an item that is answered, or its answer on its way, and not opened again: it shows as one closed line. */
   pending: boolean;
+  /** The person's words settled it while somebody is at the panel, so it keeps its size for now. */
+  waiting?: boolean;
+  /** Nothing is left to do for it. While it is still open, a tick in place of its number says so. */
+  settled?: boolean;
   /** True when another tab updated this row's answer or the agent's proposed default changed after staging. */
   stale?: boolean;
   /** Why this row is stale (`'revision'` vs `'default_changed'`). */
@@ -112,9 +119,10 @@ export interface DecisionRowProps {
  * with a tick, and a click opens it again.
  */
 export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function DecisionRow(
-  { row, draft, pending, stale = false, staleReason = null, multi, roomy = false, active, disabled, sending = false, onChoice, onText, onReopen, onKeepAnswer, onReviewLatest, onActivate, registerInput },
+  { row, draft, pending, waiting = false, settled = false, stale = false, staleReason = null, multi, roomy = false, active, disabled, sending = false, onChoice, onText, onReopen, onKeepAnswer, onReviewLatest, onActivate, registerInput },
   ref
 ) {
+  const words = row.answered && wordsOf(row.answered);
   if (!pending && row.answered) {
     const { onItsWay } = row.answered;
     return (
@@ -125,27 +133,38 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
           disabled={disabled || onItsWay}
           aria-label={`Item ${row.number} answered. ${answerSummary(row.answered)}. ${onItsWay ? 'On its way' : 'Change the answer'}`}
           className={cn(
-            'flex w-full items-center gap-2 rounded-lg px-2.5 text-left transition-colors hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none',
+            'flex w-full gap-2 rounded-lg px-2.5 text-left transition-colors hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none',
+            // The tick, the number and "Change" stay on the first line when the person's words stand below it
+            words ? 'items-start' : 'items-center',
             roomy ? 'min-h-11 py-2.5' : 'py-1.5'
           )}
         >
           {onItsWay ? (
             <Clock size={14} className="mx-px shrink-0 text-[var(--ink-tertiary)]" aria-hidden />
           ) : (
-            <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--ok-soft)] text-[var(--ok-ink)]">
+            <span className={cn('flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--ok-soft)] text-[var(--ok-ink)]', words && 'mt-px')}>
               <Check size={10} strokeWidth={3.2} aria-hidden />
             </span>
           )}
           {multi && (
-            <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)]">{row.number}</span>
+            <span className="shrink-0 font-mono text-[11px] leading-[18px] tabular-nums text-[var(--ink-tertiary)]">{row.number}</span>
           )}
-          <span className="min-w-0 flex-1 truncate text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">{row.ask}</span>
-          <span className="max-w-[46%] shrink-0 truncate text-[12px] leading-[18px] text-[var(--ink-tertiary)]">
-            {answerSummary(row.answered)}
+          <span className="min-w-0 flex-1 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
+            <span className="block truncate">{row.ask}</span>
+            {words && (
+              <span data-answer-words className="line-clamp-2 text-[12px] leading-[17px] text-[var(--ink-tertiary)] [overflow-wrap:anywhere]">
+                “{words}”
+              </span>
+            )}
           </span>
+          {!words && (
+            <span className="max-w-[46%] shrink-0 truncate text-[12px] leading-[18px] text-[var(--ink-tertiary)]">
+              {answerSummary(row.answered)}
+            </span>
+          )}
           <span
             className={cn(
-              'shrink-0',
+              'shrink-0 leading-[18px]',
               onItsWay ? 'text-[var(--ink-tertiary)]' : 'text-[var(--brand-ink)]',
               roomy ? 'text-[12px]' : 'text-[11px]',
               // A finger cannot hover, so on a phone the word is always there
@@ -170,6 +189,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
       data-decision-row
       data-index={row.index}
       data-state="pending"
+      data-settled={(waiting && settled) || undefined}
       data-choice={draft.choice ?? 'none'}
       data-active={active ? 'true' : undefined}
       onPointerDown={onActivate}
@@ -186,9 +206,12 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
         {multi && (
           <span
             aria-hidden
-            className="mt-px flex h-5 min-w-5 shrink-0 items-center justify-center rounded-md bg-[var(--surface-subtle)] px-1 font-mono text-[11px] tabular-nums text-[var(--ink-secondary)]"
+            className={cn(
+              'mt-px flex h-5 min-w-5 shrink-0 items-center justify-center rounded-md px-1 font-mono text-[11px] tabular-nums',
+              waiting && settled ? 'bg-[var(--ok-soft)] text-[var(--ok-ink)]' : 'bg-[var(--surface-subtle)] text-[var(--ink-secondary)]'
+            )}
           >
-            {row.number}
+            {waiting && settled ? <Check size={11} strokeWidth={3} /> : row.number}
           </span>
         )}
         <div className="min-w-0 flex-1">
@@ -252,7 +275,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                 </Button>
               );
             })}
-            {row.answered && !stale && (
+            {row.answered && !stale && !waiting && (
               <Button type="button" size={roomy ? 'default' : 'compact'} className={roomy ? 'h-11' : undefined} variant="ghost" leadingIcon={RotateCcw} disabled={disabled} onClick={onKeepAnswer}>
                 Keep my answer
               </Button>
@@ -269,6 +292,11 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               label={multi ? `Your answer for item ${row.number}` : 'Your answer'}
               placeholder={row.requiresAnswer ? 'Enter your answer' : 'What should the agent do instead?'}
             />
+          )}
+          {words && !stale && !waiting && (
+            <p data-settled-by-words className="mt-2 line-clamp-2 text-[12px] leading-[17px] text-[var(--ink-secondary)] [overflow-wrap:anywhere]">
+              You settled this with “{words}”. What you send here takes its place.
+            </p>
           )}
           {stale && (
             <div
