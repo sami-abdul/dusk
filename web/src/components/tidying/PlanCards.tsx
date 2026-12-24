@@ -5,6 +5,9 @@ import { ProviderLogo } from '../ProviderLogo';
 import { cardPick, fitPick, heldOrder, pickModelText, planOnScreen, planRoom, recommendedPlan, roomAgain, waitingText, withRoomOf } from './plans';
 import './plan-cards.css';
 
+/** Brings the card that this button is in into view, all of it. */
+const showWhole = (button: HTMLElement | undefined) => button?.parentElement?.scrollIntoView?.({ block: 'nearest' });
+
 /**
  * One large card per plan that can run tidying, for setup and for Settings: its logo, its name, the
  * model that would run, and how much is left in words and as a bar. No card is picked unless `pick`
@@ -34,8 +37,8 @@ export function PlanCards({
   const [changing, setChanging] = useState<string | null>(null);
   const cards = useRef(new Map<string, HTMLButtonElement>());
   const order = useRef<string[]>([]);
-  /** The card the person picked here, until it is on screen as the picked one. */
-  const chosen = useRef<string | null>(null);
+  /** The card the person pressed something on that makes it grow, until it is in view whole. */
+  const pressed = useRef<string | null>(null);
   const picked = planOnScreen(plans, pick)?.plan.providerInstanceId ?? null;
   /** The model and thinking level a card stands for. The room it shows is that model's. */
   const onCard = (plan: MaintenanceModelCandidate) => (pick && plan.providerInstanceId === picked ? pick : cardPick(plan, plans.inUse));
@@ -49,17 +52,19 @@ export function PlanCards({
   const choose = (plan: MaintenanceModelCandidate) => {
     if (disabled || plan.providerInstanceId === picked) return;
     setChanging(null);
-    chosen.current = plan.providerInstanceId;
+    pressed.current = plan.providerInstanceId;
     onPick(cardPick(plan, plans.inUse));
   };
 
-  // A card grows by its note and its buttons as it is picked. One at the lower edge comes into view
-  // whole, so what the note says about a plan that cannot run is read before the button is pressed.
+  // A card grows by its note and its buttons as it is picked, by its lists as they open, and by another
+  // list or note as its model changes. One at the lower edge comes into view whole, so what the note says
+  // about a plan that cannot run is read before the button is pressed, and no list is out of sight. Only
+  // after a press here: a new list of plans, or a model saved in another window, never moves the page.
   useEffect(() => {
-    if (!picked || chosen.current !== picked) return;
-    chosen.current = null;
-    cards.current.get(picked)?.parentElement?.scrollIntoView?.({ block: 'nearest' });
-  }, [picked]);
+    if (!picked || pressed.current !== picked) return;
+    pressed.current = null;
+    showWhole(cards.current.get(picked));
+  }, [changing, picked, pick?.model]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const step = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 0;
@@ -104,6 +109,7 @@ export function PlanCards({
         const changeModel = (id: string) => {
           const next = plan.models.find((m) => m.id === id);
           if (!next) return;
+          pressed.current = plan.providerInstanceId;
           onPick({ ...mine, model: id, effort: next.efforts.some((e) => e.value === mine.effort) ? mine.effort : next.recommendedEffort });
         };
         return (
@@ -171,7 +177,11 @@ export function PlanCards({
                     data-plan-change
                     aria-expanded={changing === id}
                     disabled={disabled}
-                    onClick={() => setChanging((open) => (open === id ? null : id))}
+                    onClick={() => {
+                      const open = changing !== id;
+                      pressed.current = open ? id : null;
+                      setChanging(open ? id : null);
+                    }}
                   >
                     {plan.models.length > 1 ? 'Change model' : 'Change effort'}
                   </button>
