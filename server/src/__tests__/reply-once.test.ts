@@ -265,6 +265,24 @@ describe('An answer to a card of this device is one message in T3', () => {
     expect(known.sort()).toEqual(t3.answers().map(hashReplyText).sort());
   });
 
+  it('knows such a second try by its new words on a card of a linked computer too', async () => {
+    const kit = folder();
+    const t3 = await fakeT3('studio', 'Pick a colour');
+    const inbox = await startInbox(t3, { kit });
+    await inbox.shows('Pick a colour');
+    const card = inbox.store.getCardByAsk('@studio/thread-1', t3.askId)!;
+    const reply = () => inbox.post(`/api/cards/${encodeURIComponent(card.id)}/reply`, {
+      message: 'Use blue', lane: 'max', clientRequestId: 'r-1', expectedAskMessageId: card.askMessageId });
+    t3.state.next = 'command lost';
+    expect(await reply()).toMatchObject({ status: 503, mayHaveArrived: true });
+    await inbox.online();
+    rmSync(kit, { recursive: true });
+    expect(await reply()).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual(['Use blue']);
+    const known = inbox.store.getRecentDispatchedReplies(null, card.threadId).get(card.threadId!);
+    expect(known).toMatchObject([{ messageHash: hashReplyText('Use blue') }]);
+  });
+
   it('writes down what a confirmed draft is called in T3 before it goes out, and leaves it to the person when no answer comes', async () => {
     const { t3, inbox, reply } = await laptop();
     t3.state.next = 'answer lost';
