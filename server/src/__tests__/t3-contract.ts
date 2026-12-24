@@ -683,8 +683,8 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       assert.equal((await asked())?.status, 'pending');
       await t3.answer(open, 'Blue');
       assert.equal((await over(line, stream, sent.messageId)).status, 'completed');
-      const told = line.values(stream).filter(({ event }) => event?.type === 'runtime-request.updated' && event.payload.id === question);
-      assert.deepEqual([told[0].event.payload.status, told.at(-1).event.payload.status], ['pending', 'resolved']);
+      const told = line.values(stream).flatMap(({ event }) => (event?.type === 'runtime-request.updated' && event.payload.id === question ? [event.payload.status] : []));
+      assert.deepEqual([told[0], told.at(-1)], ['pending', 'resolved']);
       const answered = await asked();
       assert.ok(answered?.status === 'resolved' && answered.resolvedAt);
       await line.until('the end of the question in the list', () => rowsOf(line, rows, open).at(-1)?.pendingRuntimeRequest === null);

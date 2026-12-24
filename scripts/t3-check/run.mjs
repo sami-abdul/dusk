@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { question } from '../lib/github.mjs';
+import { question, usedUp } from '../lib/github.mjs';
 import { readResults } from '../mac-check/lib/results.mjs';
 import { lines, setupOf, verdict } from './lib/jobs.mjs';
 
@@ -31,38 +31,59 @@ const stop = (line) => {
 const clock = (at) => new Date(at).toTimeString().slice(0, 5);
 const tell = (line) => console.log(`${clock(Date.now())}  ${line}`);
 const run = (command, args) => spawnSync(command, args, { encoding: 'utf8' });
-const must = (command, args, problem) => {
-  const { status, stdout, stderr } = run(command, args);
-  if (status !== 0) stop(`${problem}\n${(stderr ?? '').trim()}`);
-  return stdout.trim();
-};
+
+/** Leaves GitHub alone until `at`, when it takes calls from this login again. */
+async function leaveUntil(at) {
+  tell(`GitHub takes no more calls from this login until ${clock(at)}. This goes on then.`);
+  await new Promise((resolve) => setTimeout(resolve, Math.max(0, at - Date.now()) + 10_000 + 10_000 * Math.random()));
+}
+
+/** The same after a command that GitHub refused. Its words do not name the time, but the answer to a plain call does. */
+async function refused() {
+  let at = Date.now() + 60_000;
+  try {
+    question('repos/{owner}/{repo}')();
+  } catch (error) {
+    at = error.until ?? at;
+  }
+  await leaveUntil(at);
+}
+
+/** What a command says. One that GitHub refused, as the calls are used up, did nothing and is given again. */
+async function must(command, args, problem) {
+  for (;;) {
+    const { status, stdout, stderr } = run(command, args);
+    if (status === 0) return stdout.trim();
+    if (!usedUp(stderr)) stop(`${problem}\n${(stderr ?? '').trim()}`);
+    await refused();
+  }
+}
 
 if (!(Number(opt.minutes) > 0)) stop('--minutes takes a number, such as 4.');
 // A job at GitHub ends after 30 minutes, and what comes before the watch takes some of them.
 if (Number(opt.minutes) > 20) stop('--minutes takes 20 at most.');
-if (run('gh', ['auth', 'status']).status !== 0) stop('This needs the GitHub CLI, signed in: gh auth login');
-const repository = must('gh', ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'], 'This is no folder of the repository.');
-const here = wanted === 'HEAD' ? must('git', ['rev-parse', 'HEAD'], 'This is no folder of the repository.') : wanted;
-const commit = must('gh', ['api', `repos/${repository}/commits/${encodeURIComponent(here)}`, '--jq', '.sha'], `GitHub does not have ${wanted}. Push it first.`);
+const repository = await must('gh', ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'], 'This needs the GitHub CLI, signed in, and a folder of the repository.');
+const here = wanted === 'HEAD' ? await must('git', ['rev-parse', 'HEAD'], 'This folder has no commit.') : wanted;
+const commit = await must('gh', ['api', `repos/${repository}/commits/${encodeURIComponent(here)}`, '--jq', '.sha'], `GitHub does not have ${wanted}. Push it first.`);
 // Asked now, so that a wrong name does not come out only after the wait for another check.
-must('gh', ['api', `repos/${repository}/commits/${encodeURIComponent(opt.with)}`, '--jq', '.sha'], `GitHub does not have the branch ${opt.with}.`);
+await must('gh', ['api', `repos/${repository}/commits/${encodeURIComponent(opt.with)}`, '--jq', '.sha'], `GitHub does not have the branch ${opt.with}.`);
 
 /** Asks GitHub until `look` is content with the answer. One that does not come is asked for again, for a while. */
 async function until(path, look, problem) {
   const ask = question(`repos/${repository}/actions/${path}`);
   for (let heard = Date.now(); ;) {
-    let pause = 10_000 + 10_000 * Math.random();
     try {
       if (look(ask())) return;
       heard = Date.now();
     } catch (error) {
       if (error.until) {
-        tell(`GitHub takes no more calls from this login until ${clock(error.until)}. This goes on then.`);
-        pause += Math.max(0, error.until - Date.now());
-        heard = Date.now() + pause;
-      } else if (Date.now() - heard > PATIENCE) stop(`${problem}\n${error.message}`);
+        await leaveUntil(error.until);
+        heard = Date.now();
+        continue;
+      }
+      if (Date.now() - heard > PATIENCE) stop(`${problem}\n${error.message}`);
     }
-    await new Promise((resolve) => setTimeout(resolve, pause));
+    await new Promise((resolve) => setTimeout(resolve, 10_000 + 10_000 * Math.random()));
   }
 }
 
@@ -74,7 +95,7 @@ await until('workflows/t3.yml/runs?per_page=30', ({ workflow_runs: runs }) => {
   waits = Boolean(other);
   return !other;
 }, 'GitHub does not say whether another check runs.');
-const said = must('gh', ['workflow', 'run', 't3.yml', '--ref', opt.with, '-f', `commit=${commit}`, '-f', `minutes=${opt.minutes}`], 'It did not start.');
+const said = await must('gh', ['workflow', 'run', 't3.yml', '--ref', opt.with, '-f', `commit=${commit}`, '-f', `minutes=${opt.minutes}`], 'It did not start.');
 const id = /\/runs\/(\d+)/.exec(said)?.[1];
 if (!id) stop('It has started, but this GitHub CLI is too old to say where. Update it, or look at the Actions page of the repository.');
 const url = `https://github.com/${repository}/actions/runs/${id}`;
@@ -97,8 +118,11 @@ await until(`runs/${id}`, (now) => {
 }, `GitHub does not say how the run is going. It goes on there: ${url}`);
 if (names.length === 0) stop(`The run ended before it checked anything. Its page says why: ${url}`);
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 't3-check-'));
-for (let tries = 3; run('gh', ['run', 'download', id, '--dir', folder, '--pattern', 't3-*']).status !== 0;) {
-  if (--tries === 0) stop(`The results did not reach this computer. They are at the end of ${url}`);
+for (let tries = 3; ;) {
+  const { status, stderr } = run('gh', ['run', 'download', id, '--dir', folder, '--pattern', 't3-*']);
+  if (status === 0) break;
+  if (usedUp(stderr)) await refused();
+  else if (--tries === 0) stop(`The results did not reach this computer. They are at the end of ${url}`);
   // GitHub's command refuses to write over what the last try left.
   fs.rmSync(folder, { recursive: true, force: true });
 }

@@ -2,6 +2,9 @@ import { spawnSync } from 'node:child_process';
 
 const command = (args) => spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 60_000 });
 
+/** Whether GitHub's words say that it takes no more calls from this login for now. */
+export const usedUp = (words) => /rate limit|HTTP 429/i.test(words ?? '');
+
 /** When GitHub takes calls again, as its refusal says. `gh api rate_limit` shows other numbers than the ones that count. */
 function again(named) {
   if (named('retry-after')) return Date.now() + 1000 * named('retry-after');
@@ -26,7 +29,7 @@ export function question(path, gh = command) {
       tag = named('etag') ?? '';
     } else if (!/HTTP 304/.test(stderr)) {
       const error = new Error((stderr ?? '').trim() || 'GitHub did not answer.');
-      if (/rate limit|HTTP 429/i.test(error.message)) error.until = again(named);
+      if (usedUp(error.message)) error.until = again(named);
       throw error;
     }
     return last;
