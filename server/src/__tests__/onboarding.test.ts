@@ -1277,8 +1277,8 @@ describe('reading provider limits from T3', () => {
     expect(parsed).toEqual([
       { instanceId: 'claudeAgent', driver: 'claudeAgent', enabled: true, status: 'ready', auth: 'authenticated', limits: {
         windows: [
-          { kind: 'session', label: 'Session', usedPercent: 33.4, resetsAt: null },
-          { kind: 'other', label: 'Odd', usedPercent: 100, resetsAt: '2026-12-23T00:00:00.000Z' },
+          { id: 'w1', kind: 'session', label: 'Session', usedPercent: 33.4, resetsAt: null },
+          { id: 'w2', kind: 'other', label: 'Odd', usedPercent: 100, resetsAt: '2026-12-23T00:00:00.000Z' },
         ], needsUsageAccess: false, unavailable: null } },
       { instanceId: 'codex', driver: 'codex', enabled: true, status: 'warning', auth: 'unknown', limits: {
         windows: [], needsUsageAccess: false, unavailable: 'probeFailed' } },
