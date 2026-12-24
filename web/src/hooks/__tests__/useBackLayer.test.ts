@@ -54,6 +54,24 @@ describe('the back gesture closes one layer at a time', () => {
     expect(page.moves).toEqual([]);
   });
 
+  it('keeps a layer that cannot close now, and what lies under it', async () => {
+    const page = browser();
+    const closed: string[] = [];
+    let busy = true;
+    page.layers.add(1, () => closed.push('conversation'));
+    page.layers.add(2, () => (busy ? false : closed.push('window')));
+    await settled();
+    page.swipe();
+    await settled();
+    expect(closed).toEqual([]);
+    expect(page.entries()).toEqual([0, 1, 2]);
+    busy = false;
+    page.swipe();
+    await settled();
+    expect(closed).toEqual(['window']);
+    expect(page.entries()).toEqual([0, 1]);
+  });
+
   it('takes the entry away when a layer closes on the page, without closing the one below', async () => {
     const page = browser();
     const onBack = vi.fn();

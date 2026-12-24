@@ -10,7 +10,9 @@ import {
   extractSnapshotClock,
   extractVaultFileDate,
 } from './collectors/comms.js';
-import { classifyDefaultAction, fingerprintAsk, withoutClosingLines, type DispatchedReplyRecord } from './collectors/t3.js';
+import {
+  classifyDefaultAction, fingerprintAsk, inferCardKindAndPriority, withoutClosingLines, type CardMark, type DispatchedReplyRecord,
+} from './collectors/t3.js';
 import { trackerTriageContent } from './collectors/tracker-triage.js';
 import { stampOnlyReads, type StoredTrackerRow } from './collectors/trackers.js';
 import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3-runtime-requests.js';
@@ -55,6 +57,10 @@ function nextCardVersion(previous: string, nowMs = Date.now()): string {
   const previousMs = Date.parse(previous);
   return new Date(previousMs >= nowMs ? previousMs + 1 : nowMs).toISOString();
 }
+
+/** Whether something happened before the person opened a card again, so that it says nothing about that card any more. */
+const isBeforeReopening = (at: string, reopenedAt: string | null | undefined): boolean =>
+  Boolean(reopenedAt) && !(Date.parse(at) > Date.parse(reopenedAt!));
 
 function normalizeCommsEventText(value: string | null | undefined): string {
   return typeof value === 'string' ? value.normalize('NFKC').trim().replace(/\s+/g, ' ') : '';
@@ -155,6 +161,7 @@ export interface CardStateSnapshot {
   expectedStatus?: CardStatus;
   expectedSnoozedUntil?: string | null;
   expectedResolutionNote?: string | null;
+  expectedAskMessageId?: string | null;
 }
 
 /**
@@ -197,6 +204,8 @@ export interface DraftNote {
 
 /** Long enough to look at the thread and at the app the message goes out from. */
 const DRAFT_QUESTION_HOLD_MS = 30 * 60_000;
+/** Longer than a sync takes to read T3. */
+const SYNC_READS_MS = 5 * 60_000;
 
 /** What a conversation is stored with after its ID and the time it was first seen, which never change. */
 const COMMS_COLUMNS = [
@@ -546,6 +555,9 @@ export class Store {
     }
     if (!cols.some((c) => c.name === 'ask_message_id')) {
       this.db.exec('ALTER TABLE cards ADD COLUMN ask_message_id TEXT');
+    }
+    if (!cols.some((c) => c.name === 'reopened_at')) {
+      this.db.exec('ALTER TABLE cards ADD COLUMN reopened_at TEXT');
     }
     const commsCols = this.db.prepare('PRAGMA table_info(comms_items)').all() as { name: string }[];
     for (const column of ['source_message_id', 'last_inbound_at', 'last_activity_at', 'key_at', 'event_key', 'linked_reply_json']) {
@@ -977,10 +989,11 @@ export class Store {
   /**
    * The operator was asked whether to go on with this draft, their note about it did not go out, or they
    * took back their answer to it. Until they had time to answer, a sync leaves the draft and its card alone.
+   * With `forMs` it does so for at least that long.
    */
-  holdDraft(draftId: string): void {
+  holdDraft(draftId: string, forMs = DRAFT_QUESTION_HOLD_MS): void {
     for (const [id, until] of this.heldDrafts) if (until <= Date.now()) this.heldDrafts.delete(id);
-    this.heldDrafts.set(draftId, Date.now() + DRAFT_QUESTION_HOLD_MS);
+    this.heldDrafts.set(draftId, Math.max(this.heldDrafts.get(draftId) ?? 0, Date.now() + forMs));
   }
 
   releaseDraft(draftId: string): void {
@@ -1005,6 +1018,25 @@ export class Store {
       `SELECT message_id AS id, open_ask AS askId, written_at AS writtenAt FROM dispatched_replies
        WHERE thread_id = ? AND open_ask IS NOT NULL AND message_id IS NOT NULL ORDER BY rowid`
     ).all(threadId) as { id: string; askId: string; writtenAt: string | null }[];
+  }
+
+  /**
+   * The replies on a thread since then that do not answer what this card asks now, by their ID in T3: they
+   * went to another card, or out before a person opened this one again.
+   */
+  repliesNotFor(cardId: string, threadId: string, since: string): { id: string; writtenAt: string | null }[] {
+    return this.db.prepare(
+      `SELECT message_id AS id, written_at AS writtenAt FROM dispatched_replies
+       WHERE thread_id = ? AND created_at >= ? AND message_id IS NOT NULL
+         AND (card_id != ? OR created_at < (SELECT reopened_at FROM cards WHERE id = card_id)) ORDER BY rowid`
+    ).all(threadId, since, cardId) as { id: string; writtenAt: string | null }[];
+  }
+
+  /** The replies on a thread that T3 has not shown yet, by their ID there. */
+  repliesNotShown(threadId: string): string[] {
+    return (this.db.prepare(
+      'SELECT message_id AS id FROM dispatched_replies WHERE thread_id = ? AND message_id IS NOT NULL AND written_at IS NULL'
+    ).all(threadId) as { id: string }[]).map((row) => row.id);
   }
 
   /** Notes when T3 wrote one of them. */
@@ -1079,7 +1111,7 @@ export class Store {
       ).get(id) as { card_id: string; thread_id: string; ask_message_id: string | null; created_at: string } | undefined;
       if (!row?.card_id || !row.ask_message_id) return;
       const card = this.getCardById(row.card_id);
-      if (card?.status === 'open' && card.threadId === row.thread_id &&
+      if (card?.status === 'open' && card.threadId === row.thread_id && !isBeforeReopening(row.created_at, card.reopenedAt) &&
           card.askMessageId === row.ask_message_id && !card.metadata.t3RuntimeRequest) {
         this.updateCardStatus(card.id, 'done', { resolutionNote: 'answered_in_t3', resolvedAt: row.created_at });
       }
@@ -1148,7 +1180,7 @@ export class Store {
     const rows = this.db
       .prepare(
         `SELECT id, summary FROM cards WHERE thread_id IS NOT NULL AND kind NOT IN ('failed_run', 'auth_grant', 'outbound_draft')
-          AND status = 'open' AND json_type(metadata_json, '$.t3RuntimeRequest') IS NULL`
+          AND status = 'open' AND reopened_at IS NULL AND json_type(metadata_json, '$.t3RuntimeRequest') IS NULL`
       )
       .all() as { id: string; summary: string }[];
     let cleared = 0;
@@ -1219,8 +1251,11 @@ export class Store {
    * their thread was settled and asks set aside by the limit per thread are left out. So are those that
    * a paired link closed by what T3 showed: if the thread waits after all, its card shows again.
    */
-  listClosedT3Asks(): {
+  listClosedT3Asks(threadId?: string): {
     fingerprint: string;
+    threadId: string;
+    /** When the card was closed. */
+    closedAt: string;
     status: 'done' | 'hidden' | 'snoozed';
     askCreatedAt: string;
     askMessageId: string | null;
@@ -1229,17 +1264,19 @@ export class Store {
     snoozedUntil: string | null;
   }[] {
     const rows = this.db.prepare(
-      `SELECT fingerprint, status, ask_created_at, ask_message_id, resolved_at, resolution_note, snoozed_until FROM cards
-       WHERE status IN ('done', 'hidden', 'snoozed') AND COALESCE(thread_id, '') != ''
+      `SELECT fingerprint, thread_id, status, ask_created_at, ask_message_id, resolved_at, resolution_note, snoozed_until, updated_at
+       FROM cards WHERE status IN ('done', 'hidden', 'snoozed') AND ${threadId ? 'thread_id = ?' : "COALESCE(thread_id, '') != ''"}
          AND NOT (status = 'done' AND COALESCE(resolution_note, '') IN ('settled_in_t3', 'capped_by_per_thread_limit'))
          AND (instr(metadata_json, '"t3RuntimeRequest"') = 0
            OR COALESCE(json_type(metadata_json, '$.t3RuntimeRequest'), 'null') = 'null')
          AND (instr(metadata_json, '"closedByThread"') = 0
            OR NOT (status = 'done' AND json_extract(metadata_json, '$.closedByThread.note') IS resolution_note))`
-    ).all();
+    ).all(...(threadId ? [threadId] : []));
     const text = (value: unknown) => (value ? String(value) : null);
     return rows.map((r) => ({
       fingerprint: String(r.fingerprint),
+      threadId: String(r.thread_id),
+      closedAt: String(r.resolved_at || r.updated_at),
       status: r.status as 'done' | 'hidden' | 'snoozed',
       askCreatedAt: String(r.ask_created_at),
       askMessageId: text(r.ask_message_id),
@@ -1247,6 +1284,37 @@ export class Store {
       resolutionNote: text(r.resolution_note),
       snoozedUntil: text(r.snoozed_until),
     }));
+  }
+
+  /**
+   * What the reading of each T3 thread has to know of its cards: the asks that were closed on them, and
+   * those the person opened again.
+   */
+  cardMarks(closed = this.listClosedT3Asks()): Map<string, CardMark[]> {
+    const marks = new Map<string, CardMark[]>();
+    const note = (threadId: string, mark: CardMark) => {
+      const ofThread = marks.get(threadId);
+      if (ofThread) ofThread.push(mark);
+      else marks.set(threadId, [mark]);
+    };
+    for (const { threadId, status, fingerprint, askMessageId, closedAt, resolutionNote } of closed) {
+      if (status === 'snoozed') continue;
+      note(threadId, { fingerprint, askMessageId, at: closedAt, open: false, thisMessageOnly: resolutionNote === 'pr_closed' });
+    }
+    for (const card of [...this.listCards('open'), ...this.listCards('snoozed')]) {
+      if (!card.threadId || !card.reopenedAt) continue;
+      note(card.threadId, {
+        fingerprint: card.fingerprint, askMessageId: card.askMessageId ?? null, at: card.reopenedAt, open: true,
+        draftId: typeof card.metadata.draftId === 'string' ? card.metadata.draftId : null,
+      });
+    }
+    return marks;
+  }
+
+  /** When this inbox first ran with the rule that a DONE closes only what it answers. */
+  doneRuleFrom(): number {
+    if (!this.getMeta('done_rule_from')) this.setMeta('done_rule_from', new Date().toISOString());
+    return Date.parse(this.getMeta('done_rule_from')!);
   }
 
   /**
@@ -1292,19 +1360,33 @@ export class Store {
     return rows.map((r) => String(r.thread_id));
   }
 
+  /** When the oldest question of each T3 thread that still waits was asked, in milliseconds. One that the limit put aside waits too. */
+  oldestOpenT3Asks(): Map<string, number> {
+    const rows = this.db.prepare(
+      `SELECT thread_id, MIN(ask_created_at) AS asked_at FROM cards
+         WHERE thread_id IS NOT NULL AND thread_id NOT LIKE '@%'
+           AND (status IN ('open', 'snoozed') OR (status = 'done' AND resolution_note = 'capped_by_per_thread_limit'))
+         GROUP BY thread_id`
+    ).all() as { thread_id: string; asked_at: string }[];
+    return new Map(rows.map((row) => [row.thread_id, Date.parse(row.asked_at)]));
+  }
+
+  /** `settledAt` is when T3 closed each thread. Without it that is now. A card opened again after that stays open. */
   pruneCardsForThreadIds(
     threadIds: ReadonlySet<string>,
-    reason: 'non_user_thread_filtered' | 'settled_in_t3' = 'non_user_thread_filtered'
+    reason: 'non_user_thread_filtered' | 'settled_in_t3' = 'non_user_thread_filtered',
+    settledAt?: ReadonlyMap<string, string>
   ): number {
     if (!threadIds.size) return 0;
     const now = new Date().toISOString();
     return this.transaction(() => {
       const close = this.db.prepare(`UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = ?,
-        snoozed_until = NULL, updated_at = ? WHERE thread_id = ? AND status IN ('open', 'snoozed')`);
+        snoozed_until = NULL, updated_at = ? WHERE thread_id = ? AND status IN ('open', 'snoozed')
+        AND COALESCE(reopened_at, '') <= ?`);
       const remove = this.db.prepare('DELETE FROM workstreams WHERE thread_id = ?');
       let pruned = 0;
       for (const threadId of threadIds) {
-        pruned += Number(close.run(now, reason, now, threadId).changes);
+        pruned += Number(close.run(now, reason, now, threadId, settledAt ? settledAt.get(threadId) ?? '' : now).changes);
         remove.run(threadId);
       }
       return pruned;
@@ -1406,6 +1488,7 @@ export class Store {
       }
     }
     let isNew = !existing;
+    let reopenedAt: string | null = null;
     if (existing) {
       // Detect recurring outage or fresh ask episode after an earlier automatic/manual resolution
       const isRecurringConnectorAlert =
@@ -1533,7 +1616,9 @@ export class Store {
         !snoozeExpired &&
         (existing.status === 'done' || existing.status === 'hidden' || existing.status === 'snoozed');
 
-      const nextStatus: CardStatus = keepStatus ? existing.status : restored?.status ?? input.status;
+      if (!isReopenedEpisode) reopenedAt = existing.reopenedAt ?? null;
+      // A rule, a merged pull request or a newer card like it is nothing new about a card the person opened again.
+      const nextStatus: CardStatus = keepStatus ? existing.status : reopenedAt ? 'open' : restored?.status ?? input.status;
 
       // Preserve both priority AND ranking score when one-off manual_priority_override is set
       const nextPriority: Priority = existing.manualPriorityOverride
@@ -1557,6 +1642,7 @@ export class Store {
           : null;
       const allPreservedAnswered = Boolean(
         !isReopenedEpisode &&
+          !reopenedAt &&
           sameAskMessage &&
           nextStatus !== 'done' &&
           nextStatus !== 'hidden' &&
@@ -1644,7 +1730,7 @@ export class Store {
       buried_turns: input.buriedTurns, ask_created_at: input.askCreatedAt,
       snoozed_until: input.snoozedUntil, resolved_at: input.resolvedAt, resolution_note: input.resolutionNote,
       applied_rule_ids_json: JSON.stringify(input.appliedRuleIds), metadata_json: JSON.stringify(input.metadata),
-      updated_at: existing?.updatedAt ?? now,
+      reopened_at: reopenedAt, updated_at: existing?.updatedAt ?? now,
     };
     // Compare the final card as it would be read, including normalized legacy
     // items and the summary of any decisions the operator has yet to answer.
@@ -1672,7 +1758,7 @@ export class Store {
     opts?: { resolutionNote?: string | null; snoozedUntil?: string | null; resolvedAt?: string }
   ): InboxCard | null {
     const now = new Date().toISOString();
-    const resolvedAt = status === 'done' ? opts?.resolvedAt ?? now : null;
+    const resolvedAt = status === 'done' ? opts?.resolvedAt ?? now : status === 'hidden' ? now : null;
     this.db
       .prepare(
         `UPDATE cards SET status = ?, resolved_at = ?, resolution_note = ?, snoozed_until = ?, updated_at = ? WHERE id = ?`
@@ -1709,7 +1795,7 @@ export class Store {
 
     this.runInTransaction(() => {
       const sel = this.db.prepare(
-        'SELECT id, status, snoozed_until, resolved_at, resolution_note FROM cards WHERE id = ?'
+        'SELECT id, status, snoozed_until, resolved_at, resolution_note, ask_message_id FROM cards WHERE id = ?'
       );
       const upd = this.db.prepare(
         `UPDATE cards SET status = ?, resolved_at = ?, resolution_note = ?, snoozed_until = ?, updated_at = ? WHERE id = ?`
@@ -1722,6 +1808,7 @@ export class Store {
               snoozed_until: string | null;
               resolved_at: string | null;
               resolution_note: string | null;
+              ask_message_id: string | null;
             }
           | undefined;
         if (!existing) continue;
@@ -1734,6 +1821,8 @@ export class Store {
           expectedStatus: status,
           expectedSnoozedUntil: snoozedUntil,
           expectedResolutionNote: resolutionNote,
+          // A reopened card that gets a newer ask looks the same in all of these.
+          ...(status === 'open' && { expectedAskMessageId: existing.ask_message_id }),
         });
         upd.run(status, resolvedAt, resolutionNote, snoozedUntil, now, id);
         updatedIds.push(id);
@@ -1755,7 +1844,7 @@ export class Store {
     let restoredCount = 0;
     let skippedCount = 0;
     this.runInTransaction(() => {
-      // Lock against state-bearing columns (status, snoozed_until, resolution_note) rather than updated_at
+      // Lock against state-bearing columns (status, snoozed_until, resolution_note, the ask) rather than updated_at
       // so routine 30s background sync re-upserts do not break Undo while real status/decision changes are preserved.
       const updGuarded = this.db.prepare(
         `UPDATE cards
@@ -1763,7 +1852,8 @@ export class Store {
          WHERE id = ?
            AND (? IS NULL OR status = ?)
            AND (? = 0 OR COALESCE(snoozed_until, '') = COALESCE(?, ''))
-           AND (? = 0 OR COALESCE(resolution_note, '') = COALESCE(?, ''))`
+           AND (? = 0 OR COALESCE(resolution_note, '') = COALESCE(?, ''))
+           AND (? = 0 OR COALESCE(ask_message_id, '') = COALESCE(?, ''))`
       );
       for (const entry of deduped.values()) {
         const expStatus = entry.expectedStatus ?? null;
@@ -1771,6 +1861,7 @@ export class Store {
         const expSnooze = entry.expectedSnoozedUntil ?? null;
         const checkNote = entry.expectedResolutionNote !== undefined ? 1 : 0;
         const expNote = entry.expectedResolutionNote ?? null;
+        const checkAsk = entry.expectedAskMessageId !== undefined ? 1 : 0;
         const res = updGuarded.run(
           entry.status,
           entry.snoozedUntil ?? null,
@@ -1783,7 +1874,9 @@ export class Store {
           checkSnooze,
           expSnooze,
           checkNote,
-          expNote
+          expNote,
+          checkAsk,
+          entry.expectedAskMessageId ?? null
         );
         if (Number(res.changes) > 0) {
           restoredCount++;
@@ -2024,8 +2117,24 @@ export class Store {
   }
 
   /**
-   * Closes the Inbox card that shows this draft. With `onlyAsk`, a card that asks for more stays open.
-   * `resolvedAt` is when the agent was told, if that was before now.
+   * Whether a card asks for more than the drafts of its message: something that nobody answered and that does
+   * not say it is about a draft, or more that do than there are drafts.
+   */
+  private asksBesideDrafts(card: InboxCard): boolean {
+    const { items: answered } = extractDecisionProgress(card);
+    const left = card.items.filter((_, i) => !answered[i]);
+    const aboutDrafts = left.filter(({ ask }) =>
+      /\bdrafts?\b/i.test(ask) || inferCardKindAndPriority('NEEDS YOU', ask, false).kind === 'outbound_draft');
+    const { drafts } = this.db.prepare(
+      `SELECT count(*) AS drafts FROM comms_items WHERE thread_id = ? AND source_message_id = ? AND direction = 'outbound_draft'`
+    ).get(card.threadId ?? null, card.askMessageId ?? null) as { drafts: number };
+    return aboutDrafts.length < left.length || aboutDrafts.length > drafts;
+  }
+
+  /**
+   * Closes the Inbox card that shows this draft. One that asks for more than the drafts of its message stays
+   * open: nobody answered the rest. With `onlyAsk` it has to ask for this draft alone. `resolvedAt` is when the
+   * agent was told, if that was before now.
    */
   closeDraftCards(
     item: CommsItem, resolutionNote: string, { onlyAsk = false, resolvedAt }: { onlyAsk?: boolean; resolvedAt?: string } = {}
@@ -2059,16 +2168,15 @@ export class Store {
         if (cardBodyRaw && cardBodyRaw.trim().replace(/\s+/g, ' ') !== itemBodyNorm) continue;
         if (item.sourceMessageId && card.askMessageId && item.sourceMessageId !== card.askMessageId) continue;
       }
-      if (onlyAsk && card.items.length > 1) continue;
+      if (card.items.length > 1 && (onlyAsk || this.asksBesideDrafts(card))) continue;
       this.updateCardStatus(card.id, 'done', { resolutionNote, resolvedAt });
     }
     this.reconcileWorkstreamsFromOpenCards();
   }
 
   /**
-   * The operator closed or reopened these cards by hand. The draft a card shows goes with it: closed
-   * with a closed card, waiting again with an open one, whatever answered it before. A confirmed draft
-   * stays confirmed.
+   * These cards were closed or opened again. The draft a card shows goes with it: closed with a closed
+   * card, waiting again with an open one, whatever answered it before. A confirmed draft stays confirmed.
    */
   moveDraftsWithCards(cardIds: readonly string[]): void {
     for (const id of cardIds) {
@@ -2084,6 +2192,22 @@ export class Store {
       // A sync that is reading now still knows the answer, so the draft is held.
       const taken = this.db.prepare('UPDATE dispatched_replies SET answered_draft_id = NULL WHERE answered_draft_id = ?').run(draft.id);
       if (taken.changes) this.holdDraft(draft.id);
+    }
+  }
+
+  /**
+   * The person closed or reopened these cards by hand. Their drafts go with them. What is open again keeps
+   * the time: from now on only an answer or something newer from the agent closes it, so each step of a
+   * sync that closes a card looks at this time.
+   */
+  movedByHand(cardIds: readonly string[]): void {
+    this.moveDraftsWithCards(cardIds);
+    const now = new Date().toISOString();
+    const note = this.db.prepare("UPDATE cards SET reopened_at = ? WHERE id = ? AND status IN ('open', 'snoozed')");
+    for (const id of cardIds) {
+      const draftId = note.run(now, id).changes ? this.getCardById(id)!.metadata.draftId : null;
+      // A sync that is reading now does not know of it yet.
+      if (typeof draftId === 'string') this.holdDraft(draftId, SYNC_READS_MS);
     }
   }
 
@@ -2636,6 +2760,8 @@ export class Store {
     }[];
     const replaced = this.replacedDrafts;
     this.replacedDrafts = new Set();
+    // A draft waits as long as the card of its message does.
+    const waiting = new Map([...this.listCards('open'), ...this.listCards('snoozed')].map((c) => [c.askMessageId, c]));
     for (const row of rows) {
       const held = this.isDraftHeld(row.id);
       if (finishedDraftIds.has(row.id) && !held) {
@@ -2650,8 +2776,9 @@ export class Store {
       const wildcardKey = `${row.thread_id}::${contactLow}::*`;
       const newestMs = latestActiveMsByKey.get(exactKey) ?? latestActiveMsByKey.get(wildcardKey);
       const rowMs = Date.parse(row.created_at);
-      const supersededByNewRevision = replaced.has(row.id) ||
-        (newestMs !== undefined && (newestMs === Infinity || (Number.isFinite(rowMs) && rowMs < newestMs)));
+      const card = row.source_message_id ? waiting.get(row.source_message_id) : undefined;
+      const supersededByNewRevision = !card?.reopenedAt && (replaced.has(row.id) ||
+        (newestMs !== undefined && (newestMs === Infinity || (Number.isFinite(rowMs) && rowMs < newestMs))));
       const rowBodyNorm = String(row.full_text ?? '').trim().replace(/\s+/g, ' ');
       // Only match legacy unscoped rows (source_message_id IS NULL) by identical body so a
       // distinct newer ask with its own source_message_id is never archived during a temporary gap.
@@ -2660,6 +2787,7 @@ export class Store {
         Boolean(row.source_message_id && activeSourceKeys.has(`${exactKey}::${row.source_message_id}`));
       const doneAt = latestDoneAtByThread.get(row.thread_id);
       const threadFinishedAfterDraft =
+        !card &&
         Boolean(doneAt) &&
         Number.isFinite(Date.parse(doneAt!)) &&
         Number.isFinite(rowMs) &&
@@ -2910,11 +3038,12 @@ export class Store {
     const rows = this.db
       .prepare(
         `SELECT id, kind, thread_id, ask_created_at, json_type(metadata_json, '$.t3RuntimeRequest') AS runtime,
-           json_extract(metadata_json, '$.draftId') AS draft_id
+           json_extract(metadata_json, '$.draftId') AS draft_id, reopened_at
          FROM cards WHERE thread_id IS NOT NULL AND status IN ('open', 'snoozed')`
       )
       .all() as {
         id: string; kind: string; thread_id: string; ask_created_at: string; runtime: string | null; draft_id: string | null;
+        reopened_at: string | null;
       }[];
 
     const openCountByThread = new Map<string, number>();
@@ -2926,7 +3055,7 @@ export class Store {
       if (row.runtime || this.isDraftHeld(row.draft_id)) continue;
       if (options?.managedThreadIds?.has(row.thread_id)) {
         const perCardResolvedAt = options.resolvedCardIds?.get(row.id);
-        if (perCardResolvedAt) {
+        if (perCardResolvedAt && !isBeforeReopening(perCardResolvedAt, row.reopened_at)) {
           this.db
             .prepare(
               `UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = 'answered_in_t3', snoozed_until = NULL, updated_at = ? WHERE id = ?`
@@ -2942,7 +3071,7 @@ export class Store {
       const openCount = openCountByThread.get(row.thread_id) ?? 1;
 
       const doneMs = doneAt ? Date.parse(doneAt) : NaN;
-      if (Number.isFinite(doneMs) && doneMs > askMs) {
+      if (Number.isFinite(doneMs) && doneMs > askMs && !isBeforeReopening(doneAt!, row.reopened_at)) {
         // Agent explicitly signaled DONE after this ask
         this.db
           .prepare(
@@ -2971,7 +3100,8 @@ export class Store {
         replyAt = latestHumanReplyByThread.get(row.thread_id);
       }
       const replyMs = replyAt ? Date.parse(replyAt) : NaN;
-      if ((openCount === 1 || authProgressedPastAsk) && Number.isFinite(replyMs) && replyMs > askMs) {
+      if ((openCount === 1 || authProgressedPastAsk) && Number.isFinite(replyMs) && replyMs > askMs &&
+          !isBeforeReopening(replyAt!, row.reopened_at)) {
         // Stamp resolved_at with replyAt (not wall-clock sync time) so any quick repeat ask after replyAt still reopens
         this.db
           .prepare(
@@ -3060,6 +3190,7 @@ export class Store {
         : r.thread_id ? { source: 't3' as const } : {}),
       ...(typeof metadata.remainingCount === 'number' ? { remainingCount: metadata.remainingCount } : {}),
       appliedRuleIds: JSON.parse(String(r.applied_rule_ids_json || '[]')),
+      ...(r.reopened_at && (r.status === 'open' || r.status === 'snoozed') ? { reopenedAt: String(r.reopened_at) } : {}),
       metadata,
       updatedAt: String(r.updated_at),
     };

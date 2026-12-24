@@ -1,6 +1,12 @@
+/** How long a read whose time is up has to hand over what it found before that. */
+const HAND_OVER_MS = 500;
+
 /** A read that is given up after a time, and the moment it has really stopped. */
 export interface TimedRead<T> {
-  /** What the read found. It fails once the time is up, or as soon as the caller stops it. */
+  /**
+   * What the read found. Once its time is up it is stopped and has a moment to hand over what it has,
+   * or it fails. It fails at once when the caller stops it.
+   */
   answer: Promise<T>;
   /** Settles when the read itself has ended, which can be well after `answer` did. */
   ended: Promise<void>;
@@ -13,15 +19,17 @@ export interface TimedRead<T> {
  */
 export function timedRead<T>(limitMs: number, read: (signal: AbortSignal) => Promise<T>, outer?: AbortSignal): TimedRead<T> {
   const controller = new AbortController();
-  let stop!: (reason: unknown) => void;
-  const stopped = new Promise<never>((_, reject) => {
-    stop = (reason) => {
-      reject(reason);
-      controller.abort(reason);
-    };
-  });
-  const timer = setTimeout(() => stop(new DOMException('The read took too long', 'TimeoutError')), limitMs);
-  const onOuter = () => stop(outer!.reason);
+  let giveUp!: (reason: unknown) => void;
+  const stopped = new Promise<never>((_, reject) => { giveUp = reject; });
+  let timer = setTimeout(() => {
+    const reason = new DOMException('The read took too long', 'TimeoutError');
+    timer = setTimeout(() => giveUp(reason), HAND_OVER_MS);
+    controller.abort(reason);
+  }, limitMs);
+  const onOuter = () => {
+    giveUp(outer!.reason);
+    controller.abort(outer!.reason);
+  };
   if (outer?.aborted) onOuter();
   else outer?.addEventListener('abort', onOuter, { once: true });
   const running = (async () => {
