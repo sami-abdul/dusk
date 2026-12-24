@@ -33,6 +33,10 @@ A run SHALL end green and publish its outcome as the commit status `dusk/mac`, u
 - **WHEN** a job of the run has waited 13 minutes for a Mac
 - **THEN** the run is cancelled before GitHub ends it as failed, and its parts count as without a result
 
+#### Scenario: A run is stopped
+- **WHEN** a run is cancelled and no point has failed until then
+- **THEN** the commit status stays open, says that the check was stopped and how many points were ok, and names the parts without an answer
+
 ### Requirement: One Command To Check Again
 One command SHALL start the check for a branch, wait for it and print each failed point. It SHALL start a part again, at most twice, when GitHub had no Mac for it.
 
@@ -50,6 +54,10 @@ With T3 for Mac open, the check SHALL install Dusk from an archive in a folder w
 #### Scenario: The README names another command
 - **WHEN** the README changes the command for one of these steps
 - **THEN** the check runs the new one, and names the step as failed when the README has no command for it
+
+#### Scenario: Safari has unpacked the file
+- **WHEN** a person loads the file with Safari, which leaves `dusk.tar` of `dusk.tar.gz` in Downloads
+- **THEN** the README's lines for installing and for updating from a file work as they are written
 
 ### Requirement: Two Machines
 With T3 for Mac linked to a second T3, the check SHALL connect that second machine, read its threads, answer one of them, and restart each of the programs. It SHALL hold every program of the Mac still for three minutes while the second machine goes on.
