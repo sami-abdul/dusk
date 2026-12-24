@@ -5,6 +5,8 @@ import '../onboarding/onboarding.css';
 import { SectionLabel } from '@/components/SectionLabel';
 import { connectorsApi } from '@/lib/connectors-api';
 import type { WorkspaceDefinition } from '@/lib/types';
+import { NO_PICKS } from '../whatsapp/chat-picks';
+import { stateWords } from '../whatsapp/whatsapp-words';
 import './tool-rows.css';
 import { ToolList } from './ToolRow';
 import { ToolScan } from './ToolScan';
@@ -28,6 +30,8 @@ export interface ConnectorsViewProps {
 /** Linear and Plane issues go to the workspace that claims their team or project, so there is nothing to choose. */
 const BY_THEIR_PROJECT: ReadonlySet<string> = new Set(['linear', 'plane']);
 const ASK_AGAIN_MS = 10_000;
+/** WhatsApp has no row on a computer that is no Mac, so the page says where it can be connected. */
+const NO_MAC = stateWords({ state: 'not_mac', selection: NO_PICKS }, false);
 
 /** What an older version stored and nothing here reads: a server, or an account of a tool such as Gmail. */
 interface Leftover {
@@ -235,6 +239,11 @@ export function ConnectorsView({ workspaces, hiddenWorkspaceIds = [], openTool =
               );
             }}
           />
+          {tools.setup && !tools.setup.computer.mac && (
+            <p className="tools-page-note" data-no-whatsapp>
+              {NO_MAC.title}. {NO_MAC.lines.at(-1)}
+            </p>
+          )}
           {leftovers.length > 0 && (
             <div className="tools-old">
               <SectionLabel>Added on an older version</SectionLabel>

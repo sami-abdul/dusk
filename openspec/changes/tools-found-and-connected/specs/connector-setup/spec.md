@@ -222,6 +222,10 @@ Settings, Connectors SHALL show the list of the tools step: the same scan, rows,
 - **WHEN** the last check of an account failed and a later read of it works
 - **THEN** the row says no more that the check failed, with no press and no reload
 
+#### Scenario: WhatsApp without a Mac
+- **WHEN** Dusk runs on a computer that is not a Mac
+- **THEN** the page has no row for WhatsApp, and says in one line to run Dusk on the Mac where the person uses it
+
 #### Scenario: An account Dusk does not read
 - **WHEN** an older version stored a Gmail account
 - **THEN** the page names it apart from the tools, says that Dusk does not read it, and removes it on a press

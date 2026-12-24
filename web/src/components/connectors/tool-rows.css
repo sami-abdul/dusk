@@ -66,6 +66,9 @@
 .tools-page .onb-svc-list { margin: 0; }
 .tools-page-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; margin-bottom: 8px; }
 .tools-page-note { margin: 0; font-size: 11.5px; line-height: 16px; color: var(--ink-tertiary); }
+.tools-page-list > .tools-page-note { margin-top: 10px; }
+/* This page scrolls, so the list of chats may be longer than in setup's card. */
+.tools-page .wa-in-row { --wa-list: 296px; }
 .tool-shows { display: flex; align-items: baseline; gap: 3px; min-width: 0; margin-top: 3px; font-size: 11.5px; line-height: 16px; white-space: nowrap; color: var(--ink-tertiary); }
 .tool-shows-pick { position: relative; display: inline-flex; align-items: center; gap: 3px; min-width: 0; padding: 2px 4px; border-radius: 6px; color: var(--ink-secondary); white-space: normal; overflow-wrap: anywhere; }
 .tool-shows-pick:hover { color: var(--ink); background: var(--surface-subtle); }

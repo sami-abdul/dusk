@@ -50,8 +50,8 @@ const overviewOf = (patch: Partial<ConnectorsOverviewResponse> = {}): Connectors
   connectors: ACCOUNTS, defaultWorkspaceId: 'products', remoteMcps: [], dismissedNudges: [], healthAlerts: [],
   ...patch,
 });
-const setupOf = (services: ConnectorSetupService[]): ConnectorSetupResponse => ({
-  services, scanAllowed: true, scanDue: false, computer: { name: 'Studio', mac: true },
+const setupOf = (services: ConnectorSetupService[], mac = true): ConnectorSetupResponse => ({
+  services, scanAllowed: true, scanDue: false, computer: { name: 'Studio', mac },
   lastCheck: { checkedAt: '2026-12-24T09:00:00.000Z', sources: [{ source: 'gh_cli', label: 'GitHub CLI', state: 'none', summary: 'Not signed in' }] },
 });
 
@@ -69,9 +69,9 @@ afterEach(async () => {
 
 const saves: AccountsApi['updateRouting'] = async (connectorId, route) => ({ ok: true, connectorId, routing: { ...route, updatedAt: '2026-12-24T09:30:00.000Z' } });
 
-async function open({ services = SERVICES, accounts = {}, ...props }: Partial<ConnectorsViewProps> & { services?: ConnectorSetupService[]; accounts?: Partial<AccountsApi> } = {}) {
+async function open({ services = SERVICES, accounts = {}, mac, ...props }: Partial<ConnectorsViewProps> & { services?: ConnectorSetupService[]; accounts?: Partial<AccountsApi>; mac?: boolean } = {}) {
   const toolsApi: ToolsApi = {
-    getSetup: vi.fn(async () => setupOf(services)), runMachineCheck: vi.fn(), connect: vi.fn(), revoke: vi.fn(), probe: vi.fn(), startOAuth: vi.fn(),
+    getSetup: vi.fn(async () => setupOf(services, mac)), runMachineCheck: vi.fn(), connect: vi.fn(), revoke: vi.fn(), probe: vi.fn(), startOAuth: vi.fn(),
   };
   const accountsApi: AccountsApi = {
     getOverview: vi.fn(async () => overviewOf()), updateRouting: vi.fn(saves), deleteRemoteMcp: vi.fn(async () => ({}) as never),
@@ -108,6 +108,12 @@ describe('Connectors in Settings', () => {
     expect(html).toContain('3 connected');
     await call(byType(slot(), WhatsAppSetupRow).onConnectedChange, true, true);
     expect(screen.markup()).toContain('4 connected');
+  });
+
+  it('says where WhatsApp can be connected on a computer that is no Mac, which has no row for it', async () => {
+    const words = 'WhatsApp needs Dusk on a Mac. Run Dusk on the Mac where you use WhatsApp, and connect it there.';
+    expect((await open({ mac: false })).screen.markup()).toContain(words);
+    expect((await open()).screen.markup()).not.toContain('WhatsApp needs');
   });
 
   it('uses plain words and offers nothing that does nothing', async () => {

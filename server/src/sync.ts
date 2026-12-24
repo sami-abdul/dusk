@@ -1664,7 +1664,7 @@ export class SyncEngine {
     const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h, this.adapters);
     const vaultCommsRes = this.adapters.vault.collectComms();
     const vaultComms = vaultCommsRes.items;
-    const whatsappComms = this.whatsapp?.collect().items ?? [];
+    const whatsappComms = (await this.whatsapp?.collect())?.items ?? [];
     const extraHealth: HealthCheck[] = [];
     const extraAlertCards: Omit<InboxCard, 'id' | 'updatedAt'>[] = [];
     const nowIso = new Date().toISOString();

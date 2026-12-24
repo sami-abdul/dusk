@@ -1,3 +1,4 @@
+import type { RefObject } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { toolState } from '@dusk/shared';
 import { ToolList } from '../connectors/ToolRow';
@@ -5,6 +6,7 @@ import { ToolScan } from '../connectors/ToolScan';
 import { computerWords, onDuskComputer } from '../connectors/tool-words';
 import { useTools, type ToolsApi } from '../connectors/useTools';
 import { useWhatsAppSlot } from '../connectors/whatsapp-slot';
+import type { Saver } from '../whatsapp/WhatsAppSetupRow';
 import type { OnboardingMode } from './onboarding-types';
 import { StepLayout } from './StepLayout';
 
@@ -21,18 +23,21 @@ export function ConnectorsStep({
   touch,
   onContinue,
   onBack,
+  saver,
   api,
 }: {
   mode: OnboardingMode;
   touch: boolean;
   onContinue: () => void;
   onBack: () => void;
+  /** Filled while something picked here is not saved yet. */
+  saver?: RefObject<Saver | null>;
   api?: ToolsApi;
 }) {
   const preview = mode === 'preview' ? PREVIEW_TEXT : null;
   const tools = useTools({ api, preview });
   const place = tools.setup ? computerWords(tools.setup.computer, onDuskComputer()) : 'this computer';
-  const whatsapp = useWhatsAppSlot(tools.places, { previewText: preview });
+  const whatsapp = useWhatsAppSlot(tools.places, { previewText: preview, saver });
   const services = tools.services ?? [];
   const connected = services.filter((s) => toolState(s) === 'connected').length + (whatsapp.connected ? 1 : 0);
 
