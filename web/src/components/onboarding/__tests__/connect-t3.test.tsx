@@ -4,6 +4,7 @@ import type { MachineConnection, SetupMap, SetupMapMachine } from '@dusk/shared'
 import { MACHINES_MOVING_MS, MACHINES_RECHECK_MS, useMachines, type Machines, type MachinesApi } from '@/hooks/use-machines';
 import { ApiError } from '@/lib/api';
 import { connectedCount, findMachines, isRead, machineButton, machineText } from '@/lib/machines';
+import { NoAnswerError } from '@/lib/reach';
 import { connectPlan, EXAMPLE_MACHINES } from '../connect-step';
 import { CONNECT_COPY, ConnectT3Step } from '../ConnectT3Step';
 import { ImportPreviewStep } from '../ImportPreviewStep';
@@ -160,7 +161,7 @@ describe('how a machine stands, in words', () => {
 function server(machines: SetupMapMachine[], looking = false) {
   const calls: string[] = [];
   const state = {
-    map: setupMap(machines, looking), refuse: null as string | null,
+    map: setupMap(machines, looking), refuse: null as Error | null,
     /** Machines that can be read, and whose threads a read of T3 does not find yet. */
     sending: [] as string[],
     /** A read of T3 fails. */
@@ -172,12 +173,12 @@ function server(machines: SetupMapMachine[], looking = false) {
   const api: MachinesApi = {
     setupMap: vi.fn(async () => {
       calls.push('map');
-      if (state.refuse) throw new TypeError(state.refuse);
+      if (state.refuse) throw state.refuse;
       return state.map;
     }),
     connect: vi.fn(async (ids) => {
       calls.push(`connect ${ids.join(' ')}`);
-      if (state.refuse) throw new TypeError(state.refuse);
+      if (state.refuse) throw state.refuse;
       for (const id of ids) set(id, working);
       return state.map;
     }),
@@ -273,7 +274,7 @@ describe('the machines a screen shows', () => {
     vi.useFakeTimers();
     const { api, state: kept } = server([here, studio]);
     await open(api);
-    kept.refuse = 'fetch failed';
+    kept.refuse = new TypeError('fetch failed');
     await act(async () => shown.connect(['env-studio']));
     await settle();
     // The browser's words mean nothing to a person.
@@ -282,6 +283,14 @@ describe('the machines a screen shows', () => {
     await later(MACHINES_RECHECK_MS);
     expect(shown.lost).toBe(true);
     expect(shown.machines).toHaveLength(2);
+    // When nothing answers at all, the line on top of the page says so, and this list says no more.
+    kept.refuse = new NoAnswerError(null);
+    await later(MACHINES_RECHECK_MS);
+    expect(shown.lost).toBe(false);
+    expect(shown.machines).toHaveLength(2);
+    kept.refuse = new TypeError('fetch failed');
+    await later(MACHINES_RECHECK_MS);
+    expect(shown.lost).toBe(true);
     kept.refuse = null;
     await later(MACHINES_RECHECK_MS);
     expect(shown.lost).toBe(false);
