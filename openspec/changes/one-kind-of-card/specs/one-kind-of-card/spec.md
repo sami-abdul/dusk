@@ -277,6 +277,7 @@ A run that failed SHALL make one card that says that the run stopped and the rea
 - **WHEN** a card says that a run failed, and a newer run of the same thread fails in the same words, over the link or with the history reader
 - **THEN** there is one card, with the time of the newer run, and it alerts again
 - **AND** one that is snoozed or hidden stays as the person left it
+- **AND** one that the person opened again although a rule hides it stays open, with its time and without an alert
 
 #### Scenario: Failed run that ends with an ask
 - **WHEN** a run fails and its last message asks the person for something
