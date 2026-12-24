@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 import { dayOfDueCard, tasksAsWritten, trackerOfDueCard, trackerTriageContent, type DueTask, type DueTaskPlace } from './collectors/tracker-triage.js';
 import type { DueCard, Store } from './db.js';
 import type { NewCard } from './linked-accounts/cards.js';
-import { isHeldByRule } from './services/preferences.js';
+import { personToday } from './person-time.js';
+import { isHeldByRule, PRIORITY_RANK } from './services/preferences.js';
 import type { InboxCard, TrackerItem } from './types.js';
 
 /**
@@ -26,6 +27,13 @@ const placeOf = (card: DueCard): DueTaskPlace => ({ source: trackerOfDueCard(car
 const closedByItself = ({ status, resolutionNote }: DueCard) =>
   status === 'done' && ['all_due_items_cleared', 'recovered_automatically', 'superseded_duplicate'].includes(resolutionNote ?? '');
 
+/** Whether the person put this card away, and that still holds: snoozed until its time, closed or hidden by hand until tomorrow. */
+function isPutAway(card: DueCard, today: string, nowMs: number): boolean {
+  if (card.status === 'open' || closedByItself(card) || isHeldByRule(card)) return false;
+  if (card.status === 'snoozed') return !(Date.parse(card.snoozedUntil ?? '') <= nowMs);
+  return card.resolvedAt ? personToday(new Date(Date.parse(card.resolvedAt) || 0)) === today : dayOfDueCard(card) === today;
+}
+
 /** What a card says of these tasks: as the store has them now, or, once the person is done with it, in the words it had. */
 function describe(ids: readonly string[], stored: Tasks, card: InboxCard, other?: InboxCard): DueTask[] {
   const written = new Map([card, ...(other ? [other] : [])].flatMap(tasksAsWritten).map((task) => [task.id, task]));
@@ -47,17 +55,21 @@ export function sortDueCards(store: Store, stoodIn?: (card: DueCard, taskId: str
     const here = keyOf(placeOf(card));
     const parts = new Map<string, DueTaskPlace & { ids: string[] }>();
     for (const id of card.taskIds) {
-      const { source, groupId } = stored.get(id) ?? { source: trackerOfDueCard(card, id), groupId: stoodIn?.(card, id) ?? card.groupId };
+      const known = stoodIn?.(card, id);
+      const { source, groupId } = stored.get(id) ?? {
+        source: trackerOfDueCard(card, id),
+        groupId: known !== undefined ? known : card.groupId,
+      };
       const key = keyOf({ source, groupId });
       if (!parts.has(key)) parts.set(key, { source, groupId, ids: [] });
       parts.get(key)!.ids.push(id);
     }
     if (parts.size === 0 || (parts.size === 1 && parts.has(here))) continue;
     const whole = store.getCardById(card.id)!;
-    // The part that stands where the card stood keeps the card itself.
+    // The part that stands where the card stood keeps the card itself. Make the copies first so none inherits another part's rules.
     const own = parts.get(here) ?? [...parts.values()].find(({ groupId }) => groupId === card.groupId) ?? [...parts.values()][0];
-    for (const [key, part] of parts) {
-      const id = part === own ? card.id : store.copyDueCard(card.id);
+    const targets = [...parts].map(([key, part]) => [key, part, part === own ? card.id : store.copyDueCard(card.id)] as const);
+    for (const [key, part, id] of targets) {
       store.listDueTasks(id, part, part.ids, describe(part.ids, stored, whole));
       if (key !== here) came.add(id);
     }
@@ -73,8 +85,14 @@ export function sortDueCards(store: Store, stoodIn?: (card: DueCard, taskId: str
       first.set(key, card);
       continue;
     }
+    const kept = store.getCardById(into.id)!;
+    const joined = store.getCardById(card.id)!;
     into.taskIds = [...new Set([...into.taskIds, ...card.taskIds])];
-    store.listDueTasks(into.id, placeOf(into), into.taskIds, describe(into.taskIds, stored, store.getCardById(into.id)!, store.getCardById(card.id)!));
+    store.listDueTasks(into.id, placeOf(into), into.taskIds, describe(into.taskIds, stored, kept, joined));
+    if (joined.manualPriorityOverride && (!kept.manualPriorityOverride || PRIORITY_RANK[joined.priority] > PRIORITY_RANK[kept.priority])) {
+      const updated = store.getCardById(into.id)!;
+      store.updateCardPriorityAndScore(into.id, joined.priority, joined.score, updated.appliedRuleIds, true);
+    }
     store.deleteDueCard(card.id);
   }
 }
@@ -99,14 +117,23 @@ export interface TrackersToday {
  * card has of a tracker that could not be read waits there, and joins no card of a new day before that tracker is asked.
  */
 export function alignDueCards(store: Store, { today, nowIso, heard, answered, changed }: TrackersToday): NewCard[] {
+  const nowMs = Date.parse(nowIso);
+  for (const card of store.listDueCards()) {
+    if (card.status === 'snoozed' && dayOfDueCard(card) === today && Date.parse(card.snoozedUntil ?? '') <= nowMs) {
+      store.updateCardStatus(card.id, 'open');
+    }
+  }
   sortDueCards(store);
   const stored = tasksOf(store);
   const due = [...stored.values()].filter((task) => task.ownerBucket === 'me' && (task.isOverdue || task.isDueToday));
   const cards = store.listDueCards();
   const ofToday = new Set(cards.filter((card) => dayOfDueCard(card) === today));
-  const idsOn = (isMeant: (card: DueCard) => boolean) => new Set([...ofToday].filter(isMeant).flatMap(({ taskIds }) => taskIds));
-  const onOpen = idsOn(({ status }) => status === 'open');
-  const putAway = idsOn((card) => card.status !== 'open' && !closedByItself(card));
+  const isAway = (card: DueCard) => isPutAway(card, today, nowMs);
+  const onOpen = new Set([...ofToday].filter(({ status }) => status === 'open').flatMap(({ taskIds }) => taskIds));
+  // A task the person moved to today counts for today again when it was only put off, not when they closed it.
+  const keptBy = (card: DueCard) =>
+    card.taskIds.filter((id) => !onOpen.has(id) && !(id === changed && card.status === 'snoozed'));
+  const putAway = new Set(cards.filter(isAway).flatMap(keptBy));
 
   const lists = new Map<string, { tasks: TrackerItem[]; card?: DueCard }>();
   for (const task of due) {
@@ -124,13 +151,15 @@ export function alignDueCards(store: Store, { today, nowIso, heard, answered, ch
   for (const card of cards) {
     if (current.has(card)) continue;
     const { id, status, taskIds } = card;
-    // One of today that comes back by itself says what is left of it by now.
-    const left = ofToday.has(card) && (status === 'snoozed' || isHeldByRule(card)) ? due.filter((task) => taskIds.includes(task.id)) : [];
+    // A card that is put off (over days too), or held by a rule today, keeps only what is still due on it.
+    const stays = (status === 'snoozed' && isAway(card)) || (ofToday.has(card) && isHeldByRule(card));
+    const kept = stays ? new Set(keptBy(card)) : null;
+    const left = kept ? due.filter((task) => kept.has(task.id)) : [];
     if (left.length > 0) {
       store.listDueTasks(id, placeOf(card), left.map((task) => task.id), left);
       continue;
     }
-    if (status !== 'open' && status !== 'snoozed' && !isHeldByRule(card)) continue;
+    if (status !== 'open' && status !== 'snoozed' && !(ofToday.has(card) && isHeldByRule(card))) continue;
     const waiting = taskIds.filter((task) => task !== changed && !listed.has(task) && (ofToday.has(card) || !putAway.has(task)));
     // One that does not say its tasks waits for every tracker.
     const isWaiting = taskIds.length === 0 ? !TRACKERS.every(answered) : waiting.length > 0 && !answered(trackerOfDueCard(card));

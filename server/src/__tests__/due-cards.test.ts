@@ -217,6 +217,60 @@ describe('what the person does to a card of due tasks', () => {
     expect((await cardOf('Plane', NORTHWIND)).id).toBe(id);
   });
 
+  it('keeps a manual priority override from a joined card and conflicts when a stale tab acts on it', async () => {
+    plane('OPS-1');
+    await read();
+    const { id: firstId } = await cardOf('Plane', NORTHWIND);
+    await away.snoozed(firstId);
+    plane('OPS-1', 'OPS-2');
+    await read();
+    const second = await cardOf('Plane', NORTHWIND);
+    await post(`/api/cards/${second.id}/priority`, { priority: 'urgent', remember: false });
+    vi.setSystemTime(NOON + HOUR + 60_000);
+    await read();
+    const merged = await cardOf('Plane', NORTHWIND);
+    expect(merged).toMatchObject({ id: firstId, priority: 'urgent', manualPriorityOverride: true });
+    // A stale tab that still shows the joined card gets a conflict so it refreshes.
+    const guard = { expectedStatus: second.status, expectedUpdatedAt: second.updatedAt, expectedAskMessageId: null };
+    expect((await server.app.inject({ method: 'POST', url: `/api/cards/${second.id}/status`, payload: { status: 'done', ...guard } })).statusCode).toBe(409);
+    expect((await server.app.inject({ method: 'POST', url: `/api/cards/${second.id}/priority`, payload: { priority: 'low', remember: false, ...guard } })).statusCode).toBe(409);
+    expect((await server.app.inject({ method: 'POST', url: `/api/cards/${second.id}/status`, payload: { status: 'done' } })).statusCode).toBe(404);
+  });
+
+  it('keeps a card of one group put off over several days while other groups stay open', async () => {
+    plane('OPS-1', 'OPS-2', 'PAY-1');
+    linear('WEB-1');
+    await read();
+    const { id: northwindId } = await cardOf('Plane', NORTHWIND);
+    await post(`/api/cards/${northwindId}/status`, { status: 'snoozed', snoozedUntil: new Date(NOON + 3 * DAY).toISOString() });
+
+    // On day 2, Northwind stays put off while Acme gets its cards for the new day.
+    vi.setSystemTime(NOON + DAY);
+    expect(shown(await read())).toEqual([
+      ['Linear', 'Acme', 'done', ['WEB-1']], ['Linear', 'Acme', 'open', ['WEB-1']],
+      ['Plane', 'Acme', 'done', ['PAY-1']], ['Plane', 'Acme', 'open', ['PAY-1']],
+      ['Plane', 'Northwind', 'snoozed', ['OPS-1', 'OPS-2']],
+    ]);
+
+    // On day 3, OPS-1 is done and OPS-3 falls due in Northwind; only OPS-3 comes up, and OPS-2 stays put off.
+    vi.setSystemTime(NOON + 2 * DAY);
+    plane('OPS-2', 'OPS-3', 'PAY-1');
+    const day3 = shown(await read()).filter(([, , status]) => status !== 'done');
+    expect(day3).toEqual([
+      ['Linear', 'Acme', 'open', ['WEB-1']], ['Plane', 'Acme', 'open', ['PAY-1']],
+      ['Plane', 'Northwind', 'open', ['OPS-3']], ['Plane', 'Northwind', 'snoozed', ['OPS-2']],
+    ]);
+
+    // On day 4 once the snooze is over, OPS-2 joins OPS-3 on Northwind's card of day 4 without mixing into Acme.
+    vi.setSystemTime(NOON + 3 * DAY + 60_000);
+    const day4 = shown(await read()).filter(([, , status]) => status !== 'done');
+    expect(day4).toEqual([
+      ['Linear', 'Acme', 'open', ['WEB-1']], ['Plane', 'Acme', 'open', ['PAY-1']],
+      ['Plane', 'Northwind', 'open', ['OPS-2', 'OPS-3']],
+    ]);
+    expect(server.store.getCardById(northwindId)?.status).toBe('done');
+  });
+
   it('becomes one open card again after Undo', async () => {
     plane('OPS-1');
     await read();
@@ -427,6 +481,32 @@ describe('due tasks that go to another group', () => {
     expect(web).toMatchObject({ title: '2 tracker items due (1 overdue)', resolvedAt: pay.resolvedAt, resolutionNote: 'manual_done' });
     expect(tasksOf(web).sort()).toEqual(['WEB-1', 'WEB-2']);
   });
+
+  it('does not carry an urgent task priority onto another part of a split closed card', async () => {
+    trackers.plane = { items: [
+      task('plane', 'WEB-1', { priority: 'urgent' }),
+      task('plane', 'PAY-1', { priority: 'normal', dueDate: personToday(new Date(NOON)), isOverdue: false, isDueToday: true }),
+    ], error: null };
+    await read();
+    await away.done((await cardOf('Plane', ACME)).id);
+    // PAY-1 leaves the store, then WEB-1's project moves to Harbor so the closed card splits.
+    trackers.plane = { items: [task('plane', 'WEB-1', { priority: 'urgent' })], error: null };
+    await read();
+    listed({ ...PROJECTS, WEB: HARBOR });
+    expect(await cardOf('Plane', ACME, 'done')).toMatchObject({ basePriority: 'normal', priority: 'normal', score: 55 });
+  });
+
+  it('does not carry a hide rule onto sibling copies when splitting a waiting card from yesterday', async () => {
+    plane('PAY-1', 'WEB-1');
+    await read();
+    await post('/api/rules', { ruleType: 'suppress', matchField: 'due_tasks', matchValue: 'Plane', matchName: 'Plane', groupId: NORTHWIND });
+    // Yesterday's open card in Acme still waits on Plane, which has not answered today.
+    vi.setSystemTime(NOON + DAY);
+    listed({ OPS: NORTHWIND, PAY: NORTHWIND, WEB: HARBOR });
+    expect(shown(await snapshot())).toEqual([
+      ['Plane', 'Harbor', 'open', ['WEB-1']], ['Plane', 'Northwind', 'hidden', ['PAY-1']],
+    ]);
+  });
 });
 
 describe('the first start after the update', () => {
@@ -497,5 +577,18 @@ describe('the first start after the update', () => {
     await before('open', null, { groups: '{"plane:OPS-1":' });
     await restart();
     expect(shown(await read()).filter(([, , status]) => status === 'open')).toEqual([['Linear', 'Acme', 'open', ['WEB-1']], ['Plane', 'Northwind', 'open', PLANE_KEYS]]);
+  });
+
+  it('keeps a done task with null in task_groups_json in no group instead of the card group', async () => {
+    const id = await before('done', 'manual_done', {
+      groups: JSON.stringify({ 'plane:OPS-1': NORTHWIND, 'plane:OPS-2': NORTHWIND, 'plane:OPS-3': NORTHWIND, 'linear:WEB-1': ACME, 'plane:PAY-7': null }),
+    });
+    // Under the version before, the card itself could hold a workspace group while a gone task had null in task_groups_json.
+    server.store.db.prepare('UPDATE cards SET group_id = ? WHERE id = ?').run(ACME, id);
+    await restart();
+    const now = await snapshot();
+    expect(shown(now)).toEqual([
+      ['Linear', 'Acme', 'done', ['WEB-1']], ['Plane', null, 'done', ['PAY-7']], ['Plane', 'Northwind', 'done', PLANE_KEYS],
+    ]);
   });
 });

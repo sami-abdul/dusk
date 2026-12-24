@@ -246,6 +246,9 @@ export class AccountReads {
    * Brings the cards of due tasks in line with the stored tracker items as of today. A tracker that could not be read
    * keeps the items from its last read, and the cards that have some wait for its answer. `changed` is an item that the
    * person just changed.
+   *
+   * A card that the person put away keeps its items and gets no more: a snoozed one until its time comes, over days too,
+   * and one that they closed or hid until tomorrow. What is due besides stands on another card of today.
    */
   alignTriageCards(nowIso: string, today: string, changed?: string): void {
     const { store } = this.deps;

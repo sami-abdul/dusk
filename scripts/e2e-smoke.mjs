@@ -51,6 +51,8 @@ const PAYMENTS = '[data-work-row][aria-label="Payments"]';
 const WORK_NAMES = `Array.from(document.querySelectorAll('[data-work-row]')).map((row) => row.getAttribute('aria-label')).join()`;
 const CHOSEN_WORK = `document.querySelector('[data-work-row][data-work-chosen]')?.getAttribute('aria-label')`;
 const FOCUSED_WORK = `document.activeElement?.closest('[data-work-row]')?.getAttribute('aria-label')`;
+/** What the panel shows of the chosen one: `needs`, `pulls` or `about`. */
+const WORK_PART = `document.querySelector('[data-work-panel]')?.dataset.workPart`;
 /** The group that Payments stands under. */
 const PAYMENTS_GROUP = `document.querySelector('${PAYMENTS}')?.closest('[data-work-group]')?.dataset.workGroup`;
 
@@ -494,8 +496,8 @@ async function main() {
       equal(await navBadge('inbox'), FIXTURE.openCardCount, 'Needs you badge');
       equal(
         await js(`Array.from(document.querySelectorAll('[data-queue-section]')).map((s) => s.getAttribute('data-queue-section'))`),
-        ['due', 'waiting'],
-        'the queue groups dated cards first by fulfillment deadline'
+        ['overdue', 'today'],
+        'the queue groups open cards by when the person is needed'
       );
       equal(await js(`document.querySelector('[data-queue-row]').getAttribute('data-card-id')`), CARD.urgent, 'the urgent card leads');
       equal(await js(`document.querySelector('[data-queue-row]').getAttribute('data-urgency')`), 'urgent', 'its urgency is marked');
@@ -727,11 +729,11 @@ async function main() {
       equal(Number(await js(`document.querySelector('[data-decision-panel]').getAttribute('data-open-count')`)), 4, 'four open decisions');
       const rows = await js(`Array.from(document.querySelectorAll('[data-decision-row]')).map((el) => ({
         // The row names its number for screen readers ahead of the ask
-        ask: el.querySelector('[data-decision-ask]').innerText.replace(/^Item \\d+:\\s*/, '').trim(),
+        ask: el.querySelector('[data-decision-ask]').innerText.replace(/^Question \\d+:\\s*/, '').trim(),
         proposal: el.querySelector('[data-decision-default]').innerText.trim(),
         choices: Array.from(el.querySelectorAll('[data-choice-button]')).map((b) => b.getAttribute('data-choice-button')),
         labels: Array.from(el.querySelectorAll('[data-choice-button]')).map((b) => b.innerText.trim()),
-        deferTitle: el.querySelector('[data-choice-button="hold"]')?.title,
+        notNow: el.querySelector('[data-choice-button="hold"]')?.title,
       }))`);
       equal(rows.map((r) => r.ask), [
         'Approve prod-db-cutover before 18:00 PKT',
@@ -744,33 +746,36 @@ async function main() {
       check(rows[2].proposal.startsWith('Agent will: Keep it for 7 days, then review retention'), 'the third default is quoted exactly');
       equal(rows[3].proposal, 'The agent waits for your answer.', 'an item with no default says so');
       equal(rows.map((r) => r.choices), [
-        ['approve', 'override', 'hold'],
+        ['approve', 'done', 'override', 'hold'],
         ['default', 'override', 'hold'],
         ['default', 'override', 'hold'],
         ['override', 'hold'],
       ], 'each row offers the choices that fit it');
-      for (const [index, r] of rows.entries()) {
-        equal(r.labels, index === 3 ? ['Override', 'Defer'] : ['Approve default', 'Override', 'Defer'], 'staged choices');
-        equal(r.deferTitle, 'Defer for now, keep ask open', 'defer explains the open state');
-      }
+      equal(rows.map((r) => r.labels), [
+        ['Approve default', 'Done', 'Something else', 'Not now'],
+        ['Approve default', 'Something else', 'Not now'],
+        ['Approve default', 'Something else', 'Not now'],
+        ['Answer', 'Not now'],
+      ], 'and says what each does');
+      for (const r of rows) equal(r.notNow, 'Tells the agent to wait. The card stays open.', '"Not now" says what it leads to');
       equal(requestsTo(`/api/cards/${CARD.urgent}/decide`).length, 0, 'no decisions sent on open');
 
-      check((await text('[data-safe-defaults]')).includes('Use 2 safe defaults'), 'safe defaults are offered together');
-      await cdp.click('[data-safe-defaults]', 'Use 2 safe defaults');
+      check((await text('[data-safe-defaults]')).includes('Approve all defaults'), 'safe defaults are offered together');
+      await cdp.click('[data-safe-defaults]', 'Approve all defaults');
       await until(`document.querySelector(${q(row(1))}).getAttribute('data-choice') === 'default' && document.querySelector(${q(row(2))}).getAttribute('data-choice') === 'default'`, 'safe defaults chosen');
       equal(await js(`document.querySelector(${q(row(0))}).getAttribute('data-choice')`), 'none', 'the irreversible item is not chosen for the operator');
 
-      // Keyboard: 4 picks the fourth decision, O overrides it.
+      // Keyboard: 4 picks the fourth question, O opens the field for an answer in words.
       await blurActive();
       await cdp.press('4');
       await cdp.press('d');
-      equal(await js(`document.querySelector(${q(row(3))}).getAttribute('data-choice')`), 'none', 'D cannot approve an open question');
+      equal(await js(`document.querySelector(${q(row(3))}).getAttribute('data-choice')`), 'none', 'D chooses nothing on an open question');
       await cdp.press('o');
-      await until(`document.activeElement === document.querySelector(${q(`${row(3)} textarea[data-decision-override]`)})`, '4 then O opens the fourth override');
+      await until(`document.activeElement === document.querySelector(${q(`${row(3)} textarea[data-decision-override]`)})`, '4 then O opens the field of the fourth question');
       await cdp.type('Contact A is on call');
-      await until(`document.querySelector(${q(`${row(3)} textarea[data-decision-override]`)}).value === 'Contact A is on call'`, 'override text typed');
+      await until(`document.querySelector(${q(`${row(3)} textarea[data-decision-override]`)}).value === 'Contact A is on call'`, 'answer typed');
       await cdp.press('Escape');
-      await cdp.click(`${row(0)} [data-choice-button="approve"]`, 'Approve');
+      await cdp.click(`${row(0)} [data-choice-button="approve"]`, 'Approve default');
       await until(`document.querySelector(${q(row(0))}).getAttribute('data-choice') === 'approve'`, 'approve chosen');
 
       equal(requestsTo(`/api/cards/${CARD.urgent}/decide`).length, 0, 'staging approval never sends');
@@ -778,7 +783,7 @@ async function main() {
       await cdp.click('[data-preview-toggle]', 'preview toggle');
       await cdp.waitFor(`Boolean(document.querySelector('[data-reply-preview]'))`, 'reply preview');
       const preview = await text('[data-reply-preview]');
-      for (const line of ['2. Default: Show "Scheduled maintenance, back by 22:30 PKT"', '3. Default: Keep it for 7 days, then review retention', '4. Override: Contact A is on call']) {
+      for (const line of ['2. Default: Show "Scheduled maintenance, back by 22:30 PKT"', '3. Default: Keep it for 7 days, then review retention', '4. Answer: Contact A is on call']) {
         check(preview.includes(line), `the preview carries "${line}"`);
       }
       check(/1\. Approve/.test(preview), 'the preview carries the approval');
@@ -795,7 +800,7 @@ async function main() {
       equal(body.decisions.map((d) => [d.index, d.choice]), [[0, 'approve'], [1, 'default'], [2, 'default'], [3, 'override']], 'one decision per item');
       equal(body.decisions[0].expectedDefaultAction, 'Run the production cutover at 22:00 PKT', 'approval names the default it approves');
       equal(body.decisions[1].expectedDefaultAction, 'Show "Scheduled maintenance, back by 22:30 PKT"', 'a default names the action it accepts');
-      equal(body.decisions[3].overrideText, 'Contact A is on call', 'the override carries the typed answer');
+      equal(body.decisions[3].overrideText, 'Contact A is on call', 'the last one carries the typed answer');
 
       await waitBadge('inbox', FIXTURE.openCardCount - 1);
       const dispatched = synthetic.sentMessages().filter((m) => m.threadId === 'thread-e2e-1');
@@ -823,12 +828,12 @@ async function main() {
       );
       await waitBadge('inbox', FIXTURE.openCardCount - 2);
 
-      // The operator can approve a plan or report a completed sign-in.
+      // A sign-in is a step of the person: they say when it is done. Its default is to wait, and they can agree with that.
       await openCard(CARD.grant);
       equal(
         await js(`Array.from(document.querySelectorAll('[data-decision-row] [data-choice-button]')).map((b) => b.getAttribute('data-choice-button'))`),
-        ['approve', 'override', 'hold', 'done'],
-        'a sign-in card offers completion after the operator acts'
+        ['default', 'done', 'override', 'hold'],
+        'a sign-in card offers its default and "Done"'
       );
     });
 
@@ -969,7 +974,7 @@ async function main() {
       for (const label of ['Write a reply', 'Dictate while held', 'Next card', 'Search, and go to any place', process.platform === 'darwin' ? '⌘K' : 'Ctrl+K']) {
         check(guide.includes(label), `the guide lists "${label}"`);
       }
-      check(!guide.includes('Use every safe default'), 'the guide leaves out the keys for decisions on a draft card');
+      check(!guide.includes('Choose every safe default'), 'the guide leaves out the keys for questions on a draft card');
       await closeWindow();
       await cdp.waitFor(`!document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]')`, 'shortcuts closed');
 
@@ -1007,25 +1012,41 @@ async function main() {
         'the tabs count them by how they stand'
       );
       const row = (await text(PAYMENTS)).replace(/\s+/g, ' ');
-      for (const words of ['Needs you', 'One review waits for you.', 'Review: PAY-42 Show invoice total']) check(row.includes(words), `a row says "${words}"`);
+      for (const words of ['Needs you', 'One review waits for you.']) check(row.includes(words), `a row says "${words}"`);
       check(!row.includes('Waits on'), 'a row whose work goes on names nobody that it waits on');
       check(!row.includes('PAY-44'), 'its tasks stay folded until a press');
       equal(await navBadge('workstreams'), 0, 'no count on Workstreams');
 
+      // A press shows what needs the person there, beside a list that stays as it is
+      const places = `[...document.querySelectorAll('[data-work-row]')].map((one) => Math.round(one.getBoundingClientRect().top))`;
+      const still = await js(places);
       await cdp.pointerClick(`${PAYMENTS} > .work-row`, 'the middle of the Payments row');
-      await until(`Boolean(document.querySelector('${PAYMENTS}[data-work-open] [data-work-items="ready"]'))`, 'a press opens its tasks');
+      await until(`${CHOSEN_WORK} === 'Payments' && ${WORK_PART} === 'needs'`, 'a press shows what needs the person there');
+      await until(`document.querySelector('[data-work-panel] [data-work-wait="you"]')?.innerText.includes('PAY-42 Show invoice total')`, 'the review that waits for them stands in the panel');
+      equal([await count('[data-work-open]'), await js(places)], [0, still], 'nothing unfolds, and no line moves');
+
+      await cdp.click(`${PAYMENTS} .work-arrow`, 'the arrow of Payments');
+      await until(`Boolean(document.querySelector('${PAYMENTS}[data-work-open] [data-work-items="ready"]'))`, 'the arrow unfolds its tasks');
       const inside = await text(`${PAYMENTS} [data-work-items]`);
-      for (const words of ['PAY-42', 'PAY-43', 'PAY-44', 'Review by you', 'Waits on Morgan', 'Pull requests without a task', 'Approved']) {
-        check(inside.includes(words), `an open workstream shows "${words}"`);
-      }
-      check(!inside.includes('PAY-45'), 'a finished task stays folded');
+      for (const words of ['PAY-42', 'PAY-43', 'PAY-44']) check(inside.includes(words), `an unfolded workstream shows "${words}"`);
+      for (const words of ['PAY-45', 'Clean up checkout fixtures']) check(!inside.includes(words), `and leaves out "${words}", which is done or no task`);
       await cdp.click(`${PAYMENTS} [data-work-done]`, 'the finished tasks');
       await waitText('PAY-45');
-      equal(await count('[data-work-page] :is(a[href^="t3code:"], a[href*="/threads/"])'), 0, 'no thread links');
       equal(await count(`${PAYMENTS} a[href$="PAY-42"][rel="noopener noreferrer"]`), 1, 'a task has a safe link to its tool');
-      equal(await count(`${PAYMENTS} a[href$="pull/87"][rel="noopener noreferrer"]`), 1, 'a review leads to its pull request');
-      const panel = await text('[data-work-panel]');
-      for (const words of ['Waits on you', 'You wait for', 'Where it lives', 'studio/core']) check(panel.includes(words), `the panel shows "${words}"`);
+      await cdp.click(`${PAYMENTS} .work-arrow`, 'the arrow of Payments again');
+      await until(`!document.querySelector('[data-work-open]')`, 'and folds them again');
+
+      await cdp.click(`${PAYMENTS} [data-work-pulls="3"]`, 'the button with the number of its pull requests');
+      await until(`${WORK_PART} === 'pulls' && document.querySelectorAll('[data-work-panel] [data-work-pull]').length === 3`, 'it lists all of them in the panel');
+      const pulls = await text('[data-work-panel]');
+      for (const words of ['Waiting on your review', "Waiting on Morgan's review", 'Approved', 'Clean up checkout fixtures']) check(pulls.includes(words), `the pull requests say "${words}"`);
+      equal(await js(`[...document.querySelectorAll('[data-work-pull]')].map((one) => one.dataset.workPull)[0]`), '87', 'what waits on the person comes first');
+      equal(await count('[data-work-panel] a[href$="pull/87"][rel="noopener noreferrer"]'), 1, 'a review leads to its pull request');
+      await cdp.pointerClick('[data-work-part-tab="about"]', 'About in the panel');
+      await until(`${WORK_PART} === 'about'`, 'the switch of the panel shows About');
+      const about = await text('[data-work-panel]');
+      for (const words of ['You wait for', 'Review: PAY-42 Show invoice total', 'Where it lives', 'studio/core']) check(about.includes(words), `About shows "${words}"`);
+      equal(await count('[data-work-page] :is(a[href^="t3code:"], a[href*="/threads/"])'), 0, 'no thread links');
 
       const showWork = (tab) => cdp.pointerClick(`[data-work-title] [data-tab="${tab}"]`, `Workstreams tab ${tab}`);
       await showWork('needs_you');
@@ -1045,7 +1066,8 @@ async function main() {
       await untilWork('Accessibility', 'the filter by group leaves out the others');
       await cdp.click('[data-workspace="all"]');
 
-      // The search of the app finds one from any screen
+      // The search of the app finds one from any screen, and shows it where the panel has no place beside the list, too
+      await cdp.setViewport({ width: 1100, height: 760, scale: 1 });
       await goTo('inbox');
       await blurActive();
       await cdp.press('k', { meta: true });
@@ -1053,8 +1075,11 @@ async function main() {
       await cdp.type('accessib');
       await waitText('Beta · One task is open.', 'a workstream with its group beside it');
       await cdp.press('Enter');
-      await until(`${CHOSEN_WORK} === 'Accessibility'`, 'and opens the page with that one chosen');
+      await until(`${CHOSEN_WORK} === 'Accessibility' && Boolean(document.querySelector('[data-work-side="over"] [data-work-panel]'))`, 'and opens the page with that one chosen and in sight');
       await until(`!document.querySelector('[aria-label="Command palette"]')`, 'the search window is gone, or it takes the next press');
+      await cdp.press('Escape');
+      await until(`!document.querySelector('[data-work-side="over"]') && ${FOCUSED_WORK} === 'Accessibility'`, 'Escape closes the panel and goes back to its line');
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
     });
 
     await section('workstreams: context, Dismiss, a drag, and Undo', async () => {
@@ -1066,20 +1091,44 @@ async function main() {
       await cdp.press('Escape');
       await until(`document.querySelector('[data-work-context="written"]')?.innerText.includes('Saved')`, 'what was typed saves once the field is left');
 
-      // Whoever dismisses one goes on to the next, without the mouse
-      await cdp.pointerClick(`${PAYMENTS} [data-work-dots]`, 'the menu of Payments');
-      await cdp.waitFor(`Boolean(document.querySelector('[data-work-menu="all"]'))`, 'its menu');
-      await cdp.clickText('Dismiss', '[data-work-menu]');
-      await cdp.waitFor(`Boolean(document.querySelector('[data-work-menu="dismiss"]'))`, 'the three reasons');
-      await cdp.clickText('Out of date', '[data-work-menu]');
-      await untilWork('Accessibility', 'a dismissed one leaves the list');
-      await until(`!document.querySelector('[data-work-menu]')`, 'the menu closes');
-      await until(`${CHOSEN_WORK} === 'Accessibility' && ${FOCUSED_WORK} === 'Accessibility'`, 'the next one has the mark and the focus');
+      await js(`(() => {
+        const real = window.fetch;
+        window.fetch = (to, init) => (init?.method === 'PATCH' ? Promise.reject(new TypeError('Failed to fetch')) : real(to, init));
+        window.online = () => { window.fetch = real; return true; };
+        return true;
+      })()`);
+      await cdp.press('c');
+      await until(`Boolean(document.activeElement?.matches('[data-work-context-field]'))`, 'C opens it again');
+      await cdp.type(' Taxes too.');
+      await cdp.pointerClick('[data-work-row][aria-label="Accessibility"] .work-name', 'Accessibility');
+      await until(`${CHOSEN_WORK} === 'Accessibility'`, 'another one is open while the text cannot be saved');
+      await cdp.pointerClick(`${PAYMENTS} .work-name`, 'Payments again');
+      const UNSAVED = `Boolean(document.querySelector('[data-work-panel] [data-work-context-field]')?.value.endsWith(' Taxes too.'))`;
+      await until(UNSAVED, 'what could not be saved is the first thing to see once it is opened again');
+      const dismissPayments = async () => {
+        await cdp.pointerClick(`${PAYMENTS} [data-work-dots]`, 'the menu of Payments');
+        await cdp.waitFor(`Boolean(document.querySelector('[data-work-menu="all"]'))`, 'its menu');
+        await cdp.clickText('Dismiss', '[data-work-menu]');
+        await cdp.waitFor(`Boolean(document.querySelector('[data-work-menu="dismiss"]'))`, 'the three reasons');
+        await cdp.clickText('Out of date', '[data-work-menu]');
+        await untilWork('Accessibility', 'a dismissed one leaves the list');
+        await until(`!document.querySelector('[data-work-menu]')`, 'the menu closes');
+        await until(`${CHOSEN_WORK} === 'Accessibility' && ${FOCUSED_WORK} === 'Accessibility'`, 'whoever dismisses one goes on to the next, without the mouse');
+      };
+      await dismissPayments();
+      await cdp.press('z', { ctrl: true });
+      await until(`${CHOSEN_WORK} === 'Payments' && ${UNSAVED}`, 'and so it is once Undo brings it back');
+      await js('window.online()');
+      await cdp.clickText('Save it', '[data-work-panel]');
+      await until(`document.querySelector('[data-work-context="written"]')?.innerText.includes('Taxes too.')`, 'and it saves from there');
+
+      await dismissPayments();
       await cdp.click('[data-work-away="dismissed"] .work-fold', 'the dismissed ones');
       await cdp.click('[data-work-gone] [data-work-back]', 'Bring back');
       await untilWork('Payments,Accessibility', 'the foot of the page brings it back');
       await browser.navigate(`${synthetic.baseUrl}/?view=workstreams`);
       await untilWork('Payments,Accessibility', 'both stand after a reload');
+      await cdp.pointerClick('[data-work-part-tab="about"]', 'About in the panel');
       await until(`document.querySelector('[data-work-panel] [data-work-context]')?.innerText.includes('everything about invoices')`, 'and so does what was written');
 
       equal(await js(PAYMENTS_GROUP), 'ws-alpha', 'a workstream starts in the group of its tracker');
@@ -1148,10 +1197,14 @@ async function main() {
           await untilWork('Payments,Accessibility', 'the workstreams on a phone');
           check(await js(ONE_LINE_WORK_NAMES), 'the names of workstreams fit on a phone');
           await cdp.click(`${PAYMENTS} .work-name`);
-          await until(`Boolean(document.querySelector('[data-work-side="page"] [data-work-task="PAY-42"]'))`, 'a press opens a page with its tasks');
-          await sleep(350);
-          await noOverflow('the page of a workstream');
-          check(await js(`[...document.querySelectorAll('[data-work-side="page"] *')].every((n) => n.scrollWidth <= n.clientWidth || !['auto', 'scroll'].includes(getComputedStyle(n).overflowX))`), 'and nothing in it scrolls sideways');
+          await until(`Boolean(document.querySelector('[data-work-side="page"] [data-work-part="needs"] [data-work-wait="you"]'))`, 'a press opens a page that begins with what needs the person');
+          for (const [part, shows] of [['needs', '[data-work-wait="you"]'], ['pulls', '[data-work-pull="87"]'], ['about', '[data-work-task="PAY-42"]']]) {
+            await cdp.pointerClick(`[data-work-part-tab="${part}"]`, `${part} on the page`);
+            await until(`Boolean(document.querySelector('[data-work-side="page"] [data-work-part="${part}"] ${shows}'))`, `its part ${part}`);
+            await sleep(350);
+            await noOverflow(`the page of a workstream, ${part}`);
+            check(await js(`[...document.querySelectorAll('[data-work-side="page"] *')].every((n) => n.scrollWidth <= n.clientWidth || !['auto', 'scroll'].includes(getComputedStyle(n).overflowX))`), `and nothing in ${part} scrolls sideways`);
+          }
           await cdp.click('[aria-label="Back to all workstreams"]');
           await until(`!document.querySelector('[data-work-side="page"]')`, 'and closes again');
           await cdp.setViewport({ width: 320, height: 400, scale: 2, mobile: true });
@@ -1295,8 +1348,7 @@ async function main() {
     // ── 14. One tap accepts a safe default, from the phone ──
     await section('approve default: one tap sends the safe default', async () => {
       await openCard(CARD.artifacts);
-      // The button in the row has the same words and only chooses. The one at the head sends.
-      const approve = '[data-decision-panel] [data-approve-defaults] button';
+      const approve = '[data-decision-panel] [data-choice-button="default"]';
       await until(`Boolean(document.querySelector(${q(approve)})?.innerText.includes('Approve default'))`, 'a card with one safe default offers Approve default');
       check((await text('[data-decision-default]')).includes('Agent will: Save it to the shared folder at 17:00 PKT'), 'the default it takes is spelled out');
       await cdp.click(approve, 'Approve default');

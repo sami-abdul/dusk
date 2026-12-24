@@ -175,6 +175,8 @@ export class SyncEngine {
   }));
   /** How T3 and each machine in Connections stand now. */
   environmentHealth?: () => T3Health;
+  /** How far T3 is on this computer while no tool is connected, and null when one is. Asked only without a T3. */
+  unconnected?: () => DashboardSnapshot['unconnected'] | null;
   /** Knows who the person is, for the messages in Comms. */
   whoIsMe?: WhoIsMe;
   /** The plan picked for tidying while it cannot run. */
@@ -1853,11 +1855,11 @@ export class SyncEngine {
     this.t3Kept.reset();
   }
 
-  /** Opens the cards whose time is over, before the rules are looked at again. One of due tasks takes what came up meanwhile. */
+  /** Opens the cards whose time is over, before the rules are looked at again. Due tasks wait for `alignDueCards`. */
   private wakeSnoozed(): void {
-    const over = this.store.listCards('snoozed').filter(({ snoozedUntil }) => Date.parse(snoozedUntil ?? '') <= Date.now());
+    const over = this.store.listCards('snoozed').filter(({ kind, snoozedUntil }) =>
+      kind !== 'tracker_triage' && Date.parse(snoozedUntil ?? '') <= Date.now());
     for (const { id } of over) this.store.updateCardStatus(id, 'open');
-    if (over.some(({ kind }) => kind === 'tracker_triage')) this.accountReads.alignTriageCards(new Date().toISOString(), getTodayPkt());
   }
 
   /**
@@ -1870,11 +1872,12 @@ export class SyncEngine {
     reusedKeptReads: boolean
   ): Promise<void> {
     const todayPkt = getTodayPkt();
+    const alignedAt = new Date();
     // One transaction, so no read in between sees an item under its new workspace while a card, in any
     // state, still shows it under the old one.
     this.store.transaction(() => {
       this.store.remapRetiredWorkspaces(this.config);
-      this.accountReads.alignTriageCards(new Date().toISOString(), todayPkt);
+      this.accountReads.alignTriageCards(alignedAt.toISOString(), todayPkt);
     });
     this.settledDuringSync.clear();
     const prevActiveRuns = new Map(this.activeRunsByThread);
@@ -2462,6 +2465,7 @@ export class SyncEngine {
     const comms = this.store.listComms(hiddenIds);
     const health = [...this.store.listHealthChecks(), ...(this.whatsapp?.health?.() ?? [])];
     const t3 = this.environmentHealth?.();
+    const unconnected = t3?.state === 'absent' ? this.unconnected?.() : null;
     const subscriptions = this.store.listSubscriptions();
     const tidyingFault = this.tidyingFault?.(subscriptions);
     const trackers = outsideHidden(allTrackers, hidden);
@@ -2517,6 +2521,7 @@ export class SyncEngine {
       people: this.people.list(hidden),
       health,
       ...(t3 ? { t3 } : {}),
+      ...(unconnected ? { unconnected } : {}),
       ...(tidyingFault ? { tidyingFault } : {}),
       tidyingUpdatedAt: this.tidyingUpdatedAt?.() ?? null,
       ...(this.tidies?.() ? { tidying: true as const } : {}),

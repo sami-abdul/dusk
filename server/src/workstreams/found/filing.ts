@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { listContexts } from '../../contexts/service.js';
 import type { WorkRepository } from '../../t3-host/work-list.js';
 import type { WorkGroup } from '../../types.js';
-import { mayHold, projectPlace, repositoryId, type WorkFacts } from './facts.js';
+import { mayHold, projectPlace, repositoryId, type Place, type WorkFacts } from './facts.js';
 import type { FoundList, Listed } from './look.js';
 import { namedInSettings } from './named.js';
 import { keyWords } from './names.js';
@@ -121,7 +121,10 @@ class Filed {
 
   /** The group that a whole tracker project stands in, by its name there, or null when that is not exactly one. Plane says of each module which project it is in. */
   ofProject(tracker: 'linear' | 'plane', name: string): string | null {
-    const here = [...this.list?.work.places.values() ?? []].filter((place) => place.kind === tracker && (place.name === name || (tracker === 'plane' && place.over.has(name))));
+    const matches = (place: Place) => tracker === 'linear'
+      ? place.scope === 'linearProjects' && place.name === name
+      : (place.scope === 'planeProjects' && place.name === name) || (place.scope === 'planeModules' && place.over.has(name));
+    const here = [...this.list?.work.places.values() ?? []].filter((place) => place.kind === tracker && matches(place));
     const groups = new Set(here.map(({ id }) => this.places.get(id) ?? null));
     return groups.size === 1 ? [...groups][0] : null;
   }

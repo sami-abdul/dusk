@@ -93,7 +93,7 @@ export class Grouping {
         const [had, has] = [this.store.getMeta(SETTINGS_KEY), JSON.stringify(Object.fromEntries(workspaces.map(({ id }) => [id, this.contextOf(id)])))];
         const settings: Settings = had && had !== has ? JSON.parse(had) : {};
         for (const table of TABLES) this.fileAgain(table, settings);
-        sortDueCards(this.store, ({ groupId }) => groupId && this.byNow(groupId));
+        sortDueCards(this.store, ({ groupId }) => (groupId ? this.byNow(groupId) ?? undefined : undefined));
         if (had !== has) this.store.setMeta(SETTINGS_KEY, has);
       });
       this.filedFor = { workspaces, machine };
@@ -154,12 +154,15 @@ export class Grouping {
     return found || stays || (context && this.listed.has(context) ? context : null);
   }
 
+  /** `due-cards.ts` says where a card of due tasks stands, and a rule about them keeps to its group. */
+  private keepsOwnGroup(table: Table, says: Says): boolean {
+    return (table === 'cards' && !says[1] && says[3] === 'tracker_triage') || (table === 'preference_rules' && says[0] === 'due_tasks');
+  }
+
   private groupOf(table: Table, stood: string | null, workspace: string, says: Says, isWritten = false): string | null {
+    if (this.keepsOwnGroup(table, says)) return stood;
     const { list, config: { t3EnvironmentId } } = this;
     const settle = (found: Found) => this.settle(found, stood, workspace);
-    // `due-cards.ts` says where a card of due tasks stands. A rule about them keeps to its group, and goes into no other one
-    // with the work of that, or it would reach tasks that it was never made for.
-    const asWritten = () => stood ?? settle(undefined);
     if (!list) return settle(undefined);
     const ofThread = (key: string, link: string | null) => {
       const filed = list.groupOf(...threadAt(key, link, t3EnvironmentId));
@@ -177,14 +180,11 @@ export class Grouping {
         const [id, thread, link] = says;
         return thread ? ofThread(thread, link) : this.ofAccount(list, id!, settle);
       }
-      case 'cards': {
-        const [fingerprint, thread, link, kind] = says;
-        if (thread) return ofThread(thread, link);
-        return kind === 'tracker_triage' ? asWritten() : this.ofAccount(list, fingerprint!, settle);
-      }
+      case 'cards':
+        return says[1] ? ofThread(says[1], says[2]) : this.ofAccount(list, says[0]!, settle);
       case 'preference_rules':
         // It was made from a card, and stays in the group that this one stood in.
-        return says[0] === 'due_tasks' ? asWritten() : settle(undefined);
+        return settle(undefined);
     }
   }
 
@@ -222,7 +222,7 @@ export class Grouping {
     const columns = ['workspace', ...FILED[table]];
     const of = (row: string) => columns.map((column) => `${row}.${column}`).join(', ');
     const file = (stood: string) => `BEGIN UPDATE ${table} SET group_id = ${name}(${stood}, ${of('NEW')}) WHERE id = NEW.id; END;`;
-    const stays = `OLD.workspace = NEW.workspace${table === 'cards' ? " OR NEW.kind = 'tracker_triage'" : ''}`;
+    const stays = `OLD.workspace = NEW.workspace${table === 'cards' ? " OR NEW.kind = 'tracker_triage'" : table === 'preference_rules' ? " OR NEW.match_field = 'due_tasks'" : ''}`;
     db.exec(`
       CREATE TEMP TRIGGER ${table}_filed AFTER INSERT ON main.${table} ${file('NEW.group_id')}
       CREATE TEMP TRIGGER ${table}_filed_anew AFTER UPDATE OF ${columns.join(', ')} ON main.${table}
@@ -239,8 +239,9 @@ export class Grouping {
     const write = db.prepare(`UPDATE ${table} SET group_id = ? WHERE id = ?`);
     const mayAlert = this.alertsNow();
     for (const { id, group_id: stood, workspace, waits: isWaiting, ...rest } of rows) {
-      const isBySettings = settings[workspace!] === stood;
-      const group = this.groupOf(table, isBySettings ? null : stood, workspace!, Object.values(rest));
+      const says = Object.values(rest);
+      const isBySettings = settings[workspace!] === stood && !this.keepsOwnGroup(table, says);
+      const group = this.groupOf(table, isBySettings ? null : stood, workspace!, says);
       if (group === stood) continue;
       if (isWaiting) this.keepQuiet(id!, stood ?? this.contextOf(workspace!), mayAlert);
       write.run(group, id);

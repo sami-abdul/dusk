@@ -88,10 +88,12 @@ describe('the list', () => {
     expect(found.answer().workstreams.map(({ name }) => name).slice(0, 2)).toEqual(['Billing', 'Website relaunch']);
     expect(found.answer().workstreams.at(-1)).toMatchObject({ name: 'Data cleanup', standing: 'quiet' });
     const { tasks, pullRequests } = found.detail(billing.id);
-    expect([tasks.map(({ issueKey, mine }) => [issueKey, mine]), pullRequests.map(({ number }) => number)]).toEqual([[['NW-31', true], ['NW-32', false]], [88]]);
+    expect(tasks.map(({ issueKey, mine }) => [issueKey, mine])).toEqual([['NW-31', true], ['NW-32', false]]);
+    expect(pullRequests.map(({ number, movedAt }) => [number, movedAt])).toEqual([[88, '2026-12-24T09:00:00.000Z']]);
     const [group] = found.answer().groups;
     const under = found.groupDetail(group.id);
-    expect([under.tasks.map(({ issueKey }) => issueKey), under.pullRequests.map(({ number }) => number)]).toEqual([['NW-37'], [90]]);
+    // No thread worked on that one, and GitHub's own list has no time.
+    expect([under.tasks.map(({ issueKey }) => issueKey), under.pullRequests.map(({ number, movedAt }) => [number, movedAt])]).toEqual([['NW-37'], [[90, null]]]);
   });
 
   it('keeps every ID, and the name that the person knows until it is said nowhere any more or they look again', async () => {
@@ -711,6 +713,27 @@ describe('the filing', () => {
     expect(at('linear', 'NW-31', 'House')).toBe(northwind);
   });
 
+  it('does not file a new Linear task by a Linear team that shares a project name', async () => {
+    const life = busy();
+    const team = row('linear:linearTeams', 'Platform', 'Contoso', [['CN-1', 'Contoso platform ops']]);
+    const onlyTeam = row('linear:linearTeams', 'Shared', 'Contoso', [['CN-2', 'Contoso shared ops']]);
+    const found = start(source({ ...life, board: [...life.board, team, onlyTeam] }));
+    await look(found);
+    const [northwind, contoso] = found.answer().groups.map(({ id }) => id);
+    const at = (key: string, project: string) => found.filing().groupOfPlace({ kind: 'task', tracker: 'linear', key, project });
+    // Both Linear teams actually sit in a group (not Northwind).
+    const cn1 = found.filing().groupOfPlace({ kind: 'task', tracker: 'linear', key: 'CN-1' });
+    const cn2 = found.filing().groupOfPlace({ kind: 'task', tracker: 'linear', key: 'CN-2' });
+    expect(cn1).not.toBeNull();
+    expect(cn1).not.toBe(northwind);
+    expect(cn2).not.toBeNull();
+    // Even with a Linear team "Platform" in another group, the Linear project "Platform" in Northwind wins.
+    expect(at('NW-99', 'Platform')).toBe(northwind);
+    // And when only a Linear team named "Shared" exists, a new task in project "Shared" does not go to that team's group.
+    expect(at('NW-100', 'Shared')).toBeNull();
+    expect(contoso).toBeTruthy();
+  });
+
   it('is the same one until an answer of it changes, and says so once for each new one', async () => {
     const life = busy();
     const refiled = vi.fn();
@@ -818,6 +841,42 @@ describe('when it looks', () => {
     found.noticed();
     await pass(3_700_000);
     expect([facts.mock.calls.length, vi.getTimerCount()]).toEqual([4, 0]);
+  });
+
+  it('says at once that a question was answered or came, and reads none of them once it has stopped', async () => {
+    const asks = [{ card: 'card-1', ref: 'Studio:billing', text: 'Which tax rate?' }, { card: 'card-2', ref: 'Attic:t1', text: 'Elsewhere' }];
+    const read = vi.fn(() => [...asks]);
+    const announce = vi.fn();
+    const found = start(source(busy(), { asks: read }), { announce });
+    found.start();
+    await pass(5_000);
+    expect(called(found, 'Billing')).toMatchObject({ standing: 'needs_you', asks: 1 });
+    announce.mockClear();
+    asks.shift();
+    found.noticed();
+    expect([announce.mock.calls.length, called(found, 'Billing').asks]).toEqual([1, 0]);
+    // Nobody hears of news that changes no question, or one that stands in no workstream, before the next look
+    found.noticed();
+    asks.length = 0;
+    found.noticed();
+    expect(announce).toHaveBeenCalledTimes(1);
+    found.stop();
+    read.mockClear();
+    found.noticed();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('announces right away when the sole initial question is answered before any earlier noticed()', async () => {
+    const asks = [{ card: 'card-1', ref: 'Studio:billing', text: 'Which tax rate?' }];
+    const announce = vi.fn();
+    const found = start(source(busy(), { asks: () => [...asks] }), { announce });
+    found.start();
+    await pass(5_000);
+    announce.mockClear();
+    asks.length = 0;
+    found.noticed();
+    expect([announce.mock.calls.length, called(found, 'Billing').asks]).toEqual([1, 0]);
+    found.stop();
   });
 
   it('looks when somebody opens the list, since nobody said what the machines sent while no window was open', async () => {

@@ -8,7 +8,7 @@ import { personTimeZone } from '../person-time.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { askPushAlias, pushKey, runKey } from '../services/push.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
-import { isPlaceholder, onOneRun, sameFailure, tellsOfFailure, time, BEHIND, LEFT_LIST, MAYBE_ASKED_SINCE, NOT_PENDING, OUT_OF_SIGHT, RECOVERED,
+import { isPlaceholder, onOneRun, sameFailure, stopped, tellsOfFailure, time, BEHIND, LEFT_LIST, MAYBE_ASKED_SINCE, NOT_PENDING, OUT_OF_SIGHT, RECOVERED,
   REWORDED, type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
 import { closedByThread, linkedSource, type LinkedSource } from './linked-source.js';
 import { questionOf, REQUEST_ENDS } from './questions.js';
@@ -17,8 +17,6 @@ import { textHash, type Environment } from './types.js';
 
 /** Why the open cards of a machine closed when a person took the machine out of Connections. */
 export const MACHINE_REMOVED = 'machine_removed';
-/** What a failed run's card says when T3 gives it no words of its own. */
-const FAILED_RUN = 'Run failed';
 /**
  * How the history reader closes a card without anybody having dealt with it: the thread left T3's
  * list, a request left T3 with its thread or its row, or the thread had more open asks than are shown
@@ -240,7 +238,9 @@ export class LinkedCards {
       linkedSource(card)?.textHash === linkedSource(words)?.textHash && linkedSource(card)?.askId === ask.askId) return this.done(ask, card.id);
 
     const { priority, score, status, appliedRuleIds } = evaluateCardWithRules(words, this.store.listRules());
-    const alerted = card && !askedAgain && this.store.hasPushBeenSent(pushKey(card));
+    // An earlier version named the card by its ask.
+    const byAsk = ask.id + ':' + ask.askAt;
+    const alertedAs = card && !askedAgain ? [byAsk, pushKey(card)] : [byAsk];
     const filed = this.store.upsertCard({
       ...words, priority, score, status, appliedRuleIds, resolutionNote: status === 'hidden' ? 'suppressed_by_rule' : null,
       id: this.store.getCardById(ask.id) ? undefined : ask.id,
@@ -250,12 +250,13 @@ export class LinkedCards {
     // The agent asked again, in the same words, what a person had opened again: this card shows the new ask alone.
     const before = card && linkedSource(card);
     if (before && before.askId !== ask.askId) this.asks.resolve(shownAsk(before), 'superseded_in_t3');
-    // An earlier version named the card by its ask. An ask that alerted then, or before this inbox kept
-    // every ask, is no news, nor is a card that was worded anew.
+    // An ask that alerted before, also under another name, or from before this inbox kept every ask, is no news.
     const until = ask.kind === 'plain' ? this.oldUntil.plain
       : ask.kind === 'closing' && tellsOfFailure(ask) ? this.oldUntil.reports : this.oldUntil.asks;
-    const old = time(ask.askAt) <= until || this.store.hasPushBeenSent(ask.id + ':' + ask.askAt);
-    if (old || alerted) this.store.markPushSent(pushKey(filed.card), filed.card.id);
+    const isFromBefore = time(ask.askAt) <= until;
+    const old = isFromBefore || this.store.hasPushBeenSent(byAsk);
+    if (isFromBefore) this.store.markPushSent(pushKey(filed.card), filed.card.id);
+    else this.store.carryPush(alertedAs, pushKey(filed.card), filed.card.id);
     // Nor is what waited on another machine before the person connected that, where dozens can wait at
     // once. This holds for the ask alone: when the agent asks the same again later, the card alerts.
     const waited = ask.environmentId !== this.config.t3EnvironmentId && time(ask.askAt) < time(machine.addedAt);
@@ -425,17 +426,17 @@ export class LinkedCards {
           ...(content.signIn || card.metadata.t3SignIn ? { t3SignIn: content.signIn ?? card.metadata.t3SignIn } : {}) } };
     }
     const report = this.untiedReport(ask);
-    // Words that turned out to be another run's report are not this run's, which only failed.
-    const all = content.untiedReport && !report ? FAILED_RUN : content.body;
+    const messageId = ask.kind === 'request' ? null : isPlaceholder(ask) ? report : ask.askId;
+    // Without a report of its own a failed run says why it failed. Words stored for it can be another run's.
+    const { summary, body: all } = isPlaceholder(ask) && !report ? stopped(content.failure) : content;
     const { text, drafts } = collected(all);
     if (text !== all) environment.textHash = textHash(all);
-    const messageId = ask.kind === 'request' ? null : isPlaceholder(ask) ? report : ask.askId;
     const writtenAt = content.writtenAt ?? ask.askAt;
     const block = messageId && ask.kind !== 'plain' ? parseClosingBlock(text, writtenAt) : null;
     const said = block?.state === 'NEEDS YOU' || block?.state === 'FAILED'
       ? readClosingAsk(threadId, content.threadTitle, text, block, drafts)
-      : ask.kind === 'plain' ? readPlainQuestion(threadId, content.threadTitle, text, { ask: content.summary, offer: Boolean(content.offer) }, drafts)
-        : unread(ask, text === FAILED_RUN ? FAILED_RUN : content.summary);
+      : ask.kind === 'plain' ? readPlainQuestion(threadId, content.threadTitle, text, { ask: summary, offer: Boolean(content.offer) }, drafts)
+        : unread(ask, summary);
     return {
       ...closingCard(said, {
         threadId, threadTitle, threadLink: 't3-thread://v2/' + ask.environmentId + '/' + ask.nativeThreadId,
@@ -443,6 +444,7 @@ export class LinkedCards {
         buriedTurns: content.buriedTurns ?? 0,
       }),
       metadata: { environment, closingState: said.state, ...(content.runFailed ? { runFailed: true } : {}),
+        ...(content.failure ? { failure: content.failure } : {}),
         ...draftFacts(messageId, said.drafts, draftNames(threadId, (id) => this.store.threadDrafts(id))),
         // Without a value it also takes the words from before off the card, once T3 asks something that no card can show.
         ...(ask.kind === 'request' ? { t3Question: content.question ?? undefined, t3SignIn: content.signIn ?? undefined } : {}) },
@@ -465,15 +467,17 @@ const wasAnswered = (card: InboxCard) => Boolean(questionOf(card)?.told?.length)
 /** An ask without closing lines: a question or an approval T3 waits on, or a run that failed without a report. */
 function unread(ask: StoredAsk, summary: string): ClosingAsk {
   const failed = ask.kind === 'failed';
+  // An agent that goes on by itself once a limit is over waits for nobody.
+  const priority = !failed ? ask.content.priority : ask.content.failure?.goesOn ? 'normal' : 'urgent';
   return {
-    state: failed ? 'FAILED' : 'NEEDS YOU', kind: failed ? 'failed_run' : ask.content.cardKind, priority: failed ? 'urgent' : ask.content.priority,
+    state: failed ? 'FAILED' : 'NEEDS YOU', kind: failed ? 'failed_run' : ask.content.cardKind, priority,
     summary, askText: summary, fingerprint: ask.id, items: [], drafts: [],
   };
 }
 
 /** What a card notes of its ask that the link does not know itself, such as what the history reader read. */
 function otherFacts(card: InboxCard): Record<string, unknown> {
-  const { environment, closingState, draftId, draftIds, draftBody, draftContact, draftChannel, runFailed, answeredDecisions,
+  const { environment, closingState, draftId, draftIds, draftBody, draftContact, draftChannel, runFailed, failure, answeredDecisions,
     changedItemIndices, remainingCount, closedByThread: before, ...facts } = card.metadata;
   return facts;
 }

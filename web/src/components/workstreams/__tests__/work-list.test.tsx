@@ -9,8 +9,9 @@ const nothing = () => {};
 const onOpenGroup = vi.fn();
 const sections = listWork(shownWork(answer([group('north', 'Northwind', { loose: { tasks: 2, pullRequests: 0 } })], [row('shop', 'north')])), { tab: 'all', query: '' });
 const list = (chosen: string | null, of = sections) => () => WorkList({
-  sections: of, groupName: () => '', chosen: chosen === null ? null : { kind: 'group', id: chosen }, held: null, naming: null, open: null, phone: false,
-  drags: true, unfolded: new Set(), moving: false, nowMs: 0, hoverRef: { current: null }, onOpen: nothing, onOpenGroup, onNear: nothing, onUnfold: nothing, onMenu: nothing, onNamed: nothing, children: null,
+  sections: of, groupName: () => '', chosen: chosen === null ? null : { kind: 'group', id: chosen }, held: null, naming: null, open: null, pulls: false, phone: false,
+  drags: true, unfolded: new Set(), moving: false, nowMs: 0, hoverRef: { current: null }, onOpen: nothing, onFold: nothing, onPulls: nothing, onOpenGroup, onNear: nothing, onUnfold: nothing,
+  onMenu: nothing, onNamed: nothing, children: null,
 });
 let view: Awaited<ReturnType<typeof mount<ReturnType<typeof WorkList>>>>;
 
@@ -30,8 +31,8 @@ it('marks the one line of a group that was pressed, because both open the same p
   const marked = () => [name().chosen, loose()['data-work-chosen'] === ''];
   await press(loose(), 'onPress');
   await view.again(list('north'));
-  // Nobody searched, so no words go along
-  expect([onOpenGroup.mock.calls, marked()]).toEqual([[['north', undefined]], [false, true]]);
+  // It leads to what stands in no workstream, and as nobody searched no words go along
+  expect([onOpenGroup.mock.calls, marked()]).toEqual([[['north', { words: undefined }]], [false, true]]);
   await press(name(), 'onOpen', 'north');
   await view.again(list('north'));
   expect(marked()).toEqual([true, false]);

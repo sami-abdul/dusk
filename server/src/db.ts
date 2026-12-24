@@ -65,7 +65,7 @@ const newCardId = () => `card_${crypto.randomUUID().slice(0, 12)}`;
 
 /** A stored card of due tasks without its words. */
 export type DueCard = { kind: 'tracker_triage'; taskIds: string[] } & Pick<
-  InboxCard, 'id' | 'fingerprint' | 'workspace' | 'groupId' | 'status' | 'channel' | 'askCreatedAt' | 'resolutionNote'
+  InboxCard, 'id' | 'fingerprint' | 'workspace' | 'groupId' | 'status' | 'channel' | 'askCreatedAt' | 'snoozedUntil' | 'resolvedAt' | 'resolutionNote'
 >;
 
 function nextCardVersion(previous: string, nowMs = Date.now()): string {
@@ -237,6 +237,11 @@ export function databaseHeldTables(dbPath: string, key: string, value: string): 
   } finally {
     db.close();
   }
+}
+
+/** An alert that is on its way about a card. */
+interface PushClaim {
+  readonly cardId: string;
 }
 
 /** A note to an agent about one draft: that it was sent, or, with `change`, a hash of what should change. */
@@ -833,7 +838,7 @@ export class Store {
         else dropTracker.run(row.id);
       }
 
-      const cards = this.db.prepare(`SELECT id, kind, thread_title, title, channel, metadata_json FROM cards
+      const cards = this.db.prepare(`SELECT id, kind, status, thread_title, title, channel, metadata_json, snoozed_until FROM cards
         WHERE status IN ('open', 'snoozed') AND ${retired}`).all(...ids);
       const moveCard = this.db.prepare('UPDATE cards SET workspace = ? WHERE id = ?');
       for (const row of cards) {
@@ -3125,7 +3130,7 @@ export class Store {
   /** All of them in any state, in the order they were made. Without their words, because nearly all are closed ones. */
   listDueCards(): DueCard[] {
     const rows = this.db.prepare(
-      `SELECT id, fingerprint, workspace, group_id, status, channel, ask_created_at, resolution_note, metadata_json
+      `SELECT id, fingerprint, workspace, group_id, status, channel, ask_created_at, snoozed_until, resolved_at, resolution_note, metadata_json
          FROM cards WHERE kind = 'tracker_triage' ORDER BY rowid`
     ).all();
     return rows.map((row) => ({
@@ -3137,6 +3142,8 @@ export class Store {
       status: row.status as CardStatus,
       channel: row.channel ? String(row.channel) : null,
       askCreatedAt: String(row.ask_created_at),
+      snoozedUntil: row.snoozed_until ? String(row.snoozed_until) : null,
+      resolvedAt: row.resolved_at ? String(row.resolved_at) : null,
       resolutionNote: row.resolution_note ? String(row.resolution_note) : null,
       taskIds: dueTaskIds({ metadata: JSON.parse(String(row.metadata_json)) }),
     }));
@@ -4438,7 +4445,12 @@ export class Store {
     }));
   }
 
+  /** Whether an alert has told of this, or is on its way. */
   hasPushBeenSent(dedupeKey: string): boolean {
+    return this.pushClaims.has(dedupeKey) || this.isPushNoted(dedupeKey);
+  }
+
+  private isPushNoted(dedupeKey: string): boolean {
     const r = this.db
       .prepare('SELECT 1 FROM push_sent_log WHERE dedupe_key = ?')
       .get(dedupeKey);
@@ -4454,24 +4466,43 @@ export class Store {
   }
 
   /**
-   * Takes every key for one alert at once, before any delivery starts, or none if one is taken. Two
-   * paths that bring the same ask at the same moment cannot both pass, since this runs in one
-   * synchronous transaction.
+   * What the alerts on their way tell of, by key. The database hears of it only once somebody was told: when the
+   * server stops before that, the alert goes after its next start. It can then come twice, but never not at all.
    */
-  claimPush(keys: readonly string[], cardId: string): boolean {
-    return this.transaction(() => {
-      if (keys.some((key) => this.hasPushBeenSent(key))) return false;
-      const insert = this.db.prepare('INSERT INTO push_sent_log (dedupe_key, card_id, sent_at) VALUES (?, ?, ?)');
-      const now = new Date().toISOString();
-      for (const key of keys) insert.run(key, cardId, now);
-      return true;
-    });
+  private readonly pushClaims = new Map<string, PushClaim>();
+
+  /**
+   * Takes every key for one alert at once, before any delivery starts, or none if one is taken. Two
+   * paths that bring the same ask at the same moment cannot both pass, since nothing else runs in between.
+   */
+  claimPush(keys: readonly string[], cardId: string): PushClaim | null {
+    if (keys.some((key) => this.hasPushBeenSent(key))) return null;
+    const claim = { cardId };
+    for (const key of keys) this.pushClaims.set(key, claim);
+    return claim;
   }
 
-  /** Gives back a claim whose alert reached no device, so a later pass can try again. */
+  /** Ends a claim. It is noted for good when its alert told somebody. Else a later pass can try again. */
+  settlePush(claim: PushClaim, told: boolean): void {
+    const keys = [...this.pushClaims].filter(([, one]) => one === claim).map(([key]) => key);
+    if (told) this.transaction(() => { for (const key of keys) this.markPushSent(key, claim.cardId); });
+    for (const key of keys) this.pushClaims.delete(key);
+  }
+
+  /** A card that goes on under another key told of it when an alert told of one from before. One that is on its way decides for both. */
+  carryPush(before: readonly string[], key: string, cardId: string): void {
+    const claim = before.map((one) => this.pushClaims.get(one)).find((one) => one);
+    if (before.some((one) => this.isPushNoted(one))) this.markPushSent(key, cardId);
+    else if (claim) this.pushClaims.set(key, claim);
+  }
+
+  /** Forgets that an alert told of this, so that it can alert again. */
   releasePush(keys: readonly string[], cardId: string): void {
     const remove = this.db.prepare('DELETE FROM push_sent_log WHERE dedupe_key = ? AND card_id = ?');
-    for (const key of keys) remove.run(key, cardId);
+    for (const key of keys) {
+      remove.run(key, cardId);
+      if (this.pushClaims.get(key)?.cardId === cardId) this.pushClaims.delete(key);
+    }
   }
 
   // ---- Persistent T3 Confirmation Receipts ----

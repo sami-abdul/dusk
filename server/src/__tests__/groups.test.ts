@@ -463,7 +463,7 @@ describe('what comes in from an account', () => {
 describe('a card of due tasks', () => {
   /** A card of the days when one had the tasks of all groups. */
   const mixed = (...keys: string[]) => addCard('due', {
-    kind: 'tracker_triage', channel: 'Linear', title: `${keys.length} tracker items due (${keys.length} overdue)`, body: keys.join(' and '),
+    kind: 'tracker_triage', groupId: 'Studio', channel: 'Linear', title: `${keys.length} tracker items due (${keys.length} overdue)`, body: keys.join(' and '),
     items: keys.map((key) => ({ ask: `${key}: ${key} title (Todo)`, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: '2026-01-01' })),
     metadata: { trackerItemIds: keys.map((key) => `task-${key}`) },
   });
@@ -534,6 +534,17 @@ describe('a card of due tasks', () => {
       look();
       expect(due()).toEqual([[group, 'open', ['task-APP-1', 'task-APP-2']]]);
     }
+  });
+
+  it('keeps a due card with no group out of its workspace context when written and refiled', () => {
+    listed({ groups: [ACME, STUDIO, NORTHWIND] });
+    look();
+    addCard('ungrouped', { kind: 'tracker_triage', workspace: 'services', groupId: null, channel: 'Plane', metadata: { trackerItemIds: ['plane:FREE-1'] } });
+    expect(store.getCardById('ungrouped')?.groupId).toBeNull();
+    // Refiling for a new version of the list leaves it in no group too.
+    listed({ groups: [ACME, STUDIO, NORTHWIND] });
+    look();
+    expect(store.getCardById('ungrouped')?.groupId).toBeNull();
   });
 });
 

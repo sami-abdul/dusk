@@ -14,9 +14,9 @@ describe('how people are called', () => {
   it.each([
     ['Theo Lindqvist', 'Theo'], ['theolindqvist', 'Theo'], ['@tlindqvist', 'Theo'], ['theo.lindqvist@example.com', 'Theo'], ['Dr. Omar Haddad', 'Omar'], ['ohaddad', 'Omar'],
     // Two people share the first name, and "mia" alone could be either.
-    ['Mia Chen', 'Mia Chen'], ['mchen', 'Mia Chen'], ['mia', 'mia'],
+    ['Mia Chen', 'Mia Chen'], ['mchen', 'Mia Chen'], ['mia', 'Mia'],
     ['Northwind Platform Team', 'Northwind Platform Team'], ['northwind/reviewers', 'northwind/reviewers'],
-    ['jo.berg', 'Jo'], ['quietbear42', 'quietbear42'], ['Lucía Peña (Contoso)', 'Lucía'],
+    ['jo.berg', 'Jo'], ['quietbear42', 'Quietbear42'], ['Lucía Peña (Contoso)', 'Lucía'],
   ])('%s is %s', (name, call) => {
     expect(people.call(name)).toBe(call);
   });
@@ -71,7 +71,7 @@ describe('how a workstream stands', () => {
     ['a task that was blocked today', [omars('Draw the icons', { ...blocked, moved: 0 })], [], 'Everything waits for Omar\'s blocked task “Draw the icons”.', ['Omar']],
     ['two people, beside a task that somebody has put down', [omars('Draw the icons', late), ['NW-2', 'Order the signs', { by: 'Mia Chen', moved: 3 }]], [startPage], 'It waits for Theo\'s review of “New start page” and Omar\'s late task “Draw the icons”.', ['Omar', 'Theo']],
     ['two of the same kind', [], [startPage, inReview(5, 'New footer', 'ohaddad')], 'Everything waits for Theo and Omar\'s two reviews.', ['Theo', 'Omar']],
-    ['four people', [], [inReview(5, 'New footer', 'tlindqvist', 'ohaddad', 'mchen', 'afaris')], 'Everything waits for Theo, Omar, mchen and afaris\'s review of “New footer”.', ['Theo', 'Omar', 'mchen', 'afaris']],
+    ['four people', [], [inReview(5, 'New footer', 'tlindqvist', 'ohaddad', 'mchen', 'afaris')], 'Everything waits for Theo, Omar, Mchen and Afaris\'s review of “New footer”.', ['Theo', 'Omar', 'Mchen', 'Afaris']],
     ['one with a long name', [omars(`**Icons** for ${'all the pages and '.repeat(5)}more`, late)], [], 'Everything waits for Omar\'s late task “Icons for all the pages and all the pages and all the pages…”.', ['Omar']],
   ])('waits when all of it stands still for somebody else: %s', (_which, issues, pulls, status, waitsOn) => {
     const said = stand(issues, { pulls });

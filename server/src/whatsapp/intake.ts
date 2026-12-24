@@ -77,6 +77,11 @@ export class WhatsAppIntake {
     }
   }
 
+  /** The person connected WhatsApp, whether or not it can be read now. */
+  get connected(): boolean {
+    return this.settings().connectedAt !== null;
+  }
+
   private save(settings: StoredSettings): void {
     this.store.setMeta(SETTINGS_KEY, JSON.stringify(settings));
   }

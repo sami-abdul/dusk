@@ -48,7 +48,7 @@ const sentence = (parts: readonly string[]) => {
   const text = parts.length > 1 ? `${parts.slice(0, -1).join(', ')}, and ${parts.at(-1)}` : parts[0];
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
 };
-const isoOf = (at: number) => (at > 0 ? new Date(at).toISOString() : null);
+export const isoOf = (at: number) => (at > 0 ? new Date(at).toISOString() : null);
 const timeOf = (at: string | null) => (at ? Date.parse(at) || 0 : 0);
 
 /** The others whose review a pull request waits for, by the name that GitHub or the settings file has. */

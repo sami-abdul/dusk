@@ -283,7 +283,7 @@ describe('A tracker outage freezes only that tracker\'s triage cards', () => {
     vi.spyOn(trackers, 'collectLinearTrackers').mockResolvedValue({ items: [], error: 'Linear API error 500' });
     vi.spyOn(trackers, 'collectPlaneTrackers').mockResolvedValue({ items: [], error: null });
     const base = {
-      kind: 'tracker_triage', workspace: 'visible', priority: 'high', basePriority: 'high', score: 68, status: 'open',
+      kind: 'tracker_triage', workspace: 'visible', groupId: 'visible', priority: 'high', basePriority: 'high', score: 68, status: 'open',
       title: '1 tracker item due', summary: 'Due', body: 'Due', recommendedDefault: null, defaultDeadlinePkt: null,
       dueAt: null, askMessageId: null, reversibleDefault: false, items: [], threadId: null, threadTitle: null,
       threadLink: null, sourceRef: 'tracker:visible', sender: 'Linear', channel: 'Linear', buriedTurns: 0,

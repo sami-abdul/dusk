@@ -32,7 +32,7 @@ export function tasksAsWritten(card: InboxCard): DueTask[] {
     const [, issueKey, title, stateName] = /^(\S+): (.*) \((.*)\)$/s.exec(ask) ?? [];
     if (issueKey === undefined) return [];
     const isOverdue = dueDate !== null && dueDate < day;
-    return [{ id, source: trackerOfDueCard(card, id), issueKey, title, stateName, dueDate, isOverdue, priority: card.basePriority }];
+    return [{ id, source: trackerOfDueCard(card, id), issueKey, title, stateName, dueDate, isOverdue, priority: ids.length === 1 ? card.basePriority : 'normal' }];
   });
 }
 

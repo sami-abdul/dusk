@@ -24,6 +24,7 @@ import * as trackers from '../collectors/trackers.js';
 import type { Store } from '../db.js';
 import { createApp } from '../index.js';
 import * as llm from '../services/automation-llm.js';
+import { AutomationService } from '../services/automation.js';
 import { immediateHealthCards } from '../services/alert-cards.js';
 import { SyncEngine } from '../sync.js';
 import type { CommsItem, HealthCheck, InboxCard, SubscriptionStatus } from '../types.js';
@@ -146,7 +147,7 @@ describe('Automation API and schedule', () => {
     // The T3 profile is read from the folder, which names none here, not from the stored row. Whether a plan
     // may sort is kept beside it, for each profile. What a task waits for is made of all that.
     const tasks = saved.tasks.map((task: { id: string }) =>
-      (task.id === 'summarize_comms' ? { ...task, waitsFor: 'Pick a plan to get summaries.' } : task));
+      (task.id === 'summarize_comms' ? { ...task, waitsFor: 'This starts once T3 runs on this computer and you pick one of its plans.' } : task));
     expect(await settings()).toEqual({ ...saved, tasks, profile: 'local', sorting: false });
   });
 
@@ -181,6 +182,42 @@ describe('Automation API and schedule', () => {
     await patch({ enabled: true });
     await server.app.close();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    ['is on', { enabled: true }, 1], ['is off', { enabled: false }, 0], ['runs by hand alone', { intervalMinutes: 0 }, 0], ['has one', model, 0],
+  ])('asks for the plan that is missing half a minute after a start, when tidying %s', async (_, how, times) => {
+    const dbPath = file('started-again.sqlite');
+    await server.app.close();
+    server = await start(true, dbPath);
+    const looks = vi.spyOn(AutomationService.prototype, 'choosePlan').mockResolvedValue({ provider: '', model: '', effort: null });
+    const { state } = (await server.app.inject({ url: '/api/onboarding/state' })).json();
+    expect((await post('/api/onboarding/complete', { expectedVersion: state.version })).statusCode).toBe(200);
+    // The end of setup looks once.
+    await vi.waitFor(() => expect(looks).toHaveBeenCalledOnce(), { timeout: 8_000 });
+    looks.mockClear();
+    expect((await patch(how)).statusCode).toBe(200);
+    await server.app.close();
+    vi.spyOn(SyncEngine.prototype, 'syncNow').mockImplementation(async function (this: SyncEngine) {
+      return this.buildSnapshot();
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    server = await start(false, dbPath);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(looks).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(looks).toHaveBeenCalledTimes(times);
+  });
+
+  it('asks for no plan at the end of a setup with tidying off', async () => {
+    const looks = vi.spyOn(AutomationService.prototype, 'choosePlan').mockResolvedValue({ provider: '', model: '', effort: null });
+    expect((await patch({ enabled: false })).statusCode).toBe(200);
+    const { state } = (await server.app.inject({ url: '/api/onboarding/state' })).json();
+    expect((await post('/api/onboarding/complete', { expectedVersion: state.version })).statusCode).toBe(200);
+    // It would ask once this computer's first try to connect is over.
+    await server.environments.registerLocal();
+    await new Promise(setImmediate);
+    expect(looks).not.toHaveBeenCalled();
   });
 
   it('guards in-flight tasks and ignores delayed decisions about a newer inbound event', async () => {
@@ -768,8 +805,8 @@ describe('Structured provider checks', () => {
         '-c', 'model_reasoning_effort=high', '--output-schema', call.schemaPath, '-']);
       expect(fs.existsSync(call.schemaPath)).toBe(false);
     } else {
-      expect(call.args.slice(0, 7)).toEqual(['--print', '--output-format', 'json', '--json-schema', JSON.stringify(schema),
-        '--tools', '']);
+      expect(call.args.slice(0, 8)).toEqual(['--print', '--output-format', 'stream-json', '--verbose', '--json-schema',
+        JSON.stringify(schema), '--tools', '']);
       expect(call.args.slice(-4)).toEqual(['--model', model.model, '--effort', 'high']);
     }
     fs.writeFileSync(file('output'), 'untrusted bad output');
