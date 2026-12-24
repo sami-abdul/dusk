@@ -10,7 +10,7 @@ import { Store } from '../db.js';
 import { linkedItemCard } from '../linked-accounts/cards.js';
 import { AutomationService, inQuestions } from '../services/automation.js';
 import {
-  askVersion, INTERRUPTED, NO_ANSWER, NOT_STARTED, objectSchema, prompt, runStructuredLlm, STILL_UNREADABLE, tidyingProblem, UNREADABLE,
+  askVersions, INTERRUPTED, NO_ANSWER, NOT_STARTED, objectSchema, prompt, runStructuredLlm, STILL_UNREADABLE, tidyingProblem, UNREADABLE,
 } from '../services/automation-llm.js';
 import { isNewEnough } from '../services/antigravity.js';
 
@@ -109,8 +109,8 @@ const plan = (instance: object = {}) => fs.writeFileSync(at('t3', 'userdata', 's
 const variables = (named: Record<string, string>) => ({ environment: Object.entries(named).map(([name, value]) => ({ name, value })) });
 const secret = (name: string) => ({ environment: [{ name, value: '', sensitive: true, valueRedacted: true }] });
 const why = () => tidyingProblem(config(), 'google');
-/** The same as the list of plans says it, which asks the program first. */
-const listed = async () => { await askVersion(config(), 'google'); return why(); };
+/** The same as the list of plans says it, which asks the program first. `fresh` is a press on "Check again". */
+const listed = async (fresh = true) => { await askVersions(config(), ['google'], fresh); return why(); };
 const tooOld = { reason: 'Its program, agy, is too old. Tidying needs Antigravity 1.5.28 or newer.', advice: 'Update it.' };
 const another = { reason: 'Its program, agy, is not the command-line version of Antigravity, or it does not start.', advice: 'Check it in T3, under Settings, Providers.' };
 const cannot = ({ reason, advice }: typeof tooOld) => ({ ok: false, error: `Tidying could not start this plan. ${reason} ${advice}` });
@@ -393,6 +393,32 @@ describe('The Antigravity that a run starts', () => {
     vi.stubEnv('PATH', [at('bin'), at('newer')].join(path.delimiter));
     expect(await listed()).toBeNull();
     expect([notes('started'), fs.readdirSync(at('tmp'))]).toEqual([[], []]);
+  });
+
+  it('is asked again about a bad answer after a minute, or at once when the person wants to know', async () => {
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(5000);
+    program('bin', { version: '1.5.27' });
+    expect(await listed(false)).toEqual(tooOld);
+    program('bin', { version: 'No such option' });
+    clock.mockReturnValue(64_999);
+    expect(await listed(false)).toEqual(tooOld);
+    expect(await listed(true)).toEqual(another);
+    program('bin', {});
+    clock.mockReturnValue(124_998);
+    expect(await listed(false)).toEqual(another);
+    expect(notes('versions')).toHaveLength(2);
+    clock.mockReturnValue(124_999);
+    expect(await listed(false)).toBeNull();
+  });
+
+  it('is asked once for all the plans that share it', async () => {
+    const google = { driver: 'antigravity', enabled: true };
+    fs.writeFileSync(at('t3', 'userdata', 'settings.json'), JSON.stringify({ providerInstances: { google, second: google } }));
+    fs.cpSync(profile(), profile('second'), { recursive: true });
+    program('bin', { version: '1.5.27' });
+    await askVersions(config(), ['google', 'second', 'claudeAgent'], true);
+    expect(notes('versions')).toHaveLength(1);
+    expect([why(), tidyingProblem(config(), 'second')]).toEqual([tooOld, tooOld]);
   });
 
   it('is not judged by a run that was stopped while it was asked', async () => {

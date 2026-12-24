@@ -5,7 +5,7 @@ Tidying SHALL run on an Antigravity plan that signs in with a Google account, un
 
 A run SHALL use the sign-in that T3 holds for the plan. Dusk SHALL NOT read, copy or change it. The folder, with everything Antigravity wrote into it, SHALL be deleted after the run. One that a crash left behind SHALL be deleted by a later run.
 
-Dusk SHALL ask Antigravity for its version before a plan gets a card and before each run, in an empty folder. While it is too old, or does not say its version, the plan SHALL be listed with that reason, and tidying SHALL NOT move on to it.
+Dusk SHALL ask Antigravity for its version before a plan gets a card and before each run, in an empty folder. While it is too old, does not answer in time or is another program, the plan SHALL be listed with that reason, and tidying SHALL NOT move on to it.
 
 Antigravity asks the model again until an answer has the form asked for, and each time counts against the plan. Dusk SHALL stop it after a few tries.
 

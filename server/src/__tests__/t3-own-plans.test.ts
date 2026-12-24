@@ -514,8 +514,10 @@ describe('a first setup with a T3 that nobody changed', () => {
     try {
       says('1.5.27');
       expect(await plansOnScreen()).toMatchObject({ candidates: [], leftOut: [{ displayName: 'Google', reason: expect.stringContaining('too old') }] });
+      // It was updated, and the person presses "Check again".
       says('1.5.28');
-      expect(await plansOnScreen()).toMatchObject({ candidates: [{ displayName: 'Google' }], leftOut: [] });
+      const { plans } = (await app.inject({ method: 'GET', url: '/api/automation/plans?fresh=1' })).json();
+      expect(plans).toMatchObject({ candidates: [{ displayName: 'Google' }], leftOut: [] });
     } finally {
       await app.close();
     }

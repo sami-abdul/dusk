@@ -237,19 +237,19 @@ function planStart(config: Parameters<typeof resolveProviderHomePath>[0], provid
 }
 
 /**
- * What each program of an Antigravity plan proved to be when it was last asked for its version. One is `other` when it
- * did not say any, such as the editor of the same name.
+ * What each program of an Antigravity plan proved to be when it was last asked for its version, and when that was. One
+ * is `silent` when it took too long, and `other` when it said none, such as the editor of the same name.
  */
-const proved = new Map<string, 'fit' | 'old' | 'other'>();
+const proved = new Map<string, { is: 'fit' | 'old' | 'silent' | 'other'; at: number }>();
 
 /** Why none of these programs will do, as far as they were asked, or null. */
 function unfit(programs: string[]): PlanProblem | null {
-  const all = programs.map((program) => proved.get(program));
+  const all = programs.map((program) => proved.get(program)?.is);
   if (all.some((one) => !one || one === 'fit')) return null;
   const name = `Its program, ${path.basename(programs[0])},`;
-  return all.includes('old')
-    ? { reason: `${name} is too old. Tidying needs Antigravity ${OLDEST.join('.')} or newer.`, advice: 'Update it.' }
-    : { reason: `${name} is not the command-line version of Antigravity, or it does not start.`, advice: 'Check it in T3, under Settings, Providers.' };
+  if (all.includes('old')) return { reason: `${name} is too old. Tidying needs Antigravity ${OLDEST.join('.')} or newer.`, advice: 'Update it.' };
+  const why = all.includes('silent') ? 'did not answer in time' : 'is not the command-line version of Antigravity, or it does not start';
+  return { reason: `${name} ${why}.`, advice: 'Check it in T3, under Settings, Providers.' };
 }
 
 /** Why tidying cannot use a plan on this computer, or null when a run can start it. */
@@ -259,14 +259,23 @@ export function tidyingProblem(...plan: Parameters<typeof planStart>): PlanProbl
   return start.agent === 'antigravity' ? unfit(start.programs) : null;
 }
 
+/** How long the list of plans goes by an answer that speaks against a program, unless the person asks anew. */
+const GOES_BY_MS = 60_000;
+
 /**
- * Asks the program of an Antigravity plan for its version, which `tidyingProblem` then goes by. One that will do is not
- * asked again here, since every run asks it too.
+ * Asks the programs of the Antigravity plans among these for their version, which `tidyingProblem` then goes by. One
+ * that will do is not asked again here, since every run asks it too. Plans that share a program ask it once.
  */
-export async function askVersion(...plan: Parameters<typeof planStart>): Promise<void> {
-  const start = planStart(...plan);
-  if ('reason' in start || start.agent !== 'antigravity' || start.programs.some((one) => proved.get(one) === 'fit')) return;
-  await firstFit(start.programs, start.env);
+export async function askVersions(config: Parameters<typeof planStart>[0], plans: readonly string[], fresh = false): Promise<void> {
+  const starts = new Map<string, Extract<PlanStart, { agent: 'antigravity' }>>();
+  for (const id of plans) {
+    const start = planStart(config, id);
+    if ('reason' in start || start.agent !== 'antigravity') continue;
+    const known = start.programs.map((program) => proved.get(program));
+    if (known.some((one) => one && (one.is === 'fit' || (!fresh && performance.now() - one.at < GOES_BY_MS)))) continue;
+    starts.set(start.programs.join(path.delimiter), start);
+  }
+  await Promise.all([...starts.values()].map(({ programs, env }) => firstFit(programs, env)));
 }
 
 /**
@@ -281,8 +290,8 @@ export const questionSize = (question: string) => Buffer.byteLength(asPlainText(
 
 /** How long an answer may take. A larger model on medium effort reads a full question and thinks before it writes. */
 const ANSWER_MS = 180_000;
-/** A program that says which version it is reads nothing and asks nobody. */
-const VERSION_MS = 20_000;
+/** A program that says which version it is reads nothing and asks nobody. T3 waits half as long. */
+const VERSION_MS = 10_000;
 
 /** How to ask a program that says something first and reads its question after that. */
 interface Talk {
@@ -299,15 +308,18 @@ interface RunWith {
 
 /**
  * The only place that starts the program of a plan. A test looks for others. `asked` says that the program got the
- * question, and `stopped` that `talk` ended it.
+ * question, `stopped` that `talk` ended it, and `timedOut` that its time was over.
  */
 function execute(binary: string, args: string[], question: string, { ms = ANSWER_MS, talk, ...run }: RunWith & { ms?: number; talk?: Talk }) {
-  return new Promise<{ ok: boolean; asked: boolean; stopped: boolean; code?: unknown; stdout: string; stderr: string }>((resolve) => {
+  interface Ended { ok: boolean; asked: boolean; stopped: boolean; timedOut: boolean; code?: unknown; stdout: string; stderr: string }
+  return new Promise<Ended>((resolve) => {
     let asked = false;
     let stopped = false;
     const child = execFile(binary, args, {
       ...run, shell: false, timeout: ms, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024, encoding: 'utf8',
-    }, (error, stdout, stderr) => resolve({ ok: !error, asked, stopped, code: error?.code, stdout, stderr }));
+    }, (error, stdout, stderr) => resolve({
+      ok: !error, asked, stopped, timedOut: !stopped && !error?.code && error?.killed === true, code: error?.code, stdout, stderr,
+    }));
     const ask = () => {
       asked = child.pid !== undefined;
       child.stdin?.end(talk ? talk.wrap(asPlainText(question)) : asPlainText(question));
@@ -332,7 +344,7 @@ function execute(binary: string, args: string[], question: string, { ms = ANSWER
       }
     });
   // Some errors of a start are thrown, such as that of a path that leads through a file.
-  }).catch((error: NodeJS.ErrnoException) => ({ ok: false, asked: false, stopped: false, code: error.code, stdout: '', stderr: '' }));
+  }).catch((error: NodeJS.ErrnoException) => ({ ok: false, asked: false, stopped: false, timedOut: false, code: error.code, stdout: '', stderr: '' }));
 }
 
 /** Why nothing went out, by the error of a program that did not start. */
@@ -344,11 +356,11 @@ async function firstFit(programs: string[], env: NodeJS.ProcessEnv, signal?: Abo
   try {
     for (const program of programs) {
       const run = { cwd: home, env: antigravityEnv(env, home), signal, ms: VERSION_MS };
-      const { ok, stdout, code } = await execute(program, ['--version'], '', run);
+      const { ok, stdout, code, timedOut } = await execute(program, ['--version'], '', run);
       // Then how it ended says nothing about the program.
       if (signal?.aborted || CROWDED.has(code)) return null;
       const enough = ok ? isNewEnough(stdout) : null;
-      proved.set(program, enough ? 'fit' : enough === null ? 'other' : 'old');
+      proved.set(program, { is: enough ? 'fit' : enough === false ? 'old' : timedOut ? 'silent' : 'other', at: performance.now() });
       if (enough) return program;
     }
     return null;

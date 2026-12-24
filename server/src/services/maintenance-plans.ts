@@ -175,18 +175,19 @@ interface FaultInputs extends Pick<PlanInputs, 't3' | 'subscriptions' | 'problem
 export function tidyingFault({ settings, t3, subscriptions, problem, now = Date.now() }: FaultInputs): TidyingFault | null {
   const { enabled, intervalMinutes, provider, model, tasks } = settings;
   if (!t3?.length || !enabled || !intervalMinutes || !provider || !model || !tasks.some((task) => task.enabled)) return null;
-  const quotaOf = (plan: T3ProviderLimits, id: string) => modelQuota(
-    id, now, { driver: plan.driver, enabled: true, status: 'unknown' }, plan, true, subscriptions.find((s) => s.providerId === plan.instanceId)
-  );
+  const facts = (plan: T3ProviderLimits): PlanFacts =>
+    [{ driver: plan.driver, enabled: true, status: 'unknown' }, plan, true, subscriptions.find((s) => s.providerId === plan.instanceId)];
+  const quotaOf = (plan: T3ProviderLimits, id: string) => modelQuota(id, now, ...facts(plan));
+  // T3 may name no models for a plan. Then all there is to go by is the plan as a whole.
+  const canServe = (plan: T3ProviderLimits) =>
+    (plan.models ? plan.models.some((m) => quotaOf(plan, m.id).healthy) : planQuota(now, ...facts(plan)).healthy);
   const picked = t3.find((plan) => plan.instanceId === provider);
   const quota = picked && quotaOf(picked, model);
   if (quota?.healthy) return null;
   return {
     plan: picked && quota
       ? { providerInstanceId: provider, displayName: picked.displayName ?? provider, driver: picked.driver, quota } : null,
-    // While T3 names no models for a plan, tidying would start with the first one.
-    covered: t3.some((plan) => plan !== picked && MAINTENANCE_DRIVERS.has(plan.driver) &&
-      (plan.models ?? [FIRST_MODEL[plan.driver]!]).some((m) => quotaOf(plan, m.id).healthy) && !problem(plan.instanceId)),
+    covered: t3.some((plan) => plan !== picked && MAINTENANCE_DRIVERS.has(plan.driver) && canServe(plan) && !problem(plan.instanceId)),
   };
 }
 
@@ -339,8 +340,8 @@ export interface PlannerDeps {
   settingsUnread?: () => boolean;
   listSubscriptions: () => SubscriptionStatus[];
   problem: PlanInputs['problem'];
-  /** Asks the program of a plan what only it can say, before `problem` is asked about the plan. */
-  look?: (providerInstanceId: string) => Promise<void>;
+  /** Asks the programs of these plans what only they can say, before `problem` is asked. `fresh` as in `getCatalog`. */
+  look?: (providerInstanceIds: string[], fresh: boolean) => Promise<void>;
   /**
    * Why no plan may run, such as the T3 data folder now being another profile than this inbox's, or
    * null when plans may run. While it names a reason the planner offers no plan.
@@ -391,6 +392,11 @@ export class MaintenancePlanner {
         by, until: Math.min(now + 60_000, ...resets.filter((at) => at > now)),
         fault: tidyingFault({ settings: automation.settings, t3, subscriptions, now, problem: (id) => this.problem(id) }),
       };
+      // Only its program can say some of what speaks against another plan. Such an answer counts from the next time on.
+      if (this.judged.fault?.covered) {
+        const on = t3.filter((plan) => !isOff({ enabled: true }, plan)).map((plan) => plan.instanceId);
+        void this.deps.look?.(on, false).catch(() => {});
+      }
     }
     return this.judged.fault;
   }
@@ -507,10 +513,9 @@ export class MaintenancePlanner {
     const refused = this.deps.profileProblem?.();
     if (refused) return { candidates: [], leftOut: [], notes: [refused], live: false };
     const { catalog, t3, connected, subscriptions, live } = await this.known(options.fresh === true);
-    // Nothing starts on a plan that is off, or whose program T3 did not find. Several plans may share a program, so one
-    // is looked at after the other.
+    // Nothing starts on a plan that is off, or whose program T3 did not find.
     const on = catalog.providers.filter((entry) => !entry.unused && !isOff(entry, t3?.find((p) => p.instanceId === entry.providerInstanceId)));
-    for (const entry of on) await this.deps.look?.(entry.providerInstanceId).catch(() => {});
+    await this.deps.look?.(on.map((entry) => entry.providerInstanceId), options.fresh === true).catch(() => {});
     const inUse = options.inUse?.() ?? null;
     const { candidates, leftOut: rows } = buildMaintenanceCandidates({
       providers: catalog.providers, t3, connected, subscriptions, problem: (id) => this.problem(id), inUse, now: (this.deps.now ?? Date.now)(),

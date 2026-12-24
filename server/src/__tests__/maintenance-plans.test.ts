@@ -332,8 +332,8 @@ describe('the list of plans setup and Settings show', () => {
     expect((await list()).inUse).toEqual({ providerInstanceId: 'claude-main', model: 'small-haiku', effort: null });
   });
 
-  it('asks the program of each plan that is on before it judges them, and goes on when that fails', async () => {
-    const looked: string[] = [];
+  it('asks the programs of the plans that are on before it judges them, and goes on when that fails', async () => {
+    const looked: [ids: string[], fresh: boolean][] = [];
     const planner = new MaintenancePlanner({
       getCatalog: async () => ({ live: true, providers: [
         ...['claude-main', 'codex-main', 'resting', 'off'].map((id) => ({ ...entry(id, 'codex', 'gpt-mini'), enabled: id !== 'off' })),
@@ -341,17 +341,18 @@ describe('the list of plans setup and Settings show', () => {
       ] }),
       t3Limits: async () => [limits('claude-main', 40), limits('codex-main', 20), limits('resting', 10, { enabled: false })],
       listSubscriptions: () => [],
-      problem: (id) => (id === 'codex-main' && looked.includes(id) ? { reason: 'Its program is too old.', advice: null } : null),
-      look: async (id) => {
+      problem: (id) => (id === 'codex-main' && looked.length ? { reason: 'Its program is too old.', advice: null } : null),
+      look: async (...asked) => {
         await Promise.resolve();
-        looked.push(id);
-        if (id === 'claude-main') throw new Error('made-up');
+        looked.push(asked);
+        throw new Error('made-up');
       },
     });
     const { candidates, leftOut } = await planner.candidates();
+    await planner.candidates({ fresh: true });
     expect([candidates.map((c) => c.providerInstanceId), leftOut.map((p) => [p.providerInstanceId, p.reason])]).toEqual([
       ['claude-main'], [['codex-main', 'Its program is too old.']]]);
-    expect(looked).toEqual(['claude-main', 'codex-main']);
+    expect(looked).toEqual([[['claude-main', 'codex-main'], false], [['claude-main', 'codex-main'], true]]);
   });
 
   it('asks T3 again when told to, though its last answer is seconds old', async () => {
@@ -684,9 +685,13 @@ describe('the plan picked for tidying, on Health', () => {
     }
   });
 
-  it('is covered by a plan that T3 names no models for while the first one it would start with has room', () => {
-    for (const [used, covered] of [[{ 'gemini-weekly': 40, '3p-weekly': 100 }, true], [{ 'gemini-weekly': 100, '3p-weekly': 40 }, false]] as const) {
-      expect(fault([full, ...saidOf('antigravity', used)]), JSON.stringify(used)).toMatchObject({ covered });
+  it('is covered by a plan that T3 names no models for while the plan as a whole has room', () => {
+    for (const [driver, used, covered] of [
+      ['antigravity', { 'gemini-weekly': 40, '3p-weekly': 100 }, true], ['antigravity', { 'gemini-weekly': 100, '3p-weekly': 100 }, false],
+      // The week of one of its models is full, and it has others.
+      ['claudeAgent', { seven_day: 20, seven_day_opus: 100 }, true], ['claudeAgent', { seven_day: 100 }, false],
+    ] as const) {
+      expect(fault([full, ...saidOf(driver, used)]), JSON.stringify(used)).toMatchObject({ covered });
     }
   });
 
@@ -741,6 +746,22 @@ describe('the plan picked for tidying, on Health', () => {
     expect(now()).toMatchObject({ covered: true });
     at += 1000;
     expect(now()).toMatchObject({ covered: false });
+  });
+
+  it('asks the programs of the other plans what speaks against them, and goes by that from the next time on', () => {
+    let at = TEN;
+    const looked: unknown[] = [];
+    const t3 = [full, codex(), limits('resting', 10, { enabled: false })];
+    const planner = new MaintenancePlanner({
+      getCatalog: async () => ({ live: true, providers: [] }), t3Sent: () => t3, listSubscriptions: () => [], now: () => at,
+      problem: () => (looked.length ? cannot : null), look: async (...asked) => { looked.push(asked); throw new Error('made-up'); },
+    });
+    const now = () => planner.fault({ settings: picked, changes: 0 }, []);
+    expect([now(), now()]).toMatchObject([{ covered: true }, { covered: true }]);
+    at += 60_000;
+    expect(now()).toMatchObject({ covered: false });
+    // Once, for the plans that are on. Nobody is asked about plans that cannot help.
+    expect(looked).toEqual([[['claude-main', 'codex-main'], false]]);
   });
 
   it('ends by itself once the limit has reset, before T3 says so', () => {
