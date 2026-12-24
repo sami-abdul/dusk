@@ -1,7 +1,8 @@
-import { SignInCard } from '@/components/environments/EnvironmentCard';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCheck } from 'lucide-react';
+import { isHostAlert, onlyClosesByItself } from '@dusk/shared';
 import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
+import { AlertCard } from '@/components/inbox/AlertCard';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import { InboxQueue, type QueueStatusTab } from '@/components/inbox/InboxQueue';
 import {
@@ -52,7 +53,8 @@ interface InboxViewProps {
   /** In-card suggestions to connect a tool a card mentions. */
   connectorNudges?: ConnectorNudges | null;
   onOpenComms?: (id: string) => void;
-  onOpenConnectors?: (toolId: string) => void;
+  /** Opens Settings on Connectors, at the row of this tool or at the top. */
+  onOpenConnectors?: (toolId: string | null) => void;
   /** On a phone an open card lies over the whole screen, so the bars behind it take no focus. */
   onCover?: (covered: boolean) => void;
 }
@@ -552,9 +554,9 @@ export function InboxView({
   const filteredCards = useMemo(() => {
     const q = queueQuery.trim().toLowerCase();
     return statusScopedCards.filter((c) => {
-      // A machine that must be paired again is no ask: its card goes once it is paired. Only its row
-      // leaves the list while a person ticks others, so the card itself stays open.
-      if (selectMode && (c.metadata.environment as Source | undefined)?.signIn) return false;
+      // An alert closes once its cause is gone, and not by a tick. Only its row leaves the list
+      // while a person ticks others, so the card itself stays open.
+      if (selectMode && onlyClosesByItself(c)) return false;
       if (threadFilter && c.threadId !== threadFilter.threadId) return false;
       if (q) {
         const trackerIds = Array.isArray(c.metadata?.trackerItemIds)
@@ -775,6 +777,20 @@ export function InboxView({
   }, [cardOnScreenId]);
   useEffect(() => () => setActiveChunkRecoveryCardId(null), []);
 
+  // An alert closes by itself, also while it is read. Another card then stands in its place, so a word says why.
+  const alertOnScreen = useRef<InboxCard | null>(null);
+  useEffect(() => {
+    const before = alertOnScreen.current;
+    alertOnScreen.current = cardShown && activeCard && isHostAlert(activeCard) && activeCard.status !== 'done' ? activeCard : null;
+    if (!before || before.id === activeCard?.id) return;
+    const now = snapshot.cards.find((c) => c.id === before.id);
+    // The card of a machine that is connected again is not kept.
+    const connectedAgain = !now && (before.metadata.environment as Source | undefined)?.signIn;
+    if (connectedAgain || now?.resolutionNote === 'recovered_automatically') {
+      toast.success('Card closed, its cause is gone', { description: before.title });
+    }
+  }, [snapshot.cards, activeCard, cardShown]);
+
   // Leaving the view would drop a batch selection, attached files or an edited draft.
   const busy = selectMode || detailBusy;
   useEffect(() => {
@@ -862,7 +878,8 @@ export function InboxView({
         sections={openSections}
         activeCardId={activeCard?.id ?? null}
         nowMs={nowMs}
-        workspaceLabelFor={showWorkspace ? (card) => wsLabelMap.get(card.workspace) ?? card.workspace : null}
+        // An alert is about what every workspace runs on, so it names none.
+        workspaceLabelFor={showWorkspace ? (card) => (isHostAlert(card) ? null : wsLabelMap.get(card.workspace) ?? card.workspace) : null}
         selectMode={selectMode}
         selectedIds={selectedIds}
         selectedCount={selectedVisibleIds.length}
@@ -919,8 +936,17 @@ export function InboxView({
               </Button>
             </div>
           </div>
-        ) : activeCard && (activeCard.metadata?.environment as Partial<Source> | undefined)?.signIn ? (
-          <SignInCard key={activeCard.id} card={activeCard} onBack={() => setMobileDetailOpen(false)} />
+        ) : activeCard && isHostAlert(activeCard) ? (
+          <AlertCard
+            key={activeCard.id}
+            card={activeCard}
+            nowMs={nowMs}
+            keysEnabled={!paletteOpen && !selectMode && cardShown}
+            onSnapshot={onSnapshot}
+            onOpenConnectors={onOpenConnectors}
+            onOpenTidyingPlan={onOpenTidyingPlan}
+            onBack={() => setMobileDetailOpen(false)}
+          />
         ) : activeCard ? (
           <CardDetail
             key={activeCard.id}
@@ -940,7 +966,6 @@ export function InboxView({
             keysEnabled={!paletteOpen && !selectMode && cardShown}
             onSnapshot={onSnapshot}
             onOpenHealth={onOpenHealth}
-            onOpenTidyingPlan={onOpenTidyingPlan}
             onBusyChange={setDetailBusy}
             onBack={() => setMobileDetailOpen(false)}
             providerCatalog={providerCatalog}

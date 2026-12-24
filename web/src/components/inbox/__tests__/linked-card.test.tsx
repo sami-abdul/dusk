@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatBubble, type ChatBubbleProps } from '@/components/chat/ChatBubble';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { clearAllCardOutboxes, createQueuedMessageItem, markQueueItemFailed, setCardOutboxItems } from '@/components/composer/useMessageQueue';
-import { SignInCard } from '@/components/environments/EnvironmentCard';
+import { AlertCard } from '@/components/inbox/AlertCard';
 import { buildCardChat, CardDetail } from '@/components/inbox/CardDetail';
 import { clearThreadTimelineCache } from '@/components/inbox/useThreadTimeline';
 import { InboxView } from '@/components/InboxView';
@@ -110,13 +110,13 @@ describe('the card of a paired machine', () => {
     expect(own).not.toContain('Reply to Studio');
   });
 
-  it('is not the card of a machine that needs pairing, which only leads to Connections', async () => {
+  it('is not the card of a machine that has to be connected again, which is an alert', async () => {
     const signIn = linkedCard({ id: '@signin/studio', kind: 'auth_grant', threadId: null, title: 'Connect Studio again' }, { signIn: true });
     const snapshot = snapshotOf([linkedCard(), signIn]);
-    for (const [selectedCardId, view] of [['card-1', CardDetail], [signIn.id, SignInCard]] as const) {
+    for (const [selectedCardId, view] of [['card-1', CardDetail], [signIn.id, AlertCard]] as const) {
       const inbox = await mount(() => InboxView({ snapshot, workspaceFilter: 'all', selectedCardId, jumpRequest: null, paletteOpen: false,
         onSelectCard() {}, onSnapshot() {}, onOpenHealth() {} }));
-      expect(findAll(inbox.view(), (el) => el.type === CardDetail || el.type === SignInCard).map((el) => el.type)).toEqual([view]);
+      expect(findAll(inbox.view(), (el) => el.type === CardDetail || el.type === AlertCard).map((el) => el.type)).toEqual([view]);
     }
   });
 
@@ -178,32 +178,36 @@ describe('the card of a paired machine', () => {
   });
 
   it('says that its machine is out of reach, keeps what was read, and reads on once it is back', async () => {
+    vi.useFakeTimers();
+    const passes = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    /** Waits for what the page does, on the clock that only this test moves. */
+    const soon = async <T,>(work: Promise<T>) => {
+      let done = false;
+      void work.finally(() => { done = true; });
+      while (!done) await vi.advanceTimersByTimeAsync(1);
+      return work;
+    };
     read = cannotRead;
     const away = linkedCard({}, { stale: true });
-    const page = await open(away);
+    const page = await soon(open(away));
     expect(words(page.markup())).toContain('Studio · 01 Dec, ');
     expect(words(page.markup())).toContain(' Out of date ');
+    await passes(2_500);
     expect(words(page.markup())).toContain('Studio cannot be reached right now. The current ask is still here.');
     expect(askOf(page.markup())[0]).toContain('Which blue do you want?');
     // An answer can be written until then. Sending it says that it was not sent.
     expect(page.markup()).toContain('Reply to Studio');
     expect(actions(page.markup())).toEqual(['done', 'snooze', 'priority', 'hide']);
 
+    const show = (card: InboxCard) => soon(page.show(card));
     read = () => json({ ok: true, threadId: '@studio/colours', messages: TALK, activeRun: null });
-    await page.show(linkedCard());
+    await show(linkedCard());
     expect(page.markup()).toContain('I look at the paint samples.');
     expect(page.markup()).not.toContain('data-thread-state="error"');
     expect(words(page.markup())).not.toContain('Out of date');
 
     // Away again, with nothing else going on: what was read stays, and the line above it says why there is no more.
     read = cannotRead;
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
-    const passes = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
-    const show = async (card: InboxCard) => {
-      let shown = false;
-      void page.show(card).then(() => { shown = true; });
-      while (!shown) await vi.advanceTimersByTimeAsync(1);
-    };
     await show(away);
     await passes(2_000);
     expect(page.markup()).not.toContain('data-thread-state="error"');
@@ -292,7 +296,7 @@ describe('the card of a paired machine', () => {
   it('says that a conversation is too long to show from its beginning, where a further try brings nothing', async () => {
     const newest = Array.from({ length: 16 }, (_, i) => said(`message-${i + 10}`, i + 1, `Shade ${i + 1}.`));
     let status = 502;
-    read = (url) => (url.includes('before=') ? json({ error: 'Not given' }, status) : json({ ok: true, messages: newest, activeRun: null }));
+    read = (url) => (url.includes('before=') ? json({ error: 'Not given' }, status) : json({ ok: true, messages: newest, activeRun: null, more: true }));
     const page = await open(linkedCard());
     /** Asks for the earlier messages, and gives the line that says why there are none. */
     const loadEarlier = async () => {

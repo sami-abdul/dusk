@@ -2,14 +2,15 @@ import os from 'node:os';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { BRAND } from '@dusk/shared/brand';
+import { askerStillIn, SIGNED_OUT_UNSAVED } from '../access/asker.js';
 import type {
   EnvironmentDisconnected, EnvironmentPaired, EnvironmentView, LinkedEnvironment, MachineKind, ReplyFailure, SetupMap,
 } from '@dusk/shared/types';
 import { dispatchToT3Thread, type T3Dispatch } from '../actions/t3-dispatch.js';
-import { historyReadWithin, localHistoryReadable, localHistoryState, t3HistoryAvailable } from '../adapters/t3-history.js';
+import { historyReadWithin, localHistoryReadable, t3HistoryAvailable } from '../adapters/t3-history.js';
 import { t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
 import { endT3Session, listT3Links, t3SessionId } from '../adapters/t3-links.js';
-import { checkLocalHistory } from '../collectors/t3.js';
+import { checkLocalHistory, t3WrittenAt } from '../collectors/t3.js';
 import { readEnvironmentId, t3ProfileProblem, t3ProfileState } from '../config.js';
 import type { Store } from '../db.js';
 import type { SyncEngine } from '../sync.js';
@@ -87,6 +88,12 @@ const ENDING_MS = 2_000;
 const LEAVING_MS = 10_000;
 /** How long T3 may take to say who it is. */
 const T3_ANSWER_MS = 5_000;
+/** News joins what comes this soon after it. */
+const JOIN_MS = 80;
+/** While an agent writes, an open conversation is read again at most this often. */
+const CONVERSATION_MS = 2_500;
+/** T3 says over the link what it wrote within a tenth of a second. Once it wrote and said nothing for this long, the link counts as silent. */
+const SILENT_MS = 2_000;
 
 export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependencies) {
   const { config, sync } = deps;
@@ -131,26 +138,71 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   let flush: NodeJS.Timeout | undefined;
   const changed = new Set<string>();
   function publish(id: string, event?: StreamEvent) {
-    // The browser never saw a thread this inbox never held, such as an agent's child thread that
-    // the stream filter dropped, so news of its removal is not passed on.
-    const unknown = event?.type === 'thread.removed' && !aggregate.lookup(id, event.threadId);
+    const threadId = !event ? undefined : 'threadId' in event ? event.threadId : event.type === 'thread.updated' ? event.thread.id : undefined;
+    const before = threadId && aggregate.lookup(id, threadId)?.news;
     if (event) aggregate.update(id, event);
     if (deps.listening && !deps.listening()) return;
-    const thread = event?.type === 'thread.updated' ? event.thread.id
-      : event && 'threadId' in event && !unknown ? event.threadId : null;
-    if (thread) {
-      changed.add(scoped(id, thread));
-      // The history reader tells of this computer's threads itself. While it does not read, the link does.
-      if (id === config.t3EnvironmentId && localHistoryState(config) === 'unreadable') changed.add(thread);
+    const unnamed = event?.type === 'snapshot' || (event?.type === 'conversation.updated' && !threadId);
+    if (unnamed || (id === config.t3EnvironmentId && threadId && aggregate.lookup(id, threadId)?.news !== before)) {
+      tellConversation(threadId);
     }
-    sync.announce();
+    // The browser never saw a thread this inbox never held, such as an agent's child thread that
+    // the stream filter dropped, so news of its removal is not passed on.
+    if (threadId && !(event!.type === 'thread.removed' && before === undefined)) changed.add(scoped(id, threadId));
+    // Nothing on a list changes with what only the conversation shows.
+    if (event?.type !== 'conversation.updated') sync.announce();
     if (!changed.size) return;
     flush ??= setTimeout(() => {
       flush = undefined;
       sync.emitTimelineUpdated({ threadIds: [...changed], dbChanged: false, updatedAt: new Date().toISOString() });
       changed.clear();
-    }, 80).unref();
+    }, JOIN_MS).unref();
   }
+
+  /**
+   * This computer's threads whose conversations changed, for pages that have one open. The first news goes
+   * out at once. While an agent writes, more goes out together from time to time.
+   */
+  const news = new Set<string>();
+  let anyThread = false;
+  let newsTimer: NodeJS.Timeout | undefined;
+  let newsAt = -Infinity;
+  /** Without a thread, any of them may have changed, as while the link was away or silent. */
+  function tellConversation(threadId?: string) {
+    if (threadId) news.add(threadId);
+    else anyThread = true;
+    newsTimer ??= setTimeout(() => {
+      newsTimer = undefined;
+      newsAt = performance.now();
+      sync.emitTimelineUpdated({ threadIds: anyThread ? [] : [...news], dbChanged: anyThread, updatedAt: new Date().toISOString() });
+      anyThread = false;
+      news.clear();
+    }, Math.max(JOIN_MS, newsAt + CONVERSATION_MS - performance.now())).unref();
+  }
+
+  /** Whether T3 writes and says nothing of it, and how often that began. It may never say what it wrote meanwhile. */
+  let silent = false;
+  let silences = 0;
+  /**
+   * What this computer's T3 last said of each of its threads, by a name that is another one after every news, on
+   * every connection and after every silence. Null while T3 may have more to say than came: the link is away, or
+   * silent although T3 writes, or T3 does not tell what a thread at work does.
+   */
+  sync.environmentNews = () => {
+    const adapter = localAdapter();
+    const spoke = adapter?.spoke;
+    const writtenAt = spoke ? t3WrittenAt(config) : null;
+    if (!adapter || !spoke || writtenAt === null) return null;
+    const before = silent;
+    silent = writtenAt >= spoke.at + SILENT_MS;
+    if (silent && !before) silences++;
+    if (before && !silent) tellConversation();
+    if (silent) return null;
+    return (threadId) => {
+      const thread = aggregate.lookup(config.t3EnvironmentId, threadId);
+      return thread && (!thread.row.activeRunId || adapter.follows(threadId)) ? `${spoke.connection}/${silences}/${thread.news}` : null;
+    };
+  };
 
   function attach(host: Environment) {
     hosts.get(host.id)?.stop();
@@ -475,6 +527,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       // Reading local history in T3's place is the operator's choice. The check waits for T3 instead.
       if (auto) throw new HostError('Start T3 on this device and try again.', 503);
       if (!(await (reading ?? checkReader()))) throw new HostError('Local history is unavailable.', 404);
+      if (!askerStillIn()) throw new HostError(SIGNED_OUT_UNSAVED, 409);
       if (!current.host.localFallback) current.patch({ localFallback: true });
       return paired(current);
     }
@@ -490,10 +543,12 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     const own = id === config.t3EnvironmentId;
     let session: AuthSession | null = null;
     // A disconnect the operator made while this ran stands, and the server's own check takes back no earlier one.
+    // Nor does it go on for a browser that was signed out while it ran.
     const stay = () => {
-      if ((disconnectOf.get(disconnectKey(id)) ?? 0) <= began && !(auto && (sessions.removed(id) || placeholderRemoved()))) return;
-      throw new HostError(own ? 'This device was disconnected.'
-        : 'That machine was disconnected.' + (session ? ' ' + whereToRevoke(info?.label ?? 'that machine') : ''), 409);
+      const disconnected = (disconnectOf.get(disconnectKey(id)) ?? 0) > began || (auto && (sessions.removed(id) || placeholderRemoved()));
+      if (!disconnected && askerStillIn()) return;
+      const why = !disconnected ? SIGNED_OUT_UNSAVED : own ? 'This device was disconnected.' : 'That machine was disconnected.';
+      throw new HostError(session && !own ? `${why} ${whereToRevoke(info?.label ?? 'that machine')}` : why, 409);
     };
     // Only T3's answer names the session it made, so a disconnect stops this before it begins and not in between.
     const trade = (at: Target, code: string, scopes: readonly string[]) => {
@@ -732,6 +787,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     closing.abort();
     aggregate.stop();
     clearTimeout(flush);
+    clearTimeout(newsTimer);
     clearInterval(interval);
     clearInterval(watching);
     clearInterval(pruning);

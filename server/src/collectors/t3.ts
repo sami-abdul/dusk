@@ -3172,8 +3172,11 @@ async function runT3SqlDetailed<T>(
   const keptRows = kept?.get(keptKey);
   if (keptRows) return { rows: keptRows as T[], error: null, stderr: '' };
   const together = columns && await readTogether(config, { query, columns, maxRows: clampedMaxRows }, async (all, rows) => {
-    const answer = await startReader(config, all, rows, ms);
-    return answer.error === null ? answer.rows : null;
+    const { rows: answered, error } = await startReader(config, all, rows, ms);
+    if (error === null) return answered;
+    // A reader that hangs also keeps each of them waiting now, so the next check of it does not wait for that.
+    noteHistoryRead(config, false);
+    return null;
   });
   const answer = together ? { rows: together, error: null, stderr: '' } : await startReader(config, query, clampedMaxRows, ms);
   if (answer.error === null) {
@@ -3389,10 +3392,8 @@ export async function lookupActiveT3Project(
   };
 }
 
-/** An ID T3 gives a message. An agent's own ID stands in it encoded, so it can hold a `%` and be long. */
-export function isValidMessageId(id: string): boolean {
-  return /^[A-Za-z0-9][A-Za-z0-9:%._/-]{0,511}$/.test(id);
-}
+/** Whether a message can be looked up by this ID. T3's own ones carry `%3A` and run long, so no shape is asked for. */
+export const isMessageId = (id: string): boolean => id.length <= 1400 && sqlId(id) !== null;
 
 const T3_DB_CANDIDATES = [
   'statev2.sqlite',
@@ -3420,6 +3421,11 @@ function t3Files(config: RuntimeConfig): { signature: string; writtenAt: number 
     }
   }
   return parts.length > 0 ? { signature: parts.join('|'), writtenAt } : null;
+}
+
+/** When T3 last wrote to its database, by the clock of this computer. */
+export function t3WrittenAt(config: RuntimeConfig): number | null {
+  return t3Files(config)?.writtenAt ?? null;
 }
 
 /**
@@ -3633,6 +3639,8 @@ const INACTIVE_TURN_STATUSES = new Set(['deleted', 'rolled_back', 'cancelled', '
 export interface ThreadTimelineResult {
   messages: ThreadMessageItem[];
   activeRun: ActiveRunInfo | null;
+  /** T3's runs or steps could not be read, so it may not say that an agent works, or that a message was deleted. */
+  partial?: boolean;
 }
 
 export async function collectActiveRunsByThread(config: RuntimeConfig): Promise<{
@@ -3713,16 +3721,18 @@ export async function getThreadTimelineMessagesWithMeta(
   beforeIso?: string,
   beforeId?: string
 ): Promise<ThreadTimelineResult | null> {
-  if (!isValidThreadId(threadId) || (beforeId !== undefined && !isValidMessageId(beforeId))) return null;
+  if (!isValidThreadId(threadId) || (beforeId !== undefined && !isMessageId(beforeId))) return null;
   const safeLimit = Math.max(1, Math.min(40, Math.floor(limit)));
   const messages: ThreadMessageItem[] = [];
   let activeRun: ActiveRunInfo | null | undefined;
+  let partial = false;
   // Filtered projection rows do not consume a place on the page. Advance by the
   // last raw row even when an entire batch consists of deleted turns.
   while (messages.length < safeLimit) {
     const batch = await readTimelineBatch(config, threadId, safeLimit, beforeIso, beforeId);
     if (!batch) return null;
     if (activeRun === undefined) activeRun = batch.activeRun;
+    partial ||= batch.partial;
     messages.push(...batch.messages.slice(0, safeLimit - messages.length));
     if (messages.length === safeLimit || !batch.next) break;
     const next = batch.next;
@@ -3731,7 +3741,7 @@ export async function getThreadTimelineMessagesWithMeta(
     beforeIso = next.created_at;
     beforeId = next.message_id;
   }
-  return { messages: messages.reverse(), activeRun: activeRun ?? null };
+  return { messages: messages.reverse(), activeRun: activeRun ?? null, partial };
 }
 
 async function readTimelineBatch(
@@ -4014,6 +4024,7 @@ async function readTimelineBatch(
   return {
     messages: kept,
     activeRun,
+    partial: Boolean(runsRes.error || turnItemsRes.error || presenceRes.error),
     next: res.rows.length === fetchLimit ? res.rows.at(-1) : undefined,
   };
 }
@@ -4035,7 +4046,7 @@ export async function getThreadSingleMessage(
   threadId: string,
   messageId: string
 ): Promise<ThreadMessageItem | null | undefined> {
-  if (!isValidThreadId(threadId) || !isValidMessageId(messageId)) return undefined;
+  if (!isValidThreadId(threadId) || !isMessageId(messageId)) return undefined;
   const escThread = threadId.replace(/'/g, "''");
   const escMsg = messageId.replace(/'/g, "''");
   const res = await runT3Sql<RawTimelineMsgRow>(
@@ -5988,7 +5999,7 @@ export async function checkLiveT3ThreadAskState(
   // and the newest 120 rows so we never miss an intervening answer, replacement, DONE, or
   // cancellation. If the intervening gap is too large to cover completely, fail closed.
   let fetchedOlderTargetAsk = false;
-  if (!chronological.some((m) => m.message_id === askMessageId) && isValidMessageId(askMessageId)) {
+  if (!chronological.some((m) => m.message_id === askMessageId) && isMessageId(askMessageId)) {
     const escAsk = askMessageId.replace(/'/g, "''");
     const selectCols = `SELECT
         m.message_id,

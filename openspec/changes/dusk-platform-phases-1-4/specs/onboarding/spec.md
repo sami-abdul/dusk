@@ -1,10 +1,10 @@
 ## Purpose
-Takes a new T3 user from opening Dusk to a working inbox in five screens, showing the value first and changing nothing until the user agrees.
+Takes a new T3 user from opening Dusk to a working inbox in six screens, showing the value first and changing nothing until the user agrees.
 
 ## ADDED Requirements
 
-### Requirement: Five-Screen First Run
-On a new install Dusk SHALL show five screens in this order: sample inbox, connect T3, import preview, connectors, then alerts and phone. The operator SHALL be able to go back, skip setup and finish later. Progress SHALL be stored on the server, so it survives a reload and a server restart and a phone sees the same state as a desktop. Choices SHALL stay a draft until the last screen commits them, and a write from a window holding an older version SHALL be refused.
+### Requirement: Six-Screen First Run
+On a new install Dusk SHALL show six screens in this order: sample inbox, connect T3, the plan for tidying, connectors, import preview, then alerts and phone. The operator SHALL be able to go back, skip setup and finish later. Progress SHALL be stored on the server, so it survives a reload and a server restart and a phone sees the same state as a desktop. Choices SHALL stay a draft until the last screen commits them, and a write from a window holding an older version SHALL be refused.
 
 #### Scenario: Interrupted setup
 - **WHEN** the operator reloads the page on the third screen
@@ -49,11 +49,7 @@ The connect screen SHALL list this device, every machine in Settings, Connection
 - **THEN** nothing on it pairs or changes a machine
 
 ### Requirement: Import Preview Before Any Change
-Before anything is saved, Dusk SHALL show the workspaces it found in T3, grouped by project, with their thread and buried-ask counts, and SHALL let the operator rename and merge them. A merge that would loop SHALL be refused. Reading SHALL NOT change anything in T3, and the scan SHALL refuse any statement that could write. Background cleanup SHALL use a subscription the operator already has in T3, ranked by the quota it has left, or run on rules alone, and SHALL NOT ask for another API key.
-
-#### Scenario: Operator declines cleanup
-- **WHEN** the operator picks rules only, or no subscription can run cleanup
-- **THEN** maintenance runs without a model and spends no tokens
+Before anything is saved, Dusk SHALL show how many threads the operator has in T3 and which machine they came from. Reading SHALL NOT change anything in T3, and the scan SHALL refuse any statement that could write. Background cleanup SHALL use a subscription the operator already has in T3, ranked by the quota it has left, and SHALL NOT ask for another API key.
 
 #### Scenario: Operator leaves during the preview
 - **WHEN** the operator closes the preview without finishing setup

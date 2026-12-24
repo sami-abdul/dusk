@@ -2,9 +2,9 @@ import { isWholeOf } from '@dusk/shared/long-text';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { READER_BOUNDS } from '../adapters/t3-history.js';
 import { CONVERSATION_BOUNDS } from '../t3-host/conversation.js';
-import type { InboxCard, ThreadMessageItem } from '../types.js';
+import type { InboxCard, ThreadMessageItem, TimelineUpdatedEvent } from '../types.js';
 import {
-  anotherMachine, at, cleanUp, database, dusk, later, listed, NEEDS, ownHistory, said, type Listed, type Machine, type Said,
+  anotherMachine, at, cleanup, cleanUp, database, dusk, later, listed, NEEDS, ownHistory, said, type Listed, type Machine, type Said,
 } from './fixtures/linked-machine.js';
 
 afterEach(cleanUp);
@@ -47,6 +47,24 @@ async function readBack(d: Dusk, name: string) {
   const pages = [page];
   while (page.length === 16) pages.unshift(page = (await read(d, name, page[0])).messages);
   return { pages: pages.map((p) => p.length).reverse(), messages: pages.flat() };
+}
+/** Opens a page, and collects what it hears of conversations that changed. */
+async function openPage(d: Dusk) {
+  const heard: TimelineUpdatedEvent[] = [];
+  d.sync.subscribeTimeline((event) => heard.push(event));
+  const page = new AbortController();
+  cleanup.push(() => page.abort());
+  const { body } = await fetch(await d.app.listen({ port: 0, host: '127.0.0.1' }) + '/api/events', { signal: page.signal });
+  await body!.getReader().read();
+  await later();
+  heard.length = 0;
+  /** Waits until a page that shows this thread asks for its conversation again. */
+  const asksFor = async (name: string) => {
+    await vi.waitFor(() => expect(heard.some(({ threadIds, dbChanged }) =>
+      threadIds.includes(name) || (dbChanged && !threadIds.length))).toBe(true), { timeout: 4000 });
+    heard.length = 0;
+  };
+  return { heard, asksFor };
 }
 
 describe('The conversation of a thread on another machine', () => {
@@ -479,6 +497,24 @@ describe('The conversation of a thread on another machine', () => {
     expect(texts((await read(d, '@studio/launch', first)).messages)).toEqual(texts(messages.slice(-32, -16)));
   });
 
+  it('is asked for again after everything it may show, also after what nobody here can read', async () => {
+    const t3 = await anotherMachine();
+    hold(t3, 'launch', 1, 1, { status: 'running', activeRunId: 'run:launch:1', latestRunCompletedAt: null });
+    const d = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.subscribed).toContain('launch'));
+    const { heard, asksFor } = await openPage(d);
+    t3.live('launch', 'turn-item.updated', { type: 'user_message', status: 'completed' });
+    await asksFor('@studio/launch');
+    t3.live('launch', 'message.removed', { id: part(1, 1) });
+    await asksFor('@studio/launch');
+    // A step of the agent shows in no conversation.
+    t3.live('launch', 'turn-item.updated', { type: 'command_execution', status: 'completed' });
+    await later();
+    expect(heard).toEqual([]);
+    t3.send({ kind: 'thread.rolled-back', id: 'launch' });
+    await asksFor('@studio/launch');
+  });
+
   it('is only of threads a person started, on a machine that is there', async () => {
     const t3 = await anotherMachine();
     hold(t3, 'launch', 1);
@@ -601,14 +637,8 @@ describe('The conversation of a thread on this computer', () => {
     hold(t3, 'launch', 1);
     const d = await dusk(t3, undefined, { t3EnvironmentId: 'studio' });
     await d.shows('Launch the site');
-    const seen: string[][] = [];
-    d.sync.subscribeTimeline((event) => seen.push(event.threadIds));
-    const page = new AbortController();
-    const { body } = await fetch(await d.app.listen({ port: 0, host: '127.0.0.1' }) + '/api/events', { signal: page.signal });
-    await body!.getReader().read();
-
+    const { heard } = await openPage(d);
     t3.send(t3.updated(listed('launch', 'Launch the site', { updatedAt: at(3) })));
-    await vi.waitFor(() => expect(new Set(seen.flat())).toEqual(new Set(['launch', '@studio/launch'])));
-    page.abort();
+    await vi.waitFor(() => expect(new Set(heard.flatMap(({ threadIds }) => threadIds))).toEqual(new Set(['launch', '@studio/launch'])));
   });
 });

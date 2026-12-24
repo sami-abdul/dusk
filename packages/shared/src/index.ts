@@ -4,6 +4,7 @@
  */
 
 export * from './about.js';
+export * from './alerts.js';
 export * from './badges.js';
 export * from './brand.js';
 export * from './comms-people.js';

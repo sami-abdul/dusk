@@ -7,7 +7,8 @@
 # The answer is the commit status `dusk/t3` and the page of the run. No merge waits for it. A run ends as
 # successful also when points failed, for the reason in tests.yml.
 #
-# It starts by hand with `pnpm check:t3`, for any commit, and at night when main has a new one.
+# It starts by hand with `node scripts/t3-check/run.mjs`, for any commit, and at night when main has a
+# new one.
 name: T3 check
 
 on:
@@ -95,8 +96,18 @@ jobs:
           # When someone runs a job again, its new result takes the place of the old one.
           overwrite: true
 
+  # GitHub also cancels a job that has used up its time, and that one failed. This job runs only when
+  # somebody stopped the whole run.
+  stopped:
+    needs: check
+    if: ${{ cancelled() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 2
+    steps:
+      - run: echo "This run was stopped."
+
   outcome:
-    needs: [plan, check]
+    needs: [plan, check, stopped]
     if: ${{ always() && needs.plan.outputs.jobs != '' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -122,6 +133,7 @@ jobs:
         run: node scripts/t3-check/outcome.mjs results
         env:
           CHECKS: ${{ needs.check.result }}
+          STOPPED: ${{ needs.stopped.result == 'success' }}
           COMMIT: ${{ needs.plan.outputs.commit }}
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

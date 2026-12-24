@@ -35,7 +35,7 @@ export function listener(port = PORT) {
   return pid > 0 ? pid : null;
 }
 
-/** pnpm for the check's own work. The windows a person opens get theirs from the README. */
+/** pnpm for the check's own work. The windows a person opens get theirs from what they type. */
 export function pnpmFor(temp) {
   const home = path.join(temp, 'pnpm');
   if (!fs.existsSync(path.join(home, 'bin', 'pnpm'))) {
@@ -59,10 +59,10 @@ export function buildApp({ repo, folder, temp }) {
   return folder;
 }
 
-/** The login service of `scripts/keep-running.sh`, and what the README has a person type for it. */
+/** The login service of `scripts/keep-running.sh`, and what docs/running.md has a person type for it. */
 export const SERVICE = 'command-inbox';
-export const INSTALL = 'scripts/keep-running.sh install';
-export const UNINSTALL = 'scripts/keep-running.sh uninstall';
+export const INSTALL = 'sh scripts/keep-running.sh install';
+export const UNINSTALL = 'sh scripts/keep-running.sh uninstall';
 
 /** What launchd says about a job, or null when it has none by that name. */
 export function job(name = SERVICE) {

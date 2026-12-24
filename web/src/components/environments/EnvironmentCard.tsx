@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ArrowLeft, ExternalLink, Send } from 'lucide-react';
+import { ExternalLink, Send } from 'lucide-react';
 import { REPLY_MAX_CHARS } from '@dusk/shared';
 import { AskChangedLine } from '@/components/composer/AskChangedLine';
 import { buildExpectedReplyItems } from '@/components/composer/useCardReply';
@@ -62,18 +62,6 @@ export function MachineBadge({ item }: { item: object }) {
   return environmentName ? <span className="text-xs text-ink-secondary">
     {environmentName}{stale && <strong className="text-[var(--u-high-ink)]"> · Out of date</strong>}
   </span> : null;
-}
-
-/** The card of a machine that has to be paired again. */
-export function SignInCard({ card, onBack }: { card: InboxCard; onBack(): void }) {
-  return <article className="flex flex-1 flex-col gap-5 overflow-y-auto p-6 text-sm text-ink">
-    <header className="flex flex-wrap items-center gap-3">
-      <button className="-my-3 -ml-3 grid size-11 shrink-0 place-items-center lg:hidden" aria-label="Back to inbox" onClick={onBack}><ArrowLeft size={18} /></button>
-      <MachineBadge item={card.metadata.environment as Source} />
-    </header>
-    <h2 className="text-xl font-semibold">{card.threadTitle ?? card.title}</h2>
-    <a className="text-brand-ink" href="?view=settings&tab=connections">Manage connections</a>
-  </article>;
 }
 
 /** The reply box under the conversation of a paired machine's thread. */

@@ -13,6 +13,10 @@ import type {
 export const TIMELINE_PAGE_SIZE = 16;
 export const LIVE_TIMELINE_POLL_MS = 2_500;
 export const TIMELINE_SLOW_READ_MS = 15_000;
+/** The longest wait until the next read while reads fail. */
+const LONGEST_WAIT_MS = 30_000;
+/** How many new messages one read brings, besides those the page has. */
+const ROOM_FOR_NEW = 8;
 
 interface CachedTimeline {
   messages: ThreadMessageItem[];
@@ -90,6 +94,10 @@ export interface TimelineSnapshotState {
   state: TimelineState;
   /** `tooLong`: more was said than the server reads of one conversation, so another try brings nothing. */
   error: 'initial' | 'earlier' | 'tooLong' | 'refresh' | null;
+  /** The last read failed. `error` says so once a second try, a moment later, failed too. */
+  failing: boolean;
+  /** A read that a person asked for after one failed is under way. */
+  retrying: boolean;
   earlier: 'more' | 'loading' | 'none';
   epoch: number;
 }
@@ -131,13 +139,13 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
   let epoch = 0;
 
   let loaded = Boolean(cached);
-  /** The last read worked. */
-  let worked = false;
-  /**
-   * The last read got no answer, which the page says on its own line, or it was the first to fail after one that
-   * worked, as when a connection comes right back. Reads go on until one succeeds.
-   */
-  let again = false;
+  /** When the first read failed since one succeeded. Reads go on until one does. */
+  let failingSince: number | null = null;
+  /** The last read got no answer at all. The page says so on its own line. */
+  let unanswered = false;
+  /** The server refused the last read. It would refuse the next one too, so only news or a person asks again. */
+  let refused = false;
+  let retrying = false;
   let disposed = false;
   let pendingEarlier = false;
   let inFlight = false;
@@ -160,31 +168,38 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
     hasQueuedMessages: hasQueuedMessages(),
     state,
     error,
+    failing: failingSince !== null,
+    retrying,
     earlier,
     epoch,
   });
 
-  const emit = () => {
-    if (!disposed) {
-      opts.onChange?.(getState());
-    }
+  /** What the page shows, so a read that brought nothing new draws nothing again. */
+  let shown = '';
+  const emit = ({ always = true } = {}) => {
+    const next = JSON.stringify(getState());
+    if (disposed || (!always && next === shown)) return;
+    shown = next;
+    opts.onChange?.(getState());
   };
 
-  const syncPolling = () => {
+  /** `afterRead` counts the wait from now, so a read that news brought takes the place of the next poll. */
+  const syncPolling = (afterRead = false) => {
     const shouldPoll = Boolean(
       !disposed &&
         threadId &&
-        (effectiveActiveRun() !== null || hasQueuedMessages() || awaitingReply || again)
+        (effectiveActiveRun() !== null || hasQueuedMessages() || awaitingReply || (failingSince !== null && !refused))
     );
-    if (shouldPoll) {
-      if (pollTimer === null) {
-        pollTimer = setInterval(() => {
-          void refresh();
-        }, pollIntervalMs);
-      }
-    } else if (pollTimer !== null) {
+    if (pollTimer !== null && (afterRead || !shouldPoll)) {
       clearInterval(pollTimer);
       pollTimer = null;
+    }
+    if (shouldPoll && pollTimer === null) {
+      // The longer the server could not read the thread, the longer until it is asked again.
+      const failingMs = failingSince === null || unanswered ? 0 : performance.now() - failingSince;
+      pollTimer = setInterval(() => {
+        void refresh();
+      }, Math.max(pollIntervalMs, Math.min(failingMs, LONGEST_WAIT_MS)));
     }
   };
 
@@ -215,6 +230,11 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
         readGeneration += 1;
         inFlight = false;
         pendingRefresh = false;
+        // Older messages that a person asked for meanwhile come after it.
+        if (earlier === 'loading') {
+          earlier = 'more';
+          pendingEarlier = true;
+        }
       } else {
         pendingRefresh = true;
         return;
@@ -226,7 +246,7 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
       // The endpoint caps reads at 40. Read back to the old cursor, even if a
       // burst of new rows pushed it past our old count. Publish only on success.
       const oldest = messages[0];
-      const limit = Math.min(40, Math.max(pageSize, messages.length));
+      const limit = Math.min(40, Math.max(pageSize, oldest ? messages.length + ROOM_FOR_NEW : 0));
       const res = await fetchPage(threadId, limit);
       if (disposed || gen !== readGeneration) return;
       // The newest messages came without the ones before them. What was read from further back stays.
@@ -252,24 +272,30 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
       earlier = (trim || page.length === limit || res.more) && earlier !== 'none' ? 'more' : 'none';
       cache.set(threadId, { messages, activeRun: rawActiveRun, exhausted: earlier === 'none' });
       state = 'ready';
-      worked = true;
-      again = false;
+      failingSince = null;
+      unanswered = refused = retrying = false;
       if ((error !== 'earlier' && error !== 'tooLong') || earlier === 'none') error = null;
       if (!loaded) {
         loaded = true;
         epoch += 1;
       }
-      syncPolling();
-      emit();
+      syncPolling(true);
+      emit({ always: false });
     } catch (err) {
       if (disposed || gen !== readGeneration) return;
-      again = err instanceof NoAnswerError || worked;
-      worked = false;
-      if (!loaded) {
+      // Most reads that fail go through a moment later, as when the computer slept meanwhile. What failed in the
+      // same moment as the first one is no second try.
+      const again = failingSince !== null && performance.now() - failingSince > pollIntervalMs / 2;
+      refused = err instanceof ApiError && err.status < 500;
+      const tell = again || refused;
+      failingSince ??= performance.now();
+      unanswered = err instanceof NoAnswerError;
+      retrying = false;
+      if (tell && !loaded) {
         error = 'initial';
         state = 'error';
-      } else if (!again) error = 'refresh';
-      syncPolling();
+      } else if (tell && !unanswered) error = 'refresh';
+      syncPolling(true);
       emit();
     } finally {
       finishRead(gen);
@@ -372,7 +398,11 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
   return {
     start,
     refresh,
-    retry: () => refresh({ force: true }),
+    retry: () => {
+      retrying = true;
+      emit({ always: false });
+      return refresh({ force: true });
+    },
     loadEarlier,
     setOptions,
     getState,
@@ -413,6 +443,8 @@ export function useThreadTimeline(
       state: !threadId ? 'idle' : cached ? 'ready' : 'loading',
       earlier: cached?.exhausted ? 'none' : 'more',
       error: null,
+      failing: false,
+      retrying: false,
       epoch: 0,
     };
   });
@@ -475,8 +507,7 @@ export function useThreadTimeline(
     setSlowRetryNonce((n) => n + 1);
     await controllerRef.current?.retry();
   }, []);
-  // Without any answer the reads go on by themselves. A server that is closing answers with an error.
-  useAgainWhenBack(snapshot.error === 'initial' || snapshot.error === 'refresh', () => void retry());
+  useAgainWhenBack(snapshot.failing, () => void retry());
 
   const loadEarlier = useCallback(async () => {
     await controllerRef.current?.loadEarlier();
@@ -499,6 +530,7 @@ export function useThreadTimeline(
     state: snapshot.state,
     slowLoading,
     error: snapshot.error,
+    retrying: snapshot.retrying,
     earlier: snapshot.earlier,
     epoch: snapshot.epoch,
     refresh,

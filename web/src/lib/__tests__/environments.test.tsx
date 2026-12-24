@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REPLY_MAX_CHARS, type PairRequest, type SetupMapMachine } from '@dusk/shared';
 import { AddEnvironmentModal } from '@/components/environments/AddEnvironmentModal';
-import { LinkedReply, SignInCard } from '@/components/environments/EnvironmentCard';
+import { LinkedReply } from '@/components/environments/EnvironmentCard';
 import { EnvironmentsListView, MachineButton, type Controls } from '@/components/environments/EnvironmentsListView';
 import { EnvironmentsMapView } from '@/components/environments/EnvironmentsMapView';
 import { draftStorageKey } from '@/components/decision/logic';
@@ -335,13 +335,6 @@ describe('a card from another machine', () => {
     return { ok: true, snapshot: { ...Object.fromEntries(none.map((list) => [list, []])), counts: {}, pushStatus: {}, voiceStatus: {},
       syncedAt: '2026-12-01T09:05:00.000Z', cards: [{ ...card, updatedAt: '2026-12-01T09:05:00.000Z' }] } };
   };
-
-  it('leads from the card of a machine that needs pairing to Connections, with nothing to answer', () => {
-    const html = render(<SignInCard card={askCard({ signIn: true }, { threadTitle: null, title: 'Connect Studio again' })} onBack={() => {}} />);
-    expect(html).toContain('>Connect Studio again</h2>');
-    expect(html).toContain('href="?view=settings&amp;tab=connections">Manage connections</a>');
-    expect(html).not.toMatch(/<textarea|data-action/);
-  });
 
   describe('the reply box of a paired machine\'s card', () => {
     afterEach(async () => {

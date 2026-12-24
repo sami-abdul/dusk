@@ -231,7 +231,7 @@ describe('context list', () => {
       ],
       hiddenContextIds: [],
       hiddenWorkspaceIds: [],
-      backgroundSyncNote: 'Hidden contexts keep syncing and running in the background.',
+      backgroundSyncNote: 'Hidden workspaces stay up to date.',
     });
 
     configure([alpha, workspace('beta', 'Context Beta')]);
@@ -591,7 +591,7 @@ describe('background work of a hidden context', () => {
     expect(JSON.stringify(await snapshot())).not.toContain('run-t-services');
     const updatedAt = new Date().toISOString();
     server.sync.emitTimelineUpdated({ threadIds: ['t-alpha', 't-services'], dbChanged: false, updatedAt });
-    server.sync.emitTimelineUpdated({ threadIds: ['t-services'], dbChanged: false, updatedAt });
+    for (const dbChanged of [false, true]) server.sync.emitTimelineUpdated({ threadIds: ['t-services'], dbChanged, updatedAt });
     expect(events.map((event) => event.threadIds)).toEqual([['t-alpha']]);
     await setHidden('Studio', false);
     server.sync.emitTimelineUpdated({ threadIds: ['t-services'], dbChanged: false, updatedAt });
@@ -636,13 +636,13 @@ describe('background work of a hidden context', () => {
       detail: null, repairHint: null, lastCheckedAt: minutesAgo(1), lastSuccessAt: null,
     }];
     sources.alerts = [card('mail', 'services', { kind: 'connector_alert', metadata: { checkId: 'connector:mail' } })];
-    expect(await alerts()).toEqual(['Repair Mail', 'alpha rollout']);
+    expect(await alerts()).toEqual(['Nothing new from Mail for a while', 'alpha rollout']);
     expect(server.store.listCards('open').map((c) => c.threadTitle)).toContain('services pricing');
 
     await setHidden('Studio', false);
-    expect(await alerts()).toEqual(['Repair Mail', 'alpha rollout']);
+    expect(await alerts()).toEqual(['Nothing new from Mail for a while', 'alpha rollout']);
     askInThread('t-launch', 'launch page', 'Which headline should I use?', new Date().toISOString());
-    expect(await alerts()).toEqual(['Repair Mail', 'alpha rollout', 'launch page']);
+    expect(await alerts()).toEqual(['Nothing new from Mail for a while', 'alpha rollout', 'launch page']);
   }, 15_000);
 });
 

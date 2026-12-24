@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  BRAND, getActionableHealthSummary,
+  alertKind, alertWords, BRAND, CARDS_STAY, getActionableHealthSummary,
   type ConnectorSetupResponse, type ConnectorSetupService, type HealthCheck, type MachineHealth, type SubscriptionStatus, type T3Health,
   type T3Plan, type TidyingFault, type WhatsAppStatusResponse,
 } from '@dusk/shared';
@@ -89,11 +89,28 @@ describe('what needs a look', () => {
     expect(entries.map((entry) => [entry.tone, entry.title, entry.fix?.to ?? null])).toEqual([
       ['urgent', 'Linear does not accept the key', 'connectors'],
       ['urgent', 'Connect GitHub again', 'connectors'],
-      ['urgent', 'Plane could not be read for a while', 'connectors'],
+      ['urgent', 'Nothing new from Plane for a while', 'connectors'],
       ['high', 'Jira could not be read', null],
     ]);
     expect(entries.map((entry) => entry.picture)).toMatchObject([{ tool: 'linear' }, { tool: 'github' }, { tool: 'plane' }, { tool: 'jira' }]);
     expect(JSON.stringify(entries)).not.toMatch(/HTTP|40\d|50\d|ECONN|127\.0|\.key/);
+  });
+
+  it('says of an alert what its card in the Inbox says, and asks for no new sign-in where none was refused', () => {
+    const health = [
+      check({ id: 'sub-auth:gemini', category: 'host', name: 'Subscription Auth: gemini', state: 'broken' }),
+      check({ id: 'linked:github', name: 'GitHub account', state: 'broken', summary: 'GitHub no longer accepts this sign-in.' }),
+      check({ id: 'linked:gitlab', name: 'GitLab account', state: 'broken', summary: `GitLab did not answer. ${CARDS_STAY}` }),
+      check({ id: 'vault-connector:notes', name: 'Notes', state: 'broken', summary: 'Notes: unauthorized' }),
+      check({ id: 'vault-connector:mail', name: 'Mail', state: 'broken', summary: 'Mail: failed' }),
+    ];
+    const cards = health.map((row) => alertWords(row, alertKind(row) === 'auth_grant'));
+    expect(entriesOf({ health }).map(({ title, line }) => [title, line])).toEqual(cards.map(({ title, line }) => [title, line]));
+    expect(cards.map(({ title }) => title)).toEqual([
+      'Sign in to Gemini again', 'Connect GitHub again', 'Nothing new from GitLab for a while', 'Sign in to Notes again', 'Mail does not work',
+    ]);
+    // A plan without a row of its own is called the same.
+    expect(entriesOf({ subscriptions: [subscription({ state: 'signed_out', name: 'gemini' })] })).toMatchObject([{ title: 'Sign in to Gemini again' }]);
   });
 
   it('says what is missing of a tool that was read only in part', () => {
@@ -165,6 +182,10 @@ describe('what needs a look', () => {
       line: 'Until you sign in to it in T3, tidying uses another of your plans.', fix: { text: 'Pick another plan', to: 'tidying-plan' },
     }]);
     expect(said(fault({ headroomPct: 0, exhausted: true }, false))).toEqual(['Work is out of room', 'Tidying waits until it has room.']);
+    expect(said(fault({ headroomPct: 0, exhausted: true, oneModel: true }))).toEqual([
+      'Work is out of room for the model you picked', 'Until it has room, tidying uses another of your plans.',
+    ]);
+    expect(entriesOf({ tidyingFault: fault({ headroomPct: 0, exhausted: true, oneModel: true }) })[0].fix).toEqual({ text: 'Pick another model', to: 'tidying-plan' });
     expect(said(fault({ note: 'Turned off in T3' }))).toEqual(['Work is turned off in T3', 'Until you turn it on in T3, tidying uses another of your plans.']);
     expect(said(fault({ note: 'T3 reports an error' }, false))).toEqual(['T3 cannot use Work', 'Tidying waits until T3 can use it.']);
     expect(said({ plan: null, covered: false })).toEqual([
@@ -350,6 +371,13 @@ describe('machines, tools and plans', () => {
     expect(rows[2].line).toMatch(/18:40/);
     expect(planRows({ plans, live: false }, NOW).filter((row) => row.tone === 'ok')).toEqual([]);
     expect(planRows({ plans, live: false }, NOW)).toHaveLength(5);
+  });
+
+  it('says when some of the models of a plan have less room than the plan', () => {
+    const plans = [plan('claude', { headroomPct: 55, someLess: true }), plan('codex', { headroomPct: 55, someLess: false }), plan('grok', { headroomPct: 0.4, someLess: true })];
+    expect(planRows({ plans, live: true }, NOW).map((row) => [row.state, row.line])).toEqual([
+      ['Up to 55% left', 'Some of its models have less.'], ['55% left', null], ['Less than 1% left', null],
+    ]);
   });
 
   it('shows no list of plans that nobody has numbers for while T3 is silent', () => {

@@ -150,10 +150,13 @@ async function codexSettings(file: string): Promise<string> {
   }
 }
 
+/** How long an answer may take. A larger model on medium effort reads a full question and thinks before it writes. */
+const ANSWER_MS = 180_000;
+
 function execute(binary: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, prompt: string, signal?: AbortSignal) {
   return new Promise<{ ok: boolean; started: boolean; code?: unknown; stdout: string; stderr: string }>((resolve) => {
     const child = execFile(binary, args, {
-      cwd, env, signal, shell: false, timeout: 45_000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024, encoding: 'utf8',
+      cwd, env, signal, shell: false, timeout: ANSWER_MS, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024, encoding: 'utf8',
     }, (error, stdout, stderr) => resolve({ ok: !error, started: child.pid !== undefined, code: error?.code, stdout, stderr }));
     // A program that stops early closes its input. How it ended is what counts, and the line above has it.
     child.stdin?.on('error', () => {});

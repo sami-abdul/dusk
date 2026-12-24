@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { canCheckAgain, isHostAlert, onlyClosesByItself } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import { matchesDraftBodyHash, normalizeDraftReceiptBodyHash, sha256Hex } from '@dusk/shared/decisions';
 import type { DraftCheckAnswer } from '@dusk/shared/later-activity';
@@ -70,7 +71,7 @@ import {
   isAuthFollowUp,
   isExplicitAuthCompletion,
   isGeneralFollowUp,
-  isValidMessageId,
+  isMessageId,
   latestAssistantAt,
   lookupActiveT3Project,
   markOperatorMessages,
@@ -90,6 +91,8 @@ import { unsortable } from './collectors/signed-in-trackers.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
 import { applyStartingWorkspaces, fallbackWorkspaceId, STARTING_WORKSPACES_KEY, isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileOnDisk, t3ProfileProblem } from './config.js';
 import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
+import { registerFoundWorkstreamsRoutes } from './workstreams/found/routes.js';
+import { FoundWorkstreams } from './workstreams/found/service.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from './db.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
@@ -110,7 +113,7 @@ import {
   saveUploadedFile,
   UPLOAD_RETENTION_DAYS,
 } from './services/media.js';
-import { answerFor } from './access/asker.js';
+import { answerFor, askerStillIn } from './access/asker.js';
 import { OwnAddress } from './access/own-address.js';
 import { sameText } from './access/phone-code.js';
 import { registerAccessRoutes } from './access/routes.js';
@@ -167,6 +170,8 @@ import { ContextService } from './contexts/service.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const MAX_SSE_CLIENTS = 20;
+/** The longest a press on "Check again" waits for its answer. */
+const CHECK_WAIT_MS = 20_000;
 const FAST_T3_WATCH_INTERVAL_MS = 2500;
 const modelOptions = z.custom<Record<string, string>>(isValidT3Options, 'Invalid model options').optional();
 
@@ -444,8 +449,10 @@ function extractDispatchedMessageId(stdout: string): string | null {
   return null;
 }
 
+/** Says which messages on a page the person sent from here. Calls `missing` when earlier ones it needs cannot be read. */
 async function attributeTimelinePage(
-  config: RuntimeConfig, threadId: string, page: ThreadMessageItem[], limit: number, receipts: DispatchedReplyRecord[]
+  config: RuntimeConfig, threadId: string, page: ThreadMessageItem[], limit: number, receipts: DispatchedReplyRecord[],
+  missing: () => void
 ): Promise<ThreadMessageItem[]> {
   if (!receipts.length || page.length < limit) return markOperatorMessages(page, receipts);
   const exactIds = new Set(receipts.map((r) => r.messageId).filter(Boolean));
@@ -470,6 +477,7 @@ async function attributeTimelinePage(
   while (Date.parse(history[0].createdAt) >= floor) {
     const { createdAt, id } = history[0];
     const batch = await getThreadTimelineMessagesWithMeta(config, threadId, 40, createdAt, id);
+    if (!batch || batch.partial) missing();
     if (!batch || batch.messages.some((m) => m.id === id)) {
       // An incomplete window still permits exact-ID attribution.
       return markOperatorMessages(page, receipts.filter((r) => r.messageId));
@@ -2223,8 +2231,18 @@ export async function createApp(opts?: {
     broadcast: (event) => pages.send('workstreams_updated', event),
     listening: () => pages.size > 0,
     refreshMs: opts?.disableTimer ? 0 : WORKSTREAMS_REFRESH_MS,
+    onRead: () => foundWorkstreams.noticed(),
     ...opts?.trackerDeps,
   });
+  const foundWorkstreams = new FoundWorkstreams({
+    store, config,
+    machines: () => environments.threadLists(),
+    tools: trackerWorkstreams,
+    announce: (event) => pages.send('workstreams_found', event),
+    visibilityChanged: () => sync.emitSnapshot(),
+  });
+  registerFoundWorkstreamsRoutes(app, foundWorkstreams);
+  sync.subscribe(() => foundWorkstreams.noticed());
 
   // Full live snapshot. `?includeHidden=1` returns the rows of hidden contexts too.
   app.get('/api/snapshot', async (req, reply) => {
@@ -2235,7 +2253,7 @@ export async function createApp(opts?: {
     return { ...sync.buildSnapshot({ includeHidden: true }), snapshotSeq: undefined };
   });
 
-  registerContextRoutes(app, { contexts, sync });
+  registerContextRoutes(app, { contexts, sync, changed: () => foundWorkstreams.announce() });
   registerWhatsAppRoutes(app, { whatsapp, sync });
   const comms = {
     store, people: sync.people, summaries: new CommsSummaries(store), linkedWork: new LinkedWork(store, environments.liveThreads), config,
@@ -2412,6 +2430,9 @@ export async function createApp(opts?: {
   });
 
   // ---- Card Actions ----
+
+  const asksNothing = { error: 'This card asks no question, so there is nothing to answer.', dispatchFailedBeforeDelivery: true };
+  const staysOpen = { error: 'This card closes by itself once its cause is gone. Snooze it to deal with it later.' };
 
   /**
    * An agent that knows no lanes is told none, also when a page from before an update still sends one. The IDs of
@@ -3039,6 +3060,7 @@ export async function createApp(opts?: {
       if (earlier === 'answered') return reply;
       const card = store.getCardById(id);
       if (!card) return reply.code(404).send({ error: 'Card not found' });
+      if (isHostAlert(card)) return reply.code(409).send(asksNothing);
       const source = linkedSource(card);
       const expectedAskMsgId = card.askMessageId ?? null;
       const tried = earlier?.sent ?? null;
@@ -3278,6 +3300,7 @@ export async function createApp(opts?: {
       if (earlier === 'answered') return reply;
       const card = store.getCardById(id);
       if (!card) return reply.code(404).send({ error: 'Card not found' });
+      if (isHostAlert(card)) return reply.code(409).send(asksNothing);
       if (earlier && earlier.state !== 'absent') return arrived(earlier.sent);
       if (changed()) return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
       const source = linkedSource(card);
@@ -3551,6 +3574,7 @@ export async function createApp(opts?: {
         (body.expectedSnoozedUntil !== undefined && card.snoozedUntil !== body.expectedSnoozedUntil)) {
       return reply.code(409).send({ error: 'This card changed. Refresh before updating its status.' });
     }
+    if (isClosed(body.status) && onlyClosesByItself(card)) return reply.code(409).send(staysOpen);
 
     let createdRuleId: string | undefined;
     let resolutionNote = body.note ?? null;
@@ -3595,6 +3619,30 @@ export async function createApp(opts?: {
     return { ok: true, createdRuleId, snapshot: sync.emitSnapshot() };
   });
 
+  /** Looks again at what an alert is about, for a person who has just put it right. */
+  app.post('/api/cards/:id/check', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const card = store.getCardById(id);
+    if (!card) return reply.code(404).send({ error: 'Card not found' });
+    if (!canCheckAgain(card)) return reply.code(409).send({ error: 'There is nothing to check again on this card.' });
+
+    const checkId = String(card.metadata.checkId);
+    const looked = sync.checkAgain(checkId).then(() => true);
+    // A tool can take minutes to answer. The page then says that the check goes on, and hears how it ended.
+    looked.catch((err) => console.warn(`[alerts] ${checkId} could not be checked:`, err));
+    let timer: NodeJS.Timeout | undefined;
+    const ended = await Promise.race([
+      looked,
+      new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), CHECK_WAIT_MS); }),
+    ]).finally(() => clearTimeout(timer));
+    const works = store.getCardById(id)?.resolutionNote === 'recovered_automatically';
+    return {
+      state: works ? 'works' : ended ? 'same' : 'checking',
+      checkedAt: store.listHealthChecks().find((check) => check.id === checkId)?.lastCheckedAt ?? null,
+      snapshot: sync.emitSnapshot(),
+    };
+  });
+
   app.post('/api/cards/batch-status', async (req, reply) => {
     const body = batchCardStatusRequestSchema.parse(req.body);
 
@@ -3602,8 +3650,15 @@ export async function createApp(opts?: {
       return reply.code(400).send({ error: 'snoozedUntil is required when batch-snoozing cards' });
     }
 
+    // Among cards that are closed together, an alert stays.
+    const ids = body.ids.filter((id) => {
+      const card = isClosed(body.status) && store.getCardById(id);
+      return !card || !onlyClosesByItself(card);
+    });
+    if (ids.length === 0 && body.ids.length > 0) return reply.code(409).send(staysOpen);
+
     const res = store.transaction(() => {
-      for (const id of body.ids) {
+      for (const id of ids) {
         const state = body.expectedCardStates && Object.hasOwn(body.expectedCardStates, id)
           ? body.expectedCardStates[id] : undefined;
         const legacyAsk = body.expectedAskMessageIds && Object.hasOwn(body.expectedAskMessageIds, id)
@@ -3617,7 +3672,7 @@ export async function createApp(opts?: {
               expectedAskMessageId: state?.askMessageId,
             })) return null;
       }
-      const updated = store.batchUpdateCardStatus(body.ids, body.status, {
+      const updated = store.batchUpdateCardStatus(ids, body.status, {
         snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
         resolutionNote: body.note ?? `batch_${body.status}_in_inbox`,
       });
@@ -3911,20 +3966,25 @@ export async function createApp(opts?: {
     return { ok: true, threadId: res.threadId, threadLink, snapshot };
   });
 
+  type HistoryRefusal = 'excluded' | 'unavailable' | 'failed';
+  /** Both reads in one start of the history reader. Nothing of the thread leaves before the policy is known. */
+  const ifAllowed = async <T>(threadId: string, read: () => Promise<T | null>): Promise<T | HistoryRefusal> => {
+    const [policy, answer] = await Promise.all([checkThreadExclusionStatus(config, threadId), read()]);
+    return policy !== 'allowed' ? policy : answer === null ? 'failed' : answer;
+  };
   /**
-   * What T3's history on this computer has of a thread, read in one start of its reader with whether Dusk may show the
-   * thread. Null when the paired link has to say it: for every other machine's thread, and for this one's while nothing
-   * here reads T3's history. A read is often the first to find that the reader stopped. The link has the same
-   * conversation, and its own check.
+   * What T3's history on this computer has of a thread. Null when the paired link has to say it: for every other
+   * machine's thread, and for this one's while nothing here reads T3's history. A read is often the first to find that
+   * the reader stopped. The link has the same conversation, and its own check.
    */
-  const readHistory = async <T>(threadId: string, read: () => Promise<T | null>): Promise<T | null> => {
+  const fromHistory = async <T>(threadId: string, read: () => Promise<T | HistoryRefusal>): Promise<T | null> => {
     if (threadId.startsWith('@') || (localHistoryState(config) === 'unreadable' && environments.localConnected())) return null;
     if (!isValidThreadId(threadId)) throw new HostError('Invalid thread identifier', 400);
-    const [policy, answer] = await Promise.all([checkThreadExclusionStatus(config, threadId), read()]);
-    if (policy === 'excluded') throw new HostError('Thread is excluded by policy', 403);
-    if (policy === 'allowed' && answer !== null) return answer;
+    const answer = await read();
+    if (answer === 'excluded') throw new HostError('Thread is excluded by policy', 403);
+    if (answer !== 'unavailable' && answer !== 'failed') return answer;
     if (environments.localConnected()) return null;
-    throw policy === 'allowed'
+    throw answer === 'failed'
       // The CLI does not redact credentials. Never use its full text as a timeline fallback.
       ? new HostError('Failed to load thread messages', 502)
       : new HostError('Could not verify thread policy right now because T3 history is unavailable. Retry shortly.', 503);
@@ -3941,35 +4001,33 @@ export async function createApp(opts?: {
     // including fractional seconds that Date.toISOString() would discard.
     const beforeIso = !Number.isFinite(beforeMs) ? undefined
       : beforeId === undefined ? new Date(beforeMs).toISOString() : query?.before;
-    if (beforeId !== undefined && (!beforeIso || typeof beforeId !== 'string' || !isValidMessageId(beforeId))) {
+    if (beforeId !== undefined && (!beforeIso || typeof beforeId !== 'string' || !isMessageId(beforeId))) {
       return reply.code(400).send({ error: 'Invalid thread history cursor' });
     }
-    const timeline = await readHistory(threadId, () =>
-      getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId));
+    // Answers to a thread of this computer are kept under its own ID, whichever way the page names it.
+    const own = '@' + config.t3EnvironmentId + '/';
+    const stored = threadId.startsWith(own) ? threadId.slice(own.length) : threadId;
+    const receipts = store.getRecentDispatchedReplies(null, stored).get(stored) ?? [];
+    const which = JSON.stringify([limit, beforeIso, beforeId, receipts]);
+    const conversation = await fromHistory(threadId, () => sync.conversations.get(threadId, which, async (missing) => {
+      const timeline = await ifAllowed(threadId, () => getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId));
+      if (typeof timeline === 'string') return timeline;
+      const { activeRun, partial, messages } = timeline;
+      if (partial) missing();
+      const attributed = await attributeTimelinePage(config, threadId, messages, limit, receipts, missing);
+      return { messages: await restoreTimelineLinks(config, threadId, attributed, missing), activeRun };
+    }));
     reply.header('Cache-Control', 'private, no-store');
-    if (timeline === null) {
-      const { messages, ...page } = await environments.conversation(threadId)
-        .page(limit, beforeIso ? { createdAt: beforeIso, id: beforeId ?? '' } : undefined);
-      // Answers to a thread of this computer are kept under its own ID, whichever way the page names it.
-      const own = '@' + config.t3EnvironmentId + '/';
-      const stored = threadId.startsWith(own) ? threadId.slice(own.length) : threadId;
-      const receipts = (store.getRecentDispatchedReplies(null, stored).get(stored) ?? []).filter((r) => r.messageId);
-      return { ok: true, threadId, messages: markOperatorMessages(messages, receipts), ...page };
-    }
-    const receipts = store.getRecentDispatchedReplies(null, threadId).get(threadId) ?? [];
-    const messages = await attributeTimelinePage(config, threadId, timeline.messages, limit, receipts);
-    return {
-      ok: true,
-      threadId,
-      messages: await restoreTimelineLinks(config, threadId, messages),
-      activeRun: timeline.activeRun,
-    };
+    if (conversation) return { ok: true, threadId, ...conversation };
+    const { messages, ...page } = await environments.conversation(threadId)
+      .page(limit, beforeIso ? { createdAt: beforeIso, id: beforeId ?? '' } : undefined);
+    return { ok: true, threadId, messages: markOperatorMessages(messages, receipts.filter((r) => r.messageId)), ...page };
   });
 
   app.get('/api/threads/:threadId/messages/:messageId', async (req, reply) => {
     const { threadId, messageId } = req.params as { threadId: string; messageId: string };
-    if (!isValidMessageId(messageId)) return reply.code(400).send({ error: 'Invalid message identifier' });
-    const read = await readHistory(threadId, () => getThreadSingleMessage(config, threadId, messageId));
+    if (!isMessageId(messageId)) return reply.code(400).send({ error: 'Invalid message identifier' });
+    const read = await fromHistory(threadId, () => ifAllowed(threadId, () => getThreadSingleMessage(config, threadId, messageId)));
     const message = read === null
       ? await environments.conversation(threadId).message(messageId)
       : read && (await restoreTimelineLinks(config, threadId, [read]))[0];
@@ -5097,6 +5155,7 @@ export async function createApp(opts?: {
     const part = await req.file();
     if (!part) return reply.code(400).send({ error: 'No file uploaded' });
     const buf = await part.toBuffer();
+    if (!askerStillIn()) return refuse(req, reply);
     const saved = saveUploadedFile(uploadsDir, part.filename || 'attachment.bin', buf);
     if (!saved.ok) {
       return reply.code(saved.status).send({ error: saved.error });
@@ -5200,6 +5259,7 @@ export async function createApp(opts?: {
     const part = await req.file();
     if (!part) return reply.code(400).send({ error: 'No audio file uploaded' });
     const buf = await part.toBuffer();
+    if (!askerStillIn()) return refuse(req, reply);
     if (buf.length < 128) {
       return reply.code(400).send({ error: 'Audio recording is empty' });
     }
@@ -5398,6 +5458,7 @@ export async function createApp(opts?: {
   app.addHook('preClose', async () => {
     // The pass running ends after its T3 read, and every history reader this server started stops now.
     sync.halt();
+    foundWorkstreams.stop();
     stopReaders(config);
     pages.close();
     if (syncInterval) clearInterval(syncInterval);

@@ -31,10 +31,11 @@ export interface PhoneCardHeadProps {
   onMore: (open: boolean) => void;
   moreRef: RefObject<HTMLButtonElement | null>;
   onBack?: () => void;
-  onDone: () => void;
-  onSnooze: (until: string) => void;
-  onPriority: (priority: Priority) => void;
-  onHide: () => void;
+  /** Each action stands only on a card that can take it. */
+  onDone?: () => void;
+  onSnooze?: (until: string) => void;
+  onPriority?: (priority: Priority) => void;
+  onHide?: () => void;
 }
 
 const ROW =
@@ -83,7 +84,7 @@ export function PhoneCardHead({
           {stale && <strong className="shrink-0 text-[var(--u-high-ink)]">Out of date</strong>}
         </p>
       </div>
-      {open && (
+      {open && onDone && (
         <Button
           type="button"
           variant="secondary"
@@ -97,7 +98,7 @@ export function PhoneCardHead({
           Done
         </Button>
       )}
-      {(open || threadUrl || thread) && (
+      {((open && (onSnooze || onPriority || onHide)) || threadUrl || thread) && (
         <Button
           ref={moreRef}
           type="button"
@@ -114,36 +115,36 @@ export function PhoneCardHead({
         </Button>
       )}
       <PhoneSheet open={more} title={headline} from={moreRef} onClose={() => onMore(false)}>
-        {open && (
-          <>
-            <Group label="Snooze until">
-              <div className="grid grid-cols-2 gap-2">
-                {SNOOZE_CHOICES.map((choice) => (
-                  <Button key={choice.label} type="button" variant="secondary" className="h-11 w-full px-2" disabled={busy} onClick={pick(() => onSnooze(choice.until()))}>
-                    {choice.label}
-                  </Button>
-                ))}
-              </div>
-            </Group>
-            <Group label="Priority, remembered for this source">
-              <div role="radiogroup" aria-label="Priority" className="grid grid-cols-4 gap-2">
-                {PRIORITIES.map((value) => (
-                  <Button
-                    key={value}
-                    type="button"
-                    role="radio"
-                    aria-checked={priority === value}
-                    variant={priority === value ? 'primary' : 'secondary'}
-                    className="h-11 w-full px-0"
-                    disabled={busy}
-                    onClick={pick(() => onPriority(value))}
-                  >
-                    {PRIORITY_LABELS[value]}
-                  </Button>
-                ))}
-              </div>
-            </Group>
-          </>
+        {open && onSnooze && (
+          <Group label="Snooze until">
+            <div className="grid grid-cols-2 gap-2">
+              {SNOOZE_CHOICES.map((choice) => (
+                <Button key={choice.label} type="button" variant="secondary" className="h-11 w-full px-2" disabled={busy} onClick={pick(() => onSnooze(choice.until()))}>
+                  {choice.label}
+                </Button>
+              ))}
+            </div>
+          </Group>
+        )}
+        {open && onPriority && (
+          <Group label="Priority, remembered for this source">
+            <div role="radiogroup" aria-label="Priority" className="grid grid-cols-4 gap-2">
+              {PRIORITIES.map((value) => (
+                <Button
+                  key={value}
+                  type="button"
+                  role="radio"
+                  aria-checked={priority === value}
+                  variant={priority === value ? 'primary' : 'secondary'}
+                  className="h-11 w-full px-0"
+                  disabled={busy}
+                  onClick={pick(() => onPriority(value))}
+                >
+                  {PRIORITY_LABELS[value]}
+                </Button>
+              ))}
+            </div>
+          </Group>
         )}
         <div className="-mx-2 pt-3">
           {thread && (
@@ -158,7 +159,7 @@ export function PhoneCardHead({
               Open in T3
             </a>
           )}
-          {open && (
+          {open && onHide && (
             <button type="button" className={ROW} data-action="hide" disabled={busy} onClick={pick(onHide)}>
               <EyeOff aria-hidden />
               Hide this card
