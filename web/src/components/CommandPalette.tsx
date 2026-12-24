@@ -19,7 +19,7 @@ import { SignalMeter } from '@/components/SignalMeter';
 import { ToneBadge } from '@/components/ToneBadge';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
-import { URGENCY_TONE } from '@/lib/card-kinds';
+import { cardHeadline, URGENCY_TONE } from '@/lib/card-kinds';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, Workstream } from '@/lib/types';
 import { getUrgencyLevel, getUrgencyStyle, type UrgencyLevel } from '@/lib/urgency';
@@ -279,7 +279,7 @@ export function CommandPalette({
         out.push({
           id: c.id,
           group: 'Needs you',
-          label: c.summary,
+          label: cardHeadline(c),
           sublabel: withWsLabel(c.workspace, baseSublabel),
           icon: Inbox,
           urgency: getUrgencyLevel(c),

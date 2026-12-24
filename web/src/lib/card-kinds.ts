@@ -9,22 +9,10 @@ import {
   Sparkles,
   type LucideIcon,
 } from 'lucide-react';
+import { isHostAlert } from '@dusk/shared';
 import type { InboxCard } from '@/lib/types';
 import type { Tone } from '@/components/ToneBadge';
 import { getRemainingDecisionItems, type UrgencyLevel } from '@/lib/urgency';
-
-/** A health card whose answer is a pick in Settings, such as the card that asks for a tidying plan. */
-export function opensTidyingPlan(card: Pick<InboxCard, 'metadata'>): boolean {
-  // A pick card raised before `settingsTarget` existed carries only its check id.
-  return card.metadata?.settingsTarget === 'tidying-plan' || card.metadata?.checkId === 'pick-tidying-plan';
-}
-
-/** What an unlinked card says about follow-ups: a pick in Settings, or a sign-in done directly. */
-export function unlinkedCardNote(card: Pick<InboxCard, 'metadata'>): string {
-  return opensTidyingPlan(card)
-    ? 'Follow-ups cannot be dispatched to an agent from here. Pick a plan in Settings, and this card closes on its own.'
-    : 'Follow-ups cannot be dispatched to an agent from here. Complete the sign-in directly, then confirm completion or click Done.';
-}
 
 export const KIND_META: Record<InboxCard['kind'], { label: string; icon: LucideIcon }> = {
   decision: { label: 'Decision', icon: Sparkles },
@@ -39,16 +27,16 @@ export const KIND_META: Record<InboxCard['kind'], { label: string; icon: LucideI
 
 /** The line a card is known by: the ask's summary (preferring remaining open items after partial answers), or the title for system cards. */
 export function cardHeadline(
-  card: Pick<InboxCard, 'kind' | 'title' | 'summary'> &
-    Partial<Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>>
+  card: Pick<InboxCard, 'kind' | 'source' | 'title' | 'summary' | 'metadata'> &
+    Partial<Pick<InboxCard, 'askMessageId' | 'items'>>
 ): string {
-  if (card.kind === 'connector_alert' || card.kind === 'tracker_triage' || card.kind === 'linked_item') return card.title;
+  if (isHostAlert(card) || card.kind === 'tracker_triage' || card.kind === 'linked_item') return card.title;
   const total = card.items?.length ?? 0;
   if (total > 1) {
     const remaining = getRemainingDecisionItems({
       askMessageId: card.askMessageId ?? null,
       items: card.items ?? [],
-      metadata: card.metadata ?? {},
+      metadata: card.metadata,
     });
     if (remaining.length > 0 && remaining.length < total) {
       return remaining[0].ask;

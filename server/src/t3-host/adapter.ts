@@ -488,6 +488,16 @@ export class T3HostAdapter {
       ? 'degraded' : 'connecting';
   }
 
+  /** When T3 last said something of its threads, and over which connection. Null while there is none. */
+  get spoke(): { at: number; connection: number } | null {
+    return this.connected && this.client?.ready ? { at: this.client.spokeAt, connection: this.client.connection } : null;
+  }
+
+  /** Whether T3 tells over the connection what happens in a thread at work. */
+  follows(threadId: string): boolean {
+    return this.client?.follows(threadId) ?? false;
+  }
+
   /** Whether this machine has a connection that is there, or that comes back without the person. */
   get paired() {
     return this.host.enabled && this.host.routes.some((r) => r.mode === 'rpc' && r.health !== 'unauthorized');

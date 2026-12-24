@@ -2,7 +2,7 @@ import { StateLog, stateName } from '@dusk/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiFetch, isValidDashboardSnapshot } from '@/lib/api';
 import { forgetState, newestState, noteState } from '@/lib/known-state';
-import { startManagedSseStream, type EventSourceLike, type ManagedSseStreamOptions } from '@/lib/live-events';
+import { startManagedSseStream, subscribeTimelineUpdated, type EventSourceLike, type ManagedSseStreamOptions } from '@/lib/live-events';
 import { pr11Api } from '@/lib/pr11-api';
 import type { DashboardSnapshot } from '@/lib/types';
 
@@ -302,6 +302,22 @@ describe('the live stream', () => {
     sources[1].emit('changes', changes(state(7, ['c']), state(8, ['c', 'd'])));
     expect(titles(shown.at(-1)!)).toEqual(['c', 'd']);
     expect(disconnected.at(-1)).toBe(false);
+  });
+
+  it('has an open conversation read again once it is there, as nobody said what changed before', async () => {
+    const news = vi.fn();
+    const off = subscribeTimelineUpdated(news);
+    await open();
+    for (const source of [0, 1]) {
+      expect(news).toHaveBeenCalledTimes(source);
+      sources[source].emit('snapshot', state(1, ['a']));
+      sources[source].emit('heartbeat', '');
+      expect(news).toHaveBeenCalledTimes(source + 1);
+      expect(news).toHaveBeenLastCalledWith(expect.objectContaining({ threadIds: [], dbChanged: true }));
+      sources[source].onerror?.();
+      await vi.advanceTimersByTimeAsync(2_000);
+    }
+    off();
   });
 
   it('tries less often while the server is away, and at once as often again after it was back', async () => {

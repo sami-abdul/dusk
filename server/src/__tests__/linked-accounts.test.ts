@@ -489,7 +489,7 @@ describe('sync: linked accounts reach Needs You', () => {
     await fx.engine.syncNow(false);
     const signIn = fx.store.listCards('open').filter((c) => c.id === 'auto-health:linked:github');
     expect(signIn).toHaveLength(1);
-    expect(signIn[0].title).toMatch(/^Sign in to GitHub/);
+    expect(signIn[0].title).toBe('Connect GitHub again');
     expect(fx.store.listCards('open').filter((c) => c.kind === 'linked_item')).toHaveLength(1);
     expect(fx.runtime.healthMonitor.listRecoveryAlertCards().map((a) => a.connectorId)).toEqual(['github']);
 

@@ -237,9 +237,15 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
     const source = createEventSource(`${url}?changes=1${since ? `&since=${encodeURIComponent(since)}` : ''}`);
     es = source;
     armWatchdog();
+    let first = true;
 
     const recordLiveActivity = () => {
       if (!active || es !== source) return;
+      if (first) {
+        // Before this stream nobody told the page which conversations changed. It may have one of them open.
+        first = false;
+        notifyTimelineUpdated({ threadIds: [], dbChanged: true, updatedAt: new Date().toISOString() });
+      }
       retryDelayMs = initialRetryDelayMs;
       fillingSince = null;
       opts.onDisconnectedChange(false);

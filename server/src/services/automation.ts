@@ -8,6 +8,7 @@ import type {
   AutomationRunRecord, AutomationSettingsState, AutomationTaskConfig, CommsItem, CommsMessage,
   HealthCheck, InboxCard, RuntimeConfig,
 } from '../types.js';
+import { alertKind, isOwnTool, passesByItself, PICK_PLAN, type AlertFix, type AlertInfo } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import {
   SETTINGS_AUTOMATION_TAB, TIDYING_DISCLOSURE,
@@ -15,6 +16,7 @@ import {
 } from '@dusk/shared/types';
 import { hasWhatsAppMedia, isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import { summarizeWhoWaits, type CommsAccess } from '../comms/summaries.js';
+import { alertCard, resolveRecoveredHealth, type AlertCard } from './alert-cards.js';
 import {
   arrayOf, EFFORT_PATTERN, INTERRUPTED, NO_ANSWER, NOT_STARTED, objectSchema, prompt, runStructuredLlm, stringSchema, UNREADABLE,
   withoutLinksAndKeys, type LlmResult, type SendCheck,
@@ -385,6 +387,8 @@ export class AutomationService {
       if (provider !== undefined || model !== undefined) {
         this.state.suggestedPlan = null;
         this.closeCard(PICK_CARD_ID);
+        // It asked for this. The next run raises it again when none of the plans can tidy then either.
+        this.closeCard(PLAN_CARD_ID);
       }
     } else if (plan) {
       // Cleared, or only half a plan, which is none.
@@ -499,7 +503,7 @@ export class AutomationService {
       } else if (candidates.length) {
         this.suggest(null);
         this.closeCard(PICK_CARD_ID);
-        this.raisePlanCard(ranked);
+        this.raisePlanCard(ranked, '');
         this.note(NONE_NOTE);
       } else {
         // No plan in sight: an offer made earlier may be out of date, so none is shown.
@@ -519,7 +523,7 @@ export class AutomationService {
     if (candidates.length === 0 || (!live && !savedProvider && this.planner.mayHave(saved.provider))) return saved;
     const current = !live || savedProvider?.models.some((m) => m.id === saved.model) ? savedProvider : undefined;
     if (!best) {
-      this.raisePlanCard(ranked);
+      this.raisePlanCard(ranked, saved.provider);
       this.note(NONE_NOTE);
       return rulesOnly;
     }
@@ -529,7 +533,7 @@ export class AutomationService {
       if (this.state.providerNote?.includes(' this time.') || this.state.providerNote?.startsWith(NONE_CAN)) this.note(null);
       return saved;
     }
-    const why = current ? planProblem(current) : savedProvider ? 'no longer offers the saved model' : 'is no longer in T3';
+    const why = current ? planProblem(current, saved.provider) : savedProvider ? 'no longer offers the saved model' : 'is no longer in T3';
     this.note(`${current?.displayName ?? savedProvider?.displayName ?? 'The saved plan'} ${why}, so tidying used ${best.displayName} this time. It goes back once the saved plan can serve.`);
     const pick = candidateChoice(best);
     return { provider: pick.providerInstanceId, model: pick.model, effort: pick.effort };
@@ -542,22 +546,23 @@ export class AutomationService {
     const room = !live || best.quota.headroomPct === null ? 'is signed in and ready' : `has the most room (${best.quota.headroomPct}% left)`;
     this.upsertHealthCard(PICK_CARD_ID, 'health:pick-tidying-plan', 'pick-tidying-plan', title, summary,
       summary + `\n\n${TIDYING_DISCLOSURE} ` +
-      `${best.displayName} ${room}, so Settings offers it first. ` +
-      `Open Settings, then ${SETTINGS_AUTOMATION_TAB}, to pick it or another plan.`,
-      // The page offers a button to the plan picker in place of the health link and sign-in note.
-      { settingsTarget: 'tidying-plan' });
+      `${best.displayName} ${room}, so Settings offers it first.`,
+      PICK_PLAN);
   }
 
-  private raisePlanCard(ranked: readonly MaintenanceModelCandidate[]) {
-    const summary = `${NONE_CAN}: ${ranked.map((c) => `${c.displayName} ${planProblem(c)}`).join('; ')}.`;
+  private raisePlanCard(ranked: readonly MaintenanceModelCandidate[], saved: string) {
+    const summary = `${NONE_CAN}: ${ranked.map((c) => `${c.displayName} ${planProblem(c, saved)}`).join('; ')}.`;
+    // Only the picked model is full, so a pick in Settings helps at once and nobody has to wait.
+    const other = ranked.find((c) => c.providerInstanceId === saved && c.models.some((m) => m.quota?.healthy));
     this.upsertHealthCard(PLAN_CARD_ID, 'health:maintenance-plan', 'maintenance-plan', 'Give tidying a plan', summary,
-      summary + `\n\n${PUT_RIGHT} Settings shows the plan ${BRAND.name} uses.`);
+      summary + `\n\n${other ? `Another model of ${other.displayName} has room.` : `${PUT_RIGHT} Settings shows the plan ${BRAND.name} uses.`}`,
+      { text: other ? 'Pick another model' : 'See your plans', to: 'tidying-plan' });
   }
 
   private upsertHealthCard(
-    id: string, sourceRef: string, checkId: string, title: string, summary: string, body: string,
-    extra: Record<string, unknown> = {}
+    id: string, sourceRef: string, checkId: string, title: string, summary: string, body: string, fix: AlertFix
   ) {
+    const alert: AlertInfo = { fix, since: null };
     this.store.upsertCard({
       id, fingerprint: id, source: 'health', sourceRef,
       workspace: fallbackWorkspaceId(this.config),
@@ -566,13 +571,16 @@ export class AutomationService {
       status: 'open', askCreatedAt: new Date().toISOString(), threadId: null, threadLink: null, threadTitle: null,
       sender: BRAND.name, channel: 'Health', buriedTurns: 0, recommendedDefault: null, defaultDeadlinePkt: null,
       reversibleDefault: false, items: [{ ask: title, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
-      appliedRuleIds: [], snoozedUntil: null, resolvedAt: null, resolutionNote: null, metadata: { checkId, ...extra },
+      appliedRuleIds: [], snoozedUntil: null, resolvedAt: null, resolutionNote: null, metadata: { checkId, alert },
     });
   }
 
   private closeCard(id: string) {
     const card = this.store.getCardById(id);
-    if (card && card.status !== 'done') this.store.updateCardStatus(id, 'done', { resolutionNote: 'recovered_automatically' });
+    const resolutionNote = 'recovered_automatically';
+    // Once a plan can tidy again, the next time none can is news, also for a person who was done with this one.
+    const over = card?.status === 'done' && (id !== PLAN_CARD_ID || card.resolutionNote === resolutionNote);
+    if (card && !over) this.store.updateCardStatus(id, 'done', { resolutionNote });
   }
 
   async run(taskId?: string, scheduled = false) {
@@ -665,13 +673,13 @@ export class AutomationService {
   }
 }
 
-/** Why a plan cannot serve, to finish a sentence that starts with its name. */
-function planProblem(c: MaintenanceModelCandidate): string {
+/** Why a plan cannot serve, to finish a sentence that starts with its name. `saved` is the plan the person picked. */
+function planProblem(c: MaintenanceModelCandidate, saved: string): string {
   if (c.quota.note === 'Signed out in T3') return 'is signed out in T3';
   if (c.quota.note === 'Turned off in T3') return 'is turned off in T3';
   if (c.quota.note === 'T3 cannot find its program') return 'has no program that T3 can find';
   if (c.quota.note === 'T3 reports an error') return 'has an error in T3';
-  if (c.quota.exhausted) return 'is out of room';
+  if (c.quota.exhausted) return `is out of room${c.quota.oneModel && c.providerInstanceId === saved ? ' for the model you picked' : ''}`;
   return 'cannot serve right now';
 }
 
@@ -946,127 +954,42 @@ async function summarizeComms({ config, settings, planName, signal, permit, show
   });
 }
 
-type AlertKind = 'auth_grant' | 'connector_alert';
-const transient = /\b(?:429|rate[- ]?limit(?:ed|ing)?|too many requests|quota (?:exhausted|exceeded))\b/i;
-const login =
-  /\b(?:sign[ -]?in|signed[ _-]?out|401|403|unauthori[sz]ed|invalid_grant|re-?auth(?:entication|enticate)?|log[ -]?in\s+(?:expired|required|failed|needed)|session\s+(?:expired|invalid|revoked)|auth(?:entication)?\s+(?:expired|failed|invalid|required)|(?:access|refresh|oauth|api|auth)\s+token\s+(?:expired|invalid|revoked|missing)|cookie\s+(?:expired|invalid|missing))\b/i;
-
-function issueKind(check: HealthCheck): AlertKind | null {
-  if (check.state === 'ok') return null;
-  const evidence = [check.summary, check.detail].join(' ');
-  // Transient degraded rate-limits/quotas stay quiet, whereas an already-broken connector MUST alert.
-  if (check.state !== 'broken' && transient.test(evidence)) return null;
-  if (check.id.startsWith('sub-auth:') || login.test(evidence)) return 'auth_grant';
-  if (check.state === 'broken' || (check.category === 'connector' &&
-      /\b(?:broken|disconnected|unreachable|connection (?:failed|refused)|unable to connect)\b/i.test(evidence))) {
-    return 'connector_alert';
-  }
-  return null;
-}
-
-function healthCard(
-  config: RuntimeConfig,
-  key: string,
-  name: string,
-  summary: string,
-  kind: AlertKind,
-  observedAt?: string
-) {
-  const id = 'auto-health:' + key;
-  const title = (kind === 'auth_grant' ? 'Sign in to ' : 'Repair ') + name;
-  const askCreatedAt =
-    observedAt && Number.isFinite(Date.parse(observedAt)) ? observedAt : new Date().toISOString();
-  return {
-    id, fingerprint: id, source: 'health', sourceRef: 'health:' + key,
-    workspace: fallbackWorkspaceId(config),
-    kind, priority: 'urgent', basePriority: 'urgent', score: kind === 'auth_grant' ? 116 : 118,
-    title, summary, body: summary + '\n\n' + title + ' and check Health again.',
-    status: 'open', askCreatedAt, threadId: null, threadLink: null, threadTitle: null,
-    sender: name, channel: 'Health', buriedTurns: 0, recommendedDefault: null, defaultDeadlinePkt: null,
-    reversibleDefault: false, items: [{ ask: title, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
-    appliedRuleIds: [], snoozedUntil: null, resolvedAt: null, resolutionNote: null, metadata: { checkId: key },
-  } satisfies Omit<InboxCard, 'updatedAt'>;
-}
-
-// Existing collectors also raise immediate alerts. Give both paths the same identity.
-export function immediateHealthCards(
-  config: RuntimeConfig, checks: HealthCheck[], alerts: Omit<InboxCard, 'id' | 'updatedAt'>[]
-) {
-  const byId = new Map(checks.map((check) => [check.id, check]));
-  return alerts.flatMap((card) => {
-    const check = byId.get(String(card.metadata.checkId));
-    const kind = check && issueKind(check);
-    if (!check || !kind) return [];
-    return [
-      {
-        ...card,
-        ...healthCard(config, check.id, check.name, check.summary, kind, check.lastCheckedAt),
-        body: card.body,
-      },
-    ];
-  });
-}
-
-export function resolveRecoveredHealth(store: Store): number {
-  const recovered = new Set(store.listHealthChecks().filter((c) => c.state === 'ok').map((c) => c.id));
-  const subUpdatedMs = new Map<string, number>();
-  for (const sub of store.listSubscriptions()) {
-    const key = 'sub-auth:' + sub.name;
-    const hasQuotaProof =
-      sub.fiveHourPct !== null ||
-      sub.sevenDayPct !== null ||
-      sub.fiveHourResetsAt !== null ||
-      sub.sevenDayResetsAt !== null;
-    if ((sub.state === 'can_serve' && sub.canServe) || (sub.state === 'limited' && hasQuotaProof)) {
-      recovered.add(key);
-      subUpdatedMs.set(key, Date.parse(sub.updatedAt));
-    } else {
-      recovered.delete(key);
-    }
-  }
-  let count = 0;
-  for (const key of recovered) {
-    const card = store.getCardById('auto-health:' + key);
-    if (!card || card.resolutionNote === 'recovered_automatically') continue;
-    if (subUpdatedMs.has(key)) {
-      const observedMs = subUpdatedMs.get(key)!;
-      const askMs = Date.parse(card.askCreatedAt);
-      if (Number.isFinite(observedMs) && Number.isFinite(askMs) && observedMs < askMs) {
-        continue;
-      }
-    }
-    store.updateCardStatus(card.id, 'done', { resolutionNote: 'recovered_automatically' });
-    count++;
-  }
-  return count;
-}
+/**
+ * A check as a question to the model has it. When it was last looked at changes with every pass, and so
+ * does a number that runs on in its words, such as the minutes since the last update.
+ */
+const asAsked = (check: HealthCheck) => JSON.stringify([check.state, check.name, check.summary.replace(/\d+/g, '0')]);
 
 async function triageHealth({ store, config, settings, signal, permit }: TaskContext): Promise<TaskResult> {
   const recovered = resolveRecoveredHealth(store);
-  const alerts = new Map<string, ReturnType<typeof healthCard>>();
+  const alerts = new Map<string, AlertCard>();
   const ambiguous = new Map<string, HealthCheck>();
-  const subscriptions = store.listSubscriptions();
-  const signedOut = subscriptions.filter((s) => s.state === 'signed_out');
+  const signedOut = store.listSubscriptions().filter((s) => s.state === 'signed_out');
   for (const check of store.listHealthChecks()) {
-    if (check.state === 'ok' || (check.state !== 'broken' && transient.test([check.summary, check.detail].join(' ')))) continue;
+    if (check.state === 'ok' || passesByItself(check)) continue;
     if (check.id === 'wattson:logins' && signedOut.length) continue;
-    const kind = issueKind(check);
-    if (kind) alerts.set(check.id, healthCard(config, check.id, check.name, check.summary, kind));
-    else ambiguous.set(check.id, check);
+    const kind = alertKind(check);
+    if (kind) alerts.set(check.id, alertCard(config, check, kind));
+    else if (!isOwnTool(check.id)) ambiguous.set(check.id, check);
   }
   for (const sub of signedOut) {
-    const key = 'sub-auth:' + sub.name;
-    alerts.set(key, healthCard(config, key, sub.name, 'The subscription is signed out.', 'auth_grant', sub.updatedAt));
+    const id = `sub-auth:${sub.name}`;
+    if (!alerts.has(id)) alerts.set(id, alertCard(config, {
+      id, category: 't3', name: sub.name, state: 'broken', summary: '', detail: null, repairHint: null,
+      lastCheckedAt: sub.updatedAt, lastSuccessAt: null,
+    }));
   }
   let filed = 0;
   for (const card of alerts.values()) if (store.upsertCard(card).isNew) filed++;
   const summary = () => toolCards(filed, recovered);
   const soFar = () => (filed || recovered ? summary() : '');
   if (configured(settings) && ambiguous.size) {
-    const unchanged = () => {
-      const now = new Map(store.listHealthChecks().map((c) => [c.id, c]));
-      return [...ambiguous].every(([id, check]) => JSON.stringify(now.get(id)) === JSON.stringify(check));
-    };
+    /** The checks that still are what the question to the model says of them. */
+    const still = () => new Set(store.listHealthChecks().flatMap((now) => {
+      const asked = ambiguous.get(now.id);
+      return asked && asAsked(now) === asAsked(asked) && now.state !== 'ok' && !passesByItself(now) && !alertKind(now) ? [now.id] : [];
+    }));
+    const unchanged = () => still().size === ambiguous.size;
     const allow = () => permit() ?? (unchanged() ? null : STOPPED_GONE);
     const before = allow();
     if (before) return { summary: joined(soFar(), before) };
@@ -1081,11 +1004,11 @@ async function triageHealth({ store, config, settings, signal, permit }: TaskCon
       }).strict()).max(ambiguous.size) }).strict(), signal, allow);
     const stop = afterCall(result, signal, soFar());
     if (stop || !result.ok) return stop!;
-    const current = new Map(store.listHealthChecks().map((c) => [c.id, c]));
+    const current = still();
     for (const { id, kind } of result.data.alerts) {
+      if (!current.has(id)) continue;
       const check = ambiguous.get(id)!;
-      if (JSON.stringify(current.get(id)) !== JSON.stringify(check)) continue;
-      if (store.upsertCard(healthCard(config, id, check.name, check.summary, kind)).isNew) filed++;
+      if (store.upsertCard(alertCard(config, check, kind)).isNew) filed++;
     }
   }
   return { summary: summary() };

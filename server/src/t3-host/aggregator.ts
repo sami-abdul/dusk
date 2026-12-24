@@ -1,8 +1,11 @@
+import { isDeepStrictEqual } from 'node:util';
 import { classifyWorkspace } from '../config.js';
-import { filterCardsForView, filterItemsByVisibleWorkspaces, isHostAlert, isWorkspaceHidden } from '../contexts/service.js';
+import { filterCardsForView, filterItemsByVisibleWorkspaces, isWorkspaceHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, Workstream } from '../types.js';
 import type { T3HostAdapter } from './adapter.js';
+import { isHostAlert, type AlertInfo } from '@dusk/shared/alerts';
+import { BRAND } from '@dusk/shared/brand';
 import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shared/types';
 import {
   anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, inOrder, isPlaceholder, latestClosing, laterHuman, markOf, newestOf,
@@ -36,7 +39,10 @@ type Thread = {
    * requests. T3 sends a row of its list a moment later, so one with a lower number is older news of both.
    */
   said: { run: number; requests: number };
+  /** Another number each time T3 said something that the thread's conversation may show. */
+  news: number;
 };
+let lastNews = 0;
 /** How many runs' start times a thread keeps: the ones that started last, and always its latest and active runs. */
 const RUN_LIMIT = 100;
 
@@ -138,6 +144,14 @@ const runOf = ({ status, activeRunId, latestRunId, latestRunStartedAt, latestRun
   ({ status, activeRunId, latestRunId, latestRunStartedAt, latestRunCompletedAt });
 
 /**
+ * Whether a thread's conversation stays as it is when T3 sends this row in place of the last one. While
+ * an agent works, a row comes with every step of it, and the thread's own stream says what a step changed.
+ */
+const sameConversation = (before: ShellThread, now: ShellThread) =>
+  Boolean(now.activeRunId) && before.title === now.title && before.latestUserAuthoredMessageAt === now.latestUserAuthoredMessageAt &&
+  isDeepStrictEqual(runOf(before), runOf(now));
+
+/**
  * A thread as a row of T3's list leaves it. `sequence` is T3's number of a single row. A full list, which
  * starts every connection, comes without one and is the newest word on everything.
  */
@@ -162,6 +176,7 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
     row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
     queue: existing?.queue ?? new Set<string>(), evidence, runStarts: existing?.runStarts ?? new Map(),
     runStates: existing?.runStates ?? new Map(), said,
+    news: existing && sequence < Infinity && sameConversation(existing.row, row) ? existing.news : ++lastNews,
   };
   noteRuns(state, [{ id: row.latestRunId, startedAt: row.latestRunStartedAt, status: row.status }]);
   return state;
@@ -187,9 +202,15 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     host.threads.set(event.thread.id, thread(event.thread, host.threads.get(event.thread.id), event.sequence));
     return touched([event.thread.id]);
   }
+  if (!event.threadId) {
+    for (const state of host.threads.values()) state.news = ++lastNews;
+    return touched([]);
+  }
   const state = host.threads.get(event.threadId);
   if (!state) return touched([]);
   const { row, queue, said } = state;
+  state.news = ++lastNews;
+  if (event.type === 'conversation.updated') return touched([]);
   if (event.type === 'projection') {
     const { projection } = event;
     said.requests = event.sequence ?? said.requests;
@@ -363,18 +384,20 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
 const REFUSED_MS = 6 * 60_000;
 
 function signInCard(config: RuntimeConfig, adapter: T3HostAdapter): InboxCard {
-  const summary = 'Connect ' + adapter.host.name + ' again';
+  const title = `Connect ${adapter.host.name} again`;
+  const line = `T3 there no longer lets ${BRAND.name} in, so nothing new comes in from it.`;
+  const alert: AlertInfo = { fix: { text: 'Connect it again', to: 'connections' }, since: null };
   const id = '@signin/' + adapter.host.id;
   // Stored with the machine, so each pairing that ends alerts once, also over a restart.
   const since = adapter.host.refusedAt ?? adapter.host.addedAt;
   return {
     ...tags(adapter), id, fingerprint: id, threadId: null, threadTitle: null, threadLink: null,
     source: 't3', sourceRef: id, sender: adapter.host.name, channel: 'T3 Thread', kind: 'auth_grant',
-    title: summary, summary, body: summary, workspace: classifyWorkspace(config, ''), priority: 'urgent',
+    title, summary: line, body: line, workspace: classifyWorkspace(config, ''), priority: 'urgent',
     basePriority: 'urgent', score: 116, status: 'open', recommendedDefault: null, defaultDeadlinePkt: null,
     reversibleDefault: false, items: [], askCreatedAt: since, updatedAt: since,
     buriedTurns: 0, appliedRuleIds: [], snoozedUntil: null, resolvedAt: null, resolutionNote: null,
-    metadata: { environment: { ...tags(adapter), request: false, signIn: true } },
+    metadata: { environment: { ...tags(adapter), request: false, signIn: true }, alert },
   };
 }
 
@@ -433,6 +456,7 @@ export class EnvironmentAggregator {
     const listed = event.type === 'snapshot' ? new Set([...event.threads.map((t) => t.id), ...(event.unread ?? [])]) : null;
     if (listed) for (const [threadId, state] of host.threads) if (!listed.has(threadId)) this.rememberRemoved(id, state);
     const { ids, fresh, window } = reduce(host, event);
+    if (event.type === 'conversation.updated') return;
     this.settle(host, ids, listed, fresh, window ?? null);
     this.file();
   }

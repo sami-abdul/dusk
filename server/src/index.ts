@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { canCheckAgain, isHostAlert, onlyClosesByItself } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import { matchesDraftBodyHash, normalizeDraftReceiptBodyHash, sha256Hex } from '@dusk/shared/decisions';
 import type { DraftCheckAnswer } from '@dusk/shared/later-activity';
@@ -70,7 +71,7 @@ import {
   isAuthFollowUp,
   isExplicitAuthCompletion,
   isGeneralFollowUp,
-  isValidMessageId,
+  isMessageId,
   latestAssistantAt,
   lookupActiveT3Project,
   markOperatorMessages,
@@ -169,6 +170,8 @@ import { ContextService } from './contexts/service.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const MAX_SSE_CLIENTS = 20;
+/** The longest a press on "Check again" waits for its answer. */
+const CHECK_WAIT_MS = 20_000;
 const FAST_T3_WATCH_INTERVAL_MS = 2500;
 const modelOptions = z.custom<Record<string, string>>(isValidT3Options, 'Invalid model options').optional();
 
@@ -446,8 +449,10 @@ function extractDispatchedMessageId(stdout: string): string | null {
   return null;
 }
 
+/** Says which messages on a page the person sent from here. Calls `missing` when earlier ones it needs cannot be read. */
 async function attributeTimelinePage(
-  config: RuntimeConfig, threadId: string, page: ThreadMessageItem[], limit: number, receipts: DispatchedReplyRecord[]
+  config: RuntimeConfig, threadId: string, page: ThreadMessageItem[], limit: number, receipts: DispatchedReplyRecord[],
+  missing: () => void
 ): Promise<ThreadMessageItem[]> {
   if (!receipts.length || page.length < limit) return markOperatorMessages(page, receipts);
   const exactIds = new Set(receipts.map((r) => r.messageId).filter(Boolean));
@@ -472,6 +477,7 @@ async function attributeTimelinePage(
   while (Date.parse(history[0].createdAt) >= floor) {
     const { createdAt, id } = history[0];
     const batch = await getThreadTimelineMessagesWithMeta(config, threadId, 40, createdAt, id);
+    if (!batch || batch.partial) missing();
     if (!batch || batch.messages.some((m) => m.id === id)) {
       // An incomplete window still permits exact-ID attribution.
       return markOperatorMessages(page, receipts.filter((r) => r.messageId));
@@ -2424,6 +2430,9 @@ export async function createApp(opts?: {
 
   // ---- Card Actions ----
 
+  const asksNothing = { error: 'This card asks no question, so there is nothing to answer.', dispatchFailedBeforeDelivery: true };
+  const staysOpen = { error: 'This card closes by itself once its cause is gone. Snooze it to deal with it later.' };
+
   /**
    * An agent that knows no lanes is told none, also when a page from before an update still sends one. The IDs of
    * a try are made from the lane the page sent, so one from before the kit went is still found when it is repeated.
@@ -3050,6 +3059,7 @@ export async function createApp(opts?: {
       if (earlier === 'answered') return reply;
       const card = store.getCardById(id);
       if (!card) return reply.code(404).send({ error: 'Card not found' });
+      if (isHostAlert(card)) return reply.code(409).send(asksNothing);
       const source = linkedSource(card);
       const expectedAskMsgId = card.askMessageId ?? null;
       const tried = earlier?.sent ?? null;
@@ -3289,6 +3299,7 @@ export async function createApp(opts?: {
       if (earlier === 'answered') return reply;
       const card = store.getCardById(id);
       if (!card) return reply.code(404).send({ error: 'Card not found' });
+      if (isHostAlert(card)) return reply.code(409).send(asksNothing);
       if (earlier && earlier.state !== 'absent') return arrived(earlier.sent);
       if (changed()) return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
       const source = linkedSource(card);
@@ -3562,6 +3573,7 @@ export async function createApp(opts?: {
         (body.expectedSnoozedUntil !== undefined && card.snoozedUntil !== body.expectedSnoozedUntil)) {
       return reply.code(409).send({ error: 'This card changed. Refresh before updating its status.' });
     }
+    if (isClosed(body.status) && onlyClosesByItself(card)) return reply.code(409).send(staysOpen);
 
     let createdRuleId: string | undefined;
     let resolutionNote = body.note ?? null;
@@ -3606,6 +3618,30 @@ export async function createApp(opts?: {
     return { ok: true, createdRuleId, snapshot: sync.emitSnapshot() };
   });
 
+  /** Looks again at what an alert is about, for a person who has just put it right. */
+  app.post('/api/cards/:id/check', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const card = store.getCardById(id);
+    if (!card) return reply.code(404).send({ error: 'Card not found' });
+    if (!canCheckAgain(card)) return reply.code(409).send({ error: 'There is nothing to check again on this card.' });
+
+    const checkId = String(card.metadata.checkId);
+    const looked = sync.checkAgain(checkId).then(() => true);
+    // A tool can take minutes to answer. The page then says that the check goes on, and hears how it ended.
+    looked.catch((err) => console.warn(`[alerts] ${checkId} could not be checked:`, err));
+    let timer: NodeJS.Timeout | undefined;
+    const ended = await Promise.race([
+      looked,
+      new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), CHECK_WAIT_MS); }),
+    ]).finally(() => clearTimeout(timer));
+    const works = store.getCardById(id)?.resolutionNote === 'recovered_automatically';
+    return {
+      state: works ? 'works' : ended ? 'same' : 'checking',
+      checkedAt: store.listHealthChecks().find((check) => check.id === checkId)?.lastCheckedAt ?? null,
+      snapshot: sync.emitSnapshot(),
+    };
+  });
+
   app.post('/api/cards/batch-status', async (req, reply) => {
     const body = batchCardStatusRequestSchema.parse(req.body);
 
@@ -3613,8 +3649,15 @@ export async function createApp(opts?: {
       return reply.code(400).send({ error: 'snoozedUntil is required when batch-snoozing cards' });
     }
 
+    // Among cards that are closed together, an alert stays.
+    const ids = body.ids.filter((id) => {
+      const card = isClosed(body.status) && store.getCardById(id);
+      return !card || !onlyClosesByItself(card);
+    });
+    if (ids.length === 0 && body.ids.length > 0) return reply.code(409).send(staysOpen);
+
     const res = store.transaction(() => {
-      for (const id of body.ids) {
+      for (const id of ids) {
         const state = body.expectedCardStates && Object.hasOwn(body.expectedCardStates, id)
           ? body.expectedCardStates[id] : undefined;
         const legacyAsk = body.expectedAskMessageIds && Object.hasOwn(body.expectedAskMessageIds, id)
@@ -3628,7 +3671,7 @@ export async function createApp(opts?: {
               expectedAskMessageId: state?.askMessageId,
             })) return null;
       }
-      const updated = store.batchUpdateCardStatus(body.ids, body.status, {
+      const updated = store.batchUpdateCardStatus(ids, body.status, {
         snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
         resolutionNote: body.note ?? `batch_${body.status}_in_inbox`,
       });
@@ -3937,39 +3980,42 @@ export async function createApp(opts?: {
     const beforeIso = !Number.isFinite(beforeMs) ? undefined
       : beforeId === undefined ? new Date(beforeMs).toISOString() : query?.before;
     const badCursor = beforeId !== undefined &&
-      (!beforeIso || typeof beforeId !== 'string' || !isValidMessageId(beforeId));
-    // Both reads in one start of the history reader. Nothing of the messages leaves before the policy is known.
-    const [msgExclusion, timeline] = await Promise.all([
-      checkThreadExclusionStatus(config, threadId),
-      badCursor ? null : getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId),
-    ]);
-    if (msgExclusion === 'unavailable') {
+      (!beforeIso || typeof beforeId !== 'string' || !isMessageId(beforeId));
+    const receipts = store.getRecentDispatchedReplies(null, threadId).get(threadId) ?? [];
+    const which = JSON.stringify([limit, beforeIso, beforeId, receipts]);
+    const conversation = await sync.conversations.get(threadId, which, async (missing) => {
+      // Both reads in one start of the history reader. Nothing of the messages leaves before the policy is known.
+      const [exclusion, timeline] = await Promise.all([
+        checkThreadExclusionStatus(config, threadId),
+        badCursor ? null : getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId),
+      ]);
+      if (exclusion !== 'allowed') return exclusion;
+      if (!timeline) return 'failed';
+      const { activeRun, partial, messages } = timeline;
+      if (partial) missing();
+      const attributed = await attributeTimelinePage(config, threadId, messages, limit, receipts, missing);
+      return { messages: await restoreTimelineLinks(config, threadId, attributed, missing), activeRun };
+    });
+    if (conversation === 'unavailable') {
       return reply.code(503).send({
         error: 'Could not verify thread policy right now because T3 history is unavailable. Retry shortly.',
       });
     }
-    if (msgExclusion === 'excluded') {
+    if (conversation === 'excluded') {
       return reply.code(403).send({ error: 'Thread is excluded by policy' });
     }
     if (badCursor) return reply.code(400).send({ error: 'Invalid thread history cursor' });
-    if (timeline === null) {
+    if (conversation === 'failed') {
       // The CLI does not redact credentials. Never use its full text as a timeline fallback.
       return reply.code(502).send({ error: 'Failed to load thread messages' });
     }
     reply.header('Cache-Control', 'private, no-store');
-    const receipts = store.getRecentDispatchedReplies(null, threadId).get(threadId) ?? [];
-    const messages = await attributeTimelinePage(config, threadId, timeline.messages, limit, receipts);
-    return {
-      ok: true,
-      threadId,
-      messages: await restoreTimelineLinks(config, threadId, messages),
-      activeRun: timeline.activeRun,
-    };
+    return { ok: true, threadId, ...conversation };
   });
 
   app.get('/api/threads/:threadId/messages/:messageId', async (req, reply) => {
     const { threadId, messageId } = req.params as { threadId: string; messageId: string };
-    if (!isValidThreadId(threadId) || !isValidMessageId(messageId)) {
+    if (!isValidThreadId(threadId) || !isMessageId(messageId)) {
       return reply.code(400).send({ error: 'Invalid thread or message identifier' });
     }
     const singleExclusion = await checkThreadExclusionStatus(config, threadId);
