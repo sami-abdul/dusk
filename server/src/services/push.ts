@@ -144,10 +144,12 @@ export const runKey = (environmentId: string, threadId: string, runId: string) =
 /**
  * Every key a card's alert takes in the push log. A card alerts only while none of them is taken. A
  * failed run takes one by its ID, so it alerts once, whether T3's list or the agent's report on the
- * run is seen first.
+ * run is seen first. A pairing that ended takes its fingerprint alone, since each start of the server
+ * finds out anew when the machine refused it.
  */
 function alertKeys(card: InboxCard, localEnvironmentId: string): string[] {
   const env = card.metadata?.environment as Partial<EnvironmentSource> | undefined;
+  if (env?.signIn) return [card.fingerprint];
   const run = env?.runId && env.environmentId && env.threadId ? runKey(env.environmentId, env.threadId, env.runId) : null;
   return [pushKey(card), askPushAlias(card, localEnvironmentId), run].filter((key) => key !== null);
 }
