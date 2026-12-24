@@ -27,5 +27,5 @@
 ## 5. Checks
 
 - [x] 5.1 Tests for each part, each failing without it
-- [ ] 5.2 On a real T3: none at first, installed and opened while the screen is open, one that never answers, one that comes later, and one on another computer
-- [ ] 5.3 Pictures light and dark at 1440x900 and 390x844, by keyboard and by touch
+- [x] 5.2 On a real T3: none at first, installed and opened while the screen is open, one that never answers, one that comes later, and one on another computer
+- [x] 5.3 Pictures light and dark at 1440x900 and 390x844, by keyboard and by touch

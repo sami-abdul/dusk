@@ -16,5 +16,5 @@
 
 ## 4. Proof
 
-- [ ] 4.1 Browser: the screens after going on without T3 at 1440x900, 1100x760 and 390x844, light and dark, with the keyboard alone, forward, back, and after a reload
-- [ ] 4.2 With the real server on a computer without T3, and with a real T3 that is linked
+- [x] 4.1 Browser: the screens after going on without T3 at 1440x900, 1100x760 and 390x844, light and dark, with the keyboard alone, forward, back, and after a reload
+- [x] 4.2 With the real server on a computer without T3, and with a real T3 that is linked
