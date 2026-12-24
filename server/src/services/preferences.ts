@@ -53,7 +53,7 @@ export function ruleMatchesCard(
   > & Partial<Pick<InboxCard, 'metadata'>>
 ): boolean {
   if (!rule.active) return false;
-  if (rule.workspace != null && rule.workspace !== card.workspace) return false;
+  if (rule.workspace != null && rule.matchField !== 'thread_id' && rule.workspace !== card.workspace) return false;
   if (rule.ruleType === 'suppress' && (card.kind === 'auth_grant' || card.kind === 'connector_alert')) {
     return false;
   }
@@ -65,7 +65,8 @@ export function ruleMatchesCard(
       return (card.threadId ?? '').toLowerCase() === target;
     case 'sender':
       // An alert was named after its check in earlier versions, so a rule may be saved under that name.
-      return [card.sender, card.metadata?.checkName].some((name) => typeof name === 'string' && named(name).includes(target));
+      return [card.sender, card.metadata?.checkName].some((name) => typeof name === 'string' &&
+        (rule.matchName ? named(name).split('\n') : named(name)).includes(target));
     case 'source':
       return (card.sourceRef ?? '').toLowerCase().includes(target) || named(card.channel).includes(target);
     case 'kind':
