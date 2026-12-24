@@ -1,7 +1,7 @@
 import { Component, createContext, memo, Suspense, useContext, type ComponentProps, type ReactNode } from 'react';
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { normalizeTypedBullets, settleMarks, type MarkNode } from '@dusk/shared/markdown';
+import { settleMarks, sourceOf, type MarkNode } from '@dusk/shared/markdown';
 import { markdownLimits, MAX_MARKDOWN_CHARS, pageSteps, TooMuchMarkdown } from '@dusk/shared/markdown-limits';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import { InlineMediaSkeleton } from '@/components/LoadingSkeleton';
@@ -382,7 +382,7 @@ export interface RichContentProps {
  */
 export const RichContent = memo(function RichContent({ content, className, compact = false }: RichContentProps) {
   const text = content.replace(/\r\n?/g, '\n');
-  const source = normalizeTypedBullets(text);
+  const source = sourceOf(text);
   return (
     <div
       data-rich-content

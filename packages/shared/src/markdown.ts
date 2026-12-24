@@ -53,11 +53,28 @@ export function normalizeTypedBullets(body: string): string {
   return linesOf(body).map(({ line, fenced }) => (fenced ? line : line.replace(/^(\s*)•\s+/, '$1- '))).join('\n');
 }
 
+/** `> 1 week`, `>500` and `>= 5`, but not the quote of a numbered list. */
+const MORE_THAN = '>(?=[ \\t]*(?:=|[~$€£¥]?\\d(?!\\d*[.)][ \\t])))';
+const IN_ITEM = new RegExp(`^([ \\t]*(?:(?:[-*+]|\\d{1,9}[.)])[ \\t]+)+)(${MORE_THAN})`, 'u');
+/** `> 1 week`, `+ 10%`, `- 10%`, `# of seats: 5` */
+const IN_ONE_LINE = new RegExp(`^( {0,3})(${MORE_THAN}|\\+(?=[ \\t])|-(?=[ \\t]+(?:[$€£¥]|\\d[\\d.,]*[ \\t]*(?:[%$€£¥]|$)))|#(?=[ \\t]+of\\b))`, 'u');
+
+/** The text as it is read: typed bullets are a list, and a sign that begins a line and belongs to its words is no mark. */
+export function sourceOf(body: string): string {
+  const source = normalizeTypedBullets(body);
+  if (!source.trim().includes('\n')) return source.replace(IN_ONE_LINE, '$1\\$2').replace(IN_ITEM, '$1\\$2');
+  if (!/^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t].*>/mu.test(source)) return source;
+  return linesOf(source).map(({ line, fenced }) => (fenced ? line : line.replace(IN_ITEM, '$1\\$2'))).join('\n');
+}
+
 /** The nodes that hold a line of words. */
 const LINES = new Set(['paragraph', 'heading', 'tableCell']);
 /** Nobody leaves more marks open in one line. */
 const MAX_OPEN_MARKS = 50;
 const KIND: Record<string, string> = { '**': 'strong', '~~': 'delete', '*': 'emphasis' };
+/** The node of a mark. Three stars are two marks, one in the other. */
+const marked = (mark: string, children: MarkNode[]): MarkNode =>
+  (mark === '***' ? { type: 'strong', children: [{ type: 'emphasis', children }] } : { type: KIND[mark], children });
 
 const text = (value: string): MarkNode => ({ type: 'text', value });
 const wordsIn = (nodes: readonly MarkNode[]): string =>
@@ -86,13 +103,20 @@ const shown = (node: MarkNode): MarkNode => ({
 const [WORD_ENDS, WORD_BEGINS] = [/[\p{sc=Latin}\p{sc=Greek}\p{sc=Cyrillic}\p{N}]$/u, /^[\p{sc=Latin}\p{sc=Greek}\p{sc=Cyrillic}\p{N}]/u];
 /** So stand the signs of a sum and of a name: `2*30`, `a*b*c`, `HEAD~1`. */
 const isBetween = (before: string, after: string) => WORD_ENDS.test(before) && WORD_BEGINS.test(after);
-/** Names that Python, JavaScript and test folders write between underscores. Any other word there is a bold one, as in `__not__`. */
-const NAME = /^(?:init|main|name|file|doc|dict|proto|str|repr|call|del|enter|exit|iter|(?:get|set|del)(?:attr|item)|post_init|dirname|filename|typename|tests|mocks|snapshots|fixtures|pycache)$/;
+/** `"*"`, `'**'`, `<*>` */
+const isQuoted = (before: string, after: string) => /["'“‘`<]$/u.test(before) && /^["'”’`>]/u.test(after);
+/** Names that code writes between underscores: `__init__`, `__post_init__`. Any other word there is a bold one, as in `__not__`. */
+const NAME = new RegExp(`^(?:\\w*[a-zA-Z\\d]_\\w*|${[
+  'init|main|name|file|path|doc|dict|module|package|version|author|annotations|future|slots|class|new|del|hash|len|bool|str|repr|bytes|format|contains|missing',
+  '(?:get|set|del)(?:attr|item|state)|getattribute|eq|ne|lt|le|gt|ge|call|enter|exit|iter|next|await|copy|deepcopy|reduce|bases|mro|qualname|wrapped|import',
+  'proto|dirname|filename|typename|tests|mocks|snapshots|fixtures|pycache|DEV|PROD|PURE|FILE|LINE|DIR',
+].join('|')})$`);
 
 /**
  * The mark of a node that is none, though the parser took its signs for a pair. They belong to a path or a pattern for
  * files (`src/__tests__/a.ts`, `src/**\/*.ts`, `"dist/*" and "build/*"`, `*.ts,*.js`), to a name (`__init__`), to a sum
- * (`2*30 and 4*15`, `HEAD~3..HEAD~1`) or to a query (`count(*), sum(*)`). A path that lost them would be another one.
+ * (`2*30 and 4*15`, `HEAD~3..HEAD~1`), to a query (`count(*), sum(*)`) or in the place of a secret (`a=***&b=***`). A path
+ * that lost them would be another one.
  */
 function signsOf({ type, position }: MarkNode, source: string): string | null {
   const from = position?.start.offset;
@@ -107,26 +131,52 @@ function signsOf({ type, position }: MarkNode, source: string): string | null {
   const begins = source.slice(first, first + 2);
   const words = last - first < 50 ? source.slice(first, last) : null;
   const goesOn = /^(?:\/|\.\w)/.test(after);
+  const ends = source.charAt(last - 1);
   const isPath = (/[-/.]/.test(before) && /^[-/.:]/.test(begins)) || (mark.length === 1 && /^\.[\w{*]/.test(begins))
-    || (source.charAt(last - 1) === '/' && (before === '/' || begins.startsWith('/') || goesOn)) || (sign === '_' && (before === '/' || goesOn));
-  const isName = mark === '__' && (before === '.' || after.startsWith('(') || (words !== null && NAME.test(words)));
+    || (ends === '/' && (before === '/' || begins.startsWith('/') || goesOn)) || (goesOn && begins.startsWith('/')) || (sign === '_' && (before === '/' || goesOn));
+  const isName = mark === '__' && (before === '.' || /^[(=[]/.test(after) || (words !== null && NAME.test(words)));
   const isBare = words !== null && /^[!-/:-@[-`{-~\s]*$/.test(words);
-  const isAlone = isBare ? mark.length === 1 || /[\w./-]/.test(before + after.charAt(0)) : /^[,)\]}|]/.test(begins);
-  const isSum = isBetween(before, after) || (mark === '*' && /[)\]]/.test(before) && WORD_BEGINS.test(after));
-  return isSum || isPath || isName || isAlone ? mark : null;
+  const isAlone = isBare ? mark.length === 1 || /[\w./-]/.test(before + after.charAt(0)) : /^[,;)\]}|]/.test(begins) || isQuoted(before, begins);
+  const isSecret = (/[=:]/.test(before) && ends === before) || (begins.startsWith('@') && after.startsWith('@'));
+  const isSum = isBetween(before, after) || (sign === '*' && /[)\]]/.test(before) && WORD_BEGINS.test(after))
+    || (mark === '*' && (WORD_ENDS.test(before) || /[)\]]/.test(before)) && /^[([$€£¥]/.test(after));
+  return isSum || isPath || isName || isAlone || isSecret ? mark : null;
 }
 
 /** So much of a line is read on each side of a sign. */
 const AROUND = 100;
 
-/** Whether signs that the parser left alone are no mark: they belong to a path, a sum or code. */
+/** Whether the words so far leave a mark open. The signs in them that are no mark are hidden by then. */
+const isOpen = (before: string) => (before.match(/\*{2,3}/g)?.length ?? 0) % 2 === 1;
+
+/** Stars in the place of a secret or of a part of a number: `app:***@db.example`, `Password: ***`, `sk-***1234`, `Visa **4242`. */
+function isMask(run: string, before: string, after: string): boolean {
+  if (after.startsWith('@')) return /[\w:=/.-]$/.test(before);
+  // A year can begin the bold words of a text that was cut.
+  if (run.length === 2) return /\S/.test(before) && /^\d{4}(?!\w|[.,:-]\d)/.test(after) && !(/^(?:19|20)/.test(after) && endOfCut(after) > 0);
+  const begins = /(?:^|[\s({["'“‘])$/u.test(before) && /^(?:\p{L}|\p{Extended_Pictographic}|[("'“‘`[])/u.test(after);
+  const ends = /[\p{L}\p{N}.!?…)\]]["'”’]?$/u.test(before) && /^(?:$|[\s.,:;!?)\]}…"'”’])/u.test(after);
+  return run.length === 3 && !begins && !ends && !/^(?:…|\.\.\.)/u.test(after);
+}
+
+/** `(a+b)**2`, `x[i]**n`, `(1+r)**years` */
+const isPower = (before: string, after: string) => /[)\]]$/.test(before)
+  && (/^[-+]?(?:[\d(]|[a-z](?!\w))/i.test(after) || (/^[a-z_]\w*(?![\w:])/i.test(after) && !/\S\*\*/.test(after)));
+
+/** What stands before a pointer in C, and before an object that Python takes apart. */
+const [POINTER, UNPACKED] = [/(?:^|[\s(])(?:char|int|void|const|struct|unsigned|FILE)\s+$/, /(?:^|[\s(])(?:double|float|(?:pass|unpack|spread|expand)(?:e?s|ed|ing)?)\s+$/i];
+
+/** Whether signs that the parser left alone are no mark: they belong to a path, a sum, a secret or code. */
 function isNoMark(run: string, before: string, after: string): boolean {
-  if (run.length > 3 || isBetween(before, after) || (/(?:^|[\s({[])$/.test(before) && /^[,)\]}|]/.test(after))) return true;
+  if (run.length > 3 || isBetween(before, after) || isQuoted(before, after) || (/(?:^|[\s({[])$/.test(before) && /^[,;)\]}|]/.test(after))) return true;
   // `src/**`, `dist/*`, `feature-*`, `**/*.ts`, `*.log`
   if ((/[-/]$/.test(before) && !/^[\p{L}\p{N}]/u.test(after)) || after.startsWith('/') || (run === '*' && /^\.\w/.test(after))) return true;
+  if (!run.startsWith('*')) return false;
+  if (!isOpen(before) && (isMask(run, before, after) || isPower(before, after))) return true;
   // Python takes values apart so: `**kwargs`, `f(*items, **options)`, `{**a, **b}`.
-  if (!run.startsWith('*') || !/(?:^|[\s({[,])$/.test(before)) return false;
-  if (/^(?:kw)?args\b/.test(after)) return true;
+  if (!/(?:^|[\s({[,])$/.test(before)) return false;
+  if (/^(?:kw)?args\b/.test(after) || (POINTER.test(before) && /^[a-z_]/i.test(after))) return true;
+  if (UNPACKED.test(before) && /^[a-z_]\w*(?:$|[\s,;)]|\.(?:$|\s))/i.test(after) && endOfCut(after) === 0 && !/\S\*\*/.test(after)) return true;
   const next = /^[\w.]+(?:\[[^\]]*\]|\([^)]*\))?\s*([)\]},])/.exec(after)?.[1];
   const inBrackets = /[({[][^({[\])}]*$/.exec(before)?.[0];
   // In `(**Default: **yes)` the second one closes a mark.
@@ -134,13 +184,27 @@ function isNoMark(run: string, before: string, after: string): boolean {
   return /[({[,]\s*$/.test(before) ? next !== ',' || inBrackets !== undefined : next !== ',' && inBrackets !== undefined;
 }
 
-/** The words of a text with the signs hidden that the writer escaped, as in `\*\*`. */
+/** A path of Windows or a pattern: `C:\Users\dana\.cache`, `\d+\.\d+`. Its backslashes stand for themselves, the one in `snake\_case` does not. */
+const BACKSLASHES = /^(?:["'(]?(?:[a-z]:|\.{1,2})\\[^\\]|(?:[^\\]|\\[^\p{L}\p{N}])*\\[\p{L}\p{N}])/iu;
+
+/** The words of a text with the signs hidden that the writer escaped, as in `\*\*`, and with the backslashes that the parser took out of a path. */
 function withoutEscaped(node: MarkNode, source: string): MarkNode {
   const written = source.slice(node.position?.start.offset ?? 0, node.position?.end.offset ?? 0);
   if (!written.includes('\\')) return node;
-  const signs = (written.match(/\\?[*_~`[]|\\\\/g) ?? []).filter((one) => one !== '\\\\');
+  const read = node.value!;
+  const out: string[] = [];
+  let end = 0;
+  const others = written.split(/(\s+)/u).filter((path) => {
+    const words = BACKSLASHES.test(path) && path.replace(/\\([!-/:-@[-`{-~])/g, '$1');
+    const at = words ? read.indexOf(words, end) : -1;
+    if (!words || at < 0) return true;
+    out.push(read.slice(end, at), hide(path));
+    end = at + words.length;
+    return false;
+  }).join('');
+  const signs = (others.match(/\\?[*_~`[]|\\\\/g) ?? []).filter((one) => one !== '\\\\');
   let at = 0;
-  return text(node.value!.replace(/[*_~`[]/g, (sign) => (signs[at++]?.length === 2 ? hide(sign) : sign)));
+  return text((out.join('') + read.slice(end)).replace(/[*_~`[]/g, (sign) => (signs[at++]?.length === 2 ? hide(sign) : sign)));
 }
 
 /** A line with every sign hidden that is no mark. */
@@ -172,7 +236,7 @@ function withoutSigns(nodes: readonly MarkNode[], source: string): MarkNode[] {
 }
 
 /** What stands where the rest of a text was cut off. */
-const CUT = /^\*?(?:…|\.\.\.)?\s*$/u;
+const CUT = /^(?:…|\.\.\.)?\s*$/u;
 /** Where the first such sign in some words ends, or 0 without one. A title that is made of two cut texts has one in the middle. */
 function endOfCut(words: string): number {
   const [sign, dots] = [words.indexOf('…'), words.indexOf('...')];
@@ -180,9 +244,11 @@ function endOfCut(words: string): number {
   return dots < 0 || (sign >= 0 && sign < dots) ? sign + 1 : dots + 3;
 }
 /** What can follow a mark that begins something. */
-const BEGINS = /^\*?(?:\.\p{L}|[^\s\p{Pe}\p{Pf}.,:;!?…*~=|])/u;
+const BEGINS = /^(?:\.\p{L}|[^\s\p{Pe}\p{Pf}.,:;!?…*~=|])/u;
 /** A star, or the bracket of a link, that was cut from its other half. */
-const HALF_AT_CUT = /(?<=^|[\s("'“‘])(?:\*{1,3}(?=[\p{L}\p{N}\p{Extended_Pictographic}])([^*…]*…)|!?\[(?=[\p{L}\p{N}])([^[\]…]*…))/gu;
+const HALF_AT_CUT = /(?<=^|[\s("'“‘])(?:\*{1,3}(?=[\p{L}\p{N}\p{Extended_Pictographic}])([^*…]*…)|!?\[(?=[\p{L}\p{N}])([^[\]…]*…)(?![^[\]]*\]))/gu;
+/** Whether the words after a bracket are the label of a link, and not numbers, as in `[0, 1)` and `[1, 2, 3…`. */
+const isLabel = (words: string) => !/^[\d.]+\s*,/.test(words) && !/^[^()]*\)/.test(words);
 
 /** The line a text ends in, or null when it ends in a block of code or a rule. */
 function lastLine(node: MarkNode): MarkNode | null {
@@ -216,14 +282,13 @@ function settleLine(nodes: readonly MarkNode[], room: { marks: number }): MarkNo
   while (rest.length > 0) {
     const node = rest.shift()!;
     const value = node.type === 'text' ? node.value! : '';
-    const at = value.search(/\*\*|~~/u);
-    if (at < 0 || room.marks-- <= 0) {
+    const { 0: mark, index: at } = /\*{2,3}|~~/u.exec(value) ?? { 0: '', index: 0 };
+    if (!mark || room.marks-- <= 0) {
       out.push(node);
       continue;
     }
-    const mark = value.slice(at, at + 2);
     const before = value.slice(0, at);
-    const after = filled([text(value.slice(at + 2)), ...rest]);
+    const after = filled([text(value.slice(at + mark.length)), ...rest]);
     const soFar = wordsIn(out) + before;
     const next = wordsIn(after);
     const begins = BEGINS.test(next) && !WORD_ENDS.test(soFar);
@@ -231,16 +296,16 @@ function settleLine(nodes: readonly MarkNode[], room: { marks: number }): MarkNo
     if (closer >= 0) {
       const words = after[closer].value!;
       const inside = filled([...after.slice(0, closer), text(words.slice(0, words.indexOf(mark)))]);
-      const others = filled([text(words.slice(words.indexOf(mark) + 2)), ...after.slice(closer + 1)]);
+      const others = filled([text(words.slice(words.indexOf(mark) + mark.length)), ...after.slice(closer + 1)]);
       if (canMark(wordsIn(inside), wordsIn(others))) {
-        out.push(text(before), { type: KIND[mark], children: settleLine(inside, room) });
+        out.push(text(before), marked(mark, settleLine(inside, room)));
         rest.splice(0, rest.length, ...others);
         continue;
       }
     }
     if (begins) {
-      const [marked, others] = atCut(after) ?? [after, []];
-      out.push(text(before), { type: KIND[mark], children: settleLine(marked, room) });
+      const [words, others] = atCut(after) ?? [after, []];
+      out.push(text(before), marked(mark, settleLine(words, room)));
       rest.splice(0, rest.length, ...others);
       continue;
     }
@@ -260,8 +325,9 @@ function settleHalves(node: MarkNode): MarkNode[] {
   const out: MarkNode[] = [];
   let at = 0;
   for (const half of node.type === 'text' ? node.value!.matchAll(HALF_AT_CUT) : []) {
-    const [whole, marked, label] = half;
-    out.push(text(node.value!.slice(at, half.index)), marked ? { type: KIND['*'], children: [text(marked)] } : text(label));
+    const [whole, words, label] = half;
+    if (label && !isLabel(label)) continue;
+    out.push(text(node.value!.slice(at, half.index)), words ? marked('*', [text(words)]) : text(label));
     at = half.index + whole.length;
   }
   return at === 0 ? [node] : [...out, text(node.value!.slice(at))];
@@ -281,10 +347,11 @@ function settleEnd(nodes: MarkNode[]): MarkNode[] {
     // An address that was cut is a link of its own by now, or part of the words.
     const link = (later.length === 0 || (later.length === 1 && later[0].type === 'link')) && /!?\[([^[\]]+)\]\([^\s)]*$/u.exec(value);
     if (link) return instead(link, text(link[1]));
-    const label = later.length === 0 && /(?<=^|[\s("'“‘])!?\[([\p{L}\p{N}][^[\]]*)$/u.exec(value);
-    if (label) return instead(label, text(label[1]));
+    const label = /(?<=^|[\s("'“‘])!?\[([\p{L}\p{N}][^[\]]*|$)$/u.exec(value);
+    const words = label ? label[1] + wordsIn(later) : '';
+    if (label && (label[1] || /^(?:strong|emphasis)$/.test(later[0]?.type)) && !words.includes(']') && isLabel(words)) return instead(label, text(label[1]), ...later);
     const star = cut && /(?<=^|[\s("'“‘[])\*{1,3}(?=[\p{L}\p{N}…]|\.\.\.)([^*]*)$/u.exec(value);
-    if (star) return instead(star, { type: KIND['*'], children: filled([text(star[1]), ...later]) });
+    if (star) return instead(star, marked('*', filled([text(star[1]), ...later])));
     // Half of the marks that close: the parser has taken as many for a pair, and left the others in front of it.
     const half = later[0] && /^(?:strong|emphasis)$/u.test(later[0].type) && CUT.test(wordsIn(later.slice(1))) && /(?<=^|[\s("'“‘[])\*{1,2}$/u.exec(value);
     if (half) return instead(half, { ...later[0], type: 'strong' }, ...later.slice(1));
@@ -337,7 +404,7 @@ export function phrasesOf(markdown: string): Phrase[] {
   const start = markdown.slice(0, MAX_LINE_CHARS);
   // Up to a space, so that no word is cut.
   const read = start === markdown ? start : start.replace(/\s\S*$/u, '');
-  const tree = MARKED.test(read) ? treeOf(normalizeTypedBullets(read.replace(/\r\n?/gu, '\n'))) : null;
+  const tree = MARKED.test(read) ? treeOf(sourceOf(read.replace(/\r\n?/gu, '\n'))) : null;
   if (!tree) {
     const words = flat(markdown).trim();
     return words ? [{ text: words }] : [];

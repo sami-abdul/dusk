@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { phrasesOf, plainWords } from '../markdown.js';
+import { phrasesOf, plainWords, sourceOf } from '../markdown.js';
 
 const FENCE = '```';
 
@@ -58,6 +58,9 @@ describe('the words of a text in one line', () => {
       // A mark that begins the line, and one whose other half was cut off
       ['**Approve the new price list\n\nDefault: yes', 'Approve the new price list Default: yes'],
       ['approve the new price list**', 'approve the new price list'],
+      ['approve all of it***', 'approve all of it'],
+      ['Approve ***all of it', 'Approve all of it'],
+      ['Read [the **new** plan (short) of', 'Read the new plan (short) of'],
     ];
     for (const [text, words] of said) expect(plainWords(text), text).toBe(words);
   });
@@ -66,7 +69,22 @@ describe('the words of a text in one line', () => {
     for (const text of [
       '~5 minutes, ~10 at most', 'Fix #107 for Dana, -5 degrees', 'Prices exclude tax *', 'A -> B, 3 > 2 and a < b', "It's 5 o'clock [Urgent]", 'Keep R&D and AT&T',
       '3 options | 2 of them new', '2026-12-24 at 18:00', 'Blue • Green', 'Schreib an @dana', '24. December is free', '1. December is free', '---', '***',
-      'The key is ****, or sk-****1234', 'a***@northwind.example and b***@northwind.example', 'Name*, E-mail*',
+      'Name*, E-mail*', '[Read more…]', '[1, 2, …, 10]', 'Pick t in [0, 1) for the fade', 'Pick t in [0, 1) for the fa…',
+    ]) expect(plainWords(text), text).toBe(text);
+  });
+
+  it('keeps a sign that begins a line and belongs to its words', () => {
+    for (const text of ['> 1 week', '>500', '>= 5', '> $500', '+ 10%', '- 10%', '- $5 for Dana', '# of seats: 5']) expect(plainWords(text), text).toBe(text);
+    expect(plainWords('How long?\n- < 1 week\n- > 1 week')).toBe('How long? < 1 week, > 1 week');
+    expect(sourceOf(`- > 1 week\n${FENCE}\n- > 1 week\n${FENCE}`)).toBe(`- \\> 1 week\n${FENCE}\n- > 1 week\n${FENCE}`);
+    // These are marks.
+    for (const [text, words] of [['> Ship it', 'Ship it'], ['> 1. Ship it', '1. Ship it'], ['- 3 files changed', '3 files changed'], ['## Decision needed', 'Decision needed']]) expect(plainWords(text), text).toBe(words);
+  });
+
+  it('keeps the stars that stand for a secret or for a part of a number', () => {
+    for (const text of [
+      'The key is ****, or sk-****1234', 'a***@northwind.example and b***@northwind.example', 'postgres://app:***@db.example/shop is down', 'app:***@one.example, app:***@two.example', 'key=***&token=***',
+      'Password: ***', 'KEY="***"', 'sk-***1234', 'Visa **4242 was declined, and Dana asks for…', '***-**-1234', '+1 *** ***1234',
     ]) expect(plainWords(text), text).toBe(text);
   });
 
@@ -76,16 +94,19 @@ describe('the words of a text in one line', () => {
       'Delete *.log', 'Look at src/**/*.ts', 'Delete src/**/*.old and test/**/*.old, *.env* and *.tmp, **/*.tmp', 'I changed src/** and test/** only', 'Delete dist/*, build/* now?', 'src/**, test/**',
       'Upgrade @radix-ui/*, @types/*', 'feat/*-ui and fix/*-ui', 'Delete "dist/*" and "build/*"?', 'foo-*, bar-*', '*.ts,*.js', 'Leave out **/node_modules/** here', 'Delete **/* now', 'Accept: */*', '10.*.*.*', '~/a and ~/b',
       // Names
-      'Look in src/__tests__/a.ts, src/__mocks__ and __init__.py', 'Change def __init__(self) in the store?', 'Remove the if __name__ == "__main__" part?', 'Set _id and snake_case_name to 5', 'Look at _app.tsx…', 'Squash HEAD~3..HEAD~1?',
+      'Bump __version__ to 2', 'Read __class__, __slots__ and __post_init__', 'Look in src/__tests__/a.ts, src/__mocks__ and __init__.py', 'Change def __init__(self) in the store?', 'Remove the if __name__ == "__main__" part?', 'Set _id and snake_case_name to 5', 'Look at _app.tsx…', 'Squash HEAD~3..HEAD~1?',
       // Sums
-      '2 * 3 * 4 and 2 ** 3 ** 4', '2*30 and 4*15 make 120', 'Is 2*3*4 = 24 right?', 'Record at 1920*1080*60?', 'x**2 + y**2', 'Set x**2', '(a+b)*c*d', '3~5 days or 10~15',
+      '(a+b)**2', 'x[i]**2 + y[i]**2', '(a+b)**2, x**2', '(1+r)**years', 'price*qty*(1+tax)', '2 * 3 * 4 and 2 ** 3 ** 4', '2*30 and 4*15 make 120', 'Is 2*3*4 = 24 right?', 'Record at 1920*1080*60?', 'x**2 + y**2', 'Set x**2', '(a+b)*c*d', '3~5 days or 10~15',
       // Code
       'pass **kwargs and **args on', 'def f(*args, **kwargs)', 'f(*args, …)', 'Merge them with {**defaults, **overrides} first', 'Then call create_user(**data)', 'foo(bar(1), **opts)', 'f(x, **opts, y=1)', 'main(int argc, char **argv)',
-      'SELECT count(*), sum(*)', 'SELECT a.*, b.*',
+      'SELECT count(*), sum(*)', 'SELECT a.*, b.*', 'The char **argv parameter is unused', 'Pass **opts to the client', 'Allow "*" and "*", or \'**\'', 'Include "**/*.ts", "**/*.tsx"',
+      // The backslashes of a path and of a pattern
+      String.raw`C:\Users\dana\.cache`, String.raw`\\server\files`, String.raw`Delete src\pages\*.tsx`, String.raw`Match \d+\.\d+ only`,
     ]) expect(plainWords(text), text).toBe(text);
     // Also inside of a mark and in the label of a link, and where the writer escaped them.
     expect(plainWords('**Fix src/__tests__/a.ts** and [src/**/*.ts](https://host.example), **src/**/*.ts**')).toBe('Fix src/__tests__/a.ts and src/**/*.ts, src/**/*.ts');
     expect(plainWords('Write \\*\\*so\\*\\* and \\~\\~so\\~\\~, **yes')).toBe('Write **so** and ~~so~~, yes');
+    expect(plainWords(String.raw`snake\_case, 1\. First and C:\\Users\\dana`)).toBe(String.raw`snake_case, 1. First and C:\Users\dana`);
   });
 
   it('ends each mark where it was meant to end', () => {
@@ -93,6 +114,8 @@ describe('the words of a text in one line', () => {
     const said: [string, string][] = [
       ['**Note:**yes, **Home: **no', '<Note:>yes, <Home: >no'],
       ['(**Note:**yes) and (**Default: **yes)', '(<Note:>yes) and (<Default: >yes)'],
+      ['**Colour (optional)**yes, ***Home:***no', '<Colour (optional)>yes, <Home:>no'],
+      ['Pass **Note: **yes, and **3 things need your…', 'Pass <Note: >yes, and <3 things need your…>'],
       ['**Note ** and more', '<Note >and more'],
       ['[**Note:**yes](https://host.example)', '<Note:>yes'],
       ['请**批准新的价格：**好', '请<批准新的价格：>好'],

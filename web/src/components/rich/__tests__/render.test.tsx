@@ -145,6 +145,14 @@ describe('RichContent rendering', () => {
     expect(render('See /srv/__shots__/home.png')).toContain('path=%2Fsrv%2F__shots__%2Fhome.png');
   });
 
+  it('keeps a sign that belongs to the words, and leaves code as it is', () => {
+    const html = render('How long?\n\n- < 1 week\n- > 1 week\n\n```\n- > 1 week\n```');
+    expect(html).toContain('&gt; 1 week</li>');
+    expect(html).not.toContain('<blockquote');
+    expect(html).not.toContain('\\');
+    expect(render(String.raw`Look at C:\Users\dana\.cache`)).toContain(String.raw`C:\Users\dana\.cache`);
+  });
+
   it('lays two or more images out as a grid and holds remote ones until asked', () => {
     const html = render('![one](/srv/shots/a.png)\n![two](/srv/shots/b.png)\n\n![remote](https://example.com/c.png)');
     expect(html).toContain('data-image-gallery="2"');
