@@ -12,7 +12,7 @@
 ## 3. After setup
 
 - [x] 3.1 Settings says why there is no plan, and reads the list again when the person comes back to the window
-- [x] 3.2 The page Workstreams says nothing of a plan
+- [x] 3.2 The page Workstreams says nothing of a plan, and asks for no thread in T3 while it is empty
 
 ## 4. Proof
 
