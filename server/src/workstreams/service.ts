@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { readEnvValue, readTrackerFileKey, trackerAccessGuard } from '../collectors/tracker-credentials.js';
 import type { LinkedTrackerAccess } from '../collectors/trackers.js';
-import type { Tracker, TrackerSnapshot } from '../types.js';
-import { attachReviews, readGitHub, type Gh, type GitHubPr } from './github.js';
+import type { LinkedGitHub } from '../linked-accounts/types.js';
+import type { Tracker, TrackerSnapshot, WorkstreamSource } from '../types.js';
+import { attachReviews, readGitHub, readWaiting, type Gh, type GitHubPr } from './github.js';
 import {
   readLinear, readPlane, TrackerReadError, type PlaneReadOptions, type SourceWorkstream, type TrackerConfig,
 } from './sources.js';
@@ -14,8 +15,10 @@ export interface TrackerDependencies {
   /** The workspace whose patterns name a repository, or nothing when none does. */
   workspaceForRepo?: (repository: string) => string | null | undefined;
   readKey?: typeof readEnvValue;
-  /** Linear and Plane keys linked in Connectors. A key in a settings file wins over them. */
-  linkedAccess?: () => { linear: LinkedTrackerAccess | null; plane: LinkedTrackerAccess | null } | null;
+  /** The accounts linked in Connectors. For Linear and Plane, a key in a settings file wins over them. */
+  linkedAccess?: () => { linear: LinkedTrackerAccess | null; plane: LinkedTrackerAccess | null; github?: LinkedGitHub | null } | null;
+  /** The workspace a repository goes to under the choice made for the GitHub account, as its cards do. */
+  workspaceForAccount?: (repository: string, route: LinkedGitHub['route']) => string;
   now?: () => number;
   /** How Plane reads are paced and how long a rate limit is waited out. */
   plane?: PlaneReadOptions;
@@ -60,6 +63,9 @@ function retryAfterOf(err: unknown): number {
 
 export type SourceSnapshot = Omit<TrackerSnapshot, 'workstreams'> & { workstreams: SourceWorkstream[] };
 
+/** One source's answer: rows of its own from a tracker, or pull requests still to be placed from GitHub. */
+interface SourceRead { rows: SourceWorkstream[]; prs?: GitHubPr[] }
+
 export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
   const { config, request = fetch, readKey = readEnvValue, now = Date.now } = deps;
   const warn = deps.warn ?? ((message, details) => console.warn('[workstreams] ' + message, details));
@@ -68,12 +74,12 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
   /** Until when a source that failed with nothing cached is left alone, as its tracker asked. */
   let coolUntil = 0;
   let pending: Promise<SourceSnapshot> | undefined;
-  /** The last good read of each tracker, and the account it was read with. */
-  const previous = new Map<Tracker, { rows: SourceWorkstream[]; at: number; account: string }>();
+  /** The last good read of each source, and the account it was read with. */
+  const previous = new Map<WorkstreamSource, SourceRead & { at: number; account: string }>();
   let previousPrs: GitHubPr[] = [];
 
   /**
-   * Which key each tracker reads with now, and a name for that account that holds no secret: the
+   * Which key each source reads with now, and a name for that account that holds no secret: the
    * linked account's generation, which every connect and Disconnect moves on, and a hash of the key.
    */
   function chooseKeys() {
@@ -102,7 +108,8 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     }
     const linearFileKey = enabled('linear') ? readTrackerFileKey(config, 'linear', readKey) : null;
     const linear = enabled('linear') && (linearFileKey || linked?.linear?.authorization || null);
-    const accounts = new Map<Tracker, string>();
+    const github = linked?.github ?? null;
+    const accounts = new Map<WorkstreamSource, string>();
     const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
     // A linked account is its generation, so a refreshed sign-in token is still the same account.
     const linkedId = (generation: number | undefined, key: unknown) =>
@@ -116,26 +123,29 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     if (linear) {
       accounts.set('linear', linearFileKey ? 'file:' + hash(linear) : linkedId(linked?.linear?.generation, linear));
     }
+    // Its rows go where the person sends the account's items, so another choice there reads as another account.
+    if (github) accounts.set('github', linkedId(github.generation, null) + ':' + hash(github.route));
     // What each read pins its requests to: the file's key, or the linked key's generation.
     const pins = new Map<Tracker, { fromFile: boolean; key: string | null; generation?: number }>();
     if (plane) pins.set('plane', planeFileKey ? { fromFile: true, key: planeFileKey } : { fromFile: false, key: null, generation: linked?.plane?.generation });
     if (linear) pins.set('linear', linearFileKey ? { fromFile: true, key: linearFileKey } : { fromFile: false, key: null, generation: linked?.linear?.generation });
-    return { plane, linear, accounts, pins };
+    return { plane, linear, github, accounts, pins };
   }
 
   async function refresh(): Promise<{ result: SourceSnapshot; cold: boolean; retryMs: number; stale: boolean }> {
-    const sources = new Map<Tracker, () => Promise<SourceWorkstream[]>>();
-    const { plane, linear, accounts, pins } = chooseKeys();
+    const sources = new Map<WorkstreamSource, () => Promise<SourceRead>>();
+    const { plane, linear, github: account, accounts, pins } = chooseKeys();
     // Every request of a read, retries included, goes out only while the account it started with is
     // still the one connected; a Disconnect or a new account stops the read at its next request.
     const pinned = (tracker: Tracker) => trackerAccessGuard(config, tracker as 'linear' | 'plane', pins.get(tracker)!, readKey, request).fetch;
     if (plane) {
       const read = plane;
-      sources.set('plane', () => readPlane(read.config, read.key, pinned('plane'), deps.plane));
+      sources.set('plane', async () => ({ rows: await readPlane(read.config, read.key, pinned('plane'), deps.plane) }));
     }
-    if (linear) sources.set('linear', () => readLinear(config, linear, pinned('linear')));
+    if (linear) sources.set('linear', async () => ({ rows: await readLinear(config, linear, pinned('linear')) }));
+    if (account) sources.set('github', async () => ({ rows: [], prs: await readWaiting(account.ask, config) }));
     const configured = [...sources.keys()];
-    // Rows read with another account, or a tracker no longer read, are never shown again.
+    // Rows read with another account, or a source no longer read, are never shown again.
     for (const [tracker, cached] of previous) {
       if (!sources.has(tracker) || cached.account !== accounts.get(tracker)) previous.delete(tracker);
     }
@@ -157,12 +167,13 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       return { result: { configured, workstreams: [], syncedAt: null, unavailable: [] }, cold: false, retryMs: CACHE_MS, stale: true };
     }
     const workstreams: SourceWorkstream[] = [];
+    const waiting: GitHubPr[] = [];
     const times: number[] = [];
     let cold = false;
     let asked = 0;
     results.forEach((result, index) => {
       const tracker = configured[index];
-      if (result.status === 'fulfilled') previous.set(tracker, { rows: result.value, at: now(), account: accounts.get(tracker)! });
+      if (result.status === 'fulfilled') previous.set(tracker, { ...result.value, at: now(), account: accounts.get(tracker)! });
       else {
         unavailable.push(tracker);
         // The other sources still show. One with nothing cached shows nothing, so it is asked again soon.
@@ -174,11 +185,15 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       if (cached) {
         times.push(cached.at);
         workstreams.push(...structuredClone(cached.rows));
+        waiting.push(...cached.prs ?? []);
       }
     });
-    if (github.partial) unavailable.push('github');
+    if (github.partial && !unavailable.includes('github')) unavailable.push('github');
     previousPrs = github.prs;
-    attachReviews(workstreams, github.prs, config, deps.workspaceForRepo);
+    // One that the account names too is listed once, as one that waits on the person.
+    const prs = new Map([...github.prs, ...waiting].map(pr => [pr.url, pr]));
+    attachReviews(workstreams, [...prs.values()], config, deps.workspaceForRepo,
+      repository => account ? deps.workspaceForAccount?.(repository, account.route) : undefined);
     workstreams.sort((a, b) => a.workspaceLabel.localeCompare(b.workspaceLabel) || a.title.localeCompare(b.title));
     return {
       result: {

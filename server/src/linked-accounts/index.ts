@@ -4,10 +4,10 @@ import type { ConnectorRouteDeps } from '../connectors/routes.js';
 import type { LinkedTrackerAccess } from '../collectors/trackers.js';
 import type { CommsItem, RuntimeConfig } from '../types.js';
 import { connectorCredentialSource } from './credentials.js';
-import { collectLinkedAccounts, refusedSummary, type LinkedCollectOptions, type LinkedFeedResult } from './feed.js';
+import { collectLinkedAccounts, fetchLinkedHttp, refusedSummary, runGhApi, type LinkedCollectOptions, type LinkedFeedResult } from './feed.js';
 import { messageReaders } from './messages.js';
-import { CODE_HOST_READERS, linearAuthorization } from './readers.js';
-import type { GhApi, LinkedCredentialSource, LinkedHttp, LinkedReader } from './types.js';
+import { CODE_HOST_READERS, githubHeaders, linearAuthorization } from './readers.js';
+import type { GhApi, LinkedCredentialSource, LinkedGitHub, LinkedHttp, LinkedReader } from './types.js';
 
 export * from './types.js';
 export * from './cards.js';
@@ -22,8 +22,8 @@ export interface LinkedAccountsProvider {
   connectorIds(): readonly string[];
   /** Renew expired grants before the readers take their credential snapshots. */
   refreshExpired(only?: string): Promise<void>;
-  /** Linear and Plane keys from linked accounts, for the tracker collectors. */
-  trackerAccess(): { linear: LinkedTrackerAccess | null; plane: LinkedTrackerAccess | null };
+  /** Linear and Plane keys from linked accounts, for the tracker collectors, and the GitHub account, for Workstreams. */
+  trackerAccess(): { linear: LinkedTrackerAccess | null; plane: LinkedTrackerAccess | null; github: LinkedGitHub | null };
   /** Reads the linked accounts, or one of them, and returns its cards, health and sign-in alerts. */
   collect(config: Pick<RuntimeConfig, 'workspaces'>, opts?: Pick<LinkedCollectOptions, 'only' | 'signal' | 'onRead'>): Promise<LinkedFeedResult>;
   /**
@@ -58,6 +58,7 @@ export function createLinkedAccountsProvider(
     ...messageReaders(id => runtime.connectorStore.getGeneration(id), opts.openMessages),
     ...opts.readers,
   };
+  const { http = fetchLinkedHttp, ghApi = runGhApi } = opts;
   const attempted = new Map<string, string>();
   return {
     connectorIds: () => CONNECTOR_CATALOG.map((entry) => entry.id),
@@ -89,6 +90,7 @@ export function createLinkedAccountsProvider(
       const all = credentials.list();
       const linear = all.find((c) => c.connectorId === 'linear');
       const plane = all.find((c) => c.connectorId === 'plane');
+      const github = all.find((c) => c.connectorId === 'github');
       const linearAuth = linearAuthorization(linear);
       return {
         linear: linearAuth ? { authorization: linearAuth, generation: linear?.generation } : null,
@@ -100,6 +102,15 @@ export function createLinkedAccountsProvider(
                 : { 'X-API-Key': plane.token }) as Record<string, string>,
               baseUrl: plane.settings.baseUrl,
               workspace: plane.settings.workspace,
+            }
+          : null,
+        github: github
+          ? {
+              generation: github.generation,
+              route: runtime.connectorStore.getWorkspaceRoute('github'),
+              ask: (query) => github.via === 'gh_cli'
+                ? ghApi('graphql', undefined, query)
+                : http({ url: 'https://api.github.com/graphql', method: 'POST', headers: githubHeaders(github), body: JSON.stringify({ query }) }),
             }
           : null,
       };
@@ -144,8 +155,8 @@ export function createLinkedAccountsProvider(
         },
         generation: (id) => runtime.connectorStore.getGeneration(id),
         route: (id) => runtime.connectorStore.getWorkspaceRoute(id),
-        http: opts.http,
-        ghApi: opts.ghApi,
+        http,
+        ghApi,
       }, undefined, { only, signal, onRead, limitMs: opts.limitMs });
     },
   };

@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { commandPath } from '../adapters/files.js';
+import type { LinkedGitHub } from '../linked-accounts/types.js';
 import type { ReviewPill, TrackerPullRequest } from '../types.js';
-import { mapLimited, streamFor, type SourceWorkstream, type TrackerConfig, type TrackerWorkspace } from './sources.js';
+import { mapLimited, streamFor, TrackerReadError, type SourceWorkstream, type TrackerConfig, type TrackerWorkspace } from './sources.js';
 
 interface Reviewer { login?: string; name?: string | null; teamName?: string; slug?: string }
 interface Review { author?: Reviewer | null; state: string }
@@ -10,6 +11,8 @@ interface Check { status?: string; state?: string; conclusion?: string }
 export interface GitHubPr {
   repository: string;
   viewerLogin?: string;
+  /** From the connected account, and what it waits for from the person: a review, or a step on their own pull request. */
+  waitsFor?: 'review' | 'step';
   number: number;
   title: string;
   url: string;
@@ -87,12 +90,13 @@ export function describePr(pr: GitHubPr, config: ReviewConfig): TrackerPullReque
       const label = r.name?.trim();
       return Boolean(label && (names.has(normalize(label)) || GENERIC_OPERATOR.test(label)));
     };
-    if (requested.some(isMe)) add('review_by_you', 'Review by you');
+    if (pr.waitsFor === 'review' || requested.some(isMe)) add('review_by_you', 'Review by you');
     const others = requested.filter(r => !isMe(r)).map(r => r.name?.trim() || r.teamName || r.login || r.slug);
     if (others.length) add('blocked_on_reviewer', 'Code review blocked on ' + [...new Set(others)].join(', '));
     if (!requested.length && decision === 'REVIEW_REQUIRED') add('review_required', 'Review required');
     if (changes) add('changes_requested', 'Changes requested');
     if (failing) add('checks_failing', 'Checks failing');
+    if (pr.mergeStateStatus === 'DIRTY') add('conflicts', 'Merge conflict');
     if (!pills.length && decision !== 'REVIEW_REQUIRED' && pr.mergeStateStatus === 'CLEAN' && passing) {
       add('ready_to_merge', 'Ready to merge');
     } else if (approved && !requested.length) {
@@ -110,37 +114,57 @@ const gh: Gh = async args => (await execute('gh', args, {
   timeout: 30_000, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, PATH: commandPath(), GH_PROMPT_DISABLED: '1' },
 })).stdout;
 
+const pullFields = `
+  fragment pull on PullRequest {
+    title url number headRefName body isDraft reviewDecision mergeStateStatus
+    reviewRequests(first: 100) {
+      nodes {
+        requestedReviewer {
+          ... on User { login name }
+          ... on Team { teamName: name slug }
+          ... on EnterpriseTeam { teamName: name slug }
+          ... on Mannequin { login name }
+          ... on Bot { login }
+        }
+      }
+    }
+    reviews: latestOpinionatedReviews(first: 100) { nodes { author { login ... on User { name } } state } }
+    commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+  }`;
 const pullRequestsQuery = `
   query($owner: String!, $repo: String!, $endCursor: String) {
     viewer { login }
     repository(owner: $owner, name: $repo) {
       pullRequests(first: 50, states: [OPEN], after: $endCursor) {
         pageInfo { hasNextPage endCursor }
-        nodes {
-          title url number headRefName body isDraft reviewDecision mergeStateStatus
-          reviewRequests(first: 100) {
-            nodes {
-              requestedReviewer {
-                ... on User { login name }
-                ... on Team { teamName: name slug }
-                ... on EnterpriseTeam { teamName: name slug }
-                ... on Mannequin { login name }
-                ... on Bot { login }
-              }
-            }
-          }
-          reviews: latestOpinionatedReviews(first: 100) { nodes { author { login ... on User { name } } state } }
-          commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
-        }
+        nodes { ...pull }
       }
     }
-  }`;
+  }` + pullFields;
+/** The 50 that changed last. */
+const searchFor = (who: string) =>
+  `search(type: ISSUE, first: 50, query: "is:pr is:open archived:false ${who}:@me sort:updated-desc") {
+      nodes { ... on PullRequest { repository { nameWithOwner } ...pull } }
+    }`;
+const waitingQuery = `
+  query {
+    viewer { login }
+    asked: ${searchFor('review-requested')}
+    own: ${searchFor('author')}
+  }` + pullFields;
 
 interface PrNode extends Omit<GitHubPr, 'repository' | 'reviewRequests' | 'reviews'> {
-  reviewRequests: { nodes: { requestedReviewer: Reviewer | null }[] };
-  reviews: { nodes: Review[] };
+  reviewRequests: { nodes: { requestedReviewer: Reviewer | null }[] } | null;
+  reviews: { nodes: Review[] } | null;
   commits: { nodes: { commit: { statusCheckRollup?: Check | null } }[] };
 }
+
+const fromNode = ({ reviewRequests, reviews, commits, ...pr }: PrNode, repository: string, viewerLogin?: string): GitHubPr => ({
+  ...pr, repository, viewerLogin,
+  reviewRequests: reviewRequests?.nodes.flatMap(n => n.requestedReviewer ?? []),
+  reviews: reviews?.nodes,
+  statusCheckRollup: commits.nodes.flatMap(n => n.commit.statusCheckRollup ?? []),
+});
 
 interface PrPage {
   data?: {
@@ -171,13 +195,31 @@ async function fetchRepo(repository: string, run: Gh) {
     if (info.hasNextPage && (index === pages.length - 1 || typeof info.endCursor !== 'string' || !info.endCursor)) {
       throw new Error('GitHub pagination stopped early');
     }
-    return connection.nodes.map(({ reviewRequests, reviews, commits, ...pr }) => ({
-      ...pr, repository, viewerLogin: page.data?.viewer?.login,
-      reviewRequests: reviewRequests.nodes.flatMap(n => n.requestedReviewer ?? []),
-      reviews: reviews.nodes,
-      statusCheckRollup: commits.nodes.flatMap(n => n.commit.statusCheckRollup ?? []),
-    }));
+    return connection.nodes.map(node => fromNode(node, repository, page.data?.viewer?.login));
   });
+}
+
+type FoundNode = PrNode & { repository: { nameWithOwner: string } };
+interface WaitingAnswer {
+  data?: { viewer?: { login: string }; asked?: { nodes?: (FoundNode | null)[] }; own?: { nodes?: (FoundNode | null)[] } } | null;
+}
+/** What makes a pull request of the person's own their turn. One that only waits for someone else has none of these. */
+const YOUR_TURN: ReviewPill['kind'][] = ['changes_requested', 'checks_failing', 'conflicts', 'approved', 'ready_to_merge'];
+
+/** The open pull requests that wait on the person whose GitHub account is connected. */
+export async function readWaiting(ask: LinkedGitHub['ask'], config: ReviewConfig): Promise<GitHubPr[]> {
+  const answer = await ask(waitingQuery);
+  // The account is the GitHub CLI's, and this computer has none any more.
+  if (!answer) return [];
+  const { viewer, asked, own } = (answer.body as WaitingAnswer | null)?.data ?? {};
+  if (!asked?.nodes || !own?.nodes) throw new TrackerReadError('GitHub could not be read', 'github_unread', answer.status);
+  // GitHub leaves a gap for each pull request that the account may not see, and sends the others.
+  const pulls = (nodes: (FoundNode | null)[], waitsFor: GitHubPr['waitsFor']): GitHubPr[] =>
+    nodes.flatMap(node => node?.repository ? { ...fromNode(node, node.repository.nameWithOwner, viewer?.login), waitsFor } : []);
+  return [
+    ...pulls(asked.nodes, 'review'),
+    ...pulls(own.nodes, 'step').filter(pr => describePr(pr, config).pills.some(({ kind }) => YOUR_TURN.includes(kind))),
+  ];
 }
 
 const repoName = /^[\w.-]+\/[\w.-]+$/;
@@ -233,6 +275,8 @@ function matchingStreams(streams: SourceWorkstream[], repository: string) {
 export function attachReviews(
   streams: SourceWorkstream[], prs: GitHubPr[], config: TrackerConfig,
   workspaceForRepo?: (repo: string) => string | null | undefined,
+  /** Where the connected account's items go when nothing else places their repository. */
+  workspaceForAccount?: (repo: string) => string | undefined,
 ) {
   const issues = new Map<string, { stream: SourceWorkstream; issue: SourceWorkstream['issues'][number] }[]>();
   for (const stream of streams) {
@@ -243,7 +287,7 @@ export function attachReviews(
       issues.set(key, bucket);
     }
   }
-  const unmatched: { pr: TrackerPullRequest; owner?: TrackerWorkspace }[] = [];
+  const unmatched: { pr: TrackerPullRequest; owner?: TrackerWorkspace; waits: boolean }[] = [];
   const linked = new Map<string, Set<SourceWorkstream>>();
   for (const raw of prs) {
     const pr = describePr(raw, config);
@@ -266,30 +310,34 @@ export function attachReviews(
         linked.set(pr.repository, peers);
       }
     }
-    if (!matched) unmatched.push({ pr, owner });
+    if (!matched) unmatched.push({ pr, owner, waits: Boolean(raw.waitsFor) });
   }
 
-  // Prefer a repository's actual issue links. Keep ambiguous PRs together at workspace level.
-  const byWorkspace = new Map<string, SourceWorkstream>();
-  for (const { pr, owner } of unmatched) {
+  // Prefer a repository's actual issue links. Keep ambiguous PRs together at workspace level, except
+  // those that wait on the person: their repository is a row of its own.
+  const groups = new Map<string, SourceWorkstream>();
+  for (const { pr, owner, waits } of unmatched) {
     const peers = [...(linked.get(pr.repository) ?? [])];
     const candidates = peers.length ? peers : matchingStreams(streams, pr.repository);
     const ids = new Set(candidates.map(s => s.workspaceId));
     const inferred = ids.size === 1 ? candidates[0].workspaceId : undefined;
     const trackerOwners = config.workspaces.filter(w => w.trackerSources?.length);
-    const fallback = trackerOwners.length === 1 ? trackerOwners[0].id : workspaceForRepo?.(pr.repository) ?? undefined;
+    const fallback = waits ? workspaceForAccount?.(pr.repository)
+      : trackerOwners.length === 1 ? trackerOwners[0].id : workspaceForRepo?.(pr.repository) ?? undefined;
     // No first-listed workspace takes a PR nothing places, since that context may not own the repository.
     const ws = owner ?? config.workspaces.find(w => w.id === (inferred ?? fallback));
     if (!ws) continue;
-    const scoped = (candidates.length ? candidates : streams).filter(s => s.workspaceId === ws.id);
+    const scoped = (candidates.length || waits ? candidates : streams).filter(s => s.workspaceId === ws.id);
     if (scoped.length === 1) {
       scoped[0].unmatchedPrs.push(pr);
     } else {
       const source = ws.trackerSources?.length === 1 ? ws.trackerSources[0] : 'github';
-      const group = byWorkspace.get(ws.id) ?? streamFor(ws, source, 'repositories', 'Repository reviews');
+      const row = waits ? streamFor(ws, 'github', 'repository:' + normalize(pr.repository), pr.repository)
+        : streamFor(ws, source, 'repositories', 'Repository reviews');
+      const group = groups.get(row.id) ?? row;
       group.unmatchedPrs.push(pr);
-      byWorkspace.set(ws.id, group);
+      groups.set(row.id, group);
     }
   }
-  streams.push(...byWorkspace.values());
+  streams.push(...groups.values());
 }

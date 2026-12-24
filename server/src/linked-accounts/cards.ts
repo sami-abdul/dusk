@@ -27,7 +27,7 @@ export function connectorName(connectorId: string): string {
 export function linkedItemWorkspace(
   config: Pick<RuntimeConfig, 'workspaces'>,
   route: WorkspaceRoute,
-  item: LinkedItem
+  item: Pick<LinkedItem, 'title' | 'where'>
 ): string {
   const text = [item.title, item.where].filter(Boolean).join(' ');
   const guess = classifyWorkspace(config, text);

@@ -1,5 +1,5 @@
 import type { ContextVisibilityEntry } from '@/lib/types';
-import type { ReviewPill, Tracker, TrackerPullRequest, TrackerWorkstream } from '@/lib/workstreams-api';
+import type { ReviewPill, TrackerPullRequest, TrackerWorkstream, WorkstreamSource } from '@/lib/workstreams-api';
 
 export type Focus = 'active' | 'mine' | 'blocked' | 'all';
 export interface WorkstreamFilters {
@@ -8,7 +8,7 @@ export interface WorkstreamFilters {
   /** Every configured context, hidden ones too. */
   contexts?: readonly ContextVisibilityEntry[];
   query: string;
-  tracker: Tracker | 'all';
+  tracker: WorkstreamSource | 'all';
   focus: Focus;
 }
 
@@ -50,7 +50,7 @@ export function filterWorkstreams(rows: TrackerWorkstream[], filters: Workstream
 
 const order: ReviewPill['kind'][] = [
   'review_by_you', 'blocked_on_reviewer', 'review_required', 'changes_requested',
-  'checks_failing', 'ready_to_merge', 'approved', 'draft', 'open',
+  'checks_failing', 'conflicts', 'ready_to_merge', 'approved', 'draft', 'open',
 ];
 
 export function summarize(row: TrackerWorkstream) {
