@@ -174,7 +174,7 @@ describe('consent names the plan and the T3 profile on screen', () => {
       const card = store.getCardById('auto-health:pick-tidying-plan')!;
       const text = JSON.stringify(card);
       expect(text).toContain(`Open Settings, then ${SETTINGS_AUTOMATION_TAB},`);
-      expect(text).not.toContain('then General');
+      expect(text).not.toContain('Automation & Rules');
     } finally {
       await server.close();
     }
