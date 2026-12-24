@@ -122,8 +122,8 @@ export const message = z.object({
   const text = hide(said.text);
   return text === said.text ? said : { ...said, text, words: wordsOf(said.text) };
 });
-// Who started a thread and where it hangs. The local reader uses the same fields to keep agent-made
-// threads out of the inbox, so a paired machine must not drop them at the wire.
+// Who opened a thread and where it hangs. The local reader goes by the same fields to tell the person's threads
+// from an agent's, so a paired machine must not drop them at the wire.
 export const lineage = z.object({
   parentThreadId: z.string().nullish(), rootThreadId: z.string().nullish(),
   relationshipToParent: z.string().nullish(),
@@ -136,8 +136,8 @@ const pulls = z.array(z.unknown()).transform((all) => all.flatMap((one) => pull.
 export const shellThread = z.object({
   id: threadId, title: spoken.transform(shortTitle), updatedAt: z.string(), status: z.string(),
   providerInstanceId: z.string(), modelSelection: z.object({ model: z.string(), options: z.unknown() }),
-  createdBy: z.string().nullish(), parentThreadId: z.string().nullish(), lineage,
-  delegatedFrom: z.unknown().optional(),
+  createdBy: z.string().nullish(), creationSource: z.string().nullish(), parentThreadId: z.string().nullish(), lineage,
+  delegatedFrom: z.unknown().optional(), handoff: z.object({ state: z.string() }).nullish().catch(undefined),
   activeRunId: threadId.nullish(), latestRunId: z.string().max(512).nullish(),
   latestRunStartedAt: z.string().nullish(), latestRunCompletedAt: z.string().nullish(),
   latestVisibleMessage: message.nullish(), pendingRuntimeRequest: pending.nullish(),
@@ -146,7 +146,11 @@ export const shellThread = z.object({
   archivedAt: z.string().nullish(), settledAt: z.string().nullish(), deletedAt: z.string().nullish(),
   snoozedUntil: z.string().nullish(), pullRequests: pulls.optional().catch(undefined),
 });
-export type ShellThread = z.infer<typeof shellThread>;
+/**
+ * A row of T3's list, with what it does not say itself: whether T3's own command opened the thread, once T3 said so, and
+ * whether the thread is an agent's. The inbox holds one of those only while T3 waits for a person in it.
+ */
+export type ShellThread = z.infer<typeof shellThread> & { byCommand?: boolean; isAgents?: boolean };
 export type Message = z.infer<typeof message>;
 /** Whether a message has these very words, also in what is hidden here. */
 export const says = ({ text, words }: Message, said: string) => (words ? words === wordsOf(said) : text === said);
@@ -269,11 +273,15 @@ export const run = z.object({
   queueHeld: z.boolean().nullish(),
 });
 export type Run = z.infer<typeof run>;
+/** The step of a message, with whoever sent one that no person wrote: a thread, one of another machine, or a scheduled task. */
+export const messageStep = z.object({
+  item: z.object({ senderThreadId: z.unknown(), linkedSender: z.unknown(), scheduledTaskId: z.unknown() }).nullable(),
+});
 export const projection = z.object({
-  // The origin fields come along so a reply can check, on a fresh read, that a person started the thread.
+  // The origin fields come along so a reply can check, on a fresh read, that no agent works in the thread for another.
   thread: shellThread.pick({
     id: true, title: true, archivedAt: true, settledAt: true, deletedAt: true,
-    createdBy: true, parentThreadId: true, lineage: true, delegatedFrom: true,
+    createdBy: true, parentThreadId: true, lineage: true, delegatedFrom: true, handoff: true,
   }).optional(),
   messages: z.array(message).default([]), runtimeRequests: z.array(runtimeRequest).default([]),
   runs: z.array(run).default([]),

@@ -94,10 +94,14 @@ const OWN_CODE_REFUSED = 'That pairing code is wrong, already used or too old, o
 
 /** The machine sleeps, or its network is away. An answer to it goes out once it is back. */
 const unreachable = (name: string) => new HostError(`${name} cannot be reached right now.`, 503);
-/** Sends an answer to a machine. An error says in plain words why nothing went out, but for an `UnknownOutcome`. */
-async function sending<Sent>(machine: string, send: () => Promise<Sent>): Promise<Sent> {
+/**
+ * Sends an answer to a machine, whose connection is not renewed before T3's word on it is here. An error says in plain
+ * words why nothing went out, but for an `UnknownOutcome`.
+ */
+async function sending<Sent>(adapter: T3HostAdapter, send: () => Promise<Sent>): Promise<Sent> {
+  const machine = adapter.host.name;
   try {
-    return await send();
+    return await adapter.whole(send());
   } catch (error) {
     if (error instanceof UnknownOutcome) throw error;
     if (!(error instanceof HostError)) throw new HostError(`Could not send to ${machine}.`, 502);
@@ -165,7 +169,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   sync.environmentThreadGroup = (key) => aggregate.groupOfThread(key);
   const planChecks = new PlanChecks(deps.store, config);
   sync.environmentPlans = (subscriptions) => planChecks.read(aggregate.plans(), subscriptions);
-  sync.environmentCheckPlan = async (machine, plan) => get({ id: machine }).refreshPlan(plan);
+  sync.environmentCheckPlan = async (machine, plan) => {
+    const adapter = get({ id: machine });
+    return adapter.whole(adapter.refreshPlan(plan));
+  };
   /** The checks that a start or a finished setup asked for. While one runs, a T3 that is not there may still turn up. */
   let searching = 0;
   /** Whether T3's app is on this computer, as of the server's last check. Every state of the inbox says it, and reads no file for that. */
@@ -987,6 +994,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       if (origin) hereAt = { origin, at: Date.now() };
       else if (!away || Date.now() - (hereAt?.at ?? 0) >= AWAY_MS) hereAt = undefined;
       if (hereAt?.origin !== before) sync.announce();
+      // Another machine whose connection is in its last days gets the next one. This device's own was renewed above.
+      if (!force) {
+        for (const adapter of [...hosts.values()]) await connector.renew(adapter);
+      }
     } finally {
       if (force) {
         searching--;
@@ -1227,7 +1238,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const name = adapter?.host.name ?? environmentName;
       const closedBy = aggregate.closedBy(source, messageId, bare);
       if (!adapter) throw unreachable(name);
-      const sent = await sending(name, () => adapter.dispatch({ environmentId, threadId, text, requestId: commandId, confirmed: true }, messageId, (live) => {
+      const sent = await sending(adapter, () => adapter.dispatch({ environmentId, threadId, text, requestId: commandId, confirmed: true }, messageId, (live) => {
         const closed = closedBy(live);
         if (!closed) return aggregate.sentAlready(source, messageId, live, alike);
         // What keeps the answer back is news for the card too, which the person looks at next.
@@ -1255,7 +1266,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       if (!project && adapter.status !== 'online') throw unreachable(name);
       if (!project) throw new HostError(`${name} no longer has that project. Pick another one.`, 404);
       try {
-        return { machine: name, project: project.title, threadId: await adapter.startThread(asked, ids, project, offers) };
+        return { machine: name, project: project.title, threadId: await adapter.whole(adapter.startThread(asked, ids, project, offers)) };
       } catch (error) {
         throw error instanceof HostError && !(error instanceof UnknownOutcome) && error.status === 503 ? unreachable(name) : error;
       }
@@ -1272,7 +1283,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const adapter = hosts.get(environmentId);
       const machine = adapter?.host.name ?? source?.environmentName ?? 'This device';
       if (!adapter) throw unreachable(machine);
-      return sending(machine, () => answerQuestion({ adapter, machine, threadId, cardThreadId: card.threadId!, question, tried: deps.store.answers,
+      return sending(adapter, () => answerQuestion({ adapter, machine, threadId, cardThreadId: card.threadId!, question, tried: deps.store.answers,
         byReader: Boolean(card.metadata.t3RuntimeRequest), news: (event) => publish(environmentId, event) }, chosen));
     },
     /**
@@ -1285,7 +1296,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const adapter = hosts.get(environmentId);
       const machine = adapter?.host.name ?? source?.environmentName ?? 'This device';
       if (!adapter) throw unreachable(machine);
-      await sending(machine, () => answerSignIn({ adapter, machine, threadId, id, mark, news: (event) => publish(environmentId, event) }, answer));
+      await sending(adapter, () => answerSignIn({ adapter, machine, threadId, id, mark, news: (event) => publish(environmentId, event) }, answer));
     },
     /** An answer to the ask of a card is through, so its thread waits on it no longer. `note` says how the ask ended, when "answered" does not. */
     answered: (source: Pick<LinkedSource, 'environmentId' | 'threadId' | 'askId'>, note?: string) => aggregate.answered(shownAsk(source), note),
