@@ -93,6 +93,7 @@ import { applyStartingWorkspaces, fallbackWorkspaceId, STARTING_WORKSPACES_KEY, 
 import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
 import { registerFoundWorkstreamsRoutes } from './workstreams/found/routes.js';
 import { FoundWorkstreams } from './workstreams/found/service.js';
+import { workSource } from './workstreams/found/source.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from './db.js';
 import { readableText } from './long-texts.js';
@@ -2252,8 +2253,11 @@ export async function createApp(opts?: {
     store, config,
     machines: () => environments.threadLists(),
     tools: trackerWorkstreams,
+    source: workSource({ config, store, contexts, tools: trackerWorkstreams, machines: environments }),
+    settled: (ms) => environments.settled(ms),
     announce: (event) => pages.send('workstreams_found', event),
     visibilityChanged: () => sync.emitSnapshot(),
+    warn: (err) => app.log.warn({ err }, 'The workstreams could not be sorted'),
   });
   registerFoundWorkstreamsRoutes(app, foundWorkstreams);
   sync.subscribe(() => foundWorkstreams.noticed());
@@ -5483,6 +5487,7 @@ export async function createApp(opts?: {
     pruneExpiredUploads(uploadsDir, UPLOAD_RETENTION_DAYS);
     lastUploadPruneMs = Date.now();
     sync.syncInBackground('at start');
+    foundWorkstreams.start();
     syncInterval = setInterval(() => {
       if (Date.now() - lastUploadPruneMs >= 3600_000) {
         pruneExpiredUploads(uploadsDir, UPLOAD_RETENTION_DAYS);
