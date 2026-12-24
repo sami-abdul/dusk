@@ -157,6 +157,8 @@ interface TaskContext {
   signal: AbortSignal;
   /** Why no model call may go out now, or null. Checked before each batch and right before it starts. */
   permit: SendCheck;
+  /** A person pressed for this run. */
+  byHand: boolean;
   comms?: AboutDeps;
   /**
    * Which rows a plan may read now: those of a workspace in the person's settings that stand in no group they hid.
@@ -757,7 +759,7 @@ export class AutomationService {
           closed: outcome.closed,
           store: this.store, config: this.config, settings, signal: controller.signal,
           planName: this.planNames.get(settings.provider) ?? settings.provider,
-          permit: () => this.permit(basis, controller.signal), comms: this.comms,
+          permit: () => this.permit(basis, controller.signal), byHand: trigger !== 'scheduled', comms: this.comms,
           mayRead: () => {
             const hidden = this.comms?.hiddenGroups() ?? new Set<string>();
             return (row) => this.config.workspaces.some(({ id }) => id === row.workspace) && !isHidden(row, hidden);
@@ -1119,10 +1121,10 @@ async function reconcileComms({ store, config, settings, signal, permit, mayRead
 }
 
 /** Writes nothing without a plan. The panel then shows what is found without one. */
-async function summarizeComms({ config, settings, planName, signal, permit, mayRead, comms }: TaskContext): Promise<TaskResult> {
+async function summarizeComms({ config, settings, planName, signal, permit, byHand, mayRead, comms }: TaskContext): Promise<TaskResult> {
   if (!comms) return { summary: '' };
   return summarizeWhoWaits(comms, {
-    name: planName, permit, mayRead: (person) => mayRead()(person), signal,
+    name: planName, id: `${settings.provider} ${settings.model}`, permit, byHand, mayRead: (person) => mayRead()(person), signal,
     ask: (question, schema, validator, allow) => runStructuredLlm(config, settings, question, schema, validator, signal, allow),
   });
 }
