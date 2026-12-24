@@ -48,7 +48,7 @@ Of a kind that has many entries the panel SHALL show the first few and a way to 
 ### Requirement: Answer Where The Work Stands
 Every open question of the threads of a workstream SHALL be answered in its panel, as the same card as in Needs you: with the whole message, its choices, the conversation, the field, what can be sent with it, and the same actions, keys, words and Undo. Whatever that card learns to do SHALL be there too. The panel SHALL give the name of the card and its actions one line.
 
-With several questions a short list SHALL stand above the open one, in the order of Needs you, and say of each what is asked and since when. Where a thread has asked more than once, the older questions SHALL follow the newest. The list SHALL take no more than about a third of the panel and scroll inside. In a low window it SHALL show the open one with those before and after it. The card SHALL say which of them it is. After an answer, Done, Snooze or Hide the next one SHALL open by itself, or the one above when that was the last.
+With several questions a short list SHALL stand above the open one, in the order of Needs you, and say of each what is asked and since when, or how its answer stands while T3 does not have it yet. Where a thread has asked more than once, the older questions SHALL follow the newest. The list SHALL take no more than about a third of the panel and scroll inside. In a low window it SHALL show the open one with those before and after it, and where there is room for the card alone, as on a phone that lies on its side, it SHALL give way. The card SHALL say which of them it is. After an answer, Done, Snooze or Hide the next one SHALL open by itself, or the one above when that was the last.
 
 A question SHALL open with what is asked and its buttons in sight. As much of the message above them SHALL show as there is room for, and the conversation is one scroll up. Where the question itself is higher than the room, its first line SHALL be in sight.
 
@@ -65,6 +65,10 @@ What is dealt with here SHALL be gone from the panel, from Needs you, from the r
 #### Scenario: A look at other work
 - **WHEN** the person typed half an answer, chose another workstream, and comes back
 - **THEN** the same question is open with what they typed, and Needs you has the same words in its field
+
+#### Scenario: The answer waits
+- **WHEN** the person answers one of three questions while T3 does not answer, and opens the next one
+- **THEN** the line of the first one says that its answer waits, and the question closes once T3 has it
 
 #### Scenario: A group
 - **WHEN** the person presses the name of a group with six questions in two of its workstreams

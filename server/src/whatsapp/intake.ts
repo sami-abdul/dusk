@@ -8,6 +8,7 @@ import {
   namelessLabel, type WhatsAppConversation, type WhatsAppMacAdapter, type WhatsAppReadFailure,
 } from '../adapters/whatsapp-mac.js';
 import { classifyCommsAttention, messagesForAttention } from '../collectors/comms.js';
+import { namesOf } from '../comms/own-messages.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
 import { readableText } from '../long-texts.js';
@@ -297,7 +298,7 @@ export class WhatsAppIntake {
         isOperatorLast: attentionLast.isOperator,
         messages: forAttention,
       },
-      operatorNames: this.config.operatorNames,
+      operatorNames: namesOf(this.config),
       teamMemberNames: this.config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames ?? [],
     });
     const inbound = commsMessages.findLast((message) => !message.isOperator);

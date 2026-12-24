@@ -1,4 +1,4 @@
-import { readDraftCheckAnswer, type CommsAbout, type CommsItemResponse, type DraftLaterActivity } from '@dusk/shared';
+import { readDraftCheckAnswer, type CommsAbout, type CommsItemResponse, type DraftLaterActivity, type MyNameResponse } from '@dusk/shared';
 import { apiFetch } from './api';
 
 /** What came of asking T3 about a draft before its text leaves the page. */
@@ -18,6 +18,10 @@ export const commsApi = {
   /** What is known about a person: the right column. */
   about: (personId: string, signal?: AbortSignal) =>
     apiFetch<CommsAbout>(`/api/comms/people/${segment(personId)}/about`, { signal }),
+
+  /** Says whether a name in Comms is the operator's, for every conversation. Null takes back what they said. */
+  sayWhose: (name: string, mine: boolean | null) =>
+    apiFetch<MyNameResponse>('/api/comms/my-names', { method: 'PUT', body: JSON.stringify({ name, mine }) }),
 
   /** Whether something came after a draft in its thread. It changes nothing. */
   async laterActivity(id: string, signal?: AbortSignal): Promise<LaterCheck> {
