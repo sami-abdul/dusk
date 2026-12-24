@@ -2,8 +2,8 @@
 import path from 'node:path';
 import { openBrowser, sleep } from '../../lib/synthetic-app.mjs';
 
-/** The field for an answer: the composer, or the plain one that a card of a linked machine may have. */
-const FIELD = '[data-prompt-composer] textarea, article label textarea';
+/** The field for an answer: the composer, or the plain one that a card of a linked machine has. */
+const FIELD = '[data-prompt-composer] textarea, [data-linked-reply] textarea';
 
 export class Page {
   constructor(browser, url, out) {
