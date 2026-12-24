@@ -1415,7 +1415,11 @@ export function App() {
                     ) : null
                   }
                 >
-                  <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+                  <ShortcutsModal
+                    open={shortcutsOpen}
+                    card={view === 'inbox' ? snapshot.cards.find(({ id }) => id === selectedCardId) : null}
+                    onClose={() => setShortcutsOpen(false)}
+                  />
                 </Suspense>
               </ChunkErrorBoundary>
             )}

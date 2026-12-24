@@ -858,9 +858,10 @@ async function main() {
       await cdp.press('?');
       await cdp.waitFor(`Boolean(document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]'))`, 'shortcuts open');
       const guide = await text('[role="dialog"][aria-label="Keyboard shortcuts"]');
-      for (const label of ['Use every safe default', 'Put the caret in the reply', 'Dictate while held', 'Next card', 'Search and commands']) {
+      for (const label of ['Put the caret in the reply', 'Dictate while held', 'Next card', 'Search and commands']) {
         check(guide.includes(label), `the guide lists "${label}"`);
       }
+      check(!guide.includes('Use every safe default'), 'the guide leaves out the keys for decisions on a draft card');
       await closeWindow();
       await cdp.waitFor(`!document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]')`, 'shortcuts closed');
     });

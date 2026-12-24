@@ -1,16 +1,22 @@
 import { useEffect, useRef } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Keyboard, X } from 'lucide-react';
+import { isHostAlert, onlyClosesByItself } from '@dusk/shared';
 import { Kbd } from '@/components/FluidLabel';
 import { SectionLabel } from '@/components/SectionLabel';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import type { Source } from '@/lib/environments-api';
 import { spring } from '@/lib/springs';
+import type { InboxCard } from '@/lib/types';
+
+/** What a card has to offer for a key to do something on it. */
+type Offer = 'done' | 'rank' | 'decide' | 'reply' | 'compose';
 
 interface ShortcutGroup {
   title: string;
   /** The column the group stands in when the guide is two columns wide. */
   column: 0 | 1;
-  items: { keys: string[]; label: string }[];
+  items: { keys: string[]; label: string; needs?: Offer }[];
 }
 
 /** Every key the app binds, grouped by where it works. `docs/shortcuts.md` lists the same. */
@@ -31,9 +37,9 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { keys: ['J', '↓'], label: 'Next card' },
       { keys: ['K', '↑'], label: 'Previous card' },
-      { keys: ['E'], label: 'Mark the card done' },
-      { keys: ['P'], label: 'Set its priority' },
-      { keys: ['X'], label: 'Hide it and save a rule' },
+      { keys: ['E'], label: 'Mark the card done', needs: 'done' },
+      { keys: ['P'], label: 'Set its priority', needs: 'rank' },
+      { keys: ['X'], label: 'Hide it', needs: 'rank' },
       { keys: ['Z'], label: 'Undo Done, Snooze, Hide or Reopen' },
     ],
   },
@@ -49,24 +55,24 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     title: 'Decisions',
     column: 1,
     items: [
-      { keys: ['1', '…', '9'], label: 'Pick a decision, on a card with two or more' },
-      { keys: ['D'], label: 'Stage approval' },
-      { keys: ['O'], label: 'Override with your own answer' },
-      { keys: ['H'], label: 'Defer and keep the ask open' },
-      { keys: ['⇧D'], label: 'Use every safe default' },
-      { keys: ['⌘↵'], label: 'Send the answers' },
+      { keys: ['1', '…', '9'], label: 'Pick a decision, on a card with two or more', needs: 'decide' },
+      { keys: ['D'], label: 'Stage approval', needs: 'decide' },
+      { keys: ['O'], label: 'Override with your own answer', needs: 'decide' },
+      { keys: ['H'], label: 'Defer and keep the ask open', needs: 'decide' },
+      { keys: ['⇧D'], label: 'Use every safe default', needs: 'decide' },
+      { keys: ['⌘↵'], label: 'Send the answers', needs: 'decide' },
     ],
   },
   {
     title: 'Reply',
     column: 1,
     items: [
-      { keys: ['R', '/'], label: 'Put the caret in the reply' },
-      { keys: ['↵'], label: 'Send' },
-      { keys: ['⇧↵'], label: 'New line' },
-      { keys: ['↑'], label: 'Bring back your last reply' },
-      { keys: ['Esc'], label: 'Leave the reply field' },
-      { keys: ['Hold Space'], label: 'Dictate while held' },
+      { keys: ['R', '/'], label: 'Put the caret in the reply', needs: 'reply' },
+      { keys: ['↵'], label: 'Send', needs: 'compose' },
+      { keys: ['⇧↵'], label: 'New line', needs: 'compose' },
+      { keys: ['↑'], label: 'Bring back your last reply', needs: 'compose' },
+      { keys: ['Esc'], label: 'Leave the reply field', needs: 'reply' },
+      { keys: ['Hold Space'], label: 'Dictate while held', needs: 'compose' },
     ],
   },
   {
@@ -80,7 +86,30 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   },
 ];
 
-export function ShortcutsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+function offersOf(card: InboxCard): Offer[] {
+  if (card.status !== 'open') return [];
+  if (isHostAlert(card)) return onlyClosesByItself(card) ? [] : ['done'];
+  const linked = card.metadata.environment as Partial<Source> | undefined;
+  // The reply box of a card that comes over a link is a plain one, without answers for each question or dictation.
+  if (linked) return linked.readOnly || linked.request ? ['done', 'rank'] : ['done', 'rank', 'reply'];
+  const decides = card.items.length > 0 && card.kind !== 'outbound_draft' && card.kind !== 'linked_item';
+  return ['done', 'rank', 'reply', 'compose', ...(decides ? ['decide' as const] : [])];
+}
+
+/** The list without the keys that do nothing on the open card. */
+export function shortcutsFor(card: InboxCard | null | undefined): ShortcutGroup[] {
+  if (!card) return SHORTCUT_GROUPS;
+  const offers = offersOf(card);
+  return SHORTCUT_GROUPS.map((group) => ({ ...group, items: group.items.filter(({ needs }) => !needs || offers.includes(needs)) }))
+    .filter((group) => group.items.length > 0);
+}
+
+export function ShortcutsModal({ open, card, onClose }: {
+  open: boolean;
+  /** The open card, in the Inbox. */
+  card?: InboxCard | null;
+  onClose: () => void;
+}) {
   const dialogRef = useRef<HTMLDivElement>(null);
   useFocusTrap(open, dialogRef);
   useEffect(() => {
@@ -120,11 +149,14 @@ export function ShortcutsModal({ open, onClose }: { open: boolean; onClose: () =
             className="w-full max-w-3xl overflow-hidden rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface)] shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-[var(--hairline)] px-5 py-4">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-x-2">
                 <Keyboard className="size-4 text-[var(--brand)]" />
                 <h2 className="text-[15px] leading-[20px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
                   Keyboard shortcuts
                 </h2>
+                {card && (
+                  <p className="text-[12px] leading-[16px] text-[var(--ink-tertiary)]">What does nothing on the open card is left out.</p>
+                )}
               </div>
               <button
                 type="button"
@@ -141,7 +173,7 @@ export function ShortcutsModal({ open, onClose }: { open: boolean; onClose: () =
             <div className="grid max-h-[72vh] grid-cols-1 gap-5 overflow-y-auto p-5 sm:grid-cols-2">
               {([0, 1] as const).map((column) => (
                 <div key={column} className="contents sm:flex sm:flex-col sm:gap-5">
-                  {SHORTCUT_GROUPS.map((group, index) =>
+                  {shortcutsFor(card).map((group, index) =>
                     group.column === column ? (
                       // `order` keeps the reading order when the two stacks collapse into one list
                       <div key={group.title} data-shortcut-group style={{ order: index }}>

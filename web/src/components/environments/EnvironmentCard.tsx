@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button';
 import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
+import { useCardKeys } from '@/hooks/useCardKeys';
 import { api, ApiError, formatLocalTime, replyFailure } from '@/lib/api';
 import { moveCards, prioritizeCard } from '@/lib/card-moves';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
@@ -71,13 +72,17 @@ export function MachineBadge({ item }: { item: object }) {
 }
 
 /** Done, Snooze, Priority and Hide, and Reopen for a card a person took off the list, as every other card has them. */
-function LinkedCardActions({ card, onSnapshot }: { card: InboxCard; onSnapshot(snapshot: DashboardSnapshot): void }) {
+function LinkedCardActions({ card, keysEnabled, onSnapshot }: {
+  card: InboxCard; keysEnabled: boolean; onSnapshot(snapshot: DashboardSnapshot): void;
+}) {
   const actions = useActionFeedback();
+  const [ranking, setRanking] = useState(false);
   const busy = actions.isBusy('card');
   const move = (to: CardStatus, snoozedUntil?: string) =>
     void actions.runAction('card', to, () => moveCards([card], to, { show: onSnapshot, snoozedUntil }));
   const rank = (priority: Priority) =>
     void actions.runAction('card', 'priority', () => prioritizeCard(card, priority, onSnapshot));
+  useCardKeys(keysEnabled && card.status === 'open', { e: () => move('done'), p: () => setRanking(true), x: () => move('hidden') });
 
   if (card.status !== 'open') {
     const reason = closedReason(card.resolutionNote);
@@ -104,7 +109,7 @@ function LinkedCardActions({ card, onSnapshot }: { card: InboxCard; onSnapshot(s
           onSelect={() => move('snoozed', until())} />)}
       </DropdownContent>
     </DropdownMenu>
-    <DropdownMenu size="compact">
+    <DropdownMenu size="compact" open={ranking} onOpenChange={setRanking}>
       <DropdownTrigger render={<Button type="button" size="compact" variant="tertiary" data-action="priority" leadingIcon={SlidersHorizontal} disabled={busy}>Priority</Button>} />
       <DropdownContent align="start" checkedIndex={PRIORITIES.indexOf(card.priority)}>
         <DropdownLabel>Priority, remembered for this thread</DropdownLabel>
@@ -117,8 +122,11 @@ function LinkedCardActions({ card, onSnapshot }: { card: InboxCard; onSnapshot(s
   </div>;
 }
 
-export function EnvironmentCard({ card, onBack, onSnapshot }: {
-  card: InboxCard; onBack(): void; onSnapshot(snapshot: DashboardSnapshot): void;
+export function EnvironmentCard({ card, keysEnabled, onBack, onSnapshot }: {
+  card: InboxCard;
+  /** False while another surface owns the keyboard (batch select, the palette). */
+  keysEnabled: boolean;
+  onBack(): void; onSnapshot(snapshot: DashboardSnapshot): void;
 }) {
   const source = card.metadata.environment as Source;
   // What was typed is kept for Undo and a later look, in the place where the full card keeps it: this
@@ -147,6 +155,11 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
     setReviewed(of);
     box.current?.focus({ preventScroll: true });
   };
+  const write = () => {
+    box.current?.focus();
+    box.current?.setSelectionRange(text.length, text.length);
+  };
+  useCardKeys(keysEnabled, { r: write, '/': write });
   const send = async () => {
     if (!reviewing || state === 'sending') return;
     setReply({ read, state: 'sending' });
@@ -184,7 +197,7 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
       {card.threadLink && <a className="ml-auto inline-flex items-center gap-1 text-brand-ink"
         href={openThread(card.threadLink, source)}>Open in T3 <ExternalLink size={14} /></a>}
     </header>
-    {!source.signIn && <LinkedCardActions card={card} onSnapshot={onSnapshot} />}
+    {!source.signIn && <LinkedCardActions card={card} keysEnabled={keysEnabled} onSnapshot={onSnapshot} />}
     <h2 className="text-xl font-semibold">{card.threadTitle ?? card.title}</h2>
     {Boolean(card.metadata.runFailed) && <p data-run-failed className="text-[var(--u-urgent-ink)]">The run failed after this message.</p>}
     {source.signIn ? <a className="text-brand-ink" href="?view=settings&tab=connections">Manage connections</a>
@@ -200,6 +213,9 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
           <label className="block font-medium">Reply to {source.environmentName}
             <textarea ref={box} className="mt-2 block w-full rounded-xl border border-hairline-strong bg-surface p-3 font-normal"
               rows={5} value={text} readOnly={reviewing} aria-invalid={over > 0}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') e.currentTarget.blur();
+              }}
               onChange={(e) => {
                 replaceDraft(withTypedText(draft, e.target.value));
                 setReviewed(null);

@@ -11,7 +11,7 @@ import { CardDetail } from '@/components/inbox/CardDetail';
 import * as toastModule from '@/components/liquid-glass/glass-toast';
 import { linkedMachine, machine, setupMap } from '@/components/onboarding/__tests__/fixtures';
 import {
-  byAttr, byType, call, click, findAll, json, mount, reply, settle, stubWindow, type, unmountAll, type Mounted, type Props,
+  byAttr, byType, call, click, findAll, json, mount, press, reply, settle, stubWindow, target, type, unmountAll, type Mounted, type Props,
 } from '@/components/onboarding/__tests__/harness';
 import { Tabs } from '@/components/ui/tabs';
 import { MACHINES_MOVING_MS } from '@/hooks/use-machines';
@@ -335,7 +335,7 @@ describe('a card from another machine', () => {
       syncedAt: '2026-12-01T09:05:00.000Z', cards: [{ ...card, updatedAt: '2026-12-01T09:05:00.000Z' }] } };
   };
   it('takes a reply also while the machine is away, and none to a request that T3 has to answer', () => {
-    const detail = (source: Partial<Source>) => render(<EnvironmentCard onBack={() => {}} onSnapshot={() => {}} card={askCard(source)} />);
+    const detail = (source: Partial<Source>) => render(<EnvironmentCard keysEnabled onBack={() => {}} onSnapshot={() => {}} card={askCard(source)} />);
     expect(detail({})).toContain('Review reply');
     expect(detail({})).toContain('https://app.t3.codes/threads/workstation-alpha/shared');
     expect(detail({})).toContain('>Colours of the shop</h2>');
@@ -365,7 +365,7 @@ describe('a card from another machine', () => {
     };
     const buttons = (html: string) => [...html.matchAll(/data-action="(\w+)"/g)].map((match) => match[1]);
     const detail = (source: Partial<Source>, change: object = {}) =>
-      render(<EnvironmentCard onBack={() => {}} onSnapshot={() => {}} card={askCard(source, change)} />);
+      render(<EnvironmentCard keysEnabled onBack={() => {}} onSnapshot={() => {}} card={askCard(source, change)} />);
 
     it('are those of every card, also for a question and while the machine is away, and none for a sign-in', () => {
       const all = ['done', 'snooze', 'priority', 'hide'];
@@ -409,7 +409,7 @@ describe('a card from another machine', () => {
       });
       const told = vi.spyOn(toastModule, 'toast').mockReturnValue('toast-1');
       const shown = vi.fn();
-      const page = await mount(() => EnvironmentCard({ card, onBack: () => {}, onSnapshot: shown }));
+      const page = await mount(() => EnvironmentCard({ card, keysEnabled: true, onBack: () => {}, onSnapshot: shown }));
       const actions = findAll(page.view(), (el) => el.type instanceof Function && el.type.name === 'LinkedCardActions')[0];
       const bar = await mount(() => (actions.type as (props: Props) => React.ReactNode)(actions.props));
       await click(byAttr(bar.view(), 'data-action', 'done'));
@@ -423,6 +423,43 @@ describe('a card from another machine', () => {
       expect(sent[1]).toEqual(['/api/cards/batch-restore', { entries: [{ id: card.id,
         status: 'open', snoozedUntil: null, resolvedAt: null, resolutionNote: null,
         expectedStatus: 'done', expectedSnoozedUntil: null, expectedResolutionNote: 'marked_done_in_inbox' }] }]);
+    });
+
+    it('have the keys of every card: E, P, X, and R or / for the reply, unless something else has the keyboard', async () => {
+      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+      // A key press asks where it lands.
+      vi.stubGlobal('Element', Object);
+      const win = stubWindow();
+      vi.spyOn(toastModule, 'toast').mockReturnValue('toast-1');
+      const moved: string[] = [];
+      vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+        moved.push(JSON.parse(String(init.body)).status);
+        return json(taken(askCard()));
+      });
+      const field = { focus: vi.fn(), setSelectionRange: vi.fn() };
+      const show = async (keysEnabled: boolean) => {
+        const page = await mount(() => EnvironmentCard({ card: askCard(), keysEnabled, onBack: () => {}, onSnapshot: () => {} }));
+        (box(page).ref as { current: unknown }).current = field;
+        const actions = findAll(page.view(), (el) => el.type instanceof Function && el.type.name === 'LinkedCardActions')[0];
+        const bar = await mount(() => (actions.type as (props: Props) => React.ReactNode)(actions.props));
+        return () => findAll(bar.view(), (el) => el.props.onOpenChange instanceof Function && el.props.open === true).length;
+      };
+      const typeAll = async (at: 'none' | 'input') => {
+        const acted: boolean[] = [];
+        for (const key of ['e', 'x', 'p', 'r', '/']) {
+          acted.push((await press(win, 'keydown', { key, target: target(at) })).prevented);
+          await settle();
+        }
+        return acted;
+      };
+
+      await show(false);
+      expect(await typeAll('none')).toEqual([false, false, false, false, false]);
+      await unmountAll();
+      const menusOpen = await show(true);
+      expect(await typeAll('input')).toEqual([false, false, false, false, false]);
+      expect(await typeAll('none')).toEqual([true, true, true, true, true]);
+      expect([moved, menusOpen(), field.focus.mock.calls.length]).toEqual([['done', 'hidden'], 1, 2]);
     });
 
     /** A card on the page. The server gives the answers in turn, and `sent` holds what the page asked of it. */
@@ -442,7 +479,7 @@ describe('a card from another machine', () => {
       const open = () => mount(() => {
         const [, count] = useState(0);
         now.redraw = () => count((n) => n + 1);
-        return EnvironmentCard({ card: now.card, onBack: () => {}, onSnapshot: shown });
+        return EnvironmentCard({ card: now.card, keysEnabled: true, onBack: () => {}, onSnapshot: shown });
       });
       return { sent, told, shown, now, open, page: await open() };
     };
@@ -600,7 +637,7 @@ describe('a card from another machine', () => {
         nowMs={Date.parse('2026-12-01T10:00:00.000Z')} workspaceLabel={null} threadCount={1} threadFilterActive={false} onToggleThreadFilter={() => {}}
         keysEnabled={false} onSnapshot={() => {}} onOpenHealth={() => {}} onBack={() => {}} />);
       const linked = async () => {
-        const page = await mount(() => EnvironmentCard({ card, onBack: () => {}, onSnapshot: () => {} }));
+        const page = await mount(() => EnvironmentCard({ card, keysEnabled: true, onBack: () => {}, onSnapshot: () => {} }));
         return findAll(page.view(), (el) => el.type === 'textarea')[0].props;
       };
       expect(full()).not.toContain('Blue, pl');

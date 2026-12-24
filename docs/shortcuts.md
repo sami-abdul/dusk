@@ -1,6 +1,6 @@
 # Keyboard shortcuts
 
-Press `?` in the app for the same list. On any computer but a Mac, `Ctrl` takes the place of `⌘`.
+Press `?` in the app for the same list. There it leaves out what does nothing on the open card: an alert, for example, has no priority and no reply. On any computer but a Mac, `Ctrl` takes the place of `⌘`.
 
 ## Anywhere
 
@@ -19,7 +19,7 @@ Press `?` in the app for the same list. On any computer but a Mac, `Ctrl` takes 
 | `K` `↑` | Previous card |
 | `E` | Mark the card done |
 | `P` | Set its priority |
-| `X` | Hide it and save a rule |
+| `X` | Hide it |
 | `Z` | Undo Done, Snooze, Hide or Reopen |
 
 ## Comms

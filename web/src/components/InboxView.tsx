@@ -617,6 +617,8 @@ export function InboxView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [paletteOpen, selectMode, filteredCards, activeCard, onSelectCard]);
 
+  // The open card has its keys unless Select mode or the palette has them.
+  const keysEnabled = !paletteOpen && !selectMode && cardShown;
   const showWorkspace = workspaceFilter === 'all';
   const coverageIncomplete = Boolean(
     snapshot.t3Coverage &&
@@ -724,14 +726,20 @@ export function InboxView({
             key={activeCard.id}
             card={activeCard}
             nowMs={nowMs}
-            keysEnabled={!paletteOpen && !selectMode && cardShown}
+            keysEnabled={keysEnabled}
             onSnapshot={onSnapshot}
             onOpenConnectors={onOpenConnectors}
             onOpenTidyingPlan={onOpenTidyingPlan}
             onBack={() => setMobileDetailOpen(false)}
           />
         ) : activeCard?.metadata?.environment ? (
-          <EnvironmentCard key={activeCard.id} card={activeCard} onBack={() => setMobileDetailOpen(false)} onSnapshot={onSnapshot} />
+          <EnvironmentCard
+            key={activeCard.id}
+            card={activeCard}
+            keysEnabled={keysEnabled}
+            onBack={() => setMobileDetailOpen(false)}
+            onSnapshot={onSnapshot}
+          />
         ) : activeCard ? (
           <CardDetail
             key={activeCard.id}
@@ -748,7 +756,7 @@ export function InboxView({
                 current?.threadId === threadId ? null : { threadId, title: activeCard.threadTitle ?? 'Thread' }
               );
             }}
-            keysEnabled={!paletteOpen && !selectMode && cardShown}
+            keysEnabled={keysEnabled}
             onSnapshot={onSnapshot}
             onOpenHealth={onOpenHealth}
             onBusyChange={setDetailBusy}

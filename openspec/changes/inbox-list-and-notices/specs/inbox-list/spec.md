@@ -83,11 +83,19 @@ When Done, Snooze, Hide, Priority, Reopen or Undo fails, the notice SHALL say th
 - **THEN** the notice says that the card has just changed, offers no Try again, and the page shows the card as it is now
 
 ### Requirement: Listed keys work everywhere in the Inbox
-Next and previous card, the tabs, the list filter, Done, Snooze, Priority, Hide, Open in T3, Undo and the list of keys SHALL each have a key, and each SHALL work in every tab where the action makes sense, in Select mode, with a filter on, and right after an answer. A key SHALL be held back only while a person types, or for a moment after a field they were typing in has gone.
+Next and previous card, the tabs, the list filter, Done, Snooze, Priority, Hide, Open in T3, Undo and the list of keys SHALL each have a key, and each SHALL work in every tab where the action makes sense, in Select mode, with a filter on, and right after an answer. A key SHALL be held back only while a person types, or for a moment after a field they were typing in has gone. A card that comes over the connection to T3 SHALL have the same keys for its actions and its reply as any other card, and the list of keys SHALL leave out what does nothing on the open card.
 
 #### Scenario: After an answer from the keyboard
 - **WHEN** a person sends an answer with Enter and the card leaves
 - **THEN** J, K, E, the digits and ? work without a click or Esc
+
+#### Scenario: Card of a linked machine
+- **WHEN** a person presses P, X, E or R on a card that comes over the connection to T3
+- **THEN** the priorities open, the card is hidden, it is marked done, or the caret stands in its reply
+
+#### Scenario: List of keys on an alert
+- **WHEN** a person presses ? while an alert is open
+- **THEN** the list offers no priority, no Hide, no decisions and no reply
 
 #### Scenario: The field goes while the person types
 - **WHEN** a card leaves while a person is typing in its reply field

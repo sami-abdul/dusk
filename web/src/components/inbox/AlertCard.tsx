@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { ArrowLeft, CheckCheck, Clock, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
 import { alertInfo, BRAND, canCheckAgain, closesByItself, onlyClosesByItself, type AlertFix } from '@dusk/shared';
 import { SNOOZE_CHOICES } from '@/components/inbox/card-actions';
@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
+import { useCardKeys } from '@/hooks/useCardKeys';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { api, ApiError, formatLocalTime } from '@/lib/api';
 import { cardSource } from '@/lib/card-kinds';
@@ -16,8 +17,6 @@ import { moveCards } from '@/lib/card-moves';
 import { closedReason } from '@/lib/closed-reason';
 import { capital, momentWords, plannedWords, sinceWords, whenWords } from '@/lib/comms-words';
 import { saidByServer, type Source } from '@/lib/environments-api';
-import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
-import { isShortcutSuppressedAfterInvoluntaryBlur } from '@/lib/shortcut-guard';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 import { getUrgencyLevel } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
@@ -78,19 +77,7 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
   });
 
   // E is Done on every card that has it.
-  const doneRef = useRef(done);
-  doneRef.current = done;
-  useEffect(() => {
-    if (!keysEnabled || !open || !canClose) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.key.toLowerCase() !== 'e' || !isPlainKey(event) || event.shiftKey) return;
-      if (isShortcutSuppressedAfterInvoluntaryBlur() || isTypingTarget(event.target) || isOverlayTarget(event.target)) return;
-      event.preventDefault();
-      doneRef.current();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [keysEnabled, open, canClose]);
+  useCardKeys(keysEnabled && open && canClose, { e: done });
 
   const level = getUrgencyLevel(card, nowMs);
   // Since when it does not work, or when a card came that is about no fault or whose fault is over.
