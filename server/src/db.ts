@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
+import { LIST_CUT } from '@dusk/shared/long-text';
 import { isWhatsAppMacConversation, withoutWhatsAppMediaNote } from '@dusk/shared/whatsapp';
 import {
   dedupeKeyForVaultFilename,
@@ -147,7 +148,7 @@ const archived = new WeakMap<InboxCard, InboxCard>();
 /** A closed card as the lists show it: a very long body is cut. The same card gives the same object. */
 function archivedCard(card: InboxCard): InboxCard {
   if (card.body.length <= 4000) return card;
-  const cut = archived.get(card) ?? { ...card, body: `${card.body.slice(0, 4000)}\n...[truncated in archive view]` };
+  const cut = archived.get(card) ?? { ...card, body: card.body.slice(0, 4000) + LIST_CUT };
   archived.set(card, cut);
   return cut;
 }
