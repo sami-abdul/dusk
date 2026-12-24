@@ -6,6 +6,7 @@ import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-co
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { InputMessage } from '@/components/ui/input-message';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
+import { useFinger } from '@/hooks/useMediaQuery';
 import { endDraft } from '@/lib/comms-held-drafts';
 import { onChannel } from '@/lib/comms-words';
 import { useOpenInT3, type OpenThread } from '@/lib/open-in-t3';
@@ -74,6 +75,7 @@ export function DraftComposer({
 }: DraftComposerProps) {
   const activeDraftConfirmKey = draftConfirmKey(item);
   const fingers = useFingers();
+  const touch = useFinger();
   // T3 is asked anew when the draft closes
   const draft = useDraftActions({ item, waiting, stamp: closed ? `${stamp} closed` : stamp, onSnapshot, onConfirmed });
   const fieldRef = useRef<HTMLTextAreaElement>(null);
@@ -305,6 +307,8 @@ export function DraftComposer({
             textareaProps={{
               'aria-label': 'What should the agent change?',
               onKeyDownCapture: (event) => {
+                // A phone's keyboard has no Shift and Return: there Return starts a new line, and the button sends.
+                if (touch && event.key === 'Enter' && !event.metaKey && !event.ctrlKey) return event.stopPropagation();
                 if (event.key !== 'Escape' || draft.note.trim()) return;
                 event.stopPropagation();
                 setAsking(false);
