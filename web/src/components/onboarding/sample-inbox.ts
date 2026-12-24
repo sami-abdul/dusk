@@ -13,53 +13,63 @@ export type SampleTask = 'approve' | 'voice' | 'teach';
 export interface SampleCard {
   id: SampleTask;
   level: UrgencyLevel;
-  workspace: string;
+  thread: string;
+  kind: string;
   age: string;
   title: string;
   tag: string;
   doneTag: string;
+  /** What the agent wrote. */
+  said: string;
 }
 
 export const SAMPLE_CARDS: readonly SampleCard[] = [
   {
     id: 'approve',
     level: 'urgent',
-    workspace: 'Payments API',
+    thread: 'Refund fix',
+    kind: 'Decision',
     age: '10h',
-    title: '3 decisions before Friday release',
-    tag: 'Under 6 newer messages',
+    title: 'Ship the refund fix today?',
+    tag: '2 decisions',
     doneTag: 'Approved',
+    said: 'The refund fix passed every test. I need two answers:',
   },
   {
     id: 'voice',
     level: 'high',
-    workspace: 'Mobile Checkout',
+    thread: 'App version 4.2',
+    kind: 'Decision',
     age: '42m',
-    title: 'QA asks: ship build 4.2 today?',
-    tag: 'Due 13:00',
-    doneTag: 'Reply queued',
+    title: 'Send version 4.2 to the testers?',
+    tag: 'Due in 3 hours',
+    doneTag: 'Answered',
+    said: 'Version 4.2 is ready. Shall I send it to the testers?',
   },
   {
     id: 'teach',
     level: 'low',
-    workspace: 'Nightly CI digest',
+    thread: 'Nightly checks',
+    kind: 'Update',
     age: '2m',
-    title: '42 passing checks on main',
-    tag: 'Noise',
+    title: 'All 42 checks passed',
+    tag: 'No answer needed',
     doneTag: 'Hidden',
+    said: 'All 42 checks passed tonight. Nothing to do.',
   },
 ];
 
-/** Twelve running threads; the three above are the only ones that need the operator. */
-export const SAMPLE_THREAD_COUNT = 12;
-/** Noisy threads like the CI digest that the taught rule hides along with it. */
-export const SIMILAR_NOISE = 4;
+/** The two questions of the first card, each with the answer that its agent proposes. */
+export const SAMPLE_ASKS = [
+  { ask: 'Ship it today?', safe: 'yes, after one last test' },
+  { ask: 'How long do I keep the backup?', safe: '7 days' },
+] as const;
 
-export const SAMPLE_QUESTION = 'Ship the refund fix to staging and keep a 7-day backup?';
-export const SAMPLE_INCOMING = 'Are we still shipping 4.2 before 3pm?';
-export const SAMPLE_DRAFT = 'Yes, staging is green. Shipping at 3pm.';
-export const SAMPLE_TRANSCRIPT = 'Tell QA staging passed, shipping 4.2 at 3pm.';
-export const SAMPLE_RULE = 'Skip green CI digests. Only alert on failures.';
+/** Threads in the sample; the three above are the only ones that need the person. */
+export const SAMPLE_THREAD_COUNT = 12;
+
+export const SAMPLE_TRANSCRIPT = 'Yes, send it, and tell the testers what is new.';
+export const SAMPLE_RULE = 'Only tell me when a check fails.';
 
 export interface SampleInboxState {
   view: SampleView;
@@ -68,7 +78,6 @@ export interface SampleInboxState {
   voicePhase: VoicePhase;
   /** How the current take started: a held key or pointer stops on release, a tap stops itself. */
   voiceSource: 'hold' | 'tap' | null;
-  transcript: string;
   rule: string;
   /** Bumped on each approval so the celebration replays. */
   celebrate: number;
@@ -92,7 +101,6 @@ export const initialSampleInbox: SampleInboxState = {
   done: { approve: false, voice: false, teach: false },
   voicePhase: 'idle',
   voiceSource: null,
-  transcript: '',
   rule: SAMPLE_RULE,
   celebrate: 0,
 };
@@ -124,7 +132,7 @@ export function sampleInboxReducer(state: SampleInboxState, action: SampleInboxA
       return state.voicePhase === 'listening' ? { ...state, voicePhase: 'transcribing', voiceSource: null } : state;
     case 'voice-transcribed':
       return state.voicePhase === 'transcribing'
-        ? { ...state, voicePhase: 'queued', transcript: SAMPLE_TRANSCRIPT, done: { ...state.done, voice: true } }
+        ? { ...state, voicePhase: 'queued', done: { ...state.done, voice: true } }
         : state;
     case 'rule':
       return { ...state, rule: action.text.slice(0, 160) };

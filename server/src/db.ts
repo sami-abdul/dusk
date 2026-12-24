@@ -11,6 +11,7 @@ import {
   extractSnapshotClock,
   extractVaultFileDate,
 } from './collectors/comms.js';
+import { shownEntry } from './activity.js';
 import {
   classifyDefaultAction, fingerprintAsk, inferCardKindAndPriority, withoutClosingLines, type CardMark, type DispatchedReplyRecord,
 } from './collectors/t3.js';
@@ -22,6 +23,7 @@ import { KeptRows, keepStatements } from './kept-rows.js';
 import type { LetInAs } from './own-devices.js';
 import { latestTime } from './person-time.js';
 import { closedByThread, linkedSource } from './t3-host/linked-source.js';
+import { TriedAnswers } from './t3-host/tried-answers.js';
 import {
   parseStoredGroups, storedGroups, trackerItemWorkspace, trackerOwners, isScoped, type TrackerGroup,
 } from './collectors/tracker-ownership.js';
@@ -231,6 +233,8 @@ export class Store {
   /** Held drafts that a newer one replaced. They close when their time is over, also if that one is finished by then. */
   private replacedDrafts = new Set<string>();
   readonly db: DatabaseSync;
+  /** Answers to questions of T3 that set out, until T3 says what became of them. */
+  readonly answers: TriedAnswers;
   private txDepth = 0;
   private readonly keptCards: KeptRows<InboxCard>;
   private readonly keptComms: KeptRows<CommsItem>;
@@ -255,6 +259,7 @@ export class Store {
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.db.exec('PRAGMA synchronous = NORMAL;');
     this.migrate();
+    this.answers = new TriedAnswers(this.db);
     keepStatements(this.db);
     this.keptCards = new KeptRows(this.db, 'cards', (row) => this.rowToCard(row));
     this.keptComms = new KeptRows(this.db, 'comms_items', (row) => this.rowToComms(row));
@@ -864,6 +869,7 @@ export class Store {
              AND EXISTS (SELECT 1 FROM comms_items WHERE comms_items.id = cards.fingerprint AND state != 'needs_reply')))`
       )
       .run({ cutoff });
+    this.answers.prune(retentionDays);
     // The thread history remains pageable after card archival. Keep its attribution receipts.
     return Number(res.changes);
   }
@@ -896,13 +902,13 @@ export class Store {
     return out;
   }
 
-  hasWaitingNativePrompt(threadId: string, targetCardId = ''): boolean {
+  hasWaitingNativePrompt(threadId: string): boolean {
     return Boolean(this.db.prepare(
-      `SELECT 1 FROM cards WHERE thread_id = ? AND id != ? AND status IN ('open', 'snoozed', 'hidden')
+      `SELECT 1 FROM cards WHERE thread_id = ? AND status IN ('open', 'snoozed', 'hidden')
          AND COALESCE(json_extract(metadata_json, '$.t3RuntimeRequest.type'),
                       json_extract(metadata_json, '$.t3RuntimeRequest.kind')) = 'user_input_request'
        LIMIT 1`
-    ).get(threadId, targetCardId));
+    ).get(threadId));
   }
 
   // The route holds its in-memory lock. Check a different worker's liveness
@@ -1535,7 +1541,8 @@ export class Store {
       const requestDiffers = closedRequest && (
         previousRequest.type !== nextRequest.type || previousRequest.requestId !== nextRequest.requestId ||
         previousRequest.questionsHash !== nextRequest.questionsHash ||
-        existing.summary !== input.summary || existing.body !== input.body ||
+        // The line for a list is cut from the words of a question, which are compared whole below.
+        (nextRequest.type !== 'user_input_request' && existing.summary !== input.summary) || existing.body !== input.body ||
         existing.items.length !== input.items.length ||
         input.items.some((item, index) => item.ask !== existing.items[index].ask) ||
         computeQuestionsHash(normalizeRuntimeQuestions(previousRequest.questions)) !==
@@ -1727,6 +1734,8 @@ export class Store {
       };
       if (finalStatus === 'done') {
         delete mergedMetadata.remainingCount;
+        // It says what was answered, which a reader that still lists the question does not know.
+        if (existing.metadata.t3Question) mergedMetadata.t3Question = existing.metadata.t3Question;
       }
 
       const nextAskCreatedAt = isReopenedEpisode
@@ -4442,7 +4451,7 @@ export class Store {
           : 'SELECT * FROM audit_log ORDER BY created_at DESC, rowid DESC LIMIT ?'
       )
       .all(...hiddenWorkspaces, limit) as Record<string, unknown>[];
-    return rows.map((r) => ({
+    return rows.map((r) => shownEntry({
       id: String(r.id),
       action: String(r.action),
       targetType: String(r.target_type),
