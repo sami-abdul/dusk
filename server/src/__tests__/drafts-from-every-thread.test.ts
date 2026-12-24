@@ -71,6 +71,30 @@ const here = async (t3: Machine, config: Partial<RuntimeConfig> = {}, dbPath = d
   return d;
 };
 
+const asking = (what: string, ask: string) => `${what}\n\n${ASKS(ask)}`;
+/** Both ways of reading the thread. Neither goes back 600 messages. */
+const ways: [string, (first: Says) => Promise<{ d: Dusk; goesOn: (...says: Says[]) => Promise<void> }>][] = [
+  ['the history reader', async (first) => {
+    const history = ownHistory();
+    history.hold(...thread('header', 'Header', first));
+    const d = await dusk(null, database(), history.config);
+    await d.sync.syncNow();
+    return { d, goesOn: async (...says) => {
+      history.hold(...thread('header', 'Header', first, ...says));
+      await d.sync.syncNow();
+    } };
+  }],
+  ['T3\'s own connection', async (first) => {
+    const studio = await anotherMachine();
+    studio.hold(...thread('header', 'Header', first));
+    const d = await dusk(studio);
+    return { d, goesOn: async (...says) => {
+      studio.hold(...thread('header', 'Header', first, ...says));
+      studio.send(studio.updated(studio.rows.get('header')!));
+    } };
+  }],
+];
+
 describe('A draft in a thread', () => {
   const threads = [
     thread('says-nothing', 'Header', ['assistant', HELLO]),
@@ -251,6 +275,41 @@ describe('Two drafts for one person in one message', () => {
   });
 });
 
+describe('A card with two drafts', () => {
+  const [PHOTOS, PRICES] = ['photo', 'price'].map((what) => ({ Dana: `Hi Dana, about the ${what}.`, Omar: `Hi Omar, about the ${what}.` }));
+  const drafts = ({ Dana, Omar }: { Dana?: string; Omar?: string }) =>
+    [Dana && draft('Dana Reyes', Dana), Omar && draft('Omar Lindt', Omar)].filter(Boolean).join('\n\n');
+  const INSTEAD = `Use these instead.\n\n${drafts(PRICES)}`;
+  for (const [way, start] of ways) {
+    it.each([
+      ['closes once a newer message replaces both', 'Send both', [INSTEAD], 'done'],
+      ['closes once newer messages replace one after the other', 'Send both',
+        [{ Dana: PRICES.Dana }, { Omar: PRICES.Omar }].map((one) => `Use this one instead.\n\n${drafts(one)}`), 'done'],
+      ['closes once one is put away and a newer message replaces the other', 'Send both', [`Use this one instead.\n\n${drafts({ Omar: PRICES.Omar })}`], 'done'],
+      ['closes when it asks about each of them, and a newer message replaces both', '1. Send it to Dana 2. Send it to Omar', [INSTEAD], 'done'],
+      ['stays when it asks for something else as well', '1. Send both 2. Pick a photo', [INSTEAD], 'open'],
+    ])(`%s, as ${way} sees it`, async (what, ask, newer, status) => {
+      const { d, goesOn } = await start(['assistant', asking(drafts(PHOTOS), ask)]);
+      const left: { Dana?: string; Omar?: string } = { ...PHOTOS };
+      const wait = () => vi.waitFor(async () => expect((await waiting(d)).map((item) => item.fullText).sort()).toEqual(Object.values(left).sort()), { timeout: 5000 });
+      await wait();
+      const [card] = cards(d);
+      if (what.includes('put away')) {
+        const danas = (await waiting(d)).find((item) => item.contact === 'Dana Reyes')!;
+        expect(await d.call('POST', `/comms/${danas.id}/action`, { action: 'archive' })).toMatchObject({ status: 200 });
+        delete left.Dana;
+      }
+      for (const [n, text] of newer.entries()) {
+        expect(d.store.getCardById(card.id)?.status).toBe('open');
+        await goesOn(...newer.slice(0, n + 1).map((one): Says => ['assistant', one]));
+        for (const who of ['Dana', 'Omar'] as const) if (text.includes(PRICES[who])) left[who] = PRICES[who];
+        await wait();
+      }
+      expect(d.store.getCardById(card.id)?.status).toBe(status);
+    });
+  }
+});
+
 describe('The drafts of a very long message', () => {
   const HOLE = '...[truncated]...';
   const plan = (who: string, count: number) => Array.from({ length: count }, (_, n) => `${who}, this is point ${n + 1} of the plan.`).join('\n');
@@ -425,8 +484,8 @@ describe('The drafts of a very long message', () => {
     const [[whole], [longer], [shorter]] = [LONG, asCollectedText(LONG), `${LONG.slice(0, 9_700)}\n${HOLE}`].map((text) => extractDraftBlocks(text));
     for (const [first, then, most] of [[whole, longer, whole], [longer, whole, whole], [shorter, longer, longer], [longer, shorter, longer]]) {
       const [{ id, words: fullText }] = draftNames('plan')('one', [first]);
-      const row = { id, sourceMessageId: 'one', contact: 'Dana Reyes', channel: 'WhatsApp', fullText };
-      expect(draftNames('plan', () => [row])('one', [then])).toEqual([{ id, words: most.body }]);
+      const row = { id, sourceMessageId: 'one', contact: 'Dana Reyes', channel: 'WhatsApp', fullText, state: 'pending_review' as const };
+      expect(draftNames('plan', () => [row])('one', [then])).toEqual([{ id, words: most.body, isClosed: false }]);
       // Another message or another person is another draft.
       expect(draftNames('plan', () => [row])('two', [then])[0].id).not.toBe(id);
       expect(draftNames('plan', () => [row])('one', [{ ...then, contact: 'Mira Vale' }])[0].id).not.toBe(id);
@@ -618,38 +677,15 @@ it.each([
   [false, 'Which version of Node should the server run?', DANA], [false, 'What will the header say?', WILL],
   [false, 'Which van should the movers take?', WILL], [false, 'The logo or the photo?', TEAM],
 ])('says %s when asked whether a question is about a draft: %s (%o)', (about, question, draft) => {
-  expect(asksAbout(question, draft)).toBe(about);
+  expect(asksAbout([draft])(question)).toBe(about);
 });
 
 describe('A draft that waits far back in its thread', () => {
   const PHOTO = draft('Dana Reyes', 'Hi Dana, about the photo.');
   const PRICE = draft('Dana Reyes', 'Hi Dana, about the price.');
-  const asking = (what: string, ask: string) => `${what}\n\n${ASKS(ask)}`;
   const NEWER = 'Dana Reyes: Hi Dana, about the price.';
   const BOTH = ['Dana Reyes: Hi Dana, about the photo.', NEWER];
   const long: Says[] = Array.from({ length: 600 }, (_, step) => ['assistant', `Still at it, step ${step}.`]);
-  /** Both ways of reading the thread. Neither goes back 600 messages. */
-  const ways: [string, (first: Says) => Promise<{ d: Dusk; goesOn: (...says: Says[]) => Promise<void> }>][] = [
-    ['the history reader', async (first) => {
-      const history = ownHistory();
-      history.hold(...thread('header', 'Header', first));
-      const d = await dusk(null, database(), history.config);
-      await d.sync.syncNow();
-      return { d, goesOn: async (...says) => {
-        history.hold(...thread('header', 'Header', first, ...says));
-        await d.sync.syncNow();
-      } };
-    }],
-    ['T3\'s own connection', async (first) => {
-      const studio = await anotherMachine();
-      studio.hold(...thread('header', 'Header', first));
-      const d = await dusk(studio);
-      return { d, goesOn: async (...says) => {
-        studio.hold(...thread('header', 'Header', first, ...says));
-        studio.send(studio.updated(studio.rows.get('header')!));
-      } };
-    }],
-  ];
   for (const [way, start] of ways) {
     it.each([
       ['stays beside a newer one that asks something else', asking(PHOTO, 'Send the photo'), [['assistant', asking(PRICE, 'Send the price')]], BOTH],
@@ -940,7 +976,7 @@ describe('A thread that is hard to read', () => {
       ['assistant', `${draft(names(200, i), 'Hello there')}\n\n${ASKS(names(200, i + 5_000).toLowerCase())}`]))],
     ['thousands of drafts that came with a masked part before', () => {
       const name = draftNames('hard', () => times(3_000, (n) =>
-        ({ id: `row-${n}`, sourceMessageId: 'one', contact: `Guest ${2_999 - n}`, channel: 'WhatsApp', fullText: `Here: [masked:url] ${2_999 - n}` })));
+        ({ id: `row-${n}`, sourceMessageId: 'one', contact: `Guest ${2_999 - n}`, channel: 'WhatsApp', fullText: `Here: [masked:url] ${2_999 - n}`, state: 'pending_review' as const })));
       return name('one', extractDraftBlocks(times(800, (n) => draft(`Guest ${n}`, `Here: https://example.com ${n}`)).join('\n\n')));
     }],
   ])('does not hold the server up: %s', (_, read) => {

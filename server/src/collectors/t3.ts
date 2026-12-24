@@ -4255,7 +4255,7 @@ export interface EvaluatedThreadAsk {
   items?: NeedsOperatorItem[];
   cardId?: string;
   resolvedAt: string | null;
-  /** It was about one draft, and ended when a newer one took that back. */
+  /** It was about the drafts of its message, and ended when newer ones took the last of them back. */
   endedWithDraft?: boolean;
   /** The first words that the person typed in T3 while this was the newest question and that name no other, by index. */
   typedUnder?: number;
@@ -4828,13 +4828,13 @@ function extractGrantTimeTag(text: string): string | null {
 
 /** Keeps what was read in an ask and its message, because each new ask is compared with each open one of its thread. */
 function perAsk<T>(read: (ask: EvaluatedThreadAsk) => T): (ask: EvaluatedThreadAsk) => T {
-  const kept = new WeakMap<EvaluatedThreadAsk, Pick<EvaluatedThreadAsk, 'askText' | 'bodyText' | 'drafts'> & { found: T }>();
+  const kept = new WeakMap<EvaluatedThreadAsk, Pick<EvaluatedThreadAsk, 'messageId' | 'askText' | 'bodyText' | 'drafts'> & { found: T }>();
   return (ask) => {
-    const { askText, bodyText, drafts } = ask;
+    const { messageId, askText, bodyText, drafts } = ask;
     const known = kept.get(ask);
-    if (known && known.askText === askText && known.bodyText === bodyText && known.drafts === drafts) return known.found;
+    if (known && known.messageId === messageId && known.askText === askText && known.bodyText === bodyText && known.drafts === drafts) return known.found;
     const found = read(ask);
-    kept.set(ask, { askText, bodyText, drafts, found });
+    kept.set(ask, { messageId, askText, bodyText, drafts, found });
     return found;
   };
 }
@@ -4846,17 +4846,19 @@ const grantTimeOf = perAsk((ask) => extractGrantTimeTag(`${ask.askText}\n${ask.b
 const grantPermissionsOf = perAsk((ask) => extractGrantPermissionSets(ask.askText, ask.bodyText));
 export const draftsOf = perAsk((ask) => ask.drafts ?? extractDraftBlocks(ask.bodyText));
 
-/** The one draft in the message of an ask. Null also when a part of the message is missing, since another can be there. */
-const onlyDraftOf = perAsk((ask) => {
-  const [draft, another] = draftsOf(ask);
-  return draft && !another && (ask.drafts || ask.draftIds?.length === 1 || !isCut(ask.bodyText)) ? draft : null;
+/** Every draft in the message of an ask. None when a part of the message is missing, since another can be there. */
+const allDraftsOf = perAsk((ask) => {
+  const drafts = draftsOf(ask);
+  return ask.drafts || ask.draftIds?.length === drafts.length || !isCut(ask.bodyText) ? drafts : [];
 });
 
-/** The draft that an ask is about, when it is about that one and nothing else. */
-const askedDraftOf = perAsk((ask) => {
-  const draft = onlyDraftOf(ask);
-  const asks = ask.block?.items.length ?? ask.askText.split('\n').length;
-  return draft && asks < 2 && !ask.isAuthAsk && asksAbout(ask.askText, draft) ? draft : null;
+/** The drafts that an ask is about, when it is about them and nothing else. It asks no more questions than it has drafts then. */
+const askedDraftsOf = perAsk((ask) => {
+  const drafts = allDraftsOf(ask);
+  const asks = ask.block?.items.map((item) => item.ask) ?? ask.askText.split('\n');
+  const isAbout = asksAbout(drafts);
+  const isAboutThem = asks.length < 2 ? isAbout(ask.askText) : asks.length <= drafts.length && asks.every(isAbout);
+  return isAboutThem && !ask.isAuthAsk ? drafts : [];
 });
 
 const asksForAnotherGrant = perAsk((ask) =>
@@ -5038,12 +5040,12 @@ function supersedesOpenAskInThread(older: EvaluatedThreadAsk, newer: EvaluatedTh
 
   // 3. Same-recipient outbound_draft revision on the same thread (e.g. operator requested a shorter update)
   if (older.kind === 'outbound_draft' && newer.kind === 'outbound_draft') {
-    const oldDraft = onlyDraftOf(older);
-    const newDraft = onlyDraftOf(newer);
-    if (oldDraft && newDraft) {
+    const oldDrafts = allDraftsOf(older);
+    const newDrafts = allDraftsOf(newer);
+    if (oldDrafts.length === 1 && newDrafts.length === 1) {
       const sameTarget =
-        oldDraft.contact.trim().toLowerCase() === newDraft.contact.trim().toLowerCase() &&
-        oldDraft.channel.trim().toLowerCase() === newDraft.channel.trim().toLowerCase();
+        oldDrafts[0].contact.trim().toLowerCase() === newDrafts[0].contact.trim().toLowerCase() &&
+        oldDrafts[0].channel.trim().toLowerCase() === newDrafts[0].channel.trim().toLowerCase();
       if (sameTarget) {
         const oldIssues = extractIssueKeysFromText(older.askText);
         const newIssues = extractIssueKeysFromText(newer.askText);
@@ -5361,18 +5363,24 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   const finishedDraftIds = new Set<string>();
   let answersDraftNote = false;
   let hadDoneToNote = false;
+  /** Drafts that a newer one took back. */
+  const takenBackIds = new Set<string>();
+  const namesOf = perAsk((ask) => nameDrafts(ask.messageId, draftsOf(ask)));
   const draftIdsIn = (ask: EvaluatedThreadAsk): readonly string[] =>
-    ask.draftIds?.length ? ask.draftIds : nameDrafts(ask.messageId, draftsOf(ask)).map(({ id }) => id);
+    ask.draftIds?.length ? ask.draftIds : namesOf(ask).map(({ id }) => id);
   const holdsUnansweredDraft = (ask: EvaluatedThreadAsk): boolean =>
     draftIdsIn(ask).some((id) => !notedDraftIds.has(id) && !answeredDraftIds.has(id));
   /** This draft and the others of its message. A reply on their card answers them all. */
   const withItsMessage = (draftId: string): readonly string[] =>
     [...leftOpen, ...openAsks, ...resolvedAsks].map(draftIdsIn).find((ids) => ids.includes(draftId)) ?? [draftId];
-  /** Whether message `i` takes back the one draft that an ask is about, without asking the same again. */
+  /** Whether message `i` takes back the last draft that an ask is about, without asking the same again. */
   const endsWithDraft = (ask: EvaluatedThreadAsk, i: number, newer: NewerDrafts): boolean => {
-    const draft = askedDraftOf(ask);
-    return draft !== null && timelineAskByIdx.get(i)?.dedupKey !== ask.dedupKey &&
-      takesBack(newer, { ...draft, id: nameDrafts(ask.messageId, [draft])[0].id }, notedDraftIds);
+    const drafts = askedDraftsOf(ask);
+    const names = drafts.length ? namesOf(ask) : [];
+    const takenBack = names.filter(({ id }, n) => takesBack(newer, { ...drafts[n], id }, notedDraftIds));
+    for (const { id } of takenBack) takenBackIds.add(id);
+    return takenBack.length > 0 && names.every(({ id, isClosed }) => isClosed || takenBackIds.has(id)) &&
+      timelineAskByIdx.get(i)?.dedupKey !== ask.dedupKey;
   };
   let latestResolvedProgressHumanIdx = -1;
   let latestResolvedProgressRunningIdx = -1;
@@ -5473,7 +5481,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         if (openAsks.length === 0) resetCycleAsks();
         continue;
       }
-      for (const id of mark.draftIds ?? []) for (const ids of [notedDraftIds, answeredDraftIds, finishedDraftIds]) ids.delete(id);
+      for (const id of mark.draftIds ?? []) for (const ids of [notedDraftIds, answeredDraftIds, finishedDraftIds, takenBackIds]) ids.delete(id);
       const ask = [...openAsks, ...leftOpen, ...resolvedAsks].filter(isMarked).at(-1);
       if (!ask) continue;
       takeOut(ask);

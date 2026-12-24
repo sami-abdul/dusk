@@ -17,10 +17,17 @@ import {
  */
 
 /** A draft this inbox has already, as its row in Comms keeps it. */
-export type StoredDraft = Pick<CommsItem, 'id' | 'sourceMessageId' | 'contact' | 'channel' | 'fullText'>;
+export type StoredDraft = Pick<CommsItem, 'id' | 'sourceMessageId' | 'contact' | 'channel' | 'fullText' | 'state'>;
 
-/** The names and the words of the drafts in a message, in their order. */
-export type NameDrafts = (messageId: string | null | undefined, drafts: readonly DraftBlock[]) => { id: string; words: string }[];
+/** What the inbox calls a draft, and the most that was ever read of its words. A closed one was sent, put away or replaced. */
+export interface NamedDraft {
+  id: string;
+  words: string;
+  isClosed: boolean;
+}
+
+/** Names the drafts in a message, in their order. */
+export type NameDrafts = (messageId: string | null | undefined, drafts: readonly DraftBlock[]) => NamedDraft[];
 
 /** How every draft begins. */
 export const DRAFT_START = '**Draft for';
@@ -118,7 +125,9 @@ export function draftNames(threadId: string, stored: (threadId: string) => reado
         taken.add(one.row);
       }
     }
-    return named.map(({ id, draft, row }) => (row ? { id: row.id, words: fuller(row.fullText, draft.body) } : { id, words: draft.body }));
+    return named.map(({ id, draft, row }) => (row
+      ? { id: row.id, words: fuller(row.fullText, draft.body), isClosed: row.state !== 'pending_review' }
+      : { id, words: draft.body, isClosed: false }));
   };
 }
 
@@ -132,9 +141,9 @@ export function draftFacts(messageId: string | null, drafts: readonly DraftBlock
     ...(all.size > 1 ? { draftIds: [...all] } : {}) };
 }
 
-/** What an agent says when a newer draft is to be used in place of an older one. */
+/** What an agent says when newer drafts are to be used in place of older ones. */
 const INSTEAD =
-  /\b(?:discard|replace|supersede|ignore)\b[^.\n]{0,40}\b(?:old|previous|earlier|prior)\b[^.\n]{0,20}\bdraft\b|\buse\s+this\s+(?:one|draft)\s+instead\b/i;
+  /\b(?:discard|replace|supersede|ignore)\b[^.\n]{0,40}\b(?:old|previous|earlier|prior)\b[^.\n]{0,20}\bdrafts?\b|\buse\s+(?:this\s+(?:one|draft)|these(?:\s+(?:two|ones|drafts))?)\s+instead\b/i;
 
 /** The drafts of a message, as older ones are held against them: who they are for, and whether it says to use them instead. */
 export interface NewerDrafts {
@@ -155,16 +164,16 @@ export const takesBack = (newer: NewerDrafts, older: Addressed & { id: string },
 const isName = (word: string) => word !== 'The' && (word !== word.toLowerCase() || word === word.toUpperCase());
 
 /**
- * Whether a question is about a draft: it speaks of a draft or of sending, or it names the person or the
- * channel. An agent can ask for something else in the same message, and a newer draft is no answer to that.
+ * Whether a question is about one of these drafts: it speaks of a draft or of sending, or it names the person
+ * or the channel. An agent can ask for something else in the same message, and a newer draft is no answer to that.
  */
-export function asksAbout(ask: string, { contact, channel }: { contact: string; channel: string }): boolean {
+export function asksAbout(drafts: readonly Addressed[]): (ask: string) => boolean {
   const words = (text: string): string[] => text.normalize('NFKC').match(/\p{L}[\p{L}\p{M}\p{N}]+/gu) ?? [];
-  const asked = new Set(words(ask));
-  const inAnyCase = new Set([...asked].map((word) => word.toLowerCase()));
-  return /\bdrafts?\b|\bsend(?:ing)?\b(?!\s+(?:me|us)\b)/i.test(ask) ||
-    words(contact).some((word) => isName(word) && asked.has(word)) ||
-    words(normalizeCommsChannel(channel)).some((word) => (isName(word) || word.length > 3) && inAnyCase.has(word.toLowerCase()));
+  const people = new Set(drafts.flatMap(({ contact }) => words(contact).filter(isName)));
+  const channels = new Set(drafts.flatMap(({ channel }) =>
+    words(normalizeCommsChannel(channel)).filter((word) => isName(word) || word.length > 3).map((word) => word.toLowerCase())));
+  return (ask) => /\bdrafts?\b|\bsend(?:ing)?\b(?!\s+(?:me|us)\b)/i.test(ask) ||
+    words(ask).some((word) => people.has(word) || channels.has(word.toLowerCase()));
 }
 
 /** The drafts with a note that lies before the messages which were read. `matchDispatchedReplies` says where a note is. */
