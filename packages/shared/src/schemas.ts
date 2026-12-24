@@ -246,6 +246,8 @@ export const commsMessageSchema = z.object({
   automatedEvidence: z.boolean().optional(),
   truncated: z.boolean().optional(),
   syntheticId: z.boolean().optional(),
+  keyText: z.string().optional(),
+  speaksTo: z.enum(['you', 'others']).optional(),
 }) satisfies z.ZodType<CommsMessage>;
 
 export const commsItemSchema = z.object({
@@ -272,7 +274,7 @@ export const commsItemSchema = z.object({
   keyAt: z.string().optional(),
   waitReason: z.enum([
     'operator_replied', 'automated', 'acknowledged', 'call', 'unparsed',
-    'archive_backfill', 'bridge_stub', 'handled_by_team', 'resolved_by_reconciler',
+    'archive_backfill', 'bridge_stub', 'handled_by_team', 'resolved_by_reconciler', 'for_someone_else',
   ]).nullable().optional(),
   contact: z.string(),
   subject: z.string(),
@@ -447,6 +449,7 @@ export const dashboardSnapshotSchema = z.object({
   health: z.array(healthCheckSchema),
   t3: t3HealthSchema.optional(),
   tidyingFault: tidyingFaultSchema.optional(),
+  tidyingUpdatedAt: nullableText.optional(),
   tidying: z.literal(true).optional(),
   cardPlans: z.record(planChoiceSchema).optional(),
   subscriptions: z.array(subscriptionStatusSchema),
