@@ -44,7 +44,7 @@ describe('the plans that tidying cannot use', () => {
     expect((await mount(() => <LeftOutPlans title="These plans cannot tidy" />)).markup()).toBe('');
   });
 
-  it('are named where there is no plan to pick, and not in a list that could not be read', async () => {
+  it('are named where there is no plan to pick, and those that are known under a list that could not be read', async () => {
     const shown = async (offer: Exclude<PlanOffer, { kind: 'plans' }>) =>
       (await mount(() => <NoPlans offer={offer} checks={{ checking: false, at: new Date(NOW).toISOString() }}><button type="button" /></NoPlans>)).markup();
     const none = await shown({ kind: 'none', leftOut: [chat, cursor] });
@@ -59,8 +59,13 @@ describe('the plans that tidying cannot use', () => {
     const nothing = await shown({ kind: 'none', leftOut: [] });
     expect(nothing).toMatch(/No plan to pick yet.*Set one up in T3, under Settings, Providers\. Then press Check again\./s);
     expect(nothing).not.toContain('plan-left');
-    const unread = await shown({ kind: 'unread', why: null });
+    const unread = await shown({ kind: 'unread', why: null, leftOut: [] });
     expect(unread).not.toContain('plan-left');
+    const silent = await shown({ kind: 'unread', why: 'T3 did not answer, so this list may be out of date.', leftOut: [chat] });
+    expect(silent).toMatch(/Your plans could not be read.*may be out of date\..*These plans cannot tidy.*ChatGPT.*T3 keeps this sign-in to itself\./s);
+    // One reason for all of them is said once.
+    const all = await shown({ kind: 'unread', why: 'T3 keeps this sign-in to itself, so its plans cannot run here.', leftOut: [chat] });
+    expect(all).not.toContain('plan-left');
     expect(unread).toMatch(/data-plan-checked="true">Last checked just now</);
   });
 });

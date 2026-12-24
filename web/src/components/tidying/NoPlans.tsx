@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { BRAND } from '@dusk/shared';
 import { CheckLine, type useChecks } from './CheckLine';
 import { LeftOutPlans } from './LeftOutPlans';
-import type { PlanOffer } from './plans';
+import { LEFT_OUT_TITLE, type PlanOffer } from './plans';
 import './plan-cards.css';
 
 /**
@@ -15,7 +15,8 @@ export function NoPlans({ offer, checks, children }: {
   children: ReactNode;
 }) {
   const none = offer.kind === 'none';
-  const listed = none ? offer.leftOut : [];
+  // What keeps every plan from running is said once, in the text above them.
+  const listed = none ? offer.leftOut : offer.leftOut.filter((plan) => !offer.why?.includes(plan.reason.slice(0, -1)));
   return (
     <div className="plan-none" data-no-plan={offer.kind}>
       <strong>{!none ? 'Your plans could not be read' : listed.length ? 'None of your plans can tidy yet' : 'No plan to pick yet'}</strong>
@@ -25,7 +26,7 @@ export function NoPlans({ offer, checks, children }: {
             listed.some((plan) => plan.advice) ? 'See below what helps, then' : 'Set one up in T3, under Settings, Providers. Then'} press Check again.`
           : offer.why ?? 'The list did not arrive. Press Check again in a moment.'}
       </p>
-      <LeftOutPlans plans={listed} />
+      <LeftOutPlans plans={listed} title={none ? undefined : LEFT_OUT_TITLE} />
       <div className="plan-check">
         {/* First, since on a phone the bar at the bottom covers what is below the button that was pressed. */}
         <CheckLine checking={checks.checking} at={checks.at} found={none ? 'No plan can tidy yet.' : undefined} />

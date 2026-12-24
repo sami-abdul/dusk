@@ -43,9 +43,9 @@ function planOf(settings: AutomationSettingsState): MaintenanceModelConfig | nul
  */
 function missingText(offer: PlanOffer, inUse: MaintenanceModelConfig | null): string | null {
   if (!inUse) return null;
-  if (offer.kind === 'unread') return 'Tidying stays on the plan you picked before.';
-  const left = (offer.kind === 'none' ? offer : offer.plans).leftOut?.find((c) => c.providerInstanceId === inUse.providerInstanceId);
+  const left = (offer.kind === 'plans' ? offer.plans : offer).leftOut?.find((c) => c.providerInstanceId === inUse.providerInstanceId);
   if (left) return `Tidying cannot use ${left.displayName}, the plan you picked. The reason is below.`;
+  if (offer.kind === 'unread') return 'Tidying stays on the plan you picked before.';
   if (offer.kind === 'none') return 'The plan you picked before is no longer in T3.';
   const old = offer.plans.notes.length > 0;
   const plan = offer.plans.candidates.find((c) => c.providerInstanceId === inUse.providerInstanceId);

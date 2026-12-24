@@ -254,10 +254,14 @@ describe('a plan in T3 that tidying cannot use', () => {
     ['a key that T3 keeps secret', { driver: 'claudeAgent', environment: [secret('GITHUB_TOKEN'), secret('ANTHROPIC_API_KEY')] },
       /^Only T3 can read its secret variable ANTHROPIC_API_KEY\.$/, /signs in without it/],
     ['an address that T3 keeps secret', { driver: 'codex', environment: [secret('HTTPS_PROXY')] }, /secret variable HTTPS_PROXY\.$/, /without it/],
+    ['the key of a cloud that Claude can sign in through', { driver: 'claudeAgent', environment: [secret('AWS_SECRET_ACCESS_KEY')] },
+      /secret variable AWS_SECRET_ACCESS_KEY\.$/, /without it/],
     ['settings in its launch arguments', { driver: 'claudeAgent', config: { launchArgs: '--verbose --settings ~/office.json' } }, /launch arguments/, /without them/],
     ['a profile in its launch arguments', { driver: 'codex', config: { launchArgs: '-p office' } }, /launch arguments/, /without them/],
     ['a folder of someone else', { driver: 'claudeAgent', config: { homePath: '/srv/office' } }, /folder has to be inside your home folder/, /full path/],
     ['the same in a variable', { driver: 'codex', environment: [{ name: 'CODEX_HOME', value: '/srv/office' }] }, /folder has to be inside/, /full path/],
+    ['a home folder that is no full path', { driver: 'codex', environment: [{ name: 'HOME', value: '~/office' }] }, /folder has to be inside/, /full path/],
+    ['no home folder at all', { driver: 'claudeAgent', environment: [{ name: 'HOME', value: '' }] }, /folder has to be inside/, /full path/],
     ['a program named by half a path', { driver: 'claudeAgent', config: { binaryPath: './claude' } }, /Binary path in T3 is no full path/, /full path there/],
     ['a program that is not there', { driver: 'claudeAgent', config: { binaryPath: '~/tools/claude-beta' } },
       /^\S+ cannot find its program, claude-beta\.$/, /full path in T3 as Binary path, or install it/],
@@ -270,7 +274,9 @@ describe('a plan in T3 that tidying cannot use', () => {
 
   it.each<[string, { driver: string } & Record<string, unknown>]>([
     ['one the person added without a folder of its own', { driver: 'codex' }],
-    ['one with a secret for a tool, since a run has none', { driver: 'claudeAgent', environment: [secret('GITHUB_TOKEN')] }],
+    ['one with a secret for a tool or for another program', { driver: 'claudeAgent',
+      environment: ['GITHUB_TOKEN', 'OPENAI_API_KEY', 'REPORTS_BASE_URL'].map(secret) }],
+    ['the same with Codex', { driver: 'codex', environment: ['ANTHROPIC_API_KEY', 'AWS_SECRET_ACCESS_KEY'].map(secret) }],
     ['one with an address anybody may read', { driver: 'claudeAgent', environment: [{ name: 'ANTHROPIC_BASE_URL', value: 'https://gateway.example.test' }] }],
     ['one that starts with arguments of another kind', { driver: 'codex', config: { launchArgs: '--profiler -c model_verbosity=low', setupMode: 'existing' } }],
   ])('has a card all the same: %s', (_what, instance) => {
@@ -341,6 +347,19 @@ describe('where a run on such a plan starts', () => {
     fs.mkdirSync(file('office'));
     program('codex-office', 'office');
     expect(problem('studio')).toBeNull();
+  });
+
+  it('is a program in the person\'s own home folder, also for a plan with another one', () => {
+    settings({ providerInstances: { studio: { driver: 'claudeAgent', config: { binaryPath: 'claude-office' }, environment: [{ name: 'HOME', value: file('home', 'office') }] } } });
+    expect(problem('studio')?.reason).toMatch(/cannot find its program, claude-office\.$/);
+    fs.mkdirSync(file('home', '.local', 'bin'), { recursive: true });
+    program('claude-office', path.join('home', '.local', 'bin'));
+    expect(problem('studio')).toBeNull();
+  });
+
+  it('is nowhere for an agent whose tools nothing here can take away, though its program is known', () => {
+    settings({ providerInstances: { studio: { driver: 'antigravity', config: { binaryPath: file('bin', 'claude') } } } });
+    expect(problem('studio')).toEqual({ reason: 'Tidying runs on Claude and Codex plans only.', advice: null });
   });
 
   it('is nowhere when the settings may say something else, so no other account is used', () => {
@@ -527,6 +546,10 @@ describe('a first setup with a T3 that nobody changed', () => {
   it('says so above the plans its files name, which are not all it has', async () => {
     studioSettings();
     await screens([[null, false, [T3_NOT_CONNECTED.some]], [null, true, [T3_NO_ANSWER.some]]], ['studio']);
+    // Also when the only plan there is one that tidying cannot use.
+    studioSettings({ config: { binaryPath: './claude' } });
+    await screens([[null, false, [T3_NOT_CONNECTED.some]], [null, true, [T3_NO_ANSWER.some]]], []);
+    studioSettings();
     await screens([[t3Says({ ...claude, instanceId: 'studio' }, codex), true, []]], ['codex', 'studio']);
   });
 
@@ -762,6 +785,19 @@ describe('a run while T3 is not there to name its plans', () => {
     answers(t3Says({ ...claude, instanceId: 'studio' }, { ...codex, ...notFound }));
     expect(await automation.choosePlan()).toMatchObject({ provider: 'studio' });
     expect(automation.settings.providerNote).toMatch(/^Codex cannot tidy, so tidying used Studio Max this time\./);
+  });
+
+  it('says the same with the reason of one that no list names, since only T3 would', async () => {
+    const { automation, store } = tidying(codexPick);
+    fs.mkdirSync(file('home', '.codex'));
+    fs.writeFileSync(file('home', '.codex', 'config.toml'), 'model_provider = "office"\n');
+    expect(await automation.choosePlan()).toMatchObject({ provider: 'studio' });
+    expect(automation.settings.providerNote).toBe('The saved plan cannot tidy, so tidying used Studio Max this time. ' +
+      'It goes back once the saved plan can serve. Its Codex uses a model provider or address that tidying cannot use.');
+    // With no other plan in sight it stays as it was: a silent T3 is no reason for a card.
+    settings({ telemetryTier: 'off' });
+    expect(await automation.choosePlan()).toEqual(codexPick);
+    expect(store.getCardById(PLAN_CARD_ID)).toBeNull();
   });
 
   it('offers the plan T3 named last, without telling how much was left on it then', async () => {

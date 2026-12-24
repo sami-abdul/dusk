@@ -12,7 +12,7 @@ import { alertKind, isOwnTool, passesByItself, PICK_PLAN, type AlertFix, type Al
 import { BRAND } from '@dusk/shared/brand';
 import {
   SETTINGS_AUTOMATION_TAB, TIDYING_DISCLOSURE,
-  type AutomationSuggestedPlan, type LeftOutPlan, type MaintenanceModelCandidate, type MaintenanceModelConfig,
+  type AutomationSuggestedPlan, type MaintenanceModelCandidate, type MaintenanceModelConfig, type PlanProblem,
 } from '@dusk/shared/types';
 import { hasWhatsAppMedia, isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import { summarizeWhoWaits, type CommsAccess } from '../comms/summaries.js';
@@ -553,10 +553,14 @@ export class AutomationService {
     // With no plan in sight, T3 is not answering or not set up here: that proves nothing against a
     // saved plan, and is no reason for a card. Setup says plainly when no subscription can tidy. The
     // same goes for a list T3 did not send itself, when the saved plan is one that only T3 names, and
-    // when it names the plan without the saved model. A saved plan listed with a reason cannot run.
+    // when it names the plan without the saved model. A saved plan listed with a reason cannot run, nor
+    // can one that nobody lists while its program or its settings are in the way.
     const savedProvider = candidates.find((c) => c.providerInstanceId === saved.provider);
-    const left = leftOut.find((p) => p.providerInstanceId === saved.provider);
-    if (!left && (candidates.length === 0 || (!live && !savedProvider && this.planner.mayHave(saved.provider)))) return saved;
+    const row = leftOut.find((p) => p.providerInstanceId === saved.provider);
+    const unlisted = !live && !savedProvider && !row && this.planner.mayHave(saved.provider);
+    const problem = unlisted ? this.planner.problem(saved.provider) : null;
+    if (!row && (candidates.length === 0 || (unlisted && !problem))) return saved;
+    const left = row ?? (problem && { displayName: 'The saved plan', ...problem });
     const current = !live || savedProvider?.models.some((m) => m.id === saved.model) ? savedProvider : undefined;
     if (!best) {
       this.raisePlanCard(ranked, saved.provider, left);
@@ -571,7 +575,10 @@ export class AutomationService {
     }
     const why = current ? planProblem(current, saved.provider)
       : savedProvider ? 'no longer offers the saved model' : left ? 'cannot tidy' : 'is no longer in T3';
-    this.note(`${(savedProvider ?? left)?.displayName ?? 'The saved plan'} ${why}, so tidying used ${best.displayName} this time. It goes back once the saved plan can serve.`);
+    this.note(joined(
+      `${(savedProvider ?? left)?.displayName ?? 'The saved plan'} ${why}, so tidying used ${best.displayName} this time. It goes back once the saved plan can serve.`,
+      problem?.reason ?? null,
+    ));
     const pick = candidateChoice(best);
     return { provider: pick.providerInstanceId, model: pick.model, effort: pick.effort };
   }
@@ -588,7 +595,7 @@ export class AutomationService {
   }
 
   /** `left` is the saved plan when it is one that tidying cannot use. */
-  private raisePlanCard(ranked: readonly MaintenanceModelCandidate[], saved: string, left?: LeftOutPlan) {
+  private raisePlanCard(ranked: readonly MaintenanceModelCandidate[], saved: string, left?: (PlanProblem & { displayName: string }) | null) {
     const others = ranked.map((c) => `${c.displayName} ${planProblem(c, saved)}`).join('; ');
     const summary = joined(`${NONE_CAN}${others && `: ${others}`}.`, left ? `${left.displayName}: ${left.reason}` : null);
     // Only the picked model is full, so a pick in Settings helps at once and nobody has to wait.

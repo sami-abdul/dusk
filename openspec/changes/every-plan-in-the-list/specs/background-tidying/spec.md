@@ -25,17 +25,21 @@ While the plan the person picked stands in such a row, Dusk SHALL say that it ca
 - **WHEN** tidying runs on "Studio Max" and Dusk no longer finds its program, while another plan has room
 - **THEN** the next pass uses the other plan, and Settings says that "Studio Max" cannot tidy, with the reason in its row
 
+#### Scenario: T3 is silent
+- **WHEN** T3 does not answer, and the only plan its settings name is the picked one, whose program Dusk cannot find
+- **THEN** setup and Settings say that the plans could not be read, show the row of that plan with the reason, and do not say that tidying stays on it
+
 ### Requirement: A Run Uses The Account T3 Uses
 Tidying SHALL start a plan's program with the folder, the program and the variables that T3's settings name for that plan. Where T3 names no folder, the program's own usual folder SHALL serve, also for a plan the person added. Where Dusk cannot do the same as T3, the plan SHALL be listed with the reason and SHALL NOT run:
 
 - T3 keeps the sign-in to itself.
 - T3 keeps a variable secret that says who signs in or where requests go, by its name.
-- The folder lies outside the person's home folder and T3's own.
+- The folder lies outside the person's home folder and T3's own, or nothing gives its full path.
 - The launch arguments in T3 name settings, a profile or an address.
 - Its Codex sends requests to a provider or address that tidying cannot use, or a company sets the tools of it.
-- Dusk cannot find the program.
+- Dusk cannot find the program, neither where T3 looks nor where programs are usually installed for the person.
 
-A secret variable for something else, such as a key for a tool, SHALL NOT count, because a run has no tools. Dusk SHALL NOT read a secret of T3's, and SHALL NOT show or log the value of any variable.
+A secret variable for something else, such as a key for a tool or for another program, SHALL NOT count, because a run has no tools. The key of a cloud that Claude Code can sign in through SHALL count for a Claude plan, because Claude Code's own settings may tell it to. Dusk SHALL NOT read a secret of T3's, and SHALL NOT show or log the value of any variable.
 
 #### Scenario: Address in a variable
 - **WHEN** a Claude plan has the variable `ANTHROPIC_BASE_URL` in T3 as plain text
@@ -46,8 +50,8 @@ A secret variable for something else, such as a key for a tool, SHALL NOT count,
 - **THEN** no run starts on that plan, and its row says that only T3 can read this variable
 
 #### Scenario: Secret for a tool
-- **WHEN** a plan has the secret variable `GITHUB_TOKEN` in T3
-- **THEN** the plan has a card, and a run starts without that variable
+- **WHEN** a Claude plan has the secret variables `GITHUB_TOKEN` and `OPENAI_API_KEY` in T3
+- **THEN** the plan has a card, and a run starts without those variables
 
 #### Scenario: Plan added without a folder
 - **WHEN** the person added Codex once more in T3 and named no folder

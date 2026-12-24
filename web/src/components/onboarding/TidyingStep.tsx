@@ -49,9 +49,11 @@ function footText(answer: TidyingAnswer, scan: FlowState['scan']): string {
   if (answer?.kind !== 'later') return TIDYING_DISCLOSURE;
   // No read has come through yet, so whether tidying runs on a plan already is not known here.
   if (!scan.result) return `You can go on. If tidying has no plan yet, ${BRAND.name} asks you in Needs You.`;
-  return scan.result.maintenance.inUse
-    ? 'You can go on. Tidying stays on the plan it uses now.'
-    : `You can go on without one. ${BRAND.name} asks you in Needs You as soon as there is a plan.`;
+  const { inUse, leftOut } = scan.result.maintenance;
+  if (!inUse) return `You can go on without one. ${BRAND.name} asks you in Needs You as soon as there is a plan.`;
+  return leftOut?.some((plan) => plan.providerInstanceId === inUse.providerInstanceId)
+    ? `You can go on. ${BRAND.name} shows a card in Needs You until one of your plans can tidy.`
+    : 'You can go on. Tidying stays on the plan it uses now.';
 }
 
 /**

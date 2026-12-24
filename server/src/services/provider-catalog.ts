@@ -679,13 +679,15 @@ function t3Instance(directory: string, id: string): Json | null {
   return T3_OWN_PLANS.has(id) && !unclear && readEnvironmentId(directory) !== 'local' ? { driver: id } : null;
 }
 
-/** The folder each program uses while nothing names another one, and the variable that names one. */
-const USUAL_FOLDER: Readonly<Record<string, readonly [folder: string, variable: string]>> = {
-  claudeAgent: ['.claude', 'CLAUDE_CONFIG_DIR'], claude: ['.claude', 'CLAUDE_CONFIG_DIR'], codex: ['.codex', 'CODEX_HOME'],
+/**
+ * The folder each program uses while nothing names another one, the variable that names one, and the names of
+ * variables that say who signs in or where requests go. A run has no tools, so what is for a tool or for another
+ * program does not count. Claude Code can sign in through three clouds, and its own files may tell it to.
+ */
+const CLAUDE = ['.claude', 'CLAUDE_CONFIG_DIR', /^HOME$|PROXY|ANTHROPIC|CLAUDE|AWS|BEDROCK|AZURE|FOUNDRY|GOOGLE|GCLOUD|VERTEX|CLOUD_ML/i] as const;
+const PROGRAMS: Readonly<Record<string, readonly [folder: string, variable: string, account: RegExp]>> = {
+  claudeAgent: CLAUDE, claude: CLAUDE, codex: ['.codex', 'CODEX_HOME', /^HOME$|PROXY|OPENAI|CODEX|CHATGPT/i],
 };
-/** Names of variables that say who signs in or where requests go. A run has no tools, so what is for a tool does not count. */
-const ACCOUNT_OR_ADDRESS =
-  /^HOME$|ANTHROPIC|CLAUDE|OPENAI|CODEX|CHATGPT|AWS|BEDROCK|AZURE|FOUNDRY|GOOGLE|GCLOUD|VERTEX|CLOUD_ML|PROXY|BASE_URL|ENDPOINT/i;
 /** Launch arguments that do the same. */
 const OWN_ROUTE =
   /(?:^|\s)(?:--(?:settings|setting-sources|bare|profile|oss|local-provider)(?![\w-])|-p)|\bprofiles?\s*[.=]|model_provider|_base_url|credentials_store/;
@@ -713,15 +715,15 @@ const signInOf = (id: string): PlanProblem => ({
     : 'To use this account, sign in to Codex itself. In T3 that is under Settings, Providers, Codex.',
 });
 
-/** The variables T3 gives a plan, and the name of a secret one without which a run could use another account. */
-function variablesOf(instance: Json): { variables: Record<string, string>; secret: string | null } {
+/** The variables T3 gives a plan, and the name of a secret one, by `account`, without which a run could use another account. */
+function variablesOf(instance: Json, account: RegExp | undefined): { variables: Record<string, string>; secret: string | null } {
   const variables: Record<string, string> = {};
   let secret: string | null = null;
   for (const item of list(instance.environment).map(record)) {
     const { name, value } = item;
     if (typeof name !== 'string' || !/^[a-z_][a-z0-9_]*$/i.test(name)) continue;
     if (item.sensitive || item.valueRedacted || item.secret !== undefined) {
-      if (ACCOUNT_OR_ADDRESS.test(name)) secret ??= name;
+      if (account?.test(name)) secret ??= name;
     } else {
       variables[name] = typeof value === 'string' ? value : '';
     }
@@ -743,11 +745,11 @@ export function resolveProviderHomePath(config: Config, providerInstanceId: stri
   if (!directory || !instance) return t3SettingsUnread(config) ? UNREAD : UNCLEAR;
   if (instance.enabled !== undefined && instance.enabled !== true) return TURNED_OFF;
   const driver = instance.driver as string;
-  const usual = Object.hasOwn(USUAL_FOLDER, driver) ? USUAL_FOLDER[driver] : null;
+  const usual = Object.hasOwn(PROGRAMS, driver) ? PROGRAMS[driver] : null;
   if (!usual && driver !== 'antigravity') return OTHER_AGENT;
   const options = record(instance.config);
   if (driver === 'codex' && options.setupMode === 'managed') return signInOf(providerInstanceId);
-  const { variables, secret } = variablesOf(instance);
+  const { variables, secret } = variablesOf(instance, usual?.[2]);
   if (secret) return secretOf(secret);
   if (typeof options.launchArgs === 'string' && OWN_ROUTE.test(options.launchArgs)) return OWN_ARGUMENTS;
 
@@ -756,8 +758,10 @@ export function resolveProviderHomePath(config: Config, providerInstanceId: stri
   const shadow = driver === 'codex' ? typed(options.shadowHomePath) : undefined;
   const set = shadow || typed(options.homePath) || typed(instance.homePath);
   const fromVariable = set || !usual ? '' : variables[usual[1]] ?? '';
+  // HOME is passed on as it stands, with any ~ in it, so only a full path names a folder that can be checked.
+  const own = variables.HOME ?? os.homedir();
   const home = set || fromVariable || (usual
-    ? path.join(variables.HOME || os.homedir(), usual[0])
+    ? path.isAbsolute(own) && path.join(own, usual[0])
     : path.join(directory, 'providers', driver, createHash('sha256').update(providerInstanceId).digest('hex')));
   const absolute = typeof home === 'string' ? absolutePath(home) : null;
   if (!absolute) return FOLDER;

@@ -455,10 +455,11 @@ export class MaintenancePlanner {
    * has without any settings is only in its own answer.
    */
   mayHave(providerInstanceId: string): boolean {
-    return MAINTENANCE_DRIVERS.has(providerInstanceId) && !this.problem(providerInstanceId);
+    return MAINTENANCE_DRIVERS.has(providerInstanceId);
   }
 
-  private problem(providerInstanceId: string): PlanProblem | null {
+  /** Why tidying cannot start a plan's program on this computer, or null when it can. */
+  problem(providerInstanceId: string): PlanProblem | null {
     try {
       return this.deps.problem(providerInstanceId);
     } catch {
@@ -506,10 +507,9 @@ export class MaintenancePlanner {
       providers: catalog.providers, t3, connected, subscriptions, problem: (id) => this.problem(id),
       inUse: options.inUse?.(), now: (this.deps.now ?? Date.now)(),
     });
-    const listed = candidates.length > 0;
     const notes: string[] = [];
-    if (!listed && this.deps.settingsUnread?.()) notes.push(T3_SETTINGS_UNREAD);
-    else if (!live) notes.push((connected === false ? T3_NOT_CONNECTED : T3_NO_ANSWER)[listed ? 'some' : 'none']);
+    if (!candidates.length && this.deps.settingsUnread?.()) notes.push(T3_SETTINGS_UNREAD);
+    else if (!live) notes.push((connected === false ? T3_NOT_CONNECTED : T3_NO_ANSWER)[candidates.length || leftOut.length ? 'some' : 'none']);
     return { candidates, leftOut, notes, live };
   }
 

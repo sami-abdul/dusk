@@ -17,4 +17,4 @@
 ## 4. Checks
 
 - [x] 4.1 Tests for each rule above
-- [ ] 4.2 Pictures of the setup step and of Settings, before and after, in light and dark and on a phone
+- [x] 4.2 Pictures of the setup step and of Settings, before and after, in light and dark and on a phone

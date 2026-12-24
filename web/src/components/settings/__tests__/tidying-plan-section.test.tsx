@@ -177,6 +177,16 @@ describe('the tidying plan in Settings', () => {
     // Also in a list that T3 did not send just now: the reason is one that is known here.
     const offline = 'T3 did not answer, so this list may be out of date. Press Check again in a moment.';
     expect(notes((await open(listOf({ leftOut: [side], notes: [offline] }), onSide)).screen)).toEqual([why, offline]);
+    // With no card either, and after a read that failed. The row stays, so "The reason is below" holds.
+    const alone = (await open(listOf({ candidates: [], leftOut: [side], notes: [offline] }), onSide)).screen;
+    const reason = /could not be read.*These plans cannot tidy.*Side Project.*T3 keeps this sign-in to itself\./s;
+    expect(notes(alone)).toEqual([why]);
+    expect(alone.markup()).toMatch(reason);
+    http.mockRejectedValue(new Error('offline'));
+    await click(byAttr(alone.view(), 'data-check-plans'));
+    await settle();
+    expect(notes(alone)).toEqual([why]);
+    expect(alone.markup()).toMatch(reason);
     // The server's note on what tidying did names it already.
     const ran = 'Side Project cannot tidy, so tidying used Codex this time. It goes back once the saved plan can serve.';
     expect(notes((await open(listOf({ leftOut: [side] }), { ...onSide, providerNote: ran })).screen)).toEqual([ran]);
@@ -257,7 +267,7 @@ describe('the tidying plan in Settings', () => {
     const why = 'T3 on this computer cannot be identified, so this device is offline.';
     const { screen } = await open(listOf({ candidates: [], notes: [why] }), { providerNote: `Tidying is paused. ${why}` });
     expect(notes(screen)).toEqual(['Tidying is paused.']);
-    expect(byType(screen.view(), NoPlans).offer).toEqual({ kind: 'unread', why });
+    expect(byType(screen.view(), NoPlans).offer).toEqual({ kind: 'unread', why, leftOut: [] });
   });
 
   it('says why there is no plan to pick, and Check again asks T3 again and reads the settings too', async () => {
@@ -272,7 +282,7 @@ describe('the tidying plan in Settings', () => {
     expect(none.screen.markup()).toContain('data-plan="codex-main"');
 
     const failed = await open(null);
-    expect(byType(failed.screen.view(), NoPlans).offer).toEqual({ kind: 'unread', why: null });
+    expect(byType(failed.screen.view(), NoPlans).offer).toEqual({ kind: 'unread', why: null, leftOut: [] });
   });
 
   it('keeps the cards when they cannot be read again, and says they may be out of date', async () => {
@@ -286,7 +296,7 @@ describe('the tidying plan in Settings', () => {
 
   it('reads the plans of another profile without the error of the read before', async () => {
     const { screen, set } = await open(null, onCodex);
-    expect(byType(screen.view(), NoPlans).offer).toEqual({ kind: 'unread', why: null });
+    expect(byType(screen.view(), NoPlans).offer).toEqual({ kind: 'unread', why: null, leftOut: [] });
     http.mockReturnValue(new Promise(() => undefined));
     await set({ provider: '', model: '', effort: null, profile: 'env-B' });
     expect(screen.markup()).toContain('aria-label="Reading your plans"');

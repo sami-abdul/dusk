@@ -472,6 +472,12 @@ describe('the plan for tidying', () => {
     expect(foot(screen)).toBe('later');
     expect(screen.markup()).toContain('You can go on. Tidying stays on the plan it uses now.');
     expect(screen.markup()).not.toContain('asks you in Needs You');
+    // Not where a row says that this very plan cannot tidy, whether T3 answered or not.
+    for (const notes of [[], ['T3 did not send its list of plans.']]) {
+      const stuck = await mountTidying({ scan: plans({ candidates: [], leftOut: [chat], inUse: { ...codexPick, providerInstanceId: 'chat' }, notes }) });
+      expect(foot(stuck.screen)).toBe('later');
+      expect(stuck.screen.markup()).toMatch(/ChatGPT.*You can go on\. \S+ shows a card in Needs You until one of your plans can tidy\./s);
+    }
   });
 
   it('shows no key cap on a touch screen or while the button is off', async () => {
