@@ -1,5 +1,5 @@
 import type {
-  AutomationRunRecord, AutomationSettingsState, DashboardSnapshot, SubscriptionStatus,
+  AutomationRunRecord, AutomationSettingsState, DashboardSnapshot, SubscriptionStatus, TidyingOutcome,
 } from '@dusk/shared/types';
 
 // ---------------------------------------------------------------------------
@@ -83,7 +83,7 @@ export type AutomationIntervalMinutes = 0 | 2 | 5 | 10 | 15 | 30 | 60;
 
 // The settings and run records come from the shared package. This path stays for existing imports.
 export type {
-  AutomationRunRecord, AutomationRunStatus, AutomationSettingsState, AutomationTaskConfig,
+  AutomationRunRecord, AutomationRunStatus, AutomationSettingsState, AutomationTaskConfig, TidyingHold, TidyingOutcome,
 } from '@dusk/shared/types';
 
 export interface AutomationSettingsPatch {
@@ -106,6 +106,7 @@ export interface AutomationRunResult {
   runs?: AutomationRunRecord[];
   run?: AutomationRunRecord;
   snapshot?: DashboardSnapshot;
+  outcome?: TidyingOutcome;
 }
 
 // ---------------------------------------------------------------------------

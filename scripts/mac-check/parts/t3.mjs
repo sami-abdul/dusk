@@ -150,8 +150,11 @@ export default async function run(report, { repo, out, home, temp }) {
     await page.waitForTimeout(2500);
     await shot('7-inbox');
     fs.writeFileSync(path.join(out, 'setup-words.txt'), seen.map((step) => `=== ${step.step}: ${step.title} ["${step.button}"]\n${step.words}`).join('\n\n'));
+    // The step with the workstreams says under each how many threads it has. All of these were opened by hand and none is settled.
+    const work = seen.find(({ title: said }) => /work/i.test(said));
+    const counted = [...(work?.words ?? '').matchAll(/^(\d+) threads?\b/gm)].reduce((sum, [, count]) => sum + Number(count), 0);
     const listed = Object.keys(threads).length;
-    check(listed === 0 || seen.some(({ words: said }) => new RegExp(`Threads\\n${listed}\\b`).test(said)), `Setup never says that there are ${listed} threads. Its first step here:\n${seen[0]?.words}`);
+    check(counted === listed, `T3 has ${listed} threads, and the workstreams of setup have ${counted}. The step says:\n${work?.words ?? 'nothing, it was not there'}`);
     return seen.map((step) => `${step.step}. ${step.title}: "${step.button}"`).join('\n');
   }, { needs: paired });
 
