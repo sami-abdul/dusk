@@ -68,6 +68,7 @@ import type { PushService } from './services/push.js';
 import type { VoiceService } from './services/voice.js';
 import { linkedSource } from './t3-host/linked-source.js';
 import type { PlanReport } from './t3-host/plan-checks.js';
+import type { CardRequests } from './requests/service.js';
 import { questionOf } from './t3-host/questions.js';
 import { computerName } from './this-computer.js';
 import type { WhatsAppIntake } from './whatsapp/intake.js';
@@ -144,7 +145,7 @@ export class SyncEngine {
   /** Adds paired machines' threads to a snapshot. It leaves out the same groups the snapshot did. */
   environmentFeed?: (base: DashboardSnapshot, hiddenGroups: ReadonlySet<string>) => DashboardSnapshot;
   /** Joins each card that no thread waits behind with the agent that works on it. */
-  withRequests?: (state: DashboardSnapshot) => DashboardSnapshot;
+  requests?: Pick<CardRequests, 'show' | 'follow'>;
   /**
    * Whether a card is on the list now and alerts by itself. One of a paired machine that is turned off does not,
    * nor one that `notifyTogether` is about to tell of.
@@ -268,6 +269,7 @@ export class SyncEngine {
       provider: () => this.linkedAccounts,
       healthAlertsOn: () => isAutomationTaskEnabled(store, 'triage_degraded_health'),
       hiddenGroups: () => this.contexts.hiddenGroups(),
+      onAligned: () => this.requests?.follow(),
       onFiled: (filed) => this.accountFiled(filed),
     });
   }
@@ -2550,6 +2552,6 @@ export class SyncEngine {
       ...(this.adapters.lanes.isAvailable() ? { lanes: true } : {}),
     };
     const state = this.environmentFeed?.(snapshot, hidden) ?? snapshot;
-    return this.withRequests?.(state) ?? state;
+    return this.requests?.show(state) ?? state;
   }
 }

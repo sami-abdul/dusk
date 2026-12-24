@@ -1,4 +1,5 @@
 import type { Store } from '../db.js';
+import type { StartedThread } from '../t3-host/aggregator.js';
 import type { NewThread } from '../t3-host/new-thread.js';
 
 /** What a person asked for on a card without a thread, and the thread that T3 made or makes for it. */
@@ -8,7 +9,7 @@ export interface KeptRequest {
   press: string;
   /** The person's own words. */
   words: string;
-  /** All that the agent gets first. Each further try of the press sends this again, whatever the card shows by then. */
+  /** All that the agent gets first. Each further try of the press sends this again, whatever the card shows by then. Empty once T3 has it. */
   text: string;
   environmentId: string;
   machine: string;
@@ -25,15 +26,22 @@ export interface KeptRequest {
   askedAt: string;
   /** When T3 said that it made the thread. Null while nobody knows. */
   startedAt: string | null;
+  /** How its last run stood when its machine listed it last. Null while no list had it. */
+  run: StartedThread['run'] | null;
+  runId: string | null;
 }
 
+/** The thread of a request. It stays the same when the request goes to another card. */
+type Thread = Pick<KeptRequest, 'environmentId' | 'threadId'>;
+
 type Row = Record<'card_id' | 'press' | 'words' | 'text' | 'environment_id' | 'machine' | 'project_id' | 'project' | 'thread_id' |
-  'message_id' | 'told_json' | 'asked_at', string> & Record<'plan_json' | 'started_at', string | null> & { worktree: number };
+  'message_id' | 'told_json' | 'asked_at', string> & Record<'plan_json' | 'started_at' | 'run' | 'run_id', string | null> & { worktree: number };
 
 const read = (row: Row): KeptRequest => ({
   cardId: row.card_id, press: row.press, words: row.words, text: row.text, environmentId: row.environment_id, machine: row.machine,
   projectId: row.project_id, project: row.project, plan: row.plan_json ? JSON.parse(row.plan_json) as KeptRequest['plan'] : null,
-  worktree: row.worktree === 1, threadId: row.thread_id, messageId: row.message_id, told: JSON.parse(row.told_json) as string[], askedAt: row.asked_at, startedAt: row.started_at,
+  worktree: row.worktree === 1, threadId: row.thread_id, messageId: row.message_id, told: JSON.parse(row.told_json) as string[], askedAt: row.asked_at,
+  startedAt: row.started_at, run: row.run as KeptRequest['run'], runId: row.run_id,
 });
 
 /** Keeps the request of each card that has one, until its card goes. */
@@ -58,7 +66,9 @@ export class RequestStore {
         message_id TEXT NOT NULL,
         told_json TEXT NOT NULL,
         asked_at TEXT NOT NULL,
-        started_at TEXT
+        started_at TEXT,
+        run TEXT,
+        run_id TEXT
       )
     `);
     store.db.exec('DELETE FROM card_requests WHERE card_id NOT IN (SELECT id FROM cards)');
@@ -81,25 +91,34 @@ export class RequestStore {
   /** Keeps a request before T3 can have it, in place of an earlier one of the card. */
   keep(one: KeptRequest): void {
     this.write(`INSERT OR REPLACE INTO card_requests (card_id, press, words, text, environment_id, machine, project_id, project, plan_json,
-      worktree, thread_id, message_id, told_json, asked_at, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      worktree, thread_id, message_id, told_json, asked_at, started_at, run, run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     one.cardId, one.press, one.words, one.text, one.environmentId, one.machine, one.projectId, one.project, one.plan ? JSON.stringify(one.plan) : null,
-    one.worktree ? 1 : 0, one.threadId, one.messageId, JSON.stringify(one.told), one.askedAt, one.startedAt);
+    one.worktree ? 1 : 0, one.threadId, one.messageId, JSON.stringify(one.told), one.askedAt, one.startedAt, one.run, one.runId);
   }
 
-  started(cardId: string, at: string): void {
-    this.write('UPDATE card_requests SET started_at = COALESCE(started_at, ?) WHERE card_id = ?', at, cardId);
+  /** T3 has the thread, so its first message goes out no more. */
+  started(of: Thread, at = new Date().toISOString()): void {
+    this.change(of, `started_at = COALESCE(started_at, ?), text = ''`, at);
   }
 
-  tell(cardId: string, told: readonly string[]): void {
-    this.write('UPDATE card_requests SET told_json = ? WHERE card_id = ?', JSON.stringify(told), cardId);
+  stands(of: Thread, { run, runId }: Pick<StartedThread, 'run' | 'runId'>): void {
+    this.change(of, 'run = ?, run_id = ?', run, runId);
   }
 
-  move(cardId: string, to: string): void {
-    this.write('UPDATE OR REPLACE card_requests SET card_id = ? WHERE card_id = ?', to, cardId);
+  tell(of: Thread, told: readonly string[]): void {
+    this.change(of, 'told_json = ?', JSON.stringify(told));
   }
 
-  drop(cardId: string): void {
-    this.write('DELETE FROM card_requests WHERE card_id = ?', cardId);
+  move(of: Thread, cardId: string): void {
+    this.change(of, 'card_id = ?', cardId);
+  }
+
+  drop({ environmentId, threadId }: Thread): void {
+    this.write('DELETE FROM card_requests WHERE environment_id = ? AND thread_id = ?', environmentId, threadId);
+  }
+
+  private change({ environmentId, threadId }: Thread, set: string, ...values: (string | null)[]): void {
+    this.write(`UPDATE OR REPLACE card_requests SET ${set} WHERE environment_id = ? AND thread_id = ?`, ...values, environmentId, threadId);
   }
 
   private write(sql: string, ...values: (string | number | null)[]): void {

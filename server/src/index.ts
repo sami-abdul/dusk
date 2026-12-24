@@ -2551,11 +2551,11 @@ export async function createApp(opts?: {
         projectId, message: text, ...(plan && { plan }), ...(worktree && { worktree: 'HEAD' }),
       }, request.words);
       if (code === 200) {
-        cardRequests.kept.started(request.cardId, new Date().toISOString());
+        cardRequests.kept.started(request);
         return sent(request.messageId);
       }
       // T3 made no thread of it, so the card is as before. While nobody knows, it stays with this request.
-      if (!(answer as ReplyFailure).mayHaveArrived) cardRequests.kept.drop(request.cardId);
+      if (!(answer as ReplyFailure).mayHaveArrived) cardRequests.kept.drop(request);
       return reply.code(code).send(answer);
     };
 
@@ -2600,14 +2600,14 @@ export async function createApp(opts?: {
 
     // The thread before is gone in T3. The next one starts where that one did, unless the page says otherwise.
     const where = start ?? (request && { environmentId: request.environmentId, projectId: request.projectId, plan: request.plan ?? undefined });
-    if (!where) return refuse('Nothing was sent. Load this page again to give this card to an agent.');
+    if (!where) return refuse('No agent works on this card. Edit your words and send them again to start one.');
     try {
       store.assertWritable();
     } catch {
       throw new ClientRequestStorageError();
     }
     const next = cardRequests.begin(card, press, { words, all }, where, tasks);
-    return next ? begin(next) : refuse('That project is no longer there. Pick another one.', 404);
+    return 'refused' in next ? refuse(next.refused) : begin(next);
   }
 
   app.post('/api/cards/:id/reply', { preSerialization: sayOutcome }, async (req, reply) => {
@@ -3973,11 +3973,10 @@ export async function createApp(opts?: {
     threadsFor: (taskKeys) => foundWorkstreams.threadsFor(taskKeys),
     plansFor: tidyingPlans,
     readsHistory: () => localHistoryState(config) === 'readable',
-    checkAgain: (checkId) => sync.checkAgain(checkId),
+    readAgain: (connectorId) => sync.accountChanged(connectorId),
     asShown: (card) => environments.asShown(sync.asShown(card)),
-    announce: () => sync.announce(),
   });
-  sync.withRequests = (state) => cardRequests.show(state);
+  sync.requests = cardRequests;
   sync.subscribe(() => cardRequests.noticed());
 
   app.get('/api/providers/catalog', async (req, reply) => {

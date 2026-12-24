@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CardQuestion } from '@dusk/shared/t3-asks';
 import { PromptComposer, type PromptComposerProps } from '@/components/composer/PromptComposer';
+import { LOOK_MS } from '@/components/composer/useCardReply';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { draftStorageKey } from '@/components/decision/logic';
 import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
@@ -45,7 +46,7 @@ const props = (card: InboxCard, extra: Partial<ComponentProps<typeof CardDetail>
   onToggleThreadFilter() {}, keysEnabled: true, onSnapshot() {}, onOpenHealth() {}, ...extra,
 });
 const settle = () => act(async () => { await new Promise((done) => setTimeout(done, 0)); });
-/** Opens a card on a page that sends. `show` puts another version of it on the page, as a later snapshot does. */
+/** Opens a card on a page that sends. `show` puts another version of it on the page, as a later snapshot does, or other news. */
 async function open(card: InboxCard, extra: Partial<ComponentProps<typeof CardDetail>> = {}) {
   now = [card];
   stop();
@@ -57,9 +58,9 @@ async function open(card: InboxCard, extra: Partial<ComponentProps<typeof CardDe
     return CardDetail(shown);
   });
   await settle();
-  return { ...page, async show(next: InboxCard) {
+  return { ...page, async show(next: InboxCard, more = extra) {
     now = [next];
-    shown = props(next, extra);
+    shown = props(next, more);
     await act(async () => redraw(Math.random()));
     await settle();
   } };
@@ -191,6 +192,53 @@ describe('A card of due tasks', () => {
     await press(page);
     expect([sent, outgoing(), box(page).reply.note]).toEqual([[], [], ORDER]);
     expect(told('error')).toEqual([['Pick a project first', 'The agent starts in it. What you typed is kept.']]);
+  });
+
+  it('offers no second try of words whose tasks have all left the card, only to change them', async () => {
+    answer = () => json({ error: 'The tasks on this card changed meanwhile.', dispatchFailedBeforeDelivery: true }, 409);
+    const page = await open(dueCard());
+    await write(page, ORDER);
+    await press(page);
+    const offers = () => ['data-retry-message', 'data-edit-message'].map((what) => page.markup().includes(what));
+    expect(offers()).toEqual([true, true]);
+    await page.show(dueCard({ metadata: { trackerItemIds: ['linear:3'] } }));
+    expect(offers()).toEqual([false, true]);
+    expect(words(page.markup())).toContain('Not sent The tasks on this card changed meanwhile.');
+  });
+
+  it('sends more words to the agent that is about to start, wherever another one would start by then', async () => {
+    const page = await open(dueCard());
+    await write(page, ORDER);
+    await press(page);
+    for (const start of [{ environmentId: 'studio', projectId: 'p-far' }, { environmentId: 'laptop', projectId: null }]) {
+      await page.show(dueCard({ start }));
+      await write(page, 'And tell me which.');
+      await press(page);
+    }
+    expect(outgoing().map(({ request }) => (request.options as { start?: unknown }).start)).toEqual([{ environmentId: 'laptop', projectId: 'p-shop' }, undefined, undefined]);
+    expect(told('error')).toEqual([]);
+  });
+
+  it('asks for a second press when the plan changed by itself just before the first one', async () => {
+    const card = dueCard();
+    const page = await open(card, { snapshot: snapshotOf([card], { cardPlans: { laptop: { provider: 'claude', model: 'haiku' } } }) });
+    await write(page, ORDER);
+    await page.show(card, { snapshot: snapshotOf([card]) });
+    await press(page);
+    expect([sent, box(page).reply.note]).toEqual([[], ORDER]);
+    expect(told('warning')).toEqual([['The place or the plan changed', 'Nothing was sent. Look at where the agent starts now, and with which plan.']]);
+    vi.spyOn(performance, 'now').mockReturnValue(performance.now() + LOOK_MS);
+    await press(page);
+    expect(sent.map(({ body }) => body.start)).toEqual([{ environmentId: 'laptop', projectId: 'p-shop' }]);
+  });
+
+  it('says that its agent works also when the tasks are on the card of the next day by then', async () => {
+    answer = ({ clientRequestId }) => json({ ok: true, messageId: 'message-1', askSuperseded: false, keptOpen: true,
+      snapshot: snapshotOf([dueCard({ status: 'done' }), cardAtWork({ state: 'starting', press: String(clientRequestId) }, { id: 'card-tomorrow' })]) });
+    const page = await open(dueCard());
+    await write(page, ORDER);
+    await press(page);
+    expect(told('success')).toEqual([['An agent works on it', 'On Laptop, in Shop.']]);
   });
 
   it('takes a press only for what was on the screen for a moment', async () => {

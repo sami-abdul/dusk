@@ -34,12 +34,15 @@ function leftOn(card: InboxCard | undefined): string | undefined {
 }
 
 function sayArrived(message: Outgoing, result: CardReplyResult | CardDecideResult): void {
-  const card = result.snapshot.cards.find(({ id }) => id === message.cardId);
-  if (card?.request?.press === message.id) {
-    const { machine, project } = card.request;
-    cardToast.success('An agent works on it', { ...linkTo(message), description: `On ${machine}, in ${project}.` });
+  const { cards } = result.snapshot;
+  // Around midnight the tasks and their agent can be on the card of the next day by now.
+  const started = cards.find(({ request }) => request?.press === message.id);
+  if (started) {
+    const { machine, project } = started.request!;
+    cardToast.success('An agent works on it', { ...linkTo(message), cardId: started.id, description: `On ${machine}, in ${project}.` });
     return;
   }
+  const card = cards.find(({ id }) => id === message.cardId);
   const answers = message.request.to === 'decide' ? message.request.options.decisions.length : 0;
   const what = answers === 0 ? 'Reply sent' : answers === 1 ? 'Answer sent' : `${answers} answers sent`;
   cardToast.success(message.machine ? `${what} to ${message.machine}` : what, { ...linkTo(message), description: leftOn(card) });

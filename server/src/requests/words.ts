@@ -13,29 +13,35 @@ const FIRST_CHARS = 120_000;
 const LATER_CHARS = 64_000;
 /** What stands around the person's words and the tasks is shorter than this. */
 const RULES_CHARS = 5_000;
-/** A title longer than this is no title. */
+/** A title longer than this is no title. The same goes for a name. */
 const TITLE_CHARS = 300;
-/** What a card says about something at a tool, such as a review, is seldom longer. */
-const TEXT_CHARS = 8_000;
+/** A link longer than this is left out, as half of one leads nowhere. */
+const LINK_CHARS = 1_000;
+/** What a card says about something at a tool, such as a review, is seldom longer. It fits beside the longest order, also when each character takes six. */
+const TEXT_CHARS = 6_000;
 
 const TRACKER_NAMES: Record<TrackerItem['source'], string> = { linear: 'Linear', plane: 'Plane' };
 
+/** What draws nothing, or turns the text around it the other way. The joiners of emoji and of some scripts stay. */
+const UNSEEN = /[\u007f-\u009f\u00ad\u061c\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}]+/gu;
 /** One line for each entry, and none of them can end the block: what stands in a string never begins a line. */
-const line = (data: object) => JSON.stringify(data).replace(/[\u2028\u2029]/g, ' ');
+const line = (data: object) => JSON.stringify(data).replace(UNSEEN, ' ');
+const short = (text: string | null | undefined) => (text ? cutText(text, TITLE_CHARS) : undefined);
+const whole = (link: string | null | undefined) => (link && link.length <= LINK_CHARS ? link : undefined);
 
 const taskLine = (task: TrackerItem) => line({
-  key: task.issueKey, title: cutText(task.title, TITLE_CHARS), state: task.stateName, due: task.dueDate ?? undefined,
-  overdue: task.isOverdue || undefined, assignee: task.assigneeName ?? 'nobody', project: task.projectName ?? undefined,
-  tracker: TRACKER_NAMES[task.source], link: task.url ?? undefined,
+  key: short(task.issueKey), title: short(task.title), state: short(task.stateName), due: short(task.dueDate),
+  overdue: task.isOverdue || undefined, assignee: short(task.assigneeName) ?? 'nobody', project: short(task.projectName),
+  tracker: TRACKER_NAMES[task.source], link: whole(task.url),
 });
 
-/** The card as data, in at most `room` characters. It says how many tasks it leaves out, so that nobody takes the list for all of them. */
+/** The card as data. A list of tasks takes at most `room` characters, and says how many it leaves out, so that nobody takes it for all of them. */
 function dataOf(card: InboxCard, tasks: readonly TrackerItem[], room: number): string {
   if (tasks.length === 0) {
     const { title, body, channel, sender, threadLink, dueAt } = card;
     return line({
-      card: cutText(title, TITLE_CHARS), at: channel ?? undefined, from: sender && sender !== channel ? sender : undefined,
-      due: dueAt ?? undefined, link: threadLink ?? undefined, text: cutText(body, TEXT_CHARS),
+      card: short(title), at: short(channel), from: sender !== channel ? short(sender) : undefined,
+      due: short(dueAt), link: whole(threadLink), text: cutText(body, TEXT_CHARS),
     });
   }
   const lines: string[] = [];

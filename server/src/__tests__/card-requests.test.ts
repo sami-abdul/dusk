@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { InboxCard, T3Project } from '@dusk/shared/types';
+import type { InboxCard, T3Project, WorkspaceDefinition } from '@dusk/shared/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CardRequests } from '../requests/service.js';
+import { CardRequests, type RequestDeps } from '../requests/service.js';
+import { requestWords } from '../requests/words.js';
 import type { StartedThread } from '../t3-host/aggregator.js';
 import { startIds } from '../t3-host/reply-ids.js';
 import { accountsBench, type AccountsBench } from './fakes/bench.js';
@@ -51,12 +52,18 @@ const online = (t3: StandIn) => vi.waitFor(async () => {
   expect((await ask('GET', '/api/environments')).environments.find((one: { id: string }) => one.id === t3.id)?.status).toBe('online');
 }, PATIENT);
 
+const workspace = (id: string, extra: Partial<WorkspaceDefinition> = {}): WorkspaceDefinition =>
+  ({ id, label: id, threadTitlePatterns: [], commsFilePatterns: [], trackerSources: [], ...extra });
+/** Due tasks in one group, and all that has a garden in its name in another one. */
+const TWO_GROUPS = [workspace('work', { trackerSources: ['linear'] }), workspace('garden', { threadTitlePatterns: ['garden'] })];
+const hide = (contextId: string) => ask('PATCH', '/api/settings/contexts', { contextId, hidden: true });
+
 /** Dusk on Laptop with this many due tasks of Linear on one card, connected to these machines. */
-async function dusk(machines: StandIn[], due = 2) {
+async function dusk(machines: StandIn[], due = 2, workspaces?: WorkspaceDefinition[]) {
   const data = mkdtempSync(path.join(os.tmpdir(), 'card-requests-'));
   cleanup.push(() => rmSync(data, { recursive: true, force: true }));
   writeFileSync(path.join(data, 'environment-id'), 'laptop');
-  bench = await accountsBench({ configOverride: { t3EnvironmentId: 'laptop', t3DataDir: data } });
+  bench = await accountsBench({ configOverride: { t3EnvironmentId: 'laptop', t3DataDir: data, ...(workspaces && { workspaces }) } });
   for (let n = 1; n <= due; n++) bench.services.linear.mine.push(make.linearIssue(n));
   if (due) await bench.connect('linear');
   await bench.tick();
@@ -91,6 +98,15 @@ const firstWords = (t3: StandIn, at = 0): string => t3.state.started[at].initial
 const said = (t3: StandIn) => t3.state.sent.map((one) => one.text);
 /** Waits until the card says that its agent stands like this. */
 const stands = (state: string) => vi.waitFor(() => expect(card().request?.state).toBe(state), PATIENT);
+/** Waits until Dusk has noted that the last run of the agent stands like this, which it does a moment after the news. */
+const noted = (run: StartedThread['run']) =>
+  vi.waitFor(() => expect(bench.store.db.prepare('SELECT run FROM card_requests').get()).toEqual({ run }), PATIENT);
+/** The requests of the app on made-up machines, as `more` says. They start wherever they are told to. */
+const requestsWith = (more: Partial<Omit<RequestDeps, 'machines'>> & { machines?: Partial<RequestDeps['machines']> } = {}) => new CardRequests({
+  store: bench.store, config: { t3EnvironmentId: 'laptop' }, hiddenGroups: () => new Set(), threadsFor: () => [], plansFor: () => ({}), readsHistory: () => false,
+  readAgain: async () => {}, asShown: (one) => one, ...more,
+  machines: { starters: () => [], startsIn: () => ({ machine: 'Laptop', project: { id: 'project-1', title: 'website' } as T3Project }), startedThread: () => null, workLists: () => [], ...more.machines },
+});
 
 describe('Words on a card of due tasks', () => {
   it('start an agent with them, and the card is the one of its thread from then on', async () => {
@@ -198,6 +214,56 @@ describe('Words on a card of due tasks', () => {
     expect(card().request).toMatchObject({ words: ORDER });
   });
 
+  it('are never about tasks that came later, when all that the person saw are gone', async () => {
+    const studio = await machine('studio');
+    await dusk([studio]);
+    const before = card();
+    // They waited for the network. By now somebody closed both tasks, and another one is due today.
+    bench.services.linear.mine.splice(0, 2, make.linearIssue(3));
+    await vi.waitFor(async () => {
+      await bench.tick();
+      expect(card()).toMatchObject({ id: before.id, metadata: { trackerItemIds: ['linear:linear-issue-3'] } });
+    }, PATIENT);
+    const refused = { status: 409, dispatchFailedBeforeDelivery: true, error: 'The tasks on this card changed meanwhile. Look at them, then edit your words and send them again.' };
+    expect(await send('Close them all.', { on: before })).toMatchObject(refused);
+    expect(card().request).toBeUndefined();
+    expect(launches(studio)).toBe(0);
+    expect((await send('Close it.')).status).toBe(200);
+    expect(firstWords(studio)).toContain('"key":"NOR-3"');
+  });
+
+  it('are about those that are left, when some that the person saw are gone', async () => {
+    const studio = await machine('studio');
+    await dusk([studio]);
+    const before = card();
+    bench.services.linear.mine.splice(0, 1, make.linearIssue(3));
+    await vi.waitFor(async () => {
+      await bench.tick();
+      expect([...card().metadata.trackerItemIds as string[]].sort()).toEqual(['linear:linear-issue-2', 'linear:linear-issue-3']);
+    }, PATIENT);
+    expect((await send('Close them all.', { on: before })).status).toBe(200);
+    expect(firstWords(studio).match(/"key":"NOR-\d"/g)).toEqual(['"key":"NOR-2"']);
+  });
+
+  it('start nothing in a hidden group, also when the thread before was there', async () => {
+    const studio = await machine('studio');
+    studio.project({ id: 'garden', title: 'Garden shop', workspaceRoot: '/work/garden' });
+    await dusk([studio], 2, TWO_GROUPS);
+    const start = { environmentId: 'studio', projectId: 'garden' };
+    expect((await send(ORDER, { start })).status).toBe(200);
+    await stands('working');
+    await noted('works');
+    const working = card();
+    studio.update(SHELL, { kind: 'thread.removed', threadId: studio.state.started[0].threadId });
+    await vi.waitFor(() => expect(card().request).toBeUndefined(), PATIENT);
+    expect((await hide('garden')).status).toBe(200);
+    // One page has not heard of it yet. The other one names no place, so the one of the thread before counts.
+    for (const where of [start, undefined]) {
+      expect(await send('Do it all the same.', { on: working, start: where })).toMatchObject({ status: 409, dispatchFailedBeforeDelivery: true, error: 'That project is no longer there. Pick another one.' });
+    }
+    expect(launches(studio)).toBe(1);
+  });
+
   it('go with the tasks that came to the card since, once', async () => {
     const laptop = await machine('laptop');
     await dusk([laptop]);
@@ -262,6 +328,35 @@ describe('What the agent of a card asks', () => {
     expect(cards()).toHaveLength(1);
     expect((await send('Large.')).status).toBe(200);
     expect(said(studio)).toEqual(['Large.']);
+  });
+
+  it('stands there also when its thread is in a hidden group', async () => {
+    const studio = await machine('studio');
+    await dusk([studio], 2, TWO_GROUPS);
+    const press = randomUUID();
+    // T3 calls the thread by these words.
+    const words = 'Close the garden ones.';
+    script(studio, press, [{ say: NEEDS_YOU.text }], words);
+    await send(words, { press });
+    await stands('asks');
+    expect((await hide('garden')).status).toBe(200);
+    expect(card().request).toMatchObject({ state: 'asks', ask: { status: 'open', kind: 'decision' } });
+    expect(cards()).toHaveLength(1);
+    expect((await send('Blue.')).status).toBe(200);
+    expect(said(studio)).toEqual(['Blue.']);
+  });
+
+  it('is the newest of several there, and each older one has the card of its own until then', async () => {
+    await asks();
+    await stands('asks');
+    const { id, ...newest } = bench.store.getCardById(card().request!.ask!.id)!;
+    const environment = { ...newest.metadata.environment as object, askId: 'older-ask' };
+    bench.store.upsertCard({ ...newest, fingerprint: 'older-ask', askMessageId: 'older-ask', askCreatedAt: '2025-12-31T00:00:00.000Z', metadata: { ...newest.metadata, environment } });
+    const older = bench.store.getCardByFingerprint('older-ask')!;
+    expect(cards().map((one) => [one.id, one.request?.ask?.id])).toEqual(expect.arrayContaining([[card().id, id], [older.id, undefined]]));
+    expect(bench.sync.buildSnapshot().counts.needsYou).toBe(2);
+    bench.store.updateCardStatus(id, 'done');
+    expect(cards().map((one) => [one.id, one.request?.ask?.id])).toEqual([[card().id, older.id]]);
   });
 
   it('is answered with words on the card, once', async () => {
@@ -400,6 +495,7 @@ describe('A card with an agent', () => {
     await dusk([studio]);
     await send(ORDER, { start: { environmentId: 'studio', projectId: 'garden' } });
     await stands('working');
+    await noted('works');
     const working = card();
     studio.update(SHELL, { kind: 'thread.removed', threadId: studio.state.started[0].threadId });
     await vi.waitFor(() => expect(card()).toMatchObject({ threadId: null, start: { environmentId: 'studio' } }), PATIENT);
@@ -443,58 +539,124 @@ describe('A card with an agent', () => {
     expect(said(studio)).toEqual([expect.stringMatching(/^That one too\.\n\n---\n[^]*NOR-3/), 'Thanks.']);
   });
 
-  it('has its tools read again when the agent stops, and after a restart no more once the card is closed', async () => {
+  it('has its tools read again at each end of a run, once for each tool, and no more once the card is closed', async () => {
     await dusk([]);
     const { store } = bench;
     const { id: cardId } = card();
-    const now = { machine: {}, title: 'Tasks', there: true, run: 'over', runId: 'run-1' } as unknown as StartedThread;
+    const now = { machine: {}, title: 'Tasks', there: true, run: 'works', runId: 'run-1' } as unknown as StartedThread;
     const read: string[] = [];
-    /** Dusk as it starts, with its first look at what became of the agents. */
+    /** What Dusk reads as it starts, with its first looks at what became of the agents. */
     const starts = () => {
-      const requests = new CardRequests({ store, config: { t3EnvironmentId: 'laptop' }, hiddenGroups: () => new Set(), threadsFor: () => [], plansFor: () => ({}),
-        readsHistory: () => false, checkAgain: async (id) => void read.push(id), asShown: (one) => one, announce: () => {},
-        machines: { starters: () => [], startsIn: () => ({ machine: 'Laptop', project: { id: 'project-1', title: 'website' } as T3Project }), startedThread: () => now, workLists: () => [] } });
-      requests.kept.keep(requests.kept.of(cardId) ?? requests.begin(store.getCardById(cardId)!, 'press', { words: ORDER, all: ORDER }, { environmentId: 'laptop', projectId: 'project-1' })!);
+      const requests = requestsWith({ readAgain: async (id) => void read.push(id), machines: { startedThread: () => now } });
+      if (!requests.kept.of(cardId)) requests.begin(store.getCardById(cardId)!, 'press', { words: ORDER, all: ORDER }, { environmentId: 'laptop', projectId: 'project-1' });
       requests.look();
       requests.look();
       return read.splice(0);
     };
-    expect(starts()).toEqual(['linked:linear']);
+    expect(starts()).toEqual([]);
+    now.run = 'over';
+    expect(starts()).toEqual(['linear']);
+    // Nothing happened since, whatever else a restart forgets.
+    expect(starts()).toEqual([]);
+    Object.assign(now, { run: 'works', runId: 'run-2' });
+    expect(starts()).toEqual([]);
+    now.run = 'failed';
+    expect(starts()).toEqual(['linear']);
     store.updateCardStatus(cardId, 'done');
+    Object.assign(now, { run: 'over', runId: 'run-3' });
     expect(starts()).toEqual([]);
   });
 
-  it('that works past midnight goes on with the card of the next day', async () => {
-    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 23, 23, 40) });
+  it('is forgotten together with the card, while the app runs', async () => {
+    await dusk([]);
+    const { store } = bench;
+    const requests = requestsWith();
+    requests.begin(store.getCardById(card().id)!, 'press', { words: ORDER, all: ORDER }, { environmentId: 'laptop', projectId: 'project-1' });
+    store.updateCardStatus(card().id, 'done');
+    requests.look();
+    expect(requests.kept.all().size).toBe(1);
+    expect(store.pruneOldResolvedCards(-1)).toBeGreaterThan(0);
+    requests.look();
+    expect(requests.kept.all().size).toBe(0);
+  });
+
+  it.each(['works', 'starts', 'is on a machine that went away'])('that %s at midnight goes on with the card of the next day, and nobody sees that one without it', async (how) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 23, 23, 59, 30) });
     const studio = await machine('studio');
     await dusk([studio]);
     const press = randomUUID();
+    if (how === 'starts') studio.state.loses = 'command';
     await send(ORDER, { press });
-    await stands('working');
+    if (how !== 'starts') await stands('working');
+    if (how === 'is on a machine that went away') {
+      studio.state.hangsUp = true;
+      studio.drop();
+      await stands('away');
+    }
     const before = card();
-    vi.setSystemTime(new Date(2026, 11, 24, 0, 20));
-    /** Whether the newest state that a page was told of has the agent on the card. */
-    let isTold = false;
-    cleanup.push(bench.sync.subscribe(() => { isTold = card()?.id !== before.id && card()?.request?.words === ORDER; }));
+    vi.setSystemTime(new Date(2026, 11, 24, 0, 0, 30));
+    /** What the card of the next day said of an agent in each state that a page was told of. */
+    const told: (string | undefined)[] = [];
+    cleanup.push(bench.sync.subscribe(() => {
+      const now = card();
+      if (now && now.id !== before.id) told.push(now.request?.words);
+    }));
     await bench.tick();
-    await vi.waitFor(() => expect(isTold).toBe(true), PATIENT);
-    expect(card().id).not.toBe(before.id);
+    await vi.waitFor(() => expect(told.length).toBeGreaterThan(0), PATIENT);
+    expect(new Set(told)).toEqual(new Set([ORDER]));
     expect(bench.store.getCardById(before.id)?.status).toBe('done');
+    studio.state.hangsUp = false;
+    await online(studio);
     // A page that was open since then tries the same press again.
     expect((await send(ORDER, { press, on: before })).status).toBe(200);
-    expect(launches(studio)).toBe(1);
+    await stands('working');
+    expect(studio.state.started).toHaveLength(1);
+  });
+
+  it('that had finished before midnight stays where it was, also when nobody can ask its machine', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 23, 23, 59, 30) });
+    const studio = await machine('studio');
+    await dusk([studio]);
+    const press = randomUUID();
+    script(studio, press, [{ say: 'Both are closed.' }]);
+    await send(ORDER, { press });
+    await stands('answered');
+    await noted('over');
+    const before = card();
+    net.shut(address('studio'));
+    await bench.restart();
+    vi.setSystemTime(new Date(2026, 11, 24, 0, 0, 30));
+    await vi.waitFor(async () => {
+      await bench.tick();
+      expect(card().id).not.toBe(before.id);
+    }, PATIENT);
+    expect(card().request).toBeUndefined();
+    expect(bench.sync.buildSnapshot().cards.find(({ id }) => id === before.id)?.request).toMatchObject({ words: ORDER });
   });
 
   it('tells it nothing of the tasks in a hidden group', async () => {
     await dusk([]);
-    const { store } = bench;
-    const requests = new CardRequests({ store, config: { t3EnvironmentId: 'laptop' }, hiddenGroups: () => new Set(['home']), threadsFor: () => [],
-      plansFor: () => ({}), readsHistory: () => false, checkAgain: async () => {}, asShown: (one) => one, announce: () => {}, machines: { starters: () => [], startsIn: () => null, startedThread: () => null, workLists: () => [] } });
+    const requests = requestsWith({ hiddenGroups: () => new Set(['home']) });
     const ids = ['linear:linear-issue-1', 'linear:linear-issue-2'];
-    const one = { ...store.getCardById(card().id)!, taskGroups: { [ids[0]]: 'northwind', [ids[1]]: 'home' } };
+    const one = { ...bench.store.getCardById(card().id)!, taskGroups: { [ids[0]]: 'northwind', [ids[1]]: 'home' } };
     expect(requests.tasksOn(one).map(({ id }) => id)).toEqual([ids[0]]);
-    // The person saw both, such as in a window that was open before.
-    expect(requests.tasksOn(one, [...ids, 'linear:of-another-card']).map(({ id }) => id)).toEqual(ids);
+    // Also when the person saw both, in a window that was open before they hid that group.
+    expect(requests.tasksOn(one, [...ids, 'linear:of-another-card']).map(({ id }) => id)).toEqual([ids[0]]);
+  });
+
+  it('gets the data without what nobody can see in it, and no long field in place of other tasks', async () => {
+    await dusk([]);
+    const [first, second] = bench.store.listTrackerItems();
+    const long = 'x'.repeat(200_000);
+    const text = requestWords(ORDER, card(), [
+      { ...first, title: 'Pay\u202e the \u2066bill\u200b\u{e0041}', stateName: long, assigneeName: long, projectName: long, url: `https://linear.app/${long}` }, second,
+    ]);
+    expect(text).toContain('"title":"Pay  the  bill "');
+    expect(text).not.toMatch(/[\u200b\u202a-\u202e\u2066-\u2069]|[\u{e0000}-\u{e007f}]/u);
+    for (const n of [1, 2]) expect(text).toContain(`"key":"NOR-${n}"`);
+    expect(text.length).toBeLessThan(6_000);
+    // The longest order and a review whose every character takes six still fit into what T3 takes as a first message.
+    expect(requestWords('y'.repeat(62_000), { ...card(), body: '\u0001'.repeat(100_000) }, []).length).toBeLessThan(120_000);
   });
 });
 
@@ -510,6 +672,21 @@ describe('Other cards without a thread', () => {
     expect((await send('Read it and tell me what to look at.', { on: review, tasks: undefined })).status).toBe(200);
     expect(firstWords(laptop)).toContain('"link":"https://github.com/northwind/shop/pull/7"');
     expect(firstWords(laptop)).toMatch(/^Read it and tell me what to look at\.\n\n---\n/);
+  });
+
+  it('start nothing once the person hid their group', async () => {
+    const laptop = await machine('laptop');
+    await dusk([laptop], 0, [workspace('work', { threadTitlePatterns: ['website'] }), workspace('others')]);
+    bench.services.github.review.push(make.githubPull(7));
+    await bench.connect('github');
+    await bench.tick();
+    const [review] = cards();
+    expect(review).toMatchObject({ groupId: 'others', start: { projectId: 'project-1' } });
+    expect((await hide('others')).status).toBe(200);
+    expect(cards()).toEqual([]);
+    expect(await send('Read it.', { on: review, tasks: undefined }))
+      .toMatchObject({ status: 409, dispatchFailedBeforeDelivery: true, error: 'This card is in a hidden group now. Show that group first.' });
+    expect(launches(laptop)).toBe(0);
   });
 
   it('take no words for an agent when they hold somebody\'s message, or an alert', async () => {

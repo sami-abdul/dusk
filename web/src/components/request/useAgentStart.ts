@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { takesRequest } from '@dusk/shared/card-requests';
 import { resolveWorkstreamEffort } from '@/components/composer/ModelEffortPicker';
-import type { SendProblem } from '@/components/composer/useCardReply';
+import { LOOK_MS, type SendProblem } from '@/components/composer/useCardReply';
 import { HERE, projectOn, startPlaces, stillListed, t3Plan, type StartPlace, type Target } from '@/components/new-thread/places';
 import { useMachinePlans } from '@/components/new-thread/useMachinePlans';
 import type { AgentStart } from '@/lib/api';
@@ -58,6 +58,8 @@ export interface AgentStartChoice {
   /** Null until everything is known that a start needs. */
   start: AgentStart | null;
   problem: SendProblem | null;
+  /** Whether the place or the plan changed by itself just now, so the person has not looked at it yet. */
+  isNews: () => boolean;
   /** The plans there, and the one that the agent gets. Null when T3 picks one and nobody knows which. */
   plans: ProviderCatalogEntry[];
   plan: ModelEffortSelection | null;
@@ -69,6 +71,17 @@ export interface AgentStartChoice {
   pickProject: (id: string) => void;
   pickPlan: (plan: ModelEffortSelection | null) => void;
   readPlans: () => void;
+}
+
+/** Whether what stands on the screen came there by itself a moment ago. What the person picked is no news to them, nor is what shows for the first time. */
+function useNews(shows: string | null, picked: Picked): () => boolean {
+  const seen = useRef({ shows, picked, since: -Infinity });
+  useLayoutEffect(() => {
+    const before = seen.current;
+    if (before.picked !== picked) seen.current = { shows, picked, since: -Infinity };
+    else if (shows !== null && shows !== before.shows) seen.current = { shows, picked, since: before.shows === null ? -Infinity : performance.now() };
+  }, [shows, picked]);
+  return () => performance.now() - seen.current.since < LOOK_MS;
 }
 
 /**
@@ -90,9 +103,9 @@ export function useAgentStart(card: InboxCard, snapshot: DashboardSnapshot, { ty
     [free, projects, t3, contextVisibility]
   );
   // The place on the screen stays with the words typed for it, whatever the server suggests meanwhile, also when the
-  // person looks at another card in between.
+  // person looks at another card in between. The plan can change, as one without room starts nothing.
   const held = useRef(picked.held);
-  if (!typed || !held.current?.projectId) held.current = { machineId: card.start?.environmentId ?? '', projectId: card.start?.projectId ?? '' };
+  if (!typed || !held.current?.machineId) held.current = { machineId: card.start?.environmentId ?? '', projectId: card.start?.projectId ?? '' };
   const { machineId, projectId } = held.current;
   useEffect(() => {
     const now = readPicked(card.id);
@@ -103,13 +116,17 @@ export function useAgentStart(card: InboxCard, snapshot: DashboardSnapshot, { ty
   const project = place?.projects.find(({ id }) => id === target.projectId) ?? null;
 
   const { plans: read, read: readPlans } = useMachinePlans(free, place?.id);
-  if (!free) return null;
-
   const plans = read ?? [];
   const usual = place ? snapshot.cardPlans?.[place.id] : undefined;
   const own = read ? stillListed(picked.plan ?? null, read) : picked.plan ?? null;
   const byT3 = !own && (picked.plan === null || !usual);
   const choice = own ? choiceOf(own) : byT3 ? undefined : usual;
+  const plan = own ?? (byT3 ? t3Plan(project, plans) : selectionOf(usual!, plans));
+  const start: AgentStart | null = place && project ? { environmentId: place.id, projectId: project.id, ...(choice && { plan: choice }) } : null;
+  const startIsNews = useNews(start && JSON.stringify(start), picked);
+  // T3's own pick is on the screen too, and does not go along.
+  const planIsNews = useNews(byT3 && plan ? JSON.stringify([start, plan]) : null, picked);
+  if (!free) return null;
 
   const isHere = t3?.machines.find(({ id }) => id === place?.id)?.thisDevice ?? false;
   const open = places.filter(({ closed }) => !closed);
@@ -121,10 +138,9 @@ export function useAgentStart(card: InboxCard, snapshot: DashboardSnapshot, { ty
     : null;
 
   return {
-    places, place, project, problem, plans, byT3, readPlans,
+    places, place, project, start, plan, problem, plans, byT3, readPlans,
+    isNews: () => startIsNews() || planIsNews(),
     elsewhere: place && !isHere ? place.name : null,
-    start: place && project ? { environmentId: place.id, projectId: project.id, ...(choice && { plan: choice }) } : null,
-    plan: own ?? (byT3 ? t3Plan(project, plans) : selectionOf(usual!, plans)),
     reading: Boolean(place) && !read,
     pickMachine: (id) => {
       const next = places.find((one) => one.id === id);
