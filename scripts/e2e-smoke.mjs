@@ -1198,46 +1198,67 @@ async function main() {
     });
 
     // ── 15. After an update an open page takes the version that runs ──
-    await section('update: an open page waits with a half typed reply, and comes back to it with one press', async () => {
-      cdp.on('Fetch.requestPaused', ({ requestId }) => cdp.send('Fetch.fulfillRequest', {
-        requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
-        body: Buffer.from('<script type="module" src="/assets/index-other.js"></script>').toString('base64'),
-      }));
-      /** The live connection breaks, as when the server starts again, and from then on it gives out a page that is made of other files. */
-      const update = async () => {
-        const errors = browser.consoleErrors.length;
-        await js('(window.olderPage = true)');
-        await cdp.send('Fetch.enable', { patterns: [{ urlPattern: `${synthetic.baseUrl}/`, resourceType: 'Fetch' }] });
-        synthetic.app.server.closeAllConnections();
-        await until(`document.querySelector('[data-away-strip]')?.innerText.includes('runs another version now')`, 'one line says that another version runs');
+    await section('update: an open page takes the new version by itself, and waits for a press while a reply is half typed', async () => {
+      // Only once, because the page that comes then asks too.
+      cdp.on('Fetch.requestPaused', async ({ requestId }) => {
+        await cdp.send('Fetch.fulfillRequest', {
+          requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
+          body: Buffer.from('<script type="module" src="/assets/index-other.js"></script>').toString('base64'),
+        });
         await cdp.send('Fetch.disable');
+      });
+      /**
+       * For a minute nobody pressed anything. Then the live connection breaks, as when the server starts
+       * again, and it gives out a page that is made of other files.
+       */
+      const update = async () => {
+        await cdp.send('Fetch.enable', { patterns: [{ urlPattern: `${synthetic.baseUrl}/`, resourceType: 'Fetch' }] });
+        await js(`((now) => { window.olderPage = true; Date.now = () => now() + 60_000; return true; })(Date.now)`);
+        synthetic.app.server.closeAllConnections();
+      };
+      const errors = browser.consoleErrors.length;
+      const comes = async (place, label) => {
+        await until(`!window.olderPage && (${place})`, label);
+        await waitText(`${BRAND.name} runs `, 'the version that runs');
+        equal(await js(`[document.querySelector('[data-away-strip]'), location.search]`), [null, ''], 'no line any more, and nothing left in the address');
         // The browser reports the connection that broke.
         browser.consoleErrors.splice(errors);
       };
-      const reload = async (place, label) => {
-        await cdp.clickText('Reload now', '[data-away-strip]');
-        await until(`!window.olderPage && (${place})`, label);
-        await waitText(`${BRAND.name} runs `, 'the version that runs');
-        equal(await js(`document.querySelector('[data-away-strip]')`), null, 'and no line any more');
-      };
+
       const field = '[data-comms-dock] [data-composer-field]';
       // It was archived above, and only other messages open it again.
       await showMacChat('needs_reply', 'Later line');
+      // With room for one column the list would be in front of it.
+      await cdp.setViewport({ width: 900, height: 800, scale: 1 });
       await openPerson('Contact Mac');
       await until(`Boolean(document.querySelector(${q(field)}))`, 'a conversation with a reply field');
       check(await focusOn(field), 'the reply takes the caret');
       await cdp.type('On Friday');
       await update();
-      await reload(
+      await until(`document.querySelector('[data-away-strip]')?.innerText.includes('runs another version now')`, 'one line says that another version runs');
+      await cdp.clickText('Reload now', '[data-away-strip]');
+      await comes(
         `document.querySelector('[data-conversation-header] h2')?.innerText === 'Contact Mac' && document.querySelector(${q(field)})?.value === 'On Friday'`,
         'the new page shows the same conversation, with what was typed'
       );
-      equal(await js('location.search'), '', 'the way back leaves nothing in the address');
+      check(await focusOn(field), 'the reply takes the caret again');
+      await cdp.press('a', { ctrl: true });
+      await cdp.press('Backspace');
+      await until(`document.querySelector(${q(field)}).value === ''`, 'the reply is empty again');
 
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
       await goTo('settings');
       await cdp.pointerClick('[data-settings-tab="connectors"]', 'Connectors');
       await update();
-      await reload(`document.querySelector('[data-settings-tab][aria-selected="true"]')?.dataset.settingsTab === 'connectors'`, 'the new page shows the same section of Settings');
+      await comes(`document.querySelector('[data-settings-tab][aria-selected="true"]')?.dataset.settingsTab === 'connectors'`, 'the new page comes by itself, with the same section of Settings');
+
+      await goTo('workstreams');
+      const menu = 'select[aria-label="Focus"]';
+      await until(`Boolean(document.querySelector(${q(menu)}))`, 'a menu in Workstreams');
+      check(await focusOn(menu), 'the menu takes the focus');
+      await js(`document.querySelector(${q(menu)}).dispatchEvent(new Event('input', { bubbles: true }))`);
+      await update();
+      await comes(`Boolean(document.querySelector(${q(menu)}))`, 'what a person picked in a menu does not hold the new page back');
     });
 
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');

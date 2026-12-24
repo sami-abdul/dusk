@@ -2,9 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { BRAND, type AboutResponse } from '@dusk/shared';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { apiFetch } from './api';
-import { awayNow, useAgainWhenBack } from './away';
+import { awayNow, useAgainWhenBack, useAway } from './away';
 import { hasUnsentWork } from './chunk-recovery';
-import { isTypingTarget } from './key-scope';
 import { isChanging, reach } from './reach';
 
 /**
@@ -18,6 +17,8 @@ import { isChanging, reach } from './reach';
 /** After this long without a press or a key nobody is in the middle of something, and no notice offers "Undo" any more. */
 export const PAUSE_MS = 30_000;
 const LOOK_EVERY_MS = 1_000;
+/** A question that got no answer is asked again after this long. */
+const ASK_AGAIN_MS = 5_000;
 
 /** The file this page was loaded anew for. It stays until the new page has seen that it is made of it. */
 const TAKEN_KEY = 'ci.page-taken';
@@ -42,13 +43,17 @@ function take(file: string): boolean {
 
 /** The first file of the page that Dusk gives out now which this page does not have. The build puts a hash of each file in its name. */
 async function newerFile(): Promise<string | null> {
-  const given = await (await reach('/', { cache: 'no-store' })).text();
+  const answer = await reach('/', { cache: 'no-store' });
+  if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
+  const given = await answer.text();
   const own = new Set(Array.from(document.querySelectorAll('script[src], link[href]'), (el) => el.getAttribute('src') ?? el.getAttribute('href')));
   return given.match(/\/assets\/[^"]+\.(?:js|css)/g)?.find((file) => !own.has(file)) ?? null;
 }
 
 /** Every way to have a window or a menu open. */
 const WINDOWS = '[role="dialog"], [role="menu"], [role="listbox"], dialog[open]';
+/** A field for words. What a person ticks or picks is done with the press, and a time saves itself. */
+const WORDS = ':read-write:not([type="time"])';
 const TOUCHES = ['pointerdown', 'touchmove', 'wheel', 'keydown'] as const;
 
 let touchedAt = 0;
@@ -58,41 +63,52 @@ const written = new Set<HTMLInputElement>();
 const touch = () => { touchedAt = Date.now(); };
 const write = ({ target }: Event) => {
   for (const field of written) if (!field.isConnected) written.delete(field);
-  written.add(target as HTMLInputElement);
+  if ((target as Element).matches(WORDS)) written.add(target as HTMLInputElement);
 };
 
 /** Whether somebody is in the middle of something that ends when the page is loaded anew. */
 const isInUse = (): boolean =>
-  Date.now() - touchedAt < PAUSE_MS || isTypingTarget(document.activeElement) || hasUnsentWork() || isChanging() ||
+  Date.now() - touchedAt < PAUSE_MS || document.activeElement?.matches(WORDS) || hasUnsentWork() || isChanging() ||
   [...written].some((field) => field.isConnected && field.value !== '') || document.querySelector(WINDOWS) !== null;
 
 async function sayVersion(): Promise<void> {
-  const { version } = await apiFetch<AboutResponse>('/api/about');
-  toast.success(`${BRAND.name} runs ${version ? `version ${version.name}` : 'another version'} now`);
+  const about = await apiFetch<AboutResponse>('/api/about').catch(() => null);
+  toast.success(`${BRAND.name} runs ${about?.version ? `version ${about.version.name}` : 'another version'} now`);
 }
 
 /**
  * Loads the page anew after an update. `busy` says that a view holds something that would end with it, such
  * as a selection, and `address` leads back to what is on the screen. Gives a function that does it at once
- * while the page is from another version than the one that runs, and null otherwise.
+ * while the page is from another version than the one that runs, and null otherwise or while nothing runs.
  */
 export function useNewestPage(busy: boolean, address: string): (() => void) | null {
   const [newer, setNewer] = useState<string | null>(null);
+  const isAway = useAway() !== null;
   const now = useRef({ busy, address });
   now.current = { busy, address };
 
-  const look = useCallback(async () => {
-    const file = await newerFile();
-    setNewer(file);
-    if (file !== null || takenFor() === null) return;
-    window.sessionStorage.removeItem(TAKEN_KEY);
-    await sayVersion();
-  }, []);
-  // What gets no answer is asked again when Dusk is back.
-  useAgainWhenBack(true, () => void look().catch(() => undefined));
+  // It looks each time Dusk is back, and once after it was loaded anew.
+  const [looks, setLooks] = useState(() => (takenFor() === null ? 0 : 1));
+  useAgainWhenBack(true, () => setLooks((count) => count + 1));
   useEffect(() => {
-    if (takenFor() !== null) look().catch(() => undefined);
-  }, [look]);
+    if (looks === 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let isOver = false;
+    const look = () => void newerFile().then((file) => {
+      if (isOver) return;
+      setNewer(file);
+      if (file !== null || takenFor() === null) return;
+      window.sessionStorage.removeItem(TAKEN_KEY);
+      void sayVersion();
+    }, () => {
+      if (!isOver) timer = setTimeout(look, ASK_AGAIN_MS);
+    });
+    look();
+    return () => {
+      isOver = true;
+      clearTimeout(timer);
+    };
+  }, [looks]);
 
   useEffect(() => {
     for (const event of TOUCHES) document.addEventListener(event, touch, { capture: true, passive: true });
@@ -121,7 +137,7 @@ export function useNewestPage(busy: boolean, address: string): (() => void) | nu
     return () => clearInterval(timer);
   }, [newer, load]);
 
-  if (newer === null) return null;
+  if (newer === null || isAway) return null;
   return () => {
     take(newer);
     load();

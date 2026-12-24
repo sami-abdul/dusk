@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AboutResponse } from '@dusk/shared';
@@ -29,15 +30,18 @@ export const folderOf = (code: string) =>
 
 /**
  * Whether the update command stops this server now, to start another version in its place. It writes both
- * files in `.versions`: see scripts/lib/versions.mjs. After a power cut only what it wanted to do is left.
+ * files in `.versions`: see scripts/lib/versions.mjs. After a power cut both can be left, and the number
+ * in the lock can belong to any other program.
  */
 export function isBeingUpdated(root: string): boolean {
-  const read = (name: string) => fs.readFileSync(path.join(root, '.versions', name), 'utf8');
+  const read = (...at: string[]) => fs.readFileSync(path.join(...at), 'utf8');
   try {
-    const { pending } = JSON.parse(read('state.json')) as { pending?: { onlyFiles?: boolean } | null };
-    // Throws when the command that holds the lock is gone.
-    process.kill(Number.parseInt(read('lock'), 10), 0);
-    return Boolean(pending) && !pending?.onlyFiles;
+    const { pending } = JSON.parse(read(root, '.versions', 'state.json')) as { pending?: { onlyFiles?: boolean } | null };
+    if (!pending || pending.onlyFiles) return false;
+    const owner = String(Number.parseInt(read(root, '.versions', 'lock'), 10));
+    const command = fs.existsSync('/proc/self/cmdline') ? read('/proc', owner, 'cmdline')
+      : execFileSync('ps', ['-o', 'command=', '-p', owner], { encoding: 'utf8', timeout: 2_000 });
+    return command.includes('/update.mjs');
   } catch {
     return false;
   }

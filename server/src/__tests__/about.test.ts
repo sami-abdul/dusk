@@ -1,4 +1,5 @@
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,20 +27,30 @@ describe('Whether the server stops for an update', () => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'being-updated-'));
   const { state, lock, versions } = { versions: path.join(folder, '.versions'), state: path.join(folder, '.versions/state.json'), lock: path.join(folder, '.versions/lock') };
   const change = { from: '2026-12-23-0123456', to: '2026-12-24-89abcde' };
-  const gone = spawnSync(process.execPath, ['-e', '']).pid;
 
-  it.each<[string, { pending: object | null } | null, number | null, boolean]>([
-    ['the command changes over', { pending: change }, process.pid, true],
-    ['the command only builds the new version', { pending: null }, process.pid, false],
-    ['the new version runs, and the files in the folder are next', { pending: { ...change, onlyFiles: true } }, process.pid, false],
-    ['a power cut ended the command', { pending: change }, gone, false],
+  it.each<[string, { pending: object | null } | null, string | null, boolean]>([
+    ['the command changes over', { pending: change }, 'update.mjs', true],
+    ['the command only builds the new version', { pending: null }, 'update.mjs', false],
+    ['the new version runs, and the files in the folder are next', { pending: { ...change, onlyFiles: true } }, 'update.mjs', false],
+    ['a power cut ended the command, and another one removes this copy', { pending: change }, 'remove.mjs', false],
     ['no command runs', { pending: change }, null, false],
     ['no command ever ran', null, null, false],
-  ])('knows it when %s', (_, says, pid, expected) => {
-    onTestFinished(() => fs.rmSync(folder, { recursive: true, force: true }));
+  ])('knows it when %s', async (_, says, command, expected) => {
+    const program = command && spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', `/dusk/scripts/lib/${command}`], { stdio: 'ignore' });
+    onTestFinished(() => {
+      if (program) program.kill();
+      fs.rmSync(folder, { recursive: true, force: true });
+    });
     fs.mkdirSync(versions, { recursive: true });
     if (says) fs.writeFileSync(state, JSON.stringify({ previous: null, ...says }));
-    if (pid) fs.writeFileSync(lock, String(pid));
+    if (program) {
+      await once(program, 'spawn');
+      fs.writeFileSync(lock, String(program.pid));
+    }
     expect(isBeingUpdated(folder)).toBe(expected);
+    if (!program) return;
+    program.kill();
+    await once(program, 'exit');
+    expect(isBeingUpdated(folder)).toBe(false);
   });
 });

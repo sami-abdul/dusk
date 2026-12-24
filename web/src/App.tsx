@@ -27,6 +27,7 @@ import { SignInPage } from '@/components/access/SignInPage';
 import { AwayStrip } from '@/components/away/AwayStrip';
 import { CardGlassToaster } from '@/components/CardGlassToaster';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
+import { commsLayout, hasTwoColumns } from '@/components/comms/useCommsLayout';
 import { DuskLogo } from '@/components/DuskLogo';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
@@ -47,7 +48,7 @@ import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useElementHeight } from '@/hooks/useElementHeight';
 import { useLock } from '@/hooks/useLock';
-import { PHONE_QUERY, usePhoneLayout } from '@/hooks/usePhoneLayout';
+import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { useRefusal } from '@/hooks/useRefusal';
 import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
@@ -332,10 +333,11 @@ export function App() {
     if (href !== null) window.history.replaceState(window.history.state, '', href);
   }, [jumpRequest]);
   const [selectedCommsId, setSelectedCommsId] = useState<string | null>(() => commsFromLocation(window.location.search));
-  // On a phone the list is in front of a conversation unless somebody asks for that one.
+  // With room for one column the list is in front of a conversation unless somebody asks for that one.
   const [commsJumpRequest, setCommsJumpRequest] = useState<{ commsId: string; nonce: number } | null>(() =>
-    selectedCommsId && window.matchMedia(PHONE_QUERY).matches ? { commsId: selectedCommsId, nonce: 1 } : null
+    selectedCommsId && !hasTwoColumns(commsLayout()) ? { commsId: selectedCommsId, nonce: 1 } : null
   );
+  const [commsListInFront, setCommsListInFront] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [sseDisconnected, setSseDisconnected] = useState(false);
   // On a phone an open card or conversation lies over the top bar and the tab bar
@@ -853,9 +855,7 @@ export function App() {
 
   const isDesktop = useIsDesktop();
   const phone = usePhoneLayout();
-  const takeNewest = useNewestPage(
-    inboxBusy || commsBusy, addressOf(view, shownSection, phone && !barsCovered ? null : selectedCommsId)
-  );
+  const takeNewest = useNewestPage(inboxBusy || commsBusy, addressOf(view, shownSection, commsListInFront ? null : selectedCommsId));
   const [sidebarFoot, sidebarFootHeight] = useElementHeight();
   const [notice, noticeHeight] = useElementHeight();
   // What a pile of notices takes up once a person opens it: 54 px for its two buttons, and 34 px of
@@ -1217,6 +1217,7 @@ export function App() {
                     onOpenConnectors={() => openConnectors(null)}
                     onLeave={() => setView('inbox')}
                     onCover={setBarsCovered}
+                    onList={setCommsListInFront}
                   />
                 </Suspense>
               </ChunkErrorBoundary>

@@ -21,10 +21,12 @@ const reload = vi.fn();
 const replaceState = vi.fn();
 const said = vi.spyOn(toast, 'success').mockReturnValue('');
 
+/** A field for words, or one that is only ticked or picked. */
 class Element {
   value = '';
   isConnected = true;
-  closest = () => this;
+  constructor(private readonly takesWords = true) {}
+  matches = () => this.takesWords;
 }
 
 const files = (name: string) => [`/assets/index-${name}.js`, `/assets/index-${name}.css`];
@@ -148,6 +150,16 @@ describe('the page of the version that runs', () => {
     await call(end);
   });
 
+  it('does not wait for a box that was ticked and still has the focus', async () => {
+    await show();
+    given = 'new';
+    const box = Object.assign(new Element(false), { value: 'on' });
+    page.activeElement = box;
+    page.dispatchEvent(Object.defineProperty(new Event('input'), 'target', { value: box }));
+    await comesBack();
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
   it('comes once the reply is sent and nobody pressed anything for a while', async () => {
     await show();
     given = 'new';
@@ -188,6 +200,51 @@ describe('the page of the version that runs', () => {
     expect(button()).toBeNull();
     await comesBack();
     expect(said).toHaveBeenCalledOnce();
+  });
+
+  it.each<[string, () => Promise<unknown>]>([
+    ['no answer came', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['the answer was an error', async () => ({ ok: false, status: 500, headers: new Headers({ 'content-type': 'application/json' }), text: async () => '' })],
+  ])('asks again when %s', async (_, answer) => {
+    await show();
+    given = 'new';
+    const fetched = fetch;
+    let asked = 0;
+    vi.stubGlobal('fetch', (url: string) => (url === '/' && (asked += 1) === 1 ? answer() : fetched(url)));
+    await comesBack();
+    expect(reload).not.toHaveBeenCalled();
+    await pass(5_000);
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it('says that another version runs when it cannot read which one', async () => {
+    await show();
+    given = 'new';
+    await comesBack();
+    await unmountAll();
+    own = 'new';
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/about') throw new TypeError('Failed to fetch');
+      return { ok: true, status: 200, headers: new Headers(), text: async () => answers[url]!() };
+    }));
+    await show();
+    expect(said.mock.calls).toEqual([[`${BRAND.name} runs another version now`]]);
+  });
+
+  it('has no button while Dusk is away, also when something else says so', async () => {
+    const button = await show();
+    given = 'new';
+    type('Yes, but');
+    await comesBack();
+    expect(button()).not.toBeNull();
+    const live = watchDusk(() => {});
+    vi.mocked(fetch).mockRejectedValue(new TypeError('Failed to fetch'));
+    await call(() => live.broken());
+    await pass(6_000);
+    expect(button()).toBeNull();
+    await call(() => live.stop());
+    expect(button()).not.toBeNull();
+    type('');
   });
 
   it('leaves it to the person when the browser cannot keep that it was done', async () => {
