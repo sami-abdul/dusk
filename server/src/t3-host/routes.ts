@@ -596,14 +596,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     bindLocal(id);
   }
 
-  /** Why nothing can be sent to a machine now, or null. It passes by itself only with a 503, such as while the machine sleeps. */
+  /** The same as `shutOff` for a machine that may be gone from Connections. */
   function noWay(id: string, name: string): HostError | null {
     const adapter = hosts.get(id);
-    if (!adapter) return new HostError(`${name} is no longer in Connections.`, 409);
-    if (!adapter.host.enabled) return new HostError(`${name} is turned off in Connections. Turn it on there, then send again.`, 409);
-    if (adapter.status === 'sign_in') return new HostError(`Pair ${name} again in Connections, then send again.`, 409);
-    if (!adapter.canReply) return cannotAnswer(name);
-    return adapter.status === 'online' ? null : unreachable(name);
+    return adapter ? shutOff(adapter) : new HostError(`${name} is no longer in Connections.`, 409);
   }
 
   /** Takes the placeholder out of Connections, and returns it. */
@@ -1351,6 +1347,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       return project ? { machine: hosts.get(environmentId)!.host.name, project } : null;
     },
     startedThread: (environmentId: string, thread: string) => aggregate.startedThread(environmentId, thread),
+    asShown: (card: InboxCard) => aggregate.asShown(card),
     /**
      * Sends more words to a thread that this app started, under IDs of ours, whatever the thread waits on. A settled one
      * opens again. It fails with an `UnknownOutcome` when they may have arrived. After any other error nothing went out.

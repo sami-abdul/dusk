@@ -2634,11 +2634,11 @@ export async function createApp(opts?: {
         projectId, message: text, ...(plan && { plan }), ...(worktree && { worktree: 'HEAD' }),
       }, request.words);
       if (code === 200) {
-        cardRequests.kept.started(request.cardId, new Date().toISOString());
+        cardRequests.kept.started(request);
         return sent(request.messageId);
       }
       // T3 made no thread of it, so the card is as before. While nobody knows, it stays with this request.
-      if (!(answer as ReplyFailure).mayHaveArrived) cardRequests.kept.drop(request.cardId);
+      if (!(answer as ReplyFailure).mayHaveArrived) cardRequests.kept.drop(request);
       reply.code(code).send(answer);
       return null;
     };
@@ -2660,10 +2660,12 @@ export async function createApp(opts?: {
     const attempt: Attempt = { kind: 'reply', cardId: card.id, clientRequestId: press, messageId: ids.messageId, looked: body.confirmNotDelivered };
     const earlier = await earlierTry(req, reply, attempt);
     if (earlier === 'answered') return reply;
-    if (earlier && earlier.state !== 'absent') return withOrder(alreadySent(attempt, earlier.sent, message));
+    if (earlier && earlier.state !== 'absent') {
+      cardRequests.heard(card, tasks);
+      return withOrder(alreadySent(attempt, earlier.sent, message));
+    }
     if (card.status !== 'open') return refuse('This card is no longer open');
     if (isMessageCard(card)) return refuse('Nothing was sent. This is somebody\'s message, and you answer it in Comms.');
-    if (!takesRequest(card)) return refuse('No T3 thread is linked to this card', 400);
 
     // Files are for an agent, and nobody has to read the words that go with them first.
     if (!order && !body.attachments.length) {
@@ -2689,12 +2691,12 @@ export async function createApp(opts?: {
       }
       // What it asks has a card of its own here, and the page sends an answer to that one.
       if (cardRequests.asksOf(request).length) return refuse('The agent asked something meanwhile. Look at it, then send again.');
-      const { text, told } = cardRequests.more(request, card, { words: all, appDoes }, tasks);
+      const text = cardRequests.more(request, card, { words: all, appDoes }, tasks);
       const threadId = cardRequests.keyOf(request);
       const done = await sendNamed(req, reply, { card: { ...card, threadId }, attempt, ids, earlier, words: text, openAsk: null },
         () => environments.tell(request.environmentId, request.threadId, text, ids));
       if (!done) return reply;
-      cardRequests.kept.tell(card.id, told);
+      cardRequests.heard(card, tasks);
       store.recordAudit({ action: 't3_reply', targetType: 'card', targetId: card.id, summary: sentFrom.reply(card), detail: message.slice(0, 240) });
       sync.emitTimelineUpdated({ threadIds: [threadId], dbChanged: true, updatedAt: new Date().toISOString() });
       return withOrder(sent(done.messageId));
@@ -2705,7 +2707,7 @@ export async function createApp(opts?: {
     if (!where) {
       return refuse(!environments.starters().length ? 'Nothing was sent. This needs an agent, and no computer can start one now.'
         : readsCardWords() ? 'Nothing was sent. This needs an agent. Pick the computer and the project for it, then send again.'
-          : 'Nothing was sent. Load this page again to give this card to an agent.');
+          : 'No agent works on this card. Edit your words and send them again to start one.');
     }
     try {
       store.assertWritable();
@@ -2713,7 +2715,7 @@ export async function createApp(opts?: {
       throw new ClientRequestStorageError();
     }
     const next = cardRequests.begin(card, press, { words, all, appDoes }, where, tasks);
-    return next ? withOrder(await begin(next)) : refuse('That project is no longer there. Pick another one.', 404);
+    return 'refused' in next ? refuse(next.refused) : withOrder(await begin(next));
   }
 
   app.post('/api/cards/:id/reply', { preSerialization: sayOutcome }, async (req, reply) => {
@@ -2730,7 +2732,7 @@ export async function createApp(opts?: {
     let words: WordsOnTheirWay | null = null;
     try {
       const own = store.getCardById(id);
-      if (own && !own.threadId && !body.confirmSent) return await replyWithoutThread(req, reply, own, body, sentByPage.lane);
+      if (own && !body.confirmSent && (takesRequest(own) || isMessageCard(own))) return await replyWithoutThread(req, reply, own, body, sentByPage.lane);
       // The draft of a linked card is confirmed the way Comms does it, by the record that both share. There a try
       // finds the one before it, from whichever window and place that came, and the person is asked about what the
       // thread says since.
@@ -2847,7 +2849,7 @@ export async function createApp(opts?: {
         // What it refused, it has answered itself.
         return reply.sent ? reply : confirmedInComms('ok' in sent && sent.dispatchedMessage || '');
       }
-      if (!card.threadId) return reply.code(400).send({ error: 'No T3 thread is linked to this card' });
+      if (!card.threadId) return reply.code(400).send({ error: 'No T3 thread is linked to this card', dispatchFailedBeforeDelivery: true });
       const { id: draftId, contact: cardDraftContact, channel: cardDraftChannel, body: cardDraftBody } = cardDraft(card);
       if (body.confirmSent && card.kind === 'outbound_draft') {
         const contactKey = draftContactKey(cardDraftContact);
@@ -4122,7 +4124,8 @@ export async function createApp(opts?: {
     plansFor: tidyingPlans,
     readsWords: readsCardWords,
     readsHistory: () => localHistoryState(config) === 'readable',
-    checkAgain: (checkId) => sync.checkAgain(checkId),
+    readAgain: (connectorId) => sync.accountChanged(connectorId),
+    asShown: (card) => environments.asShown(sync.asShown(card)),
   });
   const cardOrders = new CardOrders({
     store,
@@ -4149,7 +4152,7 @@ export async function createApp(opts?: {
       return { back, priority };
     },
   });
-  sync.withRequests = (state) => cardRequests.show(state);
+  sync.requests = cardRequests;
   sync.subscribe(() => cardRequests.noticed());
 
   app.get('/api/providers/catalog', async (req, reply) => {

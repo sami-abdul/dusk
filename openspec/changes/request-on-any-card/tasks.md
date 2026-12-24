@@ -18,5 +18,5 @@
 
 - [x] 3.1 Tests that fail without each part
 - [x] 3.2 A real model with a made-up tracker does as ordered and nothing more
-- [ ] 3.3 With real T3 servers, on one machine and with a linked one: a second press, a reload, a lost answer
-- [ ] 3.4 Three sizes, light and dark
+- [x] 3.3 With real T3 servers, on one machine and with a linked one: a second press, a reload, a lost answer
+- [x] 3.4 Three sizes, light and dark

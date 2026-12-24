@@ -46,14 +46,17 @@ function besides({ messageId, snapshot }: CardReplyResult, card: InboxCard): str
 }
 
 function sayArrived(message: Outgoing, result: CardReplyResult | CardDecideResult): void {
-  const card = result.snapshot.cards.find(({ id }) => id === message.cardId);
+  const { cards } = result.snapshot;
+  const card = cards.find(({ id }) => id === message.cardId);
   if (result.moved && card) {
     sayMoved(card, result.moved, result.snapshot, (snapshot) => onSnapshot?.(snapshot), besides(result, card));
     return;
   }
-  if (card?.request?.press === message.id) {
-    const { machine, project } = card.request;
-    cardToast.success('An agent works on it', { ...linkTo(message), description: `On ${machine}, in ${project}.` });
+  // Around midnight the tasks and their agent can be on the card of the next day by now.
+  const started = cards.find(({ request }) => request?.press === message.id);
+  if (started) {
+    const { machine, project } = started.request!;
+    cardToast.success('An agent works on it', { ...linkTo(message), cardId: started.id, description: `On ${machine}, in ${project}.` });
     return;
   }
   const answers = message.request.to === 'decide' ? message.request.options.decisions.length : 0;

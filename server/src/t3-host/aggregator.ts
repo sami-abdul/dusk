@@ -1522,6 +1522,11 @@ export class EnvironmentAggregator {
     });
   }
 
+  /** A stored card as a page gets it. Only a linked one is different. */
+  asShown(card: InboxCard): InboxCard {
+    return linkedSource(card) ? this.tagged(card) : card;
+  }
+
   /** A linked card as the page shows it: with the name and the connection its machine has now. */
   private tagged(card: InboxCard, threadId?: string): InboxCard {
     const source = linkedSource(card)!;
@@ -1658,7 +1663,7 @@ export class EnvironmentAggregator {
    */
   merge(base: DashboardSnapshot, hiddenGroups: ReadonlySet<string>): DashboardSnapshot {
     // The closed cards of machines that were removed still name them.
-    if (!this.hosts.size) return { ...base, cards: base.cards.map((c) => (linkedSource(c) ? this.tagged(c) : c)) };
+    if (!this.hosts.size) return { ...base, cards: base.cards.map((c) => this.asShown(c)) };
     const localId = this.config.t3EnvironmentId;
     const here = this.hosts.get(localId);
     const local = here?.adapter;

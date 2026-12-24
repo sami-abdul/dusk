@@ -90,6 +90,8 @@ interface UseCardReplyArgs {
   lanes?: boolean;
   /** What keeps words from going out, on a card that no thread waits behind. */
   problem?: SendProblem | null;
+  /** Whether the place or the plan of the agent that the words start changed by itself just now. */
+  startIsNews?: () => boolean;
 }
 
 /**
@@ -105,6 +107,7 @@ export function useCardReply({
   siblingAskSummaries = [],
   lanes = false,
   problem = card.threadId ? null : NO_THREAD,
+  startIsNews,
 }: UseCardReplyArgs) {
   const askId = card.askMessageId ?? null;
   const ask = useMemo(() => askOf(card), [card]);
@@ -323,6 +326,10 @@ export function useCardReply({
     const text = note.trim();
     if (selections.length === 0 && problem) {
       cardToast.error(problem.title, { ...toastLink, description: problem.description });
+      return false;
+    }
+    if (startIsNews?.()) {
+      cardToast.warning('The place or the plan changed', { ...toastLink, description: 'Nothing was sent. Look at where the agent starts now, and with which plan.' });
       return false;
     }
     if (decision.staleRows.length > 0) {

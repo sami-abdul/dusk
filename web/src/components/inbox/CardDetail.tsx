@@ -313,7 +313,10 @@ export function CardDetail({
   const linkedTrackers = useMemo(() => trackersOf(card, snapshot.trackers), [card, snapshot.trackers]);
   const these = linkedTrackers.length > 1 ? 'these tasks' : linkedTrackers.length ? 'this task' : 'this';
   const files = (getStagedCardAttachments(card.id)?.files.length ?? 0) > 0;
-  const agentStart = useAgentStart(card, snapshot, { typed: decision.draft.note.trim() !== '' || files, files });
+  const suggested = useAgentStart(card, snapshot, { typed: decision.draft.note.trim() !== '' || files, files });
+  /** The words that start an agent, from the press until T3 has them. More words then go to the same agent. */
+  const starting = mine.find(({ request, stopped }) => !stopped && request.to === 'reply' && request.options.start);
+  const agentStart = starting ? null : suggested;
   const outbox = useOutbox(asked, decision, {
     card, start: agentStart?.start ?? undefined, machine: agentStart?.elsewhere,
     tasks: asksNothing(card) && linkedTrackers.length ? linkedTrackers.map(({ id }) => id) : undefined,
@@ -347,7 +350,8 @@ export function CardDetail({
     card: asked,
     decision,
     send: outbox.send,
-    problem: agentStart?.problem,
+    problem: starting ? null : agentStart?.problem,
+    startIsNews: agentStart?.isNews,
     includeAskContext: Boolean(card.threadId) && !asksNothing(card) && needsReplyContext(
       asked,
       hasMultipleDecisionAsksInPlay(decision.rows, decision.selections) ||
@@ -360,8 +364,6 @@ export function CardDetail({
   });
   /** A message about a draft that something came after. It stopped, and waits for the person to say whether it still goes out. */
   const asksFirst = open ? mine.find(({ stopped, later, ask }) => stopped && later && ask === askOf(asked)) : undefined;
-  /** The words that start an agent, from the press until T3 has them. More words then go to the same agent. */
-  const starting = mine.find(({ request, stopped }) => !stopped && request.to === 'reply' && request.options.start);
   const edit = (id: string) => {
     // The box of a machine that may only be read is there once it holds words, and the caret goes into it.
     flushSync(() => outbox.edit(id, reply));
@@ -1331,7 +1333,8 @@ export function CardDetail({
                   </Button>
                 </div>
               )}
-              <TimelineSkeleton count={3} label="Loading the rest of the thread" />
+              {/* The row above says that the agent works, and what it was asked stands there already. */}
+              {request?.state !== 'working' && <TimelineSkeleton count={3} label="Loading the rest of the thread" />}
             </div>
           )}
         </MessageScrollerContent>
@@ -1516,7 +1519,7 @@ export function CardDetail({
               ref={composerRef}
               card={asked}
               reply={reply}
-              start={starting ? null : agentStart}
+              start={agentStart}
               snapshot={snapshot}
               onSnapshot={onSnapshot}
               keysEnabled={keysEnabled}

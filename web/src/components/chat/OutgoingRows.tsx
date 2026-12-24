@@ -119,6 +119,12 @@ function Row({ ref, id, at, text, delivery: { state, label, why, busy = false },
   );
 }
 
+/** Whether the words would start an agent on tasks that have all left the card. The same words would be refused again. */
+const isForGoneTasks = ({ request }: Outgoing, { metadata: { trackerItemIds: now } }: InboxCard): boolean => {
+  const { start, tasks } = request.to === 'reply' ? request.options : {};
+  return Boolean(start && tasks?.length && Array.isArray(now) && !tasks.some((id) => now.includes(id)));
+};
+
 export interface OutgoingRowsProps {
   card: InboxCard;
   /** What the conversation shows by itself. */
@@ -190,7 +196,7 @@ export function OutgoingRows({ card, shown, onSent, onEdit }: OutgoingRowsProps)
         {delivery.state !== 'sending' && (
           <>
             {/* About a draft that something came after, the card itself asks first. */}
-            {stopped && !later && answers === ask && (
+            {stopped && !later && answers === ask && !isForGoneTasks(message, card) && (
               <Button type="button" size="compact" variant="secondary" leadingIcon={RotateCw} data-retry-message={id} onClick={() => sendAgain(id)}>
                 Send again
               </Button>

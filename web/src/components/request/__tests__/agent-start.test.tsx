@@ -27,9 +27,9 @@ let kept: Map<string, string>;
 let now: AgentStartChoice | null;
 let draw: (next: { card?: InboxCard; snapshot?: DashboardSnapshot; typed?: boolean; files?: boolean }) => Promise<void>;
 /** Opens the box of a card. `draw` puts later news into it, or what the person did. */
-async function open(card = dueCard(), snapshot = snapshotOf([card], { cardPlans }), files = false) {
+async function open(card = dueCard(), snapshot = snapshotOf([card], { cardPlans }), files = false, typed = files) {
   await mount(() => {
-    const [shown, show] = useState({ card, snapshot, typed: files, files });
+    const [shown, show] = useState({ card, snapshot, typed, files });
     draw = (next) => act(async () => show((before) => ({ ...before, ...next })));
     now = useAgentStart(shown.card, shown.snapshot, shown);
     return null;
@@ -120,8 +120,42 @@ describe('The box of a card without a thread', () => {
     await draw({ typed: true });
     await draw({ card: news });
     expect(now!.start).toMatchObject({ environmentId: 'laptop', projectId: 'p-shop' });
+    // Also after a look at another card, and with another plan.
+    await on((box) => box.pickPlan(pick('codex', 'gpt', 'high')));
+    await unmountAll();
+    await open(news, snapshotOf([news], { cardPlans }), false, true);
+    expect(now!.start).toMatchObject({ environmentId: 'laptop', projectId: 'p-shop' });
     await draw({ typed: false });
     expect(now!.start).toMatchObject({ environmentId: 'studio', projectId: 'p-far' });
+  });
+
+  it('stays on that machine too while the person has not picked a project there', async () => {
+    const card = dueCard({ start: { environmentId: 'laptop', projectId: null } });
+    await open(card, snapshotOf([card], { cardPlans }), false, true);
+    await draw({ card: dueCard({ start: { environmentId: 'studio', projectId: 'p-far' } }) });
+    expect(now).toMatchObject({ place: { id: 'laptop' }, start: null, problem: { title: 'Pick a project first' } });
+  });
+
+  it('tells for a moment that the plan changed by itself, and nothing of what the person picked', async () => {
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(10_000);
+    const card = dueCard();
+    await open(card, undefined, false, true);
+    // What shows for the first time is no news.
+    expect(now!.isNews()).toBe(false);
+    // The plan picked for tidying has no room any more, so T3 picks one.
+    await draw({ snapshot: snapshotOf([card]) });
+    expect(now).toMatchObject({ byT3: true, plan: pick('claude', 'opus', 'high') });
+    expect(now!.isNews()).toBe(true);
+    clock.mockReturnValue(11_500);
+    expect(now!.isNews()).toBe(false);
+    // T3 would take another model than a moment ago. What goes out names none.
+    const projects = [project('p-shop', 'Shop', 'laptop', { defaultModel: 'haiku' }), project('p-far', 'Shop', 'studio')];
+    await draw({ snapshot: snapshotOf([card], { projects }) });
+    expect([now!.plan?.model, now!.isNews()]).toEqual(['haiku', true]);
+    for (const change of [(box: AgentStartChoice) => box.pickPlan(pick('codex', 'gpt', 'high')), (box: AgentStartChoice) => box.pickMachine('studio')]) {
+      await on(change);
+      expect(now!.isNews()).toBe(false);
+    }
   });
 
   it('waits for a project when nobody can tell which one it is', async () => {

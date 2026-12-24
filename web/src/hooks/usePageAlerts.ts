@@ -8,8 +8,8 @@ import { thisBrowser } from '@/lib/browser-push';
 import { subscribePageAlerts } from '@/lib/live-events';
 
 export interface PageInView {
-  /** The card on the screen. */
-  openCardId: string | null;
+  /** Whether the card on the screen has what this one asks. */
+  shows: (cardId: string) => boolean;
   /** Something that fills the window hides the page, such as setup. */
   covered: boolean;
 }
@@ -26,11 +26,11 @@ export function usePageAlerts(page: PageInView, show: (cardIds: string[]) => voi
   useEffect(() => (withSound ? allowSoundWithAPress() : undefined), [withSound]);
 
   useEffect(() => subscribePageAlerts(({ id, cardIds }) => {
-    const { openCardId, covered } = now.current.page;
+    const { shows, covered } = now.current.page;
     const choice = chosenAlerts() ?? 'off';
     const inView = choice !== 'off' && !document.hidden && !covered;
     const inUse = inView && document.hasFocus();
-    const readsIt = inUse && cardIds.every((card) => card === openCardId);
+    const readsIt = inUse && cardIds.every(shows);
     const sound = async (): Promise<PageSound> => (choice !== 'sound' || readsIt ? 'off' : (await soundReady()) ? 'ready' : 'blocked');
     void (async () => {
       const [browser, canRing] = await Promise.all([thisBrowser(), sound()]);
