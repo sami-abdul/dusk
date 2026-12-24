@@ -34,7 +34,9 @@ A paired machine's threads come in over T3's own connection. `asks.ts` keeps wha
 
 **A schedule is not the person.** T3 names the person who made the schedule as the one who wrote its prompt. Dusk took that for an answer, which closed every kind of card of that thread. The prompt carries the ID of its task, so it no longer counts.
 
-**A run is over once its last message is here.** T3 says so in its list and in the thread's own stream, and the two do not wait for each other. When the list is first, the newest message that Dusk holds is one from the middle of the run, such as "Is the build through?" It would alert a second before the answer to it arrives. So a question counts only when the thread itself has said that the run is over, or has been read since.
+**A run is over once its last message is here.** T3 says so in its list and in the thread's own stream, and the two do not wait for each other. When the list is first, the newest message that Dusk holds is one from the middle of the run, such as "Is the build through?" It would alert a second before the answer to it arrives. So a question counts only when the thread itself has said that the run is over, or has been read since. Dusk keeps that for each run, because the next one can begin before the last one is read.
+
+**A run that T3 stops naming is over.** A read holds every run that goes on, and of the others only the newest and the last that stands. When the connection breaks during a run and more runs follow, T3 never says how that one ended. It would count as at work for good, and the person's message in it as unheard, so no question of that thread could make a card. So a read that leaves out a run which went on before says that it is over.
 
 **What the agent has not heard yet.** A message that the person wrote while the agent worked waits until the run is over. The question at the end of that run may be answered by it, so there is no card until the agent has read the message and stopped again.
 

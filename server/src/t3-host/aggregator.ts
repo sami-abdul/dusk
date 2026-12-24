@@ -40,14 +40,16 @@ type Thread = {
    * requests. T3 sends a row of its list a moment later, so one with a lower number is older news of both.
    */
   said: { run: number; requests: number };
-  /** Its row says that a run is over, and the last messages of that run may not be here yet: they come with the next read. */
-  behind: boolean;
+  /** Runs that its row called over, whose last messages may not be here yet. They come with the next read. */
+  behind: Set<string>;
   /** Another number each time T3 said something that the thread's conversation may show. */
   news: number;
 };
 let lastNews = 0;
 /** How many runs' start times a thread keeps: the ones that started last, and always its latest and active runs. */
 const RUN_LIMIT = 100;
+/** A run that went on when T3 last listed it, and is over. T3 does not say how it ended. */
+const OVER = 'over';
 
 /**
  * Notes when runs started, and how they go unless the news is `late`. T3 may list runs newest first or
@@ -191,11 +193,13 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   if (row.latestVisibleMessage) noteMessage(evidence, row.latestVisibleMessage);
   noteHuman(evidence, row.latestUserAuthoredMessageAt, row.updatedAt);
   const latestVisibleMessage = row.latestVisibleMessage ?? existing?.row.latestVisibleMessage;
+  const behind = existing?.behind ?? new Set<string>();
+  const isNews = !existing || !isDeepStrictEqual(runOf(existing.row), runOf(row));
+  if (isNews && !active.has(row.status) && !row.latestVisibleMessage) behind.add(row.latestRunId || '');
   const state: Thread = {
     row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
     queue: existing?.queue ?? new Set<string>(), evidence, runStarts: existing?.runStarts ?? new Map(),
-    runStates: existing?.runStates ?? new Map(), said,
-    behind: !active.has(row.status) && !row.latestVisibleMessage && (!existing || existing.behind || !isDeepStrictEqual(runOf(existing.row), runOf(row))),
+    runStates: existing?.runStates ?? new Map(), said, behind,
     news: existing && sequence < Infinity && sameConversation(existing.row, row) ? existing.news : ++lastNews,
   };
   noteRuns(state, [{ id: row.latestRunId, startedAt: row.latestRunStartedAt, status: row.status }]);
@@ -270,8 +274,12 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
       }
     }
     // When a run started does not change, so even a late read says it.
-    noteRuns(state, projection.runs, late || (event.sequence ?? Infinity) < said.run);
-    state.behind = false;
+    const older = late || (event.sequence ?? Infinity) < said.run;
+    noteRuns(state, projection.runs, older);
+    // T3 lists every run that goes on. One that it leaves out ended while nobody listened, and nothing else says so.
+    const listed = new Set(projection.runs.map((r) => r.id));
+    if (!older) for (const [id, status] of state.runStates) if ((active.has(status) || status === 'queued') && !listed.has(id)) state.runStates.set(id, OVER);
+    state.behind.clear();
     const { messages, marks } = noteRead(state.evidence, projection);
     const latest = messages.at(-1);
     if (latest && latest.updatedAt >= (row.latestVisibleMessage?.updatedAt ?? '')) row.latestVisibleMessage = latest;
@@ -292,7 +300,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
   } else {
     queue.delete(event.run.id);
     // The thread itself says so after all that was written in the run.
-    if (row.latestRunId === event.run.id) state.behind = false;
+    state.behind.delete(event.run.id);
     if (active.has(event.run.status) || row.activeRunId === event.run.id) {
       setRun(row, event.run);
       said.run = event.sequence ?? said.run;
@@ -337,8 +345,10 @@ function leftToRun(state: Thread, report: MessageMark): boolean {
  * only begun. One whose last messages may still be on their way is not over yet.
  */
 function runStatus(state: Thread, mark: MessageMark): string | undefined {
-  if (onRun(mark, latestRun(state))) return state.behind ? 'running' : state.row.status;
-  return state.runStates.get(runOfMark(state, mark).id ?? '') ?? (atWork(state) ? 'running' : undefined);
+  const isLatest = onRun(mark, latestRun(state));
+  const id = (isLatest ? state.row.latestRunId : runOfMark(state, mark).id) || '';
+  if (state.behind.has(id)) return 'running';
+  return isLatest ? state.row.status : state.runStates.get(id) ?? (atWork(state) ? 'running' : undefined);
 }
 
 /** The asks a thread waits on now, from what T3 has sent. `plainSince`: since when a question in plain words is one. */

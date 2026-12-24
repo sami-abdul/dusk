@@ -315,6 +315,40 @@ describe('What an agent does after its question', () => {
     expect([await d.cards(), d.asks(), d.alerts]).toEqual([[], {}, []]);
   });
 
+  it('takes it for none either when the next run has begun before T3 sends that last message', async () => {
+    const t3 = await anotherMachine();
+    const asks = 'The log is long. How far is the build?';
+    hold(t3, ran('log', 'Read the log', { says: [asks], status: 'running' }));
+    const d = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['log']));
+    await later();
+    t3.state.slowToTell = true;
+    const says = [asks, 'The build is through, and all tests pass.'];
+    for (const runs of [[{ says }], [{ says }, { by: BY_ITSELF[0][1], status: 'running' }]]) {
+      const now = ran('log', 'Read the log', ...runs);
+      hold(t3, now);
+      t3.state.readPieces = 2;
+      t3.send(t3.updated(now[0]));
+    }
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['log', 'log']));
+    await later();
+    expect([await d.cards(), d.asks(), d.alerts]).toEqual([[], {}, []]);
+  });
+
+  it('counts after a run that was at work when the connection broke, also when T3 does not name that one any more', async () => {
+    const t3 = await anotherMachine();
+    hold(t3, ran('page', 'New start page', { status: 'running' }));
+    const d = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['page']));
+    await later();
+    // That run ends meanwhile, and the next one takes so many steps that a read holds nothing from before it.
+    const [row, messages, runs] = ran('page', 'New start page', { says: ['The page is built.'] }, ASKED);
+    hold(t3, [row, messages.slice(-2), runs.slice(-1)]);
+    t3.drop();
+    await open(d, 'page');
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+  });
+
   it('replaces it with a newer question, which alerts anew, but never with an offer', async () => {
     const t3 = await anotherMachine();
     const [by] = [BY_ITSELF[0][1]];

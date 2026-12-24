@@ -90,6 +90,10 @@ A message SHALL count whole only when it ended a run that got through. When the 
 - **WHEN** T3's list says that a run is over before its last message has reached Dusk
 - **THEN** a question in the middle of that run makes no card and no alert
 
+#### Scenario: The connection broke during a run
+- **WHEN** the person wrote to an agent and the connection breaks while it works on that, and T3 does not name that run any more once the connection is back
+- **THEN** the run counts as over, and what the agent asked at the end of a later run has a card
+
 #### Scenario: Another agent asked something
 - **WHEN** another agent writes into a thread and its agent answers "Which branch do you mean?"
 - **THEN** there is no card
