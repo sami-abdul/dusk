@@ -64,7 +64,7 @@ import { KeptConversations } from './kept-conversations.js';
 import { quietHoursToPkt } from './onboarding/quiet-hours.js';
 import { alertCard, closeAlertsWithoutCheck, immediateHealthCards, longUnread, resolveRecoveredHealth } from './services/alert-cards.js';
 import { reconcileCards } from './services/card-dedup.js';
-import { isDecisionItemSensitive, wordsAskOnceMore } from './services/decisions.js';
+import { isDecisionItemSensitive, withSecondPresses, wordsAskOnceMore } from './services/decisions.js';
 import { evaluateCardWithRules } from './services/preferences.js';
 import type { PushService } from './services/push.js';
 import type { VoiceService } from './services/voice.js';
@@ -2512,8 +2512,8 @@ export class SyncEngine {
     const allRules = this.store.listRules();
     const shownCards = cardsForView(this.store.listSnapshotCards(60, hiddenIds), hidden).flatMap((card) =>
       card.kind === 'tracker_triage' ? dueCardForView(card, tasks, hidden, allRules) ?? [] : card);
-    // Tell the client which items the decide endpoint treats as sensitive, with the same rule, and where the words of
-    // one that no plan has read ask for a second press.
+    // Tell the client which items the decide endpoint treats as sensitive, with the same rule, and which answers ask for a
+    // second press.
     const cards = shownCards.map((card) => {
       const reading = this.answers?.readingOf(card);
       const hydrated = {
@@ -2526,7 +2526,7 @@ export class SyncEngine {
             items: hydrated.items.map((item) => ({
               ...item,
               sensitive: isDecisionItemSensitive(item),
-              ...(!item.reading && { onceMore: wordsAskOnceMore(item) }),
+              ...(item.reading ? { reading: withSecondPresses(hydrated, { ...item, reading: item.reading }) } : { onceMore: wordsAskOnceMore(item) }),
             })),
           };
     });

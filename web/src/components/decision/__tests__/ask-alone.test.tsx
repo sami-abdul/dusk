@@ -119,6 +119,15 @@ describe('the only question', () => {
     expect([selections(), hasAttr((await row(0)).view(), 'once')]).toEqual([[], false]);
   });
 
+  it('opens that strip for a merge that goes live too, though the plan calls it harmless', async () => {
+    const merge = { does: 'merge it', says: 'Go with your default: merge it', waits: false, effect: 'here', confirm: true } as const;
+    const { press, sent, row, selections } = await questions(asked([read('Merge the pull request that changes the production database?', { default: merge })]));
+    await press(0, 'offered:default');
+    expect(sent).not.toHaveBeenCalled();
+    expect((await row(0)).markup()).toContain('This may reach people outside, or cannot be taken back.');
+    expect(selections()).toMatchObject([{ offered: 'default', confirmed: true }]);
+  });
+
   it('says so beside Send while the list with that strip is folded', async () => {
     const { press, panel } = await questions(asked([LIVE]));
     await press(0, 'offered:0');

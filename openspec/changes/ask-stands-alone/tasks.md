@@ -44,3 +44,13 @@
 - [x] 7.1 Pictures of the card at four sizes, light and dark, with made-up data
 - [x] 7.2 The app's own walk in a browser presses the new buttons
 - [x] 7.3 The same presses reach two real T3 servers, once each
+
+## 8. What an outside reader found
+
+- [x] 8.1 The rules ask for the second press also where a plan calls an answer harmless, on the page and on the server
+- [x] 8.2 The rules know "deploys" and "published", and the verb behind "Shall I"
+- [ ] 8.3 No press turns into sending under a pointer when a button answered the other question
+- [ ] 8.4 The pause after "The ask changed" runs from what is shown
+- [ ] 8.5 "Send this answer" and Send take the place of a message that was stopped
+- [ ] 8.6 An agent's own "not now" does not stand beside "Not now"
+- [ ] 8.7 A running recording counts as something in the reply box

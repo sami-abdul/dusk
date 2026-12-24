@@ -983,7 +983,7 @@ describe('a question that the plan read', () => {
     expect([choicesFor(offer), proposalLine(offer).lead]).toEqual([['offered', 'override'], 'An offer of the agent. Nothing waits for it.']);
   });
 
-  it('asks once more only for an answer that the plan says so of, and for a yes that no plan has read', () => {
+  it('asks once more where the plan or the rules say so, and for a yes that no plan has read', () => {
     const [outside, unsure, here] = rowsOf([
       read('Do the texts go live?', { answers: [{ label: 'Accept all', says: 'accept all', effect: 'outside', confirm: true }] }),
       read('Buy it?', { answers: [{ label: 'Yes', says: 'Yes.', effect: 'unsure', confirm: true }] }),
@@ -998,6 +998,21 @@ describe('a question that the plan read', () => {
     expect([plain, wordy, safe].map(({ presses: [press] }) => [press.once, press.unread, goesAtOnce(press)])).toEqual([
       [undefined, true, false], ['unsure', undefined, false], [undefined, undefined, true],
     ]);
+  });
+
+  it('takes the word of the rules over a plan that calls an answer harmless, also for all defaults together', () => {
+    const merge = { does: 'merge it', says: 'Go with your default: merge it', waits: false, effect: 'here', confirm: true } as const;
+    const [known] = rowsOf([read('Merge the pull request that changes the production database?', {
+      default: merge, answers: [{ label: 'Merge it', says: 'merge it', effect: 'here', confirm: true }, { label: 'No', says: 'No.', ...ANSWERS }],
+    })]);
+    expect(known.presses.map((press) => [press.label, press.once, goesAtOnce(press)])).toEqual([['Approve default', 'unsure', false], ['No', undefined, true]]);
+    // Without a plan the default goes the same way, though it could be undone by its own words.
+    const [unread] = buildRowModels(card([item('Shall I publish the page?', { defaultAction: 'Go ahead', onceMore: true })]));
+    expect(unread.presses.map((press) => [press.label, press.once])).toEqual([['Approve default', 'unsure']]);
+    expect([known, unread].map(({ safe }) => safe)).toEqual([false, false]);
+    // A default that only waits is not what the rules mean.
+    const [waits] = buildRowModels(card([item('Delete the old backups?', { hasDefault: false, defaultAction: '', defaultNote: 'wait', reversible: false, onceMore: true })]));
+    expect([waits.presses[0].label, waits.presses[0].once, waits.safe]).toEqual(['Approve default', undefined, true]);
   });
 
   it('sends the answer under the name of its reading, confirmed when the card asked once more, with the text as it was changed', () => {

@@ -8,7 +8,7 @@ The picked plan can now read what an agent asks (`plan-reads-the-asks`): each th
 
 - Each thing that an agent asks stands in a box of its own that needs nothing else to be understood: what is asked, what it is about, until when, what happens without an answer, the text for somebody, the link or the file it points at, and its own answers in the words of the agent.
 - With one question in view, one press sends. With several, a press chooses, and one Send takes all chosen answers along in one message. The words that go out stand on the card before they do.
-- An answer that reaches somebody or cannot be taken back opens a strip with the agent's own words and the answer, and goes out with the second press there. With a reading the plan says which answers those are.
+- An answer that reaches somebody or cannot be taken back opens a strip with the agent's own words and the answer, and goes out with the second press there. A plan can ask for that press, and the rules ask for it too where the plan sees no reason.
 - "Not now" asks until when: tomorrow, Monday, a day to pick, or without a day. The question stays open and stands under that day in Needs you, with Undo, and the agent gets the day in words.
 - While the plan reads a message, a quiet line holds the place of the answers, so no button changes or moves under a finger.
 - What only an earlier message of the conversation asks for is one folded line, "Asked before".

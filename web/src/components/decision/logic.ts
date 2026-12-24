@@ -5,7 +5,6 @@ import { formatWhenChip, whenItemNeeded, type DueChipInfo } from '@/lib/urgency'
 import {
   agreesToWait,
   askedWords,
-  asksTwice,
   doneAnswerText,
   isImplicitReferenceApproval,
   isPlainQuestion,
@@ -321,15 +320,16 @@ function readPresses(reading: AskItem): Press[] {
   const { answers, brings, missing } = reading;
   const byDefault = reading.default;
   const press = (offered: Press['offered'], label: string, sent?: true): Press => {
-    const { says, effect } = offeredPress(reading, offered)!;
+    const { says, effect, confirm } = offeredPress(reading, offered)!;
     return {
       choice: 'offered', offered, label, says,
-      ...(asksTwice(effect) && { once: effect === 'outside' || effect === 'final' ? effect : 'unsure' }),
+      // The rules can know of one that the plan calls harmless. Then nobody can say which of the two it is.
+      ...(confirm && { once: effect === 'outside' || effect === 'final' ? effect : 'unsure' }),
       ...(sent && { sent }),
     };
   };
-  const again = ({ asDefault, says, effect }: AskItem['answers'][number]) =>
-    byDefault !== null && asksTwice(effect) === asksTwice(byDefault.effect) && (asDefault === true || bare(says) === bare(byDefault.does));
+  const again = ({ asDefault, says, confirm }: AskItem['answers'][number]) =>
+    byDefault !== null && confirm === byDefault.confirm && (asDefault === true || bare(says) === bare(byDefault.does));
   return [
     ...(byDefault ? [press('default', APPROVE_DEFAULT)] : []),
     ...answers.flatMap((answer, place) => (again(answer) ? [] : [press(place, answer.label, brings.some(({ what }) => what === 'message') ? answer.sent : undefined)])),
@@ -355,7 +355,7 @@ function describeItem(
   const yesNo = !sensitive && !requiresExplicitAnswer(item.ask) && !pointsBack;
   const canDo = !pointsBack && !isPlainQuestion(item.ask) && (!sensitive || !stepAsksForWords(item.ask));
   const wantsWords = !yesNo && !canDo;
-  const undoable = (reversible || Boolean(own?.rests)) && !sensitive && !humanAction && !card.metadata?.t3RuntimeRequest && !pointsBack;
+  const undoable = ((reversible && !item.onceMore) || Boolean(own?.rests)) && !sensitive && !humanAction && !card.metadata?.t3RuntimeRequest && !pointsBack;
   const moved = item.needed?.saidBy === 'person' ? item.needed : null;
   const row: RowModel = {
     index,
@@ -371,7 +371,7 @@ function describeItem(
     own,
     note: hasDefault || own ? null : readDefaultNote(item.defaultNote),
     presses: reading ? readPresses(reading) : [],
-    safe: (reading ? reading.default !== null && !asksTwice(reading.default.effect) : undoable) && !moved,
+    safe: (reading ? reading.default !== null && !reading.default.confirm : undoable) && !moved,
     sensitive,
     deadline: { deadlineAt: item.deadlineAt ?? null, deadlinePkt: item.deadlinePkt ?? null, needed: item.needed ?? null },
     answered,

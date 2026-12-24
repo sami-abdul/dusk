@@ -38,6 +38,18 @@ it.each([
   ['Delete the old backups?', '', true],
   ['Send Nora the invoice?', '', true],
   ['Which texts?', 'I publish the first one', true],
+  // The verb stands behind the words that ask for leave, or at the start of the question.
+  ['Shall I publish the page?', 'Go ahead', true],
+  ['The page is ready. Tell me if I may delete the old one.', 'Go ahead', true],
+  ['All is ready. Send it?', 'Go ahead', true],
+  ['Shall I go on? The page is published then.', 'Go on', true],
+  ['Merge PR 41 into main? The site deploys from there by itself.', 'Merge it', true],
+  ['Shall I merge it? The customers get it a minute later.', 'Merge it', true],
+  ['Shall I take option A or option B? Option A: rename it. Option B: delete all.', 'Option B', true],
+  // A default can leave things as they are, or name the harmless one of two.
+  ['Shall I publish the page?', 'Keep it as a draft', false],
+  ['Shall I take option A or option B? Option A: rename it. Option B: delete all.', 'Option A', false],
+  ['It is deployed to staging. Shall I run the tests?', 'Run them', false],
   // Another merge takes it back.
   ['Shall I merge it?', '', false],
   ['Shall I merge the pull request?', 'I merge it', false],

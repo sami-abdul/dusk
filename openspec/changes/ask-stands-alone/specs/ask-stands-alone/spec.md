@@ -48,7 +48,7 @@ With one question in view a press on an answer SHALL send it, and its button SHA
 - **THEN** a press on that one still chooses, until the pointer has left the questions
 
 ### Requirement: A Second Press Where It Cannot Be Taken Back
-An answer that reaches a person, money or an access, that cannot be taken back, or that nobody could judge SHALL open a strip under its question with the agent's own words and the words that go out, and SHALL go out only with the press there. Where a plan has read the question, its word on what an answer sets off SHALL count. Where none has, a merge SHALL count as something that can be taken back, unless the question, what it is about or its default names anything live, such as production or a release. The strip SHALL say why it asks, and so SHALL the row that sends while the list of questions is folded.
+An answer that reaches a person, money or an access, that cannot be taken back, or that nobody could judge SHALL open a strip under its question with the agent's own words and the words that go out, and SHALL go out only with the press there. Two things SHALL count: what a plan says that an answer sets off, and what the rules know by the words of the question, of its default and of the answer. No plan SHALL take away a press that the rules ask for. For the rules a merge can be taken back, unless the question, what it is about or its default names anything live, such as production, a release, a deploy or customers. They SHALL also know what a question asks for behind "Shall I" and "OK to". "Done", and an answer that says no or waits, SHALL go out with one press, unless the plan says that it sets something off. The strip SHALL say why it asks, and so SHALL the row that sends while the list of questions is folded.
 
 #### Scenario: Texts go live
 - **WHEN** the person presses "Accept all" for texts that customers will see
@@ -57,6 +57,14 @@ An answer that reaches a person, money or an access, that cannot be taken back, 
 #### Scenario: A merge that goes live
 - **WHEN** no plan has read "Merge the pull request that changes the production database?" and the person presses "Approve default"
 - **THEN** a strip asks once more, and nothing went out yet
+
+#### Scenario: The plan calls that merge harmless
+- **WHEN** a plan has read the same question as work that can be taken back, and the person presses "Approve default" or "Yes"
+- **THEN** a strip asks once more, and the server refuses the answer without that press
+
+#### Scenario: It goes live by itself
+- **WHEN** no plan has read "Merge PR 41 into main? The site deploys from there by itself." or "Shall I publish the page?", and the default is to do it
+- **THEN** a press on "Approve default" opens the strip
 
 #### Scenario: Back
 - **WHEN** the person presses Back in the strip
