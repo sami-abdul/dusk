@@ -4,9 +4,10 @@ import { ArrowLeft, Check, CheckCheck, Clock, ExternalLink, EyeOff, Globe, Loade
 import { AgentWorkingRow } from '@/components/chat/AgentWorkingRow';
 import { ChatThread } from '@/components/chat/ChatThread';
 import { DraftEditor } from '@/components/chat/DraftEditor';
-import { needsReplyContext, type DraftLaterActivity } from '@dusk/shared';
+import { draftIdsOf, isCut, needsReplyContext, type DraftLaterActivity } from '@dusk/shared';
 import { isMessageCard } from '@dusk/shared/card-requests';
 import { signInOf } from '@dusk/shared/t3-sign-ins';
+import { CardDrafts } from '@/components/comms/CardDrafts';
 import { isOperatorTurn } from '@/components/composer/reply-matching';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { JumpToLatest } from '@/components/chat/JumpToLatest';
@@ -37,7 +38,7 @@ import { AlongWithWords } from '@/components/request/AlongWithWords';
 import { withCard, withOwnWords } from '@/components/request/request-chat';
 import { useAgentStart } from '@/components/request/useAgentStart';
 import { FilesOn } from '@/components/rich/RichContent';
-import { stripClosingBlock, stripDraftBlock } from '@/components/rich/text';
+import { stripClosingBlock, stripDraftBlocks } from '@/components/rich/text';
 import { SignalMeter } from '@/components/SignalMeter';
 import { ToneBadge } from '@/components/ToneBadge';
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
@@ -66,6 +67,7 @@ import {
   simpleTextHash,
   writeScopedDraft,
 } from '@/lib/draft-store';
+import { draftsOfCard } from '@/lib/comms-people';
 import { notifyEditableContainerUnmounting } from '@/lib/shortcut-guard';
 import type { Source } from '@/lib/environments-api';
 import { IN_THE_BROWSER, threadWords, useOpenInT3 } from '@/lib/open-in-t3';
@@ -105,8 +107,8 @@ function toChatMessage(item: ThreadMessageItem): ChatMessage {
  * The conversation as the detail pane shows it: the thread's recent messages with the ask
  * marked, or the ask alone from the card when the thread cannot be read. The ask is found by
  * its message id, then by the nearest agent message in time, and its closing status block is
- * dropped because the decision list below already carries it. On a draft card the draft has a
- * bubble of its own, so the ask does not repeat that text.
+ * dropped because the decision list below already carries it. The drafts that a draft card shows
+ * by themselves (`shownDrafts`) are dropped too. `draftText` is one with a bubble after the ask.
  *
  * The card of a paired machine (`linked`) names no message for what T3 asks by itself or a run that
  * failed, and is then found by its words. An answer to it is for the words of the card, so its ask says
@@ -119,20 +121,18 @@ export function buildCardChat(
   card: Pick<InboxCard, 'id' | 'askMessageId' | 'askCreatedAt' | 'body' | 'summary' | 'kind'>,
   items: ThreadMessageItem[],
   opts: {
-    askFullText?: string | null; draftText?: string | null; originalDraft?: string | null;
+    askFullText?: string | null; draftText?: string | null; shownDrafts?: readonly string[];
     linked?: boolean; listed?: boolean; inT3?: boolean; from?: string;
   } = {}
 ): ChatMessage[] {
   const out = items.map(toChatMessage);
   const showsDraft = card.kind === 'outbound_draft' && typeof opts.draftText === 'string';
   const askText = (raw: string) => {
-    const stripped = opts.linked && !opts.listed ? raw : stripClosingBlock(raw);
-    const withoutDraft = showsDraft && opts.originalDraft ? stripDraftBlock(stripped, opts.originalDraft) : stripped;
-    if (withoutDraft.trim()) return withoutDraft;
+    const shown = opts.shownDrafts ?? [];
+    const rest = stripDraftBlocks(opts.linked && !opts.listed ? raw : stripClosingBlock(raw), shown);
     // A closing-block-only message has no prose above NEEDS YOU; keep the raw/summary text so
     // the ask bubble never renders empty.
-    const fallback = raw.trim() || card.summary.trim();
-    return showsDraft && opts.originalDraft ? stripDraftBlock(fallback, opts.originalDraft) : fallback;
+    return rest.trim() ? rest : stripDraftBlocks(raw.trim() || card.summary.trim(), shown);
   };
   let askIndex = card.askMessageId
     ? items.findIndex((m) => m.id === card.askMessageId)
@@ -412,8 +412,17 @@ export function CardDetail({
     draftBody: serverDraftBody,
     confirmKey: cardDraftConfirmKey,
   };
-  // Over a paired link a draft is not read apart from the message, so it stays in the agent's words.
-  const isDraftCard = card.kind === 'outbound_draft' && !source;
+  const isDraftCard = card.kind === 'outbound_draft';
+  /**
+   * The drafts that stand one by one below the ask, each copied and confirmed by itself, as in Comms: those of a paired
+   * machine's card, those of a message with several, and one that is cut off. Null for the one draft of any other card,
+   * which has a bubble and a bar.
+   */
+  const listed = useMemo(
+    () => (isDraftCard && (source !== null || draftIdsOf(card.metadata).length > 1 || isCut(originalDraft))
+      ? (open ? draftsOfCard(card, snapshot.comms) : []) : null),
+    [isDraftCard, source, open, card, originalDraft, snapshot.comms]
+  );
   const [draftState, setDraftState] = useState<{ text: string; sourceChanged: boolean }>(() => {
     const saved = readScopedDraft(draftStorageKey, originalDraftHash);
     if (saved) return { text: saved.value, sourceChanged: saved.sourceChanged };
@@ -495,15 +504,15 @@ export function CardDetail({
     const messages = timeline.messages.filter((message) => message.id !== answerId);
     const talk = asksNothing(card) ? messages.map(toChatMessage) : buildCardChat(asked, messages, {
       askFullText,
-      draftText: isDraftCard ? draftText : null,
-      originalDraft: isDraftCard ? originalDraft : null,
+      draftText: isDraftCard && !listed ? draftText : null,
+      shownDrafts: listed ? listed.map((item) => item.fullText) : isDraftCard ? [originalDraft] : [],
       linked,
       listed: showDecisions,
       inT3,
       from: card.threadId ? undefined : cardSource(card),
     });
     return request || asksNothing(card) ? withCard(card, talk, !firstOnItsWay && (messages.length === 0 || earlier === 'none')) : talk;
-  }, [card, asked, request, timeline.messages, earlier, firstOnItsWay, answerId, askFullText, isDraftCard, draftText, originalDraft, linked, showDecisions, inT3]);
+  }, [card, asked, request, timeline.messages, earlier, firstOnItsWay, answerId, askFullText, isDraftCard, listed, draftText, originalDraft, linked, showDecisions, inT3]);
   const shownMessages = useMemo(
     () => (request ? [...timeline.messages, { id: request.messageId }] : timeline.messages),
     [request, timeline.messages]
@@ -795,7 +804,7 @@ export function CardDetail({
   });
 
   // Work that would be lost by leaving the view: files, a staged lane, an edited draft.
-  const busy = reply.files.length > 0 || reply.lane !== null || (isDraftCard && draftText !== originalDraft);
+  const busy = reply.files.length > 0 || reply.lane !== null || (isDraftCard && !listed && draftText !== originalDraft);
   useEffect(() => {
     onBusyChange?.(busy);
   }, [busy, onBusyChange]);
@@ -833,7 +842,12 @@ export function CardDetail({
       className="self-start"
     />
   );
-  const draftBar = open && isDraftCard && (
+  const draftBar = open && isDraftCard && (listed ? listed.length > 0 && (
+    <div className="flex flex-col gap-3">
+      <CardDrafts card={card} comms={snapshot.comms} people={snapshot.people} offline={!online} replying={onItsWay}
+        stamp={snapshot.syncedAt} onSnapshot={onSnapshot} />
+    </div>
+  ) : (
     <div className="shrink-0">
       <DraftConfirmBar
         key={cardDraftConfirmKey}
@@ -857,7 +871,9 @@ export function CardDetail({
         roomy={phone}
       />
     </div>
-  );
+  ));
+  // Drafts in a list take more room than the dock has.
+  const answersInTalk = phone || listed !== null;
   const decisionPanel = showDecisions && (
     <DecisionPanel
       state={decision}
@@ -1257,7 +1273,7 @@ export function CardDetail({
           <AgentWorkingRow run={
             waits ? null : open && request?.state === 'starting' ? { runId: request.messageId, status: 'starting', startedAt: request.askedAt } : timeline.activeRun
           } />
-          {phone && (decisionPanel || draftBar) && (
+          {answersInTalk && (decisionPanel || draftBar) && (
             // Off, because the log around it would read out every change a choice makes to its rows
             <div ref={answersRef} data-card-answers aria-live="off" className="mt-4 scroll-mt-2">
               {decisionPanel}
@@ -1299,7 +1315,7 @@ export function CardDetail({
         </MessageScrollerContent>
         {phone ? (
           <WaitsBelow
-            label={waitsBelow({ decisions: showDecisions ? unchosen : 0, draft: open && isDraftCard })}
+            label={waitsBelow({ decisions: showDecisions ? unchosen : 0, draft: Boolean(draftBar) })}
             target={answersRef}
           />
         ) : (
@@ -1446,7 +1462,7 @@ export function CardDetail({
               />
             </div>
           )}
-          {!phone && draftBar}
+          {!answersInTalk && draftBar}
           {askCut && askFullText === null && askFullFailedId === askItem?.id && (
             <div
               role="alert"
@@ -1488,8 +1504,8 @@ export function CardDetail({
               placeholder={
                 !open
                   ? over ? 'This card is closed' : undefined
-                  : isDraftCard
-                    ? 'Ask the agent to revise the draft'
+                  : isDraftCard && listed?.length !== 0
+                    ? `Ask the agent to revise ${listed && listed.length > 1 ? 'a' : 'the'} draft`
                     : showDecisions
                       ? 'Add a note, or answer in your own words'
                       : starting

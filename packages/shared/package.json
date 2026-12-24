@@ -42,6 +42,10 @@
       "types": "./dist/comms-people.d.ts",
       "default": "./dist/comms-people.js"
     },
+    "./drafts": {
+      "types": "./dist/drafts.d.ts",
+      "default": "./dist/drafts.js"
+    },
     "./sorting": {
       "types": "./dist/sorting.d.ts",
       "default": "./dist/sorting.js"
