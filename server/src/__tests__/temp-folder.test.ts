@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const fixture = (name: string) => path.join(import.meta.dirname, 'fixtures', name);
 const all = fs.mkdtempSync(path.join(os.tmpdir(), 'scripts-'));
+afterAll(() => fs.rmSync(all, { recursive: true, force: true, maxRetries: 5 }));
 
 /** Starts a script that opens a browser, in a temp folder and a process group of its own. */
 function start(name: string, words: string[] = [], env = {}) {
@@ -87,7 +88,6 @@ describe('a script that opened a browser', () => {
         // Its cleaner was quicker.
       }
     }
-    fs.rmSync(all, { recursive: true, force: true, maxRetries: 5 });
   });
 
   it.each(Object.entries(ends))('leaves nothing after %s', async (name, end) => {
@@ -126,19 +126,31 @@ describe('a script that opened a browser', () => {
   });
 });
 
-describe('a script on a page', async () => {
+describe('a click of a script', () => {
+  const [early, moved] = [{ x: 1, y: 1 }, { x: 1, y: 9 }];
+
+  it.each([
+    ['click', [null, null, true]],
+    ['clickText', [null, null, true]],
+    ['pointerClick', [null, null, early, moved, moved]],
+    ['selectTab', [null, null, early, moved, moved]],
+  ])('waits until its button is there, and the mouse until it stands still: %s', async (step, looks) => {
+    const { CdpClient } = await import(new URL('../../../scripts/lib/synthetic-app.mjs', import.meta.url).href);
+    const pressed: unknown[] = [];
+    const send = async (_method: string, { type, y }: { type: string; y: number }) => {
+      if (type !== 'mouseMoved') pressed.push([type, y]);
+    };
+    const page = Object.assign(Object.create(CdpClient.prototype), { evalJs: async () => looks.shift(), send });
+    await page[step]('Save');
+    expect(looks).toEqual([]);
+    expect(pressed).toEqual(step.startsWith('click') ? [] : [['mousePressed', 9], ['mouseReleased', 9]]);
+  });
+});
+
+describe('a key a script presses', async () => {
   const { CdpClient } = await import(new URL('../../../scripts/lib/synthetic-app.mjs', import.meta.url).href);
 
-  it('waits with a click until its button is there', async () => {
-    for (const step of ['click', 'clickText', 'pointerClick', 'selectTab']) {
-      const seen = [null, null, { x: 1, y: 1 }];
-      const page = Object.assign(Object.create(CdpClient.prototype), { evalJs: async () => seen.shift(), send: async () => {} });
-      await page[step]('Save');
-      expect(seen, step).toEqual([]);
-    }
-  });
-
-  it('presses the key that writes a sign, not the one with the number of its letter code', async () => {
+  it('is the one that writes the sign, not the one with the number of its letter code', async () => {
     const pressed: unknown[] = [];
     const page = Object.assign(Object.create(CdpClient.prototype), {
       send: async (_name: string, { type, code, windowsVirtualKeyCode, text }: Record<string, unknown>) => {

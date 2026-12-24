@@ -2,7 +2,7 @@ import type { DraftLaterActivity } from '@dusk/shared';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api, ApiError } from '@/lib/api';
-import type { LaterCheck } from '@/lib/comms-api';
+import { commsApi, type LaterCheck } from '@/lib/comms-api';
 import {
   clearCommsRequestId,
   clearUncertainCommsRevision,
@@ -178,13 +178,15 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
             : `Paste it into ${item.channel} and send it yourself.`,
         });
       } catch (error) {
-        if (error instanceof CopyHeld) setLaterAsk({ mode: 'copy', check: error.check });
-        else toast.error('Could not copy', { description: 'Select the text of the draft and copy it by hand.' });
+        if (error instanceof CopyHeld) {
+          setLaterAsk({ mode: 'copy', check: error.check });
+          if (error.check.state === 'later') void commsApi.laterAsked(item.id).catch(() => undefined);
+        } else toast.error('Could not copy', { description: 'Select the text of the draft and copy it by hand.' });
       } finally {
         setCopying(false);
       }
     },
-    [copying, later, draft.text, item.channel]
+    [copying, later, draft.text, item.id, item.channel]
   );
   const copyAnyway = useCallback(() => {
     if (laterAsk?.mode === 'copy' && laterAsk.check.state === 'later') answered.current = laterAsk.check.activity.messageId;
