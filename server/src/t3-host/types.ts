@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { z } from 'zod';
+import { readQuestions } from '@dusk/shared/t3-asks';
 import {
   ROUTE_KINDS, type EnvironmentPatch, type EnvironmentRoute, type HostStatus, type PairRequest, type RouteHealth,
   type RouteKind, type T3Environment,
@@ -136,7 +137,23 @@ export const provider = z.object({
   models: z.array(z.object({ slug: z.string(), name: z.string() })).default([]),
 });
 export type Provider = z.infer<typeof provider>;
-export const runtimeRequest = pending.extend({ status: z.string() });
+/** What T3 keeps of a question or an approval that an agent waits on. The words are in an entry of the thread. */
+export const runtimeRequest = pending.extend({
+  status: z.string(),
+  /** Whether an answer still finds the agent. `message` is one that goes on with a new turn. */
+  responseCapability: z.object({ type: z.string() }).optional().catch(undefined),
+  /** What was answered, by the ID of the question. */
+  answers: z.record(z.string(), z.unknown()).nullish().catch(null),
+});
+export type RuntimeRequest = z.infer<typeof runtimeRequest>;
+/** The entry of a thread with the words of a question. `questions` is null when a card cannot show every one of them whole. */
+export const questionItem = z.object({
+  id: threadId, type: z.literal('user_input_request'), requestId: threadId, questions: z.unknown().transform(readQuestions),
+  status: z.string().nullish().catch(null),
+  questionAnswer: z.object({ answers: z.record(z.string(), z.unknown()) }).nullish().catch(null),
+}).transform(({ id, requestId, questions, status, questionAnswer }) => ({
+  id, requestId, questions, status: status ?? null, answers: questionAnswer?.answers ?? null }));
+export type QuestionItem = z.infer<typeof questionItem>;
 export const run = z.object({
   id: threadId, status: z.string(), startedAt: z.string().nullish(), completedAt: z.string().nullish(),
   /** The message that started the run. T3 lists it after it stopped sending the message itself. */
@@ -154,6 +171,8 @@ export const projection = z.object({
   }).optional(),
   messages: z.array(message).default([]), runtimeRequests: z.array(runtimeRequest).default([]),
   runs: z.array(run).default([]),
+  // Of the entries of a thread only the questions are read here. A window always has those that wait.
+  turnItems: z.array(z.unknown()).transform((items) => items.flatMap((one) => questionItem.safeParse(one).data ?? [])).optional().catch(undefined),
 });
 export type Projection = z.infer<typeof projection>;
 /**
@@ -193,6 +212,7 @@ export const streamEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('catalog'), providers: z.array(provider) }),
   z.object({ type: z.literal('message.updated'), threadId, message }),
   z.object({ type: z.literal('runtime-request.updated'), threadId, request: runtimeRequest, sequence }),
+  z.object({ type: z.literal('question.updated'), threadId, item: z.custom<QuestionItem>() }),
   z.object({ type: z.literal('run.updated'), threadId, run, sequence }),
   z.object({ type: z.literal('queue.updated'), threadId, run }),
   z.object({ type: z.literal('projection'), threadId, projection, sequence }),

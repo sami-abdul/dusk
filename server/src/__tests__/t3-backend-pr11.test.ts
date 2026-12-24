@@ -620,7 +620,7 @@ describe('runtime requests', () => {
     const result = await collectT3RuntimeRequests(config);
     expect(result.activeRuntimeRequestIds.size).toBe(405);
     expect(result.cards[0].items).toEqual([]);
-    expect(result.cards[0].summary).toBe('Input requested in T3');
+    expect(result.cards[0].summary).toBe('The agent asks something in T3');
     // Reading 405 requests takes 4 to 7 seconds on a busy host, past the default limit.
   }, 20_000);
 
@@ -660,7 +660,8 @@ describe('runtime requests', () => {
       UPDATE orchestration_v2_projection_turn_items SET updated_at = '2099-01-01' WHERE turn_item_id = 'd'`);
     await sync.syncNow(false);
     expect(store.getCardById(a.id)).toMatchObject({ status: 'done', resolutionNote: 't3_request_completed' });
-    expect(store.getCardById(b.id)).toMatchObject({ status: 'done', snoozedUntil: null, resolutionNote: 't3_request_cancelled' });
+    // Declined by a person or stopped with its run: T3's entry says the same of both.
+    expect(store.getCardById(b.id)).toMatchObject({ status: 'done', snoozedUntil: null, resolutionNote: 't3_request_completed' });
     // One read that misses a row may be a database rebuilt for a moment, so the card stays open.
     expect(store.getCardById(c.id)?.status).toBe('open');
     // A second read in a row that misses it closes the card, as a revert leaves it.

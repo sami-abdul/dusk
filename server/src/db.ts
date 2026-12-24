@@ -20,6 +20,7 @@ import { classifyWorkspace } from './config.js';
 import { KeptRows, keepStatements } from './kept-rows.js';
 import type { LetInAs } from './own-devices.js';
 import { closedByThread, linkedSource } from './t3-host/linked-source.js';
+import { TriedAnswers } from './t3-host/tried-answers.js';
 import {
   parseStoredGroups, storedGroups, trackerItemWorkspace, trackerOwners, isScoped, type TrackerGroup,
 } from './collectors/tracker-ownership.js';
@@ -224,6 +225,8 @@ export class Store {
   /** Held drafts that a newer one replaced. They close when their time is over, also if that one is finished by then. */
   private replacedDrafts = new Set<string>();
   readonly db: DatabaseSync;
+  /** Answers to questions of T3 that set out, until T3 says what became of them. */
+  readonly answers: TriedAnswers;
   private txDepth = 0;
   private readonly keptCards: KeptRows<InboxCard>;
   private readonly keptComms: KeptRows<CommsItem>;
@@ -248,6 +251,7 @@ export class Store {
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.db.exec('PRAGMA synchronous = NORMAL;');
     this.migrate();
+    this.answers = new TriedAnswers(this.db);
     keepStatements(this.db);
     this.keptCards = new KeptRows(this.db, 'cards', (row) => this.rowToCard(row));
     this.keptComms = new KeptRows(this.db, 'comms_items', (row) => this.rowToComms(row));
@@ -846,6 +850,7 @@ export class Store {
     const res = this.db
       .prepare(`DELETE FROM cards WHERE status IN ('done', 'hidden') AND updated_at < ?`)
       .run(cutoff);
+    this.answers.prune(retentionDays);
     // The thread history remains pageable after card archival. Keep its attribution receipts.
     return Number(res.changes);
   }
@@ -1693,6 +1698,8 @@ export class Store {
       };
       if (finalStatus === 'done') {
         delete mergedMetadata.remainingCount;
+        // It says what was answered, which a reader that still lists the question does not know.
+        if (existing.metadata.t3Question) mergedMetadata.t3Question = existing.metadata.t3Question;
       }
 
       const nextAskCreatedAt = isReopenedEpisode

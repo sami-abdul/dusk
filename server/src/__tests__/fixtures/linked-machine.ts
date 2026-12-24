@@ -15,6 +15,7 @@ import { linkedSource } from '../../t3-host/linked-source.js';
 import { EnvironmentStore } from '../../t3-host/store.js';
 import * as transport from '../../t3-host/transport.js';
 import type { Environment } from '../../t3-host/types.js';
+import type { T3McpTransport } from '../../services/t3-mcp.js';
 import type { InboxCard, RuntimeConfig } from '../../types.js';
 
 /** What a test opened, closed again by `cleanUp`, the last first. Each test file calls that after every test. */
@@ -46,6 +47,13 @@ type Run = Record<string, unknown> & { id: string; status?: unknown; startedAt?:
 /** The states of a run that is not over. T3 gives all messages of these with the newest ones. */
 const LIVE = new Set<unknown>(['queued', 'preparing', 'starting', 'running', 'waiting']);
 
+/** A question or an approval as T3 keeps it: that an answer is awaited, and with an answer, which. */
+export type Pending = Record<string, unknown> & { id: string; status: string; answers?: object };
+/** The entry of a thread with the words of a question. */
+type Asked = Record<string, unknown> & { id: string; requestId: string; questions: object[]; status: string };
+/** An answer to a question, as Dusk sends it. */
+export type Respond = { type: string; commandId: string; threadId: string; requestId: string; answers: Record<string, unknown> };
+
 /** Long enough for all that T3 has sent, and what Dusk makes of it, to be through. */
 export const later = () => new Promise((resolve) => setTimeout(resolve, 150));
 
@@ -74,6 +82,9 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
   const rows = new Map<string, Listed>();
   const messages = new Map<string, Said[]>();
   const requests = new Map<string, object[]>();
+  const asked = new Map<string, Asked[]>();
+  /** What T3 said to each command that answers a question. It takes the ID of one once. */
+  const receipts = new Map<string, string | null>();
   const state = {
     sockets: 0, acks: 0,
     /** T3's number of the last thing that happened. It numbers list rows and threads' own messages alike. */
@@ -114,8 +125,14 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     behindMs: 0,
     /** The answers T3 was given, in order, and the same as commands with the IDs Dusk gave them. */
     answers: [] as string[], commands: [] as { threadId: string; messageId: string; text: string }[],
+    /** The answers to questions T3 was given, in order. */
+    responds: [] as Respond[],
     /** T3 says that it took an answer once this is over. `null`: the connection breaks before it says so. */
     says: Promise.resolve() as Promise<void> | null,
+    /** The connection breaks before an answer to a question gets to T3. */
+    loses: false,
+    /** Why T3 takes no answer to a question that still waited when Dusk read it. */
+    refuses: null as string | (() => string) | null,
   };
   const server = createServer(async (req, res) => {
     if (state.away) return void req.socket.destroy();
@@ -128,7 +145,7 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
       return respond({ environmentId: id, label: name, platform: { machine: 'desktop' }, orchestrationProtocolVersion: 2 });
     }
     if (state.signedOut || req.headers.authorization !== 'Bearer ' + token) return respond({}, 401);
-    if (req.url === '/api/auth/session') return respond({ authenticated: true, scopes: ['orchestration:read', 'orchestration:operate'] });
+    if (req.url === '/api/auth/session') return respond({ authenticated: true, scopes: session.scopes });
     if (req.url === '/api/auth/websocket-ticket/rpc') return respond({ ticket: 'ticket-1', expiresAt: new Date(Date.now() - state.behindMs + 60_000).toISOString() });
     const url = new URL(req.url!, 'http://t3');
     const [, threadId = '', kind] = /^\/api\/orchestration\/threads\/([^/]+)\/(bounded|history)$/.exec(url.pathname) ?? [];
@@ -207,6 +224,40 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
       runtimeRequests: requests.get(threadId) ?? [], runs: runs(threadId),
     };
   };
+  /** A question is over. T3 says so of the request, then in the entry with the words, and then on its list. */
+  const close = (threadId: string, requestId: string, how: { status: 'resolved' | 'expired' | 'cancelled'; answers?: object }) => {
+    const request = { ...(requests.get(threadId) as Pending[]).find((one) => one.id === requestId)!, ...how, resolvedAt: new Date().toISOString() };
+    requests.set(threadId, requests.get(threadId)!.map((one) => ((one as Pending).id === requestId ? request : one)));
+    const entry = asked.get(threadId)?.find((one) => one.requestId === requestId);
+    if (entry) {
+      entry.status = how.status === 'resolved' ? 'completed' : how.status;
+      if (how.answers) entry.questionAnswer = { requestId, answers: how.answers };
+    }
+    const row = { ...rows.get(threadId)!, status: 'running', pendingRuntimeRequest: null, updatedAt: new Date().toISOString() };
+    rows.set(threadId, row);
+    const event = (type: string, payload: object) => chunk(threadId, { kind: 'event', sequence: ++state.sequence, event: { type, payload } });
+    if (entry && how.answers) {
+      // T3 writes the answer down as a message of the person too.
+      const text = (entry.questions as { id: string; question: string }[]).map((one) => `${one.question}\n${(how.answers as Record<string, unknown>)[one.id]}`).join('\n\n');
+      const message = { ...said(`async-answer:${requestId}`, 'user', text, 0), createdAt: request.resolvedAt, updatedAt: request.resolvedAt };
+      messages.set(threadId, [...(messages.get(threadId) ?? []), message]);
+      event('message.updated', message);
+    }
+    event('runtime-request.updated', request);
+    if (entry) event('turn-item.updated', entry);
+    chunk('list', { kind: 'thread.updated', sequence: ++state.sequence, location: 'active', thread: row });
+  };
+  /** Takes an answer to a question as T3 does. Returns why not, or null. */
+  const respond = ({ commandId, threadId, requestId, answers }: Respond): string | null => {
+    if (receipts.has(commandId)) return receipts.get(commandId)!;
+    const request = (requests.get(threadId) as Pending[] | undefined)?.find((one) => one.id === requestId);
+    const refusal = !request ? `Runtime request ${requestId} was not found.`
+      : request.status !== 'pending' ? `Runtime request ${requestId} is ${request.status}.`
+      : typeof state.refuses === 'function' ? state.refuses() : state.refuses;
+    receipts.set(commandId, refusal);
+    if (!refusal) close(threadId, requestId, { status: 'resolved', answers });
+    return refusal;
+  };
   sockets.on('connection', (client) => {
     socket = client;
     streams = new Map();
@@ -240,7 +291,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
         streams.set(payload.threadId, frame.id);
         state.subscribed.push(payload.threadId);
         if (state.slowToTell) return;
-        return void chunk(payload.threadId, { kind: 'snapshot', snapshotSequence: state.sequence, projection: projection(payload.threadId) });
+        return void chunk(payload.threadId, { kind: 'snapshot', snapshotSequence: state.sequence,
+          projection: { ...projection(payload.threadId), turnItems: asked.get(payload.threadId) ?? [] } });
       }
       if (tag === 'orchestration.getThreadProjection') {
         state.reads.push(payload.threadId);
@@ -255,8 +307,19 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
         else exit(answer);
         return state.afterRead(payload.threadId);
       }
+      if (tag === 'orchestration.getTurnItem') {
+        return exit({ _tag: 'Success', value: { item: asked.get(payload.threadId)?.find((one) => one.id === payload.itemId) ?? null } });
+      }
       const taken = () => exit({ _tag: 'Success', value: { sequence: 2 } });
       if (tag !== 'orchestration.dispatchCommand') return taken();
+      if (payload.type === 'runtime-request.respond') {
+        if (state.loses) return client.terminate();
+        state.responds.push(payload);
+        const refusal = respond(payload);
+        if (!state.says) return client.terminate();
+        return void state.says.then(refusal === null ? taken : () => exit({ _tag: 'Failure', cause: [{ _tag: 'Fail',
+          error: { _tag: 'OrchestrationV2DispatchCommandError', message: refusal } }] }));
+      }
       state.answers.push(`${payload.threadId}: ${payload.text}`);
       state.commands.push(payload);
       if (!state.says) return client.terminate();
@@ -279,6 +342,22 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
       messages.set(row.id, said);
       requests.set(row.id, pending);
     },
+    /**
+     * Holds a thread whose agent asks something with T3's form, as T3 keeps it: that an answer is awaited, and in an entry
+     * the words. Nothing is sent.
+     */
+    asks(row: Listed, questions: object[], request: Partial<Pending> = {}, said: Said[] = messages.get(row.id) ?? []) {
+      const pending = { id: `request-${row.id}`, kind: 'user_input', status: 'pending', createdAt: row.updatedAt as string,
+        responseCapability: { type: 'live', providerSessionId: 'session-1' }, ...request };
+      rows.set(row.id, { ...row, status: 'waiting', activeRunId: `run:${row.id}:1`, pendingRuntimeRequest: pending });
+      messages.set(row.id, said);
+      requests.set(row.id, [pending]);
+      asked.set(row.id, [{ id: `item-${pending.id}`, threadId: row.id, type: 'user_input_request', requestId: pending.id, questions, status: 'waiting' }]);
+    },
+    /** The words of a question change, as when T3 asks again under the same ID. Nothing is sent. */
+    rewords: (threadId: string, questions: object[]) => { asked.get(threadId)![0].questions = questions; },
+    /** A question or an approval is over, and T3 says so. */
+    closes: close,
     /** Sends messages on the thread list stream, in one frame. */
     send: (...values: unknown[]) => chunk('list', ...values),
     /** Sends news of T3's settings. */
@@ -364,10 +443,24 @@ export function ownHistory(id = 'studio') {
     config: { t3EnvironmentId: id, t3DataDir: dir, t3HistoryBin: path.join(dir, 't3-history') } satisfies Partial<RuntimeConfig>,
     /** Adds a question that an agent asks in a thread, as T3 stores it under the ID of its runtime request. */
     ask(threadId: string, requestId: string, question: string, options: string[]) {
-      db.prepare(`INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, NULL, 1, 'user_input_request', 'waiting', ?, ?)`)
-        .run(`item-${requestId}`, threadId, at(1), JSON.stringify({ requestId, createdAt: at(1),
-          questions: [{ id: 'q1', header: 'Header', question, options: options.map((label) => ({ label })) }] }));
+      this.asks(threadId, requestId, [{ id: 'q1', header: 'Header', question, options: options.map((label) => ({ label })) }]);
     },
+    /** Adds or changes what an agent asks with T3's form. */
+    asks(threadId: string, requestId: string, questions: object[]) {
+      db.prepare(`INSERT OR REPLACE INTO orchestration_v2_projection_turn_items VALUES (?, ?, NULL, 1, 'user_input_request', 'waiting', ?, ?)`)
+        .run(`item-${requestId}`, threadId, at(1), JSON.stringify({ requestId, createdAt: at(1), questions }));
+    },
+    /** A question was answered. */
+    answered(requestId: string, answers: object) {
+      db.prepare(`UPDATE orchestration_v2_projection_turn_items SET status = 'completed',
+        payload_json = json_set(payload_json, '$.questionAnswer', json(?)) WHERE turn_item_id = ?`)
+        .run(JSON.stringify({ requestId, answers }), `item-${requestId}`);
+    },
+    /** What T3's own tool says of a question: its words, and the ones of a thread that wait. */
+    questions: (requestId: string): object[] => JSON.parse((db.prepare('SELECT payload_json AS json FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ?')
+      .get(`item-${requestId}`) as { json: string }).json).questions,
+    open: (threadId: string) => (db.prepare(`SELECT json_extract(payload_json, '$.requestId') AS id FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = ? AND status = 'waiting'`).all(threadId) as { id: string }[]).map(({ id }) => id),
     /** Adds or changes a thread as T3 stores it. */
     hold(row: Listed, messages: readonly Said[]) {
       db.prepare(`INSERT OR REPLACE INTO orchestration_v2_projection_threads VALUES (?, 'project-1', ?, 'claudeAgent', 'claude', ?, ?, NULL, NULL)`)
@@ -419,7 +512,7 @@ export function pair(dbPath: string, by: { local?: Machine; lan?: Machine }, add
  * Dusk, with the other machine paired. Alerts go to `alerts` in place of a push service. `config` says
  * which T3 this computer has: without it, none, and no history reader either.
  */
-export async function dusk(t3: Machine | null, dbPath = database(), config: Partial<RuntimeConfig> = {}) {
+export async function dusk(t3: Machine | null, dbPath = database(), config: Partial<RuntimeConfig> = {}, mcpTransport?: T3McpTransport) {
   if (t3) pair(dbPath, { local: t3 });
   const alerts: string[] = [];
   vi.spyOn(webpush, 'sendNotification').mockImplementation(async (_device, payload) => {
@@ -427,7 +520,7 @@ export async function dusk(t3: Machine | null, dbPath = database(), config: Part
     return { statusCode: 201, body: '', headers: {} };
   });
   const none = path.join(path.dirname(dbPath), 'none');
-  const { app, store, sync, environments } = await createApp({ dbPath, disableTimer: true, configOverride: {
+  const { app, store, sync, environments } = await createApp({ dbPath, disableTimer: true, ...(mcpTransport ? { mcpTransport } : {}), configOverride: {
     t3EnvironmentId: 'this-device', t3DataDir: none, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
     vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none, quietHours: { enabled: false, start: '22:00', end: '08:00', timezone: null }, ...config,
   } });

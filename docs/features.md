@@ -8,7 +8,9 @@ This is the inbox. Every question an agent asks you is a card here, and so is a 
 
 Open a card and you see the whole question with the conversation it comes from. When a card asks several things, you answer each on its own: take the answer the agent proposes, approve, write your own, or leave it open. One key takes every safe proposal at once, and your answers go back to the agent as one message.
 
-The reply field is always there. It takes text, files and pictures, and your voice. Next to it you choose another model or plan for the thread.
+Some agents ask with a form of T3. The card then has that form, with the agent's choices and what it says about each, and one press sends all answers. It closes once T3 is done with the question and says how that ended.
+
+Every other card has a field for a reply. It takes text, files and pictures, and your voice. Next to it you choose another model or plan for the thread.
 
 Tables, code, pictures and small web pages that an agent sends look as they should. Nothing in a message runs by itself. A web page opens in a closed frame that reaches no network, and a picture from the internet loads only when you ask for it.
 

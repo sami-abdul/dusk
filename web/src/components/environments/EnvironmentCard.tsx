@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ExternalLink, Send } from 'lucide-react';
+import { Send } from 'lucide-react';
 import { askTextHash, REPLY_MAX_CHARS } from '@dusk/shared';
 import { AskChangedLine } from '@/components/composer/AskChangedLine';
 import { buildExpectedReplyItems } from '@/components/composer/useCardReply';
@@ -65,8 +65,8 @@ export function MachineBadge({ item }: { item: object }) {
 }
 
 /** The reply box under the conversation of a paired machine's thread. */
-export function LinkedReply({ card, decision, threadUrl, onSnapshot }: {
-  card: InboxCard; decision: Pick<ReturnType<typeof useDecisionDraft>, 'draft' | 'replaceDraft' | 'clear'>; threadUrl: string | null;
+export function LinkedReply({ card, decision, onSnapshot }: {
+  card: InboxCard; decision: Pick<ReturnType<typeof useDecisionDraft>, 'draft' | 'replaceDraft' | 'clear'>;
   onSnapshot(snapshot: DashboardSnapshot): void;
 }) {
   const source = card.metadata.environment as Source;
@@ -127,13 +127,7 @@ export function LinkedReply({ card, decision, threadUrl, onSnapshot }: {
     }
   };
   return <div data-linked-reply className="shrink-0 text-sm text-ink">
-    {source.request ? <div className="flex flex-wrap items-center justify-between gap-2">
-      <p>Answer this one in T3.</p>
-      {threadUrl && <Button asChild variant="secondary" trailingIcon={ExternalLink}>
-        <a href={threadUrl} target="_blank" rel="noopener noreferrer">Open in T3</a>
-      </Button>}
-    </div>
-      : source.readOnly && !text ? <p data-read-only>{source.environmentName} can be read, but not answered from here.{' '}
+    {source.readOnly && !text ? <p data-read-only>{source.environmentName} can be read, but not answered from here.{' '}
         <a className="text-brand-ink" href="?view=settings&tab=connections">Allow replies in Connections</a></p>
       : state === 'sent' ? <p role="status">Reply sent to {source.environmentName}.</p>
       : <div className="space-y-2">

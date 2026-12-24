@@ -1,0 +1,73 @@
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import type { CardQuestion, T3Drafts } from '@dusk/shared/t3-asks';
+
+/** An answer that set out. It is noted before it leaves, so that no other one goes out behind it. */
+export interface TriedAnswer {
+  /** The words it was for, by the mark on its card. */
+  mark: string;
+  /** T3 takes a command with this ID once. */
+  commandId: string;
+  /** What was chosen on the card. Null once T3 is done with the request, as it is not kept for longer than it takes. */
+  drafts: T3Drafts | null;
+  /** Names what T3 got. */
+  answers: string;
+}
+
+/**
+ * The last answer to each request, by the thread as a card names it and T3's ID of the request. T3 can ask something
+ * else under the same ID, or ask once more. As it then waits again, the answer before did not count.
+ */
+export class TriedAnswers {
+  constructor(private readonly db: DatabaseSync) {
+    db.exec(`CREATE TABLE IF NOT EXISTS t3_answers (
+      thread_id TEXT NOT NULL,
+      request_id TEXT NOT NULL,
+      mark TEXT NOT NULL,
+      command_id TEXT NOT NULL,
+      drafts_json TEXT NOT NULL,
+      answers TEXT NOT NULL,
+      sent_at TEXT NOT NULL,
+      PRIMARY KEY (thread_id, request_id)
+    )`);
+  }
+
+  get(threadId: string, requestId: string): TriedAnswer | null {
+    const row = this.db.prepare('SELECT mark, command_id, drafts_json, answers FROM t3_answers WHERE thread_id = ? AND request_id = ?')
+      .get(threadId, requestId) as { mark: string; command_id: string; drafts_json: string; answers: string } | undefined;
+    return row ? { mark: row.mark, commandId: row.command_id, drafts: JSON.parse(row.drafts_json) as T3Drafts | null, answers: row.answers } : null;
+  }
+
+  /**
+   * Writes an answer down before it sets out, while T3 waits for one. Returns the ID it goes out under, and whether this is
+   * its first try. Null when another answer to the same words set out before, which may have arrived. `answers` names what
+   * T3 gets.
+   */
+  note(threadId: string, { requestId, mark }: Pick<CardQuestion, 'requestId' | 'mark'>, drafts: T3Drafts, answers: string): { commandId: string; isNew: boolean } | null {
+    const commandId = randomUUID();
+    this.db.prepare(`INSERT INTO t3_answers (thread_id, request_id, mark, command_id, drafts_json, answers, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (thread_id, request_id) DO UPDATE SET mark = excluded.mark, command_id = excluded.command_id, drafts_json = excluded.drafts_json,
+        answers = excluded.answers, sent_at = excluded.sent_at WHERE t3_answers.mark <> excluded.mark OR t3_answers.drafts_json = 'null'`)
+      .run(threadId, requestId, mark, commandId, JSON.stringify(drafts), answers, new Date().toISOString());
+    const noted = this.get(threadId, requestId)!;
+    return noted.answers === answers ? { commandId: noted.commandId, isNew: noted.commandId === commandId } : null;
+  }
+
+  /** T3 is done with a request. What a person typed goes, and what tells their answer from another one stays. */
+  settle(threadId: string, requestId: string): void {
+    this.db.prepare("UPDATE t3_answers SET drafts_json = 'null' WHERE thread_id = ? AND request_id = ?").run(threadId, requestId);
+  }
+
+  forget(threadId: string, requestId: string): void {
+    this.db.prepare('DELETE FROM t3_answers WHERE thread_id = ? AND request_id = ?').run(threadId, requestId);
+  }
+
+  /** Forgets those of every thread whose name begins with this, as all threads of a machine do. */
+  forgetThreads(prefix: string): void {
+    this.db.prepare('DELETE FROM t3_answers WHERE substr(thread_id, 1, length(?)) = ?').run(prefix, prefix);
+  }
+
+  prune(retentionDays = 30): void {
+    this.db.prepare('DELETE FROM t3_answers WHERE sent_at < ?').run(new Date(Date.now() - retentionDays * 86_400_000).toISOString());
+  }
+}
