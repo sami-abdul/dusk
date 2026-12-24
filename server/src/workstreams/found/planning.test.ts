@@ -15,27 +15,30 @@ const FULL: WhyNot = { reason: 'no_room', note: 'Studio Max is out of room, so i
 const SILENT: WhyNot = { reason: 'no_answer', note: 'Studio Max did not answer in time.' };
 const OFF: WhyNot = { reason: 'off', note: 'Tidying is off, so no plan sorts your work.' };
 const STANDS = { state: 'done', by: 'plan', plan: 'Studio Max', reason: null, note: null };
+const NAMES: Record<string, string> = { studio: 'Studio Max', dana: 'Dana Pro' };
 
 /** A plan that the person picked. It answers when a test has it answer. */
 class Plan implements Sorter {
   readonly questions: { ids: Ids; signal: AbortSignal; answer: (say: (ids: Ids) => unknown) => void; fail: (why: WhyNot) => void }[] = [];
-  /** Why no plan may sort, and why this one gets no question. */
+  /** The one that is picked, why no plan may sort, and why this one gets no question. */
+  id = 'studio';
   why: WhyNot | null = null;
   full: WhyNot | null = null;
   alone = true;
   /** What T3 still has to say of the plan before a question goes out. */
   ready: Promise<void> | null = null;
 
+  picked = () => (this.why ? null : this.id);
   refusal = () => this.why;
   byItself = () => this.alone;
-  asking = (onAsk: (plan: string) => void): Ask => async (text, _schema, validator, signal) => {
+  asking: Sorter['asking'] = ({ onAsk, isCurrent }): Ask => async (text, _schema, validator, signal) => {
     await this.ready;
     if (this.full) return { ok: false, ...this.full };
-    onAsk('Studio Max');
-    if (signal!.aborted) return { ok: false, ...SILENT };
+    if (signal!.aborted || !isCurrent()) return { ok: false, ...SILENT };
+    onAsk(NAMES[this.id]);
     const ids = new Ids(dataOf(text));
     return new Promise((resolve) => {
-      this.questions.push({ ids, signal: signal!, answer: (say) => resolve({ ok: true, data: validator.parse(say(ids)), plan: 'Studio Max' }), fail: (why) => resolve({ ok: false, ...why }) });
+      this.questions.push({ ids, signal: signal!, answer: (say) => resolve({ ok: true, data: validator.parse(say(ids)), plan: NAMES[this.id] }), fail: (why) => resolve({ ok: false, ...why }) });
     });
   };
 
@@ -208,6 +211,31 @@ describe('the picked plan', () => {
     expect(plan.questions).toHaveLength(3);
   });
 
+  it('is still asked for a press that a stop of the server cut off, also when nothing is new and the person tidies by hand', async () => {
+    const first = await start(source(busy()));
+    plan.now.answer(better);
+    await pass();
+    plan.alone = false;
+    first.find();
+    await pass();
+    expect(plan.questions).toHaveLength(2);
+    first.stop();
+    const second = await start(source(busy()));
+    expect([plan.questions.length, finding(second).state]).toEqual([3, 'asking']);
+    // One that broke down with it waits like any other question.
+    const third = await start(source(busy()));
+    await pass(14 * MINUTE);
+    expect([plan.questions.length, finding(third)]).toMatchObject([3, STANDS]);
+    await pass(MINUTE);
+    expect(plan.questions).toHaveLength(4);
+    plan.now.answer(same);
+    await pass();
+    third.stop();
+    await start(source(busy()));
+    await pass(HOUR);
+    expect(plan.questions).toHaveLength(4);
+  });
+
   it('waits until every machine answered, or for a minute', async () => {
     const found = await start(source(busy(), { isRead: () => false }));
     expect(finding(found).state).toBe('never');
@@ -222,6 +250,65 @@ describe('the picked plan', () => {
     await start(source(busy(), { isRead: () => false }));
     await pass(20 * MINUTE);
     expect(plan.questions).toHaveLength(2);
+  });
+});
+
+describe('another plan, or none', () => {
+  it('is asked at once when the person picks it, also when they tidy by hand, and only once', async () => {
+    const found = await start(source(busy()));
+    plan.now.answer(better);
+    await pass();
+    [plan.id, plan.alone] = ['dana', false];
+    found.sorterChanged();
+    expect(finding(found)).toMatchObject({ state: 'reading', by: 'plan', plan: 'Studio Max' });
+    await pass();
+    expect([plan.questions.length, finding(found)]).toMatchObject([2, { state: 'asking', plan: 'Dana Pro' }]);
+    plan.now.answer(same);
+    await pass();
+    expect([finding(found), names(found)]).toMatchObject([{ ...STANDS, plan: 'Dana Pro' }, BETTER]);
+    found.sorterChanged();
+    await pass(HOUR);
+    expect(plan.questions).toHaveLength(2);
+  });
+
+  it('gets the work that is found after it was picked', async () => {
+    [plan.why, plan.alone] = [OFF, false];
+    const from = source(facts({}));
+    const found = await start(from);
+    plan.why = null;
+    found.sorterChanged();
+    await pass();
+    expect([plan.questions.length, finding(found)]).toMatchObject([0, { state: 'done', by: null, note: null }]);
+    from.now(busy());
+    found.noticed();
+    await pass(MINUTE);
+    expect([plan.questions.length, finding(found).state]).toEqual([1, 'asking']);
+  });
+
+  it('is asked nothing when it may sort again what it has sorted', async () => {
+    const found = await start(source(busy()));
+    plan.now.answer(better);
+    await pass(2 * HOUR);
+    for (const why of [OFF, null]) {
+      plan.why = why;
+      found.sorterChanged();
+      await pass(2 * HOUR);
+      expect([plan.questions.length, finding(found), names(found)]).toMatchObject([1, STANDS, BETTER]);
+    }
+  });
+
+  it('is stopped when the person takes back that it may sort, and its answer changes nothing', async () => {
+    const found = await start(source(busy()));
+    plan.why = OFF;
+    found.sorterChanged();
+    expect([plan.now.signal.aborted, finding(found)]).toMatchObject([true, { state: 'done', by: 'rules', ...OFF }]);
+    plan.now.answer(better);
+    await pass(HOUR);
+    expect([plan.questions.length, names(found)]).toEqual([1, BY_RULES]);
+    plan.why = null;
+    found.sorterChanged();
+    await pass();
+    expect([plan.questions.length, finding(found).state]).toEqual([2, 'asking']);
   });
 });
 
@@ -363,12 +450,43 @@ describe('without an answer', () => {
     expect([found.answer().unsorted, names(found)]).toEqual([0, BETTER]);
   });
 
-  it('goes on with the rules when an answer from before cannot be read any more, and asks anew', async () => {
+  it('asks for a press once a group is out that the person hid while the question was made', async () => {
+    const found = await start(source(busy()));
+    plan.now.answer(better);
+    await pass(MINUTE);
+    let isReady = () => undefined as void;
+    [plan.alone, plan.ready] = [false, new Promise((resolve) => { isReady = resolve; })];
+    found.find();
+    await pass();
+    found.changeGroup(found.answer().groups.find(({ name }) => name === 'Personal')!.id, { hidden: true });
+    isReady();
+    await pass();
+    expect([plan.questions.length, finding(found).state]).toEqual([1, 'reading']);
+    await pass(MINUTE);
+    expect([plan.questions.length, plan.now.ids.sent.groups.map(({ name }) => name)]).toEqual([2, ['Work', 'Retail', 'Northwind']]);
+  });
+
+  it('sends nothing a second time that the person hid since, and asks about the rest', async () => {
+    const found = await start(source(busy()));
+    found.changeGroup(found.answer().groups.find(({ name }) => name === 'Personal')!.id, { hidden: true });
+    await pass(MINUTE);
+    expect(plan.questions).toHaveLength(1);
+    // The answer could not be read, and the question may not go out again.
+    plan.now.fail(SILENT);
+    await pass();
+    expect([plan.questions.length, plan.now.ids.sent.groups.map(({ name }) => name)]).toEqual([2, ['Work', 'Contoso', 'Northwind']]);
+  });
+
+  it('goes on with the rules when an answer from before cannot be read any more, and asks anew with a press', async () => {
     store.db.exec(`CREATE TABLE IF NOT EXISTS work_plan (id INTEGER PRIMARY KEY CHECK (id = 1), planning TEXT NOT NULL)`);
-    store.db.prepare('INSERT INTO work_plan VALUES (1, ?)').run(JSON.stringify({ version: 1, last: { groups: [], workstreams: [{ name: 'Billing' }], said: {}, hidden: [] }, plan: 'Studio Max', failure: null, askedAt: 0, fails: 0 }));
+    store.db.prepare('INSERT INTO work_plan VALUES (1, ?)').run(JSON.stringify({ version: 1, last: { groups: [], workstreams: [{ name: 'Billing' }], said: {}, unsent: [] }, plan: 'Studio Max', planId: 'studio', failure: null, isDue: false, askedAt: 0, fails: 0 }));
     const found = await start(source(busy()));
     expect([warn.mock.calls.length, names(found), finding(found)]).toMatchObject([1, BY_RULES, { state: 'done', by: 'rules', reason: 'no_answer', note: `Something went wrong while ${BRAND.name} sorted your work.` }]);
-    await pass(16 * MINUTE);
+    // What stood in a group that the person hid could stand in another one now, and would go out.
+    for (let hour = 0; hour < 25; hour++) await pass(HOUR);
+    expect(plan.questions).toHaveLength(0);
+    found.find();
+    await pass();
     plan.now.answer(better);
     await pass();
     expect([finding(found), names(found)]).toMatchObject([STANDS, BETTER]);

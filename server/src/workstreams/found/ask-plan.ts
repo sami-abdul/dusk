@@ -16,6 +16,8 @@ export interface PlanAsking {
   planner: Pick<MaintenancePlanner, 'candidates'>;
   /** Hears the name of the plan as soon as the question goes out to it. */
   onAsk?: (plan: string) => void;
+  /** Whether the question may still go out as it was made. It is asked right before each send too. */
+  isCurrent?: () => boolean;
   run?: typeof runStructuredLlm;
 }
 
@@ -59,7 +61,7 @@ const unanswered = (error: string, name: string | null): WhyNot => ({ reason: 'n
  * Puts questions to the plan that the person let sort their work, one at a time. Each goes out once, and once more only
  * when the answer could not be read.
  */
-export function askPickedPlan({ config, sorter, planner, onAsk, run = runStructuredLlm }: PlanAsking): Ask {
+export function askPickedPlan({ config, sorter, planner, onAsk, isCurrent = () => true, run = runStructuredLlm }: PlanAsking): Ask {
   const ask: Ask = async (question, schema, validator, signal) => {
     for (let pick = 1; ; pick++) {
       const now = sorter();
@@ -69,8 +71,9 @@ export function askPickedPlan({ config, sorter, planner, onAsk, run = runStructu
       if ('reason' in its) return { ok: false, ...its };
       const { providerInstanceId: provider, model, effort } = now.plan;
       const isSame = () => isDeepStrictEqual(sorter(), now);
-      const send = () => run(config, { provider, model, effort }, question, schema, validator, signal, () => (isSame() ? null : INTERRUPTED));
-      if (isSame()) onAsk?.(its.name ?? UNNAMED);
+      const mayGo = () => isSame() && isCurrent();
+      const send = () => run(config, { provider, model, effort }, question, schema, validator, signal, () => (mayGo() ? null : INTERRUPTED));
+      if (mayGo()) onAsk?.(its.name ?? UNNAMED);
       let said = await send();
       if (!said.ok && said.error === UNREADABLE) said = await send();
       if (said.ok) return { ok: true, data: said.data, plan: its.name ?? UNNAMED };
@@ -87,11 +90,12 @@ export function askPickedPlan({ config, sorter, planner, onAsk, run = runStructu
 }
 
 /** The picked plan for whoever decides when to ask it. */
-export const pickedSorter = ({ byItself, ...asking }: Omit<PlanAsking, 'onAsk'> & Pick<Sorter, 'byItself'>): Sorter => ({
+export const pickedSorter = ({ byItself, ...asking }: Omit<PlanAsking, 'onAsk' | 'isCurrent'> & Pick<Sorter, 'byItself'>): Sorter => ({
   byItself,
+  picked: () => asking.sorter().plan?.providerInstanceId ?? null,
   refusal: () => {
     const now = asking.sorter();
     return now.plan ? null : unasked(now.why, asking.config);
   },
-  asking: (onAsk) => askPickedPlan({ ...asking, onAsk }),
+  asking: (on) => askPickedPlan({ ...asking, ...on }),
 });

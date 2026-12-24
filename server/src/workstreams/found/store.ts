@@ -39,8 +39,12 @@ export interface StoredPlanning {
   /** The newest list that a plan made, and what that plan is called. */
   last: LastList | null;
   plan: string | null;
+  /** The ID of that plan. It stays when the list is lost. */
+  planId: string | null;
   /** Why the last question got no answer. */
   failure: WhyNot | null;
+  /** The person wants a question that got neither an answer nor a reason so far. */
+  isDue: boolean;
   /** When the last question went out, and how many in a row got no answer. */
   askedAt: number;
   fails: number;

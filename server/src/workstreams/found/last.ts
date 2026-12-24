@@ -3,7 +3,7 @@ import type { Thread, Work, WorkFacts } from './facts.js';
 import { likeness } from './groups.js';
 import { placeKey } from './kept.js';
 import { keyWords, nameKey, partsOf } from './names.js';
-import { isOpen, numbering, owning, type Asked, type AskedRow, type Settled } from './question.js';
+import { isOpen, numbering, owning, type Asked, type AskedRow, type Numbered, type Settled } from './question.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 import type { PlaceShare } from './shares.js';
 import type { Slices } from './slices.js';
@@ -15,16 +15,32 @@ export interface LastList {
   workstreams: readonly LastRow[];
   /** What each open thread of the person's said of its group then. */
   said: Readonly<Record<string, readonly string[]>>;
-  /** The groups that the plan did not get, since the person hid them then. */
-  hidden: readonly string[];
+  /** The threads and places that no plan has got, since the person hid their group or a question had no room for their row. */
+  unsent: readonly string[];
 }
 
 /** What the person put before the title of a thread, and the group of T3 that they filed it in. */
 const sayings = ({ title, group }: Pick<Thread, 'title' | 'group'>) => [partsOf(title).area, group].map((text) => nameKey(text ?? '')).filter(Boolean);
 
+/** What the plan gets to know a row by: the person's open threads in it, or its places when it has none. */
+const telling = ({ threads, places }: Pick<LastRow, 'threads' | 'places'>, work: Work): { keys: readonly string[]; isOpen: boolean } => {
+  const open = threads.filter((ref) => isOpen(work.threads.get(ref)));
+  return { keys: open.length ? open : places.map(placeKey), isOpen: open.length > 0 };
+};
+
+/**
+ * What of a list no plan has got when this question is answered, and can get later: what the person hid, and rows without
+ * room. A loose thread without room matters too little for that.
+ */
+export const unsentOf = ({ sorted: { groups, workstreams }, fresh, hidden }: Pick<Asked, 'sorted' | 'fresh' | 'hidden'>, work: Work, { rows, groups: shown }: Pick<Numbered, 'rows' | 'groups'>): string[] => {
+  const [sent, can] = [new Set([...rows.values()].map(({ stream }) => stream)), new Set([...hidden, ...shown.values()])];
+  return [...groups.filter(({ key }) => hidden.has(key)).flatMap(({ threads }) => threads), ...workstreams.filter((row) => !sent.has(row) && can.has(row.group)).flatMap((row) => telling(row, work).keys)]
+    .filter((key) => fresh?.has(key) ?? true);
+};
+
 /** What to keep of a list for the next look. */
-export const keeping = ({ groups, workstreams }: Sorted, work: Work, hidden: ReadonlySet<string>): LastList => ({
-  hidden: [...hidden],
+export const keeping = ({ groups, workstreams }: Sorted, work: Work, unsent: readonly string[]): LastList => ({
+  unsent,
   said: Object.fromEntries([...work.threads.values()].filter(isOpen).map((thread) => [thread.ref, sayings(thread)] as const).filter(([, said]) => said.length)),
   groups: groups.map(({ key, name, threads }) => ({ key, name, threads })),
   workstreams: workstreams.map(({ name, namedBy, others, group, threads, places }) => ({ name, namedBy, others, group, threads, places })),
@@ -120,10 +136,10 @@ function underOneName(sorted: Sorted, last: LastList): { sorted: Sorted; was: Re
 
 export interface LaidOver extends Pick<Asked, 'sorted' | 'settled' | 'still'> {
   /**
-   * What came since and no plan has placed: open threads of the person's, and the first new place of a row that has none.
-   * What the rules put into a row of the last answer is not among them, and all of a group that was hidden then is.
+   * What no plan has placed, each with its group: open threads of the person's, and one place of a row that has none. What
+   * the rules put into a row of the last answer since then is not among them.
    */
-  fresh: ReadonlySet<string>;
+  fresh: ReadonlyMap<string, string>;
 }
 
 /**
@@ -188,15 +204,12 @@ export function* layOver(facts: WorkFacts, work: Work, { sorted: found, settled:
     const best = row.namedBy === 'plan' ? matching.best(row, isOwnNow) : null;
     return best !== null && best.row.name === row.name && best.part >= 0.5;
   }));
-  const isSeen = (group: string) => !last.hidden.includes(group);
-  const known = new Set([
-    ...last.groups.filter(({ key }) => isSeen(key)).flatMap(({ threads }) => threads),
-    ...last.workstreams.filter(({ group }) => isSeen(group)).flatMap(({ threads, places }) => [...threads, ...places.map(placeKey)]),
-  ]);
-  const newOf = (keys: readonly string[]) => keys.filter((key) => !known.has(key));
-  const fresh = new Set([...laid.groups.flatMap(({ threads }) => newOf(threads)), ...laid.workstreams.filter((row) => !said.has(row) || !isSeen(row.group)).flatMap(({ threads, places }) => {
-    const open = threads.filter((ref) => isOpen(work.threads.get(ref)));
-    return open.length ? newOf(open) : newOf(places.map(placeKey)).slice(0, 1);
+  const [unsent, known] = [new Set(last.unsent), new Set([...last.groups.flatMap(({ threads }) => threads), ...last.workstreams.flatMap(({ threads, places }) => [...threads, ...places.map(placeKey)])])];
+  const loose = laid.groups.flatMap(({ key: group, threads }) => threads.filter((ref) => unsent.has(ref) || !known.has(ref)).map((ref) => [ref, group] as const));
+  const fresh = new Map([...loose, ...laid.workstreams.flatMap((row) => {
+    const { keys, isOpen: isEach } = telling(row, work);
+    const its = keys.filter((key) => unsent.has(key) || (!said.has(row) && !known.has(key)));
+    return (isEach ? its : its.slice(0, 1)).map((key) => [key, row.group] as const);
   })]);
   return { sorted: laid, settled: (row) => changed.get(row), still, fresh };
 }

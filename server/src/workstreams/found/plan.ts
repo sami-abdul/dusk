@@ -2,7 +2,7 @@ import type { z } from 'zod';
 import type { WorkstreamsFinding } from '../../types.js';
 import { Answering, answerSchema } from './answer.js';
 import type { Work, WorkFacts } from './facts.js';
-import { keeping, layOver, type LastList } from './last.js';
+import { keeping, layOver, unsentOf, type LastList } from './last.js';
 import { nameKey } from './names.js';
 import { asking, type Asked } from './question.js';
 import type { Sorted } from './rules.js';
@@ -43,7 +43,7 @@ export interface PlanSorted {
  * tracker that is away said last: what the plan made of work that is not in them is forgotten.
  */
 export async function sortByPlan(facts: WorkFacts, work: Work, sorted: Sorted, { last, settled, hidden, ask, signal }: PlanAsked): Promise<PlanSorted> {
-  const first = last ? await inTurns(layOver(facts, work, { sorted, settled, hidden }, last)) : { sorted, settled };
+  const first = last ? await inTurns(layOver(facts, work, { sorted, settled, hidden }, last)) : { sorted, settled, fresh: undefined };
   // A group that has the name of a hidden one now is that one to the person, although Dusk found it by itself.
   const names = new Set([...first.sorted.groups, ...last?.groups ?? []].filter(({ key }) => hidden.has(key)).map(({ name }) => nameKey(name)));
   const away = new Set([...hidden, ...first.sorted.groups.filter(({ name }) => names.has(nameKey(name))).map(({ key }) => key)]);
@@ -55,5 +55,5 @@ export async function sortByPlan(facts: WorkFacts, work: Work, sorted: Sorted, {
   const stood = new Set(last?.groups.map(({ key }) => key));
   const said = { ...answer.data, groups: answer.data.groups.filter(({ id }) => !stood.has(question.groups.get(id) ?? '')) };
   const { sorted: after } = await inTurns(new Answering(facts, work, first.sorted, question, said, { groups: sorted.groups }).result());
-  return { sorted: after, plan: answer.plan, why: null, last: keeping(after, work, away) };
+  return { sorted: after, plan: answer.plan, why: null, last: keeping(after, work, unsentOf({ ...first, hidden }, work, question)) };
 }

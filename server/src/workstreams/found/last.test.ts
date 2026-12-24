@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { askPlan, busy, but, BY_RULES, dataOf, dice, FILED, studio, type Ids } from '../../__tests__/made-up-plan.js';
-import { thread } from '../../__tests__/made-up-work.js';
-import type { LastList } from './last.js';
+import { facts, machine, project, thread } from '../../__tests__/made-up-work.js';
+import { layOver, type LastList } from './last.js';
 import type { Sorted } from './rules.js';
+import { atOnce } from './slices.js';
 
 /** Where everything is, and what it is called. */
 const shown = ({ workstreams }: Sorted) => workstreams.map(({ name, group, threads, places }) => [name, group, [...threads].sort(), places.map(({ id }) => id).sort()]).sort();
@@ -180,6 +181,19 @@ describe('a second look', () => {
     const { result: { last }, sorted } = await askPlan(busy(), (ids) => but(ids, [], [{ id: ids.group('Contoso'), name: 'Retail' }]));
     return { last, hidden: new Set([sorted.groups.find(({ name }) => name === 'Retail')!.key]) };
   };
+  it('asks first about the rows that the last question had no room for, until none is left', async () => {
+    const names = [...'abcdefgh'].flatMap((a) => [...'abcdefghijklmnopqrstuvwxyz'].map((b) => `${a}${b}`));
+    const given = facts({ machines: [machine('Studio', names.map((name) => project(name, `${name}-garden`, `northwind/${name}-garden`)), names.map((name, i) =>
+      thread(name, `The ${name} garden needs more water than it gets when it does not rain for a whole month`, { made: 9, moved: i / 100 })))] });
+    const fresh = ({ work, rules, result: { last } }: Awaited<ReturnType<typeof askPlan>>) => atOnce(layOver(given, work, { sorted: rules, settled: () => undefined, hidden: new Set() }, last!)).fresh;
+    const sent = ({ question }: { question: string }) => dataOf(question).list.flatMap(({ threads }) => Object.values(threads!));
+    const one = await askPlan(given, (ids) => ids.same());
+    expect([sent(one).length < names.length, fresh(one).size]).toEqual([true, names.length - sent(one).length]);
+    const two = await askPlan(given, (ids) => ids.same(), { last: one.result.last });
+    expect(new Set([...sent(one), ...sent(two)]).size).toBe(names.length);
+    expect(fresh(two).size).toBe(0);
+  });
+
   it('sends nothing of a hidden group when new titles make one of the same name', async () => {
     const given = busy();
     const { machines: [studioMac] } = given;

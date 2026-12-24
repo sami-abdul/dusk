@@ -142,7 +142,7 @@ import {
   registerOnboardingRoutes,
 } from './onboarding/index.js';
 import { inspectT3Result, pendingRequestIdentity, T3McpClient, type T3McpTransport } from './services/t3-mcp.js';
-import { sortingPlan, sortOnceAgreed } from './services/sorting-plan.js';
+import { sortingPlan, watchSorter } from './services/sorting-plan.js';
 import { VoiceBusyError, VoiceService } from './services/voice.js';
 import { LivePages } from './live-pages.js';
 import {
@@ -2308,7 +2308,7 @@ export async function createApp(opts?: {
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
   sync.tidyingFault = (subscriptions) => maintenancePlanner.fault(automation, subscriptions);
-  const sortIfAgreed = sortOnceAgreed({ config, onboarding, automation }, () => foundWorkstreams.find());
+  const planSaved = watchSorter({ config, onboarding, automation }, () => foundWorkstreams.sorterChanged());
   // An install with no tidying plan, such as one upgraded from the rules-only choice, is asked to pick
   // one in Needs You once this device's T3 has had time to report its quota. Nothing is saved for it,
   // and nothing goes to a model until the person picks. A new install waits for setup.
@@ -2372,7 +2372,7 @@ export async function createApp(opts?: {
         onboarding.planPicked(plan && { plan, profile: settings.profile, ...(settings.sorting && { sorting: true }) });
       }
       configureAutomationTimer();
-      sortIfAgreed();
+      planSaved();
       sync.announce();
       return { ok: true, settings };
     } catch (error) {
@@ -2431,7 +2431,7 @@ export async function createApp(opts?: {
       }
       sync.announce();
     },
-    onSaved: sortIfAgreed,
+    onSaved: planSaved,
   });
 
   // Manual sync trigger

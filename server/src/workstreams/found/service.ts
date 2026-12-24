@@ -183,6 +183,11 @@ export class FoundWorkstreams {
     this.tell(true);
   }
 
+  /** To call when another plan may sort than before, or none any more. */
+  sorterChanged(): void {
+    this.finder.sorterChanged();
+  }
+
   /** To call on any news from the machines, the Inbox or the tools. Open windows hear of it when it changed the list. */
   noticed(): void {
     this.finder.noticed();

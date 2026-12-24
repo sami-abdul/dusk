@@ -101,6 +101,16 @@ describe('asking the plan that the person picked', () => {
     expect(await asker(undefined, { sorter: () => picked('studio', { model: `model-${looks++}` }), planner: planner(null) }).ask()).toMatchObject({ ok: false, reason: 'no_answer' });
   });
 
+  it('sends no question that is not right any more, also not a second time', async () => {
+    let isCurrent = false;
+    const { ask, sent, told } = asker([() => { isCurrent = false; return failed(UNREADABLE); }, { ok: true, data: ANSWER }], { isCurrent: () => isCurrent });
+    expect(await ask()).toMatchObject({ ok: false });
+    expect([sent, told]).toEqual([[], []]);
+    isCurrent = true;
+    expect(await ask()).toMatchObject({ ok: false });
+    expect([sent.length, told]).toEqual([1, ['Studio Max']]);
+  });
+
   it('asks one question at a time', async () => {
     let [running, most] = [0, 0];
     const run = (async () => {

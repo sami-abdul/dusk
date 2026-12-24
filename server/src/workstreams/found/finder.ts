@@ -143,9 +143,14 @@ export class Finder {
   /** Looks because the person wants it. It returns at once. */
   find(): void {
     this.isAsked = true;
-    this.planning.drop();
+    this.planning.press();
     this.looked = { ...this.looked, state: 'reading', note: null };
     void this.work();
+  }
+
+  /** To call when another plan may sort than before, or none any more. */
+  sorterChanged(): void {
+    if (!this.isStopped) this.planning.switched();
   }
 
   private wake(inMs: number): void {
@@ -217,7 +222,7 @@ export class Finder {
       this.take(list);
       if (!this.isAsked) {
         this.looked = { state: 'done', note: null, foundAt: asked || isFirst || answered ? new Date().toISOString() : this.looked.foundAt };
-        this.planning.consider({ asked, readyAt: this.wasRead ? 0 : this.startedAt + ARRIVAL_MS, unsorted: this.unsorted, rows: list.rows.length });
+        this.planning.consider(found, { asked, readyAt: asked || this.wasRead ? 0 : this.startedAt + ARRIVAL_MS, unsorted: this.unsorted, rows: list.rows.length });
       }
       this.write(false);
     } catch (err) {
