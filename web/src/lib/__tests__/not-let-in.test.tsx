@@ -3,12 +3,9 @@ import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BRAND } from '@dusk/shared';
-import { AutomationSettingsView } from '@/components/AutomationSettingsView';
 import { NotLetIn } from '@/components/NotLetIn';
 import { useLock, type Lock } from '@/hooks/useLock';
-import { usePushNotifications, useRenewedAlerts, type RenewedAlerts } from '@/hooks/usePushNotifications';
-import { FluidProvider } from '@/lib/fluid-provider';
-import type { DashboardSnapshot } from '@/lib/types';
+import { useRenewedAlerts, type RenewedAlerts } from '@/hooks/useRenewedAlerts';
 
 const page = (login: string | null) => renderToStaticMarkup(<NotLetIn login={login} onRetry={() => {}} />);
 
@@ -168,30 +165,41 @@ describe('A browser with alerts that opens the page', () => {
     await networkIsBack();
     await wait(HOUR);
     expect(http).toHaveBeenCalledTimes(2);
-    expect(page.alerts().lost).toBe(false);
+  });
+
+  it.each([['is stored', stores], ['fails', fails]])('is being renewed until the first try %s', async (_how, ends) => {
+    browser(made(251, 255));
+    const page = open();
+    let end = () => {};
+    http.mockImplementationOnce((...request) => new Promise((resolve, reject) => {
+      end = () => void ends(...request).then(resolve, reject);
+    }));
+    await page(KEY);
+    expect(page.alerts().renewing).toBe(true);
+    await act(async () => end());
+    expect(page.alerts().renewing).toBe(false);
+    // Later tries leave what Settings says alone.
+    await wait(2_000);
+    expect(page.alerts().renewing).toBe(false);
   });
 
   it.each([
     ['the page is seen again', () => isSeen()],
     ['the network is back', networkIsBack],
-  ])('stops after a few tries and says so, until %s', async (_when, comesBack) => {
+  ])('stops after a few tries, until %s', async (_when, comesBack) => {
     browser(made(251, 255));
     const page = open();
     http.mockImplementation(fails);
     await page(KEY);
-    await wait(60_000);
-    expect(page.alerts().lost).toBe(false);
     await wait(HOUR);
     await isSeen(true);
     expect(http).toHaveBeenCalledTimes(4);
-    expect(page.alerts().lost).toBe(true);
     // The first request after that fails too, as when the network is not quite there yet.
     http.mockImplementationOnce(fails).mockImplementation(stores);
     await comesBack();
     await wait(HOUR);
     expect(http).toHaveBeenCalledTimes(6);
     expect([...stored.values()]).toEqual([given]);
-    expect(page.alerts().lost).toBe(false);
   });
 
   it('counts a try without an answer as failed', async () => {
@@ -219,85 +227,43 @@ describe('A browser with alerts that opens the page', () => {
     expect(http).toHaveBeenCalledTimes(1);
     await page(KEY);
     await wait(HOUR);
-    expect(page.alerts().lost).toBe(true);
     await act(async () => page.alerts().settled());
-    expect(page.alerts().lost).toBe(false);
     await networkIsBack();
     expect(http).toHaveBeenCalledTimes(5);
   });
 
   it.each([
-    ['was made for an older key', made(1, 2), 0, true],
-    ['does not say for which key it was made', made(), 1, false],
-    ['does not exist', null, 0, false],
-  ])('knows what to do with a subscription that %s', async (_what, subscription, times, lost) => {
+    ['was made for an older key', made(1, 2), 0],
+    ['does not say for which key it was made', made(), 1],
+    ['does not exist', null, 0],
+  ])('knows what to do with a subscription that %s', async (_what, subscription, times) => {
     browser(subscription);
     const page = open();
     await page(KEY);
-    expect(page.alerts().lost).toBe(lost);
+    expect(page.alerts().renewing).toBe(false);
     await wait(HOUR);
     expect(http).toHaveBeenCalledTimes(times);
   });
 
-  it('says nothing in a browser without alerts', async () => {
+  it('leaves alone a subscription that outlived turning alerts off', async () => {
+    browser(made(251, 255));
+    vi.stubGlobal('localStorage', { getItem: (key: string) => (key === 'command-inbox-alerts-off' ? '1' : null) });
+    const page = open();
+    await page(KEY);
+    await wait(HOUR);
+    expect(page.alerts().renewing).toBe(false);
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('asks the server nothing in a browser without alerts', async () => {
     const closed = { getRegistration: async () => { throw new Error('Site data is blocked'); } };
     for (const navigator of [{ serviceWorker: { getRegistration: async () => undefined } }, { serviceWorker: closed }, {}]) {
       vi.stubGlobal('navigator', navigator);
       const page = open();
       await page(KEY);
       await wait(HOUR);
-      expect(page.alerts().lost).toBe(false);
+      expect(page.alerts().renewing).toBe(false);
     }
     expect(http).not.toHaveBeenCalled();
-  });
-
-  it('says in Settings that alerts may not come, with a button', () => {
-    const snapshot = {
-      pushStatus: { enabled: true, subscriptionCount: 0, vapidPublicKey: KEY, quietHoursPkt: { start: 22, end: 7 } },
-      voiceStatus: { available: false, model: 'small' },
-      workspaces: [], cards: [], workstreams: [], projects: [], comms: [], health: [], subscriptions: [],
-      trackers: [], rules: [], recentAudit: [],
-    } as unknown as DashboardSnapshot;
-    const settings = (lost: boolean) => renderToStaticMarkup(
-      <FluidProvider>
-        <AutomationSettingsView snapshot={snapshot} onSnapshot={() => {}} alerts={{ lost, settled: () => {} }} />
-      </FluidProvider>
-    );
-    expect(settings(true)).toMatch(/This browser may get no alerts.*<button.*Turn on again/);
-    expect(settings(false)).not.toContain('This browser may get no alerts');
-  });
-
-  it.each([
-    ['replaces a subscription that was made for an older key', made(1, 2), ['drop', 'make']],
-    ['keeps one that was made for the key of now', made(251, 255), ['make']],
-    ['makes the first one', null, ['make']],
-  ])('%s when alerts are turned on', async (_what, held, steps) => {
-    const done: string[] = [];
-    let holds: object | null = held && { ...held, unsubscribe: async () => { done.push('drop'); holds = null; return true; } };
-    // As browsers do it: a page has one subscription, and asking for another key's while it is there fails.
-    const pushManager = {
-      getSubscription: async () => holds,
-      subscribe: async ({ applicationServerKey }: { applicationServerKey: Uint8Array }) => {
-        const key = holds && new Uint8Array((holds as ReturnType<typeof made>).options.applicationServerKey!);
-        if (key && String(key) !== String(applicationServerKey)) throw new Error('A subscription with a different key already exists');
-        done.push('make');
-        return (holds ??= made(...applicationServerKey));
-      },
-    };
-    vi.stubGlobal('navigator', { serviceWorker: { register: async () => ({ pushManager }), ready: Promise.resolve() } });
-    Object.assign(window, { PushManager: class {} });
-    vi.stubGlobal('Notification', { requestPermission: async () => 'granted' });
-    open();
-    let push: ReturnType<typeof usePushNotifications>;
-    function Settings() {
-      push = usePushNotifications(KEY);
-      return null;
-    }
-    await act(async () => emptyRoot().render(<Settings />));
-    let enabled = false;
-    await act(async () => { enabled = await push.enable(); });
-    expect(done).toEqual(steps);
-    expect(enabled).toBe(true);
-    expect([...stored.values()]).toEqual([given]);
   });
 });

@@ -3,14 +3,12 @@ import {
   formatLocalTime,
   localDateOffset,
   nextMondayLocalDate,
-  pktHourOnLocalClock,
   tomorrowLocalDate,
   tomorrowMorningIso,
 } from '@/lib/api';
 
 // Sunday 20:00 in London is already Monday in Karachi and Kolkata.
 const SUNDAY_EVENING = Date.parse('2026-12-20T20:00:00Z');
-const SUMMER_NOON = Date.parse('2026-07-01T12:00:00Z');
 
 const startZone = process.env.TZ;
 
@@ -26,29 +24,6 @@ afterEach(() => {
 });
 
 describe('Times on the viewer clock', () => {
-  it('shows a quiet hour kept in Pakistan time on the clock of any zone', () => {
-    viewIn('Asia/Karachi', 300);
-    expect(pktHourOnLocalClock(22, SUNDAY_EVENING)).toBe('22:00');
-    expect(pktHourOnLocalClock(0, SUNDAY_EVENING)).toBe('00:00');
-
-    viewIn('Asia/Kolkata', 330);
-    expect(pktHourOnLocalClock(22, SUNDAY_EVENING)).toBe('22:30');
-    expect(pktHourOnLocalClock(8, SUNDAY_EVENING)).toBe('08:30');
-    // An hour before 05:00 in Karachi falls on the previous day in UTC.
-    expect(pktHourOnLocalClock(3, SUNDAY_EVENING)).toBe('03:30');
-
-    viewIn('UTC', 0);
-    expect(pktHourOnLocalClock(22, SUNDAY_EVENING)).toBe('17:00');
-    expect(pktHourOnLocalClock(3, SUNDAY_EVENING)).toBe('22:00');
-
-    viewIn('America/New_York', -300);
-    expect(pktHourOnLocalClock(22, SUNDAY_EVENING)).toBe('12:00');
-    expect(pktHourOnLocalClock(8, SUNDAY_EVENING)).toBe('22:00');
-
-    viewIn('Europe/London', 60, SUMMER_NOON);
-    expect(pktHourOnLocalClock(22, SUMMER_NOON)).toBe('18:00');
-  });
-
   it('counts calendar days from the viewer date', () => {
     viewIn('Asia/Karachi', 300);
     expect(localDateOffset(0, SUNDAY_EVENING)).toBe('2026-12-21');

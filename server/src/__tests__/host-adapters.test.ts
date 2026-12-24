@@ -131,6 +131,23 @@ describe('a host that has only T3', () => {
     expect(logged.flatMap((spy) => spy.mock.calls.flat()).join('\n')).not.toMatch(OPTIONAL_TOOLS);
   });
 
+  it('names no project for a new thread once the history reader is gone', async () => {
+    const { app, store, sync, config } = await start();
+    store.replaceProjects([{ id: 'p-site', title: 'Northwind site', workspace: config.workspaces[0].id, defaultProvider: null, defaultModel: null }]);
+    expect(sync.buildSnapshot().projects.map(({ title }) => title)).toEqual(['Northwind site']);
+    fs.rmSync(config.t3HistoryBin);
+    expect(sync.buildSnapshot().projects).toEqual([]);
+
+    // A window that was open by then still has its Launch button.
+    const launch = await app.inject({
+      method: 'POST', url: '/api/threads/start', payload: { projectId: 'p-site', message: 'Build the winter sale page.' },
+    });
+    expect(launch.statusCode).toBe(503);
+    expect(launch.json()).toEqual({
+      error: 'T3\'s projects cannot be read right now. Nothing was sent to T3; try again shortly.', dispatchFailedBeforeDelivery: true,
+    });
+  });
+
   it('answers every read with nothing', async () => {
     const { quota, watch, vault } = createSourceAdapters(t3OnlyConfig());
     expect([quota.isAvailable(), watch.isAvailable(), vault.isAvailable()]).toEqual([false, false, false]);

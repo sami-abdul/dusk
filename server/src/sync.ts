@@ -47,6 +47,7 @@ import { AccountReads, type FiledAccount } from './linked-accounts/account-reads
 import type { LinkedAccountsProvider, ToolReads } from './linked-accounts/index.js';
 import { classifyWorkspace, fallbackWorkspaceId, T3_PROFILE_MISMATCH, t3ProfileState } from './config.js';
 import type { Store } from './db.js';
+import { quietHoursToPkt } from './onboarding/quiet-hours.js';
 import { immediateHealthCards, resolveRecoveredHealth } from './services/automation.js';
 import { reconcileCards } from './services/card-dedup.js';
 import { connectorAlert } from './services/connector-alert.js';
@@ -2176,7 +2177,11 @@ export class SyncEngine {
           };
     });
     const workstreams = filterItemsByVisibleWorkspaces(this.store.listWorkstreams(), hidden);
-    const projects = filterItemsByVisibleWorkspaces(this.store.listProjects(), hidden);
+    // The page starts a new thread in one of these, and only T3's history reader can check a project for
+    // that. So the ones kept from a time with the reader are not sent without it.
+    const projects = t3HistoryAvailable(this.config)
+      ? filterItemsByVisibleWorkspaces(this.store.listProjects(), hidden)
+      : [];
     const comms = this.store.listComms(hiddenIds);
     const health = this.store.listHealthChecks();
     const subscriptions = this.store.listSubscriptions();
@@ -2240,7 +2245,9 @@ export class SyncEngine {
         enabled: Boolean(this.push.getPublicKey()),
         subscriptionCount: this.push.deviceCount ?? 0,
         vapidPublicKey: this.push.getPublicKey(),
-        quietHoursPkt: this.config.quietHoursPkt,
+        quietHoursPkt: quietHoursToPkt(this.push.alertSettings?.()?.quietHours ?? this.config.quietHours),
+        settings: this.push.alertSettings?.() ?? undefined,
+        refusal: this.push.lastRefusal?.() ?? null,
       },
       voiceStatus: this.adapters.voice.getStatus(),
     };
