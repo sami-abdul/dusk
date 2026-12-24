@@ -140,6 +140,10 @@ describe('whose keys they are', () => {
     expect([card()?.keysEnabled, card()?.card.id]).toEqual([false, 'one']);
     await at(true);
     expect([cardKeysClaimed(), card()?.keysEnabled]).toEqual([true, true]);
+    // Pressing a toast does not drop card keys while focus stays in the card
+    const toastEl = Object.assign(new Element(), { closest: (sel: string) => (sel.includes('toast-region') ? {} : null) });
+    await act(async () => heard.get('pointerdown')?.({ target: toastEl } as unknown as Event));
+    expect([cardKeysClaimed(), card()?.keysEnabled]).toEqual([true, true]);
     await key('j');
     await key('ArrowDown');
     expect(card()?.card.id).toBe('three');

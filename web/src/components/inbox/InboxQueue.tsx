@@ -564,7 +564,7 @@ export function InboxQueue({
           {threadFilter && (
             <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--brand)]/30 bg-[var(--brand-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--brand-ink)] turned:order-4 turned:w-full">
               <span className="truncate" style={{ fontVariationSettings: '"wght" 560' }}>
-                Thread: {threadFilter.title} ({cards.length})
+                Thread: <InlineMarkdown plainLinks text={threadFilter.title} /> ({cards.length})
               </span>
               <button
                 type="button"

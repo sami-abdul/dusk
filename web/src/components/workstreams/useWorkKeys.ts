@@ -38,7 +38,8 @@ export function useWorkKeys(keys: WorkKeys): void {
     // On the way down, before the app itself takes back a card with the same press
     const onUndo = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.shiftKey || event.altKey || event.isComposing) return;
-      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'z' || elsewhere(event)) return;
+      const wantUndo = event.key.toLowerCase() === 'z' && (event.metaKey || event.ctrlKey || cardKeysClaimed());
+      if (!wantUndo || elsewhere(event)) return;
       // Somebody whose field went away meant their own words
       if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
       if (latest.current.undo()) event.preventDefault();

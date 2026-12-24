@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { MessageCircleQuestion } from 'lucide-react';
+import { plainWords } from '@dusk/shared/markdown';
 import { useOutboxBadges, type CardOutboxBadge } from '@/components/composer/useOutbox';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { CardDetail, type CardDetailProps } from '@/components/inbox/CardDetail';
@@ -63,7 +64,7 @@ function AskLine({ card, open, index, register, name, outbox, nowMs, onOpen }: {
       type="button"
       data-work-ask={card.id}
       aria-current={open ? 'true' : undefined}
-      title={words}
+      title={plainWords(words)}
       onClick={() => onOpen(card.id)}
       className={cn(
         'relative z-10 grid w-full cursor-pointer grid-cols-[18px_minmax(0,1fr)_auto] items-start gap-x-1.5 rounded-lg py-1.5 pr-2 pl-1.5 text-left outline-none',
@@ -121,14 +122,17 @@ export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted =
   const region = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const here = useSyncExternalStore(onCardKeys, cardKeysClaimed, () => false);
-  useEffect(() => {
+  useIsoLayoutEffect(() => {
     if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
     const look = ({ target }: Event) => {
-      // A menu of the card is drawn somewhere else on the page
-      if (!isOverlayTarget(target)) claimCardKeys(Boolean(root.current?.contains(target as Node)));
+      // A menu of the card or a toast is drawn somewhere else on the page, and pressing a toast keeps focus in the card.
+      if (!isOverlayTarget(target) && !(target instanceof Element && target.closest('[data-slot="toast-region"]'))) {
+        claimCardKeys(Boolean(root.current?.contains(target as Node)));
+      }
     };
     document.addEventListener('focusin', look, true);
     document.addEventListener('pointerdown', look, true);
+    if (root.current?.contains(document.activeElement)) claimCardKeys(true);
     return () => {
       document.removeEventListener('focusin', look, true);
       document.removeEventListener('pointerdown', look, true);
@@ -220,7 +224,12 @@ export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted =
         data-work-ask-card={open.id}
         onKeyDownCapture={(event) => {
           // Escape leaves the field, and the next key is for the card
-          if (event.key === 'Escape' && isTypingTarget(event.target)) setTimeout(takeFocus, 0);
+          if (event.key === 'Escape' && !event.nativeEvent.isComposing && isTypingTarget(event.target)) setTimeout(takeFocus, 0);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing && isTypingTarget(event.target) && event.target instanceof HTMLElement) {
+            event.target.blur();
+          }
         }}
         className="work-ask-card flex min-h-0 flex-1 flex-col outline-none"
       >
