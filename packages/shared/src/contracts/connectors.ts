@@ -266,8 +266,11 @@ export interface DismissNudgeResponse {
 
 // ---- Setup: connecting tools on the spot ----
 
-/** The ways a service can be connected, in the order they are offered. */
-export const CONNECT_METHODS = ['gh_cli', 'settings_file', 'api_key', 'oauth'] as const;
+/**
+ * The ways a service can be connected, in the order they are offered. `sign_in` needs nothing
+ * prepared: Dusk registers itself with the service. `oauth` needs this install's own client ID.
+ */
+export const CONNECT_METHODS = ['sign_in', 'gh_cli', 'settings_file', 'api_key', 'oauth'] as const;
 export type ConnectMethod = (typeof CONNECT_METHODS)[number];
 
 /** Sign-ins already on the computer that Dusk can use as they are, so one press connects them. */
@@ -316,6 +319,8 @@ export interface ConnectorSetupService {
   accountLabel: string | null;
   /** The methods this host can offer now, best first. Empty when none works yet. */
   methods: ConnectMethod[];
+  /** Why this tool has no sign-in in the browser here although it could have one, in a sentence for the person. */
+  noSignIn?: string;
   apiKey: ApiKeyForm | null;
   /** The GitHub CLI login the last scan found, for the `gh_cli` method. */
   ghLogin: string | null;
@@ -323,6 +328,8 @@ export interface ConnectorSetupService {
   usedBy: string[];
   /** What came in since it was connected. Null while it is not connected, or when Dusk reads nothing from it. */
   intake: ToolIntake | null;
+  /** What is left of an earlier sign-in at the service, and what to do about it. */
+  leftover?: string;
 }
 
 /**
