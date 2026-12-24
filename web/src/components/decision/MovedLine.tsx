@@ -1,6 +1,7 @@
 import { CalendarClock } from 'lucide-react';
 import { plainWords } from '@dusk/shared/markdown';
 import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 import { dayWords, type RowModel } from './logic';
 
 interface MovedLineProps {
@@ -24,7 +25,7 @@ export function MovedLine({ moved, item, roomy, disabled, onUndo }: MovedLinePro
           type="button"
           size={roomy ? 'default' : 'compact'}
           variant="ghost"
-          className={roomy ? '-my-1 h-11' : '-my-1'}
+          className={cn('-my-1 text-[var(--brand-ink)]', roomy && 'h-11')}
           aria-label={`Undo the move of ${item}`}
           data-undo-move
           disabled={disabled}
