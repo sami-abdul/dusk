@@ -88,7 +88,7 @@ class Groups {
 }
 
 function category(value: string): StateGroup {
-  if (value === 'canceled') return 'cancelled';
+  if (value === 'canceled' || value === 'duplicate') return 'cancelled';
   if (value === 'triage') return 'backlog';
   if (['backlog', 'started', 'completed', 'cancelled'].includes(value)) return value as StateGroup;
   return 'unstarted';
