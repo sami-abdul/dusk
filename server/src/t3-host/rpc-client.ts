@@ -67,6 +67,8 @@ const BEHIND_THE_SCENES = new Set([
   'checkpoint-scope.created', 'checkpoint.captured',
 ]);
 const step = z.object({ type: z.string(), status: z.string() });
+/** The steps in which an agent asks a person through T3 itself. Of a sign-in, T3 says nothing else on the thread. */
+const REQUEST_STEPS = new Set(['secret_request', 'user_input_request', 'approval_request']);
 /** T3 cannot be asked now, so nothing was read or sent. */
 export const offline = () => new HostError('T3 is not answering right now.', 503);
 const READ_AGAIN_MS = [5_000, 15_000];
@@ -169,7 +171,7 @@ export class RpcClient {
   sentLimits: readonly T3ProviderLimits[] = [];
   /** The server refused `peerLinks.list` on this socket, so only names are asked for. */
   private linkListRefused = false;
-  /** When a stream last said something. An answer to a heartbeat does not count, since it says nothing of the threads. */
+  /** When T3 last said something of its threads. What it says of its settings and plans does not count, nor an answer to a heartbeat. */
   spokeAt = -Infinity;
   /** A number of its own for each connection. */
   connection = 0;
@@ -178,6 +180,8 @@ export class RpcClient {
   get ready() { return this.shellReady && this.configReady && this.open; }
   /** Whether T3 tells what happens in this thread. It does so of those at work, queued or waiting for an answer. */
   follows(threadId: string) { return this.following.has(threadId); }
+  /** Whether messages that T3's list leaves out are still to come. An agent's last one may ask for something. */
+  get catchingUp() { return this.hydration.size + this.reading.size + this.failed.size > 0; }
   get open() { return this.socket?.readyState === WebSocket.OPEN; }
   /** Whether the session may write messages. A person can pair with a code that only reads. */
   get canReply() { return this.options.session.scopes.includes('orchestration:operate'); }
@@ -265,6 +269,7 @@ export class RpcClient {
           this.send({ _tag: 'Ping' });
         }, heartbeatMs).unref();
         this.subscribe('orchestration.subscribeShell', SHORT_LIST, (data) => {
+          this.spokeAt = Date.now();
           this.options.onList?.(data, !this.shellReady);
           this.shell(data);
         });
@@ -301,7 +306,6 @@ export class RpcClient {
     const id = frame.requestId;
     if (!id) return;
     if (frame._tag === 'Chunk') {
-      this.spokeAt = Date.now();
       const wasReady = this.ready;
       for (const value of frame.values ?? []) this.streams.get(id)?.(value);
       this.send({ _tag: 'Ack', requestId: id });
@@ -407,7 +411,12 @@ export class RpcClient {
         const { id, thread, left } = this.row(item.thread);
         if (!id) return this.unread();
         if (left || item.location === 'archive') return this.remove(id);
-        if (!thread) return this.follow(id, true);
+        if (!thread) {
+          this.follow(id, true);
+          // It may ask for something, or have another name now.
+          this.options.onEvent({ type: 'conversation.updated', threadId: id, forCards: 'perhaps' });
+          return;
+        }
         this.options.onEvent({ type: 'thread.updated', thread, sequence: item.sequence });
         return this.track(thread);
       }
@@ -571,12 +580,13 @@ export class RpcClient {
     }
     if (!enabled || current) return;
     const request = this.subscribe('orchestration.subscribeThread', { threadId: id, acceptBoundedSnapshot: true }, (raw) => {
+      this.spokeAt = Date.now();
       this.following.add(id);
       // A message that cannot be read never ends the connection. Its conversation may still be another one now.
       const { projection, event, sequence, snapshotSequence } = detail.safeParse(raw).data ?? {};
       if (projection) this.options.onEvent({ type: 'projection', threadId: id, projection, sequence: snapshotSequence });
       const news: StreamEvent | null = event ? this.newsIn(id, event.type, event.payload, sequence)
-        : projection ? null : { type: 'conversation.updated', threadId: id };
+        : projection ? null : { type: 'conversation.updated', threadId: id, forCards: 'perhaps' };
       if (news) this.options.onEvent(news);
     });
     this.watching.set(id, request);
@@ -599,9 +609,12 @@ export class RpcClient {
     if (type === 'turn-item.updated') {
       const update = step.safeParse(payload).data;
       // Of the agent's steps only its messages show, and the text of one that it still writes comes as the message itself.
-      if (update && update.type !== 'user_message' && (update.type !== 'assistant_message' || update.status === 'running')) return null;
+      if (update?.type === 'user_message' || (update?.type === 'assistant_message' && update.status !== 'running')) {
+        return { type: 'conversation.updated', threadId: id };
+      }
+      if (update) return REQUEST_STEPS.has(update.type) ? { type: 'conversation.updated', threadId: id, forCards: 'certain' } : null;
     }
-    return BEHIND_THE_SCENES.has(type) ? null : { type: 'conversation.updated', threadId: id };
+    return BEHIND_THE_SCENES.has(type) ? null : { type: 'conversation.updated', threadId: id, forCards: 'perhaps' };
   }
 
   async check() {

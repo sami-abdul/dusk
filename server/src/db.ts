@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
+import { LIST_CUT } from '@dusk/shared/long-text';
 import { isWhatsAppMacConversation, withoutWhatsAppMediaNote } from '@dusk/shared/whatsapp';
 import {
   dedupeKeyForVaultFilename,
@@ -26,7 +27,7 @@ import {
 import { evaluateCardWithRules } from './services/preferences.js';
 import { proposedDefaultAction } from './services/decision-policy.js';
 import { extractDecisionProgress, hashDecisionItem, remainingDecisionSummary } from './services/decisions.js';
-import type { LinkedSites } from './linked-accounts/types.js';
+import type { LinkedReadFrom, OldLinkedCard } from './linked-accounts/types.js';
 import type {
   AuditEntry,
   CardStatus,
@@ -147,7 +148,7 @@ const archived = new WeakMap<InboxCard, InboxCard>();
 /** A closed card as the lists show it: a very long body is cut. The same card gives the same object. */
 function archivedCard(card: InboxCard): InboxCard {
   if (card.body.length <= 4000) return card;
-  const cut = archived.get(card) ?? { ...card, body: `${card.body.slice(0, 4000)}\n...[truncated in archive view]` };
+  const cut = archived.get(card) ?? { ...card, body: card.body.slice(0, 4000) + LIST_CUT };
   archived.set(card, cut);
   return cut;
 }
@@ -842,11 +843,22 @@ export class Store {
     ];
   }
 
+  /**
+   * Deletes the cards that were closed long ago. The card of a connected account's item stays until the
+   * item has been missing for as long, as the next read that lists it would file it anew. A list that
+   * comes in parts says only that a message no longer waits. Just its first read with another connection
+   * says of the others that they are missing.
+   */
   pruneOldResolvedCards(retentionDays = 30): number {
     const cutoff = new Date(Date.now() - retentionDays * 24 * 3600 * 1000).toISOString();
     const res = this.db
-      .prepare(`DELETE FROM cards WHERE status IN ('done', 'hidden') AND updated_at < ?`)
-      .run(cutoff);
+      .prepare(
+        `DELETE FROM cards WHERE status IN ('done', 'hidden') AND updated_at < :cutoff AND (kind != 'linked_item'
+           OR json_extract(metadata_json, '$.linkedMissingSince') < :cutoff
+           OR (json_extract(metadata_json, '$.linkedMissingSince') IS NULL
+             AND EXISTS (SELECT 1 FROM comms_items WHERE comms_items.id = cards.fingerprint AND state != 'needs_reply')))`
+      )
+      .run({ cutoff });
     // The thread history remains pageable after card archival. Keep its attribution receipts.
     return Number(res.changes);
   }
@@ -1445,10 +1457,11 @@ export class Store {
   /**
    * Files a card, or brings the stored one up to date and keeps what the person did to it. `link` is for
    * an ask read over a paired link, which knows which card is its own and whether the question was
-   * asked again. Every other reader finds its card here.
+   * asked again. Every other reader finds its card here. `linkedAccount` stands for the connected
+   * account that lists the item, and is not stored.
    */
   upsertCard(
-    input: Omit<InboxCard, 'id' | 'updatedAt'> & { id?: string },
+    input: Omit<InboxCard, 'id' | 'updatedAt'> & { id?: string; linkedAccount?: string },
     link?: { card: InboxCard | null; askedAgain: boolean }
   ): { card: InboxCard; isNew: boolean; changed: boolean } {
     const nowMs = Date.now();
@@ -1494,6 +1507,10 @@ export class Store {
         }
       }
     }
+    if (existing?.metadata.linkedMissingSince) {
+      this.noteListed(existing.id);
+      existing = this.getCardById(existing.id)!;
+    }
     let isNew = !existing;
     let reopenedAt: string | null = null;
     if (existing) {
@@ -1524,8 +1541,19 @@ export class Store {
       // its time has not come. What a rule hid is for the rules of today, which the input went through.
       const wasGone = closedRequest && /^t3_request_(removed|archived)$/.test(existing.resolutionNote ?? '');
       const replacedRequest = input.status === 'open' ? requestDiffers || wasGone : wasGone && input.status === 'hidden';
-      const before = wasGone && !requestDiffers
-        ? previousRequest.before as { status?: CardStatus; snoozedUntil?: string | null; note?: string | null } | undefined
+      // What a linked account lists again after its item was gone there, such as a second review request,
+      // is a new ask. Until then a card the person closed stays closed, and one that went by itself,
+      // as with a disconnect, comes back as it was.
+      const { linkedGoneFor, linkedSnoozedUntil } = existing.metadata;
+      const askedAnew = Array.isArray(linkedGoneFor) && linkedGoneFor.includes(input.linkedAccount);
+      const isFreshLinkedEpisode =
+        input.kind === 'linked_item' &&
+        input.status === 'open' &&
+        existing.status === 'done' &&
+        (existing.resolutionNote === 'cleared_at_source' || askedAnew);
+      const before: { status?: CardStatus; snoozedUntil?: string | null; note?: string | null } | undefined =
+        wasGone && !requestDiffers ? previousRequest.before as typeof before
+        : isFreshLinkedEpisode && !askedAnew && typeof linkedSnoozedUntil === 'string' ? { status: 'snoozed', snoozedUntil: linkedSnoozedUntil }
         : undefined;
       const restored = (before?.status === 'hidden' && before.note !== 'suppressed_by_rule') ||
         (before?.status === 'snoozed' && !(Date.parse(before.snoozedUntil ?? '') <= nowMs)) ? before : undefined;
@@ -1559,14 +1587,6 @@ export class Store {
               : [];
             return nextIds.some((id) => !prevIds.has(id));
           })());
-
-      // A linked account's item that cleared at its service and came back, such as a second review
-      // request, is a new ask. One the user closed stays closed.
-      const isFreshLinkedEpisode =
-        input.kind === 'linked_item' &&
-        input.status === 'open' &&
-        existing.status === 'done' &&
-        existing.resolutionNote === 'cleared_at_source';
 
       const sameAskMessageEarly = (existing.askMessageId ?? null) === (input.askMessageId ?? null);
       const existingItemHashes = existing.items.map((it) => hashDecisionItem(it));
@@ -1694,6 +1714,7 @@ export class Store {
 
       const mergedMetadata: Record<string, unknown> = {
         ...input.metadata,
+        ...(keepStatus && linkedGoneFor ? { linkedGoneFor } : {}),
         ...(preserved && (Object.keys(preserved.items).length || Object.keys(preserved.revisions).length)
           ? { answeredDecisions: preserved }
           : {}),
@@ -2810,19 +2831,21 @@ export class Store {
   /**
    * Moves cards kept under an id an earlier version gave a linked item to the id it has now, so a
    * card the user closed stays closed after the upgrade. A card moves only when its link is the
-   * item's link, so a card from another site with the same key never does, and never when the
-   * current id already has a card. `legacy` maps each current fingerprint to its old one.
+   * item's link, or when neither has one and the title is the same, so a card from another site with
+   * the same key never does, and never when the current id already has a card. `legacy` maps each
+   * current fingerprint to its old ones.
    */
-  adoptLegacyLinkedCards(legacy: ReadonlyMap<string, { fingerprint: string; fingerprints?: string[]; url: string }>): number {
+  adoptLegacyLinkedCards(legacy: ReadonlyMap<string, OldLinkedCard>): number {
     const move = this.db.prepare(
-      `UPDATE cards SET fingerprint = ?, source_ref = ? WHERE kind = 'linked_item' AND fingerprint = ? AND thread_link = ?
-         AND NOT EXISTS (SELECT 1 FROM cards WHERE fingerprint = ?)`
+      `UPDATE cards SET fingerprint = :current, source_ref = :current
+       WHERE kind = 'linked_item' AND fingerprint = :old AND thread_link IS :url AND (:url IS NOT NULL OR title = :title)
+         AND NOT EXISTS (SELECT 1 FROM cards WHERE fingerprint = :current)`
     );
     let moved = 0;
-    for (const [current, old] of legacy) {
-      // The first old id that has a card with this item's link becomes the item's card.
-      for (const fingerprint of old.fingerprints ?? [old.fingerprint]) {
-        const changes = Number(move.run(current, current, fingerprint, old.url, current).changes);
+    for (const [current, { fingerprints, url, title }] of legacy) {
+      // The first old id that has this item's card gives it up.
+      for (const old of fingerprints) {
+        const changes = Number(move.run({ current, old, url, title }).changes);
         moved += changes;
         if (changes) break;
       }
@@ -2833,49 +2856,64 @@ export class Store {
   /**
    * Closes the cards of linked-account items that are gone from their service. Only connectors in
    * `connectorIds` are touched: those read whole this pass, or no longer linked at all. A connector
-   * that failed to read keeps its cards as they are.
+   * that failed to read keeps its cards as they are. `readFrom` says for each one read whole which
+   * account and sites that read listed. Each card notes since when its item is missing, and the
+   * accounts it is gone for: to those it can only come back as a new ask.
    */
   resolveStaleLinkedItems(
     activeFingerprints: ReadonlySet<string>,
     connectorIds: ReadonlySet<string>,
-    scopes: ReadonlyMap<string, string | LinkedSites> = new Map()
+    readFrom: ReadonlyMap<string, LinkedReadFrom> = new Map()
   ): number {
     const now = new Date().toISOString();
     const ofAccount = this.db.prepare(
-      `SELECT id, fingerprint, status, resolution_note FROM cards
-       WHERE fingerprint >= ? AND fingerprint < ? AND kind = 'linked_item' AND status IN ('open', 'snoozed', 'done')`
+      `SELECT id, fingerprint, status, json_extract(metadata_json, '$.linkedMissingSince') AS missing_since,
+         json_extract(metadata_json, '$.linkedGoneFor') AS gone_for
+       FROM cards WHERE fingerprint >= ? AND fingerprint < ? AND kind = 'linked_item'`
     );
     const rows = [...connectorIds].flatMap((id) =>
-      (ofAccount.all(...linkedIdRange(id)) as { id: string; fingerprint: string; status: string; resolution_note: string | null }[])
-        .map((row) => ({ ...row, connectorId: id }))
+      (ofAccount.all(...linkedIdRange(id)) as {
+        id: string; fingerprint: string; status: string; missing_since: string | null; gone_for: string | null;
+      }[]).map((row) => ({ ...row, connectorId: id }))
     );
     const close = this.db.prepare(
-      `UPDATE cards SET status = 'done', snoozed_until = NULL, resolved_at = ?, resolution_note = 'cleared_at_source', updated_at = ? WHERE id = ?`
+      `UPDATE cards SET status = 'done', snoozed_until = NULL, resolved_at = ?, resolution_note = 'cleared_at_source', updated_at = ?,
+         metadata_json = json_set(metadata_json, '$.linkedSnoozedUntil', snoozed_until) WHERE id = ?`
     );
-    // A card the user closed keeps its close time. Marking that its item cleared lets the item
-    // open a new card when it comes back, such as a review requested again.
-    const markCleared = this.db.prepare(`UPDATE cards SET resolution_note = 'cleared_at_source' WHERE id = ?`);
+    // The notes leave a card's time alone, by which the closed ones are listed.
+    const noteMissing = this.db.prepare(
+      `UPDATE cards SET metadata_json = json_set(metadata_json, '$.linkedMissingSince', ?, '$.linkedGoneFor', json(?)) WHERE id = ?`
+    );
     let closed = 0;
     for (const row of rows) {
-      if (activeFingerprints.has(row.fingerprint)) continue;
+      if (activeFingerprints.has(row.fingerprint)) {
+        if (row.missing_since) this.noteListed(row.id);
+        continue;
+      }
       const { connectorId } = row;
-      const scope = scopes.get(connectorId);
+      const read = readFrom.get(connectorId);
+      const scope = read?.scope;
       const sites = typeof scope === 'string' ? { whole: [scope], unread: [] } : scope;
       const rest = row.fingerprint.slice(`linked:${connectorId}:`.length);
       // An id from before ids named the site has no slash, and goes as before.
       const site = rest.includes('/') ? rest.slice(0, rest.lastIndexOf('/') + 1) : null;
       if (site && (sites?.unread.includes(site) || (sites?.more && !sites.whole.includes(site)))) continue;
-      if (row.status === 'done') {
-        // A read of one site says nothing about a closed card from another site of the same
-        // service, so switching sites and back leaves it closed.
-        if (site && sites && !sites.whole.includes(site)) continue;
-        if (row.resolution_note !== 'cleared_at_source') markCleared.run(row.id);
-        continue;
+      if (row.status === 'open' || row.status === 'snoozed') {
+        close.run(now, now, row.id);
+        closed++;
       }
-      close.run(now, now, row.id);
-      closed++;
+      // A disconnect and a visit to another site do not say that the item is gone.
+      const goneFor: string[] = JSON.parse(row.gone_for ?? '[]');
+      const isGone = read && !(site && sites && !sites.whole.includes(site)) && !goneFor.includes(read.account);
+      if (isGone) goneFor.push(read.account);
+      if (isGone || !row.missing_since) noteMissing.run(row.missing_since ?? now, JSON.stringify(goneFor), row.id);
     }
     return closed;
+  }
+
+  /** The item of a linked account's card is listed again. */
+  private noteListed(id: string): void {
+    this.db.prepare(`UPDATE cards SET metadata_json = json_remove(metadata_json, '$.linkedMissingSince') WHERE id = ?`).run(id);
   }
 
   /**

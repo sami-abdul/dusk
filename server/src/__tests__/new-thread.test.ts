@@ -222,7 +222,9 @@ async function dusk(machines: StandIn[], { dbPath = '', scopes, reads = false, .
     const here = t3.id === 'laptop';
     if (here) writeFileSync(path.join(t3DataDir, 'server-runtime.json'), JSON.stringify({ port: t3.port }));
     const code = scopes ? t3.makeCode(scopes) : t3.code;
-    expect(await ask('POST', '/api/environments/pair', { mode: 'direct', url: here ? t3.origin : address(t3.id), code })).toMatchObject({ status: 200 });
+    // An address on this computer has to say that it is meant for it.
+    const to = here ? { url: t3.origin, environmentId: t3.id } : { url: address(t3.id) };
+    expect(await ask('POST', '/api/environments/pair', { mode: 'direct', ...to, code })).toMatchObject({ status: 200 });
   };
   for (const t3 of machines) {
     if (!again) await pair(t3);
