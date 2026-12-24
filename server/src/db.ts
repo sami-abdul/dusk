@@ -3376,6 +3376,8 @@ export class Store {
     options?: {
       resolvedCardIds?: ReadonlyMap<string, string>;
       managedThreadIds?: ReadonlySet<string>;
+      /** Whether the person has put something of an ask off to another day. */
+      isPutOff?: (ask: { threadId: string; askMessageId: string | null }) => boolean;
     }
   ): void {
     const hasPerCardResolutions = Boolean(options?.resolvedCardIds && options.resolvedCardIds.size > 0);
@@ -3392,13 +3394,12 @@ export class Store {
     const rows = this.db
       .prepare(
         `SELECT id, kind, thread_id, ask_created_at, json_type(metadata_json, '$.t3RuntimeRequest') AS runtime,
-           json_extract(metadata_json, '$.draftId') AS draft_id, json_extract(metadata_json, '$.draftIds') AS draft_ids, reopened_at,
-           json_type(metadata_json, '$.answeredDecisions.moved') AS moved
+           json_extract(metadata_json, '$.draftId') AS draft_id, json_extract(metadata_json, '$.draftIds') AS draft_ids, reopened_at, ask_message_id
          FROM cards WHERE thread_id IS NOT NULL AND status IN ('open', 'snoozed')`
       )
       .all() as {
         id: string; kind: string; thread_id: string; ask_created_at: string; runtime: string | null; draft_id: string | null;
-        draft_ids: string | null; reopened_at: string | null; moved: string | null;
+        draft_ids: string | null; reopened_at: string | null; ask_message_id: string | null;
       }[];
 
     const openCountByThread = new Map<string, number>();
@@ -3421,7 +3422,7 @@ export class Store {
       }
       const askMs = Date.parse(row.ask_created_at);
       // What the person moved to another day waits for that day.
-      if (!Number.isFinite(askMs) || row.moved) continue;
+      if (!Number.isFinite(askMs) || options?.isPutOff?.({ threadId: row.thread_id, askMessageId: row.ask_message_id })) continue;
 
       const doneAt = latestDoneAtByThread.get(row.thread_id);
       const openCount = openCountByThread.get(row.thread_id) ?? 1;

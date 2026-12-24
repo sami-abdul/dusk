@@ -4325,8 +4325,8 @@ export interface ThreadReadingRules {
   answers?: Pick<AnswerReader, 'from' | 'isGone' | 'isMissed' | 'isPutOff' | 'look'>;
   /** The context of the thread, which says whether a plan may read it. */
   workspace?: InboxCard['workspace'];
-  /** What the person sent and T3 still holds back from the agent. `own` went out from a card of this inbox. */
-  waiting?: readonly (PersonsWords & { own: boolean })[];
+  /** What the person sent and T3 still holds back from the agent. `own` went out from a card of this inbox, the one of `sentFor`. */
+  waiting?: readonly (PersonsWords & { own: boolean; sentFor?: string | null })[];
   /** Names the thread's drafts as this inbox keeps them. */
   nameDrafts?: NameDrafts;
 }
@@ -4774,7 +4774,8 @@ function wordsThatWait(held: readonly DispatchTurn[], dispatched: DispatchedRepl
     if (!text?.trim() || isScheduledPrompt(messageId) || !(created_by === 'user' || sent.has(i))) return [];
     const at = wordedAt(message);
     // What was changed since is no answer from a card any more.
-    return [{ messageId, text, at, own: sent.has(i) && at === created_at }];
+    const own = sent.has(i) && at === created_at;
+    return [{ messageId, text, at, own, ...(own ? { sentFor: sent.get(i)!.askMessageId } : {}) }];
   });
 }
 
@@ -5688,15 +5689,23 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     return { messageId, text: text ?? '', at: sentMs < Date.parse(at) ? new Date(sentMs).toISOString() : at, t3At: created_at };
   };
   const finishedAt = (i: number): string => messages[i].msg_updated_at ?? messages[i].created_at;
-  /** These words together with what the agent had asked last by then, when that is not this ask. */
-  const withTheirAsk = (words: PersonsWords, ask: EvaluatedThreadAsk): PersonsWords => {
+  /**
+   * These words together with what the agent had asked last by then, when that is another ask: `to` is one from before this ask, and
+   * `after` a later one. An answer that was sent from the card of this ask is for it, whatever came after. `sentFor` is the ask
+   * of the card that the words were sent from.
+   */
+  const withTheirAsk = (words: PersonsWords, ask: EvaluatedThreadAsk, sentFor?: string | null): PersonsWords => {
+    const finishedMs = (at: number) => Date.parse(finishedAt(at));
     const ms = Date.parse(words.at);
-    if (ask.msgIdx < 0 || !(ms < Date.parse(finishedAt(ask.msgIdx)))) return words;
-    const [i, said] = [...saidByIdx].filter(([at]) => at !== ask.msgIdx && Date.parse(finishedAt(at)) <= ms)
-      .sort(([a], [b]) => Date.parse(finishedAt(a)) - Date.parse(finishedAt(b))).at(-1) ?? [];
+    const askedMs = ask.msgIdx < 0 ? ask.createdAtMs : finishedMs(ask.msgIdx);
+    const isLater = ms >= askedMs;
+    if (isLater ? sentFor && ask.mergedMessageIds.has(sentFor) : ask.msgIdx < 0) return words;
+    const [i, said] = [...saidByIdx].filter(([at]) => at !== ask.msgIdx && finishedMs(at) <= ms && (!isLater || finishedMs(at) > askedMs))
+      .sort(([a], [b]) => finishedMs(a) - finishedMs(b)).at(-1) ?? [];
     if (i === undefined || !said) return words;
     const { message_id: messageId, created_at: createdAt, text } = messages[i];
-    return { ...words, to: { ...closingCard(said, { threadId, threadTitle, threadLink: null, workspace, text: text ?? '', messageId, createdAt, buriedTurns: 0 }), finishedAt: finishedAt(i) } };
+    const last = { ...closingCard(said, { threadId, threadTitle, threadLink: null, workspace, text: text ?? '', messageId, createdAt, buriedTurns: 0 }), finishedAt: finishedAt(i) };
+    return { ...words, [isLater ? 'after' : 'to']: last };
   };
   /** Whether the person moved this ask, or an item of it, to another day. It waits for that day then, whatever the agent does until it asks anew. */
   const isPutOff = (ask: EvaluatedThreadAsk): boolean => answers?.isPutOff({ threadId, askMessageId: ask.messageId }) === true;
@@ -5715,18 +5724,20 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     const isBeforeOpening = (ms: number) => ask.openedAtMs !== undefined && !(ms > ask.openedAtMs);
     // What a button of this version says is on the card, or comes there with the next try.
     const isMissed = (sentAtMs: number, one: PersonsWords) => sentAtMs < answers!.from && answers!.isMissed(asShown(ask), one);
-    const read = userTurns.filter((i) => {
+    const read = (i: number) => withTheirAsk(wordsAt(i), ask, dispatches.get(i)?.askMessageId);
+    const arrived = userTurns.filter((i) => {
       const ms = Date.parse(messages[i].created_at);
       if (!operatorTurn(i) || !messages[i].text?.trim() || isBeforeOpening(ms)) return false;
       // T3 may date a message by when its run began, and this inbox knows when it was sent.
       if (canResolve(ask, i, ms)) {
-        return !dispatches.has(i) || dispatches.get(i)!.createdAtMs < ask.createdAtMs || answers!.isGone(threadId, messages[i].message_id) || isMissed(dispatches.get(i)!.createdAtMs, wordsAt(i));
+        return !dispatches.has(i) || dispatches.get(i)!.createdAtMs < ask.createdAtMs || answers!.isGone(threadId, messages[i].message_id) || isMissed(dispatches.get(i)!.createdAtMs, read(i));
       }
       return i < ask.msgIdx && !hadRead(i, ask.msgIdx);
     });
-    const held = waiting.filter((one) => !isBeforeOpening(Date.parse(one.at)) && !(one.own && Date.parse(one.at) > ask.createdAtMs && !isMissed(Date.parse(one.at), one)));
-    return [...read.map(wordsAt), ...held.map(({ messageId, text, at }) => ({ messageId, text, at }))]
-      .sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).map((one) => withTheirAsk(one, ask));
+    const held = waiting.filter(({ at }) => !isBeforeOpening(Date.parse(at)))
+      .map(({ own, sentFor, ...words }) => ({ own, words: withTheirAsk(words, ask, sentFor) }))
+      .filter(({ own, words }) => !(own && Date.parse(words.at) > ask.createdAtMs && !isMissed(Date.parse(words.at), words)));
+    return [...arrived.map(read), ...held.map(({ words }) => words)].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   };
 
   /**

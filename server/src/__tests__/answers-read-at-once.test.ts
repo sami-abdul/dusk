@@ -565,6 +565,24 @@ describe('A card of a linked computer', () => {
     await soon(() => expect(answered()).toEqual([[1, 'words', 'accept on all']]));
   });
 
+  it('reads a line beside a button that T3 had when the connection broke', async () => {
+    const { t3, inbox, reads, id, now, days } = await studio();
+    const pressed = { decisions: [{ index: 0, choice: 'hold', expectedAsk: now().items[0].ask }], note: '1. Move to Tuesday next week.',
+      clientRequestId: randomUUID(), expectedAskMessageId: now().askMessageId };
+    const press = () => inbox.post(`/api/cards/${encodeURIComponent(id)}/decide`, pressed);
+    t3.state.next = 'answer lost';
+    expect(await press()).toMatchObject({ status: 503, mayHaveArrived: true });
+    await inbox.online();
+    expect(await press()).toMatchObject({ status: 200, allResolved: false });
+    expect(t3.answers()).toHaveLength(1);
+    reads.says({}, { moved: { 1: { words: 'Move to Tuesday next week.', day: TUESDAY } } });
+    await soon(() => expect(days()[0]).toBe(TUESDAY));
+    // A page that asks again gets the same answer, and nobody reads it twice.
+    const read = reads.asked.length;
+    expect(await press()).toMatchObject({ status: 200 });
+    expect([t3.answers().length, reads.asked.length, days()[0]]).toEqual([1, read, TUESDAY]);
+  });
+
   it('sends no answer that waited after newer words', async () => {
     const { t3, reply, press } = await studio();
     await reply('wait with everything until tomorrow', { markDone: false });

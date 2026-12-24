@@ -3312,8 +3312,9 @@ export async function createApp(opts?: {
         if (!progress.ok) return reply.code(progress.status).send({ error: progress.error });
         composed.allResolved = progress.allResolved;
       }
-      // Of what the person typed beside their buttons a plan reads the lines for the items that nothing else answers.
-      if (body.toRead && !arrived) {
+      // Of what the person typed beside their buttons a plan reads the lines for the items that nothing else answers. When T3 had
+      // the first try and the connection broke, nobody has read them yet.
+      if (body.toRead && !(arrived && answers.hasRead(card, retry?.messageId ?? ids.messageId))) {
         words = answers.begin(card, composed.message, new Date(pressMs).toISOString(), { closes: false, close: () => {} }, body.decisions.map(({ index }) => index));
       }
       if (source && !arrived) {

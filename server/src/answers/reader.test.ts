@@ -639,3 +639,56 @@ it('leaves to the rules what is no answer to read, and what is too much for one 
   // Another thread has its own.
   expect(how(answers, file('ask-4', { threadId: 'thread-4' }), wrote('yes'))).toEqual(['wait']);
 });
+
+it('gives a plan the later ask that the words were written after, and takes no number in them for the older one', async () => {
+  const { answers, asked, says, file, now } = reader();
+  const older = file('ask-1');
+  const after = askCard({ askMessageId: 'ask-2', askCreatedAt: '2026-12-01T09:05:00.000Z', items: [item('Cancel the hall?'), item('Fish or pasta?')] });
+  // Nothing is known of the later ask yet but what its thread says.
+  const byNumber = answers.look(older, [wrote('1. yes\n2. fish', { after })]);
+  expect([asked, byNumber.answered, byNumber.closed]).toEqual([[], null, null]);
+  expect(answers.isMissed(older, wrote('1. yes\n2. fish', { after }))).toBe(false);
+  answers.look(older, [wrote('Cancel it, and fish.', { after })]);
+  expect(asked.map(({ question }) => question.later)).toEqual([['Cancel the hall? / Fish or pasta?']]);
+  says({});
+  await soon(() => expect(now(older)).toMatchObject({ status: 'open' }));
+  // Another list than the later one can only be for this ask, and a plan reads it.
+  answers.look(older, [wrote('3. yes', { after })]);
+  await soon(() => expect(asked).toHaveLength(2));
+});
+
+it('keeps an ask put off once something of it was moved, until the words turn out never to have got to the agent', async () => {
+  const { answers, says, file, now, press } = reader();
+  const card = file('ask-1');
+  const isPutOff = () => answers.isPutOff(card);
+  expect(isPutOff()).toBe(false);
+  const words = wrote('Move the first to 31 January, please.');
+  answers.look(card, [words]);
+  // Also while a plan reads it.
+  expect(isPutOff()).toBe(true);
+  says({}, { moved: { 1: { words: 'Move the first to 31 January', day: `${new Date().getFullYear() + 1}-01-31` } } });
+  await soon(() => expect(now(card).items[0].needed?.saidBy).toBe('person'));
+  answers.undoMove(now(card), 0);
+  expect([isPutOff(), now(card).items[0].needed?.saidBy, answers.look(card, [words]).keepsOpen]).toEqual([true, undefined, true]);
+  press(now(card), 1, soonAfter(), 'done');
+  expect(isPutOff()).toBe(true);
+  answers.gone(card.threadId!, words.messageId);
+  expect(isPutOff()).toBe(false);
+});
+
+it('keeps an ask put off when no plan can tell what was moved, or to which day, and says nothing for words that move nothing', () => {
+  for (const [text, isPutOff] of [['Move it all to Tuesday next week.', true], ['1. Move to Tuesday next week.', true], ['Move the folder to the archive.', false], ['later', false]] as const) {
+    const { answers, file } = reader({ canRead: () => false });
+    const card = file('ask-1');
+    expect([text, answers.look(card, [wrote(text)]).keepsOpen, answers.isPutOff(card)]).toEqual([text, isPutOff, isPutOff]);
+    // The same for words that go out from the card.
+    const other = file('ask-2', { threadId: 'thread-2' });
+    answers.begin(other, text, soonAfter(), { closes: false, close: () => {} }).sent(`sent-${++count}`, soonAfter());
+    expect([text, answers.isPutOff(other)]).toEqual([text, isPutOff]);
+  }
+  // Without a list a failed run asks for nothing that could go to another day.
+  const { answers, file } = reader({ canRead: () => false });
+  const [card, failed] = [file('ask-1'), askCard({ askMessageId: 'ask-2', kind: 'failed_run', items: [] })];
+  answers.look(card, [wrote('Move it all to Tuesday next week.', { after: failed })]);
+  expect(answers.isPutOff(card)).toBe(true);
+});
