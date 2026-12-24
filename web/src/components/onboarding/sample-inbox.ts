@@ -27,7 +27,7 @@ export const SAMPLE_CARDS: readonly SampleCard[] = [
     workspace: 'Payments API',
     age: '10h',
     title: '3 decisions before Friday release',
-    tag: 'Buried 6 turns',
+    tag: 'Under 6 newer messages',
     doneTag: 'Approved',
   },
   {

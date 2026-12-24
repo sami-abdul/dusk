@@ -231,7 +231,7 @@ describe('context list', () => {
       ],
       hiddenContextIds: [],
       hiddenWorkspaceIds: [],
-      backgroundSyncNote: 'Hidden contexts keep syncing and running in the background.',
+      backgroundSyncNote: 'Hidden workspaces stay up to date.',
     });
 
     configure([alpha, workspace('beta', 'Context Beta')]);

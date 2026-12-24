@@ -118,10 +118,13 @@ it('drops a credential that was attached to a row by mistake', () => {
   expect(JSON.stringify(dashboardSnapshotSchema.parse(leaking))).not.toContain('secret');
 });
 
-it('sends the onboarding record in exactly its shared shape', async () => {
+it('sends the onboarding record in exactly its shared shape, but for one empty list', async () => {
   const { state } = (await running.app.inject({ method: 'GET', url: '/api/onboarding/state' })).json();
   expect(state.status).toBeDefined();
-  expect(onboardingStateSchema.parse(state)).toEqual(state);
+  // A page of an earlier build takes no answer without this list.
+  const { workspaceOverrides, ...preferences } = state.preferences;
+  expect(workspaceOverrides).toEqual([]);
+  expect(onboardingStateSchema.parse(state)).toEqual({ ...state, preferences });
 });
 
 it('describes each connector with the shared vocabulary and no credential', async () => {
