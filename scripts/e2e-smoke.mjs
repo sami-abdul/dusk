@@ -1671,7 +1671,11 @@ async function main() {
       await cdp.pointerClick(FIELD, 'the reply field');
       await cdp.type('both are fine');
       await cdp.click('[aria-label="Send reply"]', 'Send');
-      await until(`Boolean(document.querySelector('[data-card-detail] ${READING}'))`, 'the phone says that the answer is read');
+      await until(`(() => {
+        const view = document.querySelector('[data-card-detail] [role="region"]').getBoundingClientRect();
+        const signs = Array.from(document.querySelectorAll('[data-card-detail] ${READING}, [data-go-below]')).filter((one) => one.innerText.includes('Reading your answer'));
+        return signs.map((one) => one.getBoundingClientRect()).some(({ top, bottom }) => top >= view.top && bottom <= view.bottom);
+      })()`, 'the phone says that the answer is read, where the person sees it');
       await noOverflow('a phone while the answer is read');
       await js(`(document.querySelector(${q(row(4))}).scrollIntoView({ block: 'center' }), true)`);
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [await middleOf(`${row(4)} [data-decision-ask]`)] });

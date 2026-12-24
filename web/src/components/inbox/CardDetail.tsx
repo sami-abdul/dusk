@@ -1440,6 +1440,7 @@ export function CardDetail({
           <OutgoingRows
             card={card}
             shown={timeline.messages}
+            asksBelow={phone && Boolean(decisionPanel || draftBar)}
             // Words that come back bring the box of a card that shows none without them. A question of T3 has no box at all.
             onEdit={
               open && !answeredElsewhere(card, true)
