@@ -209,6 +209,7 @@ export const t3CoverageSchema = z.object({
   threadsOmitted: count,
   messageWindowsTruncated: count,
   asksOmitted: count,
+  threadsUnread: count.optional(),
 }) satisfies z.ZodType<T3Coverage>;
 
 // ---- Messages ----
@@ -324,6 +325,7 @@ export const preferenceRuleSchema = z.object({
   ruleType: z.enum(['boost', 'demote', 'suppress']),
   matchField: z.enum(['thread_id', 'source', 'sender', 'keyword', 'kind']),
   matchValue: z.string(),
+  matchName: nullableText.optional(),
   priorityOverride: priority.nullable(),
   reason: z.string(),
   active: z.boolean(),
@@ -626,13 +628,6 @@ export const cardStatusRequestSchema = cardExpectations.extend({
   expectedSnoozedUntil: z.string().max(128).nullable().optional(),
   snoozedUntil: z.string().datetime().nullable().optional(),
   note: z.string().max(1000).nullable().optional(),
-  rememberRule: z
-    .object({
-      matchField: z.enum(['thread_id', 'source', 'sender', 'keyword', 'kind']),
-      matchValue: z.string().min(1).max(200),
-      reason: z.string().min(1).max(300),
-    })
-    .optional(),
 });
 
 /** `POST /api/cards/batch-status`. */
