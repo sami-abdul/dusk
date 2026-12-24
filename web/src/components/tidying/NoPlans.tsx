@@ -15,15 +15,17 @@ export function NoPlans({ offer, checks, children }: {
   children: ReactNode;
 }) {
   const none = offer.kind === 'none';
+  const listed = none ? offer.leftOut : [];
   return (
     <div className="plan-none" data-no-plan={offer.kind}>
-      <strong>{none ? 'No plan to pick yet' : 'Your plans could not be read'}</strong>
+      <strong>{!none ? 'Your plans could not be read' : listed.length ? 'None of your plans can tidy yet' : 'No plan to pick yet'}</strong>
       <p>
         {none
-          ? `${BRAND.name} runs this on a Claude or Codex plan that is signed in on this computer. Set one up in T3, under Settings, Providers. Then press Check again.`
+          ? `${BRAND.name} runs this on a Claude or Codex plan that is signed in on this computer. ${
+            listed.some((plan) => plan.advice) ? 'See below what helps, then' : 'Set one up in T3, under Settings, Providers. Then'} press Check again.`
           : offer.why ?? 'The list did not arrive. Press Check again in a moment.'}
       </p>
-      {none && <LeftOutPlans plans={offer.leftOut} />}
+      <LeftOutPlans plans={listed} />
       <div className="plan-check">
         {children}
         <CheckLine checking={checks.checking} at={checks.at} found={none ? 'No plan can tidy yet.' : undefined} />

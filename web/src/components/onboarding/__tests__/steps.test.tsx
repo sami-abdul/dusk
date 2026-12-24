@@ -345,7 +345,8 @@ describe('the plan for tidying', () => {
     const beside = (await mountTidying({ scan: plans({ leftOut: [chat] }) })).screen.markup();
     expect(beside).toMatch(new RegExp(`role="radiogroup".*These plans cannot tidy.*data-provider-logo="codex".*ChatGPT.*${said}`, 's'));
     const alone = (await mountTidying({ scan: plans({ candidates: [], leftOut: [chat] }) })).screen.markup();
-    expect(alone).toMatch(new RegExp(`No plan to pick yet.*ChatGPT.*${said}`, 's'));
+    expect(alone).toMatch(new RegExp(`None of your plans can tidy yet.*See below what helps, then press Check again.*ChatGPT.*${said}`, 's'));
+    expect(alone).not.toContain('No plan to pick yet');
     expect(alone).not.toContain('These plans cannot tidy');
     expect((await mountTidying()).screen.markup()).not.toContain('These plans cannot tidy');
   });
@@ -360,7 +361,7 @@ describe('the plan for tidying', () => {
     await click(again());
     const looks = () => {
       const html = screen.markup();
-      expect(html).toMatch(/No plan to pick yet.*ChatGPT.*asks you in Needs You as soon as there is a plan\./s);
+      expect(html).toMatch(/None of your plans can tidy yet.*ChatGPT.*asks you in Needs You as soon as there is a plan\./s);
       expect(html).not.toContain('onb-skeleton');
       return /data-plan-checked[^>]*>([^<]*)</.exec(html)![1];
     };
@@ -380,7 +381,7 @@ describe('the plan for tidying', () => {
     await click(again());
     await act(async () => read({ type: 'scan-done', result: scanResult() }));
     expect(screen.markup()).toMatch(/Checking T3….*role="radiogroup"/s);
-    expect(screen.markup()).not.toContain('No plan to pick yet');
+    expect(screen.markup()).not.toContain('data-no-plan');
   });
 
   it('keeps the cards, the pick and the sentence while it looks again, with only the button off', async () => {

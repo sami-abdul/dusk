@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Every Plan Is In The List
-Every plan that is on in T3 SHALL be in the list where the person picks the plan for tidying. A plan that tidying can use SHALL have a card. Any other SHALL stand in a row below the cards, with its logo, its name, the reason in a few words, and what to do when something helps. A row SHALL NOT be pickable. Without any card, the rows SHALL also name the Claude and Codex plans that are turned off in T3 or whose program T3 cannot find.
+Every plan that is on in T3 SHALL be in the list where the person picks the plan for tidying. A plan that tidying can use SHALL have a card. Any other SHALL stand in a row below the cards, with its logo, its name, the reason in a few words, and what to do when something helps. A row SHALL NOT be pickable. Without any card, the rows SHALL also name the Claude and Codex plans that are turned off in T3 or whose program T3 cannot find, and the text above them SHALL say that none of the plans can tidy yet. It SHALL say that there is no plan to pick only when T3 names none at all.
 
 While the plan the person picked stands in such a row, Dusk SHALL say that it cannot tidy, and SHALL NOT say that it is gone from T3. Tidying SHALL use another plan that can run, or raise the Needs You card with the reason when none can. The list SHALL hold no email address, no folder and no value of a variable.
 
@@ -15,7 +15,11 @@ While the plan the person picked stands in such a row, Dusk SHALL say that it ca
 
 #### Scenario: Nothing set up
 - **WHEN** Claude is turned off in T3 and T3 cannot find the program of Codex
-- **THEN** the step says "No plan to pick yet", and a row for each says which of the two it is and what to do
+- **THEN** the step says "None of your plans can tidy yet", and a row for each says which of the two it is and what to do
+
+#### Scenario: Room in Health, and no card
+- **WHEN** Health shows how much room a plan has, and tidying cannot use that plan
+- **THEN** setup and Settings name that plan with the reason, and do not say "No plan to pick yet"
 
 #### Scenario: Picked plan cannot tidy any more
 - **WHEN** tidying runs on "Studio Max" and Dusk no longer finds its program, while another plan has room

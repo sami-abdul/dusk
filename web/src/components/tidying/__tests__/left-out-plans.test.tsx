@@ -48,8 +48,16 @@ describe('the plans that tidying cannot use', () => {
     const shown = async (offer: Exclude<PlanOffer, { kind: 'plans' }>) =>
       (await mount(() => <NoPlans offer={offer} checks={{ checking: false, at: new Date(NOW).toISOString() }}><button type="button" /></NoPlans>)).markup();
     const none = await shown({ kind: 'none', leftOut: [chat, cursor] });
-    expect(none).toMatch(/No plan to pick yet.*signed in on this computer\. Set one up in T3, under Settings, Providers\. Then press Check again\..*ChatGPT.*Cursor.*<button/s);
+    expect(none).toMatch(/None of your plans can tidy yet.*signed in on this computer\. See below what helps, then press Check again\..*ChatGPT.*Cursor.*<button/s);
+    expect(none).not.toMatch(/No plan to pick yet|Set one up/);
     expect(none).toContain('Last checked just now. No plan can tidy yet.');
+    // Nothing helps the plan of another agent, so the way is to set one up.
+    const other = await shown({ kind: 'none', leftOut: [cursor] });
+    expect(other).toMatch(/None of your plans can tidy yet.*Set one up in T3, under Settings, Providers\. Then press Check again\..*Cursor/s);
+    // T3 names no plan at all.
+    const nothing = await shown({ kind: 'none', leftOut: [] });
+    expect(nothing).toMatch(/No plan to pick yet.*Set one up in T3, under Settings, Providers\. Then press Check again\./s);
+    expect(nothing).not.toContain('plan-left');
     const unread = await shown({ kind: 'unread', why: null });
     expect(unread).not.toContain('plan-left');
     expect(unread).toMatch(/data-plan-checked="true">Last checked just now</);
