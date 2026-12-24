@@ -412,10 +412,12 @@ class Reader {
     const [day] = this.places([line], isTheirs);
     if (!day) return null;
     const places = this.places([line, ...more], isTheirs);
-    // Whose day it is, is a matter of the words that name it, not of others about the same.
+    // Whose day it is, is a matter of the words that name it, not of others about the same. The person's can move an ask to a later one, so
+    // their own words have to name it.
+    const saidBy = day.message.by === 'person' ? 'person' as const : 'agent' as const;
     const needed = neededBy(given, {
-      quote: places.map(({ words }) => words).join(' ... '), messageId: day.message.id, saidBy: day.message.by === 'person' ? 'person' : 'agent', at: day.message.at,
-    });
+      quote: places.map(({ words }) => words).join(' ... '), messageId: day.message.id, saidBy, at: day.message.at,
+    }, saidBy === 'person' ? day.words : undefined);
     return needed && { ...needed, quote: short(needed.quote, MOST.quote) };
   }
 
@@ -566,7 +568,8 @@ const NOBODY = /^(?:(?:the|your|an?|ai)\s+)*(?:agent|assistant|person|user|opera
 /** A key, a token, a code or a sign-in, as far as an ask is about giving one. "The sign-in page" and "5,000 tokens" are none. */
 const ACCESS = new RegExp(`(?<!\\p{L})(?:${[
   '(?:api|access|secret|private|public|ssh|licen[cs]e|signing|encryption|recovery|deploy|account)[\\s-]*keys?', 'keys? (?:for|to|of)', '(?<![\\d.,]\\s?k?\\s|design\\s)tokens?',
-  'credentials?', '(?:one[\\s-]?time|verification|security|access|auth(?:entication|orization)?|login|sign-in|sms|2fa|pairing|six[\\s-]digit|6[\\s-]digit)[\\s-]*codes?',
+  '(?<=(?:paste|send|give|enter|type|share)\\b[^.?!\\n]{0,40})keys?(?=\\s*(?:$|[^\\p{L}\\s]|(?:here|in|into|below|to|for|from|of|again|now|please|once)\\b))', 'secrets?', 'codes?(?=[^.?!\\n]{0,40}\\b(?:text message|sms|your phone|from (?:the|your) (?:\\p{L}+ )?app|sent to you)\\b)',
+  '(?<=\\b(?:text message|sms|your phone)\\b[^.?!\\n]{0,40})codes?', 'credentials?', '(?:one[\\s-]?time|verification|security|access|auth(?:entication|orization)?|login|sign-in|sms|2fa|pairing|six[\\s-]digit|6[\\s-]digit)[\\s-]*codes?',
   '2fa|mfa|otp|pin', '(?:log|sign)[\\s-]?ins?(?!\\s+(?:page|screen|form|button|link|flow|view|text|copy|dialog|box|field|design)s?)', 'log(?:ged)? in|sign(?:ed)? in',
   'zugangsdaten|anmeldedaten|zugang|schlüssel|anmeldung',
 ].join('|')})(?!\\p{L})`, 'iu');

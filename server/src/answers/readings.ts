@@ -1,5 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { DecisionChoice } from '@dusk/shared/decisions';
+import { ANSWER_QUESTION_VERSION } from './question.js';
+
+/** Older words are left to the rules: whoever wrote them has seen since what became of them. */
+export const OLDEST_MS = 12 * 3_600_000;
 
 /**
  * What one message of a person says of one item. `words` settle it. `again`: earlier words had settled it, and this message
@@ -68,6 +72,13 @@ export class AnswerReadings {
       read_at TEXT NOT NULL,
       PRIMARY KEY (thread_id, message_id, ask_message_id)
     )`);
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('answer_readings') WHERE name = 'question'").get()) {
+      db.exec('ALTER TABLE answer_readings ADD COLUMN question INTEGER NOT NULL DEFAULT 1');
+    }
+    // The question can find something now where it found nothing. What settled an item or put it off stands on a card already, and stays.
+    db.prepare(`DELETE FROM answer_readings WHERE question < ? AND state = 'read' AND written_at > ? AND NOT EXISTS (
+      SELECT 1 FROM json_each(items_json) WHERE json_extract(value, '$.settled') IN ('yes', 'moved', 'again') OR json_extract(value, '$.keeps'))`)
+      .run(ANSWER_QUESTION_VERSION, new Date(Date.now() - OLDEST_MS).toISOString());
     this.threads = new Set((db.prepare('SELECT DISTINCT thread_id AS id FROM answer_readings').all() as { id: string }[]).map((row) => row.id));
   }
 
@@ -102,10 +113,10 @@ export class AnswerReadings {
 
   put({ threadId, messageId, askMessageId, wordsHash, items, asksBack, writtenAt, state }: Reading): void {
     this.threads.add(threadId);
-    this.db.prepare(`INSERT INTO answer_readings (thread_id, message_id, ask_message_id, words_hash, items_json, asks_back, written_at, state, read_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (thread_id, message_id, ask_message_id) DO UPDATE SET words_hash = excluded.words_hash,
-        items_json = excluded.items_json, asks_back = excluded.asks_back, state = excluded.state, read_at = excluded.read_at`)
-      .run(threadId, messageId, askMessageId, wordsHash, JSON.stringify(items), asksBack ? 1 : 0, writtenAt, state, new Date().toISOString());
+    this.db.prepare(`INSERT INTO answer_readings (thread_id, message_id, ask_message_id, words_hash, items_json, asks_back, written_at, state, read_at, question)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (thread_id, message_id, ask_message_id) DO UPDATE SET words_hash = excluded.words_hash,
+        items_json = excluded.items_json, asks_back = excluded.asks_back, state = excluded.state, read_at = excluded.read_at, question = excluded.question`)
+      .run(threadId, messageId, askMessageId, wordsHash, JSON.stringify(items), asksBack ? 1 : 0, writtenAt, state, new Date().toISOString(), ANSWER_QUESTION_VERSION);
   }
 
   /** Forgets what was read of a message, for all asks or for this one. */

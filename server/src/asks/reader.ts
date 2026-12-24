@@ -145,13 +145,13 @@ export class AskReader {
     });
   }
 
-  /** The person takes back the day that their own words gave an item. */
-  takeDayOff(cardId: string, index: number): void {
+  /** The person takes back the day that they gave an item. The agent can have repeated it since, and then that one goes too. */
+  takeDayOff(cardId: string, index: number, day: string): void {
     const { store } = this.deps;
     const card = store.getCardById(cardId);
     const read = card && readOf(card);
     const given = read?.needed[index];
-    if (given?.saidBy !== 'person') return;
+    if (!given || (given.saidBy !== 'person' && given.day !== day)) return;
     store.updateCardMetadata(cardId, { ...card!.metadata, askRead: { ...read, needed: { ...read!.needed, [index]: { ...given, takenBack: true } } } });
   }
 
@@ -313,7 +313,9 @@ export class AskReader {
     const before = readOf(card);
     const needed = { ...outcome.needed };
     for (const [index, day] of Object.entries(before?.needed ?? {})) {
-      if (day.takenBack && (!needed[index] || needed[index].messageId === day.messageId)) needed[index] = day;
+      const next = needed[index];
+      // An agent that says the day once more does not bring it back. The person does.
+      if (day.takenBack && (!next || next.messageId === day.messageId || (next.saidBy === 'agent' && next.day === day.day))) needed[index] = day;
     }
     const progress = extractDecisionProgress(card);
     for (const { index, by: words } of folds) {
