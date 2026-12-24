@@ -482,6 +482,12 @@ async function main() {
       await waitBadge('inbox', 0);
       check(requestsTo('/api/cards/batch-status').length === 1, 'one batch request marks them done');
       await waitText('Undo', 'undo offer');
+      await until(`(() => {
+        const box = (selector) => document.querySelector(selector)?.getBoundingClientRect();
+        const notice = box('[data-glass-toast]');
+        const foot = box('[data-sidebar] [data-onb-phone-pill]') ?? box('[data-sidebar] [aria-label="Recent activity"]');
+        return notice.right <= box('[data-inbox-queue]').left && notice.bottom <= foot.top;
+      })()`, 'the notice stands in the sidebar and covers nothing at its foot');
       await cdp.clickText('Undo');
       await waitBadge('inbox', FIXTURE.openCardCount);
       check(requestsTo('/api/cards/batch-restore').length === 1, 'undo restores the batch');
@@ -508,6 +514,11 @@ async function main() {
       equal(await js(heights), before, 'the open row is as high as the others');
       await cdp.press('e');
       await until(isOpen(ids[3]), 'the next card in the list opens after Done, with its row in view');
+      await waitText('Undo', 'undo offer');
+      await until(`(() => {
+        const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+        return box('[data-sidebar-rows]').bottom <= box('[data-glass-toast]').top && box('[data-sidebar] [aria-label="Recent activity"]').bottom <= innerHeight;
+      })()`, 'the notice covers no row of the sidebar, and its foot stays in view');
       await cdp.clickText('Undo');
       await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'queue restored');
       await cdp.selectTab('Closed', '[data-inbox-queue]');
