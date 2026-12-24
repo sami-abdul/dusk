@@ -114,6 +114,14 @@ export function LoosePanel({ group, detail, failed, onRetry, nowMs, page = false
               setQuery(next);
               setReach(STEP);
             }}
+            onKeyDown={(event) => {
+              if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              // The next one closes the panel where it lies over the page
+              if (!query) return event.currentTarget.blur();
+              setQuery('');
+              setReach(STEP);
+            }}
           />
           {both && (
             <div className="-ml-1 flex">

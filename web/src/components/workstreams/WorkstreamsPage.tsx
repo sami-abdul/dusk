@@ -257,11 +257,11 @@ export function WorkstreamsPage({
   useEffect(() => {
     if (side && !current) setSide(false);
   }, [side, current]);
+  const goingBack = useRef(false);
   const closeSide = useCallback((instant = false) => {
+    goingBack.current = true;
     setSlid(instant);
     setSide(false);
-    const line = left.chosen && lineOf(listRef.current, left.chosen);
-    (line?.querySelector<HTMLElement>('.work-name') ?? line)?.focus({ preventScroll: true });
   }, []);
   useBackLayer(0, phone && Boolean(onLeave), () => onLeave?.());
   useBackLayer(1, sideShown, closeSide);
@@ -270,8 +270,19 @@ export function WorkstreamsPage({
   useEffect(() => () => onCover?.(false), [onCover]);
   const area = useVisualViewport(covered);
   useEffect(() => {
-    if (sideShown) sideRef.current?.focus({ preventScroll: true });
+    const back = goingBack.current;
+    goingBack.current = false;
+    if (sideShown) return sideRef.current?.focus({ preventScroll: true });
+    // Only now, because the list takes no focus while a page covers it
+    const line = back && left.chosen ? lineOf(listRef.current, left.chosen) : null;
+    (line?.querySelector<HTMLElement>('.work-name') ?? line)?.focus({ preventScroll: true });
   }, [sideShown]);
+
+  const search = (next: string) => {
+    setQuery(next);
+    // What is found begins at the top, also for somebody who had scrolled down
+    if (listRef.current) listRef.current.scrollTop = 0;
+  };
 
   const showTab = (next: WorkTab) => {
     setTab(next);
@@ -295,16 +306,19 @@ export function WorkstreamsPage({
     if (covered || order.length === 0) return;
     const focused = document.activeElement?.closest<HTMLElement>('[data-work-row]')?.dataset.workRow;
     const at = order.findIndex(({ id }) => id === (focused ?? (current?.kind === 'work' ? current.id : null)));
+    // The line of what belongs to no workstream stands under the last row of its group
+    const above = !focused && current?.kind === 'group'
+      ? rowsInOrder(sections.slice(0, sections.findIndex(({ id }) => id === current.id) + 1), quiet).length : 0;
     // The first press on a page where nobody chose anything goes to the first row
-    const to = at < 0 ? 0 : Math.max(0, Math.min(order.length - 1, at + by));
-    goTo(order[to].id);
+    const to = at >= 0 ? at + by : above > 0 && by < 0 ? above - 1 : above;
+    goTo(order[Math.max(0, Math.min(order.length - 1, to))].id);
   };
   useWorkKeys({
     step,
     search: () => searchRef.current?.focus(),
     escape: () => {
       if (sideShown) closeSide();
-      else if (open && !phone) steady({ kind: 'work', id: open }, () => setOpen(null));
+      else if (open && !phone && order.some(({ id }) => id === open)) steady({ kind: 'work', id: open }, () => setOpen(null));
       else if (query) setQuery('');
       else return false;
       return true;
@@ -351,12 +365,13 @@ export function WorkstreamsPage({
         </CenterState>
       );
     }
-    if (tab !== 'all' && counts.all > 0) {
+    // The tabs leave out what belongs to no workstream, and that is no work that is hidden
+    if (tab !== 'all' && (counts.all > 0 || shown.groups.some(({ loose }) => loose.tasks + loose.pullRequests > 0))) {
       const [title, line] = tab === 'needs_you' ? ['Nothing needs you', 'Work that needs you comes up here on its own.']
         : tab === 'waiting' ? ['Nothing waits on others', 'Work that waits on somebody else comes up here.'] : ['Nothing moves right now', 'Work that goes on without you comes up here.'];
       return (
         <CenterState data-work-empty={tab} icon={ListChecks} tone={tab === 'needs_you' ? 'ok' : 'quiet'} title={title} line={line}>
-          <Button type="button" size="default" variant="secondary" onClick={() => showTab('all')}>{`See all ${counts.all}`}</Button>
+          <Button type="button" size="default" variant="secondary" onClick={() => showTab('all')}>{counts.all > 0 ? `See all ${counts.all}` : 'See everything'}</Button>
         </CenterState>
       );
     }
@@ -396,7 +411,7 @@ export function WorkstreamsPage({
         counts={counts}
         onTab={showTab}
         query={query}
-        onQuery={setQuery}
+        onQuery={search}
         onSearched={() => order[0] && goTo(order[0].id)}
         searchRef={searchRef}
         checkedAt={answer.tools.syncedAt}
@@ -405,11 +420,13 @@ export function WorkstreamsPage({
         onCheck={offline || answer.tools.configured.length === 0 ? null : work.checkNow}
         stacked={!wide && layout !== 'folded'}
         bare={nothing}
+        inert={covered}
         panel={phone || wide || !current ? null : { label: panelName, open: sideShown, onPress: () => (sideShown ? closeSide() : showSide()) }}
       />
       <div className="relative flex min-h-0 flex-1">
         <div
           ref={listRef}
+          inert={covered}
           id={`${WORK_TAB_PREFIX}-panel-${WORK_TABS.indexOf(tab)}`}
           role={nothing ? undefined : 'tabpanel'}
           aria-labelledby={nothing ? undefined : `${WORK_TAB_PREFIX}-tab-${WORK_TABS.indexOf(tab)}`}

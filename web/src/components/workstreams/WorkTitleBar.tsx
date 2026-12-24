@@ -29,13 +29,15 @@ export interface WorkTitleBarProps {
   stacked: boolean;
   /** Nothing is listed yet, so there is nothing to narrow down. */
   bare: boolean;
+  /** A page lies over this one, so nothing here can be reached. */
+  inert?: boolean;
   /** Opens the panel where it lies over the page. */
   panel: { label: string; open: boolean; onPress: () => void } | null;
 }
 
 /** What this page is, which workstreams it shows, and how fresh it is. */
 export function WorkTitleBar({
-  tab, counts, onTab, query, onQuery, onSearched, searchRef, checkedAt, nowMs, checking, onCheck, stacked, bare, panel,
+  tab, counts, onTab, query, onQuery, onSearched, searchRef, checkedAt, nowMs, checking, onCheck, stacked, bare, inert, panel,
 }: WorkTitleBarProps) {
   const field = useRef<HTMLInputElement>(null);
   const [searching, setSearching] = useState(false);
@@ -54,6 +56,7 @@ export function WorkTitleBar({
     field.current?.blur();
   };
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       if (query) onQuery('');
@@ -94,7 +97,7 @@ export function WorkTitleBar({
 
   if (!stacked) {
     return (
-      <div data-work-title className="flex h-[52px] shrink-0 items-center gap-4 border-b border-[var(--hairline)] pr-3 pl-5">
+      <div data-work-title inert={inert} className="flex h-[52px] shrink-0 items-center gap-4 border-b border-[var(--hairline)] pr-3 pl-5">
         {title}
         <div className="flex shrink-0">{tabs}</div>
         <div className="flex min-w-0 flex-1 items-center justify-end gap-2.5">
@@ -106,7 +109,7 @@ export function WorkTitleBar({
     );
   }
   return (
-    <div data-work-title className="shrink-0 px-3 pt-1">
+    <div data-work-title inert={inert} className="shrink-0 px-3 pt-1">
       {asked && !bare ? (
         <div className="flex h-12 items-center gap-1.5">
           {search('min-w-0 flex-1', true)}
