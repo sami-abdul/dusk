@@ -204,6 +204,17 @@ describe('The card of a run that failed', () => {
     await vi.waitFor(async () => expect(await says(d)).toEqual(['open', 'The run stopped']), { timeout: 5000 });
   });
 
+  it('keeps the reason from T3\'s list when the thread replays the failed run without a step error', async () => {
+    const t3 = await anotherMachine();
+    const d = await followed(t3);
+    t3.hold(failed(CERTIFICATE));
+    t3.send(t3.updated(t3.rows.get('build')!));
+    await opens(d, `The run stopped: ${CERTIFICATE}`);
+    t3.live('build', 'run.updated', run('failed'));
+    await later();
+    expect(await says(d)).toEqual(['open', `The run stopped: ${CERTIFICATE}`]);
+  });
+
   it('keeps the reason after a restart when an older T3 says it only in the thread itself', async () => {
     const t3 = await anotherMachine();
     const older = { lastError: undefined, lastErrorClass: undefined };
@@ -225,6 +236,22 @@ describe('The card of a run that failed', () => {
     t3.hold(failed(null, { ...older, latestRunCompletedAt: at(6), updatedAt: at(6) }));
     t3.send(t3.updated(t3.rows.get('build')!));
     await opens(next, 'The run stopped');
+  });
+
+  it('keeps the reason beside a question on an older T3 when a later list row renames the thread', async () => {
+    const t3 = await anotherMachine();
+    const older = { lastError: undefined, lastErrorClass: undefined };
+    const messages = [TASK, said('build-end', 'assistant', NEEDS('Choose the header'), 1)];
+    t3.hold(atWork(older), messages);
+    const d = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['build']), { timeout: 5000 });
+    t3.live('build', 'turn-item.updated', step(DISK));
+    t3.live('build', 'run.updated', run('failed'));
+    await vi.waitFor(async () => expect((await cardOf(d))?.metadata.failure).toEqual({ reason: DISK }), { timeout: 5000 });
+    t3.hold(failed(null, { ...older, title: 'Build and upload', updatedAt: at(2) }), messages);
+    t3.send(t3.updated(t3.rows.get('build')!));
+    await later();
+    expect((await d.board())['Build and upload']?.metadata.failure).toEqual({ reason: DISK });
   });
 
   it('has the start of a long reason in the list and all of it inside, with its tokens hidden', async () => {
@@ -408,13 +435,19 @@ describe('The card of a run that failed on this computer, whose history Dusk rea
     expect(await now()).toEqual([id, 'done', 'build-end-5', at(7), 3]);
   });
 
-  it('has no alert after an update for a later failure that it tells of already', async () => {
+  it('has no alert after an update for a later failure that it tells of already, or when that run repeats it', async () => {
     const { history, d, read } = await here(failed(DISK), [TASK, reports(1, 1)]);
-    // The version before gave the later one the time of the first.
+    // The version before gave the later one the time of the first, with no runId stored.
     d.store.db.exec("UPDATE cards SET ask_message_id = 'build-end-2', metadata_json = json_remove(metadata_json, '$.runId')");
     history.hold(failed(DISK, { updatedAt: at(4) }), [TASK, reports(1, 1), goOn(3), reports(2, 4)]);
     await read();
     expect(await cardOf(d)).toMatchObject({ status: 'open', askMessageId: 'build-end-2', askCreatedAt: at(1), metadata: { runId: 'run:build:2' } });
+    expect(d.alerts).toHaveLength(1);
+    // An older card without runId does not alert again when the same run repeats its report in a newer message.
+    d.store.db.exec("UPDATE cards SET metadata_json = json_remove(metadata_json, '$.runId')");
+    history.hold(failed(DISK, { updatedAt: at(5) }), [TASK, reports(1, 1), goOn(3), reports(2, 4), reports(3, 5, 'run:build:2')]);
+    await read();
+    expect(await cardOf(d)).toMatchObject({ status: 'open', askMessageId: 'build-end-3', askCreatedAt: at(1), metadata: { runId: 'run:build:2' } });
     expect(d.alerts).toHaveLength(1);
   });
 
@@ -448,6 +481,12 @@ describe('The card of a run that failed on this computer, whose history Dusk rea
     history.hold(listed('build', TITLE, { updatedAt: at(3) }), [TASK, asks(1, 1), goOn(2), asks(2, 3)]);
     await read();
     expect(await cardOf(d)).toMatchObject({ status: 'open', askMessageId: 'build-ask-2', askCreatedAt: at(1) });
+    expect(d.alerts).toHaveLength(1);
+    // Even if the existing open card carried a runId from an earlier failure, a later question without one does not alert anew.
+    d.store.db.exec("UPDATE cards SET metadata_json = json_set(metadata_json, '$.runId', 'run:build:1')");
+    history.hold(listed('build', TITLE, { updatedAt: at(5) }), [TASK, asks(1, 1), goOn(2), asks(2, 3), goOn(4), asks(3, 5)]);
+    await read();
+    expect(await cardOf(d)).toMatchObject({ status: 'open', askMessageId: 'build-ask-3', askCreatedAt: at(1) });
     expect(d.alerts).toHaveLength(1);
   });
 

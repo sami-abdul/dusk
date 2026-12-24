@@ -42,7 +42,7 @@ import {
 import type { MachineWork, WorkList, WorkThread } from './work-list.js';
 
 type Pending = NonNullable<ShellThread['pendingRuntimeRequest']>;
-type Why = Pick<Failure, 'reason' | 'limitEndsAt'>;
+type Why = Pick<Failure, 'runId' | 'reason' | 'limitEndsAt'>;
 type Thread = {
   row: ShellThread;
   /** Pending runtime requests. */
@@ -320,9 +320,16 @@ function mayChangeCards(event: StreamEvent, before: string | null, state: Thread
   return certain(restsOn(state) !== before);
 }
 
-/** Why the latest run failed, as a row of T3's list says it. An older T3 says nothing there. */
-const whyIn = ({ status, lastError, usageLimitResetAt }: ShellThread): Why | null =>
-  (status === 'failed' && lastError ? { reason: lastError, limitEndsAt: usageLimitResetAt ?? null } : null);
+/** Why the latest run failed, as a row of T3's list says it. An older T3 says nothing there, so what the thread itself said stays for that failure. */
+function whyIn(row: ShellThread, existing?: Thread): Why | null {
+  if (row.status !== 'failed') return null;
+  if (row.lastError === undefined) {
+    return existing && existing.row.latestRunId === row.latestRunId &&
+      (!existing.row.latestRunCompletedAt || existing.row.latestRunCompletedAt === row.latestRunCompletedAt)
+      ? existing.why : null;
+  }
+  return row.lastError ? { runId: row.latestRunId ?? null, reason: row.lastError, limitEndsAt: row.usageLimitResetAt ?? null } : null;
+}
 
 /** What still stands of what went wrong in a thread's runs. Only the last of it says why the latest one failed. */
 const standing = (wrong: readonly Failure[]) => wrong.filter(({ stands }) => stands).slice(-20);
@@ -332,9 +339,10 @@ const standing = (wrong: readonly Failure[]) => wrong.filter(({ stands }) => sta
  * that is the last thing that went wrong with the run itself. A step of it can go wrong too, such as a question
  * whose answer got lost, and the run goes on.
  */
-function noteWhy(state: Thread, { id, rootNodeId }: Run) {
+function noteWhy(state: Thread, { id, status, rootNodeId }: Run) {
   if (state.row.latestRunId !== id) return;
-  state.why = state.wrong.findLast(({ runId, nodeId }) => runId === id && (!nodeId || nodeId === rootNodeId)) ?? null;
+  const own = state.wrong.findLast(({ runId, nodeId }) => runId === id && (!nodeId || nodeId === rootNodeId));
+  state.why = status === 'failed' ? own ?? (state.why?.runId === id ? state.why : null) : null;
 }
 
 /**
@@ -342,10 +350,11 @@ function noteWhy(state: Thread, { id, rootNodeId }: Run) {
  * limit that is over by then too, which no longer says when the agent can go on.
  */
 function failureOf({ row, why }: Thread): RunFailure | undefined {
-  if (!why && row.lastError === undefined) return undefined;
+  const its = why?.runId === (row.latestRunId ?? null) ? why : null;
+  if (!its && row.lastError === undefined) return undefined;
   const recovery = row.limitRecovery?.runId === row.latestRunId && row.limitRecovery?.autoResume ? row.limitRecovery : null;
-  const ends = recovery?.resetAt ?? why?.limitEndsAt;
-  return { reason: why?.reason || null,
+  const ends = recovery?.resetAt ?? its?.limitEndsAt;
+  return { reason: its?.reason || null,
     ...(ends && time(ends) > time(row.latestRunCompletedAt) ? { limitEndsAt: ends, ...(recovery ? { goesOn: true } : {}) } : {}) };
 }
 
@@ -389,7 +398,7 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
     evidence, runStarts: existing?.runStarts ?? new Map(), runStates: existing?.runStates ?? new Map(), unbegun: existing?.unbegun ?? new Map(),
     // A full list has no number, and every read after it is newer.
     unseen: isUnseen ? { sequence: Number.isFinite(sequence) ? sequence : 0, since: Date.now() } : existing?.unseen ?? null,
-    wrong: existing?.wrong ?? [], why: late ? existing.why : whyIn(row), said, behind,
+    wrong: existing?.wrong ?? [], why: late ? existing.why : whyIn(row, existing), said, behind,
     waitsBehind: existing?.waitsBehind ?? null,
     news: existing && sequence < Infinity && sameConversation(existing.row, row) ? existing.news : ++lastNews,
   };
