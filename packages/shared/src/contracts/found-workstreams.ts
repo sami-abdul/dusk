@@ -89,9 +89,10 @@ export interface WorkProgress {
 }
 
 /**
- * Where a build stands, the first that fits. `landed`: it is merged. `held`: something stops it and no agent of its own
- * works on it. `running`: an agent works on it now. `review`: it waits for a review. `ready`: it can land. `idle`: it is
- * open, nobody works on it and nobody was asked. Here they are in the order to show them.
+ * Where a build stands, the first that fits. `landed`: it is merged. `held`: its agent waits for an answer, its tests
+ * fail, it has a conflict or changes are asked for, and no agent of its own works on it. `running`: an agent works on it
+ * now. `review`: it waits for a review. `ready`: it can land. `idle`: everything else. Here they are in the order to show
+ * them.
  */
 export const WORK_BUILD_STAGES = ['running', 'held', 'review', 'ready', 'idle', 'landed'] as const;
 export type WorkBuildStage = (typeof WORK_BUILD_STAGES)[number];
@@ -237,8 +238,8 @@ export interface FoundWorkstreamDetail extends FoundWorkstream, WorkBuildsAnswer
 // ---- Builds: a pull request with the threads that work on it, or a thread at work that has no pull request yet ----
 
 /**
- * What stops a build. `ask`: its agent waits for an answer in the Inbox. `task`: its task is held up in the tracker.
- * GitHub's tests are `checks`.
+ * What holds a build back. `ask`: its agent waits for an answer in the Inbox. `task`: its task is held up in the tracker.
+ * GitHub's tests are `checks`. A `review` or a `task` alone does not make its stage `held`.
  */
 export const WORK_HOLD_KINDS = ['review', 'changes', 'checks', 'conflict', 'ask', 'task'] as const;
 
@@ -288,6 +289,7 @@ export interface WorkBuild {
   /** All of them, the one to deal with first is first. */
   holds: WorkHold[];
   pull: { repository: string; number: number; url: string; draft: boolean; author: string | null } | null;
+  /** Null when there are none, and when nobody knows. */
   checks: 'passing' | 'failing' | 'running' | null;
   /** The newest first. */
   reviews: WorkReview[];
@@ -295,7 +297,7 @@ export interface WorkBuild {
   reviewers: string[];
   /** Its own thread first. */
   agents: WorkAgent[];
-  /** The `issueKey` of its task. */
+  /** The `issueKey` of its task, to show. */
   task: string | null;
   /** How that is known: the tool says so, its key stands in a name, or the person said it. */
   taskBy: 'tool' | 'name' | 'person' | null;
@@ -323,13 +325,16 @@ export interface WorkModule {
 export interface WorkBuildsAnswer {
   /** In the detail: every open one, and those that landed in the last 30 days, 40 of these at most. */
   builds: WorkBuild[];
-  /** How many more have landed, and the date to ask for them with. Null when these are all. */
+  /**
+   * How many more have landed, and the date to ask for them with. Null when these are all. Those that landed at the same
+   * moment come together, or the next answer would leave some of them out.
+   */
   older: { landed: number; before: string } | null;
 }
 
 /**
- * `PATCH /api/workstreams/builds/:id`: the task or the module it belongs to, or none. It holds at every later look, until
- * `asFound` leaves it to Dusk again.
+ * `PATCH /api/workstreams/builds/:id`: the `id` of the task or the module it belongs to, or none. It holds at every later
+ * look, until `asFound` leaves it to Dusk again.
  */
 export type WorkBuildChange = { task: string | null } | { module: string | null } | { asFound: true };
 
@@ -337,13 +342,14 @@ export type WorkBuildChange = { task: string | null } | { module: string | null 
 export const pullBuild = (url: string) => `pull:${url.toLowerCase().replace(/(\/(?:pull|pulls|merge_requests|pull-requests)\/\d+)(?!\d).*$/u, '$1')}`;
 /** The ID of the build of a thread that has no pull request yet. `ref` is that of a `WorkAgent`. */
 export const threadBuild = (ref: string) => `thread:${ref}`;
-/** How `about` names a task. */
-export const aboutTask = (issueKey: string) => `task:${issueKey}`;
+/** How `about` names a task: by its ID. Two accounts can each have an `ENG-12`, and a key changes when its task moves to another team. */
+export const aboutTask = ({ id }: Pick<TrackerIssue, 'id'>) => `task:${id}`;
 
 // ---- What was said about a matter ----
 
 /** One message about a task or a build, over whichever channel. It is somebody's own text, and leaves Dusk nowhere. */
 export interface WorkMessage {
+  /** Of this message under this matter. One about two matters is there twice, each with an ID of its own to answer for. */
   id: string;
   /** A task as `aboutTask` names it, the ID of a build, or `workstream` for all of it. */
   about: string;
