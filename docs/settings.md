@@ -64,10 +64,13 @@ A GitHub account that you connect there adds the open pull requests that wait on
 | `LINEAR_API_KEY` | `linear.env` | A Linear API key |
 | `PLANE_API_KEY` | `plane.env` | A Plane API key |
 | `planeBaseUrl`, `planeWorkspaceSlug` | `workspaces.json` | Where Plane runs, and the workspace to read there |
+| `operatorEmail`, `operatorNames` | `workspaces.json` | Who you are in Plane: your email there, or a list with your name there. Without them Dusk asks Plane whose key it is |
 | `trackerSources` | a workspace | The trackers it uses: `plane`, `linear` or both |
 | `planeProjects`, `planeModules` | a workspace | Plane projects or modules that belong to it |
 | `linearTeams`, `linearProjects`, `linearInitiatives` | a workspace | Linear teams, projects or initiatives that belong to it |
 | `githubRepos`, `githubOrgs` | a workspace | Repositories, as `owner/name`, or organizations whose open pull requests belong to it |
+
+`operatorEmail` and `operatorNames` also say which messages in your [vault](#optional-tools) are yours. With `operatorEmail` set, mail there counts as yours only when it came from that address. The list in `operatorNames` takes the place of `me` and `you`, as some files call you, so keep these two in it.
 
 The lists for Plane and Linear take names, keys or IDs. An item that no list names goes to the first workspace that uses its tracker and has no such list. Dusk reads each source at most every two minutes while the screen is open.
 

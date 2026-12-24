@@ -117,6 +117,14 @@ An alert about a plan, an account, a machine or a reader SHALL say what stopped,
 - **WHEN** the Gemini plan is signed out
 - **THEN** the card reads "Sign in to Gemini again", says since when, and stays until the plan works again
 
+#### Scenario: Plan signed out on a linked machine
+- **WHEN** a plan that was signed in on Laptop is signed out in T3 there for a minute
+- **THEN** the card names the plan and Laptop, says where in T3 the person signs in, and closes once T3 calls the plan signed in or the person turned it off there
+
+#### Scenario: A plan nobody ever used
+- **WHEN** T3 lists a plan that was never signed in to
+- **THEN** there is no alert about it
+
 #### Scenario: Check again
 - **WHEN** the person presses Check again and the plan is still signed out
 - **THEN** the card says "No change yet" and when it was looked at

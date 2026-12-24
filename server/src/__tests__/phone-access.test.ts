@@ -2,12 +2,15 @@ import crypto from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import webpush from 'web-push';
 import { KEEP_NOTHING_HEADER, type AccessState, type PhoneCodeFate, type PhoneCodeResponse, type SignInRequest } from '@dusk/shared/types';
 import { SIGNED_OUT } from '../access/asker.js';
+import { OwnAddress } from '../access/own-address.js';
+import { answersAt, servedAt, type ServedAt } from '../adapters/tailscale-serve.js';
 import { createApp } from '../index.js';
 import type { RuntimeConfig } from '../types.js';
 import { readQr } from './qr-reader.js';
@@ -32,6 +35,15 @@ interface Tailnet {
 }
 const leadsTo = (port: number, name = NAME, httpsPort = 443) =>
   ({ TCP: { [httpsPort]: { HTTPS: true } }, Web: { [`${name}:${httpsPort}`]: { Handlers: { '/': { Proxy: `http://127.0.0.1:${port}` } } } } });
+const FUNNEL = { AllowFunnel: { [`${NAME}:443`]: true } };
+/** Only a path of the machine's https address leads to this copy. */
+const atPath = (at: string) =>
+  ({ TCP: { 443: { HTTPS: true } }, Web: { [`${NAME}:443`]: { Handlers: { [at]: { Proxy: `http://127.0.0.1:${PORT}` } } } } });
+/** A private address at another port leads to this copy as well. */
+const besidePrivate = (serve: { TCP: object; Web: object }) => {
+  const own = leadsTo(PORT, NAME, 8443);
+  return { ...serve, TCP: { ...own.TCP, ...serve.TCP }, Web: { ...own.Web, ...serve.Web } };
+};
 
 function tailnet({ name = NAME, state = 'Running', serve = leadsTo(PORT, name) }: Tailnet = {}) {
   const device = (UserID: number, last: number) => ({
@@ -50,6 +62,21 @@ function tailnet({ name = NAME, state = 'Running', serve = leadsTo(PORT, name) }
   }));
   fs.writeFileSync(at('serve.json'), JSON.stringify(serve));
 }
+const serveDoes = (script: string) => fs.writeFileSync(at('serve.sh'), script);
+const DOES_IT = `cat > "$(dirname "$0")/serve.json" <<'END'
+${JSON.stringify(leadsTo(PORT))}
+END
+printf 'Available within your tailnet:\\n\\nhttps://${NAME}/\\n|-- proxy http://127.0.0.1:${PORT}\\n\\nServe started and running in the background.\\n'
+`;
+/** What it says to somebody whom the computer does not let change its settings. */
+const DENIES = `printf "Access denied: serve config denied\\n\\nUse 'sudo tailscale serve --bg 8471'.\\nTo not require root, use 'sudo tailscale set --operator=\\$USER' once.\\n" >&2
+exit 1`;
+const DENIED = {
+  problem: 'forward', command: 'sudo tailscale serve --bg 8471',
+  refused: "Access denied: serve config denied. Use 'sudo tailscale serve --bg 8471'. To not require root, use 'sudo tailscale set --operator=$USER' once.",
+};
+/** The commands that were run to lead an address somewhere. */
+const ran = () => fs.readFileSync(at('ran'), 'utf8').split('\n').filter(Boolean);
 /** How often Tailscale was asked where it leads. */
 const askedWhere = () => fs.readFileSync(at('asked'), 'utf8').length;
 
@@ -109,6 +136,14 @@ beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phone-access-'));
   now = Date.parse('2026-06-01T10:00:00.000Z');
   vi.spyOn(Date, 'now').mockImplementation(() => now);
+  // At the ports Tailscale would take, nothing answers, whatever runs on this computer.
+  const { connect } = net;
+  vi.spyOn(net, 'connect').mockImplementation(((to: net.TcpNetConnectOpts) => {
+    if (![443, 8443, 8444].includes(to.port)) return connect(to);
+    const socket = new net.Socket();
+    setImmediate(() => socket.destroy(new Error('Nothing answers there.')));
+    return socket;
+  }) as typeof net.connect);
   fs.writeFileSync(at('asked'), '');
   const unlessHeld = `while [ -e '${at('hold')}' ]; do sleep 0.02; done;`;
   // Stands in for the `tailscale` command.
@@ -116,14 +151,19 @@ beforeEach(() => {
     '#!/bin/sh', `case "$1 $2" in`,
     `"status --json") cat '${at('status.json')}' ;;`,
     `"serve status") printf . >> '${at('asked')}'; ${unlessHeld} cat '${at('serve.json')}' ;;`,
+    `"serve --bg") printf '%s\\n' "$*" >> '${at('ran')}'; . '${at('serve.sh')}' ;;`,
     '*) exit 2 ;;', 'esac',
   ].join('\n'), { mode: 0o700 });
+  // What it does when somebody has it lead an address somewhere. By default it does so at once.
+  fs.writeFileSync(at('ran'), '');
+  serveDoes(DOES_IT);
   tailnet();
   vi.stubEnv('COMMAND_INBOX_CONFIG', at('workspaces.json'));
   vi.stubEnv('TAILSCALE_BIN', at('tailscale'));
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await made?.app.close();
   made = null;
   vi.restoreAllMocks();
@@ -700,6 +740,20 @@ describe('The rule is asked again right before a request acts', () => {
     expect(fs.existsSync(at('uploads')) ? fs.readdirSync(at('uploads')) : []).toEqual([]);
   });
 
+  it('before Tailscale is told to lead an address here', async () => {
+    await start({ apiToken: TOKEN });
+    const lost = await phoneIn(COLLEAGUES_PHONE, {}, withToken);
+    tailnet({ serve: {} });
+    const asked = askedWhere();
+    hold();
+    const waiting = post('/api/access/address', {}, lost);
+    await vi.waitFor(() => expect(askedWhere()).toBe(asked + 1));
+    await signOut(withToken);
+    letGo();
+    isRefused(await waiting);
+    expect(ran()).toEqual([]);
+  });
+
   it('and a request has five minutes to arrive', async () => {
     await start();
     expect(app().server.requestTimeout).toBe(5 * MINUTE);
@@ -995,6 +1049,16 @@ describe('The address a phone can open', () => {
     ['another program answers at one path of it', () => tailnet({ serve: {
       TCP: { 443: { HTTPS: true } }, Web: { [`${NAME}:443`]: { Handlers: { '/api': { Proxy: 'http://127.0.0.1:3000' } } } } } }),
       { problem: 'forward', command: 'tailscale serve --bg --https=8443 8471' }],
+    ['one path of an address leads here', () => tailnet({ serve: atPath('/inbox') }),
+      { problem: 'forward', command: 'tailscale serve --bg --https=8443 8471' }],
+    ['one path of an address open to the internet leads here', () => tailnet({ serve: { ...atPath('/inbox'), ...FUNNEL } }),
+      { problem: 'private', command: 'tailscale funnel --https=443 --set-path=/inbox off' }],
+    ['such a path is one that a terminal would cut', () => tailnet({ serve: { ...atPath("/dana's inbox"), ...FUNNEL } }),
+      { problem: 'private', command: `tailscale funnel --https=443 --set-path='/dana'\\''s inbox' off` }],
+    ['one path is open to the internet beside a private address', () => tailnet({ serve: { ...besidePrivate(atPath('/inbox')), ...FUNNEL } }),
+      { problem: 'private', command: 'tailscale funnel --https=443 --set-path=/inbox off' }],
+    ['one address is open to the internet beside a private one', () => tailnet({ serve: { ...besidePrivate(leadsTo(PORT)), ...FUNNEL } }),
+      { problem: 'private', command: 'tailscale serve --bg 8471' }],
     ['it leads here over plain http only', () => tailnet({ serve: { ...leadsTo(PORT, NAME, 80), TCP: { 80: { HTTP: true } } } }),
       { problem: 'forward', command: 'tailscale serve --bg 8471' }],
     ['it opens this copy to the internet', () => tailnet({ serve: { ...leadsTo(PORT), AllowFunnel: { [`${NAME}:443`]: true } } }),
@@ -1073,9 +1137,15 @@ describe('The address a phone can open', () => {
     expect((await app().inject({ method: 'PATCH', url: '/api/onboarding/state', headers: { ...via('100.64.0.2', next), origin: `https://${NAME}` }, payload: {} })).statusCode).toBe(403);
   });
 
-  it('never answers by itself to an address that is open to the internet', async () => {
-    tailnet({ serve: { ...leadsTo(PORT), AllowFunnel: { [`${NAME}:443`]: true } } });
+  it.each([
+    ['an address', leadsTo(PORT)], ['a path', atPath('/inbox')],
+    ['an address beside a private one', besidePrivate(leadsTo(PORT))], ['a path beside a private address', besidePrivate(atPath('/inbox'))],
+  ])('never answers by itself where %s is open to the internet', async (_what, serve) => {
+    tailnet({ serve: { ...serve, ...FUNNEL } });
     await start();
+    expect(await opens(OWNERS_PHONE)).toBe(403);
+    // Not after somebody looked for a way in for a phone either.
+    await code();
     expect(await opens(OWNERS_PHONE)).toBe(403);
   });
 
@@ -1100,5 +1170,230 @@ describe('The address a phone can open', () => {
     fs.rmSync(at('tailscale'));
     await start();
     expect((await state()).tailscaleOpens).toBe(false);
+  });
+});
+
+describe('One press has Tailscale lead an address here', () => {
+  const ALLOW = 'https://login.tailscale.com/f/serve?node=n1CNTRL';
+  const press = async (headers: Headers = HERE) => (await post('/api/access/address', {}, headers)).json() as PhoneCodeResponse;
+  const waitFor = async (what: () => Promise<boolean>) => {
+    for (let i = 0; i < 200; i += 1) {
+      if (await what()) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error('It never came.');
+  };
+
+  it('runs the command it shows and gives the code', async () => {
+    tailnet({ serve: {} });
+    await start();
+    const { command } = (await code()).missing!;
+    expect((await press()).code?.address).toBe(`https://${NAME}`);
+    expect(ran().map((args) => `tailscale ${args}`)).toEqual([command]);
+    // The phone gets in there with nothing to set and no restart.
+    expect(await opens(OWNERS_PHONE)).toBe(200);
+    expect(await opens(COLLEAGUES_PHONE)).toBe(401);
+    expect((await press()).code?.address).toBe(`https://${NAME}`);
+    expect(ran()).toHaveLength(1);
+  });
+
+  it('is for somebody who is let in, on a page of ours', async () => {
+    tailnet({ serve: {} });
+    await start({ apiToken: TOKEN });
+    expect((await post('/api/access/address', {}, HERE)).statusCode).toBe(401);
+    expect((await post('/api/access/address', {}, { ...withToken, origin: 'https://evil.example' })).statusCode).toBe(403);
+    expect(ran()).toEqual([]);
+  });
+
+  /** The program that the command starts, when the command is only a script around it. */
+  const program = async () => {
+    for (;;) {
+      const pid = fs.existsSync(at('pid')) ? Number(fs.readFileSync(at('pid'), 'utf8')) : 0;
+      if (pid) return pid;
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+  const ends = (pid: number) => waitFor(async () => { try { process.kill(pid, 0); return false; } catch { return true; } });
+  const HANGS = 'sleep 60 & echo $! > "$(dirname "$0")/pid"';
+
+  it.each<[string, () => void]>([
+    ['is open to the internet', () => tailnet({ serve: { ...leadsTo(PORT), ...FUNNEL } })],
+    ['is open to the internet at one path', () => tailnet({ serve: { ...atPath('/inbox'), ...FUNNEL } })],
+    ['is there already', () => tailnet()],
+    ['cannot work while Tailscale is signed out', () => tailnet({ state: 'NeedsLogin' })],
+    ['cannot work without Tailscale', () => fs.rmSync(at('tailscale'))],
+  ])('changes nothing where an address %s', async (_what, set) => {
+    set();
+    await start();
+    const before = await code();
+    expect({ ...(await press()), code: null }).toEqual({ ...before, code: null });
+    expect(ran()).toEqual([]);
+  });
+
+  it('changes nothing where the settings name an address without Tailscale', async () => {
+    tailnet({ serve: {} });
+    await start({ tailscaleUrl: 'https://dusk.example.test' });
+    expect((await press()).code?.address).toBe('https://dusk.example.test');
+    expect(ran()).toEqual([]);
+  });
+
+  it('takes another https port where something answers already', async () => {
+    tailnet({ serve: leadsTo(3000) });
+    await start();
+    await press();
+    expect(ran()).toEqual(['serve --bg --https=8443 8471']);
+  });
+
+  it('shows the page where https has to be allowed first, and goes on by itself after that', async () => {
+    tailnet({ serve: {} });
+    serveDoes(`printf '\\nServe is not enabled on your tailnet.\\nTo enable, visit:\\n\\n         ${ALLOW}\\n\\n'
+while [ ! -e "$(dirname "$0")/allowed" ]; do sleep 0.05; done
+echo Success.
+${DOES_IT}`);
+    await start();
+    const asks = { code: null, missing: { problem: 'forward', command: 'tailscale serve --bg 8471', allowAt: ALLOW } };
+    expect(await press()).toEqual(asks);
+    // A screen that opens meanwhile says the same, and a second press starts nothing more.
+    expect(await code()).toEqual(asks);
+    expect(await press()).toEqual(asks);
+    expect(ran()).toHaveLength(1);
+    fs.writeFileSync(at('allowed'), '');
+    await waitFor(async () => (await code()).code !== null);
+  });
+
+  it.each([['well', 0], ['with an error', 1]])('shows that page also when the command ends %s at once, and offers the press again', async (_how, exit) => {
+    tailnet({ serve: {} });
+    serveDoes(`printf '\\nTo enable, visit:\\n\\n         ${ALLOW}\\n\\n'; exit ${exit}`);
+    await start();
+    expect((await press()).missing).toMatchObject({ allowAt: ALLOW });
+    await waitFor(async () => (await code()).missing?.allowAt === undefined);
+    // That https has to be allowed is no refusal.
+    expect((await code()).missing).toEqual({ problem: 'forward', command: 'tailscale serve --bg 8471' });
+    serveDoes(DOES_IT);
+    expect((await press()).code?.address).toBe(`https://${NAME}`);
+  });
+
+  it('says in Tailscale\'s own words why it refused, and which command an administrator has to run', async () => {
+    tailnet({ serve: {} });
+    serveDoes(DENIES);
+    await start();
+    expect((await press()).missing).toEqual(DENIED);
+    serveDoes('printf "error: \\033[31mport 443 is in use\\033[0m\\n" >&2; exit 1');
+    expect((await press()).missing).toMatchObject({ command: 'tailscale serve --bg 8471', refused: 'port 443 is in use.' });
+  });
+
+  it('says so also when it refuses after somebody allowed https, until the next press', async () => {
+    tailnet({ serve: {} });
+    serveDoes(`printf '\\nServe is not enabled on your tailnet.\\nTo enable, visit:\\n\\n         ${ALLOW}\\n\\n'
+while [ ! -e "$(dirname "$0")/allowed" ]; do sleep 0.05; done
+echo Success.
+${DENIES}`);
+    await start();
+    expect((await press()).missing).toMatchObject({ allowAt: ALLOW });
+    fs.writeFileSync(at('allowed'), '');
+    await waitFor(async () => (await code()).missing?.allowAt === undefined);
+    expect((await code()).missing).toEqual(DENIED);
+    expect((await code()).missing).toEqual(DENIED);
+    serveDoes(DOES_IT);
+    expect((await press()).code?.address).toBe(`https://${NAME}`);
+  });
+
+  it('forgets why it refused once an address leads here', async () => {
+    tailnet({ serve: {} });
+    serveDoes(DENIES);
+    await start();
+    await press();
+    // Somebody ran the command as an administrator, and took the address away again another day.
+    tailnet();
+    expect((await code()).code?.address).toBe(`https://${NAME}`);
+    tailnet({ serve: {} });
+    expect((await code()).missing).toEqual({ problem: 'forward', command: 'tailscale serve --bg 8471' });
+  });
+
+  it('answers a press when the command hangs, ends all of it, and takes the next press', async () => {
+    tailnet({ serve: {} });
+    serveDoes(`${HANGS}; wait`);
+    await start();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const pressed = press();
+    const pid = await program();
+    vi.advanceTimersByTime(15_000);
+    expect((await pressed).missing).toEqual({ problem: 'forward', command: 'tailscale serve --bg 8471', refused: '' });
+    vi.useRealTimers();
+    await ends(pid);
+    serveDoes(DOES_IT);
+    expect((await press()).code?.address).toBe(`https://${NAME}`);
+  });
+
+  it('says so when the command ends well and leads nothing here', async () => {
+    tailnet({ serve: {} });
+    serveDoes('echo');
+    await start();
+    expect((await press()).missing).toEqual({ problem: 'forward', command: 'tailscale serve --bg 8471', refused: '' });
+    serveDoes(`printf '\\nServe is not enabled on your tailnet.\\nAsk your administrator.\\n\\n'`);
+    expect((await press()).missing).toMatchObject({ refused: 'Serve is not enabled on your tailnet. Ask your administrator.' });
+  });
+
+  it('knows the new address also when another screen asked while the command ran', async () => {
+    serveDoes('while [ ! -e "$(dirname "$0")/go" ]; do sleep 0.02; done; : > "$(dirname "$0")/ended"');
+    const nowhere: ServedAt = { state: 'nowhere', command: 'tailscale serve --bg 8471', args: ['serve', '--bg', '8471'], httpsPort: 443 };
+    let late = (_: ServedAt) => {};
+    const ask = vi.fn<(port: number) => Promise<ServedAt>>()
+      .mockResolvedValueOnce(nowhere)
+      .mockImplementationOnce(() => new Promise((resolve) => { late = resolve; }))
+      .mockResolvedValue({ state: 'served', addresses: [`https://${NAME}`] });
+    const address = new OwnAddress(PORT, '', [], ask);
+    const pressed = address.setUp();
+    await waitFor(async () => ask.mock.calls.length === 1);
+    const other = address.forPhone();
+    fs.writeFileSync(at('go'), '');
+    await waitFor(async () => fs.existsSync(at('ended')));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    late(nowhere);
+    expect(await other).toMatchObject({ missing: { problem: 'forward' } });
+    expect(await pressed).toEqual({ address: `https://${NAME}` });
+  });
+
+  it('ends all of a command that still waits when Dusk stops', async () => {
+    tailnet({ serve: {} });
+    serveDoes(`${HANGS}; printf '         ${ALLOW}\\n'; wait`);
+    await start();
+    expect((await press()).missing).toMatchObject({ allowAt: ALLOW });
+    const pid = await program();
+    await made!.app.close();
+    made = null;
+    await ends(pid);
+  });
+});
+
+describe('A port that something else uses', () => {
+  const ask = (used: number[]) => servedAt(PORT, process.env, async (port) => used.includes(port));
+
+  it('is left alone, also when Tailscale knows nothing of it', async () => {
+    tailnet({ serve: {} });
+    expect(await ask([])).toMatchObject({ command: 'tailscale serve --bg 8471' });
+    expect(await ask([443])).toMatchObject({ command: 'tailscale serve --bg --https=8443 8471' });
+    expect(await ask([443, 8443])).toMatchObject({ command: 'tailscale serve --bg --https=8444 8471' });
+    // Tailscale itself answers at the address for a name the computer had before.
+    tailnet({ serve: leadsTo(PORT, 'before.example.ts.net') });
+    expect(await ask([443])).toMatchObject({ command: 'tailscale serve --bg 8471' });
+    // An address that leads here is used as it is.
+    tailnet();
+    expect(await ask([443])).toMatchObject({ state: 'served' });
+  });
+
+  it('is found by asking there, and at 127.0.0.1 where Tailscale runs without a network interface', async () => {
+    const server = net.createServer().listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const { port } = server.address() as net.AddressInfo;
+    expect(await answersAt(port, ['127.0.0.1'])).toBe(true);
+    // No interface holds these, so Tailscale leads them to 127.0.0.1.
+    expect(await answersAt(port, ['192.0.2.1', '2001:db8::1'])).toBe(true);
+    const interfaces = vi.spyOn(os, 'networkInterfaces').mockReturnValue({ tailscale0: [{ address: '127.0.0.2' } as os.NetworkInterfaceInfo] });
+    expect(await answersAt(port, ['127.0.0.2'])).toBe(false);
+    interfaces.mockRestore();
+    server.close();
+    await once(server, 'close');
+    expect(await answersAt(port, ['127.0.0.1'])).toBe(false);
   });
 });

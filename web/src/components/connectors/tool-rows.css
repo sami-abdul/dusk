@@ -3,7 +3,7 @@
 .onb-svc { outline-offset: 2px; transition: border-color 220ms ease; }
 .onb-svc[data-state="connected"] { border-color: var(--ok-edge); }
 .onb-svc[data-state="found"] { border-color: color-mix(in oklab, var(--brand) 26%, var(--hairline)); }
-.onb-svc[data-state="sign_in_again"] { border-color: var(--u-high-edge); }
+.onb-svc:is([data-state="sign_in_again"], [data-state="locked"]) { border-color: var(--u-high-edge); }
 .tool-name { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 7px; min-width: 0; }
 .tool-name strong { font-size: 13px; line-height: 18px; }
 .tool-name .onb-pill { max-width: 100%; min-width: 0; font-size: 10.5px; line-height: 15px; padding: 0 7px; }
@@ -31,6 +31,13 @@
 
 .tools-lost { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 4px 0 8px; }
 .tools-lost .onb-status { flex: 1 1 220px; margin: 0; }
+
+.tools-closed { display: grid; justify-items: start; gap: 5px; margin: 6px 0 4px; padding: 11px 13px; border: 1px solid var(--u-high-edge); border-radius: 12px; background: var(--u-high-soft); font-size: 12px; line-height: 17px; color: var(--ink-secondary); }
+.tools-closed strong { font-size: 13px; line-height: 18px; color: var(--u-high-ink); }
+.tools-closed p { margin: 0; max-width: 68ch; }
+.tools-closed code { font-size: 11.5px; color: var(--ink); overflow-wrap: anywhere; }
+.tools-closed .onb-btn { margin-top: 4px; }
+.tools-closed .onb-status { margin-top: 3px; }
 
 .tool-blank { display: flex; align-items: center; gap: 9px; min-height: 52px; }
 .tool-blank .onb-skeleton:first-child { width: 32px; height: 32px; flex: none; }
@@ -64,6 +71,7 @@
 .tools-page-parts { display: grid; gap: 18px; }
 .tools-page .tool-scan { max-width: none; }
 .tools-page .onb-svc-list { margin: 0; }
+.tools-page .tools-closed { margin: 0 0 10px; }
 .tools-page-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; margin-bottom: 8px; }
 .tools-page-note { margin: 0; font-size: 11.5px; line-height: 16px; color: var(--ink-tertiary); }
 .tools-page-list > .tools-page-note { margin-top: 10px; }
@@ -101,7 +109,7 @@
 }
 /* Every button is tall enough for a thumb */
 @media (pointer: coarse) {
-  .onb-svc .onb-btn, .tool-scan .onb-btn, .tools-lost .onb-btn, .tools-old .onb-btn { min-height: 44px; padding-inline: 13px; }
+  .onb-svc .onb-btn, .tool-scan .onb-btn, .tools-lost .onb-btn, .tools-closed .onb-btn, .tools-old .onb-btn { min-height: 44px; padding-inline: 13px; }
   .tool-act .onb-link { min-height: 44px; }
   /* An iPhone zooms into a field with smaller letters */
   .onb-svc .onb-input, .tool-shows select { font-size: 16px; }
