@@ -96,6 +96,13 @@ describe('what needs a look', () => {
     expect(JSON.stringify(entries)).not.toMatch(/HTTP|40\d|50\d|ECONN|127\.0|\.key/);
   });
 
+  it('says the words a read has of its own from the first minute on, not only once it is an alert', () => {
+    const detail = 'Nobody in Plane has the name or email you set. Add your email.';
+    const plane = { id: 'connector:plane', name: 'Plane Tracker', summary: 'Plane operator could not be matched in members', detail };
+    const lines = (['degraded', 'broken'] as const).map((state) => entriesOf({ health: [check({ ...plane, state })] })[0].line);
+    expect(lines).toEqual([detail, detail]);
+  });
+
   it('says of an alert what its card in the Inbox says, and asks for no new sign-in where none was refused', () => {
     const health = [
       check({ id: 'sub-auth:gemini', category: 'host', name: 'Subscription Auth: gemini', state: 'broken' }),

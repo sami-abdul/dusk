@@ -66,7 +66,7 @@ While the list of tools is open, in setup or in Settings, its rows SHALL follow 
 - **THEN** the page asks for nothing
 
 ### Requirement: Whose Items a Plane Key Brings
-With a Plane key in the settings file, Dusk SHALL read the items of the person the settings name, by email or by name. When the settings name nobody, it SHALL ask Plane whose key it is and read that person's items. When the settings name somebody who is not in the Plane workspace, or a name that several people there have, or when they name nobody and Plane does not say whose key it is, the tool's row SHALL say so and SHALL say what to add, in which file. It SHALL NOT say then that Dusk tries again by itself.
+With a Plane key in the settings file, Dusk SHALL read the items of the person the settings name, by email or by name. When the settings name nobody, it SHALL ask Plane whose key it is and read that person's items. When the settings name somebody who is not in the Plane workspace, or a name that several people there have, or when they name nobody and Plane does not say whose key it is, the tool's row and Health SHALL say so and SHALL say what to add, in which file. They SHALL NOT say then that Dusk tries again by itself.
 
 #### Scenario: Only a key
 - **WHEN** `plane.env` holds a key and `workspaces.json` says nothing about the person
@@ -74,7 +74,7 @@ With a Plane key in the settings file, Dusk SHALL read the items of the person t
 
 #### Scenario: Nobody fits
 - **WHEN** `workspaces.json` names somebody who is not in the Plane workspace
-- **THEN** the row says that nobody in Plane has that name or email, and to put the person's Plane email as `operatorEmail` into `workspaces.json` and to start Dusk again
+- **THEN** the row and Health say that nobody in Plane has that name or email, and to put the person's Plane email as `operatorEmail` into `workspaces.json` and to start Dusk again
 
 #### Scenario: Plane is down
 - **WHEN** the settings name nobody and Plane fails when it is asked whose key it is
