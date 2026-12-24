@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { askTextHash, type DraftLaterActivity } from '@dusk/shared';
 import { newTryId } from './access-api';
 import type { api } from './api';
-import { share, sharedUnder, subscribeShared, tellReaders } from './every-window';
+import { isUnstored as isUnstoredKey, share, sharedUnder, subscribeShared, tellReaders } from './every-window';
 import type { InboxCard } from './types';
 
 /**
@@ -43,7 +43,7 @@ export interface Outgoing {
   stopped?: boolean;
   /** One of its tries may have brought it to T3. */
   mayHaveArrived?: boolean;
-  /** The person knows that, and sent it again. */
+  /** The person looked in T3 before the next try, and it was not there. That holds until a try may have brought it. */
   sentAnyway?: boolean;
   /** Why the last try did not bring it to T3. */
   reason?: string;
@@ -88,6 +88,8 @@ export const useOutgoing = (): readonly Outgoing[] => useSyncExternalStore(subsc
 
 const keep = (message: Outgoing): void => share(PREFIX + message.id, JSON.stringify(message));
 const drop = (id: string): void => share(PREFIX + id, null);
+/** Whether only this page has a message, because the browser had no room for it. */
+export const isUnstored = (id: string): boolean => isUnstoredKey(PREFIX + id);
 
 export const filesOf = (id: string): File[] => files.get(id) ?? [];
 /** Whether Edit of a message brings its files back, which a reload of the page would lose. */
@@ -136,6 +138,9 @@ export const TURN_MS = LIMIT_MS + 5_000;
 export const underWay = ({ since }: Pick<Outgoing, 'since'>, now = Date.now()): boolean =>
   since !== undefined && now - since < TURN_MS;
 
+/** A message whose try ended while nobody heard what became of it, so nobody has looked since. */
+export const unheard = (message: Outgoing): Outgoing => ({ ...message, since: undefined, mayHaveArrived: true, sentAnyway: false });
+
 /**
  * Removes a message, unless a try is under way, because that may bring it to T3. `withLater` takes along what was
  * written after it for the same ask, which would go out before it otherwise, so none of those may be under way either.
@@ -149,7 +154,7 @@ export function take(id: string, withLater = false): Outgoing[] {
   if (taken.some((one) => underWay(one))) return [];
   for (const one of taken) drop(one.id);
   // The window that made a try can be gone, and then nobody heard what became of it.
-  return taken.map((one) => (one.since === undefined ? one : { ...one, since: undefined, mayHaveArrived: true }));
+  return taken.map((one) => (one.since === undefined ? one : unheard(one)));
 }
 
 /** Undo of a removal. It goes on where it was. */

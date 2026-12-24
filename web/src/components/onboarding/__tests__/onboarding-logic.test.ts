@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BRAND, SCAN_MACHINE_STATES, type ScanMachine } from '@dusk/shared';
+import type { ScanMachine } from '@dusk/shared';
 import { LIST_NOT_READ_AGAIN } from '../../tidying/plans';
 import { clockValue } from '../clock-value';
 import {
@@ -24,7 +24,6 @@ import {
   withTimeZone,
   type FlowState,
 } from '../flow-state';
-import { idleScan, leftOutText, machineHints, machineText, waitsForThreads, type ScanState } from '../import-plan';
 import { isOnboardingState } from '../onboarding-api';
 import {
   combinePatches,
@@ -34,89 +33,38 @@ import {
   type OnboardingPreferences,
   type OnboardingStatePatch,
 } from '../onboarding-types';
+import { idleScan, waitsForPlans, type ScanState } from '../plan-scan';
 import { initialMode, previewRequested, withoutPreviewParam } from '../useOnboardingController';
 import { candidates, claudePick, codexPick, scanResult, stateDto } from './fixtures';
 
-describe('the machines of a scan', () => {
-  const machine = (name: string, state: ScanMachine['state'], threads = 0): ScanMachine => ({ id: `env-${name}`, name, thisDevice: false, threads, state });
+describe('the read of T3 that the plans come from', () => {
+  const machine = (state: ScanMachine['state'], thisDevice = false): ScanMachine =>
+    ({ id: `env-${state}`, name: thisDevice ? 'Laptop' : 'Studio', thisDevice, threads: 0, state });
 
-  it('says how many threads came from a machine, or why there are none', () => {
-    expect(SCAN_MACHINE_STATES.map((state) => machineText(machine('Studio', state)))).toEqual([
-      'No threads to import', 'Still sending its threads', 'Offline', 'Needs connecting again', 'Turned off',
-    ]);
-    expect(SCAN_MACHINE_STATES.map((state) => machineText(machine('Studio', state, 12)))).toEqual([
-      '12 threads', '12 threads so far', '12 threads, offline now', '12 threads, needs connecting again', '12 threads, turned off now',
-    ]);
-    expect(machineText(machine('Studio', 'read', 1))).toBe('1 thread');
-    // Nobody looks any more, so nothing says that the threads are coming in.
-    expect(SCAN_MACHINE_STATES.map((state) => machineText(machine('Studio', state), true))).toEqual([
-      'No threads to import', 'Threads not here yet', 'Offline', 'Needs connecting again', 'Turned off',
-    ]);
-    expect(machineText(machine('Studio', 'sending', 12), true)).toBe('12 threads, not all here yet');
+  it('is made again only while this computer\'s own T3 may still name its plans', () => {
+    const scan = (machines: ScanMachine[], more: Partial<ScanState> = {}): ScanState => ({ status: 'ready', result: scanResult({ machines }), ...more });
+    // T3 tries again and again to reach a computer that is offline, so that one may answer too.
+    for (const state of ['sending', 'offline'] as const) expect(waitsForPlans(scan([machine(state, true)])), state).toBe(true);
+    for (const state of ['read', 'signed_out', 'off'] as const) expect(waitsForPlans(scan([machine(state, true)])), state).toBe(false);
+    // The plans are this computer's, so no other machine is waited for.
+    expect(waitsForPlans(scan([machine('read', true), machine('sending')]))).toBe(false);
+    expect(waitsForPlans(scan([machine('sending', true)], { waited: true }))).toBe(false);
+    for (const status of ['idle', 'loading', 'error'] as const) expect(waitsForPlans(scan([machine('sending', true)], { status })), status).toBe(false);
+    expect(waitsForPlans(idleScan)).toBe(false);
   });
 
-  it('waits only for threads that are on their way, and on the tidying step only for this computer\'s own', () => {
-    const scan = (machines: ScanMachine[], more: Partial<ScanState> = {}, connecting?: true): ScanState =>
-      ({ status: 'ready', result: scanResult({ machines, ...(connecting ? { connecting } : {}) }), error: null, ...more });
-    const laptop = { ...machine('Laptop', 'read', 3), thisDevice: true };
-    const sending = [laptop, machine('Studio', 'sending')];
-    expect(waitsForThreads(scan(sending))).toBe(true);
-    expect(waitsForThreads(scan(sending), true)).toBe(false);
-    expect(waitsForThreads(scan([{ ...laptop, state: 'sending' }, machine('Studio', 'read', 2)]), true)).toBe(true);
-    // No thread at all is here yet: both screens wait, whichever machine it is.
-    expect(waitsForThreads(scan([machine('Studio', 'offline')], {}, true), true)).toBe(true);
-    // T3 connects to a machine that is offline again by itself.
-    expect(waitsForThreads(scan([laptop, machine('Studio', 'offline')]))).toBe(true);
-    for (const state of ['read', 'signed_out', 'off'] as const) expect(waitsForThreads(scan([laptop, machine('Studio', state)])), state).toBe(false);
-    expect(waitsForThreads(scan(sending, { waited: true }))).toBe(false);
-    for (const status of ['idle', 'loading', 'error'] as const) expect(waitsForThreads(scan(sending, { status })), status).toBe(false);
-  });
-
-  it('keeps the threads on the screen when a read of its own fails, and says so when the person asked for it', () => {
-    const shown = { ...initialFlowState(defaultOnboardingPreferences(), WORK_STEP), scan: { status: 'ready', result: scanResult({ machines: [machine('Laptop', 'read', 3), machine('Studio', 'sending')] }), error: null } as ScanState };
-    const quiet = flowReducer(shown, { type: 'scan-failed', error: 'down', quiet: true });
+  it('leaves the plans on the screen when a read of its own fails, and says so when the person asked for it', () => {
+    const shown = { ...initialFlowState(defaultOnboardingPreferences(), TIDYING_STEP), scan: { status: 'ready', result: scanResult({ machines: [machine('sending', true)] }) } as ScanState };
+    const quiet = flowReducer(shown, { type: 'scan-failed', quiet: true });
     expect(quiet.scan).toEqual(shown.scan);
     // A new object, which is what the next read follows.
     expect(quiet.scan).not.toBe(shown.scan);
-    expect(flowReducer(shown, { type: 'scan-failed', error: 'down' }).scan).toMatchObject({ status: 'error', error: 'down', stale: true });
-    // The wait for the first thread goes on too. Only its end is an error.
-    const none = { ...shown, scan: { ...shown.scan, result: scanResult({ connecting: true }) } };
-    expect(flowReducer(none, { type: 'scan-failed', error: 'down', quiet: true }).scan).toEqual(none.scan);
-    // Scanning again starts over.
+    expect(flowReducer(shown, { type: 'scan-failed' }).scan).toEqual({ status: 'error', result: shown.scan.result, stale: true });
+    // The end of the wait stays until the next read, whoever makes it.
     const waited = flowReducer(shown, { type: 'scan-waited' });
     expect(waited.scan).toEqual({ ...shown.scan, waited: true });
     expect(flowReducer(waited, { type: 'scan-start' }).scan.waited).toBeUndefined();
-  });
-
-  it('says which threads are not in the number, and why, as far as there are any', () => {
-    const none = { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 };
-    expect(leftOutText(none)).toBeNull();
-    expect(leftOutText({ ...none, subagents: 31, total: 31 })).toBe('Left out: 31 that agents started.');
-    expect(leftOutText({ subagents: 0, settled: 5, archived: 2, filtered: 1, total: 8 })).toBe(`Left out: 5 settled, 2 archived, 1 that ${BRAND.name} skips.`);
-  });
-
-  it('says what brings in the threads of the machines that are away, once for each reason', () => {
-    expect(machineHints([machine('Laptop', 'read', 3), machine('Studio', 'sending'), machine('Attic', 'read')])).toEqual([]);
-    // Their threads are here already.
-    expect(machineHints([machine('Studio', 'offline', 2), machine('Attic', 'signed_out', 1)])).toEqual([]);
-    expect(machineHints([machine('Studio', 'off'), machine('Attic', 'signed_out'), machine('Kitchen', 'offline')])).toEqual([
-      'The threads of Kitchen come in once it is back online.',
-      'Connect Attic again in Settings, Connections, to bring in its threads.',
-      'Turn on Studio in Settings, Connections, to bring in its threads.',
-    ]);
-    expect(machineHints(['Studio', 'Attic', 'Kitchen'].map((name) => machine(name, 'offline')))).toEqual([
-      'The threads of Studio, Attic and Kitchen come in once they are back online.',
-    ]);
-    // A machine that sent a part is named only once nobody waits for the rest.
-    expect(machineHints([machine('Studio', 'sending', 2)])).toEqual([]);
-    expect(machineHints([machine('Studio', 'sending', 2)], true)).toEqual(['You can go on. The threads of Studio come in by themselves.']);
-    expect(machineHints([machine('Laptop', 'read', 3), machine('Studio', 'sending'), machine('Kitchen', 'offline')], true)).toEqual([
-      'You can go on. The threads of Studio come in by themselves.',
-      'The threads of Kitchen come in once it is back online.',
-    ]);
-    expect(machineHints(['Studio', 'Attic'].map((name) => machine(name, 'off')))).toEqual([
-      'Turn on Studio and Attic in Settings, Connections, to bring in their threads.',
-    ]);
+    expect(flowReducer(waited, { type: 'scan-failed', quiet: true }).scan.waited).toBeUndefined();
   });
 });
 
@@ -164,13 +112,10 @@ describe('flow state', () => {
     state = flowReducer(state, { type: 'scan-start' });
     expect(state.scan.status).toBe('loading');
     state = flowReducer(state, { type: 'scan-done', result: scanResult() });
-    expect(state.scan).toMatchObject({ status: 'ready', error: null });
-    // Only the threads never came: what was read stands.
-    expect(flowReducer(state, { type: 'scan-failed', error: 'late', threadsOnly: true }).scan)
-      .toEqual({ status: 'error', result: scanResult(), error: 'late', waited: true });
+    expect(state.scan).toEqual({ status: 'ready', result: scanResult() });
     // A read that failed leaves what the one before it found, marked as that, until the next one.
-    state = flowReducer(state, { type: 'scan-failed', error: 'down' });
-    expect(state.scan).toEqual({ status: 'error', result: scanResult(), error: 'down', stale: true });
+    state = flowReducer(state, { type: 'scan-failed' });
+    expect(state.scan).toEqual({ status: 'error', result: scanResult(), stale: true });
     expect(flowReducer(state, { type: 'scan-start' }).scan.stale).toBeUndefined();
     expect(flowReducer(state, { type: 'scan-done', result: scanResult() }).scan.stale).toBeUndefined();
   });
@@ -208,9 +153,9 @@ describe('flow state', () => {
 /** Choices that agree to a plan, as pressing the tidying step's button records them. */
 const agreeing = (plan: MaintenanceModelConfig, profile = 'env-A'): OnboardingPreferences =>
   ({ ...defaultOnboardingPreferences(), maintenanceModel: plan, maintenanceConsent: { plan, profile, sorting: true } });
-const ready = (patch: Parameters<typeof scanResult>[0] = {}): ScanState => ({ status: 'ready', result: scanResult(patch), error: null });
+const ready = (patch: Parameters<typeof scanResult>[0] = {}): ScanState => ({ status: 'ready', result: scanResult(patch) });
 const noPlans = (notes: string[] = []) => ready({ maintenance: { candidates: [], inUse: null, profile: 'env-A', notes } });
-const failed: ScanState = { status: 'error', result: null, error: 'down' };
+const failed: ScanState = { status: 'error', result: null, stale: true };
 
 describe('the tidying step', () => {
   it('sits right after T3, in front of the tools and the work', () => {
@@ -221,17 +166,15 @@ describe('the tidying step', () => {
     expect(tidyingOffer(idleScan)).toEqual({ kind: 'reading' });
     expect(tidyingOffer({ ...idleScan, status: 'loading' })).toEqual({ kind: 'reading' });
     // A new read hides the old list, so nobody picks from a list about to change.
-    expect(tidyingOffer({ status: 'loading', result: scanResult(), error: null })).toEqual({ kind: 'reading' });
+    expect(tidyingOffer({ status: 'loading', result: scanResult() })).toEqual({ kind: 'reading' });
     expect(tidyingOffer(ready())).toEqual({ kind: 'plans', plans: scanResult().maintenance });
     expect(tidyingOffer(noPlans())).toEqual({ kind: 'none', leftOut: [] });
     expect(tidyingOffer(noPlans(['T3 did not send its list of plans.']))).toEqual({ kind: 'unread', why: 'T3 did not send its list of plans.', leftOut: [] });
     expect(tidyingOffer(failed)).toEqual({ kind: 'unread', why: null, leftOut: [] });
-    // Setup gave up waiting for a machine's threads. The plans it read stand.
-    expect(tidyingOffer({ status: 'error', result: scanResult(), error: 'late' })).toMatchObject({ kind: 'plans', plans: { notes: [] } });
   });
 
   it('keeps the plans read before when a later read fails, says so, and never says then that there are none', () => {
-    const after = (scan: ScanState): ScanState => ({ ...scan, status: 'error', error: 'down', stale: true });
+    const after = (scan: ScanState): ScanState => ({ ...scan, status: 'error', stale: true });
     const { maintenance } = scanResult();
     expect(tidyingOffer(after(ready()))).toEqual({ kind: 'plans', plans: { ...maintenance, notes: [LIST_NOT_READ_AGAIN] } });
     // One reason to doubt the list is enough.

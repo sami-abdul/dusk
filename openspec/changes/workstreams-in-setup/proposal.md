@@ -9,7 +9,7 @@ A plan the person already has can sort that work and give it names a person woul
 - Setup asks for the plan right after T3 is connected, and shows the work last, before the alerts: sample, T3, plan, tools, work, alerts. The plan can sort while the person connects their tools, and the projects of those tools are known by then.
 - Each screen keeps the number it is saved under, whatever its place. A setup that somebody left half done, or a window that the build before left open, comes back on a screen that makes sense, and never past the plan without an answer to it.
 - The screen of threads becomes the Workstreams step: the areas of the person's work, each with its workstreams and how many threads, pull requests and tasks they have. No row is a machine, a repository's address or "No project".
-- The person can rename, merge, move and hide right there.
+- The person can rename, merge and move right there, dismiss a workstream that is out of date, a duplicate or wrong, and write what one is about.
 - Without a plan the step says that Dusk can only sort by T3 project, and has a button that goes back to the plan.
 - The plan step says what sorting sends: names, titles, numbers and the person's own context, never a message. An agreement from before says nothing about that, so it does not count for it.
 

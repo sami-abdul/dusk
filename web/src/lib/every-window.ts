@@ -15,6 +15,7 @@ export function tellReaders(key: string | null): void {
 
 /** Whether a reload of the page would lose some of it. */
 export const holdsUnstored = (): boolean => unstored.size > 0;
+export const isUnstored = (key: string): boolean => unstored.has(key);
 
 const onStorage = ({ key }: StorageEvent) => tellReaders(key);
 /** Closing the page would lose what is only in it, so the browser asks first. */

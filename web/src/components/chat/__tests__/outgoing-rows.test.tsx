@@ -28,9 +28,24 @@ type Page = Awaited<ReturnType<typeof open>>;
 const rows = (page: Page) => page.markup().split(/<div[^>]*data-chat-row/).slice(1).map((row) =>
   `<div ${row}`.replace(/<[^>]*>/g, '|').split('|').map((word) => word.trim()).filter((word) => word && !/^\d+:\d\d/.test(word)));
 
+const kept = new Map<string, string>();
+/** Whether the browser has no room for another message. */
+let full = false;
+const localStorage = {
+  get length() { return kept.size; },
+  key: (i: number) => [...kept.keys()][i] ?? null,
+  getItem: (key: string) => kept.get(key) ?? null,
+  setItem(key: string, text: string) {
+    if (full) throw new DOMException('', 'QuotaExceededError');
+    kept.set(key, text);
+  },
+  removeItem: (key: string) => void kept.delete(key),
+};
+
 beforeEach(() => {
+  full = false;
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  stubWindow({ location: { hostname: 'dusk.example', search: '', href: 'http://dusk.example/' } });
+  stubWindow({ localStorage, location: { hostname: 'dusk.example', search: '', href: 'http://dusk.example/' } });
   vi.stubGlobal('navigator', { onLine: true });
 });
 afterEach(async () => {
@@ -180,6 +195,16 @@ describe('the messages under a conversation', () => {
     expect([said, description]).toEqual(['Message removed', 'It may already have reached the agent.']);
     await call(() => (action as unknown as { onAction: () => void }).onAction());
     expect(outgoing()).toEqual([message]);
+  });
+
+  it('say to keep the page open while the browser has no room for them', async () => {
+    const page = await open();
+    full = true;
+    await call(() => { write('Red'); write('And bold'); });
+    expect(rows(page).map((row) => row[2])).toEqual(['Keep this page open until it is sent.', 'It goes out after the one above. Keep this page open until it is sent.']);
+    full = false;
+    await later(outgoing()[0].id, { tries: 1, reason: 'T3 did not answer.' });
+    expect(rows(page)[0]).toEqual(['Red', 'Waiting', 'T3 did not answer. It goes out by itself.', 'Edit', 'Remove']);
   });
 
   it('keep their buttons in place while they are tried again', async () => {
