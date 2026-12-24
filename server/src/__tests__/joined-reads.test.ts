@@ -157,15 +157,15 @@ describe('a pass over a large inbox', () => {
     expect(alone).toEqual(together);
   });
 
-  it('shows an open thread the same in two starts as in four', async () => {
+  it('shows an open thread the same in one start as in four', async () => {
     const { id } = inbox.threads.find(({ state }) => state === 'running')!;
     const config = server();
     const together = await getThreadTimelineMessagesWithMeta(config, id);
-    expect(starts).toHaveLength(2);
+    expect(starts).toHaveLength(1);
     expect(together?.messages.length).toBeGreaterThan(3);
     failing = 'UNION ALL\nSELECT 1 AS read';
     expect(await getThreadTimelineMessagesWithMeta({ ...config }, id)).toEqual(together);
-    expect(starts).toHaveLength(2 + 5);
+    expect(starts).toHaveLength(1 + 1 + 4);
   });
 
   it('says of each read whether it worked when one of them fails', async () => {

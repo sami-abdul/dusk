@@ -3748,52 +3748,39 @@ async function readTimelineBatch(
   const beforeClause = !time ? '' : beforeId
     ? `AND (created_at < '${time}' OR (created_at = '${time}' AND message_id < '${beforeId.replaceAll("'", "''")}'))`
     : `AND created_at < '${time}'`;
-  const res = await runT3Sql<RawTimelineMsgRow>(
-    config,
-    `SELECT
-      message_id,
-      thread_id,
-      json_extract(payload_json, '$.runId') AS run_id,
-      role,
-      json_extract(payload_json, '$.createdBy') AS created_by,
-      created_at,
-      json_extract(payload_json, '$.startedAt') AS msg_started_at,
-      json_extract(payload_json, '$.queuePosition') AS msg_queue_position,
-      json_extract(payload_json, '$.inputIntent') AS msg_input_intent,
-      COALESCE(json_extract(payload_json, '$.streaming'), 0) AS is_streaming,
-      CASE
-        WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 24000 THEN 1
-        ELSE 0
-      END AS is_truncated,
-      CASE
-        WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 24000
-        THEN substr(json_extract(payload_json, '$.text'), 1, 10000) || char(10) || '...[truncated]...' || char(10) || substr(json_extract(payload_json, '$.text'), -13500)
-        ELSE COALESCE(json_extract(payload_json, '$.text'), '')
-      END AS text
-    FROM orchestration_v2_projection_messages
-    WHERE thread_id = '${escaped}'
-      AND COALESCE(TRIM(json_extract(payload_json, '$.text')), '') != ''
-      ${beforeClause}
-    ORDER BY created_at DESC, message_id DESC
-    LIMIT ${fetchLimit}`,
-    fetchLimit, TIMELINE_COLUMNS
-  );
-  if (res.error) return null;
-
-  const msgIds = Array.from(
-    new Set(res.rows.map((m) => m.message_id).filter((id): id is string => typeof id === 'string' && id.length > 0))
-  );
-  const runIds = Array.from(
-    new Set(res.rows.map((m) => m.run_id).filter((id): id is string => typeof id === 'string' && id.length > 0))
-  );
-  const quotedMsgIds = msgIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
-  const quotedRunIds = runIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
-
-  const runPredicates = ['completed_at IS NULL'];
-  if (quotedRunIds) runPredicates.push(`run_id IN (${quotedRunIds})`);
-  if (quotedMsgIds) runPredicates.push(`json_extract(payload_json, '$.userMessageId') IN (${quotedMsgIds})`);
-
-  const [runsRes, turnItemsRes, presenceRes] = await Promise.all([
+  const rows = `FROM orchestration_v2_projection_messages
+      WHERE thread_id = '${escaped}'
+        AND COALESCE(TRIM(json_extract(payload_json, '$.text')), '') != ''
+        ${beforeClause}
+      ORDER BY created_at DESC, message_id DESC
+      LIMIT ${fetchLimit}`;
+  // The runs and steps are looked up by the same rows, so all of it goes to the reader in one start.
+  const [res, runsRes, turnItemsRes, presenceRes] = await Promise.all([
+    runT3Sql<RawTimelineMsgRow>(
+      config,
+      `SELECT
+        message_id,
+        thread_id,
+        json_extract(payload_json, '$.runId') AS run_id,
+        role,
+        json_extract(payload_json, '$.createdBy') AS created_by,
+        created_at,
+        json_extract(payload_json, '$.startedAt') AS msg_started_at,
+        json_extract(payload_json, '$.queuePosition') AS msg_queue_position,
+        json_extract(payload_json, '$.inputIntent') AS msg_input_intent,
+        COALESCE(json_extract(payload_json, '$.streaming'), 0) AS is_streaming,
+        CASE
+          WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 24000 THEN 1
+          ELSE 0
+        END AS is_truncated,
+        CASE
+          WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 24000
+          THEN substr(json_extract(payload_json, '$.text'), 1, 10000) || char(10) || '...[truncated]...' || char(10) || substr(json_extract(payload_json, '$.text'), -13500)
+          ELSE COALESCE(json_extract(payload_json, '$.text'), '')
+        END AS text
+      ${rows}`,
+      fetchLimit, TIMELINE_COLUMNS
+    ),
     runT3Sql<RawRunMetaRow>(
       config,
       `SELECT
@@ -3811,40 +3798,38 @@ async function readTimelineBatch(
         json_extract(payload_json, '$.queueHeld') AS queue_held
       FROM orchestration_v2_projection_runs
       WHERE thread_id = '${escaped}'
-        AND (${runPredicates.join(' OR ')})
+        AND (completed_at IS NULL
+          OR run_id IN (SELECT json_extract(payload_json, '$.runId') ${rows})
+          OR json_extract(payload_json, '$.userMessageId') IN (SELECT message_id ${rows}))
       ORDER BY requested_at DESC
       LIMIT 120`,
       120, RUN_COLUMNS
     ),
-    quotedMsgIds
-      ? runT3Sql<RawTurnItemMetaRow>(
-          config,
-          `SELECT
-            turn_item_id,
-            thread_id,
-            type,
-            status,
-            updated_at,
-            json_extract(payload_json, '$.runId') AS run_id,
-            json_extract(payload_json, '$.turnId') AS turn_id,
-            json_extract(payload_json, '$.messageId') AS message_id,
-            json_extract(payload_json, '$.inputIntent') AS input_intent,
-            json_extract(payload_json, '$.startedAt') AS started_at,
-            json_extract(payload_json, '$.completedAt') AS completed_at,
-            json_extract(payload_json, '$.queuePosition') AS queue_position,
-            json_extract(payload_json, '$.promotedToSteer') AS promoted_to_steer,
-            json_extract(payload_json, '$.promotedToSteering') AS promoted_to_steering
-          FROM orchestration_v2_projection_turn_items
-          WHERE thread_id = '${escaped}'
-            AND type IN ('user_message', 'assistant_message')
-            AND (
-              json_extract(payload_json, '$.messageId') IN (${quotedMsgIds})
-              OR turn_item_id IN (${quotedMsgIds})
-            )
-          LIMIT 120`,
-          120, STEP_COLUMNS
-        )
-      : Promise.resolve({ rows: [] as RawTurnItemMetaRow[], error: null }),
+    runT3Sql<RawTurnItemMetaRow>(
+      config,
+      `SELECT
+        turn_item_id,
+        thread_id,
+        type,
+        status,
+        updated_at,
+        json_extract(payload_json, '$.runId') AS run_id,
+        json_extract(payload_json, '$.turnId') AS turn_id,
+        json_extract(payload_json, '$.messageId') AS message_id,
+        json_extract(payload_json, '$.inputIntent') AS input_intent,
+        json_extract(payload_json, '$.startedAt') AS started_at,
+        json_extract(payload_json, '$.completedAt') AS completed_at,
+        json_extract(payload_json, '$.queuePosition') AS queue_position,
+        json_extract(payload_json, '$.promotedToSteer') AS promoted_to_steer,
+        json_extract(payload_json, '$.promotedToSteering') AS promoted_to_steering
+      FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = '${escaped}'
+        AND type IN ('user_message', 'assistant_message')
+        AND (json_extract(payload_json, '$.messageId') IN (SELECT message_id ${rows})
+          OR turn_item_id IN (SELECT message_id ${rows}))
+      LIMIT 120`,
+      120, STEP_COLUMNS
+    ),
     runT3Sql<{ present?: number }>(
       config,
       `SELECT 1 AS present
@@ -3855,6 +3840,7 @@ async function readTimelineBatch(
       1, ['present']
     ),
   ]);
+  if (res.error) return null;
 
   const runsByRunId = new Map<string, RawRunMetaRow>();
   const runsByUserMsgId = new Map<string, RawRunMetaRow[]>();
