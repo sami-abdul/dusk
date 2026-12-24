@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { commandPath } from '../adapters/files.js';
 import type { LinkedGitHub } from '../linked-accounts/types.js';
 import type { ReviewPill, TrackerPullRequest } from '../types.js';
-import { mapLimited, streamFor, TrackerReadError, type SourceWorkstream, type TrackerConfig, type TrackerWorkspace } from './sources.js';
+import { mapLimited, streamFor, TrackerReadError, wait, type SourceWorkstream, type TrackerConfig, type TrackerWorkspace } from './sources.js';
 
 interface Reviewer { login?: string; name?: string | null; teamName?: string; slug?: string }
 interface Review { author?: Reviewer | null; state: string }
@@ -74,6 +74,7 @@ export function describePr(pr: GitHubPr, config: ReviewConfig): TrackerPullReque
   const passing = checks.every(c => ['SUCCESS', 'SKIPPED', 'NEUTRAL'].includes(c));
 
   if (pr.isDraft) {
+    if (pr.waitsFor === 'review') add('review_by_you', 'Review by you');
     pills.push({ kind: 'draft', label: 'PR draft' });
   } else {
     // An explicit re-request is current even if that reviewer approved an earlier revision.
@@ -91,7 +92,9 @@ export function describePr(pr: GitHubPr, config: ReviewConfig): TrackerPullReque
       return Boolean(label && (names.has(normalize(label)) || GENERIC_OPERATOR.test(label)));
     };
     if (pr.waitsFor === 'review' || requested.some(isMe)) add('review_by_you', 'Review by you');
-    const others = requested.filter(r => !isMe(r)).map(r => r.name?.trim() || r.teamName || r.login || r.slug);
+    // A team that the account asks about has no name, and is most likely the person's own.
+    const others = requested.filter(r => !isMe(r) && !(pr.waitsFor === 'review' && r.teamName))
+      .map(r => r.name?.trim() || r.teamName || r.login || r.slug);
     if (others.length) add('blocked_on_reviewer', 'Code review blocked on ' + [...new Set(others)].join(', '));
     if (!requested.length && decision === 'REVIEW_REQUIRED') add('review_required', 'Review required');
     if (changes) add('changes_requested', 'Changes requested');
@@ -99,7 +102,7 @@ export function describePr(pr: GitHubPr, config: ReviewConfig): TrackerPullReque
     if (pr.mergeStateStatus === 'DIRTY') add('conflicts', 'Merge conflict');
     if (!pills.length && decision !== 'REVIEW_REQUIRED' && pr.mergeStateStatus === 'CLEAN' && passing) {
       add('ready_to_merge', 'Ready to merge');
-    } else if (approved && !requested.length) {
+    } else if (approved && (!requested.length || (pr.waitsFor === 'step' && decision === 'APPROVED'))) {
       add('approved', 'Approved');
     }
     if (!pills.length) pills.push({ kind: 'open', label: 'PR open' });
@@ -114,15 +117,14 @@ const gh: Gh = async args => (await execute('gh', args, {
   timeout: 30_000, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, PATH: commandPath(), GH_PROMPT_DISABLED: '1' },
 })).stdout;
 
-const pullFields = `
+const pullFields = (team: string) => `
   fragment pull on PullRequest {
     title url number headRefName body isDraft reviewDecision mergeStateStatus
     reviewRequests(first: 100) {
       nodes {
         requestedReviewer {
+          ${team}
           ... on User { login name }
-          ... on Team { teamName: name slug }
-          ... on EnterpriseTeam { teamName: name slug }
           ... on Mannequin { login name }
           ... on Bot { login }
         }
@@ -140,30 +142,35 @@ const pullRequestsQuery = `
         nodes { ...pull }
       }
     }
-  }` + pullFields;
+  }` + pullFields('... on Team { teamName: name slug } ... on EnterpriseTeam { teamName: name slug }');
 /** The 50 that changed last. */
 const searchFor = (who: string) =>
-  `search(type: ISSUE, first: 50, query: "is:pr is:open archived:false ${who}:@me sort:updated-desc") {
+  `search(type: ISSUE, first: 50, query: "is:pr is:open archived:false ${who} sort:updated-desc") {
       nodes { ... on PullRequest { repository { nameWithOwner } ...pull } }
     }`;
+/**
+ * The name of a team takes the right to read organizations, and GitHub answers nothing at all to an account
+ * without it, so only the kind of reviewer is asked for. One's own that asks one's team is not to review.
+ */
 const waitingQuery = `
   query {
     viewer { login }
-    asked: ${searchFor('review-requested')}
-    own: ${searchFor('author')}
-  }` + pullFields;
+    asked: ${searchFor('-author:@me review-requested:@me')}
+    own: ${searchFor('author:@me')}
+  }` + pullFields('__typename');
 
+/** GitHub leaves a gap for each entry that the account may not see. */
 interface PrNode extends Omit<GitHubPr, 'repository' | 'reviewRequests' | 'reviews'> {
-  reviewRequests: { nodes: { requestedReviewer: Reviewer | null }[] } | null;
-  reviews: { nodes: Review[] } | null;
-  commits: { nodes: { commit: { statusCheckRollup?: Check | null } }[] };
+  reviewRequests: { nodes: ({ requestedReviewer: Reviewer & { __typename?: string } | null } | null)[] } | null;
+  reviews: { nodes: (Review | null)[] } | null;
+  commits: { nodes: ({ commit: { statusCheckRollup?: Check | null } } | null)[] } | null;
 }
 
 const fromNode = ({ reviewRequests, reviews, commits, ...pr }: PrNode, repository: string, viewerLogin?: string): GitHubPr => ({
   ...pr, repository, viewerLogin,
-  reviewRequests: reviewRequests?.nodes.flatMap(n => n.requestedReviewer ?? []),
-  reviews: reviews?.nodes,
-  statusCheckRollup: commits.nodes.flatMap(n => n.commit.statusCheckRollup ?? []),
+  reviewRequests: reviewRequests?.nodes.flatMap(n => n?.requestedReviewer?.__typename?.endsWith('Team') ? { teamName: 'a team' } : n?.requestedReviewer ?? []),
+  reviews: reviews?.nodes.flatMap(n => n ?? []),
+  statusCheckRollup: commits?.nodes.flatMap(n => n?.commit.statusCheckRollup ?? []),
 });
 
 interface PrPage {
@@ -205,21 +212,33 @@ interface WaitingAnswer {
 }
 /** What makes a pull request of the person's own their turn. One that only waits for someone else has none of these. */
 const YOUR_TURN: ReviewPill['kind'][] = ['changes_requested', 'checks_failing', 'conflicts', 'approved', 'ready_to_merge'];
+/** GitHub works out whether a pull request can be merged once it is asked. This is the time it gets for that. */
+export const MERGE_STATE_MS = 3_000;
+const undecided = (pr: GitHubPr) => pr.waitsFor === 'step' && !pr.isDraft && pr.mergeStateStatus === 'UNKNOWN';
 
-/** The open pull requests that wait on the person whose GitHub account is connected. */
-export async function readWaiting(ask: LinkedGitHub['ask'], config: ReviewConfig): Promise<GitHubPr[]> {
-  const answer = await ask(waitingQuery);
-  // The account is the GitHub CLI's, and this computer has none any more.
-  if (!answer) return [];
-  const { viewer, asked, own } = (answer.body as WaitingAnswer | null)?.data ?? {};
-  if (!asked?.nodes || !own?.nodes) throw new TrackerReadError('GitHub could not be read', 'github_unread', answer.status);
-  // GitHub leaves a gap for each pull request that the account may not see, and sends the others.
-  const pulls = (nodes: (FoundNode | null)[], waitsFor: GitHubPr['waitsFor']): GitHubPr[] =>
-    nodes.flatMap(node => node?.repository ? { ...fromNode(node, node.repository.nameWithOwner, viewer?.login), waitsFor } : []);
-  return [
-    ...pulls(asked.nodes, 'review'),
-    ...pulls(own.nodes, 'step').filter(pr => describePr(pr, config).pills.some(({ kind }) => YOUR_TURN.includes(kind))),
-  ];
+/** The open pull requests that wait on the person whose GitHub account is connected. `previous` is the last such read. */
+export async function readWaiting(ask: LinkedGitHub['ask'], config: ReviewConfig, previous: GitHubPr[] = []): Promise<GitHubPr[]> {
+  async function read(): Promise<GitHubPr[]> {
+    const answer = await ask(waitingQuery);
+    // The account is the GitHub CLI's, and this computer has none any more.
+    if (!answer) return [];
+    const { viewer, asked, own } = (answer.body as WaitingAnswer | null)?.data ?? {};
+    if (!asked?.nodes || !own?.nodes) {
+      throw new TrackerReadError('GitHub could not be read', 'github_unread', answer.status, answer.retryAfterMs);
+    }
+    const pulls = (nodes: (FoundNode | null)[], waitsFor: GitHubPr['waitsFor']): GitHubPr[] =>
+      nodes.flatMap(node => node?.repository ? { ...fromNode(node, node.repository.nameWithOwner, viewer?.login), waitsFor } : []);
+    return [...pulls(asked.nodes, 'review'), ...pulls(own.nodes, 'step')];
+  }
+  let prs = await read();
+  if (prs.some(undecided)) {
+    await wait(MERGE_STATE_MS);
+    prs = await read().catch(() => prs);
+  }
+  // One that GitHub is still undecided about stays as it was, so it does not leave the list and come back.
+  const before = new Map(previous.map(pr => [pr.url, pr.mergeStateStatus]));
+  return prs.map(pr => undecided(pr) ? { ...pr, mergeStateStatus: before.get(pr.url) } : pr)
+    .filter(pr => pr.waitsFor === 'review' || describePr(pr, config).pills.some(({ kind }) => YOUR_TURN.includes(kind)));
 }
 
 const repoName = /^[\w.-]+\/[\w.-]+$/;

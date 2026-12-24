@@ -108,9 +108,12 @@ export function createLinkedAccountsProvider(
           ? {
               generation: github.generation,
               route: runtime.connectorStore.getWorkspaceRoute('github'),
-              ask: (query) => github.via === 'gh_cli'
-                ? ghApi('graphql', undefined, query)
-                : http({ url: 'https://api.github.com/graphql', method: 'POST', headers: githubHeaders(github), body: JSON.stringify({ query }) }),
+              async ask(query) {
+                if (runtime.connectorStore.getGeneration('github') !== github.generation) throw new Error('GitHub was disconnected');
+                return github.via === 'gh_cli'
+                  ? ghApi('graphql', undefined, query)
+                  : http({ url: 'https://api.github.com/graphql', method: 'POST', headers: githubHeaders(github), body: JSON.stringify({ query }) });
+              },
             }
           : null,
       };

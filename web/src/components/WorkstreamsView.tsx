@@ -9,7 +9,7 @@ import { subscribeWorkstreamsUpdated } from '@/lib/live-events';
 import { assignContext, fetchWorkstreams, type TrackerSnapshot, type WorkstreamSource } from '@/lib/workstreams-api';
 import type { AssignContext } from './workstreams/ContextPicker';
 import { WorkstreamList } from './workstreams/WorkstreamRow';
-import { filterWorkstreams, toggleStream, type Focus, type WorkstreamFilters } from './workstreams/filters';
+import { filterWorkstreams, toggleStream, withoutSources, type Focus, type WorkstreamFilters } from './workstreams/filters';
 
 type WorkstreamsViewProps = Pick<WorkstreamFilters, 'workspaceFilter' | 'contexts'> & { onOpenConnectors?: () => void };
 
@@ -85,14 +85,12 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
     void load();
     document.addEventListener('visibilitychange', sync);
     const stop = subscribeWorkstreamsUpdated(({ changed, syncedAt: read, reload, disconnected }) => {
-      // A disconnected tracker's rows leave at once, so they never stay when the read after it fails,
-      // and an answer asked for before the Disconnect is dropped so it cannot bring them back.
+      // What a disconnected account brought leaves at once, so it never stays when the read after it
+      // fails, and an answer asked for before the Disconnect is dropped so it cannot bring it back.
       if (disconnected?.length) {
         drop();
         if (!reload) readLater();
-        setData(shown => shown && {
-          ...shown, workstreams: shown.workstreams.filter(w => !(disconnected as string[]).includes(w.tracker)),
-        });
+        setData(shown => shown && withoutSources(shown, disconnected));
       }
       if (changed.length) {
         const moved = new Map(changed.map(row => [row.id, row]));
@@ -156,17 +154,19 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
   const [focus, setFocus] = useState<Focus>('active');
   /** The rows that are not as they started. */
   const [toggled, setToggled] = useState<Set<string>>(new Set());
+  const shown = sources.filter(s => data?.configured.includes(s) || data?.workstreams.some(row => row.tracker === s));
+  // One picked before its account went narrows nothing any more.
+  const tool = shown.find(source => source === tracker) ?? 'all';
   const rows = useMemo(() => filterWorkstreams(data?.workstreams ?? [], {
-    workspaceFilter, contexts, query, tracker, focus,
-  }), [data, workspaceFilter, contexts, query, tracker, focus]);
+    workspaceFilter, contexts, query, tracker: tool, focus,
+  }), [data, workspaceFilter, contexts, query, tool, focus]);
   const configured = !!data?.configured.length;
   // GitHub alone holds nothing but what waits on the person, so its rows start open.
   const onlyGitHub = configured && data.configured.every(source => source === 'github');
   const expanded = new Set(rows.map(row => row.id).filter(id => toggled.has(id) !== onlyGitHub));
   const allExpanded = rows.length > 0 && expanded.size === rows.length;
-  const shown = sources.filter(s => data?.configured.includes(s) || data?.workstreams.some(row => row.tracker === s));
   const unavailable = data?.unavailable.map(s => sourceNames[s]).join(', ');
-  const filtered = !!query || tracker !== 'all' || focus !== 'active';
+  const filtered = !!query || tool !== 'all' || focus !== 'active';
   const error = failed || !!unavailable;
   return (
     <div className="ci-view-reveal h-full overflow-y-auto px-4 py-5 text-ink sm:px-8 sm:py-7">
@@ -199,7 +199,7 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
               )}
             </div>
             {shown.length > 1 && (
-              <select aria-label="Tool" className={control + ' cursor-pointer'} value={tracker} onChange={e => setTracker(e.target.value as WorkstreamSource | 'all')}>
+              <select aria-label="Tool" className={control + ' cursor-pointer'} value={tool} onChange={e => setTracker(e.target.value as WorkstreamSource | 'all')}>
                 <option value="all">All tools</option>
                 {shown.map(source => <option key={source} value={source}>{sourceNames[source]}</option>)}
               </select>

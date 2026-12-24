@@ -3,7 +3,7 @@ import Fastify from 'fastify';
 import type { LinkedGitHub } from '../linked-accounts/types.js';
 import { createApp } from '../index.js';
 import { describe, expect, it, vi } from 'vitest';
-import { attachReviews, describePr, readGitHub, type GitHubPr } from './github.js';
+import { attachReviews, describePr, MERGE_STATE_MS, readGitHub, type GitHubPr } from './github.js';
 import { registerTrackerWorkstreamsRoutes } from './routes.js';
 import { CACHE_MS, COLD_RETRY_MS, createTrackerWorkstreamsService, MAX_COLD_RETRY_MS } from './service.js';
 import {
@@ -394,14 +394,18 @@ describe('a connected GitHub account', () => {
   it('fills the tab by itself with what waits on the person, one row for each repository', async () => {
     const { get, runGh } = connected(answers([
       found(1, askedOf({ login: 'dana-reyes' })), null,
-      found(2, askedOf({ teamName: 'Design', slug: 'design' })),
+      found(2, askedOf({ __typename: 'Team' }, { login: 'lee-park' })),
       found(3, askedOf({ login: 'dana-reyes' }), 'northwind/Api'),
+      found(12, { ...askedOf({ login: 'dana-reyes' }), isDraft: true }),
     ], [
       found(4, { reviewDecision: 'CHANGES_REQUESTED' }), found(5, { mergeStateStatus: 'DIRTY' }),
       found(6, { commits: { nodes: [{ commit: { statusCheckRollup: { state: 'FAILURE' } } }] } }),
       found(7, { reviewDecision: 'APPROVED' }), found(8, { mergeStateStatus: 'CLEAN' }),
+      // It may be merged already, although one more was asked.
+      found(13, { reviewDecision: 'APPROVED', ...askedOf({ __typename: 'Team' }) }),
       // Someone else's turn, not finished, and nothing to do.
       found(9, askedOf({ login: 'lee-park' })), found(10, { isDraft: true, mergeStateStatus: 'DIRTY' }), found(11),
+      found(14, { mergeStateStatus: 'CLEAN', ...askedOf({ __typename: 'Team' }) }),
     ]));
     const snapshot = await get();
     expect(snapshot).toMatchObject({ configured: ['github'], unavailable: [], syncedAt: timestamp });
@@ -410,11 +414,57 @@ describe('a connected GitHub account', () => {
       { id: 'work:github:repository:northwind/shop', title: 'northwind/shop', tracker: 'github', workspaceId: 'work', issues: [] },
     ]);
     expect(snapshot.workstreams[1].unmatchedPrs.map(({ number, pills }) => [number, ...pills.map(({ label }) => label.replace('PR open · ', ''))])).toEqual([
-      [1, 'Review by you'], [2, 'Review by you', 'Code review blocked on Design'], [4, 'Changes requested'], [5, 'Merge conflict'],
-      [6, 'Checks failing'], [7, 'Approved'], [8, 'Ready to merge'],
+      [1, 'Review by you'], [2, 'Review by you', 'Code review blocked on lee-park'], [12, 'Review by you', 'PR draft'],
+      [4, 'Changes requested'], [5, 'Merge conflict'], [6, 'Checks failing'], [7, 'Approved'], [8, 'Ready to merge'],
+      [13, 'Code review blocked on a team', 'Approved'],
     ]);
     expect(JSON.stringify(snapshot)).not.toMatch(/private/i);
     expect(runGh).not.toHaveBeenCalled();
+  });
+
+  it('asks only for what every account may read, and not for its own to review', async () => {
+    const ask = vi.fn(answers([]));
+    await connected(ask as LinkedGitHub['ask']).get();
+    const [[query]] = ask.mock.calls as unknown as [string][];
+    expect(query).toContain('-author:@me review-requested:@me');
+    // The name of a team needs another right, and without it GitHub answers nothing at all.
+    expect(query).not.toMatch(/on \w*Team|slug/);
+  });
+
+  it('reads on where GitHub leaves gaps for what the account may not see', async () => {
+    const gaps = { reviewRequests: { nodes: [null, { requestedReviewer: null }] }, reviews: { nodes: [null] }, commits: { nodes: [null] } };
+    const { get } = connected(answers([found(1, gaps)], [found(2, { ...gaps, mergeStateStatus: 'DIRTY' })]));
+    expect(listed((await get()).workstreams)).toEqual([['northwind/shop', [1, 2]]]);
+  });
+
+  it('gives GitHub time to work out what can be merged, and keeps what it said last', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let states: (string | null)[] = [];
+      const ask = vi.fn(async () => {
+        const mergeStateStatus = states.shift();
+        if (mergeStateStatus === null) throw new Error('Private detail');
+        return answers([found(1)], [found(2, { mergeStateStatus }), found(3, { mergeStateStatus: 'UNKNOWN', isDraft: true })])();
+      });
+      const { get } = connected(ask);
+      const read = async (...answered: (string | null)[]) => {
+        states = answered;
+        const reading = get(true);
+        await vi.advanceTimersByTimeAsync(MERGE_STATE_MS);
+        const { workstreams, unavailable } = await reading;
+        expect([states, unavailable]).toEqual([[], []]);
+        return workstreams[0].unmatchedPrs.map(({ number, pills }) => [number, pills[0].kind]);
+      };
+      expect(await read('UNKNOWN', 'UNKNOWN')).toEqual([[1, 'review_by_you']]);
+      expect(await read('UNKNOWN', 'DIRTY')).toEqual([[1, 'review_by_you'], [2, 'conflicts']]);
+      // Another change on the main branch makes GitHub think again.
+      expect(await read('UNKNOWN', 'UNKNOWN')).toEqual([[1, 'review_by_you'], [2, 'conflicts']]);
+      expect(await read('UNKNOWN', null)).toEqual([[1, 'review_by_you'], [2, 'conflicts']]);
+      // One answer is enough when it says it all.
+      expect(await read('BLOCKED')).toEqual([[1, 'review_by_you']]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('puts one that names an issue under the issue, and lists each only once', async () => {
@@ -438,7 +488,10 @@ describe('a connected GitHub account', () => {
     ask.mockResolvedValueOnce({ status: 502, body: null } as never);
     const { get } = connected(ask, { retrySoon });
     expect(await get(true)).toMatchObject({ configured: ['github'], unavailable: ['github'], workstreams: [], syncedAt: null });
-    expect(retrySoon).toHaveBeenCalledTimes(1);
+    ask.mockResolvedValueOnce({ status: 403, body: null, retryAfterMs: 40_000 } as never);
+    await get(true);
+    // GitHub says how long it wants to be left alone when it was asked too often.
+    expect(retrySoon.mock.calls).toEqual([[COLD_RETRY_MS], [40_000]]);
     expect(listed((await get(true)).workstreams)).toEqual([['northwind/shop', [1]]]);
     ask.mockRejectedValueOnce(new Error('Private detail'));
     const stale = await get(true);

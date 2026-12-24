@@ -1,5 +1,5 @@
 import type { ContextVisibilityEntry } from '@/lib/types';
-import type { ReviewPill, TrackerPullRequest, TrackerWorkstream, WorkstreamSource } from '@/lib/workstreams-api';
+import type { ReviewPill, TrackerPullRequest, TrackerSnapshot, TrackerWorkstream, WorkstreamSource } from '@/lib/workstreams-api';
 
 export type Focus = 'active' | 'mine' | 'blocked' | 'all';
 export interface WorkstreamFilters {
@@ -76,6 +76,23 @@ export function summarize(row: TrackerWorkstream) {
   return {
     states: [...states],
     reviews: [...reviews.values()].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind)),
+  };
+}
+
+/**
+ * The tab without what these accounts brought. With GitHub every pull request goes, also one that the
+ * settings files name: which is which is not known here, and the next read brings those back.
+ */
+export function withoutSources(snapshot: TrackerSnapshot, gone: readonly WorkstreamSource[]): TrackerSnapshot {
+  const stays = (source: WorkstreamSource) => !gone.includes(source);
+  const kept = (prs: TrackerPullRequest[]) => stays('github') ? prs : [];
+  return {
+    ...snapshot,
+    configured: snapshot.configured.filter(stays),
+    unavailable: snapshot.unavailable.filter(stays),
+    workstreams: snapshot.workstreams.filter(row => stays(row.tracker)).map(row => ({
+      ...row, unmatchedPrs: kept(row.unmatchedPrs), issues: row.issues.map(issue => ({ ...issue, pullRequests: kept(issue.pullRequests) })),
+    })),
   };
 }
 

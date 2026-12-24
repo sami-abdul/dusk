@@ -143,7 +143,9 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       sources.set('plane', async () => ({ rows: await readPlane(read.config, read.key, pinned('plane'), deps.plane) }));
     }
     if (linear) sources.set('linear', async () => ({ rows: await readLinear(config, linear, pinned('linear')) }));
-    if (account) sources.set('github', async () => ({ rows: [], prs: await readWaiting(account.ask, config) }));
+    if (account) {
+      sources.set('github', async () => ({ rows: [], prs: await readWaiting(account.ask, config, previous.get('github')?.prs) }));
+    }
     const configured = [...sources.keys()];
     // Rows read with another account, or a source no longer read, are never shown again.
     for (const [tracker, cached] of previous) {

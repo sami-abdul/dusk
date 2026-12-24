@@ -10,7 +10,7 @@ import type { ContextVisibilityEntry } from '@/lib/types';
 import { fetchWorkstreams, type TrackerIssue, type TrackerPullRequest, type TrackerSnapshot, type TrackerWorkstream } from '@/lib/workstreams-api';
 import { WorkstreamsBoard, WorkstreamsView } from '../WorkstreamsView';
 import { ContextPicker } from './ContextPicker';
-import { filterWorkstreams, summarize, type WorkstreamFilters } from './filters';
+import { filterWorkstreams, summarize, withoutSources, type WorkstreamFilters } from './filters';
 import { IssueRow, WorkstreamList } from './WorkstreamRow';
 
 const pull: TrackerPullRequest = {
@@ -130,11 +130,14 @@ describe('workstream filters and summaries', () => {
 });
 
 describe('tracker tab', () => {
-  type Action = { children?: ReactNode; onClick?: () => void; onToggle?: (id: string) => void };
+  type Action = {
+    children?: ReactNode; 'aria-label'?: string; onClick?: () => void; onToggle?: (id: string) => void;
+    onChange?: (event: { target: { value: string } }) => void;
+  };
   function find(value: string, node: ReactNode): Action | undefined {
     for (const child of Children.toArray(node)) {
       if (!isValidElement<Action>(child)) continue;
-      if (child.props.children === value || (value === 'list' && child.type === WorkstreamList)) return child.props;
+      if ([child.props.children, child.props['aria-label']].includes(value) || (value === 'list' && child.type === WorkstreamList)) return child.props;
       if (child.props.children) {
         const match = find(value, child.props.children);
         if (match) return match;
@@ -143,14 +146,19 @@ describe('tracker tab', () => {
   }
   async function open(props: Partial<ComponentProps<typeof WorkstreamsBoard>> = {}) {
     let view: ReactNode;
+    let receive: (props: Partial<ComponentProps<typeof WorkstreamsBoard>>) => void;
     await mount(() => {
-      view = WorkstreamsBoard({ ...board, ...props });
+      const [current, setCurrent] = useState(props);
+      receive = setCurrent;
+      view = WorkstreamsBoard({ ...board, ...current });
       return null;
     });
     return {
       html: () => render(view),
       press: (label: string) => act(async () => find(label, view)!.onClick!()),
+      pick: (label: string, value: string) => act(async () => find(label, view)!.onChange!({ target: { value } })),
       toggle: (id: string) => act(async () => find('list', view)!.onToggle!(id)),
+      change: (next: Partial<ComponentProps<typeof WorkstreamsBoard>>) => act(async () => receive(next)),
     };
   }
 
@@ -223,6 +231,17 @@ describe('tracker tab', () => {
       [...render(<WorkstreamsBoard {...board} data={snapshot} />).matchAll(/<option value="(all|plane|linear|github)"[^>]*>(?:All tools|Plane|Linear|GitHub)</g)].map(match => match[1]);
     expect(tools(data)).toEqual(['all', 'plane', 'linear']);
     expect(tools({ ...data, configured: ['linear', 'github'], workstreams: [row, ...onlyGitHub.workstreams] })).toEqual(['all', 'linear', 'github']);
+  });
+
+  it('shows every row again when the tool that was picked is disconnected', async () => {
+    const all: TrackerSnapshot = { ...data, configured: ['plane', 'linear', 'github'], workstreams: [...data.workstreams, ...onlyGitHub.workstreams] };
+    const { html, pick, change } = await open({ data: all });
+    await pick('Tool', 'github');
+    expect(html()).toContain('studio/core');
+    expect(html()).not.toContain('Payments');
+    await change({ data: withoutSources(all, ['github']) });
+    expect(html()).toContain('Payments');
+    expect(html()).toContain('Tickets');
   });
 
   it('uses authenticated API paths for read and refresh and rejects malformed snapshots', async () => {
@@ -401,16 +420,25 @@ describe('contexts in the Workstreams tab', () => {
     expect(shown()).toEqual(['Tickets in Care']);
   });
 
-  it('takes the rows of a disconnected GitHub account off at once', async () => {
+  it('takes what a disconnected GitHub account brought off at once', async () => {
+    const disconnect = () => act(async () => {
+      notifyWorkstreamsUpdated({ changed: [], syncedAt: null, disconnected: ['github'] });
+      await vi.advanceTimersByTimeAsync(0);
+    });
     await open();
     saved = [row, ...onlyGitHub.workstreams];
     await poll();
     expect(shown()).toEqual(['Payments in Studio', 'studio/core in Studio']);
-    await act(async () => {
-      notifyWorkstreamsUpdated({ changed: [], syncedAt: null, disconnected: ['github'] });
-      await vi.advanceTimersByTimeAsync(0);
-    });
+    expect(render(view)).toContain('Blocked on Morgan');
+    await disconnect();
     expect(shown()).toEqual(['Payments in Studio']);
+    expect(render(view)).not.toContain('Blocked on Morgan');
+
+    http.mockImplementationOnce(async () => Response.json(onlyGitHub));
+    await poll();
+    expect(shown()).toEqual(['studio/core in Studio']);
+    await disconnect();
+    expect(render(view)).toContain('Connect GitHub, Linear or Plane, and they show up here.');
   });
 
   it('takes the disconnected tracker\'s rows off at once, even when the read after it fails', async () => {

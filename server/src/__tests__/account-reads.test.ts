@@ -503,8 +503,13 @@ describe('Workstreams with only GitHub connected', () => {
     });
     const { requests } = bench.services.services.github;
     expect(requests.find(({ url }) => url.pathname === '/graphql')?.headers.get('Authorization')).toBe('Bearer key-github');
+    const { github } = bench.sync.linkedAccounts!.trackerAccess();
     await bench.disconnect('github');
     expect(await board()).toMatchObject({ configured: [], workstreams: [] });
+    // Also a read that began before the Disconnect asks no more.
+    const asked = requests.length;
+    await expect(github!.ask('query { viewer { login } }')).rejects.toThrow('GitHub was disconnected');
+    expect(requests).toHaveLength(asked);
     expect(bench.services.strangers).toEqual([]);
   });
 

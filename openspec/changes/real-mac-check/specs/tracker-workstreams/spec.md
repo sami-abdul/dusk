@@ -22,4 +22,8 @@ The tab SHALL ask the person to connect a tool only when neither a tracker nor a
 
 #### Scenario: GitHub is disconnected
 - **WHEN** the person disconnects GitHub while its pull requests are being read
-- **THEN** its rows leave open windows at once, and the read that was under way brings none back
+- **THEN** its pull requests leave open windows at once, and the read that was under way asks GitHub nothing more and brings none back
+
+#### Scenario: GitHub has not worked out yet what can be merged
+- **WHEN** GitHub answers for one of the person's own pull requests that it does not know that yet
+- **THEN** it is asked again a few seconds later, and one that was listed before does not leave the list meanwhile
