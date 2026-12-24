@@ -58,13 +58,14 @@ async function bring(message: Outgoing): Promise<CardReplyResult | CardDecideRes
   const more = outgoing().some((other) => other.cardId === cardId && other.ask === ask && other.at > at);
   const each = {
     clientRequestId: id,
+    waitedMs: Math.max(0, Date.now() - againAt),
     markDone: request.options.markDone !== false && !more,
     signal: AbortSignal.timeout(LIMIT_MS),
     ...(sentAnyway && { confirmNotDelivered: true }),
   };
   return request.to === 'reply'
     ? api.replyCard(cardId, request.message, { ...request.options, ...each })
-    : api.decideCard(cardId, { ...request.options, ...each, waitedMs: Math.max(0, Date.now() - againAt) });
+    : api.decideCard(cardId, { ...request.options, ...each });
 }
 
 /** What another window wrote last can be here a moment after its lock. */

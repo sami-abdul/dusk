@@ -19,7 +19,10 @@
 
 ## 4. The page
 
-- [ ] 4.1 "Reading your answer", the folded item with the words, the count, and the card that leaves
+- [x] 4.1 "Reading your answer", the folded item with the words, the count, and the card that leaves
+- [x] 4.2 Nothing folds or leaves below a hand, and nothing typed goes away
+- [x] 4.3 A press and a reply say how long they have waited, so that newer words count more
+- [x] 4.4 The whole of it in the browser test, on a wide window and with a finger on a phone
 
 ## 5. Checks
 
