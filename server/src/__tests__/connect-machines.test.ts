@@ -629,6 +629,59 @@ describe('Where a code goes', () => {
     expect((await pair()).status).toBe(200);
   });
 
+  describe('on a home network that is not encrypted', () => {
+    const HOME = 'http://192.168.1.20:3773', OTHER = 'http://192.168.1.21:3773';
+    const asks = { status: 400, body: { unencrypted: true,
+      error: 'Use an https, Tailscale or T3 Connect address. Plain http on a local network would show the code to others on it.' } };
+    const linkTo = (origin: string, { code }: StandIn) => `${origin}/pair#token=${code}`;
+
+    it('goes nowhere before the person says yes, and then to that one address, also after a restart', async () => {
+      const d = await desk();
+      const studio = await standInT3('studio', cleanup);
+      for (const origin of [HOME, OTHER]) await d.net.lead(origin, studio);
+      const first = await d.open();
+      first.secrets.push(studio.secrets);
+      const pair = (more: object) => first.call('POST', '/pair', { mode: 'direct', ...more });
+      expect(await pair({ link: linkTo(HOME, studio) })).toEqual(asks);
+      expect(await pair({ url: HOME, code: studio.code })).toEqual(asks);
+      expect(d.net.tried(HOME)).toBe(0);
+      expect(studio.state.paths).toEqual([]);
+
+      expect((await pair({ link: linkTo(HOME, studio), unencrypted: true })).status).toBe(200);
+      await first.until('studio', 'connected');
+      expect((await first.environment('studio'))?.routes).toMatchObject([{ kind: 'lan', origin: HOME, unencrypted: true }]);
+      // The next link asks again, for the same machine too.
+      expect(await pair({ link: linkTo(OTHER, studio) })).toEqual(asks);
+      await first.close();
+
+      const next = await d.open();
+      await next.until('studio', 'connected');
+      expect((await next.reply('studio')).status).toBe(200);
+      expect(d.net.tried(OTHER)).toBe(0);
+    });
+
+    it('goes to no other address of that kind which T3 names later, and forgets the yes with the address', async () => {
+      const d = await desk();
+      const studio = await standInT3('studio', cleanup);
+      for (const origin of [HOME, OTHER, LAN]) await d.net.lead(origin, studio);
+      const first = await d.open();
+      await first.press('laptop');
+      await first.until('laptop', 'connected');
+      expect((await first.call('POST', '/pair', { mode: 'direct', link: linkTo(HOME, studio), unencrypted: true })).status).toBe(200);
+      await first.until('studio', 'connected');
+      await first.close();
+      // It has another address now, and T3 here links to it.
+      await d.net.lead(HOME, { port: 1 });
+      d.laptop.linkTo(studio, [OTHER, LAN]);
+      const next = await d.open();
+      await next.until('studio', 'connected');
+      const { routes } = (await next.environment('studio'))!;
+      expect(routes).toMatchObject([{ kind: 'lan', origin: LAN }]);
+      expect(routes[0]).not.toHaveProperty('unencrypted');
+      expect(d.net.tried(OTHER)).toBe(0);
+    });
+  });
+
   describe('in a link that works only on the machine it was made on', () => {
     const CLOSED = 1024;
     const elsewhere = 'Link that machine in T3 here, under Settings, Environments, and it shows up by itself, also over T3 Connect.';

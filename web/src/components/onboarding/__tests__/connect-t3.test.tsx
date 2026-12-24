@@ -1,6 +1,6 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BRAND, type MachineConnection, type RouteKind, type SetupMap, type SetupMapMachine } from '@dusk/shared';
+import { BRAND, type MachineConnection, type PairRequest, type RouteKind, type SetupMap, type SetupMapMachine } from '@dusk/shared';
 import { MACHINES_MOVING_MS, MACHINES_RECHECK_MS, useMachines, type Machines, type MachinesApi } from '@/hooks/use-machines';
 import { ApiError } from '@/lib/api';
 import { connectedCount, findMachines, isRead, machineButton, machineText } from '@/lib/machines';
@@ -825,6 +825,60 @@ describe('pairing with a link or a code', () => {
     // Escape closes the form, not setup.
     expect(await key(byAttr(form.view(), 'data-onb-pair-input'), 'Escape')).toEqual({ prevented: true, stopped: true });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks before a link goes over a network that is not encrypted, and only the button for that goes on', async () => {
+    let answer = () => reply({ error: 'Use an https address.', unencrypted: true }, 400), machines!: Machines;
+    http.mockImplementation(async (url) => (String(url).endsWith('/pair') ? answer() : reply(setupMap([here]))));
+    await mount(() => { machines = useMachines(false); return null; });
+    const onPair = vi.fn((asked: PairRequest) => machines.pair(asked));
+    const form = await mount(() => PairMachine({ machine: studio, onPair, onClose: vi.fn() }));
+    const at = (attr: string) => byAttr(form.view(), attr);
+    const asks = () => form.markup().includes('This network is not encrypted. Others on it could read along or use this connection. Connect anyway?');
+    const link = 'http://192.168.1.20:3773/pair#token=abc', request = { mode: 'direct', link, environmentId: 'env-studio' };
+    await type(at('data-onb-pair-input'), link);
+    await key(at('data-onb-pair-input'), 'Enter');
+    expect(asks()).toBe(true);
+    expect(form.markup()).not.toContain('Use an https address.');
+    expect([at('data-onb-pair-no').autoFocus, at('data-onb-pair-yes').autoFocus]).toEqual([true, undefined]);
+    // Neither Enter in the field nor Escape is a yes, nor is the first button. The link stays.
+    await key(at('data-onb-pair-input'), 'Enter');
+    expect(asks()).toBe(true);
+    expect(await key(at('data-onb-pair-asks'), 'Escape')).toEqual({ prevented: true, stopped: true });
+    expect(asks()).toBe(false);
+    await click(at('data-onb-pair-submit'));
+    await click(at('data-onb-pair-no'));
+    expect([asks(), at('data-onb-pair-input').value]).toEqual([false, link]);
+    // The question is about one link, so another one is not asked about yet.
+    await click(at('data-onb-pair-submit'));
+    await type(at('data-onb-pair-input'), link + 'd');
+    expect(asks()).toBe(false);
+    expect(onPair.mock.calls).toEqual([[request], [request], [request], [request]]);
+
+    await click(at('data-onb-pair-submit'));
+    answer = () => reply({ environment: { name: 'Studio' }, canReply: true });
+    await click(at('data-onb-pair-yes'));
+    await settle();
+    expect(onPair).toHaveBeenLastCalledWith({ ...request, link: link + 'd', unencrypted: true });
+    expect([asks(), form.markup().includes('Connected Studio.')]).toEqual([false, true]);
+  });
+
+  it('takes the question back when the address changes, or when a link takes the place of the code', async () => {
+    const onPair = vi.fn().mockRejectedValue(Object.assign(new ApiError('Use an https address.', 400), { unencrypted: true }));
+    const form = await mount(() => PairMachine({ onPair, onClose: vi.fn() }));
+    const at = (attr: string, value?: unknown) => byAttr(form.view(), attr, value);
+    const asks = () => hasAttr(form.view(), 'data-onb-pair-asks');
+    await click(at('data-onb-pair-kind', 'code'));
+    await type(at('data-onb-pair-input'), 'ABCDEFGHIJKL');
+    await type(at('data-onb-pair-url'), 'http://192.168.1.20:3773');
+    await click(at('data-onb-pair-submit'));
+    expect(asks()).toBe(true);
+    await type(at('data-onb-pair-url'), 'http://192.168.1.21:3773');
+    expect(asks()).toBe(false);
+    await click(at('data-onb-pair-submit'));
+    expect(asks()).toBe(true);
+    await click(at('data-onb-pair-kind', 'link'));
+    expect(asks()).toBe(false);
   });
 
   it('expects the machine it was opened for, and keeps the link when it is refused', async () => {

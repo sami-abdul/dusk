@@ -52,6 +52,8 @@ export interface EnvironmentRoute {
   /** Good checks in a row. Moving back to a better route waits for several of them. */
   successes: number;
   mode: RouteMode;
+  /** Plain http on a home network. The person said yes to it for this one address. */
+  unencrypted?: true;
 }
 
 export interface T3Environment {
@@ -106,6 +108,11 @@ export interface PairDirectRequest {
   link?: string;
   url?: string;
   code?: string;
+  /**
+   * The person said yes to an address on a home network that is not encrypted. Without it the server refuses one before it
+   * sends anything there, and says `unencrypted: true` with the reason.
+   */
+  unencrypted?: true;
 }
 
 export type PairRequest = PairLocalRequest | PairDirectRequest;

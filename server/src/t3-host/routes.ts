@@ -38,7 +38,7 @@ import { buildSetupMap, scanTailnet, tailnetOrigins, TAILNET_PROBE_MS, type Foun
 import { tailnetPeers } from '../adapters/tailscale.js';
 import { badCode, TAILSCALE_OFF } from './address.js';
 import { CODE_REFUSED, describe, directTarget, exchange, verifySession, type Target } from './transport.js';
-import { AuthError, BASE_SCOPES, HostError, LOCAL_SCOPES, MACHINE_SCOPES, UnknownOutcome, environment, environmentId,
+import { AuthError, BASE_SCOPES, HostError, LOCAL_SCOPES, MACHINE_SCOPES, Unencrypted, UnknownOutcome, environment, environmentId,
   pairRequest, patchRequest, routeOrder, threadId, type AuthSession, type Descriptor, type Environment, type PairRequest, type Route,
   type StreamEvent } from './types.js';
 
@@ -853,7 +853,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       kind, origin: to?.origin ?? null, health: 'healthy', successes: 1, checkedAt: now,
       // How fast it answers is measured by its first check. Pairing takes longer than an answer does.
       lastSuccessAt: now, latencyMs: null,
-      mode: to ? 'rpc' : 'compatibility',
+      mode: to ? 'rpc' : 'compatibility', ...(to?.unencrypted && { unencrypted: true }),
     };
     const replies = (session: AuthSession) => session.scopes.includes('orchestration:operate');
     const better = found.session && !replies(found.session) && current?.status === 'online' && current.canReply ? current.session() : null;
@@ -1083,7 +1083,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
           error: error.message,
           ...(error.status === 503 && { repeat: true }),
           ...(error instanceof UnknownOutcome && { mayHaveArrived: true }),
-        } satisfies ReplyFailure);
+          ...(error instanceof Unencrypted && { unencrypted: true }),
+        } satisfies ReplyFailure & Pick<Route, 'unencrypted'>);
       }
       if (error instanceof z.ZodError || error instanceof TypeError || (error as { statusCode?: number }).statusCode === 400) {
         return reply.code(400).send({ error: 'That request was not complete. Reload the page, then try again.' });

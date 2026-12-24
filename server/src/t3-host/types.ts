@@ -370,6 +370,8 @@ export class HostError extends Error {
 }
 /** T3 gave no part of a thread from before the ones that are known. */
 export const notGiven = () => new HostError('T3 did not give the earlier messages.', 502);
+/** The address is on a home network and not encrypted. Nothing was sent to it, and the person may say yes to it. */
+export class Unencrypted extends HostError {}
 /** The reply went out and T3 did not say what became of it. After any other error nothing was sent. */
 export class UnknownOutcome extends HostError {}
 export class AuthError extends HostError {
