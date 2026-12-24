@@ -33,6 +33,10 @@ type Found = string | null | undefined;
 /** An ask of the last minute may still alert after it moved, because the list has only now seen its thread. */
 const NEWS_MS = 60_000;
 
+/** Where the settings file had each workspace when everything was filed the last time. */
+const SETTINGS_KEY = 'groups_filed_by';
+type Settings = Readonly<Record<string, string | null>>;
+
 /** A stored thread by its machine and its ID there. The key of a linked machine's thread begins with that machine. */
 function threadAt(key: string, link: string | null, thisDevice: string): [machine: string, id: string] {
   const [, machine, id] = /^@([^/]+)\/(.+)$/s.exec(key) ?? [];
@@ -48,7 +52,8 @@ function threadAt(key: string, link: string | null, thisDevice: string): [machin
  *
  * Each stored row keeps its group in `group_id`. A trigger files it as it is written, so no path that writes a row can
  * forget to, and all rows are filed again once for each version of the list. That changes nothing else of a row: not its
- * state, not its version and not its place in a list.
+ * state, not its version and not its place in a list. While the list cannot say, a row stays where the list had it, and
+ * one that only its workspace put somewhere goes on with its workspace.
  */
 export class Grouping {
   private list: Filing | null = null;
@@ -79,7 +84,12 @@ export class Grouping {
     this.list = list;
     this.listed = new Set(list.groups.map(({ id }) => id));
     try {
-      this.store.transaction(() => TABLES.forEach((table) => this.fileAgain(table)));
+      this.store.transaction(() => {
+        const [had, has] = [this.store.getMeta(SETTINGS_KEY), JSON.stringify(Object.fromEntries(workspaces.map(({ id }) => [id, this.contextOf(id)])))];
+        const settings: Settings = had && had !== has ? JSON.parse(had) : {};
+        for (const table of TABLES) this.fileAgain(table, settings);
+        if (had !== has) this.store.setMeta(SETTINGS_KEY, has);
+      });
       this.filedFor = { workspaces, machine };
     } catch (err) {
       // The rows stay where they stood until the next look.
@@ -123,7 +133,7 @@ export class Grouping {
     return null;
   }
 
-  /** `stood` is the group the row has so far. It stays there while nobody can say another. */
+  /** `stood` is the group that the row has so far. It stays there while nobody can say another. */
   private settle(found: Found, stood: string | null, workspace: string): string | null {
     const context = this.contextOf(workspace);
     if (!this.list) return stood ?? context;
@@ -131,13 +141,13 @@ export class Grouping {
     return found || stays || (context && this.listed.has(context) ? context : null);
   }
 
-  private groupOf(table: Table, stood: string | null, workspace: string, says: Says): string | null {
+  private groupOf(table: Table, stood: string | null, workspace: string, says: Says, isWritten = false): string | null {
     const { list, config: { t3EnvironmentId } } = this;
     const settle = (found: Found) => this.settle(found, stood, workspace);
     if (!list) return settle(undefined);
     const ofThread = (key: string, link: string | null) => {
       const filed = list.groupOf(...threadAt(key, link, t3EnvironmentId));
-      if (filed !== undefined || stood) return settle(filed && filed.groupId);
+      if (filed !== undefined || stood || !isWritten) return settle(filed && filed.groupId);
       return this.settle(undefined, this.besides(key), workspace);
     };
     switch (table) {
@@ -162,15 +172,15 @@ export class Grouping {
     }
   }
 
-  /** The group that another row of the same thread stands in, for a new row while nobody can say. */
+  /** The group that the list gave another row of the same thread, for one that is written while nobody can say. */
   private besides(thread: string): string | null {
-    const row = this.store.db
+    const rows = this.store.db
       .prepare(
-        `SELECT group_id FROM cards WHERE thread_id = $thread AND group_id IS NOT NULL
-         UNION ALL SELECT group_id FROM workstreams WHERE id = $thread AND group_id IS NOT NULL LIMIT 1`
+        `SELECT group_id, workspace FROM cards WHERE thread_id = $thread AND group_id IS NOT NULL
+         UNION SELECT group_id, workspace FROM workstreams WHERE id = $thread AND group_id IS NOT NULL`
       )
-      .get({ thread }) as { group_id: string } | undefined;
-    return row?.group_id ?? null;
+      .all({ thread }) as { group_id: string; workspace: string }[];
+    return rows.find((row) => row.group_id !== this.contextOf(row.workspace))?.group_id ?? null;
   }
 
   /** The groups of the tasks a card counts, as far as the tasks are still stored. */
@@ -199,25 +209,27 @@ export class Grouping {
     const { db } = this.store;
     const name = `group_of_${table}`;
     db.function(name, { varargs: true }, (stood, workspace, ...says) =>
-      this.groupOf(table, stood as string | null, String(workspace), says as Says));
+      this.groupOf(table, stood as string | null, String(workspace), says as Says, true));
     const columns = ['workspace', ...FILED[table]];
     const of = (row: string) => columns.map((column) => `${row}.${column}`).join(', ');
-    const file = `BEGIN UPDATE ${table} SET group_id = ${name}(NEW.group_id, ${of('NEW')}) WHERE id = NEW.id; END;`;
+    const file = (stood: string) => `BEGIN UPDATE ${table} SET group_id = ${name}(${stood}, ${of('NEW')}) WHERE id = NEW.id; END;`;
     db.exec(`
-      CREATE TEMP TRIGGER ${table}_filed AFTER INSERT ON main.${table} ${file}
+      CREATE TEMP TRIGGER ${table}_filed AFTER INSERT ON main.${table} ${file('NEW.group_id')}
       CREATE TEMP TRIGGER ${table}_filed_anew AFTER UPDATE OF ${columns.join(', ')} ON main.${table}
-        WHEN (${of('OLD')}) IS NOT (${of('NEW')}) ${file}
+        WHEN (${of('OLD')}) IS NOT (${of('NEW')}) ${file('CASE WHEN OLD.workspace = NEW.workspace THEN NEW.group_id END')}
     `);
   }
 
-  private fileAgain(table: Table): void {
+  /** `settings` is where the settings file had the workspaces before, when that is not where it has them now. */
+  private fileAgain(table: Table, settings: Settings): void {
     const { db } = this.store;
     const says = FILED[table].map((column, index) => `${column} AS says_${index}`).join(', ');
     const rows = db.prepare(`SELECT id, group_id, workspace, ${says} FROM ${table}`).all() as Record<string, string | null>[];
     const write = db.prepare(`UPDATE ${table} SET group_id = ? WHERE id = ?`);
     const mayAlert = this.alertsNow();
     for (const { id, group_id: stood, workspace, ...rest } of rows) {
-      const group = this.groupOf(table, stood, workspace!, Object.values(rest));
+      const isBySettings = settings[workspace!] === stood;
+      const group = this.groupOf(table, isBySettings ? null : stood, workspace!, Object.values(rest));
       if (group === stood) continue;
       if (table === 'cards') this.keepQuiet(id!, stood ?? this.contextOf(workspace!), mayAlert);
       write.run(group, id);

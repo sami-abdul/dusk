@@ -29,7 +29,7 @@ interface Listed {
   /** The group of each thread it has, by machine and ID. */
   threads?: Record<string, string>;
   places?: Record<string, string>;
-  /** Machines that sent nothing since the start. */
+  /** Machines that sent nothing since the start. While there is one, nobody can say of an unknown place either. */
   away?: string[];
   went?: Record<string, string>;
 }
@@ -58,7 +58,7 @@ function listed({ groups = [ACME, STUDIO, NORTHWIND, HARBOR], threads = {}, plac
       const groupId = threads[`${machine}/${id}`];
       return groupId ? { groupId, workstreamId: 'work_1' } : null;
     },
-    groupOfPlace: (place) => places[nameOf(place)] ?? null,
+    groupOfPlace: (place) => places[nameOf(place)] ?? (away.length ? undefined : null),
   };
 }
 
@@ -234,6 +234,31 @@ describe('another list', () => {
     listed({ threads: { [`${HERE}/t-1`]: 'group_h' } });
     look();
     expect(cardGroups('first', 'second', 'new')).toEqual(['group_h', 'Studio', 'acme']);
+  });
+
+  it('leaves nothing behind that only its workspace had put somewhere, while nobody can say', () => {
+    listed({ threads: { [`${HERE}/t-9`]: 'group_n' } });
+    look();
+    addCard('found', { ...here('t-9'), workspace: 'launch' });
+    addCard('closed', { ...here('t-1'), status: 'done', resolvedAt: minutesAgo(5) });
+    listed({ away: [HERE] });
+    look();
+    const filed = (workspaceId: string) => {
+      store.replaceWorkstreams([stream('t-1', { workspace: workspaceId })]);
+      store.replaceTrackerItems('linear', [task('APP-1', { workspace: workspaceId })]);
+      addCard(`ask-${workspaceId}`, { ...here('t-1'), workspace: workspaceId });
+      return [store.listWorkstreams()[0]!.groupId, store.listTrackerItems()[0]!.groupId, cardGroup(`ask-${workspaceId}`)];
+    };
+    expect(filed('launch')).toEqual(['Studio', 'Studio', 'Studio']);
+    // The person gives the thread a title that names another workspace, and the task goes to a project of that one.
+    expect(filed('acme')).toEqual(['acme', 'acme', 'acme']);
+
+    // After a restart the settings file has that workspace in a context of its own.
+    config.workspaces = config.workspaces.map((one) => (one.id === 'launch' ? workspace('launch', 'Launch') : one));
+    listed({ groups: [ACME, STUDIO, ['launch', 'Launch'], NORTHWIND], away: [HERE] });
+    restart();
+    look();
+    expect(cardGroups('ask-launch', 'ask-acme', 'closed', 'found')).toEqual(['launch', 'acme', 'Studio', 'group_n']);
   });
 
   it('follows a group into the one it went to, over several steps, while nobody can say more', () => {

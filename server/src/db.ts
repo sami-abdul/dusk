@@ -3231,7 +3231,7 @@ export class Store {
       const insert = this.db.prepare(
         `INSERT INTO workstreams (${columns.join(', ')}, group_id) VALUES (${columns.map(() => '?').join(', ')}, ?)`
       );
-      for (const row of rows) insert.run(...row, stood.get(String(row[0])) ?? null);
+      for (const row of rows) insert.run(...row, stood(String(row[0]), String(row[1])));
     });
   }
 
@@ -3267,11 +3267,15 @@ export class Store {
   }
 
   /**
-   * The group of each row, for a table whose rows are written anew. Without it, those of a machine that is away
-   * would leave their group with each read.
+   * The group that a row stood in, for a table whose rows are written anew. Without it, those of a machine that is
+   * away would leave their group with each read. One that has another workspace now is filed from the start.
    */
-  private groupsIn(table: (typeof GROUPED_TABLES)[number]): ReadonlyMap<string, string | null> {
-    return new Map(this.db.prepare(`SELECT id, group_id FROM ${table}`).all().map((row) => [String(row.id), groupOf(row)]));
+  private groupsIn(table: (typeof GROUPED_TABLES)[number]): (id: string, workspace: string) => string | null {
+    const rows = new Map(this.db.prepare(`SELECT id, workspace, group_id FROM ${table}`).all().map((row) => [String(row.id), row]));
+    return (id, workspace) => {
+      const row = rows.get(id);
+      return row?.workspace === workspace ? groupOf(row) : null;
+    };
   }
 
   updateWorkstreamProvider(
@@ -3293,7 +3297,7 @@ export class Store {
          VALUES (?, ?, ?, ?, ?, ?)`
       );
       for (const p of items) {
-        stmt.run(p.id, p.title, p.workspace, p.defaultProvider, p.defaultModel, stood.get(p.id) ?? null);
+        stmt.run(p.id, p.title, p.workspace, p.defaultProvider, p.defaultModel, stood(p.id, p.workspace));
       }
     });
   }
@@ -4006,7 +4010,7 @@ export class Store {
           t.updatedAt,
           t.ownerScopes ? storedGroups(t.ownerScopes) : null,
           account,
-          stood.get(t.id) ?? null
+          stood(t.id, t.workspace)
         );
       }
     });
