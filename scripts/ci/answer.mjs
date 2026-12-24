@@ -7,6 +7,11 @@
 const SECOND_TRY_LIMIT = 6;
 /** What GitHub takes for the text of a commit status. */
 const STATUS_LENGTH = 140;
+/**
+ * The status of a commit that was left out by look.mjs. It is green, so nobody waits for more, but it is no
+ * pass. Whoever merges on a green answer looks for these first words.
+ */
+export const NOT_RUN = 'Not run: this only brings main in. The merge line tests the two together';
 
 /**
  * The files of one share. Every file is in exactly one share, whatever the count. Big files go first,
@@ -110,6 +115,11 @@ export function decide(results, needs) {
   }
   const ok = needs.length > 0 && trouble.length === 0 && failed.length === 0;
   return { ok, line: statusLine({ ok, trouble, failed, secondTry, tests }), trouble, details, failed, secondTry, tests };
+}
+
+/** Whether a commit status says that this very commit, or one with the same files, was tested and has passed. */
+export function isPass(status) {
+  return status?.state === 'success' && !status.description?.startsWith(NOT_RUN.split(':')[0]);
 }
 
 /** GitHub refuses a status with an emoji in it. */

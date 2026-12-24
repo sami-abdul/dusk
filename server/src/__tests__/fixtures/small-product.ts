@@ -110,6 +110,8 @@ export class SmallProduct {
     fs.symlinkSync(process.execPath, path.join(bin, 'node'));
     const program = (name: string, command: string) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${command}\n`, { mode: 0o755 });
     program('pnpm', `exec sh '${STAND_INS}/pnpm.sh' "$@"`);
+    // Of all programs on this computer only those of this test, so none of them is taken for another copy.
+    program('ps', `[ "$1" = -axww ] && { /bin/ps "$@" | grep -F '${this.dir}'; exit; }\nexec /bin/ps "$@"`);
     for (const name of ['systemctl', 'launchctl', 'journalctl']) {
       program(name, system === 'none' ? 'exit 1' : `exec sh '${STAND_INS}/service-manager.sh' ${name} "$@"`);
     }
