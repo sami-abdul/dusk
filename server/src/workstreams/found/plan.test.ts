@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { askPlan, held, written, type Ids } from '../../__tests__/made-up-plan.js';
+import { askPlan, held, type Ids } from '../../__tests__/made-up-plan.js';
 import { facts, machine, project, pull, reviews, row, thread } from '../../__tests__/made-up-work.js';
 import type { WorkspaceDefinition } from '../../types.js';
 import { answerSchema } from './answer.js';
 import type { WorkFacts } from './facts.js';
+import type { LastList } from './last.js';
 import type { Settled } from './question.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 
@@ -272,17 +273,17 @@ describe('what the person changed', () => {
 });
 
 describe('a second look', () => {
-  /** What the plan made of the list the first time: one row out of two, another name, and two rows in another group. */
-  const first = async (given = studio()) => (await askPlan(given, (ids) => but(ids, [
+  /** What to keep of the first look: one row out of two, another name, and two rows in another group. */
+  const first = async () => (await askPlan(studio(), (ids) => but(ids, [
     { name: 'Invoices', group: ids.group('Clinic'), has: [ids.row('Billing')] }, { name: 'Dentist', group: ids.group('Studio: Clients'), has: [ids.row('Village dentist')] },
     { name: 'Tally', group: ids.group('Studio: Products'), has: ids.rows('Tally', 'Pocket ledger') },
-  ]))).sorted;
+  ]))).result.last!;
   const THEN = { Clinic: ['Invoices', 'Patient records'], 'Studio: Clients': ['Dentist', 'Harbour site'], 'Studio: Products': ['Tally'], Personal: ['Lisbon trip', 'Taxes 2026'] };
 
   it('starts from what the first one made of the list, and says so', async () => {
-    const last = await first();
+    // It is kept in a file until then.
+    const last = JSON.parse(JSON.stringify(await first()));
     const { question, list, sorted } = await askPlan(studio(), (ids) => ids.same(), { last });
-    expect(written(last)).toEqual(THEN);
     expect(list).toEqual(THEN);
     expect(sorted.workstreams.map(({ name, namedBy }) => [name, namedBy])).toEqual(last.workstreams.map(({ name, namedBy }) => [name, namedBy]));
     expect(JSON.parse(question.slice(question.lastIndexOf('\n'))).list.map(({ name, last: still }: { name: string; last?: true }) => [name, still])).toEqual(last.workstreams.map(({ name }) => [name, true]));
@@ -320,10 +321,14 @@ describe('a second look', () => {
   it('says why when nobody answers, and keeps what the last answer said', async () => {
     const why = { reason: 'no_room', note: 'Studio Max is out of room, so it did not sort your work.' } as const;
     const ask = async () => ({ ok: false, ...why } as const);
-    const { result, list } = await askPlan(studio(), () => null, { last: await first(), ask });
+    const last = await first();
+    const { result, list } = await askPlan(studio(), () => null, { last, ask });
     expect(result).toMatchObject({ plan: null, why });
     expect(list).toEqual(THEN);
-    expect((await askPlan(studio(), () => null, { ask })).list).toEqual(FILED);
+    // It is still there for the look after this one.
+    expect(result.last).toBe(last);
+    const none = await askPlan(studio(), () => null, { ask });
+    expect([none.list, none.result.last]).toEqual([FILED, null]);
   });
 });
 
@@ -334,18 +339,18 @@ describe('whatever a plan says', () => {
 
   it.each([['with two clients', busy], ['with a settings file', studio]] as const)('loses nothing and holds every border, %s', async (_whose, make) => {
     const given = make();
-    let last: Sorted | null = null;
+    let last: LastList | null = null;
     for (let seed = 1; seed <= 60; seed++) {
       const roll = dice(seed * 7_919);
       const pick = <T>(all: readonly T[]) => all[Math.floor(roll() * all.length)];
-      const { sorted, rules, work } = await askPlan(given, ({ sent }) => {
+      const { result, sorted, rules, work } = await askPlan(given, ({ sent }) => {
         const ids = [...sent.list.flatMap((one) => [one.id, ...Object.keys({ ...one.threads, ...one.repositories, ...one.projects })]), ...sent.groups.flatMap(({ loose }) => Object.keys(loose ?? {}))];
         const groups = [...sent.groups.map(({ id }) => id), 'N1', 'N2', 'G99', ''];
         const workstreams = Array.from({ length: 1 + Math.floor(roll() * 9) }, () => ({ name: pick(NAMES), group: pick(groups), has: [] as string[] }));
         for (const id of ids) if (roll() > 0.3) pick(workstreams).has.push(id);
         return { groups: ['N1', 'N2', pick(groups)].map((id) => ({ id, name: pick(NAMES) })), workstreams };
       }, { last: seed % 3 ? null : last });
-      last = sorted;
+      last = result.last;
       expect(held(work, sorted), `answer ${seed}`).toEqual(held(work, rules));
       const names = sorted.workstreams.map(({ name }) => name.toLowerCase());
       expect(new Set(names).size, `names of answer ${seed}: ${names}`).toBe(names.length);

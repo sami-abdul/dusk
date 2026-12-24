@@ -2,7 +2,7 @@ import type { z } from 'zod';
 import type { WorkstreamsFinding } from '../../types.js';
 import { Answering, answerSchema } from './answer.js';
 import type { Work, WorkFacts } from './facts.js';
-import { layOver, type LastList } from './last.js';
+import { keeping, layOver, type LastList } from './last.js';
 import { asking, type Asked } from './question.js';
 import type { Sorted } from './rules.js';
 import { inTurns } from './slices.js';
@@ -19,7 +19,7 @@ export type Ask = <T>(
 ) => Promise<{ ok: true; data: T; plan: string } | ({ ok: false } & WhyNot)>;
 
 export interface PlanAsked extends Pick<Asked, 'settled' | 'hidden'> {
-  /** What a plan made of the list the last time, or null. What did not change keeps its name and its group. */
+  /** What the last look said to keep, or null at the first one. What did not change keeps its name and its group. */
   last: LastList | null;
   ask: Ask;
   signal?: AbortSignal;
@@ -32,6 +32,8 @@ export interface PlanSorted {
   plan: string | null;
   /** Why none did. Null too when there was nothing to ask about. */
   why: WhyNot | null;
+  /** The newest list that a plan made, to be kept for the next look. It is an older one when none answered this time. */
+  last: LastList | null;
 }
 
 /**
@@ -41,9 +43,9 @@ export interface PlanSorted {
 export async function sortByPlan(facts: WorkFacts, work: Work, sorted: Sorted, { last, settled, hidden, ask, signal }: PlanAsked): Promise<PlanSorted> {
   const first = last ? await inTurns(layOver(facts, work, { sorted, settled }, last)) : { sorted, settled };
   const question = await inTurns(asking(facts, work, { ...first, hidden }));
-  if (!question.rows.size && !question.things.size) return { sorted: first.sorted, plan: null, why: null };
+  if (!question.rows.size && !question.things.size) return { sorted: first.sorted, plan: null, why: null, last };
   const answer = await ask(question.text, question.schema, answerSchema, signal);
-  if (!answer.ok) return { sorted: first.sorted, plan: null, why: { reason: answer.reason, note: answer.note } };
+  if (!answer.ok) return { sorted: first.sorted, plan: null, why: { reason: answer.reason, note: answer.note }, last };
   const { sorted: after } = await inTurns(new Answering(facts, work, first.sorted, question, answer.data).result());
-  return { sorted: after, plan: answer.plan, why: null };
+  return { sorted: after, plan: answer.plan, why: null, last: keeping(after) };
 }

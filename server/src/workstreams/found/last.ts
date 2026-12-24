@@ -13,6 +13,12 @@ export interface LastList {
   workstreams: readonly LastRow[];
 }
 
+/** What to keep of a list for the next look. */
+export const keeping = ({ groups, workstreams }: Sorted): LastList => ({
+  groups: groups.map(({ key, name }) => ({ key, name })),
+  workstreams: workstreams.map(({ name, namedBy, group, threads, places }) => ({ name, namedBy, group, threads, places })),
+});
+
 /** How much each thing says that two rows are one. */
 const THREAD = 3;
 const PLACE = 2;

@@ -12,7 +12,7 @@ Once the person has let a plan sort their work, that plan SHALL get the rules' l
 - **THEN** the first plan gets nothing, and the one they picked is asked
 
 ### Requirement: What Stood Keeps Standing
-The next look SHALL lay the last answer over the rules' list before any plan is asked, and what is new SHALL stand where the rules have it. That list SHALL hold when no plan can answer. The question SHALL say which rows stood like that before. A row that stood in the last list and is still most of what it is made of SHALL keep its name and its group, whatever the plan says now.
+The next look SHALL lay the last answer of a plan over the rules' list before any plan is asked, and what is new SHALL stand where the rules have it. That list SHALL hold when no plan can answer, however many looks go by without one. The question SHALL say which rows stood like that before. A row that stood in the last list and is still most of what it is made of SHALL keep its name and its group, whatever the plan says now.
 
 #### Scenario: A second look
 - **WHEN** the plan sorted the work before, nothing changed in "Patient app", and the plan now calls it "Clinic app"

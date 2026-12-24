@@ -44,7 +44,7 @@ export class Ids {
 }
 
 /** The list as somebody would write it down: the groups, and the names in them. */
-export const written = ({ groups, workstreams }: Sorted) => Object.fromEntries(groups.map(({ key, name }) =>
+const written = ({ groups, workstreams }: Sorted) => Object.fromEntries(groups.map(({ key, name }) =>
   [name, workstreams.filter(({ group }) => group === key).map((one) => one.name).sort()] as const).filter(([, names]) => names.length));
 
 /** Asks a plan that answers with what `say` makes of the question, and tells what became of the list. */
