@@ -148,12 +148,15 @@ describe('the builds of a workstream', () => {
     expect(passes({ id: 'https://github.com/northwind/shop-web/pull/214' })).toBe(false);
     expect(passes({ id: `pull:https://example.com/${'c'.repeat(1_400)}` })).toBe(false);
     expect([passes({ pull: null }), passes({ id: threadBuild('studio:t-1') })]).toEqual([false, false]);
+    // That of another pull request, and one that `pullBuild` did not make.
+    expect([passes({ id: pullBuild('https://github.com/northwind/shop-web/pull/215') }), passes({ id: `pull:${build.pull!.url}` })]).toEqual([false, false]);
   });
 
   it('say how their task is known, also when the person said that there is none', () => {
     const none = { task: null, taskId: null };
     expect([passes({ ...none, taskBy: 'person' }), passes({ ...none, taskBy: null })]).toEqual([true, true]);
     expect([passes({ taskBy: null }), passes({ taskId: null }), passes({ task: null })]).toEqual([false, false, false]);
+    expect([passes({ ...none, taskBy: 'tool' }), passes({ ...none, taskBy: 'name' })]).toEqual([false, false]);
   });
 
   it('open nothing that is no page on the web, and no thread anywhere but in T3', () => {
@@ -187,7 +190,7 @@ describe('the builds of a workstream', () => {
 
   it.each([
     [{ about: threadBuild(`studio:${'t'.repeat(512)}`) }, true], [{ link: 'confirmed' }, true], [{ link: 'not_about_it' }, true],
-    [{ link: 'certain' }, false], [{ about: '' }, false], [{ about: aboutTask({ id: 'nw-131' }), link: 'confirmed' }, false],
+    [{ about: 'workstream' }, true], [{ about: 'NW-131' }, false], [{ link: 'certain' }, false], [{ about: '' }, false], [{ about: aboutTask({ id: 'nw-131' }), link: 'confirmed' }, false],
   ])('get a message or lose it as the person says: %j', (body, right) => {
     expect(schemas.workMessageChangeSchema.safeParse(body).success).toBe(right);
   });
