@@ -30,7 +30,8 @@
   z-index: var(--z-modal, 50);
   display: grid;
   place-items: center;
-  padding: clamp(0px, 3vw, 28px);
+  --gap: clamp(0px, 3vw, 28px);
+  padding: max(var(--gap), var(--edge-top, env(safe-area-inset-top))) max(var(--gap), env(safe-area-inset-right)) max(var(--gap), env(safe-area-inset-bottom)) max(var(--gap), env(safe-area-inset-left));
   background: var(--onb-backdrop);
   outline: none;
 }
@@ -116,6 +117,10 @@
 }
 .onb-dash:disabled {
   cursor: default;
+}
+@media (pointer: coarse) {
+  .onb-dashes { gap: 0; }
+  .onb-dash { padding-inline: 13px; }
 }
 .onb-count {
   font-variant-numeric: tabular-nums;
@@ -850,6 +855,11 @@
   font-size: 12.5px;
   color: var(--ink-secondary);
 }
+.onb-quiet-part {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
 .onb-time {
   border: 1px solid var(--hairline-strong);
   background: var(--surface-raised);
@@ -967,7 +977,7 @@
   display: grid;
   grid-template-rows: minmax(0, 1fr);
   place-items: center;
-  padding: 16px;
+  padding: max(16px, var(--edge-top, env(safe-area-inset-top))) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
   background: rgb(var(--overlay) / 0.36);
 }
 /* The overlay colour is light in the dark theme, which would lie on the page like fog. */
@@ -1008,7 +1018,13 @@
 /* Phones and narrow windows: one column, the window fills the screen */
 @media (max-width: 760px) {
   .onb-overlay { padding: 0; }
-  .onb-window { width: 100%; height: 100%; border-radius: 0; border: 0; }
+  .onb-window {
+    width: 100%;
+    height: 100%;
+    border-radius: 0;
+    border: 0;
+    padding: var(--edge-top, env(safe-area-inset-top)) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
   .onb-chrome { grid-template-columns: 1fr auto auto; gap: 8px; padding: 10px 10px 6px 14px; }
   .onb-crumb { display: none; }
   .onb-dashes { display: none; }
@@ -1040,10 +1056,10 @@
     background: var(--surface-raised);
   }
   .onb-float .plan-none { padding-bottom: 14px; }
-  /* A card brought into view, by a pick or the Tab key, stops above that foot */
-  .onb-float[data-onb-tidying] :is(.plan-card, .plan-main, .plan-action) { scroll-margin-bottom: 170px; }
+  /* A card brought into view, by a pick or the Tab key, stops above that foot, also where a narrow phone breaks its sentence into more lines */
+  .onb-float[data-onb-tidying] :is(.plan-card, .plan-main, .plan-action) { scroll-margin-bottom: 250px; }
   .onb-foot-plan { flex: none; }
-  .onb-float-foot[data-has-plan] > .onb-btn { justify-content: center; min-height: 40px; }
+  .onb-float-foot[data-has-plan] > .onb-btn { justify-content: center; min-height: 44px; }
 }
 
 /* The connect screen: the list of T3 machines, one row each, and the two ways on */
@@ -1074,7 +1090,7 @@
   font-weight: 560;
   line-height: 16px;
 }
-.onb-machine-sub { display: block; font-size: 11.5px; line-height: 1.4; color: var(--ink-secondary); overflow-wrap: anywhere; }
+.onb-machine-sub { display: block; font-size: 11.5px; line-height: 1.4; color: var(--ink-secondary); overflow-wrap: anywhere; text-wrap: pretty; }
 .onb-machine > .onb-pair-panel { max-width: none; }
 .onb-connect-foot { flex-wrap: wrap; }
 .onb-connect-foot > * { min-width: 0; max-width: 100%; }
@@ -1084,5 +1100,6 @@
   :is(.onb-machines, .onb-connect-foot) :is(.onb-btn, .onb-link), [data-onb-pair-toggle],
   .onb-pair-panel :is(.onb-btn, .onb-input, .onb-segment > button) { min-height: 44px; }
   .onb-pair-panel .onb-segment > button { padding-inline: 16px; }
+  .onb-chrome .onb-link { min-width: 44px; justify-content: flex-end; }
   .onb-pair-panel .onb-input { font-size: 16px; }
 }

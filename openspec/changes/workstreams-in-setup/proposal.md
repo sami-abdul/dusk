@@ -11,7 +11,7 @@ A plan the person already has can sort that work and give it names a person woul
 - The screen of threads becomes the Workstreams step: the areas of the person's work, each with its workstreams and how many threads, pull requests and tasks they have. No row is a machine, a repository's address or "No project".
 - The person can rename, merge, move and hide right there.
 - Without a plan the step says that Dusk can only sort by T3 project, and has a button that goes back to the plan.
-- The plan step says what sorting sends: names and titles, never a message. An agreement from before says nothing about that, so it does not count for it.
+- The plan step says what sorting sends: names, titles, numbers and the person's own context, never a message. An agreement from before says nothing about that, so it does not count for it.
 
 ## Capabilities
 
@@ -19,11 +19,14 @@ A plan the person already has can sort that work and give it names a person woul
 
 ### Modified Capabilities
 - `onboarding`: the order of the screens, how a setup from the old order continues, and the Workstreams step in place of the screen of threads.
+- `background-tidying`: an agreement to a plan says whether that plan may also sort the person's work.
 
 ## Impact
 
 - `packages/shared/src/contracts/onboarding.ts`: the order, the saved numbers and the sentence on what is sent
 - `server/src/onboarding`: the saved numbers
+- `server/src/services/automation.ts`, `sorting-plan.ts`: the agreement kept with the picked plan, and which plan may sort
+- `web/src/components/settings/TidyingPlanSection.tsx`: the same sentence, and one press for the plan in use
 - `web/src/components/onboarding`: the flow, the Workstreams step in place of `ImportPreviewStep.tsx`
 - `scripts/check-plan-enter.mjs`, `scripts/capture-screens.mjs`, `README.md`
 - Finding and naming the work on the server is the change `find-workstreams`.
