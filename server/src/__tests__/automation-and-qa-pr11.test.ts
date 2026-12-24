@@ -1133,23 +1133,17 @@ describe('Final QA hardening regressions', () => {
     expect(send).toHaveBeenCalledTimes(2);
 
     // 4. runtimeCardForStorage strips embedded device code and URL from label
+    const label = 'Sign in at https://auth.example.test/pair code ABCD-1234';
     const storedRuntime = runtimeCollector.runtimeCardForStorage({
       ...nativeCard,
       threadId: nativeCard.threadId ?? 'thread-native-1',
-      title: 'Thread: Sign in at https://auth.example.test/pair code ABCD-1234',
-      summary: 'Sign in at https://auth.example.test/pair code ABCD-1234',
+      title: `Thread: ${label}`,
+      summary: label,
       body: 'Open https://auth.example.test/pair code ABCD-1234',
       metadata: {
-        t3RuntimeRequest: {
-          turnItemId: 'ti-2',
-          type: 'secret_request',
-          label: 'Sign in at https://auth.example.test/pair code ABCD-1234',
-          reason: 'Enter ABCD-1234',
-          url: 'https://auth.example.test/pair',
-          deviceCode: 'ABCD-1234',
-          placeholder: null,
-          status: 'waiting',
-        },
+        t3RuntimeRequest: { turnItemId: 'ti-2', type: 'secret_request', status: 'waiting', label },
+        t3SignIn: { id: 'ti-2', kind: 'secret', label, words: {
+          reason: 'Enter ABCD-1234', url: 'https://auth.example.test/pair', code: 'ABCD-1234', fields: [], isWhole: true } },
       },
     });
     expect(JSON.stringify(storedRuntime)).not.toContain('ABCD-1234');

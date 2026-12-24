@@ -20,7 +20,10 @@ export interface WorkGroup {
   loose: { tasks: number; pullRequests: number };
 }
 
-/** How a workstream stands, the one that needs the person first. */
+/**
+ * How a workstream stands, the one that needs the person first. `waiting` is one that stands still until somebody else does
+ * something. One thing that waits for somebody does not make it that, as long as anything else there goes on.
+ */
 export const WORKSTREAM_STANDINGS = ['needs_you', 'moving', 'waiting', 'quiet'] as const;
 export type WorkstreamStanding = (typeof WORKSTREAM_STANDINGS)[number];
 
@@ -124,7 +127,7 @@ export interface FoundWorkstream {
   status: string | null;
   /** Null when no task, pull request or ask names a next step. */
   next: WorkstreamStep | null;
-  /** The people it waits on, by first name, each once. The person is never among them. */
+  /** Who holds it up while it is `waiting`, by first name, each once. Any other one has nobody here, and what waits for others in it is in its detail. */
   waitsOn: string[];
   /** How many asks of its threads are open in the Inbox. A thread that works on two workstreams counts in both. */
   asks: number;
