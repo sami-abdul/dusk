@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { classifyDefaultAction, evaluateT3ThreadAsks, isAuthFollowUp, isExplicitAuthCompletion, isGeneralFollowUp } from '../collectors/t3.js';
 import { validateAndComposeDecisions, type DecisionSelectionInput } from '../services/decisions.js';
 import type { InboxCard, NeedsOperatorItem } from '../types.js';
+import { olderOpenedAgain } from './fixtures/evaluated-thread.js';
 
 // A Dusk on another computer reads the same thread and has no record of what this one sent. There the words alone
 // say whether a question is answered, so whoever changes them here has to know that they are still understood.
@@ -117,7 +118,9 @@ describe('the words of an answer, read in the thread by another Dusk', () => {
         text: `[Re: Retry count?]\n\n${mixed}`,
       },
     ];
-    const evaled = evaluateT3ThreadAsks({ threadId: 'th-1', threadTitle: 'Shop', messages, dispatches: new Map() });
+    // The person opened it again beside the newer one.
+    const cardMarks = olderOpenedAgain('th-1', messages);
+    const evaled = evaluateT3ThreadAsks({ threadId: 'th-1', threadTitle: 'Shop', messages, dispatches: new Map(), cardMarks });
     expect(evaled.unresolvedAsks.map((a) => a.messageId)).toContain('a-1');
   });
 
