@@ -42,11 +42,12 @@ On a host with a reader for T3's history, the server SHALL start it only after T
 #### Scenario: A busy computer leaves the reader no time at all
 - **WHEN** a second start of the same moment runs out of time too
 - **THEN** no more is asked in that pass, every open card, draft, thread and agent at work stays as it is, and the next pass asks in smaller parts
-- **AND** no alarm is raised as long as the next pass gets further, and the page says how old it is once that takes minutes
+- **AND** no alarm is raised, and the page says how old it is once that takes minutes
 
 #### Scenario: Questions that never end
 - **WHEN** some questions run out of time even in a start of their own
 - **THEN** every later pass asks the others first and gets their answers, and asks those again one by one after them
+- **AND** after five passes in a row without a result the next one shows what it got, and what it lacks counts as a read that failed
 
 #### Scenario: An open conversation while T3 can be heard
 - **WHEN** a page shows a conversation of this computer, and T3 says over the paired link that it wrote for other threads, or that the agent of this one used a tool

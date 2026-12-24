@@ -197,10 +197,10 @@ describe('the reads of one moment', () => {
     /**
      * Asks six questions of one moment, of which the fourth speaks of all. The computer needs `seconds`
      * for each and for ever for one that `never` finds, and a start ends after twelve. Gives how many each
-     * start had, and for each question its number when it was answered, `?` when it ran out of time and the
-     * next moment gets further, `-` when there is no more to gain, and `!` when it failed for another reason.
+     * start had, and for each question its number when it was answered, `?` when there was no time for it,
+     * and `!` when it failed for another reason.
      */
-    function busy(seconds: number, { never = /^$/, maxRows = 1 } = {}) {
+    function busy(seconds: number, { never = /^$/, maxRows = 1, insists = false } = {}) {
       const config = server();
       const computer = { seconds, never };
       let clock = 0;
@@ -222,10 +222,10 @@ describe('the reads of one moment', () => {
       const moment = async () => {
         starts = [];
         const got = await Promise.all(SIX.map(async (n) => {
-          const answer = await readTogether(config, { query: `SELECT ${n} AS n${n}`, columns: [`n${n}`], maxRows, ofAll: n === 4 }, slow);
+          const question = { query: `SELECT ${n} AS n${n}`, columns: [`n${n}`], maxRows, ofAll: n === 4, insists: insists && n === 1 };
+          const answer = await readTogether(config, question, slow);
           if (!answer || answer.error === null) return answer ? answer.rows[0][`n${n}`] : ' ';
-          if (answer.late) return '?';
-          return answer.error === outOfTime().error ? '-' : '!';
+          return answer.late ? '?' : '!';
         }));
         return { got: got.join(''), sizes: starts.map((query) => query.match(/ AS read,/g)?.length ?? 1) };
       };
@@ -259,22 +259,27 @@ describe('the reads of one moment', () => {
       expect(await moment()).toEqual({ got: '123456', sizes: [6] });
     });
 
-    it('wait for two starts at most when there is time for none, and say so once nothing is left to gain', async () => {
+    it('wait for two starts at most when there is time for none', async () => {
       const { computer, moment } = busy(13);
-      const moments = [];
-      for (let n = 0; n < 15; n += 1) moments.push(await moment());
-      for (const { sizes } of moments) expect(sizes).toHaveLength(2);
-      expect(moments[0].got).toBe('??????');
-      expect(moments.at(-1)).toEqual({ got: '------', sizes: [1, 1] });
+      for (let n = 0; n < 15; n += 1) {
+        const { got, sizes } = await moment();
+        expect([got, sizes.length]).toEqual(['??????', 2]);
+      }
       computer.seconds = 0.5;
       expect(await moment()).toEqual({ got: '123456', sizes: [1, 1, 1, 1, 1, 1] });
     });
 
+    it('are each asked alone, one after the other, when one of them insists', async () => {
+      expect(await busy(13, { insists: true }).moment()).toEqual({ got: '??????', sizes: [6, 3, 2, 1, 1, 1, 3, 2, 1, 1, 1] });
+      vi.restoreAllMocks();
+      expect(await busy(0.5, { insists: true, never: /AS n[25]/ }).moment()).toEqual({ got: '1?34?6', sizes: [6, 3, 2, 1, 3, 2, 1, 1, 1] });
+    });
+
     it.each([
-      ['one that never ends', /AS n5/, '1234-6', [5, 1]],
-      ['two that never end', /AS n[25]/, '1-34-6', [4, 1, 1]],
-      ['three that never end', /AS n[256]/, '1-34--', [3, 1, 1]],
-      ['the one that speaks of all of them and never ends', /AS n4/, '123-56', [1, 1, 1, 3]],
+      ['one that never ends', /AS n5/, '1234?6', [5, 1]],
+      ['two that never end', /AS n[25]/, '1?34?6', [4, 1, 1]],
+      ['three that never end', /AS n[256]/, '1?34??', [3, 1, 1]],
+      ['the one that speaks of all of them and never ends', /AS n4/, '123?56', [1, 1, 1, 3]],
     ])('get their answers beside %s, which is asked again and again', async (_what, never, got, sizes) => {
       const { moment } = busy(0.5, { never });
       for (let n = 0; n < 4; n += 1) await moment();
@@ -283,15 +288,7 @@ describe('the reads of one moment', () => {
         expect(await moment()).toEqual({ got, sizes });
         for (const query of starts) if (never.test(query)) asked.add(query);
       }
-      expect(asked.size).toBe(got.match(/-/g)!.length);
-    });
-
-    it('get further when two of them run out of time alone for the first time', async () => {
-      const { computer, moment } = busy(7);
-      for (let n = 0; n < 3; n += 1) await moment();
-      Object.assign(computer, { seconds: 0.5, never: /AS n[12]/ });
-      expect(await moment()).toEqual({ got: '???4??', sizes: [1, 1, 1] });
-      expect(await moment()).toEqual({ got: '--3456', sizes: [4, 1, 1] });
+      expect(asked.size).toBe(got.match(/[?]/g)!.length);
     });
 
     it('share the time of their moment when they need several starts', async () => {
@@ -315,9 +312,9 @@ describe('the reads of one moment', () => {
 });
 
 describe('a pass over a large inbox', () => {
-  const pass = async (config: RuntimeConfig) => {
+  const pass = async (config: RuntimeConfig, insists = false) => {
     const requests = collectT3RuntimeRequests(config);
-    const history = await collectFromT3(config, new Map(), requests.then(({ cards }) => new Set(cards.map(({ threadId }) => threadId))));
+    const history = await collectFromT3(config, new Map(), requests.then(({ cards }) => new Set(cards.map(({ threadId }) => threadId))), [], { insists });
     return { requests: await requests, history };
   };
 
@@ -376,6 +373,24 @@ describe('a pass over a large inbox', () => {
     return { again: () => { start = -1; }, started: () => start + 1 };
   };
 
+  // A server says that T3 cannot be read after five passes without a result.
+  it.each([[1, 3], [2, 1]])('finds the same on a computer with time for %i questions in a start, after %i passes without a result', async (most, without) => {
+    const config = server();
+    await pass(config);
+    const usual = await pass({ ...config });
+    const { now } = performance;
+    let spent = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => now.call(performance) + spent);
+    runOut((_start, query) => {
+      const questions = query.match(/ AS read,/g)?.length ?? 1;
+      spent += Math.min(12, questions * 11 / most) * 1000;
+      return questions > most;
+    });
+    const busy = { ...config };
+    for (let n = 0; n < without; n += 1) expect((await pass(busy)).history).toMatchObject({ late: true, cards: [] });
+    for (let n = 0; n < 2; n += 1) expect(await pass(busy)).toEqual(usual);
+  });
+
   it('finds all of it or nothing when starts run out of time, asks no more then, and finds all of it the next time', async () => {
     const config = server();
     await pass(config);
@@ -421,25 +436,37 @@ describe('a pass over a large inbox', () => {
       (asked[1].at(-1)!.includes('sqlite_master') ? { code: 0, stdout: '[{"n":1}]', stderr: '', failure: null } : read(...asked)));
     const busy = { ...config };
     const outcomes = [];
-    for (let n = 0; n < 4; n += 1) {
-      const { history: found } = await pass(busy);
-      outcomes.push(found.t3Error ? [Boolean(found.late)] : found.cards);
+    for (const insists of [false, false, true, false]) {
+      const { history: found } = await pass(busy, insists);
+      outcomes.push(found.t3Error ?? found.cards);
     }
-    expect(outcomes).toEqual([[true], [true], [false], usual.history.cards]);
+    expect(outcomes).toEqual([...Array(3).fill(outOfTime().error), usual.history.cards]);
     forgetKeptThreads(config);
   });
 
-  it('goes on without a question that ran out of time alone', async () => {
+  it.each<[string, { asks: string; ofSome?: boolean; error?: string | null }]>([
+    ['whether T3 numbers its changes', { asks: 'sqlite_master' }],
+    ['what its helpers do', { asks: 'projection_subagents' }],
+    ['who wrote what in some of its threads', { asks: 'has_assistant', ofSome: true }],
+    ['what some of its threads say', { asks: ' AS rn', ofSome: true, error: outOfTime().error }],
+  ])('brings nothing while there is no time to ask %s, and what else there is when it insists', async (_what, { asks, ofSome, error }) => {
     const config = server();
     await pass(config);
+    starts = [];
     const usual = await pass({ ...config });
-    const again = { ...config };
-    forgetKeptThreads(again);
-    // Whether T3 numbers its changes. Without an answer the threads are read as if it did not.
-    runOut((_start, query) => query.includes('sqlite_master'));
-    const { history: found } = await pass(again);
-    expect([found.t3Error, found.late]).toEqual([null, undefined]);
-    expect(found.cards).toEqual(usual.history.cards);
+    // The threads are read in two parts with the same questions, and the first part is quick.
+    const [, inSecond] = starts.filter((query) => query.includes(' AS rn')).at(-1)!.match(/m.thread_id IN \('([^']+)'/)!;
+    runOut((_start, query) => query.includes(asks) && (!ofSome || query.includes(inSecond)));
+    const busy = { ...config };
+    if (asks === 'sqlite_master') forgetKeptThreads(busy);
+    const shown = ({ workstreams, cards }: typeof usual.history) => [workstreams.map(({ threadId }) => threadId), cards.map(({ fingerprint }) => fingerprint)];
+    for (let n = 0; n < 3; n += 1) {
+      const { history: found } = await pass(busy);
+      expect([found.t3Error, found.late, ...shown(found)]).toEqual([outOfTime().error, true, [], []]);
+    }
+    const { history: found } = await pass(busy, true);
+    expect([found.t3Error, found.late, ...shown(found)]).toEqual([error ?? null, true, ...error ? [[], []] : shown(usual.history)]);
+    forgetKeptThreads(busy);
   });
 
   it('does not show an open thread without what there was no time for', async () => {
@@ -449,6 +476,17 @@ describe('a pass over a large inbox', () => {
     runOut((start) => start === 0 || start === 2);
     expect(await getThreadTimelineMessagesWithMeta(config, id)).toBeNull();
     expect(await getThreadTimelineMessagesWithMeta(config, id)).toEqual(usual);
+    // Its runs never end. It is shown without them once nothing else helps.
+    const read = vi.mocked(history.runReader).getMockImplementation()!;
+    runOut((_start, query) => query.includes(' AS queue_held'));
+    const busy = server();
+    const shown = [];
+    for (let n = 0; n < 4; n += 1) shown.push(await getThreadTimelineMessagesWithMeta(busy, id));
+    expect(usual!.activeRun).not.toBeNull();
+    expect(shown.map((found) => found && [found.messages.length, found.activeRun]))
+      .toEqual([null, null, [usual!.messages.length, null], [usual!.messages.length, null]]);
+    vi.mocked(history.runReader).mockImplementation(read);
+    expect(await getThreadTimelineMessagesWithMeta(busy, id)).toEqual(usual);
   });
 
   it('knows an older T3 by the words of the reader, however long that took', async () => {

@@ -52,7 +52,7 @@ export interface RuntimeCollection {
   cards: RuntimeCard[];
   activeRuntimeRequestIds: Set<string>;
   error: string | null;
-  /** The reader only ran out of time, and the next pass gets further. */
+  /** The reader ran out of time. */
   late?: boolean;
 }
 

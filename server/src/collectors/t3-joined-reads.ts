@@ -9,7 +9,7 @@ const MAX_BYTES = 100_000;
 const APART_MINUTES = [1, 10, 60];
 /** Reads that ran out of time in one start go in one again once their two starts take less than this together. */
 const QUICK_MS = 5_000;
-/** After so many starts of one moment ran out of time, nothing more is asked for it. */
+/** After so many starts of one moment ran out of time, nothing more is asked for it, unless it insists. */
 const MAX_LATE = 2;
 
 export type Row = Record<string, unknown>;
@@ -19,10 +19,10 @@ export interface T3Answer<T = Row> {
   rows: T[];
   error: string | null;
   stderr: string;
-  /** The reader ran out of time, and the next pass gets further, because it asks in smaller parts or in a better order. */
+  /** The reader ran out of time. */
   late?: boolean;
 }
-/** The answer to a read whose start ran out of time. */
+/** The answer to a read that the reader had no time for. */
 export const outOfTime = (): T3Answer<never> => ({ rows: [], error: 't3-history sql timed out', stderr: '', late: true });
 
 interface Read {
@@ -33,6 +33,8 @@ interface Read {
   maxRows: number;
   /** It says something of all the reads of its moment, so its answer is never newer than any of theirs. */
   ofAll?: boolean;
+  /** Every read of its moment is asked alone before the reader gives it up, however long that takes. */
+  insists?: boolean;
 }
 type Waiting = Read & { answer: (answer: T3Answer | null) => void };
 /** Starts the reader for one query. */
@@ -43,10 +45,10 @@ const waiting = new WeakMap<RuntimeConfig, Waiting[]>();
 const apart = new WeakMap<RuntimeConfig, Map<string, { until: number; failures: number }>>();
 /** The reads that ran out of time in one start, by the columns they ask for. Several go in two, and one goes after all others. */
 const tooSlow = new WeakMap<RuntimeConfig, Set<string>>();
-/** The starts of one moment that ran out of time, and whether one of them did so for the first time, so that the next moment gets further. */
+/** How many starts of one moment ran out of time, and how many may. */
 interface Late {
   starts: number;
-  further: boolean;
+  most: number;
 }
 
 /**
@@ -77,7 +79,7 @@ const kindOf = (reads: readonly Read[]): string => reads.map(({ columns }) => co
 async function answerMoment(config: RuntimeConfig, reads: readonly Waiting[], ask: Ask): Promise<void> {
   const last = [...tooSlow.get(config) ?? []].flatMap((kind) => reads.filter((read) => !read.ofAll && kindOf([read]) === kind));
   const groups = grouped(reads.filter((read) => !last.includes(read)));
-  const late = { starts: 0, further: false };
+  const late = { starts: 0, most: reads.some(({ insists }) => insists) ? Infinity : MAX_LATE };
   await Promise.all(groups.map((group) => {
     // Several starts at once look at several moments, and nothing speaks of all of them.
     for (const read of group) if (read.ofAll && groups.length > 1) read.answer(null);
@@ -110,20 +112,19 @@ async function answerAll(config: RuntimeConfig, reads: readonly Waiting[], ask: 
     for (const read of reads) read.answer(answer());
     return false;
   };
-  if (late.starts >= MAX_LATE) return answerEach(() => ({ ...outOfTime(), late: late.further }));
+  if (late.starts >= late.most) return answerEach(outOfTime);
   const kind = kindOf(reads);
   const slow = tooSlow.get(config) ?? new Set<string>();
   tooSlow.set(config, slow);
   if (reads.length === 1) {
     const own = await ask(reads[0].query, reads[0].maxRows);
     // Of those that go last, the one asked longest ago is the first.
-    const isNew = !slow.delete(kind);
+    slow.delete(kind);
     if (own.late) {
       late.starts += 1;
-      late.further ||= isNew;
       slow.add(kind);
     }
-    reads[0].answer({ ...own, late: own.late && isNew });
+    reads[0].answer(own);
     return own.error === null;
   }
   const failed = apart.get(config) ?? new Map<string, { until: number; failures: number }>();
@@ -145,7 +146,6 @@ async function answerAll(config: RuntimeConfig, reads: readonly Waiting[], ask: 
       return answerEach(() => null);
     }
     late.starts += 1;
-    late.further = true;
     slow.add(kind);
     console.warn(`[t3] The history reader ran out of time with ${reads.length} questions in one start. It gets them in two until both are quick.`);
   }

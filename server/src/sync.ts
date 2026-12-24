@@ -120,6 +120,8 @@ function isAutomationTaskEnabled(store: Store, taskId: string): boolean {
 const ACCOUNTS_GRACE_MS = 2000;
 /** How long a thread on T3's list counts as open. A sync that waited longer for something else asks T3 again. */
 const T3_LIST_PROVES_MS = 2000;
+/** So many reads of T3 in a row may run out of time and change nothing. The next one brings what it can get, and says what it could not. */
+const T3_LATE_READS = 5;
 /** How often T3 is read while accounts are still being read, as with a window open. */
 const T3_DURING_ACCOUNTS_MS = 2000;
 /** While T3 itself says what changes, the history reader looks this often for what it may have left out. */
@@ -213,6 +215,8 @@ export class SyncEngine {
   private t3ListedAt = -Infinity;
   /** When the last read of T3 began. */
   private t3ReadFrom = '';
+  /** How many reads of T3 in a row ran out of time. */
+  private t3LateReads = 0;
   /** When the history reader last began to look for changes. */
   private t3LookedAt = -Infinity;
   /** When T3 last said that a card may rest on another thing now, and when it last did so in words that can be read here. */
@@ -1344,6 +1348,7 @@ export class SyncEngine {
       if (askedAt < (readUntil.get(threadId) ?? -Infinity)) readUntil.set(threadId, askedAt);
     }
     const autoReconcileEnabled = isAutomationTaskEnabled(this.store, 'reconcile_cards');
+    const insists = this.t3LateReads >= T3_LATE_READS;
     const t3Res = await collectFromT3(
       this.config,
       dispatchedReplies,
@@ -1359,9 +1364,14 @@ export class SyncEngine {
         storedOpenCardsByFingerprint: this.collectStoredOpenCardsForCap(),
         doneRuleFrom: this.store.doneRuleFrom(),
         readUntil,
+        insists,
       }
     );
-    return { runtime: await requests, t3Res, autoReconcileEnabled };
+    const runtime = await requests;
+    this.t3LateReads = t3Res.late || runtime.late ? this.t3LateReads + 1 : 0;
+    // A part that is still missing now counts as one that cannot be read.
+    if (insists) t3Res.late = runtime.late = false;
+    return { runtime, t3Res, autoReconcileEnabled };
   }
 
   /**
@@ -1405,7 +1415,8 @@ export class SyncEngine {
       // A read that failed keeps nothing, so the next tick reads everything.
       if (t3Res.t3Error || runtime.error) this.t3Kept.reset();
 
-      if (!runtime.error) {
+      // A computer that had no time for all of it has none for more.
+      if (!runtime.error && !t3Res.late) {
         this.retryRequestLookup(await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds));
       }
       let refreshedEvalByThread: Map<string, ThreadAskEvalResult> | undefined;
@@ -1822,7 +1833,8 @@ export class SyncEngine {
     }
     // A pass that ran out of time counted no runs, so the counts of the last one stay.
     const runs24h = !t3Res.late ? t3Res.providerRuns24h
-      : new Map(this.store.listSubscriptions().map((sub) => [sub.providerId, { runs: sub.runs24h, failed: sub.failedRuns24h }]));
+      : new Map(this.store.listSubscriptions().filter((sub) => sub.runs24h > 0)
+        .map((sub) => [sub.providerId, { runs: sub.runs24h, failed: sub.failedRuns24h }]));
     const healthRes = await collectHealthAndUsage(this.config, runs24h, this.adapters);
     const gone = longUnread(this.store, healthRes.failedSourcePrefixes);
     if (gone.size > 0) {
@@ -1850,8 +1862,10 @@ export class SyncEngine {
         !healthRes.health.some((check) => check.id === 'wattson:stale')) {
       reportRecovery('wattson:stale', 'Host: fleet-health timer', 'host');
     }
-    // Absence from a bounded message scan is never proof of settlement.
-    await this.closeInactive(t3Res, [...this.store.listOpenT3ThreadIds(), ...runtime.cards.map((card) => card.threadId)]);
+    // Absence from a bounded message scan is never proof of settlement. A computer that had no time for all of it has none for more.
+    if (!t3Res.late) {
+      await this.closeInactive(t3Res, [...this.store.listOpenT3ThreadIds(), ...runtime.cards.map((card) => card.threadId)]);
+    }
     // Without the history reader there is nothing to repair: T3 is read through its own interface.
     const historyReader = t3HistoryAvailable(this.config);
     if (runtime.error && historyReader && !runtime.late) {
@@ -1862,7 +1876,9 @@ export class SyncEngine {
       });
     } else if (!runtime.error) {
       reportRecovery('t3:runtime-requests', 'T3 requests', 'connector');
-      this.retryRequestLookup(await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds));
+      if (!t3Res.late) {
+        this.retryRequestLookup(await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds));
+      }
     }
 
     if (t3Res.t3Error && historyReader && !t3Res.late) {

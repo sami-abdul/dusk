@@ -411,11 +411,15 @@ describe('Health triage', () => {
     expect(JSON.parse(server.store.getMeta('t3_coverage')!)).toEqual(recovered.t3Coverage);
   });
 
-  it('says nothing of a history read that gets further the next time, and keeps the runs the last one counted', async () => {
+  it('says nothing of a history read that ran out of time until the sixth in a row, and keeps the runs the last one counted', async () => {
+    /** The accounts that are read, and any other that had runs. */
+    let accounts = ['slot', 'idle'];
     vi.spyOn(healthCollector, 'collectHealthAndUsage').mockImplementation(async (_config, counted) => ({
       health: [], alertCards: [], failedSourcePrefixes: [],
-      subscriptions: [...counted].map(([providerId, { runs, failed }]) =>
-        ({ ...subscription('can_serve'), providerId, runs24h: runs, failedRuns24h: failed })),
+      subscriptions: [...new Set([...accounts, ...counted.keys()])].map((providerId) => {
+        const { runs, failed } = counted.get(providerId) ?? { runs: 0, failed: 0 };
+        return { ...subscription('can_serve'), id: providerId, name: providerId, providerId, runs24h: runs, failedRuns24h: failed };
+      }),
     }));
     vi.spyOn(trackers, 'collectLinearTrackers').mockResolvedValue({ items: [], error: null });
     vi.spyOn(trackers, 'collectPlaneTrackers').mockResolvedValue({ items: [], error: null });
@@ -423,31 +427,56 @@ describe('Health triage', () => {
     const requests = vi.spyOn(runtimeCollector, 'collectT3RuntimeRequests');
     const read = await t3Collector.collectFromT3(server.config);
     const history = vi.spyOn(t3Collector, 'collectFromT3');
-    /** Syncs while T3's history and its requests answer so, and says which of both Health complains about. */
-    const syncWith = async (outcome: { t3Error: string | null; late?: boolean }, counted: [string, { runs: number; failed: number }][] = []) => {
+    /**
+     * Syncs while T3's history and its requests answer so. Gives which of both Health complains about, and
+     * whether this read says something, so that what shows is as new as it.
+     */
+    const syncWith = async (outcome: 'read' | 'failed' | 'late') => {
+      const [t3Error, late] = [outcome === 'read' ? null : 'timed out', outcome === 'late'];
       history.mockResolvedValueOnce({
-        ...read, ...outcome, providerRuns24h: new Map(counted), coverage: { ...read.coverage, incomplete: Boolean(outcome.t3Error) },
+        ...read, t3Error, late, coverage: { ...read.coverage, incomplete: outcome !== 'read' },
+        providerRuns24h: new Map(late ? [] : [['slot', { runs: 3, failed: 1 }]]),
       });
-      requests.mockResolvedValueOnce({ cards: [], activeRuntimeRequestIds: new Set(), error: outcome.t3Error, late: outcome.late });
+      requests.mockResolvedValueOnce({ cards: [], activeRuntimeRequestIds: new Set(), error: t3Error, late });
       const before = server.sync.syncedAt;
       const { health, cards, subscriptions, syncedAt } = await server.sync.syncNow(false);
-      expect(subscriptions).toMatchObject([{ runs24h: 3, failedRuns24h: 1 }]);
-      // What shows is as old as the last read that said something.
-      expect(syncedAt > before).toBe(!outcome.late);
       const alerts = cards.filter(({ kind, status }) => kind === 'connector_alert' && status === 'open').map(({ id }) => id);
-      return [...health.map(({ id }) => id), ...alerts].filter((id) => id.includes('t3:')).sort();
+      return {
+        complaints: [...health.map(({ id }) => id), ...alerts].filter((id) => id.includes('t3:')).sort(),
+        says: syncedAt > before,
+        runs: subscriptions.map(({ name, runs24h, failedRuns24h }) => [name, runs24h, failedRuns24h]),
+      };
     };
-    const counted: [string, { runs: number; failed: number }][] = [['slot', { runs: 3, failed: 1 }]];
-    expect(await syncWith({ t3Error: null }, counted)).toEqual([]);
-    const coverage = server.store.getMeta('t3_coverage');
-    expect(await syncWith({ t3Error: 'timed out', late: true })).toEqual([]);
-    expect(server.store.getMeta('t3_coverage')).toBe(coverage);
+    const runs = [['slot', 3, 1]];
     const alarm = ['auto-health:t3:history-reader', 't3:history-reader', 't3:runtime-requests'];
-    expect(await syncWith({ t3Error: 'timed out' }, counted)).toEqual(alarm);
+    expect(await syncWith('read')).toEqual({ complaints: [], says: true, runs: [['idle', 0, 0], ...runs] });
+    const coverage = server.store.getMeta('t3_coverage');
+    // An account that is gone goes, whether or not there was time to count.
+    accounts = ['slot'];
+    expect(await syncWith('late')).toEqual({ complaints: [], says: false, runs });
+    expect(server.store.getMeta('t3_coverage')).toBe(coverage);
+    expect(await syncWith('failed')).toEqual({ complaints: alarm, says: true, runs });
     // Nor does it say that the reader works again.
-    for (let pass = 0; pass < 2; pass += 1) expect(await syncWith({ t3Error: 'timed out', late: true })).toEqual(alarm);
-    // The row of a reader that works again says so, and the card is closed.
-    expect(await syncWith({ t3Error: null }, counted)).toEqual(['t3:history-reader']);
+    for (let n = 0; n < 2; n += 1) expect(await syncWith('late')).toEqual({ complaints: alarm, says: false, runs });
+    for (let time = 0; time < 2; time += 1) {
+      // The row of a reader that works again says so, and the card is closed.
+      expect(await syncWith('read')).toEqual({ complaints: ['t3:history-reader'], says: true, runs });
+      for (let n = 0; n < 5; n += 1) expect(await syncWith('late')).toEqual({ complaints: ['t3:history-reader'], says: false, runs });
+      for (let n = 0; n < 2; n += 1) expect(await syncWith('late')).toMatchObject({ complaints: alarm, says: true });
+    }
+  });
+
+  it('asks T3 nothing more after a read that ran out of time', async () => {
+    stubEmptyHistory();
+    const more = [vi.spyOn(t3Collector, 'findInactiveThreadIds'), vi.spyOn(runtimeCollector, 'resolveFinishedRuntimeRequests')];
+    const read = await t3Collector.collectFromT3(server.config);
+    const history = vi.spyOn(t3Collector, 'collectFromT3').mockResolvedValue({ ...read, t3Error: 'timed out', late: true });
+    const both = async () => [await server.sync.syncT3Fast({ force: true }), await server.sync.syncNow(false)];
+    await both();
+    for (const asked of more) expect(asked).not.toHaveBeenCalled();
+    history.mockResolvedValue(read);
+    await both();
+    for (const asked of more) expect(asked).toHaveBeenCalled();
   });
 
   it('distinguishes transient limits and sign-outs, requires evidence of recovery and reopens recurrences', async () => {

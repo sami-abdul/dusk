@@ -3161,8 +3161,8 @@ export class T3KeptReads {
 }
 
 const keptReadScope = new AsyncLocalStorage<T3KeptReads | null>();
-/** A pass over T3's history, and whether the reader ran out of time before all of it was read. */
-const passScope = new AsyncLocalStorage<{ late: boolean }>();
+/** For a pass over T3's history: whether the reader ran out of time for a part of it, and whether it goes on all the same. */
+const passScope = new AsyncLocalStorage<{ late: boolean; insists: boolean }>();
 
 /** Runs `fn` with its T3 history reads answered from `kept` where it holds them, and kept there. */
 export function withT3KeptReads<T>(kept: T3KeptReads | null, fn: () => Promise<T>): Promise<T> {
@@ -3217,15 +3217,15 @@ async function runT3SqlDetailed<T>(
   if (!t3HistoryAvailable(config)) return { rows: [], error: 't3-history is not installed', stderr: '' };
   const pass = passScope.getStore();
   // A pass that lacks a part changes nothing, so it asks a busy computer for nothing more.
-  if (pass?.late) return outOfTime();
+  if (pass?.late && !pass.insists) return outOfTime();
   // Inside a watch tick or the 30-second sync, an answer read under the same fingerprint is reused.
   // The check of the reader always runs: it tests the reader, not T3.
   const kept = query === LOCAL_HISTORY_CHECK ? null : keptReadScope.getStore() ?? null;
   const keptKey = `${clampedMaxRows}\0${query}`;
   const keptRows = kept?.get(keptKey);
   if (keptRows) return { rows: keptRows as T[], error: null, stderr: '' };
-  const together = columns && await readWithOthers(config, { query, columns, maxRows: clampedMaxRows }, ms);
-  const answer = together || { ...await startReader(config, query, clampedMaxRows, ms), late: false };
+  const together = columns && await readWithOthers(config, { query, columns, maxRows: clampedMaxRows, insists: pass?.insists }, ms);
+  const answer = together || await startReader(config, query, clampedMaxRows, ms);
   if (pass && answer.late) pass.late = true;
   if (answer.error === null) {
     kept?.set(keptKey, answer.rows);
@@ -3801,6 +3801,9 @@ export async function getThreadTimelineMessagesWithMeta(
   return { messages: messages.reverse(), activeRun: activeRun ?? null, partial };
 }
 
+/** The threads whose runs the reader had no time for when they were read last. */
+const withoutRuns = new Set<string>();
+
 async function readTimelineBatch(
   config: RuntimeConfig, threadId: string, safeLimit: number, beforeIso?: string, beforeId?: string
 ) {
@@ -3902,7 +3905,14 @@ async function readTimelineBatch(
       1, ['present']
     ),
   ]);
-  if (res.error || [runsRes, turnItemsRes, presenceRes].some(({ late }) => late)) return null;
+  // Without its steps a message that was taken back would show again.
+  if (res.error || turnItemsRes.late || presenceRes.late) return null;
+  // Without its runs an agent at work would show at rest, so the thread is read again first.
+  if (!runsRes.late) withoutRuns.delete(threadId);
+  else if (!withoutRuns.has(threadId)) {
+    withoutRuns.add(threadId);
+    return null;
+  }
 
   const runsByRunId = new Map<string, RawRunMetaRow>();
   const runsByUserMsgId = new Map<string, RawRunMetaRow[]>();
@@ -4181,6 +4191,8 @@ export async function findInactiveThreadIds(
       FROM orchestration_v2_projection_threads t
       WHERE thread_id IN (${idList})`
     );
+    // A computer that has no time for one of them has none for the next.
+    if (res.late) break;
     if (res.error) continue;
     for (const r of res.rows) {
       const title = r.title ?? '';
@@ -4333,7 +4345,7 @@ export interface T3CollectionResult {
   readWhole?: ReadonlySet<string>;
   metadataUnavailable?: boolean;
   t3Error: string | null;
-  /** The reader only ran out of time. The next pass gets further, so there is nothing to tell a person yet. */
+  /** The reader ran out of time. Nothing is here then, except from a pass that insists. */
   late?: boolean;
 }
 
@@ -4367,6 +4379,8 @@ export interface CollectFromT3Options {
   cardMarksByThread?: ReadonlyMap<string, readonly CardMark[]>;
   /** Up to when a long thread needs no second look, for each of them: it was read whole then, and no question from before that waits. */
   readUntil?: ReadonlyMap<string, number>;
+  /** Brings what can be read when the reader runs out of time for a part. Without this such a pass brings nothing. */
+  insists?: boolean;
 }
 
 export interface DispatchedReplyRecord {
@@ -7260,11 +7274,12 @@ async function filterInactiveAndQueuedT3Messages(
  * reader as broken and keeps every stored card, and never throws.
  */
 export async function collectFromT3(...args: Parameters<typeof readT3History>): Promise<T3CollectionResult> {
-  const pass = { late: false };
+  const pass = { late: false, insists: args[4]?.insists ?? false };
   try {
     const result = await passScope.run(pass, () => readT3History(...args));
-    // A pass that lacks a part would show agents at rest and helpers gone, so it changes nothing. The next one gets further.
-    return pass.late ? { ...failedRead(result.coverage, result.pullRequestsByThread, outOfTime().error!), late: true } : result;
+    if (!pass.late) return result;
+    // Without a part of it agents would show at rest and helpers gone, so such a pass changes nothing. The next one gets further.
+    return { ...pass.insists ? result : failedRead(result.coverage, result.pullRequestsByThread, outOfTime().error!), late: true };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return failedRead({ incomplete: true, threadsScanned: 0, threadsOmitted: 0, messageWindowsTruncated: 0, asksOmitted: 0 },
@@ -7471,8 +7486,8 @@ async function readT3History(
   ]);
   let failure = unread;
   if (failure) {
-    // A computer that was only busy still has the same T3.
-    if (!failure.late) withEventLog.clear();
+    // A computer that was only busy still has the same T3. One that never gets to the end may have a T3 that lost its index.
+    if (!failure.late || options?.insists) withEventLog.clear();
     // T3 updated itself and has other tables now. The threads can still be read without the numbers.
     if (numbered && /no such (?:table|column)/i.test(failure.stderr)) failure = await readThreads(NO_T3_NUMBERS);
   }
@@ -7879,7 +7894,7 @@ async function readT3History(
     liveRuns.runsMetadataError
   );
   // What follows only works through what was read.
-  if (passScope.getStore()?.late) return failedRead(coverage, pullRequestsByThread, outOfTime().error!);
+  if (passScope.getStore()?.late && !options?.insists) return failedRead(coverage, pullRequestsByThread, outOfTime().error!);
   if (filterMeta.metadataUnavailable) {
     console.warn(
       '[t3] turn_items/projection_runs metadata unavailable; withholding unverified user replies:',
