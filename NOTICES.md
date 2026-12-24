@@ -1,6 +1,6 @@
 # Notices
 
-This project contains code and artwork by others. This page names each piece, where it comes from and its licence. The licences cover the pieces named here and nothing else. Their texts are at the end. What was made for this project is under the MIT License, in the file LICENSE.
+This project contains code and artwork by others. This page names each piece, where it comes from and its licence. Each of these licences covers its own piece and nothing else. Their texts are at the end. What was made for this project is under the MIT License, in the file LICENSE.
 
 ## In this repository
 
