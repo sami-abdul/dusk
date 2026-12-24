@@ -16,9 +16,9 @@ const STAND_INS = path.join(REPO, 'server/src/__tests__/fixtures/small-product')
 
 const FILES: Record<string, string> = {
   '.gitignore': 'node_modules/\ndist/\ndata/\n.versions/\nbackups/\n.venv/\n*.log\n',
-  '.gitattributes': 'scripts/lib/version.txt export-subst\n',
+  '.gitattributes': 'scripts/lib/version.txt export-subst\n/.gitattributes export-ignore\n',
   // The tests run in an unpacked archive too, and there this file holds a version.
-  'scripts/lib/version.txt': 'commit $Format:%H$\ntree $Format:%T$\ntime $Format:%ct$\n',
+  'scripts/lib/version.txt': 'commit $Format:%H$\ntime $Format:%ct$\n',
   'README.md': 'One.\n',
   'packages/shared/src/brand.ts': "export const BRAND = {\n  name: 'Small',\n  configDirNames: ['command-inbox', 'dusk'],\n};\n",
   'server/package.json': '{ "type": "module" }\n',
@@ -100,7 +100,11 @@ export class SmallProduct {
   private web?: http.Server;
   /** What a person set in the terminal they type the commands in. */
   readonly terminal: NodeJS.ProcessEnv = {};
+  /** The archives that were fetched, by the branch or the commit they were asked for with. */
+  readonly fetched: string[] = [];
   port = 0;
+  /** When the newest version was made, in seconds. Real ones are apart too. */
+  private time = Math.floor(Date.now() / 1000) - 3600;
 
   /** `system` picks the login service: systemd, launchd, or none at all. */
   constructor(private readonly system: 'Linux' | 'Darwin' | 'none' = 'none') {
@@ -124,6 +128,7 @@ export class SmallProduct {
     this.web = http.createServer((request, response) => {
       const name = /^\/small\/archive\/(?:refs\/heads\/)?(\w+)\.tar\.gz$/.exec(request.url ?? '')?.[1];
       try {
+        this.fetched.push(name!);
         response.end(this.git('archive', '--format=tar.gz', `--prefix=small-${name}/`, name!));
       } catch {
         response.writeHead(404).end();
@@ -139,7 +144,8 @@ export class SmallProduct {
 
   private git(...args: string[]): Buffer {
     const who = ['-c', 'user.name=Dana Reyes', '-c', 'user.email=dana@example.test', '-c', 'commit.gpgsign=false'];
-    return execFileSync('git', ['-C', this.origin, ...who, ...args], { env: this.env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1e8 });
+    const env = { ...this.env, GIT_COMMITTER_DATE: `${this.time} +0000` };
+    return execFileSync('git', ['-C', this.origin, ...who, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1e8 });
   }
 
   /** Commits files. Null deletes one. */
@@ -150,6 +156,7 @@ export class SmallProduct {
       if (text === null) fs.rmSync(file);
       else fs.writeFileSync(file, text);
     }
+    this.time += 60;
     this.git('add', '--all');
     this.git('commit', '--quiet', '-m', subject);
     return this.git('rev-parse', 'HEAD').toString().trim();
