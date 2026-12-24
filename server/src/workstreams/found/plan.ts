@@ -55,5 +55,5 @@ export async function sortByPlan(facts: WorkFacts, work: Work, sorted: Sorted, {
   const stood = new Set(last?.groups.map(({ key }) => key));
   const said = { ...answer.data, groups: answer.data.groups.filter(({ id }) => !stood.has(question.groups.get(id) ?? '')) };
   const { sorted: after } = await inTurns(new Answering(facts, work, first.sorted, question, said, { groups: sorted.groups }).result());
-  return { sorted: after, plan: answer.plan, why: null, last: keeping(after, work, unsentOf({ ...first, hidden }, work, question)) };
+  return { sorted: after, plan: answer.plan, why: null, last: keeping(after, work, unsentOf({ ...first, hidden }, work, question, last)) };
 }

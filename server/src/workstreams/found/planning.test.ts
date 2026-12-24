@@ -285,6 +285,49 @@ describe('another plan, or none', () => {
     expect([plan.questions.length, finding(found).state]).toEqual([1, 'asking']);
   });
 
+  it('is asked about what is new as if nothing had happened, once the person goes back to it from one that failed', async () => {
+    const from = source(busy());
+    const found = await start(from);
+    plan.now.answer(better);
+    await pass();
+    plan.id = 'dana';
+    found.sorterChanged();
+    await pass();
+    for (let i = 0; i < 6; i++) {
+      plan.now.fail(SILENT);
+      const { length } = plan.questions;
+      while (plan.questions.length === length) await pass(15 * MINUTE);
+    }
+    plan.now.fail(SILENT);
+    await pass();
+    const { length } = plan.questions;
+    plan.id = 'studio';
+    found.sorterChanged();
+    add(from, ...['Garden shed', 'Choir', 'Dog school', 'Family album', 'Kitchen'].map((title) => thread('home', title, { made: 1 })));
+    found.noticed();
+    await pass(2 * MINUTE);
+    expect([plan.questions.length - length, finding(found)]).toMatchObject([1, { state: 'asking', plan: 'Studio Max' }]);
+  });
+
+  it('gets the list of a look that the person just asked for, and not the one before', async () => {
+    let read = async () => undefined as void;
+    const from = source(busy());
+    const found = await start(from, { tools: { held: () => ({ configured: [], unavailable: [], workstreams: [], syncedAt: null }), read: () => read() } });
+    plan.now.answer(better);
+    await pass();
+    let isRead = () => undefined as void;
+    read = () => new Promise((resolve) => { isRead = resolve; });
+    found.find();
+    plan.id = 'dana';
+    found.sorterChanged();
+    await pass(1_000);
+    expect(plan.questions).toHaveLength(1);
+    add(from, thread('home', 'Garden shed', { made: 1 }));
+    isRead();
+    await pass();
+    expect([plan.questions.length, plan.now.ids.sent.list.map(({ name }) => name)]).toEqual([2, expect.arrayContaining(['Garden shed'])]);
+  });
+
   it('is asked nothing when it may sort again what it has sorted', async () => {
     const found = await start(source(busy()));
     plan.now.answer(better);
@@ -398,6 +441,33 @@ describe('without an answer', () => {
     expect(finding(found)).toMatchObject(STANDS);
   });
 
+  it('does not forget a press when T3 is away for a moment at the next start', async () => {
+    const first = await start(source(busy()));
+    plan.now.answer(better);
+    await pass();
+    first.find();
+    first.stop();
+    plan.why = OFF;
+    const from = source(busy());
+    const second = await start(from);
+    expect([plan.questions.length, finding(second)]).toMatchObject([1, { state: 'failed', by: 'plan', ...OFF }]);
+    plan.why = null;
+    second.noticed();
+    await pass(MINUTE);
+    expect([plan.questions.length, finding(second).state]).toEqual([2, 'asking']);
+  });
+
+  it('asks by itself as soon as the person no longer tidies by hand', async () => {
+    plan.alone = false;
+    const found = await start(source(busy()));
+    await pass(HOUR);
+    plan.alone = true;
+    // Every save in Settings is news.
+    found.noticed();
+    await pass(MINUTE);
+    expect(plan.questions).toHaveLength(1);
+  });
+
   it('asks only with a press when the person tidies by hand', async () => {
     plan.alone = false;
     const found = await start(source(busy()));
@@ -448,6 +518,24 @@ describe('without an answer', () => {
     plan.now.answer(same);
     await pass();
     expect([found.answer().unsorted, names(found)]).toEqual([0, BETTER]);
+  });
+
+  it('counts a row of a group that was hidden as new also when its thread is closed since, and a thread that came to it', async () => {
+    const from = source(busy());
+    plan.why = OFF;
+    const found = await start(from);
+    const { id } = found.answer().groups.find(({ name }) => name === 'Personal')!;
+    found.changeGroup(id, { hidden: true });
+    plan.why = null;
+    found.find();
+    await pass();
+    plan.now.answer(better);
+    const { machines: [one] } = from.facts();
+    from.now({ machines: [{ ...one, threads: [...one.threads.map((line) => (line.title === 'Lisbon trip' ? { ...line, settled: true } : line)), thread('home', 'Lisbon trip', { id: 'again', made: 1 })] }] });
+    await pass(MINUTE);
+    found.changeGroup(id, { hidden: false });
+    await pass(MINUTE);
+    expect([names(found).Personal, found.answer().unsorted]).toEqual([BY_RULES.Personal, 2]);
   });
 
   it('asks for a press once a group is out that the person hid while the question was made', async () => {

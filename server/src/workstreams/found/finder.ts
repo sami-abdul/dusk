@@ -198,8 +198,10 @@ export class Finder {
     return new Set([...hidden, ...stored.flatMap(({ key, givenName }) => [...(key ? [key] : []), ...(givenName ? [foundKey(givenName)] : [])])]);
   }
 
+  /** All that a look goes by. Whether a plan can be asked is thought over after each one, so that is in it too. */
   private stampNow(): string {
-    return JSON.stringify([this.deps.source.stamp(), [...this.hidden()].sort()]);
+    const { source, sorter } = this.deps;
+    return JSON.stringify([source.stamp(), [...this.hidden()].sort(), sorter?.picked(), sorter?.byItself()]);
   }
 
   private async look(): Promise<void> {

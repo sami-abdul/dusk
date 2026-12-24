@@ -92,7 +92,11 @@ export function askPickedPlan({ config, sorter, planner, onAsk, isCurrent = () =
 /** The picked plan for whoever decides when to ask it. */
 export const pickedSorter = ({ byItself, ...asking }: Omit<PlanAsking, 'onAsk' | 'isCurrent'> & Pick<Sorter, 'byItself'>): Sorter => ({
   byItself,
-  picked: () => asking.sorter().plan?.providerInstanceId ?? null,
+  picked: () => {
+    const now = asking.sorter();
+    // Two T3 profiles can each have a plan of the same ID.
+    return now.plan && `${now.profile}/${now.plan.providerInstanceId}`;
+  },
   refusal: () => {
     const now = asking.sorter();
     return now.plan ? null : unasked(now.why, asking.config);

@@ -22,21 +22,52 @@ export interface LastList {
 /** What the person put before the title of a thread, and the group of T3 that they filed it in. */
 const sayings = ({ title, group }: Pick<Thread, 'title' | 'group'>) => [partsOf(title).area, group].map((text) => nameKey(text ?? '')).filter(Boolean);
 
-/** What the plan gets to know a row by: the person's open threads in it, or its places when it has none. */
-const telling = ({ threads, places }: Pick<LastRow, 'threads' | 'places'>, work: Work): { keys: readonly string[]; isOpen: boolean } => {
-  const open = threads.filter((ref) => isOpen(work.threads.get(ref)));
-  return { keys: open.length ? open : places.map(placeKey), isOpen: open.length > 0 };
-};
+/** What of the last list a plan has got, and what none has. Of a row that is the person's threads and its own places. */
+class Placed {
+  private readonly unsent: ReadonlySet<string>;
+  private readonly known: ReadonlySet<string>;
 
-/**
- * What of a list no plan has got when this question is answered, and can get later: what the person hid, and rows without
- * room. A loose thread without room matters too little for that.
- */
-export const unsentOf = ({ sorted: { groups, workstreams }, fresh, hidden }: Pick<Asked, 'sorted' | 'fresh' | 'hidden'>, work: Work, { rows, groups: shown }: Pick<Numbered, 'rows' | 'groups'>): string[] => {
-  const [sent, can] = [new Set([...rows.values()].map(({ stream }) => stream)), new Set([...hidden, ...shown.values()])];
-  return [...groups.filter(({ key }) => hidden.has(key)).flatMap(({ threads }) => threads), ...workstreams.filter((row) => !sent.has(row) && can.has(row.group)).flatMap((row) => telling(row, work).keys)]
-    .filter((key) => fresh?.has(key) ?? true);
-};
+  constructor(private readonly work: Work, last: LastList | null) {
+    this.unsent = new Set(last?.unsent);
+    this.known = new Set([...last?.groups.flatMap(({ threads }) => threads) ?? [], ...last?.workstreams.flatMap(({ threads, places }) => [...threads, ...places.map(placeKey)]) ?? []]);
+  }
+
+  private readonly isPlaced = (key: string) => this.known.has(key) && !this.unsent.has(key);
+  private things({ threads, places }: Pick<LastRow, 'threads' | 'places'>, isOwn: (place: PlaceShare) => boolean): string[] {
+    return [...threads.filter((ref) => this.work.threads.get(ref)?.own), ...places.filter(isOwn).map(placeKey)];
+  }
+
+  /** What of these loose threads no plan has got. */
+  loose(threads: readonly string[]): string[] {
+    return threads.filter((ref) => !this.isPlaced(ref));
+  }
+
+  /**
+   * What counts as new in a row: the open threads in it, or one place when it has none. What the rules put into a row that
+   * the last answer spoke of is not new, unless no plan has got anything of that row.
+   */
+  fresh(row: LastRow, isSaid: boolean, isOwn: (place: PlaceShare) => boolean): string[] {
+    const its = this.things(row, isOwn);
+    const isUnsent = its.some((key) => this.unsent.has(key)) && !its.some(this.isPlaced);
+    const isNew = (key: string) => isUnsent || this.unsent.has(key) || (!isSaid && !this.known.has(key));
+    const open = row.threads.filter((ref) => isOpen(this.work.threads.get(ref)));
+    return open.length ? open.filter(isNew) : row.places.map(placeKey).filter(isNew).slice(0, 1);
+  }
+
+  /** What no plan has got either when this question is answered, and can get later: what the person hid, and rows without room. */
+  left({ sorted: { groups, workstreams }, fresh, hidden }: Pick<Asked, 'sorted' | 'fresh' | 'hidden'>, { rows, groups: shown }: Pick<Numbered, 'rows' | 'groups'>): string[] {
+    const [sent, can, isOwn] = [new Set([...rows.values()].map(({ stream }) => stream)), new Set([...hidden, ...shown.values()]), owning(workstreams)];
+    const isLeft = ({ threads, places }: SortedWorkstream) => !fresh || [...threads, ...places.map(placeKey)].some((key) => fresh.has(key));
+    return [
+      // A loose thread without room matters too little to be asked about again.
+      ...groups.filter(({ key }) => hidden.has(key)).flatMap(({ threads }) => this.loose(threads)),
+      ...workstreams.filter((row) => !sent.has(row) && can.has(row.group) && isLeft(row)).flatMap((row) => this.things(row, isOwn).filter((key) => !this.isPlaced(key))),
+    ];
+  }
+}
+
+/** What to keep of what no plan has got, once this question about a list is answered. */
+export const unsentOf = (first: Pick<Asked, 'sorted' | 'fresh' | 'hidden'>, work: Work, question: Pick<Numbered, 'rows' | 'groups'>, last: LastList | null): string[] => new Placed(work, last).left(first, question);
 
 /** What to keep of a list for the next look. */
 export const keeping = ({ groups, workstreams }: Sorted, work: Work, unsent: readonly string[]): LastList => ({
@@ -204,12 +235,10 @@ export function* layOver(facts: WorkFacts, work: Work, { sorted: found, settled:
     const best = row.namedBy === 'plan' ? matching.best(row, isOwnNow) : null;
     return best !== null && best.row.name === row.name && best.part >= 0.5;
   }));
-  const [unsent, known] = [new Set(last.unsent), new Set([...last.groups.flatMap(({ threads }) => threads), ...last.workstreams.flatMap(({ threads, places }) => [...threads, ...places.map(placeKey)])])];
-  const loose = laid.groups.flatMap(({ key: group, threads }) => threads.filter((ref) => unsent.has(ref) || !known.has(ref)).map((ref) => [ref, group] as const));
-  const fresh = new Map([...loose, ...laid.workstreams.flatMap((row) => {
-    const { keys, isOpen: isEach } = telling(row, work);
-    const its = keys.filter((key) => unsent.has(key) || (!said.has(row) && !known.has(key)));
-    return (isEach ? its : its.slice(0, 1)).map((key) => [key, row.group] as const);
-  })]);
+  const placed = new Placed(work, last);
+  const fresh = new Map([
+    ...laid.groups.flatMap(({ key: group, threads }) => placed.loose(threads).map((ref) => [ref, group] as const)),
+    ...laid.workstreams.flatMap((row) => placed.fresh(row, said.has(row), isOwnNow).map((key) => [key, row.group] as const)),
+  ]);
   return { sorted: laid, settled: (row) => changed.get(row), still, fresh };
 }

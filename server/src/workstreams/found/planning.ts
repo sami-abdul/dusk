@@ -146,14 +146,17 @@ export class Planning {
     [this.sight, this.looked] = [sight, looked];
     this.isIdle = workstreams.every(({ group }) => hidden.has(group)) && groups.every(({ key, threads }) => hidden.has(key) || !threads.length);
     const isRefused = Boolean(this.deps.sorter?.refusal());
-    if (isRefused && this.stored.isDue) this.keep({ isDue: false });
-    if (this.isIdle || (isRefused && !looked.asked)) this.isWanted = false;
+    // Who presses reads why none may. A press from before waits, since T3 can only be away for a moment.
+    if (isRefused && looked.asked && this.stored.isDue) this.keep({ isDue: false });
+    if (this.isIdle || (isRefused && !looked.asked && !this.stored.isDue)) this.isWanted = false;
     this.next();
   }
 
   /** The person wants a plan to sort the work now. To call before the look for that. A question that is out makes way. */
   press(): void {
     this.drop();
+    // Nothing is asked about the list from before that look.
+    this.sight = null;
     this.want();
   }
 
@@ -163,11 +166,13 @@ export class Planning {
    */
   switched(): void {
     this.drop();
+    // How it went with another plan says nothing of this one.
+    this.restsUntil = 0;
     const picked = this.deps.sorter?.picked() ?? null;
     if (picked !== null && picked !== this.stored.planId) this.want();
     else {
       this.isWanted = false;
-      if (this.stored.isDue) this.keep({ isDue: false });
+      this.keep({ isDue: false, failure: null, fails: 0 });
     }
     this.next();
     this.deps.changed();

@@ -8,7 +8,7 @@ import { MaintenancePlanner } from '../../services/maintenance-plans.js';
 import type { SortingPlan } from '../../services/sorting-plan.js';
 import type { T3ProviderLimits } from '../../t3-host/provider-limits.js';
 import { answerSchema } from './answer.js';
-import { askPickedPlan, type PlanAsking } from './ask-plan.js';
+import { askPickedPlan, pickedSorter, type PlanAsking } from './ask-plan.js';
 
 const picked = (providerInstanceId: string, more: object = {}): SortingPlan => ({ plan: { providerInstanceId, model: 'opus', effort: 'medium', ...more }, profile: 'A' });
 const NAMES: Record<string, string> = { studio: 'Studio Max', dana: 'Dana Plus' };
@@ -109,6 +109,16 @@ describe('asking the plan that the person picked', () => {
     isCurrent = true;
     expect(await ask()).toMatchObject({ ok: false });
     expect([sent.length, told]).toEqual([1, ['Studio Max']]);
+  });
+
+  it('tells a plan from one of the same ID under another T3 profile', () => {
+    let now: SortingPlan = picked('studio');
+    const { picked: which, refusal } = pickedSorter({ config: { t3DataDir: '' }, sorter: () => now, planner: planner([]), byItself: () => true });
+    const first = which();
+    now = { plan: picked('studio').plan!, profile: 'B' };
+    expect([first === null, first === which(), refusal()]).toEqual([false, false, null]);
+    now = { plan: null, why: 'off' };
+    expect([which(), refusal()]).toMatchObject([null, { reason: 'off' }]);
   });
 
   it('asks one question at a time', async () => {
