@@ -220,7 +220,8 @@ export class LinkedCards {
       const left = time(ask.createdAt) + READER_BOUNDS.askWaitMs - Date.now();
       if (left > 0) return left;
     }
-    const words = this.words(ask, threadId, card);
+    // What the history reader said on the card is of the approval before this one.
+    const words = this.words(ask, threadId, card && isNewUnderItsId(ask, card) ? null : card);
     let askedAgain = card !== null && isAskedAnew(ask, card);
     // It alerts like a new one, although T3 calls it like the one before.
     if (card && askedAgain) this.store.releasePush([askPushAlias(card, this.config.t3EnvironmentId)!], card.id);
@@ -465,9 +466,16 @@ function shows(card: InboxCard, ask: StoredAsk): boolean {
 /** Whether a question of T3 was answered on its card, here or in T3. One that may stay open can go out without any answer to tell. */
 const wasAnswered = (card: InboxCard) => Boolean(questionOf(card)?.told?.length) || card.resolutionNote === 'answered_in_dusk';
 
+/**
+ * Whether T3 asked for something new under the ID of what a closed card shows, since that card closed. The clock here
+ * alone does not say so: a machine that was taken out of Connections and is back brings an ask that a person had put away.
+ */
+const isNewUnderItsId = (ask: StoredAsk, card: InboxCard) => ask.kind === 'request' && card.status === 'done' && ask.cardId === card.id &&
+  card.resolvedAt !== null && time(ask.createdAt) >= time(card.resolvedAt) && time(ask.askAt) > time(card.askCreatedAt);
+
 /** Whether T3 waits once more on a question or an approval of this card: after an answer, or since the card was closed. */
-const isAskedAnew = (ask: StoredAsk, card: InboxCard) => ask.kind === 'request' && card.status === 'done' &&
-  (wasAnswered(card) || (ask.cardId === card.id && card.resolvedAt !== null && time(ask.createdAt) >= time(card.resolvedAt)));
+const isAskedAnew = (ask: StoredAsk, card: InboxCard) =>
+  (ask.kind === 'request' && card.status === 'done' && wasAnswered(card)) || isNewUnderItsId(ask, card);
 
 /** An ask without closing lines: a question or an approval T3 waits on, or a run that failed without a report. */
 function unread(ask: StoredAsk, summary: string): ClosingAsk {

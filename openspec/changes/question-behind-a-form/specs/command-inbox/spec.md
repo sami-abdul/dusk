@@ -23,7 +23,7 @@ Dusk SHALL keep with a question in plain words which run of its thread asked it,
 - **THEN** both cards are still open, without a new alert
 
 ### Requirement: An Approval Asked For Once More Is A New One
-When an agent needs an answer for its next step, T3 can ask for it under the ID of the approval or the form before it. Dusk SHALL tell the two apart by the time that T3 gives each. One with a later time SHALL count as a new one, whatever became of the one before: its card SHALL be open, SHALL stand in front of the other questions of its thread, and SHALL alert once. This SHALL hold no matter whether T3's list, a read of the thread or its live news names it first, also for a later run of the agent, and also when Dusk was off or the machine was away in between. News of one that is over SHALL open nothing. A card that never left the list SHALL stay there without a second alert. While nothing told Dusk that the first one was over, a card in Later SHALL stay there until its time.
+When an agent needs an answer for its next step, T3 can ask for it under the ID of the approval or the form before it. Dusk SHALL tell the two apart by the time that T3 gives each. One with a later time SHALL count as a new one, whatever became of the one before: its card SHALL be open, SHALL stand in front of the other questions of its thread, and SHALL alert once. This SHALL hold no matter whether T3's list, a read of the thread or its live news names it first, also for a later run of the agent, and also when Dusk was off or the machine was away in between. Its card SHALL show its own words, and SHALL wait for them when it is a form. News of one that is over SHALL open nothing, and only the whole list that T3 sends when Dusk connects again says that it waits after all. News of one that is over SHALL NOT close a later one either. Each sign-in has an ID of its own, so one that is over SHALL stay over whatever time T3 gives it. A card that never left the list SHALL stay there without a second alert. While nothing told Dusk that the first one was over, a card in Later SHALL stay there until its time.
 
 #### Scenario: The person put the first one away
 - **WHEN** the person puts the card of an approval away, and T3 asks for the agent's next step under the same ID with a later time
@@ -34,8 +34,16 @@ When an agent needs an answer for its next step, T3 can ask for it under the ID 
 - **THEN** it has a card and an alert, also when only T3's list names it
 
 #### Scenario: Late news of the one before
-- **WHEN** T3's list or a read of the thread still names an approval that is over, with the time at which that one came up
-- **THEN** no card opens, and a question of the thread keeps its card
+- **WHEN** a row of T3's list or a read of the thread still names an approval that is over, with the time at which that one came up
+- **THEN** no card opens, a question of the thread keeps its card, and a later approval under the same ID keeps its card too
+
+#### Scenario: The machine is connected anew
+- **WHEN** the person puts the card of an approval away, takes its machine out of Connections and connects it again, and T3 still waits for the same approval
+- **THEN** its card stays away
+
+#### Scenario: A form with other words
+- **WHEN** T3 asks for a form under the ID of one before it
+- **THEN** its card shows the words of the new form, and comes once those are there
 
 #### Scenario: Nothing told Dusk that the first one was over
 - **WHEN** the card of an approval is on the list, and after a break T3 asks for the next step under the same ID

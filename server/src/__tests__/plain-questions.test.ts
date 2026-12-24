@@ -4,6 +4,7 @@ import { readQuestions } from '@dusk/shared/t3-asks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import webpush from 'web-push';
 import { Store } from '../db.js';
+import { pushKey } from '../services/push.js';
 import type { T3HostAdapter } from '../t3-host/adapter.js';
 import { EnvironmentAggregator } from '../t3-host/aggregator.js';
 import { closedIn, closureOf, emptyEvidence, EnvironmentAskStore, noteWindow, openPlainAsk, withAsides } from '../t3-host/asks.js';
@@ -534,6 +535,94 @@ describe('A question an agent asks in plain words', () => {
         expect([isOver, d.told.length - length]).toEqual([isOver, isOver ? 1 : 0]);
       }
     });
+
+    it('but not for the same one, which stays put away when its machine was taken out of Connections and is back', () => {
+      const before = byHand();
+      arrives(before, first, 4);
+      byPerson(before, 'done');
+      before.machines.remove('studio');
+      const d = byHand(before.store);
+      arrives(d, first, 9);
+      d.machines.check();
+      expect(d.asks()).toEqual({ 'shop/approval': 'open', 'shop/shop-1-1': 'open' });
+      expect(d.store.listCards('open').map((card) => linkedSource(card)!.askId)).toEqual(['shop-1-1']);
+      // The next one is news there too.
+      arrives(d, again, 10);
+      expect(d.store.listCards('open').map((card) => linkedSource(card)!.askId)).toEqual(['approval']);
+    });
+
+    it('whatever a read from before it says of the first one', () => {
+      const d = byHand();
+      arrives(d, first, 4);
+      d.machines.update('studio', { type: 'runtime-request.updated', threadId: 'shop', request: { ...first, status: 'resolved', resolvedAt: at(5) } });
+      d.machines.update('studio', { type: 'runtime-request.updated', threadId: 'shop', request: again });
+      expect(d.asks()).toEqual({ 'shop/approval': 'open', 'shop/shop-1-1': 'behind_another_ask' });
+      const { length } = d.told;
+      for (const status of ['resolved', 'pending']) d.read(shop, [{ ...first, status, resolvedAt: status === 'resolved' ? at(5) : null }]);
+      expect([d.asks(), d.told.length - length]).toEqual([{ 'shop/approval': 'open', 'shop/shop-1-1': 'behind_another_ask' }, 0]);
+    });
+
+    it('with an alert and without the words of the first one, which the history reader had put on its card', () => {
+      const d = byHand();
+      d.store.upsertCard({
+        fingerprint: 'the-readers', kind: 'decision', workspace: 'general', priority: 'high', basePriority: 'high', score: 50, status: 'open',
+        title: 'New shop', summary: 'Run make old', body: 'Run make old', recommendedDefault: null, defaultDeadlinePkt: null, reversibleDefault: false,
+        items: [], threadId: '@studio/shop', threadTitle: 'New shop', threadLink: null, askMessageId: null, sourceRef: 't3:shop', sender: null,
+        channel: 'T3 Thread', buriedTurns: 0, askCreatedAt: first.createdAt, snoozedUntil: null, resolvedAt: null, resolutionNote: null, appliedRuleIds: [],
+        metadata: { t3RuntimeRequest: { type: 'approval_request', requestId: first.id, status: 'waiting' } },
+      });
+      arrives(d, first, 4);
+      expect(d.store.listCards('open').map(({ body }) => body)).toEqual(['Run make old']);
+      byPerson(d, 'done');
+      arrives(d, null, 5);
+      const { length } = d.told;
+      arrives(d, again, 8);
+      expect(d.store.listCards('open')).toMatchObject([{ body: expect.not.stringContaining('make old'), askCreatedAt: again.createdAt }]);
+      expect(d.told.length - length).toBe(1);
+      expect(d.store.hasPushBeenSent(pushKey(d.store.listCards('open')[0]))).toBe(false);
+    });
+
+    it('with its own words when it is a form, for which its card waits', () => {
+      const words = (question: string) => ({ ...WORDS, questions: readQuestions([{ id: 'colour', header: 'Header', question, options: [{ label: 'Blue', description: '' }] }]) });
+      for (const isOff of [true, false]) {
+        const before = byHand();
+        before.list({ ...shop[0], pendingRuntimeRequest: FORM, updatedAt: at(4) });
+        before.read(shop, [FORM], [words('Which colour?')]);
+        byPerson(before, 'done');
+        const d = isOff ? byHand(before.store) : before;
+        const later = { ...FORM, createdAt: at(7) };
+        d.list({ ...shop[0], pendingRuntimeRequest: later, updatedAt: at(7) });
+        const said = () => d.store.listCards('open').filter((card) => linkedSource(card)!.askId === FORM.id).map(({ body }) => body);
+        expect([isOff, said().filter((body) => body.includes('Which colour?'))]).toEqual([isOff, []]);
+        d.read(shop, [later], [words('Which font?')]);
+        expect([isOff, said()]).toEqual([isOff, [expect.stringContaining('Which font?')]]);
+      }
+    });
+  });
+
+  it('comes up when a sign-in in front of it is put away or over, whatever time T3 gives that one afterwards', () => {
+    const page = ran('page', 'New start page', ASKED, { by: BY_ITSELF[0][1], status: 'running' });
+    const names = (minute: number) => ({ ...page[0], updatedAt: at(minute),
+      pendingRuntimeRequest: { id: 'key', kind: 'user_input', userOnly: true, blocking: true, createdAt: at(minute) } });
+    for (const isPutAway of [true, false]) {
+      const { store, list, row, read, machines, asks, told } = byHand();
+      const signIn = (state: string, endedAt: string | null = null) => machines.update('studio', { type: 'sign-in.updated', threadId: 'page', item: {
+        id: 'key', kind: 'secret', label: 'Shop', words: { reason: 'To read the orders.', url: null, code: null, fields: [], isWhole: true }, askedAt: at(4), state, endedAt, runId: 'run:page:2',
+      } } as never);
+      list(names(4));
+      read(page);
+      signIn('pending');
+      expect(asks()).toMatchObject({ 'page/key': 'open', 'page/page-1-1': 'behind_another_ask' });
+      if (isPutAway) {
+        const [{ id }] = store.listCards('open');
+        store.updateCardStatus(id, 'done');
+        store.movedByHand([id]);
+        machines.check();
+      } else signIn('cancelled', at(5));
+      const { length } = told;
+      row(names(6));
+      expect([isPutAway, store.listCards('open').map((card) => linkedSource(card)!.askId), told.length - length]).toEqual([isPutAway, ['page-1-1'], 0]);
+    }
   });
 
   it('gives way to an approval that T3 asks for once more, and the person hears of that one too', async () => {

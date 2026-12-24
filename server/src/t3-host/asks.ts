@@ -305,7 +305,8 @@ export class EnvironmentAskStore {
     const existing = this.get(ask.id);
     const now = new Date().toISOString();
     const content = JSON.stringify(ask.content);
-    const isAnew = existing !== null && ask.kind === 'request' && time(ask.askAt) > time(existing.askAt);
+    // Each sign-in has an ID of its own, and T3's list can give it another time than its entry does.
+    const isAnew = existing !== null && ask.kind === 'request' && ask.content.signIn === undefined && time(ask.askAt) > time(existing.askAt);
     if (!existing) {
       this.db.prepare(
         `INSERT INTO environment_asks (id, environment_id, native_thread_id, ask_id, kind, status, ask_at, content_json,

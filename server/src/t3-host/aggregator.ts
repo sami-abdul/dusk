@@ -337,7 +337,8 @@ function close(state: Thread, request: RuntimeRequest) {
   state.requests.delete(request.id);
   state.questions.delete(request.id);
   state.signIns.delete(request.id);
-  state.finished.set(request.id, time(request.createdAt));
+  // A sign-in never comes again under its ID, and T3's list can give it another time than its entry does.
+  state.finished.set(request.id, request.userOnly ? Infinity : time(request.createdAt));
   state.again.delete(request.id);
   state.ends.set(request.id, request);
   if (request.kind === 'user_input' && request.status === 'resolved') {
@@ -370,6 +371,9 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     for (const { id, pendingRuntimeRequest: named } of event.threads) {
       const known = host.threads.get(id);
       if (named && known?.finished.delete(named.id)) known.again.add(named.id);
+      // Nor are the words of a form those of a later one under its ID. The read that follows the list brings them.
+      const before = named && known?.requests.get(named.id);
+      if (named && before && !named.userOnly && time(named.createdAt) > time(before.createdAt)) known?.questions.delete(named.id);
       // A sign-in can have ended meanwhile, and the list never says so of one while the thread waits for something else.
       known?.readSignIns.clear();
     }
@@ -398,8 +402,10 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     // A read T3 answered before later news reached this inbox only adds to what is known: it never
     // drops a request, a queued run or a message that arrived since.
     const late = end < Math.max(newestOf(state.evidence.marks), time(row.latestVisibleMessage?.updatedAt));
+    // Nor does what it says of an approval tell anything of a later one under the same ID.
+    const isBefore = (r: RuntimeRequest) => time(state.requests.get(r.id)?.createdAt) > time(r.createdAt);
     if (!late) {
-      const listed = new Set(projection.runtimeRequests.map((r) => r.id));
+      const listed = new Set(projection.runtimeRequests.filter((r) => !isBefore(r)).map((r) => r.id));
       // A request raised after the newest message the read holds is newer than the read. A sign-in is not among them.
       state.requests = new Map([...state.requests].filter(([id, r]) => r.userOnly || (!listed.has(id) && time(r.createdAt) > end)));
       state.requestsKnown = true;
@@ -416,6 +422,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
       }
     }
     for (const request of projection.runtimeRequests) {
+      if (isBefore(request)) continue;
       if (request.status !== 'pending') close(state, request);
       else if (!isOver(state, request)) waitFor(state, request);
     }
@@ -1107,8 +1114,9 @@ export class EnvironmentAggregator {
         ...open.filter((ask) => ask.kind === 'closing' && (ask.status === 'open' || (fresh && isNewest(ask))))];
       const record = (ask: AskInput) => {
         // After a start T3 names a question before it sends the words, which are known from before. Words that it did
-        // send and that no card can show take the place of those.
-        const before = ask.content.question === null && !state.questions.has(ask.askId) ? stored.find(({ id }) => id === ask.id)?.content : undefined;
+        // send and that no card can show take the place of those. A later form under the same ID has words of its own.
+        const before = ask.content.question === null && !state.questions.has(ask.askId)
+          ? stored.find(({ id, askAt }) => id === ask.id && !(time(ask.askAt) > time(askAt)))?.content : undefined;
         if (before?.question) ask.content = { ...ask.content, summary: before.summary, body: before.body, question: before.question };
         // Of a sign-in only its line is known from before.
         const line = ask.content.signIn === null ? stored.find(({ id }) => id === ask.id)?.content : undefined;
