@@ -24,8 +24,8 @@
   border: 1px solid var(--hairline);
   border-radius: 20px;
 }
-/* Each machine takes one row of the map. EnvironmentsMapView draws its lines with the same two heights. */
-.env-graph { position: relative; --row: 104px; height: max(350px, calc(var(--rows) * var(--row) + 32px)); }
+/* EnvironmentsMapView sets how high the map is and where each card sits, from how high the cards are. */
+.env-graph { position: relative; }
 .env-graph > svg { position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke: var(--hairline-strong); stroke-width: 1.6; }
 .env-narrow { display: none; }
 .env-graph path[data-active="true"] {
@@ -60,9 +60,10 @@
   color: color-mix(in srgb, var(--success) 68%, var(--ink));
 }
 .env-route[data-active="true"] { box-shadow: 0 2px 13px color-mix(in srgb, var(--success) 18%, transparent); }
-.env-machine { position: absolute; left: 62%; right: 2%; top: calc(50% + var(--at) * var(--row)); transform: translateY(-50%); border-radius: 16px; padding: 11px 13px; gap: 8px; }
+.env-machine { position: absolute; left: 62%; right: 2%; transform: translateY(-50%); flex-wrap: wrap; border-radius: 16px; padding: 11px 13px; gap: 8px; }
 .env-machine[data-loose] { border-style: dashed; box-shadow: none; background: color-mix(in srgb, var(--surface-raised) 72%, transparent); }
-.env-detail { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+/* The button goes below the words when it would leave them less room than this. */
+.env-detail { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 165px; }
 button.env-detail:hover strong { color: var(--brand-ink); }
 .env-machine-icon { position: relative; flex-shrink: 0; display: grid; place-items: center; width: 34px; height: 34px; background: var(--surface-subtle); border-radius: 10px; }
 .env-machine-icon i { position: absolute; right: -1px; bottom: -1px; border-radius: 50%; width: 10px; height: 10px; border: 2px solid var(--surface); background: var(--ink-tertiary); }
@@ -70,7 +71,7 @@ button.env-detail:hover strong { color: var(--brand-ink); }
 .env-machine-icon i[data-state="connecting"] { background: var(--brand); }
 .env-machine-icon i:is([data-state="read_only"], [data-state="history"], [data-state="refused"]) { background: var(--u-high); }
 .env-tag { flex: none; border-radius: 999px; padding: 0 7px; background: var(--surface-subtle); color: var(--ink-secondary); font-size: 11px; font-weight: 550; line-height: 18px; }
-.env-state { display: block; font-size: 12px; line-height: 1.35; color: var(--ink-secondary); overflow-wrap: anywhere; }
+.env-state { display: block; font-size: 12px; line-height: 1.35; color: var(--ink-secondary); overflow-wrap: anywhere; text-wrap: pretty; }
 .env-check { display: flex; align-items: flex-start; gap: 8px; }
 .env-check input { margin-top: 2px; }
 .env-icon { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 8px; color: var(--ink-secondary); }
@@ -121,8 +122,7 @@ button.env-detail:hover strong { color: var(--brand-ink); }
   .env-source span { position: static; width: auto; order: 2; }
   .env-route { left: 18%; }
   .env-source strong, .env-route { font-size: 11.5px; gap: 5px; padding: 9px 8px; }
-  .env-graph { --row: 136px; }
-  .env-machine { left: 41%; padding: 9px 11px; flex-wrap: wrap; }
+  .env-machine { left: 41%; padding: 9px 11px; }
   .env-detail { flex-basis: 100%; gap: 7px; }
   .env-machine-icon { width: 25px; height: 25px; }
   .env-machine-icon svg { width: 16px; }
