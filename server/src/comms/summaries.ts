@@ -3,7 +3,9 @@ import { z } from 'zod';
 import { clipLine, commsDisplayName } from '@dusk/shared/comms-people';
 import { ownWords, teamBesides, teamOrMachine } from '../collectors/comms.js';
 import type { Store } from '../db.js';
-import { arrayOf, objectSchema, prompt, stringSchema, withoutLinksAndKeys, type LlmResult, type SendCheck } from '../services/automation-llm.js';
+import {
+  arrayOf, INTERRUPTED, objectSchema, prompt, stringSchema, withoutLinksAndKeys, type LlmResult, type SendCheck,
+} from '../services/automation-llm.js';
 import type { CommsItem, CommsMessage, CommsOpenPoint, CommsSummary } from '../types.js';
 import { clipAsk, messageKey, openWith, type AboutDeps, type FoundPoint, type Side } from './about.js';
 import { withoutSlackMarks, type PersonDetails, type StoredRow } from './people.js';
@@ -343,7 +345,7 @@ export async function summarizeWhoWaits(comms: CommsAccess, { name, ask, permit,
     calls++;
     const result = await ask(question, schema, validator, () => permit() ?? (asBefore() ? null : 'These messages changed.'));
     if (result.ok || result.sent) summaries.countCall(Date.now());
-    if (signal.aborted) return { summary: report(), error: 'Automation was interrupted.' };
+    if (signal.aborted) return { summary: report(), error: INTERRUPTED };
     if (!result.ok && !result.unusable && !result.refused) {
       // Most likely it is the plan and not these messages. The next run tells: it starts with somebody else.
       if (result.sent) summaries.failed(covered, Date.now());

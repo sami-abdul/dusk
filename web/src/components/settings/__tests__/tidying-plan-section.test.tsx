@@ -191,7 +191,7 @@ describe('the tidying plan in Settings', () => {
     const full = 'Codex is out of room, so tidying used Claude this time. It goes back once the saved plan can serve.';
     const effort = await open(listOf(), { ...onCodex, effort: 'ultrathink', providerNote: full });
     expect(notes(effort.screen)).toEqual([full, 'The effort you picked on Codex is not in this list. Pick the plan here again.']);
-    const none = 'No T3 subscription can tidy right now, so only the fixed rules run.';
+    const none = 'None of your plans can tidy right now.';
     const gone = await open(listOf(), { provider: 'old-plan', model: 'model-mini', providerNote: none });
     expect(notes(gone.screen)).toEqual([none, 'The plan you picked before is no longer in T3. Pick another one here.']);
     // With the plan on a card, or a list that could not be read, the note stands alone.
