@@ -11,12 +11,12 @@ Vault communications ingestion SHALL preserve up to 40 structured per-message tu
 - **WHEN** the store holds more comms rows than the snapshot's recent-row cap, including older inbound `needs_reply` rows
 - **THEN** every inbound `needs_reply` row is present in `DashboardSnapshot.comms`, their number per workspace equals `counts.commsActionableByWorkspace`, and the badge equals the number of people in the default Comms list
 
-### Requirement: Trustworthy Workspace-Scoped Left-Rail Notification Counters
-Left-rail navigation counters SHALL be computed by a pure function (`computeRailBadges`) scoped to the active workspace filter, rendered with animated `GlassCounter` badges that hide at zero and dim to 50% when disconnected or stale (>5 minutes): `Needs you` counts open cards in workspace; `Workstreams` counts `needs_you` and `failed` streams in workspace; `Comms` counts the people in workspace with at least one inbound `needs_reply` conversation, meaning a client or team member is waiting for the operator's response, counts each person once, and never counts pending drafts, calls, operator-last conversations, automated senders, closing acknowledgments, or archived items; `Health` counts global faulty connectors and signed-out subscriptions only.
+### Requirement: Workspace-Scoped Left-Rail Counters
+Left-rail navigation counters SHALL be computed by a pure function (`computeRailBadges`) scoped to the active workspace filter, rendered with animated `GlassCounter` badges that hide at zero and dim to 50% when disconnected or stale (>5 minutes): `Needs you` counts open cards in workspace; `Comms` counts the people in workspace with at least one inbound `needs_reply` conversation, meaning a client or team member is waiting for the operator's response, counts each person once, and never counts pending drafts, calls, operator-last conversations, automated senders, closing acknowledgments, or archived items; `Health` counts global faulty connectors and signed-out subscriptions only. `Workstreams` SHALL have no counter, because its threads that wait on the operator are already counted in `Needs you`.
 
-#### Scenario: Switching workspace filters updates Needs you, Workstreams, and Comms badges accurately
+#### Scenario: Switching workspace filters updates Needs you and Comms badges accurately
 - **WHEN** the operator switches the workspace filter from `All` to a single workspace
-- **THEN** the `Needs you`, `Workstreams`, and `Comms` rail badges update to match the exact actionable counts for that workspace while `Health` remains global and stays hidden (`0`) when only quota-limited subscriptions exist
+- **THEN** the `Needs you` and `Comms` rail badges update to match the exact actionable counts for that workspace while `Health` remains global and stays hidden (`0`) when only quota-limited subscriptions exist
 
 #### Scenario: Pending draft alone raises no Comms badge
 - **WHEN** a workspace holds one `pending_review` outbound draft and no inbound `needs_reply` item

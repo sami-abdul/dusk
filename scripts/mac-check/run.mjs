@@ -3,10 +3,10 @@
  * Checks a branch on a real, clean Mac at GitHub, from any computer. It waits for the end, says which
  * points failed, and saves the logs and pictures.
  *
- *   pnpm check:mac                        every part, on the branch of this folder
- *   pnpm check:mac readme,tests           only these parts
- *   pnpm check:mac --branch main          another branch
- *   pnpm check:mac --mac macos-26         on Apple silicon, for which the wait can be long
+ *   node scripts/mac-check/run.mjs                    every part, on the branch of this folder
+ *   node scripts/mac-check/run.mjs readme,tests       only these parts
+ *   node scripts/mac-check/run.mjs --branch main      another branch
+ *   node scripts/mac-check/run.mjs --mac macos-26     on Apple silicon, for which the wait can be long
  *
  * It needs the GitHub CLI, signed in as someone who may write to the repository, and a pushed branch.
  */

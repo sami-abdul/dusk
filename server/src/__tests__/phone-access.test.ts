@@ -642,10 +642,10 @@ describe('The rule is asked again right before a request acts', () => {
     ['that lets the owner\'s Tailscale devices in', {}, OWNERS_PHONE, HERE],
   ];
   /** Sends the head of a request, which Dusk lets in. The call sends the rest. */
-  async function begin(url: string, payload: object, headers: Headers) {
-    const body = JSON.stringify(payload);
+  async function begin(url: string, payload: object | string, headers: Headers) {
+    const body = typeof payload === 'string' ? payload : JSON.stringify(payload);
     const req = http.request({
-      ...await connection(url, { ...headers, 'content-type': 'application/json', 'content-length': `${body.length}`, expect: '100-continue' }),
+      ...await connection(url, { 'content-type': 'application/json', ...headers, 'content-length': `${body.length}`, expect: '100-continue' }),
       method: 'POST',
     });
     const answer = once(req, 'response') as Promise<[http.IncomingMessage]>;
@@ -688,6 +688,16 @@ describe('The rule is asked again right before a request acts', () => {
     await signOut(computer);
     letGo();
     isRefused(await waiting);
+  });
+
+  it.each([['a file is kept', '/api/uploads'], ['a recording is written out', '/api/voice/transcribe']])('before %s, once it is here', async (_what, url) => {
+    await start();
+    const lost = await phoneIn();
+    const file = ['--part', 'content-disposition: form-data; name="file"; filename="note.txt"', '', 'A made-up note. '.repeat(20), '--part--', ''].join('\r\n');
+    const finish = await begin(url, file, { ...lost, 'content-type': 'multipart/form-data; boundary=part' });
+    await signOut();
+    isRefused(await finish());
+    expect(fs.existsSync(at('uploads')) ? fs.readdirSync(at('uploads')) : []).toEqual([]);
   });
 
   it('and a request has five minutes to arrive', async () => {

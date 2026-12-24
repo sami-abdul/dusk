@@ -1,3 +1,2 @@
 commit $Format:%H$
-tree $Format:%T$
 time $Format:%ct$
