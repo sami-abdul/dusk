@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { away, busy, machine, mixed, neighbours, NOW, thread } from '../../__tests__/made-up-work.js';
+import { apart, away, busy, machine, neighbours, NOW, thread } from '../../__tests__/made-up-work.js';
 import type { FoundWorkstream } from '../../types.js';
 import { brought, dismissed, restored, sayOf } from './changes.js';
 import type { KeptWorkstream } from './kept.js';
@@ -63,8 +63,7 @@ const withThread = (title: string, project: string): Sight => {
 };
 const begin = (seen: Sight) => new Standing(listOf(seen, { kept: [], groups: [], rows: [], away: away(), asked: true }), seen);
 const first = begin(sight);
-/** Has a client that the settings file keeps apart, with its repositories. */
-const apart = begin(atOnce(looking({ ...mixed(), workspaces: mixed().workspaces.map((one) => (one.id === 'abc' ? { ...one, githubOrgs: ['abc-laboratories'] } : one)) })));
+const bordered = begin(atOnce(looking(apart())));
 
 const say = (name: string, more: Parameters<typeof sayOf>[2]) => ({ kept, id }: Standing) => sayOf(kept, id(name), more);
 const dismiss = (name: string, why: 'out_of_date' | 'wrong') => ({ kept, list, id, row }: Standing) => dismissed(kept, list.rows, id(name), { why, of: null, group: row(name).group });
@@ -131,8 +130,8 @@ describe('the list that a plan gets', () => {
   it.each(CHANGES)('comes to the same list when it is sorted over again: %s', (_name, change) => stands(first.then(change)));
 
   it.each(ACROSS)('does so when the person puts something across the border of a client that is kept apart: %s', (_name, change) => {
-    const now = apart.then(change);
-    expect(seen(now)).not.toEqual(seen(apart));
+    const now = bordered.then(change);
+    expect(seen(now)).not.toEqual(seen(bordered));
     stands(now);
     // It can go on from there, too.
     stands(now.then(say('Lab orders', { group: 'globex' })));

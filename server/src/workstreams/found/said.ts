@@ -46,6 +46,8 @@ class GroupIds {
     for (const isIts of [(known: string, name: string) => plainKey(known) === plainKey(name), areAlike]) {
       this.giveAll(({ name }) => this.stored.find((one) => this.isFree(one) && [one.givenName, one.foundName].some((known) => known !== null && isIts(known, name))));
     }
+    // What titles put under the name that they gave is in that group too, also while others still have the one from before.
+    this.giveAll(({ name }) => this.stored.find(({ givenName }) => givenName !== null && areAlike(givenName, name)));
   }
 
   /** One that has another name now is where most of its workstreams were. The others are new. */
@@ -58,6 +60,13 @@ class GroupIds {
     });
     const size = (key: string) => this.sorted.workstreams.filter(({ group }) => group === key).length;
     for (const { key } of this.sorted.groups.filter(({ key: one }) => !this.of.has(one)).sort((a, b) => size(b.key) - size(a.key))) this.of.set(key, newGroupId());
+  }
+
+  /** The groups that this look found, each by what is best known of it. One that the person named can be there by both names. */
+  get found(): { id: string; key: string; name: string }[] {
+    const groups = this.sorted.groups.filter(({ configured }) => !configured);
+    const best = new Map([...this.of].filter(([key]) => groups.some((one) => one.key === key)).reverse().map(([key, id]) => [id, key]));
+    return groups.flatMap(({ key, name }) => { const id = this.of.get(key)!; return best.get(id) === key ? [{ id, key, name }] : []; });
   }
 
   /** Whether there is a group with this ID, in this look or by the person's word. */
@@ -75,7 +84,7 @@ class GroupIds {
       const name = givenName ?? foundName;
       return configured || name === null ? [] : [[id, { key: key === null || keys.has(key) ? id : key, name, configured: null as string | null }] as const];
     }));
-    for (const { key, name } of this.sorted.groups) all.set(this.of.get(key)!, { key, name: given.get(this.of.get(key)!) ?? name, configured: null });
+    for (const { id, key, name } of this.found) all.set(id, { key, name: given.get(id) ?? name, configured: null });
     for (const [id, label] of this.contexts) all.set(id, { key: id, name: given.get(id) ?? label, configured: id });
     return all;
   }

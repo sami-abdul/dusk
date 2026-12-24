@@ -345,6 +345,23 @@ describe('a group', () => {
     }
   });
 
+  it('has what titles put under the name that the person gave it, beside what they put under the one from before', async () => {
+    const { id } = group(await list(), 'Contoso');
+    await send('PATCH', `/groups/${id}`, { name: 'Fabrikam' });
+    for (const title of ['Fabrikam: Gift cards', 'Fabrikam: Lamps']) begin('Studio', thread('home', title, { made: 1 }));
+    for (let i = 0; i < 2; i++) {
+      const after = await look();
+      expect(after.groups.map(({ name }) => name).sort()).toEqual(['Fabrikam', 'Northwind', 'Personal']);
+      expect(['Shop', 'Website relaunch', 'Gift cards', 'Lamps'].map((name) => called(after, name).groupId)).toEqual([id, id, id, id]);
+      expect(store.db.prepare('SELECT found_name FROM work_groups WHERE id = ?').get(id)).toEqual({ found_name: 'Contoso' });
+      await restart();
+    }
+    // Without that name the titles speak of two.
+    await send('PATCH', `/groups/${id}`, { name: 'Contoso' });
+    const apart = await look();
+    expect(['Shop', 'Gift cards'].map((name) => called(apart, name).groupId)).toEqual([id, group(apart, 'Fabrikam').id]);
+  });
+
   it('takes nothing in while it is hidden, whether the person picks it or types its name', async () => {
     const now = await list();
     const { id } = group(now, 'Contoso');

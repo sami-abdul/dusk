@@ -228,6 +228,15 @@ export const mixed = () => facts({
   ],
 });
 
+/** The same with something private, when the settings file names the repositories of that client too. */
+export const apart = () => {
+  const { workspaces, machines: [one], ...rest } = mixed();
+  return {
+    ...rest, workspaces: workspaces.map((group) => (group.id === 'abc' ? { ...group, githubOrgs: ['abc-laboratories'] } : group)),
+    machines: [{ ...one, threads: [...one.threads, thread('home', 'Lisbon trip', { made: 6 })] }],
+  };
+};
+
 /** Nothing is away but this. */
 export const away = (these: Partial<Away> = {}): Away => ({ machines: new Set(), tools: new Set(), accounts: new Map(), isNameless: false, ...these });
 

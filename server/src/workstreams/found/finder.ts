@@ -291,7 +291,8 @@ export class Finder {
       this.write(false);
     } catch (err) {
       this.deps.warn?.(err);
-      if (!this.isAsked) this.looked = { ...this.looked, state: 'failed', note: failedNote(this.looked.foundAt !== null) };
+      // The page says itself that the list is the one from before, and offers to look again.
+      if (!this.isAsked) this.looked = { ...this.looked, state: 'failed', note: `Something went wrong while ${BRAND.name} sorted your work.` };
     }
     // The store can be closed by now, and telling the windows reads it.
     if (this.isStopped) return;
@@ -378,5 +379,3 @@ export class Finder {
     [this.written, this.writtenAt] = [said, Date.now()];
   }
 }
-
-const failedNote = (hasList: boolean) => `Something went wrong while ${BRAND.name} sorted your work.${hasList ? ' This is the list from before.' : ''} Try again in a moment.`;
