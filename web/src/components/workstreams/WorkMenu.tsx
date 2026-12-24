@@ -51,7 +51,7 @@ export interface WorkMenuProps {
   groups: readonly WorkGroup[];
   rows: readonly FoundWorkstream[];
   /** What the place that shows it has no room for. */
-  without?: readonly ('context' | 'pin')[];
+  without?: readonly ('about' | 'context' | 'pin')[];
   /** Comes before `onAct` once something is picked, and may come again after it. */
   onClose: () => void;
   onAct: (menu: OpenMenu, act: WorkAct) => void;
@@ -211,7 +211,7 @@ export function MenuPages({ open, menu, groups, rows, without, onAct }: Required
       const typed = query.replace(/\s+/g, ' ').trim();
       const { found, same } = groupsNamed(groups, typed);
       const fresh = typed !== '' && !same;
-      const own = typed ? undefined : groups.find(({ id }) => id === row.groupId);
+      const own = typed || without.includes('about') ? undefined : groups.find(({ id }) => id === row.groupId);
       const pick = found[0] ? () => onAct({ do: 'move', groupId: found[0].id }) : fresh ? () => onAct({ do: 'newGroup', name: typed }) : undefined;
       return (
         <>

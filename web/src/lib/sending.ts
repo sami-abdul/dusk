@@ -54,7 +54,7 @@ function sayStopped(message: Outgoing, status: number): void {
 
 /** One try. The card closes with the last message that waits for its ask, because a closed card takes no more. */
 async function bring(message: Outgoing): Promise<CardReplyResult | CardDecideResult> {
-  const { id, cardId, ask, at, request, sentAnyway } = message;
+  const { id, cardId, ask, at, againAt = at, request, sentAnyway } = message;
   const more = outgoing().some((other) => other.cardId === cardId && other.ask === ask && other.at > at);
   const each = {
     clientRequestId: id,
@@ -64,7 +64,7 @@ async function bring(message: Outgoing): Promise<CardReplyResult | CardDecideRes
   };
   return request.to === 'reply'
     ? api.replyCard(cardId, request.message, { ...request.options, ...each })
-    : api.decideCard(cardId, { ...request.options, ...each });
+    : api.decideCard(cardId, { ...request.options, ...each, waitedMs: Math.max(0, Date.now() - againAt) });
 }
 
 /** What another window wrote last can be here a moment after its lock. */

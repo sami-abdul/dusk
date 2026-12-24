@@ -1,5 +1,6 @@
 import { type RefObject, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { ClosedByWords } from '@dusk/shared';
+import { hasDraft } from '@/components/decision/useDecisionDraft';
 import { sayAnswered } from './card-moves';
 import type { DashboardSnapshot, InboxCard } from './types';
 
@@ -48,6 +49,21 @@ export function watchCard(cardId: string, atIt: AtIt): () => void {
     if (all.size === 0) parts.delete(cardId);
     mayGo();
   };
+}
+
+/** The person is done with a card that words closed, whatever they still have in it. */
+export function letGo(cardId: string): void {
+  parts.delete(cardId);
+  mayGo();
+}
+
+/** Keeps a card here while the person speaks to it, until what they said had the time to reach its field. */
+export function useStaysWhile(cardId: string, speaking: boolean): void {
+  useEffect(() => {
+    if (!speaking) return;
+    const stop = watchCard(cardId, () => true);
+    return () => void setTimeout(stop, TYPED_MS);
+  }, [cardId, speaking]);
 }
 
 /** Keeps the open card here while `busy` says that somebody has something unfinished in it, and while they type. */
@@ -116,7 +132,7 @@ export function useStillOpen(snapshot: DashboardSnapshot | null, show: (snapshot
     held.current = new Set(shown === snapshot ? [] : shown?.cards.filter((card, index) => card !== snapshot?.cards[index]).map(({ id }) => id));
     if (!was || !shown) return;
     const closed = answeredSince(was, shown, stayed);
-    if (closed.length > 0) sayAnswered(closed, show);
+    if (closed.length > 0) sayAnswered(closed, show, closed.some(({ card }) => hasDraft(card)));
   }, [snapshot, shown, show]);
   return shown;
 }

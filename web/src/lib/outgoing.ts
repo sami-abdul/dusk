@@ -12,7 +12,7 @@ import type { InboxCard } from './types';
  */
 
 /** What the server gets of a message, without what each try adds. */
-type Fixed<Options> = Omit<Options, 'clientRequestId' | 'confirmNotDelivered' | 'signal'>;
+type Fixed<Options> = Omit<Options, 'clientRequestId' | 'confirmNotDelivered' | 'waitedMs' | 'signal'>;
 
 export interface Outgoing {
   /** T3 takes each ID once, so a message can go out again until T3 has it. */
@@ -44,6 +44,8 @@ export interface Outgoing {
   mayHaveArrived?: boolean;
   /** The person knows that, and sent it again. */
   sentAnyway?: boolean;
+  /** When the person sent it again. */
+  againAt?: number;
   /** Why the last try did not bring it to T3. */
   reason?: string;
 }
@@ -167,7 +169,7 @@ export function send(message: Omit<Outgoing, 'id' | 'at' | 'tries' | 'nextAt'>):
 /** A stopped message goes out again, under the same ID. Whoever says so has looked whether T3 has it. */
 export const sendAgain = (id: string) =>
   change(id, (message) => (message.stopped
-    ? { ...message, stopped: false, reason: undefined, tries: 0, nextAt: 0, mayHaveArrived: false, sentAnyway: message.mayHaveArrived }
+    ? { ...message, stopped: false, reason: undefined, tries: 0, nextAt: 0, mayHaveArrived: false, sentAnyway: message.mayHaveArrived, againAt: Date.now() }
     : message));
 
 /** One try takes no longer than this. The server gives up on T3 long before. */

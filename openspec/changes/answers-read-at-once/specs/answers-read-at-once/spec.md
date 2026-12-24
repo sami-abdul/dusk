@@ -36,6 +36,23 @@ While a plan can read the words, a rule SHALL NOT close a card with several open
 - **WHEN** the plan has not answered after ten seconds
 - **THEN** the card no longer says that it is being read, and what the plan says later still closes what the words settled
 
+### Requirement: Nothing Moves Below a Hand
+While a finger, the pointer or the focus is at the list of items, an item that the words settle SHALL show a tick and keep its size and its place, and SHALL fold once they are elsewhere. A pointer that only rests there while the person types SHALL NOT hold it back.
+
+A card that the words closed SHALL stay in the window where the person is still busy with it: while something typed or chosen there was not sent, while they speak to it, and while one of its menus is open. Done SHALL let it go. What the person types meanwhile SHALL stay, with the caret in its field.
+
+#### Scenario: A finger on an item
+- **WHEN** the plan answers while the person's finger rests on the list of items
+- **THEN** the settled items show a tick and nothing moves below the finger, and they fold after it has lifted
+
+#### Scenario: Writing on
+- **WHEN** the words close the card while the person already types more
+- **THEN** the card stays, says that all is answered and keeps the text with the caret, and leaves the list once the text is sent or taken back
+
+#### Scenario: A choice that was made meanwhile
+- **WHEN** the person has pressed a choice for an item, and their earlier words settle that item before they send it
+- **THEN** the choice stays, the card says that it takes the place of the words, and it goes out when they press Send
+
 ### Requirement: A Repeated Ask Stays Closed
 When the agent repeats a settled item in a message that it wrote before it had read the person's answer, that item SHALL stay closed. It SHALL come back when the agent asks for it again after it had read the answer, and when the answer never reaches the agent, because it was taken out of T3's queue or failed there.
 

@@ -170,6 +170,7 @@ describe('what the label at the foot says', () => {
   it('counts the open decisions, names a draft, and stays away when nothing waits', () => {
     expect(waitsBelow({ decisions: 4, draft: false })).toBe('4 decisions');
     expect(waitsBelow({ decisions: 1, draft: false })).toBe('1 decision');
+    expect(waitsBelow({ decisions: 4, draft: false, reading: true })).toBe('Reading your answer');
     expect(waitsBelow({ decisions: 0, draft: true })).toBe('Copy and confirm');
     expect(waitsBelow({ decisions: 0, draft: false })).toBeNull();
   });

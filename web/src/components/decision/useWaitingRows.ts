@@ -5,7 +5,9 @@ import { settledByWords, type RowModel } from './logic';
 
 const FOLD: KeyframeAnimationOptions = { duration: 160, easing: 'cubic-bezier(0.2, 0, 0, 1)' };
 const keyOf = ({ index, answered }: RowModel) => `${index}|${answered?.answeredAt}`;
-const isPicked = (row: Element | null) => document.hasFocus() && Boolean(row?.contains(document.activeElement));
+/** Whether the keyboard is at a row. A tap leaves the focus there as well, but nobody sees that or waits for anything there. */
+const isPicked = (row: Element | null) =>
+  document.hasFocus() && row !== null && (row.matches(':focus-visible') || row.querySelector(':focus-visible') !== null);
 
 /**
  * The rows that the person's own words settled, but that still stand open because somebody is at them. The words

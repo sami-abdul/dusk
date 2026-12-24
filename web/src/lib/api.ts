@@ -3,7 +3,7 @@ import { NoAnswerError, reach } from './reach';
 import type { CardQuestion, CardStateSnapshot, DecisionSelection, HealthResponse, ReplyFailure, T3Drafts } from '@dusk/shared';
 import { BRAND, KEEP_NOTHING_HEADER, LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import { namesState, newestState, noteState, withWholeState } from './known-state';
-import type { ActiveRunInfo, CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
+import type { ActiveRunInfo, CardStatus, DashboardSnapshot, PreferenceRule, Priority, ThreadMessageItem } from './types';
 
 /** What a 401 means for the page. */
 export interface Refusal {
@@ -527,6 +527,8 @@ export const api = {
       markDone?: boolean;
       confirmNotDelivered?: boolean;
       clientRequestId?: string;
+      /** How long ago the person pressed. What they have written to the agent since then counts more. */
+      waitedMs: number;
       signal?: AbortSignal;
     }
   ) =>
@@ -543,6 +545,7 @@ export const api = {
         markDone: payload.markDone,
         ...(payload.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
         clientRequestId: payload.clientRequestId,
+        waitedMs: payload.waitedMs,
       }),
     }).then(assertMutationResult),
 
@@ -566,15 +569,9 @@ export const api = {
       expectedAskMessageId?: string | null;
       expectedResolutionNote?: string | null;
       expectedSnoozedUntil?: string | null;
-      rememberRule?: {
-        matchField: 'thread_id' | 'source' | 'sender' | 'keyword' | 'kind';
-        matchValue: string;
-        reason: string;
-        workspace?: string;
-      };
     }
   ) =>
-    apiFetch<{ ok: boolean; createdRuleId?: string; snapshot: DashboardSnapshot }>(
+    apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(
       `/api/cards/${encodeURIComponent(id)}/status`,
       {
         method: 'POST',
@@ -731,6 +728,12 @@ export const api = {
         body: JSON.stringify(mutation),
       }
     ).then(assertMutationResult),
+
+  addRule: (rule: Pick<PreferenceRule, 'ruleType' | 'matchField' | 'matchValue'> & Partial<PreferenceRule>) =>
+    apiFetch<{ ok: boolean; rule: PreferenceRule; snapshot: DashboardSnapshot }>('/api/rules', {
+      method: 'POST',
+      body: JSON.stringify(rule),
+    }).then(assertMutationResult),
 
   toggleRule: (id: string, active: boolean) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/rules/${id}`, {

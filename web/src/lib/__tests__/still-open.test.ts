@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { answeredSince, watchCard, withOpenOnes } from '@/lib/still-open';
+import { answeredSince, letGo, watchCard, withOpenOnes } from '@/lib/still-open';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 
 const AT = '2026-12-24T10:00:05.000Z';
@@ -27,6 +27,12 @@ describe('a card that the words of the person closed', () => {
   it('leaves at once when nobody is at it, or when the page goes', () => {
     expect(withOpenOnes(state(open), state(closed)).cards[0].status).toBe('done');
     watchCard('card-1', () => true)();
+    expect(withOpenOnes(state(open), state(closed)).cards[0].status).toBe('done');
+  });
+
+  it('leaves when the person presses Done, whatever they still have in it', () => {
+    stop = watchCard('card-1', () => true);
+    letGo('card-1');
     expect(withOpenOnes(state(open), state(closed)).cards[0].status).toBe('done');
   });
 

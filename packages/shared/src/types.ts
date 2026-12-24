@@ -315,13 +315,17 @@ export interface TrackerItem {
 
 export interface PreferenceRule {
   id: string;
+  /** The one context it holds in. One about a thread holds wherever that is, and is left out with this one. */
   workspace?: string | null;
   /** The group of the card that it was made from. A hidden group's rule is hidden too, since it can name what it is about. */
   groupId?: string | null;
   ruleType: 'boost' | 'demote' | 'suppress';
   matchField: 'thread_id' | 'source' | 'sender' | 'keyword' | 'kind';
   matchValue: string;
+  /** What the thread or the sender was called. A rule of an earlier version may have none and go by a part of the sender. */
+  matchName?: string | null;
   priorityOverride: Priority | null;
+  /** What a person wrote about it, or empty. */
   reason: string;
   active: boolean;
   createdAt: string;
@@ -482,6 +486,8 @@ export interface T3Coverage {
   threadsOmitted: number;
   messageWindowsTruncated: number;
   asksOmitted: number;
+  /** Threads that hold something that cannot be read. Their cards stay as they were. */
+  threadsUnread?: number;
 }
 
 export interface DashboardSnapshot {

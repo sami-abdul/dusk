@@ -974,6 +974,7 @@ export function useCardReply({
             attachments,
             ...(opts?.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
             clientRequestId,
+            waitedMs: 0,
           });
           onSnapshot(result.snapshot);
           const count = payload.selections.length;
