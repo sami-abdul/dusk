@@ -1,9 +1,8 @@
-import type { WorkspaceDefinition } from '../types.js';
 import { gather, type WorkFacts } from '../workstreams/found/facts.js';
 import { sortByPlan, type PlanAsked } from '../workstreams/found/plan.js';
 import { sortByRules, type Sorted, type SortedWorkstream } from '../workstreams/found/rules.js';
 import { shareOut } from '../workstreams/found/shares.js';
-import { facts, machine, project, pull, reviews, row, thread } from './made-up-work.js';
+import { facts, machine, project, pull, reviews, row, thread, workspace } from './made-up-work.js';
 
 /** A plan for the tests. It says of the person's work whatever a test has it say. */
 
@@ -119,9 +118,6 @@ export const but = (ids: Ids, workstreams: Say[], groups: unknown[] = [], forgot
   return { groups, workstreams: [...workstreams, ...ids.same().workstreams.filter(({ has: [id] }) => !named.has(id))] };
 };
 
-export const workspace = (id: string, label: string, more: object = {}): WorkspaceDefinition => ({
-  id, label, description: null, threadTitlePatterns: [], commsFilePatterns: [], trackerSources: [], isolated: false, ...more,
-} as unknown as WorkspaceDefinition);
 /** Has a settings file with a client that is kept apart, a client, and what they make themself. */
 export const studio = (more: Partial<WorkFacts> = {}) => facts({
   ownWorkspaces: true,
