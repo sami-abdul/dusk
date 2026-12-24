@@ -18,7 +18,8 @@ async function begin({ onTestFinished }: TestContext, system?: 'Linux' | 'Darwin
 }
 
 const read = (...parts: string[]) => fs.readFileSync(path.join(...parts), 'utf8');
-const versions = (folder: string) => fs.readdirSync(path.join(folder, '.versions'), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map(({ name }) => name);
+const versions = (folder: string) => fs.readdirSync(path.join(folder, '.versions'), { withFileTypes: true })
+  .filter((entry) => entry.isDirectory() && entry.name !== 'packages').map(({ name }) => name);
 const copies = (folder: string) => (fs.existsSync(path.join(folder, 'backups')) ? fs.readdirSync(path.join(folder, 'backups')) : []);
 const git = (folder: string, ...args: string[]) => execFileSync('git', ['-C', folder, ...args], { encoding: 'utf8' }).trim();
 
@@ -123,7 +124,7 @@ describe('Installing', () => {
     process.kill(product.running(folder)!.pid, 'SIGSTOP');
     // From where the service is stopped for the trial, Ctrl+C waits for the end.
     const install = product.open(folder, 'install', '--yes');
-    await install.says('it tells you where to delete them.');
+    await install.says('Outside this folder it adds one file, which starts it at login.');
     install.child.kill('SIGINT');
     expect(await install.ended).toBe(0);
     expect(install.out()).toMatch(/One moment\. This has to finish first\.[^]*Small runs at \S+ and starts by itself/);
