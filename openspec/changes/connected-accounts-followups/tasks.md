@@ -14,15 +14,15 @@
 
 - [x] 3.1 Linear, Plane, GitHub, GitLab and Jira: bad items skipped and counted, pages kept, incomplete reads close nothing and say so
 - [x] 3.2 GitHub CLI reads never overlap
-- [ ] 3.3 GitLab to-dos without a link, and paths that differ only in letter case
-- [ ] 3.4 Closed cards stay closed over a disconnect and a change of site
-- [ ] 3.5 Every change to a tracker item checks the account that read it
+- [x] 3.3 GitLab to-dos without a link, and paths that differ only in letter case
+- [x] 3.4 Closed cards stay closed over a disconnect and a change of site
+- [x] 3.5 Every change to a tracker item checks the account that read it
 - [ ] 3.6 Each service's waiting time is kept, also over a restart, and Plane is asked at a pace its limit allows
 - [ ] 3.7 A sign-in that runs out during a read is renewed instead of asked for again
 
 ## 4. Messages
 
-- [ ] 4.1 Slack: one ask per thread and window, a turn for channel mentions, history resumed, group direct messages
+- [ ] 4.1 Slack: one ask per thread and window, a turn for channel mentions, history resumed, group direct messages. After the same Slack or mail account is connected again, what waited there stays until its conversation was read
 - [x] 4.2 Missive and Outlook: one bad conversation or message never fails the account
 
 ## 5. Alerts and errors
