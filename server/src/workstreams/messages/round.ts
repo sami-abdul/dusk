@@ -56,23 +56,24 @@ export const entryOf = (said: Said, talk: Talk, { about, link, why, words, threa
 function reasonsFor(note: Note, talk: NotedTalk, draft: Draft | null, stand: readonly Entry[], answered: readonly Entry[], { log, matters, threadOf }: Known): Reason[] {
   const found = new Map<string, Reason>();
   const add = (reason: Reason) => { if (found.get(reason.about)?.link !== 'certain') found.set(reason.about, reason); };
+  const sure = () => [...found.values()].filter(({ link }) => link === 'certain');
   if (note.signs) matters.named(note.signs, talk.group).forEach(add);
   if (talk.subject) for (const { why, ...one } of matters.named(talk.subject, talk.group)) add({ ...one, why: `Its subject ${why.charAt(0).toLowerCase()}${why.slice(1)}`, words: null });
   for (const { about } of answered) add({ about, link: 'certain', why: 'Your answer to a message about this', words: null });
   // One that says itself what it is about can be about something else than its thread.
-  if (!draft || [...found.values()].some(({ link }) => link === 'certain')) return [...found.values()];
-  if (draft.thread) {
-    const thread = threadOf(draft);
-    const now = matters.ofThread(thread);
+  if (draft && !sure().length) {
+    const thread = draft.thread && threadOf(draft);
+    const now = thread && matters.ofThread(thread);
     // A thread that nobody knows now is on a machine that is away, or put away.
-    const was = stand.find((entry) => entry.thread === thread);
+    const was = thread && stand.find((entry) => entry.thread === thread);
+    const about = thread ? null : log.reminders.get(draft.id)?.about;
     if (now) add({ about: now.about, link: 'certain', why: `Written by ${clipLine(now.title, TITLE_CHARS)}`, words: null, thread });
     else if (was) add({ about: was.about, link: 'certain', why: was.why, words: null, thread });
-  } else {
-    const about = log.reminders.get(draft.id)?.about;
-    if (about) add({ about, link: 'certain', why: 'Your reminder', words: null });
+    else if (about) add({ about, link: 'certain', why: 'Your reminder', words: null });
   }
-  return [...found.values()];
+  // What names a task and the pull request for it is about one thing, and stands under the pull request alone.
+  const pulls = sure();
+  return [...found.values()].filter(({ about }) => !pulls.some((one) => matters.isFor(one.about, about)));
 }
 
 /** What the messages of these conversations name, against what the log has. `isNews` says which of them are not as they were. */

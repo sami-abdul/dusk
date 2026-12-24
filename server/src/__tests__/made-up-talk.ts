@@ -104,7 +104,17 @@ export class Talks {
   }
 
   shown(name: string) {
-    return workMessagesAnswerSchema.strict().parse(this.messages.answer(this.workstream(name))).messages;
+    return this.answer(name).messages;
+  }
+
+  /** What stands over the messages: what it is called, the parts of it, and whom it waits on. */
+  async heads(name: string): Promise<string[]> {
+    await this.messages.caughtUp();
+    return this.answer(name).matters.map(({ title, ref, abouts, waits }) => [title, ref, abouts.map((about) => about.split('/').at(-1)).join(' '), ...waits.map(({ on, kind }) => `${on}: ${kind}`)].join(' | '));
+  }
+
+  private answer(name: string) {
+    return workMessagesAnswerSchema.strict().parse(this.messages.answer(this.workstream(name)));
   }
 
   /** Stores a conversation as a reader of its channel does. */

@@ -26,6 +26,8 @@ export interface Matter {
   places: readonly string[];
   /** Of a pull request: its repository in small letters, and its number. */
   pull: { repository: string; number: number } | null;
+  /** Of a pull request: the tasks that it is for. They stay known when it has landed. */
+  tasks: readonly string[];
 }
 
 /** Something that waits on somebody else than the person. */
@@ -67,6 +69,9 @@ const AS_WRITTEN = { call: (name: string) => name } as People;
 /** The page of a tracker itself is the address of no task. */
 const isWhole = (address: string) => address.includes('/');
 const only = <T>([one, another]: Iterable<T>): T | null => (another === undefined ? one ?? null : null);
+/** What a workstream itself is called here. */
+export const WHOLE = 'workstream:';
+const NO_TOOL = { ref: null, url: null, pull: null, tasks: [] } satisfies Partial<Matter>;
 
 export class Matters {
   readonly waits: readonly Waiting[];
@@ -93,7 +98,9 @@ export class Matters {
     const [byId, end] = [new Map(kept.map((one) => [one.id, one])), endsOf(kept)];
     this.endOf = (id) => { const one = byId.get(id); return one ? end(one).id : id; };
     this.groups = new Map(rows.map(({ one }) => [one.id, one.group]));
-    for (const { one: { id }, share } of rows) {
+    for (const { one: { id, name, group }, share } of rows) {
+      const about = `${WHOLE}${id}`;
+      this.all.set(about, { ...NO_TOOL, about, title: name, group, places: [id] });
       for (const { issue } of share?.tasks ?? []) push(this.holders, aboutTask(issue), id);
       for (const { shown } of share?.pulls ?? []) push(this.holders, pullBuild(shown.url), id);
       for (const { ref } of share?.threads ?? []) push(this.holders, threadBuild(ref), id);
@@ -105,9 +112,10 @@ export class Matters {
       if (group && kind === 'repository') note(this.repositories, group, [name.toLowerCase().split('/').at(-1)!]);
     }
     for (const { issue, place } of work.tasks.values()) this.add({ ...this.held(aboutTask(issue), place), title: issue.title, ref: issue.issueKey, url: issue.url });
-    for (const { shown, place } of work.pulls.values()) {
+    for (const { shown, place, tasks } of work.pulls.values()) {
       const { title, url, number, repository } = shown;
-      this.add({ ...this.held(pullBuild(url), place), title, ref: `#${number}`, url, pull: { repository: repository.toLowerCase(), number } });
+      const matter = this.held(pullBuild(url), place);
+      this.add({ ...matter, title, ref: `#${number}`, url, pull: { repository: repository.toLowerCase(), number }, tasks: tasks.size ? [...tasks].map((id) => aboutTask(work.tasks.get(id)!.issue)) : matter.tasks });
     }
     // One that landed is in the list of no tool any more, but its thread still names it.
     for (const { environmentId, threads } of facts.machines) for (const { id, pulls } of threads) for (const { url, number, title, repository, open } of pulls) {
@@ -169,8 +177,18 @@ export class Matters {
 
   /** Whether one of the two is the pull request for the other one. */
   belongTogether(one: string, other: string): boolean {
-    const { pulls, tasks } = this.list.work;
-    return [...pulls.values()].some((pull) => [one, other].includes(pullBuild(pull.shown.url)) && [...pull.tasks].some((id) => [one, other].includes(aboutTask(tasks.get(id)!.issue))));
+    return this.isFor(one, other) || this.isFor(other, one);
+  }
+
+  /** Whether the first one is a pull request for that task. */
+  isFor(pull: string, task: string): boolean {
+    return this.all.get(pull)?.tasks.includes(task) ?? false;
+  }
+
+  /** What stands over the messages about something in a workstream: its task, when it is there too. */
+  over(matter: Matter, workstream: string): Matter {
+    const task = this.all.get(only(matter.tasks) ?? '');
+    return task?.places.includes(workstream) ? task : matter;
   }
 
   isApart(group: string | null): group is string {
@@ -205,8 +223,9 @@ export class Matters {
     const refs = thread ? [thread, this.list.work.threads.get(thread)?.leader ?? ''] : [];
     const holders = [about, ...refs.map(threadBuild)].map((one) => this.holders.get(one)).find(Boolean);
     // One whose workstream the person dismissed waits there for it to come back.
-    const places = holders ?? this.placesOf(this.from.known.get(about)).filter((id) => !this.groups.has(id));
-    return { about, title: '', ref: null, url: null, pull: null, places, group: this.groupOf(places) ?? this.groupAt(place) };
+    const known = this.from.known.get(about);
+    const places = holders ?? this.placesOf(known).filter((id) => !this.groups.has(id));
+    return { ...NO_TOOL, about, title: '', tasks: known?.tasks ?? [], places, group: this.groupOf(places) ?? this.groupAt(place) };
   }
 
   /** One that no tool speaks of any more goes where its workstream went. */

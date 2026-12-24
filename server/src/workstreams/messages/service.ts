@@ -1,13 +1,14 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { WorkMessage, WorkMessageChange, WorkMessagesAnswer, WorkReminderMade, WorkReminderMake } from '@dusk/shared/types';
+import type { WorkMessageChange, WorkMessagesAnswer, WorkReminderMade, WorkReminderMake } from '@dusk/shared/types';
 import type { CommsPeople } from '../../comms/people.js';
 import { threadAt } from '../../contexts/grouping.js';
 import type { Store } from '../../db.js';
 import { NotListedError, RefusedError, type FoundWorkstreams } from '../found/service.js';
 import { each, inTurns, type Slices } from '../found/slices.js';
+import { answerOf, timeOf, type Whereabouts } from './answer.js';
 import { Contacts } from './contacts.js';
 import { MessageLog, type Entry } from './log.js';
-import { Matters, type Matter } from './matters.js';
+import { Matters, WHOLE } from './matters.js';
 import { Notes } from './notes.js';
 import { reminderFor } from './remind.js';
 import { entryOf, holding, proposing, type Known, type News } from './round.js';
@@ -26,9 +27,6 @@ const PAUSE_MS = 5_000;
 const PAUSE_TIMES = 20;
 /** How long until it tries again after one that failed. */
 const FAILED_MS = 600_000;
-/** One mail can come over two accounts, a moment apart. */
-const SAME_MOMENT_MS = 120_000;
-
 export interface MessagesDependencies {
   store: Store;
   found: Pick<FoundWorkstreams, 'work' | 'filing'>;
@@ -44,22 +42,6 @@ export interface MessagesDependencies {
   /** There is a new draft in Comms. */
   wrote: () => void;
   warn?: (err: unknown) => void;
-}
-
-const timeOf = (at: string) => Date.parse(at) || 0;
-const newestFirst = (a: Entry, b: Entry) => timeOf(b.at) - timeOf(a.at) || a.id.localeCompare(b.id);
-
-/** Each message once, the newest first. What the person said of one copy holds for both. */
-function withoutCopies(entries: readonly Entry[]): Entry[] {
-  const once: Entry[] = [];
-  const last = new Map<string, number>();
-  for (const entry of entries.toSorted(newestFirst)) {
-    const key = JSON.stringify([entry.about, entry.out, entry.text]);
-    const at = last.get(key);
-    if (at === undefined || timeOf(once[at].at) - timeOf(entry.at) >= SAME_MOMENT_MS) last.set(key, once.push(entry) - 1);
-    else if (entry.said && !once[at].said) once[at] = entry;
-  }
-  return once;
 }
 
 export class WorkMessages {
@@ -122,23 +104,10 @@ export class WorkMessages {
     while (this.hasNews() && !this.isFailed);
   }
 
-  /** All that was said about what is in a workstream, the newest first. */
+  /** All that was said about what is in a workstream. */
   answer(id: string): WorkMessagesAnswer {
     this.letGo();
-    const [matters, hidden, where] = [this.matters(), this.deps.hiddenGroups(), this.whereabouts()];
-    const its = [...this.log.entries.values()].filter(({ about }) => matters.get(about)?.places.includes(id));
-    // The channel brings most messages that were sent as a draft by itself.
-    const brought = new Set(its.flatMap(({ draft, message }) => (draft && message !== `draft:${draft}` ? [`draft:${draft}`] : [])));
-    const seen = its.filter((entry) => {
-      const group = where(entry)?.group ?? entry.group;
-      return !brought.has(entry.message) && !(group && hidden.has(group));
-    });
-    return {
-      messages: withoutCopies(seen).filter(({ said }) => said !== 'not_about_it').map((entry): WorkMessage => ({
-        id: entry.id, about: entry.about.startsWith('workstream:') ? 'workstream' : entry.about, channel: entry.channel, direction: entry.out ? 'out' : 'in', person: entry.who || null,
-        text: entry.text, at: entry.at, conversation: where(entry)?.id ?? null, url: null, link: entry.said === 'confirmed' ? 'confirmed' : entry.link ?? 'confirmed', why: entry.why,
-      })),
-    };
+    return answerOf(id, this.log.entries.values(), this.matters(), this.whereabouts(), this.deps.hiddenGroups());
   }
 
   /** What the person says of a message. */
@@ -172,7 +141,7 @@ export class WorkMessages {
     const open = [...this.log.reminders].find(([id, one]) => one.about === about && one.person === to && store.getCommsById(id)?.state === 'pending_review');
     if (open) return { conversation: open[0] };
     const chats = new Contacts(found.work().list!, matters, people, hiddenGroups()).chatsWith(waiting.on, matter.group);
-    const [chat] = chats.sort((a, b) => timeOf(b.yoursAt ?? '') - timeOf(a.yoursAt ?? '') || b.lastContact - a.lastContact);
+    const [chat] = chats.sort((a, b) => timeOf(b.yoursAt) - timeOf(a.yoursAt) || b.lastContact - a.lastContact);
     const draft = reminderFor(waiting, chat ? store.getCommsById(chat.row.itemId) : null, workspaceOf(matter.group));
     store.transaction(() => {
       store.upsertCommsItem(draft);
@@ -187,9 +156,7 @@ export class WorkMessages {
   /** Puts a message under another matter, for good. */
   private put(entry: Entry, to: string): void {
     const matters = this.matters();
-    const [place] = matters.get(entry.about)?.places ?? [];
-    const matter: Matter | null = to !== 'workstream' ? matters.get(to)
-      : place ? { about: `workstream:${place}`, title: '', ref: null, url: null, group: null, places: [place], pull: null } : null;
+    const matter = matters.get(to === 'workstream' ? `${WHOLE}${matters.get(entry.about)?.places[0]}` : to);
     if (!matter) throw new NotListedError('That task or pull request is no longer in the list. Reload to see where it went.');
     if (matter.about === entry.about) return this.log.save({ put: [{ ...entry, said: 'confirmed' }] });
     const there = this.log.of(entry.message).find(({ about }) => about === matter.about);
@@ -201,7 +168,7 @@ export class WorkMessages {
   }
 
   /** The conversation that holds a message now, which can be a newer copy of the one that it was found in. */
-  private whereabouts(): (entry: Entry) => { id: string; group: string | null } | null {
+  private whereabouts(): Whereabouts {
     const { db } = this.deps.store;
     const [byId, byChat] = ['id = ?', 'conversation_key = ? ORDER BY updated_at DESC LIMIT 1'].map((which) => db.prepare(`SELECT id, group_id AS "group" FROM comms_items WHERE ${which}`));
     const known = new Map<string, { id: string; group: string | null } | null>();

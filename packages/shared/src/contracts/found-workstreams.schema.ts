@@ -6,7 +6,7 @@ import {
   WORKSTREAM_WAIT_KINDS, WORKSTREAMS_WITHOUT_PLAN, pullBuild,
   type DismissedWorkstream, type FoundTask, type FoundWorkstream, type FoundWorkstreamDetail, type WorkAgent, type WorkBuild, type WorkBuildChange,
   type WorkBuildCounts, type WorkBuildsAnswer, type WorkGroup, type WorkGroupChange, type WorkGroupDetail, type WorkGroupMake, type WorkHold,
-  type WorkMessage, type WorkMessageChange, type WorkMessagesAnswer, type WorkModule, type WorkPlace, type WorkPlaceMove, type WorkProgress,
+  type WorkMatter, type WorkMessage, type WorkMessageChange, type WorkMessagesAnswer, type WorkModule, type WorkPlace, type WorkPlaceMove, type WorkProgress,
   type WorkReminderMade, type WorkReminderMake, type WorkReview, type WorkstreamChange, type WorkstreamDismiss, type WorkstreamMerge,
   type WorkstreamsAnswer, type WorkstreamsChanged, type WorkstreamsFoundEvent, type WorkstreamsUndo, type WorkstreamWait,
 } from './found-workstreams.js';
@@ -172,7 +172,15 @@ export const workMessageSchema = z.object({
   why: z.string(),
 }) satisfies z.ZodType<WorkMessage>;
 
-export const workMessagesAnswerSchema = z.object({ messages: z.array(workMessageSchema) }) satisfies z.ZodType<WorkMessagesAnswer>;
+export const workMatterSchema = z.object({
+  abouts: z.array(z.string()).min(1),
+  title: z.string(),
+  ref: z.string().nullable(),
+  url: webUrl.nullable(),
+  waits: z.array(workstreamWaitSchema),
+}) satisfies z.ZodType<WorkMatter>;
+
+export const workMessagesAnswerSchema = z.object({ messages: z.array(workMessageSchema), matters: z.array(workMatterSchema) }) satisfies z.ZodType<WorkMessagesAnswer>;
 
 export const workReminderMadeSchema = z.object({ conversation: z.string() }) satisfies z.ZodType<WorkReminderMade>;
 
