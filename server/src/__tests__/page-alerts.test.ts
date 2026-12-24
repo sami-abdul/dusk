@@ -120,6 +120,17 @@ describe('open pages', () => {
     expect(told.map(({ verdicts }) => verdicts.map(({ notified }) => notified))).toEqual([[false, true], [true, false]]);
   });
 
+  it('hear that no notification comes for one of the cards that alert at the same moment', async () => {
+    const before = cardOf('before');
+    signUp(PHONE);
+    later(60_000);
+    signUp(LAPTOP);
+    open = [{ browser: LAPTOP }, { browser: PHONE }];
+    await alertFor(before, cardOf('now'));
+    expect(told.map(({ alert, verdicts }) => [alert.cardIds, verdicts.map(({ notified }) => notified)])).toEqual([[['before', 'now'], [false, true]]]);
+    expect(sent.filter(({ to }) => to === LAPTOP).map(({ cardId }) => cardId)).toEqual(['now']);
+  });
+
   it('hear once of an ask that this device and its link bring at the same moment', async () => {
     signUp(PHONE);
     open = [{}];

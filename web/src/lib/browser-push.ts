@@ -156,8 +156,8 @@ async function browserSignsUp(publicKey: string): Promise<PushSubscription> {
 
 let tries = 0;
 
-/** Signs this browser up and tells the server. When that does not work, the browser keeps nothing of it. */
-export async function signUpAnew(publicKey: string): Promise<PushSubscription> {
+/** Signs this browser up and tells the server, `gives` hears when. When that does not work, the browser keeps nothing of it. */
+export async function signUpAnew(publicKey: string, gives?: () => void): Promise<PushSubscription> {
   const own = ++tries;
   const made = browserSignsUp(publicKey);
   const sub = await inTime(made, SIGN_UP_LIMIT_MS).catch((err) => {
@@ -170,6 +170,7 @@ export async function signUpAnew(publicKey: string): Promise<PushSubscription> {
   });
   rememberTurnedOff(false);
   try {
+    gives?.();
     await giveSignUp(sub);
   } catch (err) {
     // The answer can get lost after the server heard it, so ask before saying that it did not work.

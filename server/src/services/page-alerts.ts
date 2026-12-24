@@ -31,7 +31,8 @@ export interface Heard {
 }
 
 interface Round {
-  cards: Asked[];
+  /** The cards of each alert that joined. Each goes out as a notification of its own. */
+  alerts: (readonly Asked[])[];
   mayRing: boolean;
   heard: Promise<Heard>;
 }
@@ -91,11 +92,11 @@ export class PageAlerts {
   tell(cards: readonly Asked[], mayRing: boolean): Promise<Heard> {
     if (!this.pages?.size) return Promise.resolve({ inUse: new Set(), answered: false });
     if (!this.next) {
-      const round: Round = { cards: [], mayRing, heard: this.last.then(() => this.run(round)) };
+      const round: Round = { alerts: [], mayRing, heard: this.last.then(() => this.run(round)) };
       this.next = round;
       this.last = round.heard.catch(() => {});
     }
-    this.next.cards.push(...cards);
+    this.next.alerts.push(cards);
     return this.next.heard;
   }
 
@@ -108,12 +109,16 @@ export class PageAlerts {
   private async run(round: Round): Promise<Heard> {
     await new Promise((joined) => setTimeout(joined, JOIN_MS));
     this.next = null;
-    const said = await this.ask(round.cards.map(({ id }) => id));
+    const said = await this.ask(round.alerts.flat().map(({ id }) => id));
     const verdicts = new Map<Said, PageAlertVerdict>();
     try {
-      const due = round.cards.filter(this.waits);
+      const alerts = round.alerts.map((cards) => cards.filter(this.waits)).filter(({ length }) => length > 0);
+      const due = alerts.flat();
       if (due.length > 0) {
-        for (const page of said) verdicts.set(page, { due: due.map(({ id }) => id), sound: null, notified: this.notifies(page.browser, due) });
+        for (const page of said) {
+          const notified = alerts.every((cards) => this.notifies(page.browser, cards));
+          verdicts.set(page, { due: due.map(({ id }) => id), sound: null, notified });
+        }
         if (round.mayRing) this.ring(said, due, verdicts);
       }
     } finally {

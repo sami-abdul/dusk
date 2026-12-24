@@ -1023,6 +1023,98 @@ describe('the choice between a notification and one with a sound', () => {
     expect(sent('/api/push/test')).toEqual([{ endpoint: HERE }]);
   });
 
+  it('is what was pressed last when only the first of three changes fails', async () => {
+    signedUpBefore();
+    chooseAlerts('notices');
+    await mount();
+    const held = holdBack();
+    await pick('sound');
+    await pick('notices');
+    await pick('sound');
+    await act(async () => held[0].fail());
+    await act(async () => held[1].goAhead());
+    await act(async () => held[2]?.goAhead());
+    expect([picked(), asked().at(-1)]).toEqual(['sound', true]);
+  });
+
+  it('is what the server took last when the next change comes while the page still looks after the failure of the first', async () => {
+    signedUpBefore();
+    chooseAlerts('notices');
+    await mount();
+    const held = holdBack();
+    const real = answer.getMockImplementation()!;
+    let status!: () => void;
+    await pick('sound');
+    answer.mockImplementation(async (url, body) => {
+      if (url === '/api/push/status') await new Promise<void>((resolve) => { status = resolve; });
+      return real(url, body);
+    });
+    await act(async () => held[0].fail());
+    expect(picked()).toBe('notices');
+    await pick('sound');
+    await act(async () => { status(); held[1].fail(); });
+    await act(async () => status());
+    expect(picked()).toBe('notices');
+  });
+
+  it('stays as the sign-up brought it to the server when it changed while the browser signed up, and only the next try fails', async () => {
+    let goAhead!: () => void;
+    const real = subscribe.getMockImplementation()!;
+    subscribe.mockImplementationOnce(async (options) => { await new Promise<void>((resolve) => { goAhead = resolve; }); return real(options); });
+    await mount();
+    await pick('notices');
+    await pick('sound');
+    const held = holdBack();
+    await act(async () => goAhead());
+    await act(async () => held[0].goAhead());
+    await act(async () => held[1].fail());
+    expect([picked(), asked()]).toEqual(['sound', [true, true]]);
+  });
+
+  it.each(['notices', 'off'] as const)('goes back to what it was when "%s" is pressed during a test and does not reach the server', async (next) => {
+    signedUpBefore();
+    chooseAlerts('sound');
+    await mount();
+    let tested!: () => void;
+    const real = answer.getMockImplementation()!;
+    onTestFinished(() => void answer.mockImplementation(real));
+    answer.mockImplementation(async (url, body) => {
+      if (url === '/api/push/test') await new Promise<void>((resolve) => { tested = resolve; });
+      if (url === '/api/push/subscribe' || url === '/api/push/unsubscribe') throw new TypeError('Failed to fetch');
+      return real(url, body);
+    });
+    await press('Send a test');
+    await pick(next);
+    await act(async () => tested());
+    expect([picked(), [...signedUp]]).toEqual(['sound', [HERE]]);
+  });
+
+  it('is "Off", also on the server, when that is pressed while a test waits for a change', async () => {
+    signedUpBefore();
+    chooseAlerts('notices');
+    await mount();
+    const held = holdBack();
+    await pick('sound');
+    await press('Send a test');
+    await pick('off');
+    await act(async () => held[0].goAhead());
+    expect([picked(), [...signedUp], sent('/api/push/test')]).toEqual(['off', [], []]);
+  });
+
+  it('sends one test when it is pressed twice while a change is on its way, also when another change follows', async () => {
+    signedUpBefore();
+    chooseAlerts('notices');
+    await mount();
+    const held = holdBack();
+    await pick('sound');
+    await press('Send a test');
+    await press('Send a test');
+    await pick('notices');
+    await act(async () => held[0].goAhead());
+    await act(async () => held[1].goAhead());
+    expect([picked(), asked().at(-1), sent('/api/push/test')]).toEqual(['notices', false, [{ endpoint: HERE }]]);
+  });
+
   it('is "Off" in the end when that was pressed last, whatever else is on its way', async () => {
     let goAhead!: () => void;
     const real = subscribe.getMockImplementation()!;
