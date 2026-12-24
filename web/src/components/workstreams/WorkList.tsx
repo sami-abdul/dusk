@@ -83,8 +83,8 @@ export interface WorkListProps extends LineActs {
   onOpen: (id: string) => void;
   onFold: (id: string) => void;
   onPulls: (id: string) => void;
-  /** `words` are what a search found among the work of the group that belongs to no workstream. */
-  onOpenGroup: (groupId: string, words?: string) => void;
+  /** `about` leads to what the group is about and what belongs to no workstream, with the words that a search found there. */
+  onOpenGroup: (groupId: string, about?: { words?: string }) => void;
   onNear: (id: string) => void;
   onUnfold: (groupId: string) => void;
   /** What the open workstream holds. */
@@ -98,9 +98,9 @@ export function WorkList({
   const hover = useFluidHover(hoverRef, { axis: 'y' });
   /** The line of a group that was pressed. Its name and what belongs to no workstream open the same panel, and one of them is marked. */
   const [pressed, setPressed] = useState<'name' | 'loose'>('name');
-  const openGroup = (line: typeof pressed, words?: string) => (id: string) => {
+  const openGroup = (line: typeof pressed, about?: { words?: string }) => (id: string) => {
     setPressed(line);
-    onOpenGroup(id, words);
+    onOpenGroup(id, about);
   };
   const is = (one: Chosen | null, kind: Chosen['kind'], id: string) => one?.kind === kind && one.id === id;
   let index = 0;
@@ -146,7 +146,7 @@ export function WorkList({
               <GroupLine index={index++} register={hover.registerItem} id={id} name={name} count={count} chosen={is(chosen, 'group', id) && (pressed === 'name' || !loose)} held={is(held, 'group', id)} naming={is(naming, 'group', id)} onOpen={openGroup('name')} onMenu={onMenu} onNamed={onNamed} typedName={typedName} />
             )}
             {found && (
-              <FoldLine index={index++} register={hover.registerItem} icon={NotebookPen as typeof ChevronRight} data-work-group-found={id} onPress={() => openGroup('name')(id)}>
+              <FoldLine index={index++} register={hover.registerItem} icon={NotebookPen as typeof ChevronRight} data-work-group-found={id} onPress={() => openGroup('name', {})(id)}>
                 <b>Context</b>&ensp;{found}
               </FoldLine>
             )}
@@ -167,7 +167,7 @@ export function WorkList({
                 icon={CircleDashed as typeof ChevronRight}
                 data-work-loose={id}
                 data-work-chosen={is(chosen, 'group', id) && pressed === 'loose' ? '' : undefined}
-                onPress={() => openGroup('loose', looseFound?.words)(id)}
+                onPress={() => openGroup('loose', { words: looseFound?.words })(id)}
               >
                 <b>{looseLine(loose)}</b>&ensp;without a workstream{looseFound && <>&ensp;·&ensp;{looseFound.first.ref} {looseFound.first.text}</>}
               </FoldLine>

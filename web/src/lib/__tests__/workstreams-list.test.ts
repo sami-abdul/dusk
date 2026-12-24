@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { FoundWorkstream } from '@/lib/types';
 import {
-  contentsOf, countWork, firstToShow, groupsNamed, listWork, otherPlaces, otherWork, partShown, partsOf, partWith, pillsInOrder, placesInOrder, pullsWith, pullTurn,
-  rowsInOrder, shownWork, type ListedWork, type WorkSection,
+  contentsOf, countWork, firstToShow, groupsNamed, listWork, orderOf, otherPlaces, otherWork, partShown, partsOf, partWith, pillsInOrder, placesInOrder, pullsWith,
+  pullTurn, rowsInOrder, shownWork, takeIn, type ListedWork, type WorkSection,
 } from '@/lib/workstreams-list';
 import { group, pill, place, pull, row, task, waitsOn } from './work-builders';
 
@@ -63,6 +63,52 @@ describe('which workstreams stand on the page', () => {
     const pinned = rows.map((one) => (one.id === 'archive' ? { ...one, pinned: true } : one));
     expect(firstToShow(list({}, shownWork({ groups, workstreams: pinned })))).toBe('shop');
     expect(firstToShow([])).toBeNull();
+  });
+});
+
+describe('the places that the list keeps while a person is at work in it', () => {
+  const kept = (more: Partial<ListedWork> = {}) => orderOf(list(more));
+  const after = (changed: Record<string, Partial<FoundWorkstream>>, more: Partial<ListedWork> = {}, joined: FoundWorkstream[] = []) =>
+    names(list(more, shownWork({ groups, workstreams: [...joined, ...rows].map((one) => ({ ...one, ...changed[one.id] })) })));
+
+  it('leaves a row and its group where they are once the last question in it is answered', () => {
+    expect(after({ shop: { standing: 'quiet' } })).toEqual(['harbor archive (letter)', 'north prices (stores) (shop)']);
+    expect(after({ shop: { standing: 'quiet' } }, { order: kept() })).toEqual(['north shop prices (stores)', 'harbor archive (letter)']);
+  });
+
+  it('keeps it on the tab that it was answered on, and folds nothing away', () => {
+    expect(after({ shop: { standing: 'moving' } }, { tab: 'needs_you', order: kept({ tab: 'needs_you' }) })).toEqual(['north shop']);
+    const resting = { shop: { standing: 'quiet' }, prices: { standing: 'quiet' }, archive: { standing: 'quiet' } } as const;
+    expect(after(resting, { order: kept() })).toEqual(['north shop prices (stores)', 'harbor archive (letter)']);
+  });
+
+  it('goes by the places and not by the time, when the server names them in another order', () => {
+    const turned = shownWork({ groups: [...groups].reverse(), workstreams: [row('late', 'north', { standing: 'waiting' }), ...[...rows].reverse()] });
+    expect(names(list({ order: kept() }, turned))).toEqual(['north shop prices late (stores)', 'harbor archive (letter)']);
+  });
+
+  it('brings a new one in after its equals, and a quiet one out of its fold once it is not quiet', () => {
+    const order = kept();
+    expect(after({}, { order }, [row('gifts', 'north', { standing: 'needs_you' })])).toEqual(['north shop gifts prices (stores)', 'harbor archive (letter)']);
+    expect(after({ letter: { standing: 'needs_you' } }, { order })).toEqual(['north shop prices (stores)', 'harbor letter archive']);
+    expect(after({ prices: { standing: 'needs_you' } }, { order: kept({ tab: 'needs_you' }), tab: 'needs_you' })).toEqual(['north shop prices']);
+  });
+
+  it('keeps the place of what came in since, once that is answered too', () => {
+    const order = kept();
+    const gifts = (standing: FoundWorkstream['standing']) => [row('gifts', 'north', { standing })];
+    const came = shownWork({ groups, workstreams: [...gifts('needs_you'), ...rows].map((one) => (one.id === 'letter' ? { ...one, standing: 'needs_you' as const } : one)) });
+    takeIn(order, list({ order }, came));
+    const stands = ['north shop gifts prices (stores)', 'harbor letter archive'];
+    expect(names(list({ order }, came))).toEqual(stands);
+    expect(after({}, { order }, gifts('moving'))).toEqual(stands);
+  });
+
+  it('follows what the person moves, pins or dismisses', () => {
+    const order = kept();
+    expect(after({ shop: { groupId: 'harbor' } }, { order })).toEqual(['north prices (stores)', 'harbor shop archive (letter)']);
+    expect(after({ prices: { pinned: true } }, { order })).toEqual(['pinned prices', 'north shop (stores)', 'harbor archive (letter)']);
+    expect(names(list({ order }, shownWork({ groups, workstreams: rows.filter(({ id }) => id !== 'shop') })))).toEqual(['north prices (stores)', 'harbor archive (letter)']);
   });
 });
 

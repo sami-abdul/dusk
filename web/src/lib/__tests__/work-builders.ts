@@ -1,5 +1,7 @@
 import { NO_BUILDS } from '@dusk/shared';
-import type { FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, WorkGroup, WorkPlace, WorkstreamsAnswer } from '@/lib/types';
+import type {
+  DashboardSnapshot, FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, InboxCard, ReviewPill, WorkGroup, WorkPlace, WorkstreamsAnswer,
+} from '@/lib/types';
 
 /** Made-up workstreams for the tests of the Workstreams page. */
 
@@ -34,3 +36,17 @@ export const answer = (groups: WorkGroup[], workstreams: FoundWorkstream[], more
   finding: { state: 'done', by: 'plan', plan: 'Studio Max', reason: null, note: null, foundAt: ago(1), missing: [] },
   tools: { configured: ['github', 'linear'], syncedAt: ago(0.05), unavailable: [] }, ...more,
 });
+
+/** A question of an agent that waits on the person. */
+export const question = (id: string, words: string, more: Partial<InboxCard> = {}): InboxCard => ({
+  id, fingerprint: id, kind: 'decision', workspace: 'north', groupId: 'north', priority: 'normal', basePriority: 'normal', score: 50, status: 'open',
+  title: `${id}: ${words}`, summary: words, body: words, recommendedDefault: null, defaultDeadlinePkt: null, dueAt: null, askMessageId: `ask-${id}`, reversibleDefault: false,
+  items: [{ ask: words, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }], threadId: `thread-${id}`, threadTitle: `Thread ${id}`, threadLink: null, sourceRef: `t3:${id}`,
+  sender: null, channel: 'T3 Thread', buriedTurns: 0, askCreatedAt: ago(1), snoozedUntil: null, resolvedAt: null, resolutionNote: null, appliedRuleIds: [], metadata: {}, updatedAt: ago(1), ...more,
+});
+export const snapshotOf = (cards: readonly InboxCard[]) => ({
+  syncedAt: ago(0), workspaces: [], counts: {}, pushStatus: {}, voiceStatus: { available: false, model: 'none' }, cards, workstreams: [], projects: [], comms: [], health: [], subscriptions: [],
+  trackers: [], rules: [], recentAudit: [],
+}) as unknown as DashboardSnapshot;
+/** What a card in the panel takes from the app. */
+export const fromApp = (cards: readonly InboxCard[]) => ({ snapshot: snapshotOf(cards), onSnapshot() {}, onOpenHealth() {}, keysEnabled: true });

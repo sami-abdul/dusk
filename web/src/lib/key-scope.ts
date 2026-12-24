@@ -17,6 +17,27 @@ export function decisionDigitsClaimed(): boolean {
   return decisionDigits;
 }
 
+let cardKeys = false;
+const cardKeyListeners = new Set<() => void>();
+
+/**
+ * A card can stand beside another list, as the asks of a workstream do. Its keys are its own only while the person is
+ * in it, and meanwhile the list leaves them alone. The place of the card claims them here.
+ */
+export function claimCardKeys(active: boolean): void {
+  if (cardKeys === active) return;
+  cardKeys = active;
+  for (const listener of cardKeyListeners) listener();
+}
+
+export const cardKeysClaimed = (): boolean => cardKeys;
+
+/** Tells a listener whenever that changes. Returns how to stop it. */
+export function onCardKeys(listener: () => void): () => void {
+  cardKeyListeners.add(listener);
+  return () => void cardKeyListeners.delete(listener);
+}
+
 function asElement(target: EventTarget | null): Element | null {
   return typeof (target as Partial<Element> | null)?.closest === 'function' ? (target as Element) : null;
 }

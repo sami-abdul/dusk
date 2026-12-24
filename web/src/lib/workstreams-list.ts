@@ -46,6 +46,40 @@ const rank = (standing: WorkstreamStanding) => WORKSTREAM_STANDINGS.indexOf(stan
 /** The one that needs the person first. The server's order stands among equals. */
 const byStanding = (a: WorkHit, b: WorkHit) => rank(a.row.standing) - rank(b.row.standing);
 
+/** Where everything stood when the list was last put in order. */
+export interface WorkOrder {
+  /** The place of each group. */
+  groups: Map<string, number>;
+  /** The place of each row, how it stood when it got that place, and whether it was among the quiet ones. */
+  rows: Map<string, { at: number; standing: WorkstreamStanding; folded: boolean }>;
+}
+
+export function orderOf(sections: readonly WorkSection[]): WorkOrder {
+  const rows = sections.flatMap(({ rows: shown, quiet }) => [...shown.map(({ row }) => ({ row, folded: false })), ...quiet.map(({ row }) => ({ row, folded: true }))]);
+  return {
+    groups: new Map(sections.map(({ id }, at) => [id, at])),
+    rows: new Map(rows.map(({ row: { id, standing }, folded }, at) => [id, { at, standing, folded }])),
+  };
+}
+/**
+ * Gives a place to what came into the list since, right where it stands: what is new, and a row that came out from behind
+ * the line of the quiet ones. Without one it would go somewhere else as soon as the person has answered it.
+ */
+export function takeIn(order: WorkOrder, sections: readonly WorkSection[]): void {
+  let nextGroup = Math.max(-1, ...order.groups.values()) + 1;
+  let nextRow = Math.max(-1, ...[...order.rows.values()].map(({ at }) => at)) + 1;
+  for (const { id, rows, quiet } of sections) {
+    if (!order.groups.has(id)) order.groups.set(id, nextGroup++);
+    for (const { row } of [...rows, ...quiet]) {
+      const place = order.rows.get(row.id);
+      if (place && !(place.folded && row.standing !== 'quiet')) continue;
+      order.rows.set(row.id, { at: nextRow++, standing: row.standing, folded: quiet.some((hit) => hit.row.id === row.id) });
+    }
+  }
+}
+/** What had no place stands after everything that had one. */
+const LAST = Number.MAX_SAFE_INTEGER;
+
 export interface ShownWork {
   groups: WorkGroup[];
   rows: FoundWorkstream[];
@@ -153,37 +187,48 @@ export interface ListedWork {
   inside?: (id: string) => WorkInside | undefined;
   /** Those of a group that belong to none of its workstreams, the newest first. */
   without?: (groupId: string) => WorkInside | undefined;
+  /** The places to keep. What is new comes after its equals, so that as little as possible moves. */
+  order?: WorkOrder | null;
 }
 
 /** The parts of the page in their order. */
-export function listWork({ groups, rows }: ShownWork, { tab, query, inside, without }: ListedWork): WorkSection[] {
+export function listWork({ groups, rows }: ShownWork, { tab, query, inside, without, order = null }: ListedWork): WorkSection[] {
   const words = searchWords(query);
   const names = new Map(groups.map(({ id, name }) => [id, name]));
+  /** The place a row keeps. Behind the line of the quiet ones it has none to keep, once it is not quiet any more. */
+  const placeOf = (row: FoundWorkstream) => {
+    const place = order?.rows.get(row.id);
+    return place?.folded && row.standing !== 'quiet' ? undefined : place;
+  };
+  const standingOf = (row: FoundWorkstream) => placeOf(row)?.standing ?? row.standing;
+  const inOrder = ({ row: a }: WorkHit, { row: b }: WorkHit) =>
+    rank(standingOf(a)) - rank(standingOf(b)) || (placeOf(a)?.at ?? LAST) - (placeOf(b)?.at ?? LAST);
   const hits = rows
-    .filter((row) => inTab(row, tab))
+    .filter((row) => inTab(row, tab) || placeOf(row) !== undefined)
     .flatMap((row) => hitFor(row, names.get(row.groupId) ?? '', words, words.length > 0 ? inside?.(row.id) : undefined) ?? []);
   // Somebody who looks for something sees it at once. So does somebody whose whole work rests.
   const whole = tab === 'all' && words.length === 0;
   const folds = whole && hits.some(({ row }) => row.standing !== 'quiet');
 
   const sections = groups.flatMap((group): WorkSection[] => {
-    const own = hits.filter(({ row }) => row.groupId === group.id && !row.pinned).sort(byStanding);
+    const own = hits.filter(({ row }) => row.groupId === group.id && !row.pinned).sort(inOrder);
     const searched = tab === 'all' && words.length > 0;
     // What was read of it can be from before the last of it went to a workstream
     const some = group.loose.tasks + group.loose.pullRequests > 0;
     const { loose, looseFound } = searched && some ? looseWith(words, group.name, without?.(group.id)) : { loose: whole && some ? group.loose : null, looseFound: null };
     const found = searched && group.context && holds(words, [group.context]) ? partWith(words, group.context) : null;
     if (own.length === 0 && !loose && !found) return [];
-    const quiet = folds ? own.filter(({ row }) => row.standing === 'quiet') : [];
+    const quiet = own.filter(({ row }) => placeOf(row)?.folded ?? (folds && row.standing === 'quiet'));
     return [{
       id: group.id, name: group.name, pinned: false, count: own.length, rows: own.filter((hit) => !quiet.includes(hit)), quiet, loose, looseFound, found,
     }];
   });
   const best = ({ rows: shown, quiet }: WorkSection) =>
     Math.min(WORKSTREAM_STANDINGS.length, ...[...shown, ...quiet].map(({ row }) => rank(row.standing)));
-  sections.sort((a, b) => best(a) - best(b));
+  const groupAt = ({ id }: WorkSection) => order?.groups.get(id) ?? LAST;
+  sections.sort((a, b) => groupAt(a) - groupAt(b) || best(a) - best(b));
 
-  const pinned = hits.filter(({ row }) => row.pinned).sort(byStanding);
+  const pinned = hits.filter(({ row }) => row.pinned).sort(inOrder);
   return pinned.length === 0 ? sections : [
     { id: PINNED, name: 'Pinned', pinned: true, count: pinned.length, rows: pinned, quiet: [], loose: null, looseFound: null, found: null }, ...sections,
   ];
