@@ -72,7 +72,7 @@ async function install(p, given) {
   const busy = running?.url && where.port === now.port ? null : await portProblem(where, given);
   if (busy) throw new Stop(busy);
 
-  const next = await versionIn(p.root, PARTS);
+  const next = await step('Looking at what is here', () => versionIn(p.root, PARTS));
   const service = !given['no-service'] && await canServe();
   say(
     `This installs ${APP} ${next.words} in ${p.root}${next.changes}`, '',

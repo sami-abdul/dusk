@@ -29,8 +29,7 @@ function readVersion(folder) {
   const file = path.join(folder, VERSION_FILE);
   const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
   const [commit, time] = ['commit', 'time'].map((name) => new RegExp(`^${name} (\\w+)$`, 'm').exec(text)?.[1]);
-  // An install of a changed copy adds a line for each file that was not as it came.
-  return commit ? { commit, time: Number(time), changed: [...text.matchAll(/^file (.+)$/gm)].map(([, name]) => name) } : null;
+  return commit ? { commit, time: Number(time) } : null;
 }
 
 /** Whether git brings the versions here. It does not in an unpacked archive that a person keeps in a repository of their own. */
@@ -57,15 +56,15 @@ export async function versionOf(folder) {
 /**
  * Which of these files a person touched. `git archive` gives every file the time of the commit, the tools
  * that unpack keep it, and each change sets another. Null when not one file has that time: some ways to
- * copy a folder lose it, and then nothing here can tell.
+ * copy a folder lose it, and then nothing here can tell. The version file does not count, an install writes it.
  */
 export async function touchedFiles(folder, files) {
   if (isCheckout(folder)) return changedInCheckout(folder);
   const version = readVersion(folder);
   if (!version) return null;
-  if (version.changed.length) return version.changed;
-  const touched = files.filter((name) => fs.statSync(path.join(folder, name)).mtimeMs !== version.time * 1000);
-  return touched.length < files.length ? touched : null;
+  const came = files.filter((name) => name !== VERSION_FILE);
+  const touched = came.filter((name) => fs.statSync(path.join(folder, name)).mtimeMs !== version.time * 1000);
+  return touched.length < came.length ? touched : null;
 }
 
 /** Those that are not as they came, or that are new. A file that was only saved again has another time too. */
@@ -96,13 +95,15 @@ export async function versionIn(folder, only) {
   }
   // Otherwise the files count as they are, under a name that only the same ones get.
   return {
-    version, files, name: `${version ? nameOf(version) : day(Date.now() / 1000)}-${hashOf(folder, files)}`,
+    version, files, name: `${version ? nameOf(version) : day(Date.now() / 1000)}-${hashOf(folder, files, changed)}`,
     words: version ? describe(version) : 'as it is in this folder',
     changes: changed ? `, with changes in ${someOf(changed)}` : '',
     put: (into) => {
-      copyFiles(folder, into, files);
-      const lines = version && [`commit ${version.commit}`, `time ${version.time}`, ...(changed ?? []).map((name) => `file ${name}`), ''];
-      if (lines) fs.writeFileSync(path.join(into, VERSION_FILE), lines.join('\n'));
+      const own = changed ?? files;
+      copyFiles(folder, into, files.filter((name) => own.includes(name)));
+      // All others get the time of the version, so that later too each file tells whether it is as it came.
+      copyFiles(folder, into, files.filter((name) => !own.includes(name)), version?.time);
+      if (version) fs.writeFileSync(path.join(into, VERSION_FILE), `commit ${version.commit}\ntime ${version.time}\n`);
     },
   };
 }
@@ -146,9 +147,9 @@ export function sourceFiles(folder, only) {
   return files.sort();
 }
 
-/** A few letters that stand for these files with what is in them. */
-function hashOf(folder, files) {
-  const hash = createHash('sha256');
+/** A few letters that stand for these files with what is in them, and for which of them count as changed. */
+function hashOf(folder, files, changed) {
+  const hash = createHash('sha256').update(JSON.stringify(changed));
   for (const name of files.filter((one) => one !== VERSION_FILE)) {
     const body = fs.readFileSync(path.join(folder, name));
     hash.update(`${name}\0${body.length}\0`).update(body);
@@ -255,6 +256,7 @@ async function titlesBetween(folder, from, to) {
 
 /** What changed between two commits, the newest first and in the words of their authors, and where to read the rest. */
 export async function newsBetween(folder, from, to) {
+  if (from === to) return [];
   const all = `${repositoryOf(folder)}/compare/${from.slice(0, 7)}...${to.slice(0, 7)}`;
   const titles = await titlesBetween(folder, from, to).catch(() => null);
   if (!titles) return [all];

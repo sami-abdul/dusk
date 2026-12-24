@@ -13,9 +13,9 @@ const HEADING = 'text-[14px] leading-[20px] text-[var(--ink)]';
 const HEADING_WEIGHT = { fontVariationSettings: '"wght" 600' };
 const TEXT = 'text-[12.5px] leading-[18px] text-[var(--ink-secondary)]';
 
-function versionWords({ version }: AboutResponse): string {
+export function versionWords({ version }: AboutResponse): string {
   if (!version) return 'This copy does not say which version it is.';
-  return `Version ${version.name}${version.changes && `, with changes in ${version.changes}`}`;
+  return `Version ${version.name}${version.changes ? `, with changes in ${version.changes}` : ''}`;
 }
 
 /** One piece of work by others. The browser opens and closes it, also by keyboard and when a search finds it. */

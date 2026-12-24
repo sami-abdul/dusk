@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Changes Are Real And Have Names
-The install command, the update command and About SHALL say that a version has changes only when the contents of a file that came with it are not as they came, and SHALL name the first three such files and count the others. A file that was only saved again, moved or copied with the same contents SHALL NOT count. When the original cannot be fetched, the time of the files SHALL decide. Where nothing can tell, the commands SHALL say nothing of changes.
+The install command, the update command and About SHALL say that a version has changes only when the contents of a file that came with it are not as they came, and SHALL name the first three such files and count the others. A file that was only saved again, moved or copied with the same contents SHALL NOT count. When the original cannot be fetched, and for a build by hand, which fetches nothing, the time of the files SHALL decide. Where nothing can tell, the commands SHALL say nothing of changes.
 
 #### Scenario: Nobody touched it
 - **WHEN** a person installs or updates from an archive that nobody changed
@@ -10,6 +10,10 @@ The install command, the update command and About SHALL say that a version has c
 #### Scenario: A changed file
 - **WHEN** a person edits a file that came with the archive and installs that copy
 - **THEN** the command and About name that file
+
+#### Scenario: Put back as it came
+- **WHEN** a person puts a changed file back as it came, edits another one and installs again
+- **THEN** the command and About name only the other one
 
 #### Scenario: Only saved again
 - **WHEN** a file has another time and the same contents

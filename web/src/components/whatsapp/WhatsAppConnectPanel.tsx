@@ -119,8 +119,14 @@ export function WhatsAppPanel({
 
 /** What updates this copy, from any folder. The server knows where it is. */
 function UpdateCommand() {
-  const { about } = useAbout();
-  return about && <div className="wa-act"><CommandToRun command={about.updateCommand} /></div>;
+  const { about, failed, tryAgain } = useAbout();
+  if (!about && !failed) return null;
+  return (
+    <div className="wa-act">
+      {about ? <CommandToRun command={about.updateCommand} />
+        : <Button type="button" size="compact" variant="secondary" onClick={tryAgain}>Show the command</Button>}
+    </div>
+  );
 }
 
 /** Asks once when chats were chosen, because the choice goes too. */
