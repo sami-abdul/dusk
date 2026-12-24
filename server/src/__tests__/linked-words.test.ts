@@ -627,12 +627,26 @@ describe('An ask that the person moves to another day', () => {
     expect(d.alerts).toEqual(['ask-1']);
   });
 
-  it('comes back when the plan takes longer than the DONE', async () => {
+  it('stays when the plan takes longer than the DONE', async () => {
     const { t3, d } = asking({ waitMs: 40 });
     moves(t3);
-    await soon(() => expect(d.list()).toEqual([]));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    stays(d);
     await reads(d);
     await isMoved(d, t3);
+  });
+
+  it('comes back when the rules on words had closed it before the plan was done', async () => {
+    const { t3, d } = asking({ waitMs: 40 });
+    t3.says({ ...said('typed', 'user', 'All of that on Tuesday next week, please.', 20), runId: 'run-2' });
+    t3.run({ id: 'run-2', status: 'running', startedAt: at(20), userMessageId: 'typed' });
+    t3.lists();
+    await soon(() => expect([d.list(), d.ask('ask-1')]).toEqual([[], 'answered_in_t3']));
+    t3.ends('done', DONE, 22, 'run-2');
+    d.asked[0].answer({ asksBack: false, items: [1, 2, 3].map((number) => ({ number, settled: 'moved' as const, words: 'on Tuesday next week', day: day(5), time: '' })) });
+    await soon(() => expect(days(d)).toEqual([1, 2, 3].map((number) => [number, day(5)])));
+    stays(d);
+    expect(d.alerts).toEqual(['ask-1']);
   });
 
   it('stays when no plan can read it, with the one day that needs no plan', async () => {
