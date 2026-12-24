@@ -122,6 +122,8 @@ export const message = z.object({
   scheduledTaskId: z.string().nullish(),
   /** The thread whose agent wrote it, on this machine or on a linked one. */
   senderThreadId: z.string().nullish(), linkedSender: z.unknown().optional(),
+  /** T3 wrote it by itself, to make a long conversation shorter. */
+  idleCompaction: z.unknown().optional(),
   // T3 lists messages with one of these from anywhere in the thread, also from before its newest part.
   delegatedCompletion: z.unknown().optional(), workflowScript: z.unknown().optional(),
 }).transform((said): typeof said & { words?: string } => {
@@ -363,6 +365,7 @@ export const followed = projection.extend({
 const entry = z.object({ item: z.object({
   threadId, ordinal: z.number(), type: z.string(), status: z.string().nullish(), messageId: threadId.nullish(), runId: z.string().nullish(),
   createdBy: z.string().nullish(), text: spoken.nullish(),
+  scheduledTaskId: z.string().nullish(), senderThreadId: z.string().nullish(), linkedSender: z.unknown().optional(), idleCompaction: z.unknown().optional(),
   startedAt: z.string().nullish(), completedAt: z.string().nullish(), updatedAt: z.string(),
 }) });
 const entries = z.array(z.unknown()).transform((items) => items.flatMap((item) => entry.safeParse(item).data?.item ?? []));

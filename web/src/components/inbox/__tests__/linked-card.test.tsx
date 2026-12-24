@@ -36,13 +36,15 @@ const at = (minute: number) => `2026-12-01T09:${String(minute).padStart(2, '0')}
 /** A card of the machine "Studio" as the server sends it: its machine stands on the card and in its source. */
 function linkedCard(change: Partial<InboxCard> = {}, source: Partial<Source> = {}, metadata: object = {}): InboxCard {
   const machine = { environmentId: 'studio', environmentName: 'Studio', environmentKind: 'desktop', activeRoute: 'lan', stale: false, linkOut: 'web', ...source };
+  // That T3 itself waits for the answer stands in the source alone.
+  const { request: _, ...onCard } = machine as Partial<Source>;
   return {
     id: 'card-1', fingerprint: 'fp-1', kind: 'decision', workspace: 'work', priority: 'high', basePriority: 'high', score: 50, status: 'open',
     title: 'Which blue do you want?', summary: 'Which blue do you want?', body: ASK, dueAt: null, askMessageId: 'message-ask',
     items: [{ ask: 'Which blue do you want?', defaultAction: 'the light one', hasDefault: true, reversible: true, deadlinePkt: null }],
     threadId: '@studio/colours', threadTitle: 'Colours of the shop', threadLink: 't3-thread://v2/studio/colours', sender: 'Colours of the shop',
     channel: 'T3 Thread', buriedTurns: 0, askCreatedAt: at(10), updatedAt: at(10), snoozedUntil: null, resolvedAt: null, resolutionNote: null,
-    appliedRuleIds: [], ...machine, ...change, metadata: { environment: { threadId: 'colours', askId: 'message-ask', ...machine }, ...metadata },
+    appliedRuleIds: [], ...onCard, ...change, metadata: { environment: { threadId: 'colours', askId: 'message-ask', ...machine }, ...metadata },
   } as unknown as InboxCard;
 }
 

@@ -38,7 +38,8 @@ describe('what the first look finds without a plan', () => {
     ['it needs nothing and then needs something', { messages: [ORDER, report(closing('DONE', 'None. I still need your VAT number.'))] }],
     ...['nothing new', 'Nothing urgent.', 'nothing beyond the two above', 'None for the code. The price is still yours to approve.', 'none, only the merge of #12 is left',
       'none. I merge it tonight', 'none until the import has ended', 'No approval yet.', 'none\nApprove https://example.com/shop/pull/7', '\nNothing urgent.\n\n- Pay invoice 12\n- Call Dana about the price',
-      'Nothing needs your approval but pricing.', '\nLanding page: yes/no', '\nNew video: A/B/C']
+      'Nothing needs your approval but pricing.', 'Nothing needs your approval excluding pricing.', '\nLanding page: yes/no', '\nNew video: A/B/C',
+      '\nNew version: 1.2/1.3', '\nNew version: v1.2.0/v1.3.0.']
       .map((needs): [string, Ending] => [`it needs ${JSON.stringify(needs)}`, { messages: [ORDER, report(closing('DONE', needs))] }]),
     ['a line without a default stands below a blank one', { messages: [ORDER, report('The new price is ready.\n\nDONE\n**Needs operator:**\n\nPay invoice 12')] }],
     ['it only sounds done', { messages: [ORDER, report('All done, everything is finished!')] }],
@@ -107,6 +108,7 @@ describe('the default in the closing block', () => {
     'Needs operator:\nnone\nDefault:\nnone', `**Needs operator:**\n- none\n**Default:**\n\n${PULL}`, 'Needs operator: none\nDefault: none\nbecause it is live already',
     `Needs operator: none\nPR: ${PULL}`, `Needs operator: none\nDefault: none\nLanding page: ${PULL}`, `Needs operator: none\n\n[Preview](${PULL})\nBranch: feat/faster-start`,
     'Needs operator: No further action needed.\nDefault: none', 'Needs operator: nothing right now\nDefault: none', 'Needs operator: none (merged as #7)\nDefault: none',
+    'Needs operator: Nothing needs your approval or input.\nDefault: none', 'Needs operator: none\nReport: docs/1.2/1.3.md\nDefault: none', 'Needs operator: none\nBuild: 1.2/1.3/report.html\nDefault: none',
     `Needs operator: none\nDefault: none\n\nPR ${PULL}, head 1a2b3c4, checks and reviews green`, 'Needs operator: none\nReport: /shop/report.md\nBranch: fix/header\nDefault: none',
   ])('leaves the work done when it names nothing that the agent does next: %j', (lines) => {
     expect(block(lines)).toMatchObject({ messageId: 'report' });

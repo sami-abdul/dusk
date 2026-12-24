@@ -1,4 +1,4 @@
-import { PLAIN_ANSWERS } from '@dusk/shared/types';
+import { PLAIN_ANSWERS, type AskRead } from '@dusk/shared/types';
 import {
   hashDecisionItem,
   itemPrefix,
@@ -62,19 +62,39 @@ export function staleDecisionError(itemNumber: number, answer?: StoredAnsweredDe
   return {
     ok: false,
     status: 409,
-    error: answer?.by === 'words'
+    error: answer?.whose === 'agent'
+      ? `The agent wrote “${answer.text.slice(0, 80)}” about question ${itemNumber} meanwhile. Look at it again before you send this.`
+      : answer?.by === 'words'
       ? `You wrote “${answer.text.slice(0, 80)}” about question ${itemNumber} meanwhile. Look at it again before you send this.`
       : `Question ${itemNumber} was answered or changed meanwhile. Look at it again before you send.`,
   };
 }
 
-/** Whether the person pressed after they wrote the words that a plan read as this answer. Their page may not have heard of it yet. */
+/**
+ * Whether the person pressed after they wrote the words that a plan read as this answer. Their page may not have heard of it yet.
+ * What the agent wrote they may not have seen.
+ */
 export const isPressedAfter = (answer: StoredAnsweredDecision | undefined, pressedAt: number | null): boolean =>
-  answer?.by === 'words' && pressedAt !== null && pressedAt > Date.parse(answer.answeredAt);
+  answer?.by === 'words' && answer.whose !== 'agent' && pressedAt !== null && pressedAt > Date.parse(answer.answeredAt);
 
+/**
+ * Where each question of an ask stood on its card, when an older version took other questions from the same text of the agent: the only one
+ * there was, or the one with the same words of its own. -1 for none.
+ */
+export function placesBefore(before: readonly Pick<NeedsOperatorItem, 'ask'>[], now: readonly Pick<NeedsOperatorItem, 'ask'>[]): number[] {
+  const [was, is] = [before, now].map((items) => items.map(({ ask }) => ask.trim()));
+  const isOnce = (all: readonly string[], words: string) => all.indexOf(words) >= 0 && all.indexOf(words) === all.lastIndexOf(words);
+  return is.map((words) => (was.length === 1 ? 0 : isOnce(was, words) && isOnce(is, words) ? was.indexOf(words) : -1));
+}
+
+/**
+ * What the person did with each question of a card. `previousItems`: the questions it had until now. `isSameText`: the message has the
+ * text that they saw on it, and only the rules read it another way.
+ */
 export function extractDecisionProgress(
   card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>,
-  previousItems = card.items
+  previousItems = card.items,
+  isSameText = false
 ): DecisionProgress {
   const progress: DecisionProgress = { askMessageId: card.askMessageId ?? null, items: {}, revisions: {} };
   const raw = card.metadata?.answeredDecisions;
@@ -95,6 +115,7 @@ export function extractDecisionProgress(
     for (const h of prevHashes) prevHashCounts.set(h, (prevHashCounts.get(h) ?? 0) + 1);
     for (const h of nextHashes) nextHashCounts.set(h, (nextHashCounts.get(h) ?? 0) + 1);
   }
+  const places = remapping && isSameText ? placesBefore(previousItems, card.items) : [];
 
   for (let i = 0; i < card.items.length; i++) {
     const expectedHash = nextHashes[i];
@@ -106,22 +127,25 @@ export function extractDecisionProgress(
         // Carry over saved receipts and deferral revisions when parser cleanup removes an
         // informational row and shifts remaining items, ONLY when the question+default pair is unique.
         srcIdx = prevHashes.indexOf(expectedHash);
+      } else if (places[i] >= 0) {
+        srcIdx = places[i];
       } else {
         continue;
       }
     }
+    const storedHash = prevHashes?.[srcIdx] ?? expectedHash;
     const stored = entries[srcIdx];
     const moved = stored ? undefined : state?.moved?.[srcIdx];
-    if (moved?.itemHash === expectedHash) (progress.moved ??= {})[i] = moved;
+    if (moved?.itemHash === storedHash) (progress.moved ??= {})[i] = { ...moved, itemHash: expectedHash };
     const revision = state?.revisions?.[srcIdx] ?? stored?.answeredAt;
     if (!stored && !revision) continue;
-    const legacyHash = legacyHashDecisionItem(card.items[i]);
-    if (stored?.itemHash && stored.itemHash !== expectedHash && stored.itemHash !== legacyHash) {
+    const legacyHash = legacyHashDecisionItem(previousItems[srcIdx] ?? card.items[i]);
+    if (stored?.itemHash && stored.itemHash !== storedHash && stored.itemHash !== legacyHash) {
       continue;
     }
     // The words of a default that names no step are not in the hash. Who agreed with other ones has not answered these.
     const step = card.items[i].hasDefault && proposedDefaultAction(card.items[i].defaultAction);
-    if (stored?.choice === 'default' && !step && stored.text !== (ownDefault(card.items[i])?.text ?? '')) continue;
+    if (stored?.choice === 'default' && storedHash === expectedHash && !step && stored.text !== (ownDefault(card.items[i])?.text ?? '')) continue;
     if (typeof revision === 'string' && revision) progress.revisions[i] = revision;
     if (!stored && state?.held?.[srcIdx] === revision) (progress.held ??= {})[i] = revision!;
     if (!stored || typeof stored !== 'object') {
@@ -142,15 +166,26 @@ export function extractDecisionProgress(
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /**
- * The items of a card with the days that the person gave them, as `card.metadata` has them. The dates of the agent stay stored
- * as they are, so that they are back once a day is taken off again.
+ * The items of a card with the days on which the person is needed, as `card.metadata` has them: the ones that the picked plan
+ * read in the conversation, and before these the ones that the person gave. The dates that the rules found stay stored as they
+ * are, so that they are back once a day is taken off again.
  */
 export function withTheirDays(card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>): InboxCard['items'] {
-  if (!(card.metadata?.answeredDecisions as Partial<StoredAnsweredDecisionsState> | undefined)?.moved) return card.items;
-  const { moved } = extractDecisionProgress(card);
+  const isMoved = Boolean((card.metadata?.answeredDecisions as Partial<StoredAnsweredDecisionsState> | undefined)?.moved);
+  const askRead = card.metadata?.askRead as AskRead | undefined;
+  const read = askRead && (askRead.askMessageId ?? null) === (card.askMessageId ?? null) ? askRead.needed : {};
+  if (!isMoved && !Object.keys(read).length) return card.items;
+  const { moved } = isMoved ? extractDecisionProgress(card) : {};
   return card.items.map((item, index) => {
-    if (!moved?.[index]) return item;
-    const { movedAt: _, itemHash: __, ...needed } = moved[index];
+    const planned = read[index]?.itemHash === hashDecisionItem(item) && !read[index].takenBack ? read[index] : null;
+    if (!moved?.[index]) {
+      if (!planned) return item;
+      const { itemHash: _, deadlinePkt, deadlineAt, ...needed } = planned;
+      return { ...item, needed, deadlinePkt, deadlineAt };
+    }
+    const { movedAt: _, itemHash: __, ...given } = moved[index];
+    // The agent can have said at what time of that day it is.
+    const needed = { ...given, at: given.at ?? (planned?.day === given.day ? planned.at : null) };
     const [, month, date] = needed.day.split('-').map(Number);
     const time = needed.at ? ` ${personClock(Date.parse(needed.at))}` : '';
     return { ...item, needed, deadlineAt: needed.at ?? endOfPersonDay(needed.day), deadlinePkt: `${date} ${MONTHS[month - 1]}${time}` };

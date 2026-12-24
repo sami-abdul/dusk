@@ -13,6 +13,7 @@ import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import type { Point } from '@/hooks/useHold';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { lastMoveAt } from '@/lib/card-moves';
+import { waitsAs } from '@/lib/card-request';
 import { finishedCardId } from '@/lib/finished-card';
 import { cardKeysClaimed, claimCardKeys, isTypingTarget } from '@/lib/key-scope';
 import { useArrived } from '@/lib/outgoing';
@@ -836,7 +837,7 @@ export function WorkstreamsPage({
       onPart={(next) => setAsked({ of: group.id, part: next })}
       {...questions}
       more={shown.rows.some(({ groupId: its, standing, asks: open }) => its === group.id && standing === 'needs_you' && open === 0)}
-      nameOf={(card) => answer.workstreams.find(({ askCards }) => askCards.includes(card.id))?.name ?? null}
+      nameOf={(card) => answer.workstreams.find(({ askCards }) => waitsAs(card).some((id) => askCards.includes(id)))?.name ?? null}
       sought={sought?.id === group.id ? sought : null}
     />
   ) : panelRow && (
