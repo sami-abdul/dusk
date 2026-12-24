@@ -88,15 +88,16 @@ it('says of words that may have arrived that they need a look, also when they ar
   expect(left()).toMatchObject([{ text: 'Bigger buttons', sent: 'maybe' }, { text: 'A calendar, too', sent: 'maybe' }]);
 });
 
-it('names the files, and lets go of a lane that was picked for nothing', async () => {
-  const sketch = new File(['a'], 'sketch.png');
+it('names every file, and lets go of a lane that was picked for nothing', async () => {
+  // Pictures that were pasted often have the same name
+  const sketches = [new File(['a'], 'image.png'), new File(['bc'], 'image.png')];
   view = await mount(hook(1));
-  setStagedCardAttachments(card.id, { ask: askOf(card), files: [sketch], uploads: { [fileKey(sketch)]: { status: 'ready', path: '/made-up/sketch.png' } }, lane: 'max' });
-  type('Like in this sketch');
+  setStagedCardAttachments(card.id, { ask: askOf(card), files: sketches, uploads: Object.fromEntries(sketches.map((sketch, at) => [fileKey(sketch), { status: 'ready', path: `/made-up/${at}.png` }])), lane: 'max' });
+  type('Like in these sketches');
   setStagedCardAttachments(other.id, { ask: askOf(other), files: [], uploads: {}, lane: 'max' });
   await view.again(hook(2));
   await view.again(hook(3));
-  expect(left()).toMatchObject([{ text: 'Like in this sketch', files: ['sketch.png'] }]);
+  expect(left()).toMatchObject([{ text: 'Like in these sketches', files: ['image.png', 'image.png'] }]);
   expect(getStagedCardAttachments(other.id)).toBeNull();
   await act(async () => view.now().drop(card.id));
   // After a reload only the message knows what went along
