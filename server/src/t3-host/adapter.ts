@@ -775,9 +775,9 @@ export class T3HostAdapter {
 
   /**
    * What T3 says of a question just now: how it stands, its words and, once it is over, its answers. Null when T3 no
-   * longer has it.
+   * longer has it. Of an approval, which has no `itemId` here, it says only how it stands.
    */
-  async question(threadId: string, requestId: string, itemId: string): Promise<QuestionNow | null> {
+  async question(threadId: string, requestId: string, itemId: string | null): Promise<QuestionNow | null> {
     if (!this.client?.ready || !this.connected) throw offline();
     const { live, item } = await this.client.question(threadId, itemId);
     this.checkThread(live, threadId);

@@ -446,7 +446,7 @@ export class EnvironmentAggregator {
   /** Called when cards changed with no news from a machine, so the inbox is sent again. */
   onChanged?: () => void;
   /** Called when T3 no longer waits for an answer to a question and did not say how that ended. */
-  onUnclear?: (environmentId: string, threadId: string, requestId: string, itemId: string) => void;
+  onUnclear?: (environmentId: string, threadId: string, requestId: string, itemId: string | null) => void;
   /** Files again the asks that wait for the history reader. */
   private later?: NodeJS.Timeout;
 
@@ -706,8 +706,7 @@ export class EnvironmentAggregator {
         if (current.has(ask.id)) continue;
         if (ask.kind === 'request') {
           if (state.finished.has(ask.askId) || (state.requestsKnown && !state.requests.has(ask.askId))) {
-            const item = ask.content.question?.itemId;
-            if (this.asks.over(ask.id, NOT_PENDING) && item) this.onUnclear?.(environmentId, threadId, ask.askId, item);
+            if (this.asks.over(ask.id, NOT_PENDING)) this.onUnclear?.(environmentId, threadId, ask.askId, ask.content.question?.itemId ?? null);
           }
           continue;
         }

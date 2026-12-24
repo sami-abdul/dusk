@@ -57,7 +57,7 @@ import {
 } from '@/components/composer/useMessageQueue';
 import { OptimisticChatRows } from '@/components/chat/OptimisticChatRows';
 import { ChatThread } from '@/components/chat/ChatThread';
-import { BRAND, withReplyContext } from '@dusk/shared';
+import { BRAND, readQuestions, withReplyContext } from '@dusk/shared';
 import {
   applyReviewLatestToDraft,
   buildRowModels,
@@ -80,7 +80,8 @@ import {
   buildUndoCardStatusGuard,
   CardDetail,
 } from '@/components/inbox/CardDetail';
-import { parseT3RuntimeRequest, safeT3Link, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
+import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
+import { T3Question } from '@/components/inbox/T3Question';
 import {
   clearThreadTimelineCache,
   createThreadTimelineController,
@@ -534,30 +535,17 @@ describe('PR #12 Round 1 — Fix 3: Workspace migration preserves native T3 inpu
     const unsubscribe = subscribeDraftMigrations((dest) => migratedDestinations.push(dest));
 
     try {
-      const runtimeReqRaw = {
-        type: 'user_input_request',
-        turnItemId: 'turn-item-11',
-        requestId: 'req-different-99',
-        questionsHash: 'qhash-v1',
-        title: 'Choose synthetic backend',
-        questions: [
-          {
-            id: 'q-engine',
-            question: 'Which backend should be used?',
-            options: [
-              { value: 'alpha', label: 'Alpha Engine' },
-              { value: 'beta', label: 'Beta Engine' },
-            ],
-            allowCustom: true,
-          },
-        ],
-      };
+      const questions = readQuestions([
+        { id: 'q-engine', question: 'Which backend should be used?', options: [{ label: 'Alpha Engine' }, { label: 'Beta Engine' }] },
+        { id: 'q-why', question: 'What matters for it?', options: [] },
+      ])!;
+      const question = { requestId: 'req-different-99', mark: 'qhash-v1', questions };
 
       const oldCard = makeCard({
         id: 'card-native-1',
         workspace: 'ws-retired',
         threadId: 'th-native-1',
-        metadata: { t3RuntimeRequest: runtimeReqRaw },
+        metadata: { t3Question: question },
       });
       const movedCard = { ...oldCard, workspace: 'ws-alpha' };
 
@@ -595,8 +583,8 @@ describe('PR #12 Round 1 — Fix 3: Workspace migration preserves native T3 inpu
       const oldKey = scopedDraftKey('ws-retired::card-native-1', 't3-user-input', 'req-different-99');
       const newKey = scopedDraftKey('ws-alpha::card-native-1', 't3-user-input', 'req-different-99');
       const draftPayload = JSON.stringify({
-        selected: { 'q-engine': ['beta'] },
-        custom: { 'q-engine': 'Prefer Beta with synthetic retry policy' },
+        'q-engine': { picks: [1], own: null },
+        'q-why': { picks: [], own: 'It has to retry by itself' },
       });
       writeScopedDraft(oldKey, draftPayload, 'qhash-v1');
       // Another card's card-draft key in retired workspace
@@ -616,18 +604,14 @@ describe('PR #12 Round 1 — Fix 3: Workspace migration preserves native T3 inpu
       );
       expect(readScopedDraft(scopedDraftKey('ws-alpha', 'card-draft', 'card-other'), 'h1')).toBeNull();
 
-      // SecretRequestBanner renders the migrated custom answer and selection under the new workspace scope
-      const parsedReq = parseT3RuntimeRequest(movedCard.metadata);
-      expect(parsedReq?.kind).toBe('user_input_request');
-      const bannerHtml = renderToStaticMarkup(
-        <SecretRequestBanner
-          request={parsedReq!}
-          scopeKey="ws-alpha::card-native-1"
-          threadLink={movedCard.threadLink}
-        />
+      // The form of the moved card has what was chosen and typed before
+      const formHtml = renderToStaticMarkup(
+        <FluidProvider>
+          <T3Question card={movedCard} question={question} online onSnapshot={() => undefined} />
+        </FluidProvider>
       );
-      expect(bannerHtml).toContain('Prefer Beta with synthetic retry policy');
-      expect(bannerHtml).toContain('aria-checked="true"');
+      expect(formHtml).toContain('It has to retry by itself');
+      expect(formHtml).toMatch(/<input[^>]*checked=""[^>]*>(?:(?!<input).)*Beta Engine/s);
     } finally {
       unsubscribe();
     }

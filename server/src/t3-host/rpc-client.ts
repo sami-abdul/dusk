@@ -650,14 +650,17 @@ export class RpcClient {
     return part;
   }
 
-  /** What T3 has of a question just now: how its request stands, its words, and what was answered once it was. */
-  async question(id: string, itemId: string) {
+  /**
+   * What T3 has of a request just now: how it stands and, for a question, its words and what was answered once it was.
+   * `itemId` names the entry with the words. Without it only the request is read.
+   */
+  async question(id: string, itemId: string | null) {
     const thread = threadId.parse(id);
     const [live, entry] = await Promise.all([
       this.call('orchestration.getThreadProjection', { threadId: thread, fields: ['runtimeRequests', 'runs'], omitCheckpointFiles: true }, { waits: SLOW_WAITS }),
-      this.call('orchestration.getTurnItem', { threadId: thread, itemId }, { waits: SLOW_WAITS }),
+      itemId && this.call('orchestration.getTurnItem', { threadId: thread, itemId }, { waits: SLOW_WAITS }),
     ]);
-    return { live: projection.parse(live), item: questionItem.safeParse(z.object({ item: z.unknown() }).parse(entry).item).data ?? null };
+    return { live: projection.parse(live), item: itemId ? questionItem.safeParse(z.object({ item: z.unknown() }).parse(entry).item).data ?? null : null };
   }
 
   /** Answers a question that T3 waits on, as T3's own page does. An error without an answer from T3 is an `UnknownOutcome`. */

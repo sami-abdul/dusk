@@ -10,7 +10,7 @@ const REASONS: Record<string, string> = {
   t3_request_expired: "the agent's session ended before it got an answer",
   t3_request_failed: "the agent's session ended before it got an answer",
   t3_request_archived: 'its thread left the list in T3',
-  t3_request_removed: 'its thread left the list in T3',
+  t3_request_removed: 'no longer asked in T3',
   run_recovered: 'a later run went through',
   recovered_automatically: 'the cause is gone',
   archived_or_deleted: 'its thread left the list in T3',

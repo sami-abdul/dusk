@@ -3,6 +3,7 @@ import { isValidThreadId } from '../actions/t3-dispatch.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
 import { readQuestions } from '@dusk/shared/t3-asks';
+import { NOT_PENDING } from '../t3-host/asks.js';
 import { headline, howItEnded, keep, questionOf, told, UNREAD_QUESTION, type KeptQuestion } from '../t3-host/questions.js';
 import type { InboxCard, NeedsOperatorItem, RuntimeConfig } from '../types.js';
 import { buildSqlExclusionClauses, cardDeadline, itemDeadline, runT3Sql, SETTLED_THREAD_SQL, withT3KeptReads } from './t3.js';
@@ -528,8 +529,9 @@ export async function resolveFinishedRuntimeRequests(
       const before = { status: fresh.status, snoozedUntil: fresh.snoozedUntil, note: fresh.resolutionNote };
       const question = questionOf(fresh);
       const answers = question && status === 'completed' ? readAnswers(row?.answers_json) : null;
-      const note = question && answers
-        ? howItEnded({ status: 'resolved', answers }, store.answers.get(card.threadId!, question.requestId)) : `t3_request_${status}`;
+      // T3 writes "cancelled" on an approval that a person declined too, so here it says no more than that it is over.
+      const note = question && answers ? howItEnded({ status: 'resolved', answers }, store.answers.get(card.threadId!, question.requestId))
+        : !question && /^cancell?ed$/.test(status) ? NOT_PENDING : `t3_request_${status}`;
       store.updateCardMetadata(card.id, {
         ...fresh.metadata,
         ...(question && answers ? { t3Question: { ...question, told: told(question.questions, answers) } } : {}),

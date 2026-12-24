@@ -83,7 +83,8 @@ describe('A question that T3 waits on, over the link', () => {
     asks(t3, [COLOUR, WORDS]);
     const d = await dusk(t3);
     const found = await shown(d);
-    for (const answers of [{ colour: picks(1) }, { colour: picks(7), words: own('Buy') }, { colour: picks(1), words: own('   ') }]) {
+    const lacking: T3Drafts[] = [{ colour: picks(1) }, { colour: picks(7), words: own('Buy') }, { colour: picks(1), words: own('   ') }];
+    for (const answers of lacking) {
       expect(await press(d, found, answers)).toMatchObject({ status: 400 });
     }
     expect(t3.state.responds).toEqual([]);
@@ -132,7 +133,7 @@ describe('A question that T3 waits on, over the link', () => {
   });
 
   it.each([
-    ['cancelled', 't3_request_cancelled', 'The run was stopped, so the agent no longer waits for this.'],
+    ['cancelled', 't3_request_cancelled', 'The agent was stopped before it got an answer.'],
     ['expired', 't3_request_expired', 'The agent\'s session ended before it got an answer.'],
   ] as const)('closes and says why when it was %s', async (status, note, words) => {
     const t3 = await anotherMachine();
@@ -276,6 +277,43 @@ describe('A question of a machine that takes no answer now', () => {
     expect(await press(d, await shown(d), { colour: picks(1) })).toMatchObject({ status: 409, error: 'The agent\'s session has ended, so it takes no answer any more.' });
     expect(t3.state.responds).toEqual([]);
   });
+});
+
+describe('An approval that nobody gave', () => {
+  /** A thread whose agent wants to run a command and waits for a yes. */
+  function wants(t3: Machine) {
+    const pending = { id: 'request-header', kind: 'command', status: 'pending', createdAt: at(1),
+      responseCapability: { type: 'live', providerSessionId: 'session-1' } };
+    t3.hold(listed('header', 'Website header', { status: 'waiting', activeRunId: 'run:header:1', pendingRuntimeRequest: pending }),
+      [said('header-start', 'user', 'Please begin.', 0)], [pending]);
+  }
+
+  it('is never told as one when T3 cancels it, as when that machine starts again', async () => {
+    const t3 = await anotherMachine();
+    wants(t3);
+    const d = await dusk(t3);
+    await vi.waitFor(async () => expect((await card(d))?.status).toBe('open'), { timeout: 5000 });
+    t3.state.away = true;
+    t3.drop();
+    await later();
+    expect((await card(d)).status).toBe('open');
+    t3.closes('header', 'request-header', { status: 'cancelled' });
+    t3.rows.set('header', { ...t3.rows.get('header')!, status: 'cancelled', activeRunId: null });
+    t3.state.away = false;
+    await d.environments.checkLocal();
+    // Its list only stops naming the request, so one look says how that came.
+    await vi.waitFor(async () => expect((await closed(d)).note).toBe('t3_request_cancelled'), { timeout: 8000 });
+  }, 20_000);
+
+  it.each([['cancelled', 't3_request_cancelled'], ['expired', 't3_request_expired'], ['resolved', 't3_request_completed']] as const)(
+    'closes with what T3 says of it, and not as answered, when it was %s', async (status, note) => {
+      const t3 = await anotherMachine();
+      wants(t3);
+      const d = await dusk(t3);
+      await vi.waitFor(async () => expect((await card(d))?.status).toBe('open'), { timeout: 5000 });
+      t3.closes('header', 'request-header', { status });
+      expect((await closed(d)).note).toBe(note);
+    });
 });
 
 describe('A question on this computer', () => {
