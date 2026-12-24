@@ -70,9 +70,11 @@ export const ownWords = (text: string) => text.replace(ABOVE, '').replace(BELOW,
 const PASSWORD = /(\b(?:password|passphrase|passcode|passwort|kennwort|pin|otp)\b(?: {0,2}[:=]| {1,2}(?:is|ist|es)\b)\s{0,9})(?!(?:not|no|now|in|on|at|set|still|already|ready|fine|ok|okay|there|wrong|right|correct|changed|the|a|nicht|im|schon|noch|da|gesetzt|falsch|richtig)\b)\S{1,200}/gi;
 const SECRET = /(\b(?:pass(?:word|phrase|code)?|passwor[dt]|kennwort|pin|otp|code|token|secret|key)\b(?:\s{1,9}(?:is|ist|es)\b|\s{0,9}[:=])?\s{0,9})(?!is\b|ist\b)(["'`][^\s"'`]{1,200}["'`]|[^\s\d]{0,200}\d\S{0,200})/gi;
 const CODE = /\b(?=[\w-]*\d)(?=[\w-]*[a-z])(?=[\w-]*[A-Z])[\w-]{8,}\b|\b\d{5,}\b/g;
+/** Stands for a word that may be a password. It may as well say that the password is gone, so it settles nothing. */
+const LEFT_OUT = '[left out]';
 /** The person's words as they may go out. A link, a key, a password and a code stay here: none of them says what is settled. */
-export const safeWords = (text: string) => withoutLinksAndKeys(text.replace(/[^\S\n]+/g, ' '))
-  .replace(PASSWORD, '$1[code]').replace(SECRET, '$1[code]').replace(CODE, '[code]').trim();
+export const safeWords = (text: string) => withoutLinksAndKeys(text.replace(/[^\S\n]+/g, ' ')).replace(PASSWORD, `$1${LEFT_OUT}`)
+  .replace(SECRET, (_all, before: string, word: string) => before + (/\d/.test(word) ? '[code]' : LEFT_OUT)).replace(CODE, '[code]').trim();
 
 /** The items of an ask as the plan sees them, by the numbers the person sees. An ask without a list of items is one item. */
 export function itemsOf({ items, summary, recommendedDefault }: Pick<InboxCard, 'items' | 'summary' | 'recommendedDefault'>) {
@@ -124,7 +126,8 @@ const INSTRUCTION = [
   'The words can be in any language.',
   'In "words" copy the shortest part of "person_writes_now" that settles the item, letter by letter. Leave it empty for "no" and "unsure".',
   '"asks_back": whether the person asks the agent something in their newest words.',
-  '[link], [redacted], [code] and [quoted] stand for something that was left out.',
+  '[link], [redacted] and [code] stand for a link, a key and a code, and [quoted] for what somebody else wrote.',
+  '[left out] stands for one word that is not shown to you. It can be any word, a password as well as "gone" or "wrong", so it never shows that something was given or done: what hangs on it is "unsure".',
 ].join(' ');
 const ASKED_LATER = '"asked_later" is what the agent asked after that message and waits for as well. Words that fit it too, such as a bare yes, ' +
   'are meant for it: they settle nothing here, unless they name what they are about.';
@@ -171,7 +174,7 @@ const isLetter = (one: string | undefined) => one !== undefined && /[\p{L}\p{N}]
  */
 function settledBy(quote: string, words: string, number: number, numbers: ReadonlySet<number>): string | null {
   const part = even(quote).toLowerCase();
-  if (!/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(part)) return null;
+  if (!/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(part) || part.includes(LEFT_OUT)) return null;
   const text = withoutQuotes(words).split('\n').map(even).filter(Boolean).join('\n');
   const all = text.toLowerCase().replace(/\n/g, ' ');
   // Few letters have a small form of another length, and then the places in the two texts differ.

@@ -1,38 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { ClosedByWords, StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { AnswerQuestion, AnswerReading, ReadAnswer } from '../answers/question.js';
 import { SyncEngine } from '../sync.js';
 import type { InboxCard } from '../types.js';
-import { at, cleanUp, fakeT3, startInbox, type FakeT3, type Inbox } from './fixtures/one-thread.js';
+import { askCard, item, plan } from './fixtures/answers.js';
+import { at, cleanUp, fakeT3, startInbox, type Inbox } from './fixtures/one-thread.js';
 
 afterEach(cleanUp);
-
-/** A plan that answers when the test says so. */
-function plan() {
-  const asked: { question: AnswerQuestion; signal: AbortSignal; answer: (reading: AnswerReading | null) => void }[] = [];
-  const readAnswer: ReadAnswer = (question, signal) => new Promise((answer) => { asked.push({ question, signal, answer }); });
-  /** Answers the newest question: these items are settled by these words, and the rest is not. */
-  const says = (settled: Record<number, string>, { rest = 'no' as 'no' | 'unsure', asksBack = false } = {}) => {
-    const { question, answer } = asked.at(-1)!;
-    answer({ asksBack, items: question.items.map(({ number }) => (
-      number in settled ? { number, settled: 'yes', words: settled[number] } : { number, settled: rest, words: '' })) });
-  };
-  return { asked, readAnswer, says };
-}
-
-const item = (ask: string, defaultAction = '') => ({ ask, defaultAction, hasDefault: Boolean(defaultAction), reversible: true, deadlinePkt: null });
-const THREE = [item('Accept A, B and C', ''), item('Send it to Dana Reyes?', 'I keep it.'), item('Sign in to the shop once')];
-const NEEDS = 'Ready.\n\nNEEDS YOU\n1. Accept A, B and C\n2. Send it to Dana Reyes?\n3. Sign in to the shop once';
-
-/** The card this device's reader files for the thread's ask. */
-const filed = (t3: FakeT3, over: Partial<InboxCard> = {}): never => ({
-  fingerprint: 'ask-' + (over.askMessageId ?? t3.askId), kind: 'auth_grant', workspace: 'general', priority: 'normal', basePriority: 'normal', score: 50,
-  status: 'open', title: 'The contract', summary: 'Accept A, B and C', body: NEEDS, recommendedDefault: null, defaultDeadlinePkt: null,
-  reversibleDefault: false, items: THREE, threadId: 'thread-1', threadTitle: 'The contract', threadLink: null, sourceRef: 't3:thread-1', sender: null,
-  channel: 'T3 Thread', buriedTurns: 0, askCreatedAt: at(2), snoozedUntil: null, resolvedAt: null, resolutionNote: null, appliedRuleIds: [],
-  askMessageId: t3.askId, metadata: {}, ...over,
-}) as never;
 
 /** Dusk on the computer whose T3 asks, with a plan that can read. */
 async function laptop(over: Partial<InboxCard> = {}, withPlan = true) {
@@ -41,7 +15,7 @@ async function laptop(over: Partial<InboxCard> = {}, withPlan = true) {
   // The history here holds no thread, and a read of it would take the card for one of a thread that is gone.
   vi.spyOn(SyncEngine.prototype, 'weighAgain').mockReturnValue();
   const inbox = await startInbox(t3, { own: true, ...(withPlan ? { readAnswer: reads.readAnswer } : {}) });
-  const { card } = inbox.store.upsertCard(filed(t3, over));
+  const { card } = inbox.store.upsertCard(askCard({ askMessageId: t3.askId, askCreatedAt: at(2), ...over }));
   return { t3, inbox, reads, ...about(inbox, card.id) };
 }
 
