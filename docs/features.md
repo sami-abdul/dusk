@@ -8,7 +8,7 @@ This is the inbox. Every question an agent asks you is a card here, and so is a 
 
 Open a card and you see the whole question with the conversation it comes from. When a card asks several things, you answer each on its own: take the answer the agent proposes, approve, write your own, or leave it open. One key takes every safe proposal at once, and your answers go back to the agent as one message.
 
-You can also answer in your own words, such as "yes to the first, take Friday for the second". They go to the agent at once. With a plan for tidying, that plan reads which points they settle. A few seconds later those fold, with your words under them, and the others stay open. The card leaves once nothing is left, and **Undo** brings it back.
+You can also answer in your own words, such as "yes to the first, take Friday for the second". They go to the agent at once. With a plan for tidying, that plan reads which points they settle. A few seconds later those fold, with your words under them, and the others stay open. The card leaves once nothing is left, and **Undo** brings it back. "Move the third to Tuesday" leaves that one open under its new day, with **Undo** beside it.
 
 Some agents ask with a form of T3. The card then has that form, with the agent's choices and what it says about each, and one press sends all answers. It closes once T3 is done with the question and says how that ended.
 

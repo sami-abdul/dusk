@@ -6,8 +6,8 @@ import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
 import { DecisionPanel } from '../DecisionPanel';
 import { DecisionRow, type DecisionRowProps } from '../DecisionRow';
 import {
-  buildRowModels, buildSelections, emptyDraft, openedByWords, pendingRows, reconcileDecisionDraftAfterConflict, remainingAfter,
-  rowDraftStaleReason, willResolve, type DecisionDraft, type RowDraft,
+  buildRowModels, buildSelections, canTakeAllDefaults, dayWords, emptyDraft, openedByWords, pendingRows, reconcileDecisionDraftAfterConflict,
+  remainingAfter, rowDraftStaleReason, safeDefaultRows, willResolve, type DecisionDraft, type RowDraft,
 } from '../logic';
 import type { DecisionDraftState } from '../useDecisionDraft';
 
@@ -139,6 +139,64 @@ describe('what a person sees of it', () => {
     expect(page).toContain('You settled this with “accept on all”. What you send here takes its place.');
     expect(page).toContain('Keep my answer');
     expect(page).not.toContain('Updated in another tab');
+  });
+});
+
+describe('an item that the person moved to another day', () => {
+  const NOON = Date.parse('2026-12-24T12:00:00.000Z');
+  beforeEach(() => vi.useFakeTimers({ now: NOON }));
+  afterEach(() => vi.useRealTimers());
+
+  const tuesday = { day: '2026-12-29', at: null, is: 'by', quote: 'Move to **Tuesday** next week.', messageId: 'message-1', saidBy: 'person' } as const;
+  /** The first of the three items is needed then. The server lays that day over its old one. */
+  const models = (needed: NeedsOperatorItem['needed'], deadlineAt = '2026-12-29T18:59:59.000Z') => {
+    const all = card({});
+    return buildRowModels({ ...all, items: all.items.map((one, index) => (index === 0 ? { ...one, needed, deadlineAt, deadlinePkt: '29 Dec' } : one)) });
+  };
+  const show = (model = models(tuesday)[0], props: Partial<DecisionRowProps> = {}) => renderToStaticMarkup(
+    <FluidProvider>
+      <DecisionRow row={model} draft={{ choice: null, text: '' }} pending multi active={false} disabled={false} onUndoMove={vi.fn()}
+        onChoice={vi.fn()} onText={vi.fn()} onReopen={vi.fn()} onKeepAnswer={vi.fn()} onActivate={vi.fn()} registerInput={vi.fn()} {...props} />
+    </FluidProvider>
+  );
+
+  it('says the day in the same way everywhere, and a time only when they named one', () => {
+    expect(dayWords(tuesday)).toBe('Tue 29 Dec');
+    const at = new Date(2026, 11, 29, 9, 30).toISOString();
+    expect(dayWords({ day: '2026-12-29', at })).toBe('Tue 29 Dec, 09:30');
+    expect(dayWords({ day: 'some day', at: null })).toBe('some day');
+  });
+
+  it('is a normal open one with all its buttons, its new day, their words and Undo', () => {
+    const page = show();
+    expect(page).toContain('data-state="pending"');
+    expect(page).toContain('Moved to Tue 29 Dec<');
+    expect(page).toMatch(/data-answer-words[^>]*>“Move to Tuesday next week.”</);
+    expect(page).toContain('aria-label="Undo the move of item 1"');
+    const buttons = (html: string) => html.match(/data-choice-button="\w+"/g);
+    expect(buttons(page)).toEqual(buttons(show(models(null)[0])));
+    // The line says the day, so the chip has nothing to add until that day is near.
+    expect(page).not.toContain('data-decision-deadline');
+    vi.setSystemTime(Date.parse('2026-12-29T08:00:00.000Z'));
+    expect(show()).toMatch(/data-decision-deadline[^>]*>.*?Due Today/);
+  });
+
+  it('counts as open, and no press on all defaults takes it along', () => {
+    const rows = models(tuesday);
+    expect(pendingRows(rows, emptyDraft('ask-1'))).toHaveLength(3);
+    expect(canTakeAllDefaults(rows, emptyDraft('ask-1'))).toBe(false);
+    expect(safeDefaultRows(rows, emptyDraft('ask-1')).map(({ number }) => number)).toEqual([2, 3]);
+  });
+
+  it('shows nothing of it for a day that the agent named', () => {
+    const page = show(models({ ...tuesday, saidBy: 'agent' })[0]);
+    expect(page).not.toContain('data-decision-moved');
+    expect(page).toContain('data-decision-deadline');
+  });
+
+  it('says in place of its number that a new day waits while somebody is at the panel', () => {
+    expect(show(models(null)[0], { moves: true })).toContain('lucide-calendar-clock');
+    expect(show(models(null)[0])).not.toContain('lucide-calendar-clock');
   });
 });
 

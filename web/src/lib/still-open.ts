@@ -63,6 +63,9 @@ export function letGo(cardId: string): void {
   mayGo();
 }
 
+/** Does this with a card. One that words closed already, and that only stayed for what the person has in it, goes instead. */
+export const unlessKept = <T>(cardId: string, act: () => T): T | void => (isKept(cardId) ? letGo(cardId) : act());
+
 /** Keeps a card here while the person speaks to it, until what they said had the time to reach its field. */
 export function useStaysWhile(cardId: string, speaking: boolean): void {
   useEffect(() => {

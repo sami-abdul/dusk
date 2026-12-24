@@ -29,6 +29,7 @@
 - [x] 4.3 A press and a reply say how long they have waited, so that newer words count more
 - [x] 4.4 The whole of it in the browser test, on a wide window and with a finger on a phone
 - [x] 4.5 An item that opens again says so and waits while a hand is at the list, and a card stays while something written to it is read
+- [x] 4.6 An item that the person moved to another day says so, with their words and Undo, and no item changes its size while somebody types in one
 
 ## 5. Checks
 
