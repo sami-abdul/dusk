@@ -6,7 +6,7 @@ Tidying sends the text of waiting messages to the plan the person picked, throug
 
 - A question goes to the program in a form that every program passes on word for word, and that says the same to the model. This holds for every program and version.
 - Claude Code starts without the person's `CLAUDE.md`, which has nothing to do with tidying.
-- An answer is read with the words as the messages had them.
+- The plan is told how to read the marks, such as the dollar sign of an amount, and an answer shows them as the messages had them.
 - One function starts the program of a plan, and a test fails when another place does.
 
 Codex goes on adding the person's `AGENTS.md` and the names of their skills, as it does in every thread.

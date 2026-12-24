@@ -117,24 +117,12 @@ describe('A tidying run can only answer', () => {
     expect(input.slice(0, input.indexOf('\n'))).toContain(String.raw`\u0024 is a dollar sign and \u0040 an at sign`);
   });
 
-  /** A program that gives this answer. Claude Code may give it as data or as a text that holds it. */
-  const answering = (answer: string, asText = false) => fs.writeFileSync(at('program.cjs'),
-    `#!/usr/bin/env node\nprocess.stdin.resume().on('end', () => console.log(${JSON.stringify(asText ? JSON.stringify({ result: answer }) : answer)}));\n`);
-
-  it('shows the marks in an answer the way the messages had them', async () => {
-    const ids = ['check:dana@example.test', '$rate', 'C:\\@home'];
-    const inJson = String.raw`{"ids":["check:dana\u0040example.test","\u0024rate","C:\\\u0040home"]}`;
-    const letterByLetter = String.raw`{"ids":["check:dana\\u0040example.test","\\u0024rate","C:\\\\u0040home"]}`;
-    profile('codex');
-    for (const answer of [JSON.stringify({ ids }), inJson, letterByLetter]) {
-      answering(answer);
-      expect(await run(), answer).toEqual({ ok: true, data: { ids } });
-    }
-    profile('claudeAgent');
-    for (const answer of [JSON.stringify({ ids }), inJson, letterByLetter]) {
-      answering(answer, true);
-      expect(await run(), answer).toEqual({ ok: true, data: { ids } });
-    }
+  it.each(['claudeAgent', 'codex'] as const)('shows the marks in an answer the way the messages had them: %s', async (driver) => {
+    profile(driver);
+    const answer = String.raw`{"ids":["dana\u0040example.test","\u00245,000","@here for $5"]}`;
+    const said = driver === 'codex' ? answer : JSON.stringify({ result: answer });
+    fs.writeFileSync(at('program.cjs'), `#!/usr/bin/env node\nprocess.stdin.resume().on('end', () => console.log(${JSON.stringify(said)}));\n`);
+    expect(await run()).toEqual({ ok: true, data: { ids: ['dana@example.test', '$5,000', '@here for $5'] } });
   });
 
   // What a program gets is made safe in one place, so every question has to go through `runStructuredLlm`.

@@ -12,9 +12,8 @@ Dusk SHALL give a question to a plan's program in a form that every program pass
 - **THEN** the question tells the model how to read the dollar sign, and the model reads that amount
 
 #### Scenario: Marks in an answer
-- **WHEN** the plan's answer repeats such a mark, or the form it was sent in
-- **THEN** the person sees the mark
-- **AND** so they do when somebody wrote that form as text
+- **WHEN** the plan's answer repeats such a mark
+- **THEN** the person sees the mark as the message had it
 
 #### Scenario: The person's own instructions
 - **WHEN** the picked plan is a Claude subscription, its folder has a `CLAUDE.md`, and its Claude Code is new enough to leave that out

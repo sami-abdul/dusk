@@ -165,10 +165,6 @@ async function codexSettings(file: string): Promise<string> {
  */
 const asPlainText = (question: string) => question.replace(/[@$]/g, (mark) => (mark === '@' ? '\\u0040' : '\\u0024'));
 
-/** Reads an answer. Where a model copied such a number letter by letter, it means the mark. */
-const readAnswer = (answer: string): unknown => JSON.parse(answer, (_key, value) => (typeof value !== 'string' ? value
-  : value.replace(/\\u00(40|24)/g, (_, code) => (code === '40' ? '@' : '$'))));
-
 /** How long an answer may take. A larger model on medium effort reads a full question and thinks before it writes. */
 const ANSWER_MS = 180_000;
 
@@ -256,7 +252,7 @@ export async function runStructuredLlm<T>(
       if (envelope?.is_error) return { ok: false, error: NO_ANSWER, sent: true };
       answered = true;
       const value = envelope?.structured_output ?? envelope?.result ?? envelope;
-      const parsed = validator.safeParse(readAnswer(typeof value === 'string' ? value : JSON.stringify(value)));
+      const parsed = validator.safeParse(typeof value === 'string' ? JSON.parse(value) : value);
       if (parsed.success) return { ok: true, data: parsed.data };
     } catch {
       // Invalid or non-JSON results fail closed.
