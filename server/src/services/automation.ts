@@ -422,6 +422,11 @@ export class AutomationService {
     this.atOnce = new AbortController();
   }
 
+  /** Whether a plan may be asked outside of a run, as far as that is known without a word from T3. */
+  get mayAskAtOnce(): boolean {
+    return this.state.enabled && !this.stopping && t3ProfileProblem(this.config) === null && this.currentPick() !== null;
+  }
+
   /**
    * The plan for one question that does not wait for the next run: the one a run would take now. `allow` says why nothing
    * may go out any more, or null, and is asked right before the send. While none can serve, the card that asks for one is up

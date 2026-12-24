@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { BRAND } from '@dusk/shared/brand';
 import type { T3Drafts, ToldAnswer } from '@dusk/shared/t3-asks';
 import { askerStillIn, SIGNED_OUT_UNSAVED } from '../access/asker.js';
+import type { AnswerReader } from '../answers/reader.js';
 import type {
   EnvironmentDisconnected, EnvironmentPaired, EnvironmentView, LinkedEnvironment, MachineKind, OpenInT3, ReplyFailure, RouteHint, SetupMap,
 } from '@dusk/shared/types';
@@ -53,6 +54,8 @@ type Dependencies = {
    * is completed. A fresh install waits for the operator.
    */
   autoRegister?: () => boolean;
+  /** Reads what the person writes to their agents. */
+  answers?: AnswerReader;
   /** Whether the first setup is over, finished or not. Until then it shows itself which machines are not connected. */
   setupOver?: () => boolean;
 };
@@ -1181,12 +1184,12 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     },
     /**
      * Why an answer to a linked card cannot go out, as far as this inbox knows, or null. It passes by itself
-     * only with a 503, such as while the machine sleeps.
+     * only with a 503, such as while the machine sleeps. `more`: the person's own words closed the card, and they go on.
      */
-    keepsBack(source: LinkedSource): HostError | null {
+    keepsBack(source: LinkedSource, more = false): HostError | null {
       const adapter = hosts.get(source.environmentId);
       const name = adapter?.host.name ?? source.environmentName;
-      const closed = aggregate.closedAsk(source);
+      const closed = more ? null : aggregate.closedAsk(source);
       if (!adapter) return new HostError(`${name} is no longer in Connections.`, 409);
       if (closed) return new HostError(whyClosed(closed, name), 409);
       if (!adapter.host.enabled) return new HostError(`${name} is turned off in Connections. Turn it on there, then send again.`, 409);
@@ -1198,11 +1201,12 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
      * Sends an answer over the link to the machine of a linked card, under IDs of ours. It goes out only while
      * T3 says just now that the thread still waits on the ask of that card, in the words the card shows. It fails
      * with an `UnknownOutcome` when the answer may have arrived. After any other error nothing went out. `bare`: the
-     * answer does not say itself what it is for, such as an approval. Returns what the message is called in T3,
+     * answer does not say itself what it is for, such as an approval. `more`: the person's own words closed the card, and
+     * they go on, so the thread need not wait on that ask any more. Returns what the message is called in T3,
      * which is another window's name for it when that one sent one of `alike` and the agent has not answered yet.
      */
     async answer(source: LinkedSource, text: string, { commandId, messageId }: ReplyIds,
-      { bare, alike }: { bare: boolean; alike: readonly string[] }): Promise<string> {
+      { bare, alike, more = false }: { bare: boolean; alike: readonly string[]; more?: boolean }): Promise<string> {
       const { environmentId, environmentName, threadId } = source;
       const adapter = hosts.get(environmentId);
       const name = adapter?.host.name ?? environmentName;
@@ -1210,7 +1214,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       try {
         if (!adapter) throw unreachable(name);
         const sent = await adapter.dispatch({ environmentId, threadId, text, requestId: commandId, confirmed: true }, messageId, (live) => {
-          const closed = closedBy(live);
+          const closed = more ? null : closedBy(live);
           if (!closed) return aggregate.sentAlready(source, messageId, live, alike);
           // What keeps the answer back is news for the card too, which the person looks at next.
           publish(environmentId, { type: 'projection', threadId, projection: live });
@@ -1249,6 +1253,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     },
     /** A person closed or opened cards by hand, so the asks of linked ones follow. */
     cardsMoved: () => aggregate.check(),
+    /** Something besides T3 says now what counts in the thread with this key, so its asks are weighed again. */
+    heard: (_threadKey: string) => aggregate.check(),
     /**
      * Sends what a person chose on the card of a question over the link to its machine, and returns what the agent got. It
      * fails with an `UnknownOutcome` when that may have arrived. After any other error nothing went out.

@@ -14,7 +14,7 @@ export interface PersonsWords {
 }
 
 /** The ask as `closingCard` files it, in both readers of T3. */
-export type OpenAsk = Pick<InboxCard, 'threadId' | 'askMessageId' | 'items' | 'summary' | 'body' | 'recommendedDefault' | 'workspace'>;
+export type OpenAsk = Pick<InboxCard, 'threadId' | 'askMessageId' | 'kind' | 'items' | 'summary' | 'body' | 'recommendedDefault' | 'workspace'>;
 
 export interface WordsRead {
   /**
@@ -55,10 +55,18 @@ export interface AnswerReaderDeps {
 
 /** Words that Dusk sends for a card, while a plan reads them. */
 export interface WordsOnTheirWay {
-  /** T3 has them, under this ID. `text` is the message as it went out. */
-  sent: (messageId: string, at: string, text: string) => void;
-  /** They reached nobody, so they settle nothing. */
-  dropped: () => void;
+  /** Several items are open, so the card stays open until the plan has said which of them the words settle. */
+  keepsOpen: boolean;
+  /** T3 has them, under this ID. */
+  sent: (messageId: string, at: string) => void;
+  /** The send is over. Words that nobody got settle nothing. */
+  over: () => void;
+}
+
+/** What the word rules do with words that Dusk sends: whether they close the card, and how. */
+export interface WordRule {
+  closes: boolean;
+  close: (messageId: string, at: string) => void;
 }
 
 /** After this the word rules decide, as they do without a plan. An answer that comes later still counts. */
@@ -95,7 +103,7 @@ interface Going {
   /** Written after other words had closed the card already. Only a question back opens it again. */
   isMore: boolean;
   /** What the word rules do with it, for words that Dusk sends. Null for words from T3: there the reader of T3 has its own. */
-  byRule: { closes: boolean; done: boolean; close: () => void } | null;
+  byRule: WordRule & { done: boolean } | null;
   stop: AbortController;
   timers: NodeJS.Timeout[];
   ended: { items: Record<string, Verdict>; asksBack: boolean } | 'none' | null;
@@ -137,9 +145,12 @@ export class AnswerReader {
     for (const one of this.going) this.end(one);
   }
 
-  /** Whether an answer to this card is one that a plan may read. A question of T3 itself has a form of its own. */
-  private isReadable(ask: Pick<InboxCard, 'threadId' | 'askMessageId'> & { metadata?: InboxCard['metadata'] }): ask is OpenAsk & { threadId: string; askMessageId: string } {
-    if (!ask.threadId || !ask.askMessageId || ask.metadata?.t3RuntimeRequest) return false;
+  /**
+   * Whether an answer to this ask is one that a plan may read. A question of T3 itself has a form of its own, and a draft
+   * of a message to somebody has the button that says it went out.
+   */
+  private isReadable(ask: OpenAsk & { metadata?: InboxCard['metadata'] }): boolean {
+    if (!ask.threadId || !ask.askMessageId || ask.kind === 'outbound_draft' || ask.metadata?.t3RuntimeRequest) return false;
     // A reader of T3 asks for every open ask, one after the other.
     if (performance.now() >= this.asked.until) this.asked = { can: this.deps.canRead(), until: performance.now() + 500 };
     return this.asked.can;
@@ -165,21 +176,24 @@ export class AnswerReader {
    * Has a plan read words that go out for a card now. Null when none can: then the word rules decide at once. `rule` is what
    * they say, and `close` closes the card their way. With at most one open item that has happened by the time the plan answers.
    */
-  begin(card: InboxCard, text: string, rule: { closes: boolean; close: () => void }): WordsOnTheirWay | null {
+  begin(card: InboxCard, text: string, rule: WordRule): WordsOnTheirWay | null {
     if (!this.isReadable(card)) return null;
     const one = this.start(card, { messageId: null, text, at: new Date().toISOString() }, rule);
     if (!one) return null;
+    const keepsOpen = this.openCount(card) > 1;
     return {
-      sent: (messageId, at, whole) => {
+      keepsOpen,
+      sent: (messageId, at) => {
         one.messageId = messageId;
         one.writtenAt = at;
-        one.wordsHash = hashOf(whole);
         this.remember(card.threadId!, messageId, text);
-        if (one.byRule && this.openCount(card) <= 1) one.byRule.done = one.byRule.closes;
+        if (!keepsOpen) one.byRule!.done = rule.closes;
         if (one.isLate) this.useRule(one);
         this.settleIfRead(one);
       },
-      dropped: () => this.end(one),
+      over: () => {
+        if (one.messageId === null) this.end(one);
+      },
     };
   }
 
@@ -231,15 +245,18 @@ export class AnswerReader {
     if (changed) this.deps.changed(threadId);
   }
 
-  /** The person opened a card again. What their last words settled is open too, and those words do not settle it once more. */
-  takenBack(id: string): void {
+  /**
+   * The person opened a card again, and `before` is how it was closed. What their last words settled is open too, and
+   * those words do not settle it once more.
+   */
+  takenBack({ id, threadId, askMessageId, metadata }: InboxCard): void {
+    if (!threadId || !askMessageId) return;
+    for (const one of this.going) if (one.threadId === threadId && one.asks.has(askMessageId)) one.isUndone = true;
+    const said = (metadata.closedByWords as ClosedByWords | undefined)?.said;
+    if (!said) return;
+    this.readings.mark(threadId, said, 'undone');
     const card = this.deps.store.getCardById(id);
-    if (!card?.threadId || !card.askMessageId) return;
-    for (const one of this.going) if (one.threadId === card.threadId && one.asks.has(card.askMessageId)) one.isUndone = true;
-    const closed = card.metadata.closedByWords as ClosedByWords | undefined;
-    if (!closed?.said) return;
-    this.readings.mark(card.threadId, closed.said, 'undone');
-    this.withdraw(card, closed.said, false);
+    if (card?.askMessageId === askMessageId) this.withdraw(card, said, false);
   }
 
   // ---- What is known ----
@@ -347,15 +364,18 @@ export class AnswerReader {
     const [threadId, askMessageId] = [ask.threadId!, ask.askMessageId!];
     // With one item the word rules close at once, as without a plan. It opens again when the plan says that nothing is settled.
     const waiting = (one: Going) => (one.isLate || itemsOf(ask).length === 1 ? 'rules' : 'wait');
+    const wordsHash = hashOf(words.text);
     for (const one of this.going) {
-      if (one.threadId !== threadId || one.messageId !== words.messageId) continue;
+      // T3 can show what Dusk sent before it has told Dusk so.
+      const isSame = one.messageId === null ? one.wordsHash === wordsHash : one.messageId === words.messageId;
+      if (one.threadId !== threadId || !isSame) continue;
       if (one.asks.has(askMessageId)) return waiting(one);
       const marks = new Set([...one.asks.values()].flatMap((other) => itemsOf(other).map((item) => item.mark)));
       if (!itemsOf(ask).every((item) => marks.has(item.mark))) continue;
       one.asks.set(askMessageId, ask);
       return waiting(one);
     }
-    if (this.leftToRules.has(nameOf(threadId, words.messageId, askMessageId) + hashOf(words.text))) return 'rules';
+    if (this.leftToRules.has(nameOf(threadId, words.messageId, askMessageId) + wordsHash)) return 'rules';
     const at = Date.parse(words.at);
     if (!(at >= this.from) || Date.now() - at > OLDEST_MS) return 'rules';
     // Nobody waits for it on a card that is off the list.
@@ -366,7 +386,7 @@ export class AnswerReader {
   }
 
   private start(ask: OpenAsk, { messageId, text, at }: { messageId: string | null; text: string; at: string },
-    rule: { closes: boolean; close: () => void } | null, known: Reading['items'] = {}): Going | null {
+    rule: WordRule | null, known: Reading['items'] = {}): Going | null {
     const threadId = ask.threadId!;
     const askMessageId = ask.askMessageId!;
     const store = this.deps.store;
@@ -434,7 +454,7 @@ export class AnswerReader {
   private useRule(one: Going) {
     if (!one.byRule || one.byRule.done || !one.byRule.closes || one.messageId === null || one.isUndone) return;
     one.byRule.done = true;
-    one.byRule.close();
+    one.byRule.close(one.messageId, one.writtenAt);
   }
 
   /** Writes down what a reading said, once T3 has the words too, and nothing else is on its way for the card. */
@@ -509,11 +529,17 @@ export class AnswerReader {
       delete progress.items[index];
       delete progress.revisions[index];
     }
-    const { closedByWords: _closed, ...metadata } = card.metadata;
+    const marks = new Set(open.map((item) => item.mark));
+    const { closedByWords: _, ...metadata } = card.metadata;
     store.transaction(() => {
-      store.updateCardMetadata(card.id, { ...metadata, ...(card.items.length ? { answeredDecisions: progress } : {}) });
-      store.replyLeavesOpen(card.threadId!, one.messageId!, card.askMessageId ?? null);
+      // What had settled them before counts no more.
+      for (const reading of this.readings.ofAsk(card.threadId!, card.askMessageId!)) {
+        const items = Object.entries(reading.items).map(([mark, verdict]) => [mark, marks.has(mark) ? { settled: 'no' as const, words: '' } : verdict]);
+        this.readings.put({ ...reading, items: Object.fromEntries(items) });
+        store.replyLeavesOpen(reading.threadId, reading.messageId, card.askMessageId!);
+      }
       this.openAgain(card);
+      store.updateCardMetadata(card.id, { ...metadata, ...(card.items.length ? { answeredDecisions: progress } : {}) });
       store.reconcileWorkstreamsFromOpenCards();
     });
   }
@@ -531,21 +557,19 @@ export class AnswerReader {
       if (progress.legacyPending) progress.legacyPending = progress.legacyPending.filter((pending) => pending !== index);
     }
     const words = safeWords(ownWords(one.text)).slice(0, KEPT_WORDS);
-    const { closedByWords: _before, ...metadata } = card.metadata;
-    const isDone = card.status === 'done';
     store.transaction(() => {
-      store.updateCardMetadata(card.id, {
-        ...metadata, ...(card.items.length && settled.length ? { answeredDecisions: progress } : {}),
-        ...(then === 'close' ? { closedByWords: { at, words, said: messageId } satisfies ClosedByWords } : {}),
-      });
       // While something is open, T3's own list must not take this message for the whole answer.
       store.replyLeavesOpen(card.threadId!, messageId, then === 'close' ? null : card.askMessageId ?? null);
-      if (then === 'close' && !isDone) {
+      if (then === 'close' && card.status !== 'done') {
         store.updateCardStatus(card.id, 'done', {
           resolutionNote: card.kind === 'auth_grant' ? 'operator_confirmed' : words.slice(0, 140), resolvedAt: one.writtenAt,
         });
       }
       if (then === 'open') this.openAgain(card);
+      store.updateCardMetadata(card.id, {
+        ...card.metadata, ...(card.items.length && settled.length ? { answeredDecisions: progress } : {}),
+        ...(then === 'close' ? { closedByWords: { at, words, said: messageId } satisfies ClosedByWords } : {}),
+      });
       store.reconcileWorkstreamsFromOpenCards();
       if (then || settled.length) {
         const title = store.getCardById(card.id)?.title ?? card.title;
@@ -572,19 +596,22 @@ export class AnswerReader {
     const { store } = this.deps;
     const progress = extractDecisionProgress(card);
     const mine = Object.keys(progress.items).filter((index) => progress.items[index].by === 'words' && progress.items[index].said === messageId);
-    const closed = (card.metadata.closedByWords as ClosedByWords | undefined)?.said === messageId;
-    if (!mine.length && !closed) return false;
+    const closed = card.status === 'done' && (card.metadata.closedByWords as ClosedByWords | undefined)?.said === messageId;
     for (const index of mine) {
       delete progress.items[index];
       delete progress.revisions[index];
     }
     const { closedByWords, ...metadata } = card.metadata;
     store.transaction(() => {
-      store.updateCardMetadata(card.id, { ...metadata, ...(closed ? {} : { closedByWords }), ...(card.items.length ? { answeredDecisions: progress } : {}) });
       store.replyLeavesOpen(card.threadId!, messageId, card.askMessageId ?? null);
-      if (opens && closed && card.status === 'done') this.openAgain(card);
+      if (opens && closed) this.openAgain(card);
+      if (mine.length || closed) {
+        store.updateCardMetadata(card.id, {
+          ...metadata, ...(closed || !closedByWords ? {} : { closedByWords }), ...(mine.length ? { answeredDecisions: progress } : {}),
+        });
+      }
       store.reconcileWorkstreamsFromOpenCards();
     });
-    return true;
+    return mine.length > 0 || closed;
   }
 }
