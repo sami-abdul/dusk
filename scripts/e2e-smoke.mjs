@@ -471,6 +471,14 @@ async function main() {
       await cdp.selectTab('Closed', '[data-inbox-queue]');
       await waitText('Completed staging verification', 'done card');
       check(!(await js(tabRing)), 'a tab clicked with the mouse keeps no focus ring');
+      const ringOf = `(() => {
+        const { outlineStyle, outlineWidth } = getComputedStyle(document.activeElement);
+        return [document.activeElement.dataset.nav, outlineStyle !== 'none' && parseFloat(outlineWidth) >= 2];
+      })()`;
+      await js(`(document.querySelector('[data-nav="inbox"]').focus(), true)`);
+      await cdp.press('Tab');
+      equal(await js(ringOf), ['workstreams', true], 'an entry of the side bar shows its ring when Tab comes to it');
+      await blurActive();
       await cdp.selectTab('Open', '[data-inbox-queue]');
       await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'open queue again');
 
