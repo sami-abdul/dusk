@@ -72,9 +72,12 @@ export function staleDecisionError(itemNumber: number, answer?: StoredAnsweredDe
   };
 }
 
-/** Whether the person pressed after they wrote the words that a plan read as this answer. Their page may not have heard of it yet. */
+/**
+ * Whether the person pressed after they wrote the words that a plan read as this answer. Their page may not have heard of it yet.
+ * What the agent wrote they may not have seen.
+ */
 export const isPressedAfter = (answer: StoredAnsweredDecision | undefined, pressedAt: number | null): boolean =>
-  answer?.by === 'words' && pressedAt !== null && pressedAt > Date.parse(answer.answeredAt);
+  answer?.by === 'words' && answer.whose !== 'agent' && pressedAt !== null && pressedAt > Date.parse(answer.answeredAt);
 
 export function extractDecisionProgress(
   card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>,
@@ -157,7 +160,7 @@ export function withTheirDays(card: Pick<InboxCard, 'askMessageId' | 'items' | '
   if (!isMoved && !Object.keys(read).length) return card.items;
   const { moved } = isMoved ? extractDecisionProgress(card) : {};
   return card.items.map((item, index) => {
-    const planned = read[index]?.itemHash === hashDecisionItem(item) ? read[index] : null;
+    const planned = read[index]?.itemHash === hashDecisionItem(item) && !read[index].takenBack ? read[index] : null;
     if (!moved?.[index]) {
       if (!planned) return item;
       const { itemHash: _, deadlinePkt, deadlineAt, ...needed } = planned;

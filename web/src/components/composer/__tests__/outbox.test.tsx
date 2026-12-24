@@ -2,14 +2,16 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useDecisionDraft, type DecisionDraftState } from '@/components/decision/useDecisionDraft';
+import { cardAtWork, dueCard, ownAsk } from '@/components/request/__tests__/request-builders';
 import { api } from '@/lib/api';
+import { askedOn } from '@/lib/card-request';
 import { cardToast } from '@/lib/cardToast';
 import { hasUnsentComposerInput, sha256Hex } from '@/lib/draft-store';
 import { askOf, change, outgoing, send, take, TURN_MS, type Outgoing } from '@/lib/outgoing';
 import { startSending } from '@/lib/sending';
 import type { InboxCard } from '@/lib/types';
 import { LOOK_MS, useCardReply, type CardReplyState } from '../useCardReply';
-import { badgesOf, useAnswersOnTheirWay, useOutbox, withAnswersOnTheirWay, type CardOutboxBadge } from '../useOutbox';
+import { badgesOf, useAnswersOnTheirWay, useOutbox, withAnswersOnTheirWay, type CardOutboxBadge, type OnCard } from '../useOutbox';
 import { useSendAtOnce } from '../useSendAtOnce';
 import { card } from './card-harness';
 
@@ -33,15 +35,17 @@ let root: Root;
 /** The pane of a card, with everything it does with an answer. */
 let pane: { decision: DecisionDraftState; reply: CardReplyState; edit: (id: string) => void } & ReturnType<typeof useSendAtOnce>;
 
-function Pane({ shown, questions }: { shown: InboxCard; questions?: InboxCard }) {
+function Pane({ shown: card, on, questions }: { shown: InboxCard; on?: OnCard; questions?: InboxCard }) {
+  const shown = askedOn(card);
   const decision = useDecisionDraft(useAnswersOnTheirWay(questions ?? shown));
-  const { send, edit } = useOutbox(shown, decision);
-  const reply = useCardReply({ card: shown, shown: questions, decision, send, lanes: true });
+  const { send, edit } = useOutbox(shown, decision, on);
+  const reply = useCardReply({ card: shown, shown: questions, decision, send, lanes: true, problem: on && null });
   pane = { decision, reply, edit: (id) => edit(id, reply), ...useSendAtOnce(shown, reply, decision.selections) };
   return null;
 }
 /** `questions`: the card as its questions still show it. */
-const show = (shown: InboxCard, questions?: InboxCard) => act(async () => root.render(<Pane key={shown.id} shown={shown} questions={questions} />));
+const show = (shown: InboxCard, on?: OnCard, questions?: InboxCard) =>
+  act(async () => root.render(<Pane key={shown.id} shown={shown} on={on} questions={questions} />));
 const on = <Result,>(what: () => Result) => act(async () => what());
 const write = (note: string) => on(() => pane.reply.setNote(note));
 const press = () => on(() => pane.reply.submit());
@@ -196,7 +200,7 @@ describe('Send', () => {
     const read = here({ items: [{ ...items[0], reading: { ...reading, brings: [], answers: [...reading.answers] } }] });
     await show(here());
     // Somebody is at the questions, so these stay as they are, and an answer to them goes out.
-    await show(read, here());
+    await show(read, undefined, here());
     await write('Red');
     expect(await press()).toBe(true);
     now += 20 * LOOK_MS;
@@ -224,6 +228,44 @@ describe('Send', () => {
     await show(one());
     await write('Red');
     expect([await press(), outgoing().length]).toEqual([true, 1]);
+  });
+});
+
+describe('Words on a card for an agent', () => {
+  const start = { environmentId: 'studio', projectId: 'p-far', plan: { provider: 'claude', model: 'haiku' } };
+
+  it('take the place and the tasks of the press along, and wait in one row whatever becomes of the tasks', async () => {
+    let now = 10_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const [before, after] = [dueCard(), dueCard({ body: 'NOR-2 is due', metadata: { trackerItemIds: ['linear:2'] } })];
+    await show(before, { card: before, start, machine: 'Studio', tasks: ['linear:1', 'linear:2'] });
+    await write('Close the first one.');
+    await press();
+    await show(after, { card: after, start, machine: 'Studio', tasks: ['linear:2'] });
+    await write('And the other one.');
+    now += LOOK_MS;
+    await press();
+    expect(pane.reply.askChangedLine).toBeNull();
+    const [first, second] = outgoing();
+    expect(first).toMatchObject({ cardId: 'card-due', title: '2 tracker items due', machine: 'Studio', text: 'Close the first one.',
+      request: { to: 'reply', options: { start, tasks: ['linear:1', 'linear:2'], expectedAskMessageId: null } } });
+    expect(second).toMatchObject({ request: { options: { start, tasks: ['linear:2'] } } });
+    expect(second.ask).toBe(first.ask);
+    expect(first).not.toHaveProperty('askCardId');
+  });
+
+  it('answer what the agent asked at the press, also when it asks something else since', async () => {
+    const asks = (id: string, body: string) => cardAtWork({ state: 'asks', ask: ownAsk({ id, askMessageId: id, body, items: [] }) }, { askMessageId: id });
+    const [first, next] = [asks('card-ask', 'Which one is the first?'), asks('card-next', 'And the others?')];
+    await show(first, { card: first });
+    await write('The one of Monday.');
+    await press();
+    await show(next, { card: next });
+    expect(outgoing()).toMatchObject([{ cardId: 'card-due', askCardId: 'card-ask', title: '2 tracker items due', machine: null, ask: askOf(askedOn(first)),
+      request: { options: { expectedAskMessageId: 'card-ask' } } }]);
+    // Brought back, they are marked as words for the earlier question.
+    await edit(outgoing()[0]);
+    expect(box()).toEqual({ note: 'The one of Monday.', choices: [], askChanged: 'text' });
   });
 });
 

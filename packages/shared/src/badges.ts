@@ -1,6 +1,6 @@
 import { countCommsPeople, groupCommsPeople } from './comms-people.js';
 import { inGroup } from './groups.js';
-import { getActionableHealthSummary, type BadgeTone } from './sorting.js';
+import { getActionableHealthSummary, priorityOf, type BadgeTone } from './sorting.js';
 import type { DashboardSnapshot } from './types.js';
 import { whenCardNeeded } from './when-needed.js';
 
@@ -47,7 +47,7 @@ export function computeRailBadges(
   const dueNow = openCards
     .map((card) => ({ card, when: whenCardNeeded(card, nowMs, timeZone) }))
     .filter(({ when }) => when.countsToday);
-  const hasUrgent = dueNow.some(({ card }) => card.priority === 'urgent');
+  const hasUrgent = dueNow.some(({ card }) => priorityOf(card) === 'urgent');
   const hasDueSoon = dueNow.some(({ when }) => when.bucket === 'overdue' || when.item !== null);
   const inboxTone: BadgeTone = hasUrgent ? 'crimson' : hasDueSoon ? 'amber' : 'cobalt';
 

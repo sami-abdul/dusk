@@ -189,6 +189,7 @@ describe('The conversation of a thread on another machine', () => {
     Object.assign(runs[3], { status: 'running', startedAt: at(7.2) });
     says('look', 'I look at the footer.', 7.3, 4);
     await shows(['sent', 'queued'], { footer: at(7.2) });
+    expect((await readBack(d, '@studio/launch')).messages.find(({ id }) => id === 'footer')).toMatchObject({ createdAt: at(7.2), writtenAt: at(4.55) });
   });
 
   it('shows a message that was sent into a run that worked, also when it had waited first or began the run anew', async () => {

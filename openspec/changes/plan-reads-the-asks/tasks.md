@@ -14,7 +14,7 @@
 - [x] 3.3 What an item points at is cut out of the thread, or named as missing
 - [x] 3.4 An answer counts as soon as Claude Code took it, not when the program is gone
 - [x] 3.5 A thing to do has the button "Done", which sends the word that the agent wants to hear, two matters in one sentence come apart, and what lost a piece is not shown
-- [x] 3.6 The second press goes by what the plan says that an answer sets off
+- [x] 3.6 The plan can ask for a second press and takes none away that the rules ask for, and a merge that goes live asks for it
 - [x] 3.7 What is finished, and how to look at it
 - [x] 3.8 When the person is needed for an item, and when next, counted by code from the day of the words
 - [x] 3.9 No text to send, name, link, day or settling word from somebody else's words, and only the person settles what acts by itself, has a time or goes outside
@@ -26,6 +26,7 @@
 - [x] 4.3 A new card alerts once it was read, or after twenty seconds
 - [x] 4.4 A card closes once nothing on it waits, with the words that settled it, and what the person opens again stays open
 - [x] 4.5 What is settled is folded while something else waits, and each other item gets the day on which the person is needed
+- [x] 4.6 What gives an access, what was put off and what the agent itself calls for stays until the person's words settle it, and nothing closes while the agent writes
 
 ## 5. The items that were read, on the card
 

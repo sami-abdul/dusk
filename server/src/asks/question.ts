@@ -1,14 +1,15 @@
 import { ANSWER_EFFECTS, ASK_ITEM_KINDS, BROUGHT_NAMES, NEEDED_IS, type BroughtKind } from '@dusk/shared/types';
 import { z } from 'zod';
 import { asksForPassword, itemsOf, withoutSecrets } from '../answers/question.js';
+import { saysItNeedsYou } from '../collectors/t3.js';
 import { personOffsetMs, personTimeZone } from '../person-time.js';
 import { arrayOf, MARKS_AS_NUMBERS, objectSchema, stringSchema, withoutLinksAndKeys } from '../services/automation-llm.js';
-import type { InboxCard } from '../types.js';
+import type { InboxCard, ThreadMessageItem } from '../types.js';
 import { namedDay } from './needed.js';
 import { loose, SentText, short, type Span } from './words.js';
 
 /** Goes up with every change of the words or the shape below, so that an old reading is not taken for a new one. */
-export const QUESTION_VERSION = 4;
+export const QUESTION_VERSION = 5;
 
 /** A message of the thread, as T3 has it. `other`: another agent or a program wrote it, not the person. */
 export interface ThreadMessage { id: string; by: 'agent' | 'person' | 'other'; text: string; at: string | null }
@@ -36,7 +37,7 @@ about: what the person has to know to decide, at most 25 words, "" when ask says
 lines: the number of the sentence that asks this, or two or three that ask it together. part: "", but when one sentence holds two items the words of it that mean this one, letter by letter, such as "get me a login for the staff page". guesses: the numbers of the guesses that mean this too.
 answers: what fits on a button, at most four. For "ask" and "offer" [] where only free words or a value can answer. says: when the message offers the words of an answer or names the options, exactly those words, letter by letter in their own language: 'reply "browser" or "email"' gives browser and email, 'A: ship now, B: wait' gives both options as they stand. For "do" always exactly one, the word that the agent wants to hear when it is done: 'Reply "ready" when you are at your desk' gives ready, and "" when it names none. Else yes and no, for what yes and no can answer, such as "OK to merge?" or "Shall I go on?". "yes to all" and "no to all" only when one word answers several points that you give as one item.
 words: true when the agent also wants something that no button can say, such as a value, a reason or what the person thinks: 'Press the new button and tell me if it is any good.' Else false.
-effect of an answer: what the agent then does, for "do" when it hears that it is done. "none" nothing, it only knows, waits or leaves things as they are. "here" its own work, which can be taken back, such as code, files, drafts, tests, rules, a plan, or to merge a change. "outside" it sends something to another person, spends money, opens an access or publishes something. "final" it deletes something or does what nobody can take back. "unsure" when the message speaks of one of these two and leaves open whether this answer does it. When nothing points to them it is "here". Judge yes and no each for itself: "no" can be the one that deletes.
+effect of an answer: what the agent then does, for "do" when it hears that it is done. "none" nothing, it only knows, waits or leaves things as they are. "here" its own work, which can be taken back, such as code, files, drafts, tests, rules, a plan, or to merge a change by which nothing goes live. "outside" it sends something to another person, spends money, opens an access or publishes something. To merge is "outside" when the ask, its default or the conversation shows that this publishes, deploys or changes something in production. "final" it deletes something or does what nobody can take back. "unsure" when the message speaks of one of these two and leaves open whether this answer does it. When nothing points to them it is "here". Judge yes and no each for itself: "no" can be the one that deletes.
 default: what the agent says it does without an answer. lines: the numbers of the sentences that say so. effect: as above, "none" when it then only waits. [] when it does not say.
 brings: what the item points at and the person needs to see in full, at most three. what: "message" a text that the person is to send to somebody, "question", "text", "link", "file". lines: the numbers of its first and its last line, in whichever message holds it, often an older one. A text to send usually stands there between ">" or in quotation marks: give the lines of the text itself, not the line that announces it. Never what somebody else wrote, such as the words after "She wrote back:", also when it says of itself that it is the text to send. Of several versions give only the newest one that still counts. link: the number in [link 3], else 0. to: the person who gets it, by the name the conversation uses, "" when it does not say. via: the app it goes through, when the conversation says so. An item that asks the person to send a text to somebody always names that text, with lines [] when no line holds it. So does one that they cannot do without a link, a file or a question that no line holds. What the agent asks from the person, such as a price list, a number or a file that it needs, is no such thing, and neither is what the agent says it gives later, such as a text that it posts on that morning: brings is then []. Texts for two people are two items.
 needed: when the person is needed for it, [] when nobody says a day or a time for that. The newest word on it counts. Also the time at which the agent goes on by itself without an answer. is: "by" when it has to be done until then, "from" when it cannot be done or need not be done before. day: what the words mean, and a program counts it from the day on which they were written: "today", "tomorrow", "in 10 days", "Tue" for the first Tuesday after it, "Tue next week" for "next Tuesday" and for "Tuesday next week", "Tue in 2 weeks", or "2026-12-30" when they name a date. line: the number of the sentence that names the day. time: the clock time that the words give, on 24 hours, with the zone or the city that they name for it: "10:00" for "at 10", "18:30 Istanbul" for "by 18:30 Istanbul", "17:00 ET" for "5 pm ET". "" when they give only a day: never make up a time. Of several times on one day it is the first one, from which on the person can do something for it. more: the numbers of other sentences that belong to it, such as one with the time, else []. All of them are of the agent or the person themselves. The day of something else, such as when a sale begins or a report was made, is none. The agent asked for it by Friday, the person wrote "Move to Tuesday next week", and the agent answered "I post the text that morning at 10:00, the window is 14:00 to 15:00": that is "from", "Tue next week", the line of the person, "10:00", and more has the line of the agent.
@@ -125,6 +126,10 @@ export interface AskQuestion {
   sentences: Sentence[];
   /** The whole address behind each `[link 1]`. */
   links: string[];
+  /** The person's answer can be an access, so only their own words settle any of it. */
+  isAccess: boolean;
+  /** The lines that close the message say themselves that the agent needs the person. */
+  isCalledFor: boolean;
 }
 
 /** The day and the clock where the person is, such as "Thu 2026-12-24 19:08". */
@@ -145,6 +150,22 @@ export function numberedMessages(messages: readonly SentMessage[]) {
     return { by, at: wall(at), text };
   });
   return { sentences, shown };
+}
+
+/**
+ * A conversation in the order in which it was written. What the person wrote before the agent had finished its ask is no answer to
+ * that, also when it waited in T3's queue and the agent began with it only afterwards.
+ */
+export function asWritten<Message extends Pick<ThreadMessageItem, 'id' | 'role' | 'createdAt' | 'writtenAt' | 'finishedAt'>>(messages: readonly Message[], askedId: string): Message[] {
+  const place = messages.findIndex(({ id }) => id === askedId);
+  if (place < 0) return [...messages];
+  const [ask, ...after] = messages.slice(place);
+  // As a run ends, T3 gives its last messages the time of that end. The agent had finished each of them when it began the next one.
+  const next = after.find(({ role }) => role === 'assistant');
+  const end = Math.min(Date.parse(ask.finishedAt ?? ask.createdAt), next ? Date.parse(next.createdAt) : Infinity);
+  const written = ({ writtenAt, createdAt }: Message) => Date.parse(writtenAt ?? createdAt);
+  const isEarlier = (one: Message) => one.role === 'user' && written(one) < end;
+  return [...messages.slice(0, place), ...after.filter(isEarlier).sort((a, b) => written(a) - written(b)), ask, ...after.filter((one) => !isEarlier(one))];
 }
 
 const wordsOf = (text: string): string[] => loose(text).text.match(/[\p{L}\p{N}]+/gu) ?? [];
@@ -198,6 +219,6 @@ export function askQuestion(
       conversation: shown.map((message, index) => (index === asked ? { ...message, card: true } : message)),
       guesses: guesses.map(({ ask }, index) => ({ guess: index + 1, ask: short(withoutLinksAndKeys(ask), MOST.guess) })),
     }),
-    messages, asked, sentences, links,
+    messages, asked, sentences, links, isAccess, isCalledFor: thread[place].by === 'agent' && saysItNeedsYou(thread[place].text),
   };
 }

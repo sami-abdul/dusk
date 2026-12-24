@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { askTextHash } from '@dusk/shared';
 import { readCardDraft, subscribeDictatedDrafts, writeCardDraft } from '@/lib/draft-store';
 import type { DecisionChoice, DecisionSelection } from '@/lib/api';
+import { asksNothing } from '@/lib/card-request';
 import type { InboxCard } from '@/lib/types';
 import {
   applyReviewLatestToDraft,
@@ -36,11 +37,11 @@ import {
 } from './logic';
 
 /**
- * The words that an answer to a paired machine's card is for, as a hash. Null for every other card, and for a
- * closed one, whose text arrives cut short.
+ * The words that an answer to a paired machine's card is for, as a hash. Null for every other card, for one whose agent
+ * asks nothing now, and for a closed one, whose text arrives cut short.
  */
 export const wordsAsked = (card: InboxCard | null): string | null =>
-  card?.status === 'open' && card.metadata?.environment ? askTextHash(card) : null;
+  card?.status === 'open' && card.metadata?.environment && !asksNothing(card) ? askTextHash(card) : null;
 
 function readStored(card: InboxCard, question: string | null): DecisionDraft {
   const askMessageId = card.askMessageId ?? null;

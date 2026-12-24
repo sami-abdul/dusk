@@ -67,7 +67,8 @@ function newestLines({ messages, runs }: Projection): { said: ThreadMessageItem[
       added: message.delegatedCompletion !== undefined || message.workflowScript !== undefined,
       line: {
         // A message that waited for its turn stands where the agent began with it, as in T3.
-        id, runId, role, ...writer(id, message), text, createdAt: begun && begun > written ? begun : written,
+        id, runId, role, ...writer(id, message), text, ...(begun && begun > written ? { createdAt: begun, writtenAt: written } : { createdAt: written }),
+        ...(role === 'assistant' ? { finishedAt: message.updatedAt } : {}),
         ...(role === 'user' ? { deliveryState: run?.status === 'queued' ? 'queued' as const : 'sent' as const } : {}),
       } satisfies ThreadMessageItem,
     }];
@@ -91,7 +92,7 @@ function partLines({ entries }: ThreadPart): ThreadMessageItem[] {
     return [{
       id: messageId, runId, role: person ? 'user' as const : 'assistant' as const,
       ...(person ? writer(messageId, entry) : { createdBy: entry.createdBy ?? 'agent' }),
-      text: text.trim(), createdAt: at ?? updatedAt, ...(person ? { deliveryState: at ? 'sent' as const : 'queued' as const } : {}),
+      text: text.trim(), createdAt: at ?? updatedAt, ...(person ? {} : { finishedAt: completedAt ?? updatedAt }), ...(person ? { deliveryState: at ? 'sent' as const : 'queued' as const } : {}),
     }];
   });
 }

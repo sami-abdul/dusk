@@ -33,4 +33,6 @@ export interface PageAlertVerdict {
   due: string[];
   /** `play`: this page rings. `missed`: a sound was due, and no page of this browser could play it. */
   sound: 'play' | 'missed' | null;
+  /** A notification of each of them goes to this browser, unless the person works in a page of it. */
+  notified: boolean;
 }

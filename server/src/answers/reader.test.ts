@@ -735,6 +735,28 @@ it('keeps an ask put off that a button gave a day, and finds the day in the word
   expect([isPutOff(), pressed.answers.look(card, [words]).answered?.moved]).toEqual([true, undefined]);
 });
 
+it('has words read anew in which an earlier question to the plan found nothing, and keeps what it settled', async () => {
+  const { answers, asked, says, file, folded, store } = reader();
+  const card = file('ask-1');
+  const words = [wrote('Accept A, B and C.'), wrote('Not now for the rest, I will come back to it.')];
+  answers.look(card, words);
+  says({ 1: 'Accept A, B and C.' });
+  await soon(() => expect(asked).toHaveLength(2));
+  says({});
+  await soon(() => expect(answers.hasRead(card, words[1].messageId)).toBe(true));
+  store.db.exec('UPDATE answer_readings SET question = 1');
+  answers.close();
+
+  const reads = plan();
+  const later = new AnswerReader({ store, canRead: () => true, read: reads.readAnswer, isBusy: () => false, asksBack: isQuestion, answered: () => {}, changed: () => {} });
+  open.push(later);
+  later.look(card, words);
+  expect(reads.asked.map(({ question }) => question.words)).toEqual([words[1].text]);
+  reads.says({}, { moved: { 2: { words: 'Not now for the rest', day: '' } } });
+  await soon(() => expect([later.isPutOff(card, itemsOf(card)[1].mark), later.isPutOff(card, itemsOf(card)[0].mark)]).toEqual([true, false]));
+  expect(folded(card)).toEqual(['Accept A, B and C.']);
+});
+
 it('keeps an ask put off when this stops while a plan reads the words of its card, and has them read once more', async () => {
   const { answers, asked, file, store, now } = reader();
   const card = file('ask-1');

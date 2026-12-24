@@ -8,6 +8,7 @@ import {
 } from '@/components/decision/logic';
 import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
 import { api, type DecisionSelection } from '@/lib/api';
+import { asksNothing } from '@/lib/card-request';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { useWordsToCome } from '@/lib/dictation';
 import {
@@ -38,15 +39,15 @@ export const MAX_REPLY_CHARS = 8_000;
 export const LOOK_MS = 1_500;
 const ACCEPTED_EXTENSIONS = /\.(png|jpe?g|webp|gif|pdf|csv|tsv|txt|md|html)$/i;
 
-/**
- * True when a card has no linked T3 thread and cannot dispatch replies to an agent.
- */
-export function hasUnavailableReplyDestination(
-  card: Pick<InboxCard, 'kind' | 'threadId'>,
-  _text?: string
-): boolean {
-  return !card.threadId;
+/** Why nothing that is typed can go out now, and what to do about it. */
+export interface SendProblem {
+  title: string;
+  description: string;
 }
+
+const NO_THREAD: SendProblem = {
+  title: 'No T3 thread is linked to this card', description: 'No agent waits for an answer here. What you typed is kept.',
+};
 
 export { fileKey, type UploadState } from '@/lib/draft-store';
 
@@ -91,6 +92,10 @@ interface UseCardReplyArgs {
   siblingAskSummaries?: readonly string[];
   /** The agents know lanes. Where they do not, a lane kept from before stays behind. */
   lanes?: boolean;
+  /** What keeps words from going out, on a card that no thread waits behind. */
+  problem?: SendProblem | null;
+  /** Whether the place or the plan of the agent that the words start changed by itself just now. */
+  startIsNews?: () => boolean;
 }
 
 /**
@@ -106,6 +111,8 @@ export function useCardReply({
   includeAskContext = false,
   siblingAskSummaries = [],
   lanes = false,
+  problem = card.threadId ? null : NO_THREAD,
+  startIsNews,
 }: UseCardReplyArgs) {
   const askId = card.askMessageId ?? null;
   const ask = useMemo(() => askOf(card), [card]);
@@ -323,16 +330,18 @@ export function useCardReply({
   const submit = (only?: DecisionSelection[]): boolean => {
     if (!open) return false;
     if (performance.now() - onScreen.current.since < LOOK_MS) {
-      cardToast.warning('The ask changed', { ...toastLink, description: 'Nothing was sent. Look at what it asks now.' });
+      const [title, look] = asksNothing(card) ? ['The card changed', 'what it shows now'] : ['The ask changed', 'what it asks now'];
+      cardToast.warning(title, { ...toastLink, description: `Nothing was sent. Look at ${look}.` });
       return false;
     }
     const selections = only ?? decision.selections;
     const text = note.trim();
-    if (selections.length === 0 && hasUnavailableReplyDestination(card, text)) {
-      cardToast.error('No T3 thread is linked to this card', {
-        ...toastLink,
-        description: 'No agent waits for an answer here. What you typed is kept.',
-      });
+    if (selections.length === 0 && problem) {
+      cardToast.error(problem.title, { ...toastLink, description: problem.description });
+      return false;
+    }
+    if (startIsNews?.()) {
+      cardToast.warning('The place or the plan changed', { ...toastLink, description: 'Nothing was sent. Look at where the agent starts now, and with which plan.' });
       return false;
     }
     if (decision.staleRows.length > 0) {

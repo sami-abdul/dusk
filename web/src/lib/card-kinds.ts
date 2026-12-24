@@ -1,4 +1,5 @@
 import { isHostAlert } from '@dusk/shared';
+import { takesRequest } from '@dusk/shared/card-requests';
 import { plainWords } from '@dusk/shared/markdown';
 import type { InboxCard } from '@/lib/types';
 import type { Tone } from '@/components/ToneBadge';
@@ -22,11 +23,13 @@ export interface CardFace {
   /** What the card is, in plain words. */
   kind: string;
   /**
-   * Whether an agent waits behind the card. Only an agent reads an answer or a note, and only an agent can use a tool,
-   * so without one the card has no questions to decide, no reply box and no tip to connect something.
+   * Whether an agent waits behind the card. Only an agent reads an answer, and only an agent can use a tool, so without
+   * one the card has no questions to decide and no tip to connect something.
    */
   agent: boolean;
-  /** Where the link of the card leads when that is not its thread in T3: "on GitHub", "in Linear". */
+  /** Whether the card has a box: its agent reads what is typed there, or one starts with it. */
+  box: boolean;
+  /** Where the link of the card leads while that is not a thread in T3: "on GitHub", "in Linear". */
   place: string | null;
 }
 
@@ -44,7 +47,8 @@ export function cardFace(
         : card.kind === 'pr_review' && !PULL_REQUEST.test(asked) ? KIND_WORDS.decision
           : service ?? KIND_WORDS[card.kind],
     agent: card.threadId !== null,
-    place: service && `${ON_IT.has(service) ? 'on' : 'in'} ${service}`,
+    box: card.threadId !== null || takesRequest(card),
+    place: service && card.threadId === null ? `${ON_IT.has(service) ? 'on' : 'in'} ${service}` : null,
   };
 }
 

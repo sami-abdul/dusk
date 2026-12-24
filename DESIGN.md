@@ -60,7 +60,7 @@ Use an installed component before writing a control by hand.
 
 - A card is three stacked rows that never overlap: a 48px header with the action group, the conversation, and the questions docked above the reply field.
 - The ask is always open, at full column width, with a soft urgency border. A card opens scrolled to its ask, with the message before it in view.
-- The reply field never takes focus by itself, and is always on screen where an agent waits behind the card. Without an agent nobody reads an answer, so such a card has no questions and no reply field. It has a button to the place it came from.
+- The reply field never takes focus by itself, and is always on screen where an agent reads what is typed, or where one starts with it. A card without an agent has no questions, and a button to the place it came from. Somebody's message, an alert and a sign-in without an agent have no reply field.
 - What a card is called and what it offers comes from `cardFace` in `web/src/lib/card-kinds.ts`, never from a condition in one part of the page.
 - Each question is a box that needs no other text: what is asked, what it is about, until when, what happens without an answer, what it points at word for word, and its own answers. One question on a phone or in a narrow column stands right under the message and has no head.
 - With one question in view a press on an answer sends it. With several a press chooses, and one Send takes them all along. What goes out stands on the card before it does, and nothing goes at one press while the reply box holds something. "Approve all defaults" is the only glass button here, and stands as glass only where it sends. The row then says "On its way" until T3 has the answer, and a button whose message stopped says so.

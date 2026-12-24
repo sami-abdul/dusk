@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { itemPrefix } from '@dusk/shared/decisions';
 import type { NeedsOperatorItem } from '@dusk/shared/types';
-import { askQuestion, type AskQuestion, type PlanAnswer, type ThreadMessage } from '../asks/question.js';
+import { askQuestion, asWritten, type AskQuestion, type PlanAnswer, type ThreadMessage } from '../asks/question.js';
 import { readAnswer, type ReadAsk } from '../asks/reading.js';
 import { SentText } from '../asks/words.js';
 import { setPersonTimeZone } from '../person-time.js';
@@ -323,6 +323,32 @@ describe('what the rules found in the message', () => {
     expect(gone((at) => ({ line: at('Yes, send')[0] }))).toMatchObject([{ settledBy: { quote: 'Yes, send it.' } }]);
   });
 
+  it.each([
+    'What is the password of the till?', 'What is the API key for the shop?', 'Give me the token of the test shop.', 'Can you sign in to the bank once more?', 'Which code did the bank send you, the 6-digit code?',
+    'Send me the credentials for the printer.', 'Wie sind die Zugangsdaten?', 'What is the code from the text message?', 'Type the code from your bank app.', 'Paste the Stripe key here.', 'What is the client secret?',
+    'Your phone shows a code, which one is it?',
+  ])('stays until the person settles it, when it is about an access: %s', (ask) => {
+    const thread = conversation(ask, 'I look at the page meanwhile, all is done.', ['person', 'It is in the drawer.']);
+    const gone = (says: (at: At) => Partial<Guess>) => read(thread, (at) => ({ guesses: [{ guess: 1, is: 'settled', line: 0, ...says(at) }] }), { rules: [rule(ask)], card: 0 }).gone;
+    expect([gone(() => ({ is: 'no ask' })), gone((at) => ({ line: at('I look at')[0] }))]).toEqual([[], []]);
+    expect(gone((at) => ({ line: at('It is in')[0] }))).toHaveLength(1);
+  });
+
+  it('goes by the agent\'s word when it only speaks of a sign-in page or of tokens', () => {
+    for (const ask of ['Shall I make the sign-in page green?', 'It took 5,000 tokens, shall I go on?', 'Which key visual do you like?', 'Shall I merge the code for the app?', 'Shall I give the page a new key colour?']) {
+      const thread = conversation(ask, 'All of it is done.');
+      expect(read(thread, (at) => ({ guesses: [{ guess: 1, is: 'settled', line: at('All of it')[0] }] }), { rules: [rule(ask)], card: 0 }).gone).toHaveLength(1);
+    }
+  });
+
+  it.each<[text: string, stays: boolean]>([
+    ['NEEDS YOU\nNeeds operator: Look at the start page.', true], ['**NEEDS YOU**\n**Needs operator:** Look at the start page.\nDefault: none', true],
+    ['NEEDS YOU\nNeeds operator:\n1. Look at the start page.\n2. Nothing else.', true], ['NEEDS YOU\n1. Look at the start page.', true],
+    ['Look at the start page.\n\nNEEDS YOU\nNeeds operator: nothing\nDefault: none', false], ['Look at the start page.\n\nDONE\nNeeds operator: nothing', false], ['Look at the start page.', false],
+  ])('stays when the agent itself says that it needs the person, whatever the plan calls it: %s', (text, stays) => {
+    expect(read(conversation(text), () => ({ guesses: [{ guess: 1, is: 'no ask', line: 0 }] }), { rules: [rule('Look at the start page.')] }).gone).toHaveLength(stays ? 0 : 1);
+  });
+
   it('keeps what the agent does by itself, where the plan names no default or a line that does not hold', () => {
     const thread = conversation('Delete the old copy?\nDefault: I delete it at 18:00.', 'It is 40 GB.');
     const rules = [rule('Delete the old copy?', { hasDefault: true, defaultAction: 'I delete it at 18:00.' })];
@@ -330,9 +356,9 @@ describe('what the rules found in the message', () => {
       expect(read(thread, (at) => [item(at('Delete the old'), { guesses: [1], default: without })], { rules, card: 0 }).items[0])
         .toMatchObject({ hasDefault: true, defaultAction: 'I delete it at 18:00.', reversible: false, reading: { default: { does: 'I delete it at 18:00.', effect: 'unsure', confirm: true } } });
     }
-    // The plan has read it, so its word on what it sets off counts.
-    expect(read(thread, (at) => [item(at('Delete the old'), { guesses: [1], default: [{ lines: at('Default'), effect: 'here' }] })], { rules, card: 0 }).items[0].reading!.default)
-      .toMatchObject({ effect: 'here', confirm: false });
+    // Where the plan has read it and calls it harmless, what the rules know of it still asks for a second press.
+    expect(read(thread, (at) => [item(at('Delete the old'), { guesses: [1], default: [{ lines: at('Default'), effect: 'here' }] })], { rules, card: 0 }).items[0])
+      .toMatchObject({ reversible: false, reading: { default: { effect: 'here', confirm: true } } });
   });
 
   it('keeps all that the agent does by itself, where the plan names a piece of it', () => {
@@ -342,7 +368,7 @@ describe('what the rules found in the message', () => {
       item(at('Tidy the folder?'), { default: [{ lines: lines(at), effect: 'here' }] }), ...more.map((one) => item(at('Tidy the folder?'), { default: [{ lines: one, effect: 'here' }] })),
     ], { rules }).items.map(({ reading }) => reading!.default);
     expect(does((at) => at('I tidy'))).toMatchObject([{ does: 'I tidy the folder. Then I delete the backups.', confirm: true }]);
-    expect(does((at) => at('I tidy', 'Then I delete'))).toMatchObject([{ does: 'I tidy the folder. Then I delete the backups.', confirm: false }]);
+    expect(does((at) => at('I tidy', 'Then I delete'))).toMatchObject([{ does: 'I tidy the folder. Then I delete the backups.', effect: 'here' }]);
     // Two items that each hold their own piece lose nothing.
     expect(does((at) => at('I tidy'), [3])).toMatchObject([{ does: 'I tidy the folder.' }, { does: 'Then I delete the backups.' }]);
   });
@@ -435,10 +461,35 @@ describe('what stands on a button', () => {
   });
 
   it.each([['none', false], ['here', false], ['outside', true], ['final', true], ['unsure', true]] as const)('asks once more by what the plan says that it sets off: %s', (effect, confirm) => {
-    // The word rules would ask once more for each of them, because the sentence speaks of a mail.
-    const { answers, default: agent } = readOne(conversation('Shall I mail Nora?\nDefault: I mail Nora.'),
+    // No word here tells the rules anything.
+    const { answers, default: agent } = readOne(conversation('Shall I take the second one?\nDefault: I take the second one.'),
       (at) => [item(at('Shall I'), { answers: [{ says: 'yes', effect }], default: [{ lines: at('Default'), effect }] })]);
     expect([answers[0].confirm, agent!.confirm]).toEqual([confirm, confirm]);
+  });
+
+  it.each<[asks: string, press: string, confirm: boolean]>([
+    ['Shall I delete the backups?', 'yes', true], ['Shall I delete the backups?', 'no', false], ['Shall I hold back the email to the customer?', 'no', true],
+    ['Shall I merge it?', 'yes', false], ['Shall I merge it to production?', 'yes', true],
+  ])('asks once more for what the rules know to go outside or to be final, though the plan calls it harmless: %s %s', (asks, says, confirm) => {
+    // The plan's own sentence can hide it.
+    expect(readOne(conversation(asks), (at) => [item(at(asks), { ask: 'Go on?', answers: [{ says, effect: 'none' }] })]).answers).toMatchObject([{ effect: 'none', confirm }]);
+  });
+});
+
+describe('the order in which a conversation goes to the plan', () => {
+  const at = (minute: number) => new Date(Date.UTC(2026, 11, 24, 14, 0, minute * 60)).toISOString();
+  const line = (id: string, role: 'user' | 'assistant', minute: number, more: { writtenAt?: string; finishedAt?: string } = {}) => ({ id, role, createdAt: at(minute), ...more });
+  const names = (...lines: ReturnType<typeof line>[]) => asWritten(lines, 'ask').map(({ id }) => id);
+
+  it('has what the person wrote before the ask was finished in front of it, also when the agent began with it later', () => {
+    expect(names(line('task', 'user', 0), line('ask', 'assistant', 5, { finishedAt: at(6) }), line('typed', 'user', 5.5), line('waited', 'user', 6.5, { writtenAt: at(3) }),
+      line('answer', 'user', 8), line('goes on', 'assistant', 9))).toEqual(['task', 'waited', 'typed', 'ask', 'answer', 'goes on']);
+  });
+
+  it('takes the end of a run for the end of its last message only', () => {
+    // T3 dates the ask by when the run ended, and the agent had begun its next message long before.
+    expect(names(line('ask', 'assistant', 5, { finishedAt: at(20) }), line('next', 'assistant', 7, { finishedAt: at(20) }), line('answer', 'user', 8))).toEqual(['ask', 'next', 'answer']);
+    expect(asWritten([line('task', 'user', 0)], 'ask')).toHaveLength(1);
   });
 });
 
@@ -452,7 +503,7 @@ describe('when the person is needed', () => {
     const both = needed(thread, (at) => when(at('Move to', 'I post'), 'Tue next week', '10:00', 'from'));
     expect(both).toMatchObject({
       needed: {
-        day: '2026-12-29', at: '2026-12-29T05:00:00.000Z', is: 'from', messageId: 'message-2', saidBy: 'person',
+        day: '2026-12-29', at: '2026-12-29T05:00:00.000Z', is: 'from', messageId: 'message-1', saidBy: 'person',
         quote: 'Move to Tuesday next week ... I post the text that morning at 10:00, the window is 14:00 to 15:00.',
       },
       // Until then nothing is due.
@@ -497,7 +548,22 @@ describe('when the person is needed', () => {
     ['Tue next week', 'from', '2026-12-29'], ['Fri next week', 'by', '2027-01-01'], ['Sun next week', 'by', '2027-01-03'], ['Tue in 2 weeks', 'by', '2027-01-05'],
     ['2027-02-15', 'by', '2027-02-15'], ['Mon 2027-02-15', 'by', '2027-02-15'],
   ])('is counted by code from the day of the words: %s, %s', (day, is, date) => {
-    expect(needed(conversation(`${asked} I need it then.`), (at) => when(at('I need it'), day, '', is)).needed).toMatchObject({ day: date, at: null, is });
+    expect(needed(conversation(`${asked} I need it ${day}.`), (at) => when(at('I need it'), day, '', is)).needed).toMatchObject({ day: date, at: null, is });
+  });
+
+  it.each<[words: string, day: string, isNamed: boolean]>([
+    ['I need it for the fair.', 'Tue next week', false], ['Friday is done.', 'Tue next week', false], ['The 2 pages are ready.', '2026-12-29', false], ['It took 5 minutes.', 'in 5 days', false],
+    ['I need it by the 29th.', '2026-12-29', true], ['I need it in five days.', 'in 5 days', true], ['I need it at the end of the month.', '2026-12-31', true], ['Bis Dienstagabend, bitte.', 'Tue', true],
+  ])('is only a day that the words name: %s, %s', (words, day, isNamed) => {
+    expect(needed(conversation(`${asked} ${words}`), (at) => when(at(words), day)).needed !== undefined).toBe(isNamed);
+  });
+
+  it('is the word of whoever names it, also when the other one speaks of it too', () => {
+    const thread = conversation(asked, ['person', 'Fine, the posters are here.'], 'I need them by Tuesday.');
+    expect(needed(thread, (at) => when([...at('I need them'), ...at('Fine, the')], 'Tue')).needed).toMatchObject({ day: '2026-12-29', saidBy: 'agent', messageId: 'message-2' });
+    // An "ok" of the person names no day of its own, and theirs could move the ask to a later one.
+    const agreed = conversation(asked, 'I need them by Tuesday.', ['person', 'Ok, thanks.']);
+    expect(needed(agreed, (at) => when([...at('Ok, thanks'), ...at('I need them')], 'Tue')).needed).toBeUndefined();
   });
 
   it('is counted from the message that names the day, not from the present moment', () => {

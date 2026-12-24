@@ -1,6 +1,7 @@
 import type { Needed, NeedsOperatorItem } from '@dusk/shared/types';
 import { extractDeadlineLabel, parseDeadlineToIso } from '../collectors/deadlines.js';
 import { endOfPersonDay, momentOf, personClock, personToday } from '../person-time.js';
+import { namesDay } from './day-words.js';
 import { loose } from './words.js';
 
 /**
@@ -82,7 +83,7 @@ function momentIn(day: string, time: string, quote: string, writtenAt?: string):
 }
 
 /** Null when there is no such day, when it lies before the words, or more than a year after them. */
-export function neededBy({ is, day: given, time }: GivenNeed, { at: writtenAt, ...words }: NeedWords): Needed | null {
+export function neededBy({ is, day: given, time }: GivenNeed, { at: writtenAt, ...words }: NeedWords, naming = words.quote): Needed | null {
   const written = Date.parse(writtenAt ?? '');
   const day = dateOf(given, is, written);
   if (!day) return null;
@@ -95,6 +96,10 @@ export function neededBy({ is, day: given, time }: GivenNeed, { at: writtenAt, .
   // "By 18:00", written in the evening, is tomorrow, unless the words say "today".
   const isNextDay = /^today$/i.test(near ?? '') && !/\b(?:today|tonight|heute)\b/i.test(words.quote);
   const at = momentOn(near ?? day) ?? (isNextDay ? momentOn('tomorrow') : null);
+  // A plan can give a day to words that name none. A time alone is the next one on the clock, and what is due today stands there anyway.
+  const isSoon = at !== null && Date.parse(at) - written < DAY_MS && momentIn(near ?? day, time, naming, writtenAt ?? undefined) !== null;
+  const isNamed = /^today$/i.test(near ?? '') || isSoon || namesDay(naming, day);
+  if (!isNamed) return null;
   const need = { is, day: at ? dayAt(Date.parse(at)) : day, at, ...words };
   if (Number.isFinite(written) && (need.day < dayAt(written) || Date.parse(need.day) > Date.parse(dayAt(written)) + 366 * DAY_MS)) return null;
   return need;

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { putOffWords, type ClosedByWords, type StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
+import { hashDecisionItem, putOffWords, type ClosedByWords, type StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { momentOn } from '../answers/question.js';
 import { endOfPersonDay, personToday } from '../person-time.js';
@@ -56,6 +56,16 @@ function about(inbox: Inbox, id: string) {
 }
 const soon = (check: () => void) => vi.waitFor(check, { timeout: 3000 });
 
+it('takes a day off an item also when only the reading of the ask found it in the words of the person', async () => {
+  const { inbox, id, now, days, undoMove } = await laptop();
+  const { askMessageId, items } = now();
+  const needed = { day: '2026-12-29', at: null, is: 'by', quote: 'Move it to Tuesday', messageId: 'moved', saidBy: 'person', itemHash: hashDecisionItem(items[0]), deadlinePkt: '29 Dec', deadlineAt: endOfPersonDay('2026-12-29') };
+  inbox.store.updateCardMetadata(id, { ...now().metadata, askRead: { askMessageId, at: at(3), by: 'Haiku 5.5', needsYou: true, needed: { 0: needed } } });
+  expect(days()).toEqual(['2026-12-29', null, null]);
+  expect(await undoMove(0)).toMatchObject({ status: 200, ok: true });
+  expect(now().items).toEqual(items);
+});
+
 describe('What a person writes folds what it settles, at once', () => {
   it('reads the words while they go out, folds the item they settle, and leaves the others open', async () => {
     const { t3, reads, reply, now, answered, shown } = await laptop();
@@ -69,6 +79,15 @@ describe('What a person writes folds what it settles, at once', () => {
     await soon(() => expect(answered()).toEqual([[1, 'words', 'accept on all']]));
     expect(now()).toMatchObject({ status: 'open' });
     expect(await shown()).not.toHaveProperty('reading');
+  });
+
+  it('takes no words of the agent for an earlier answer, so that the person can still say another one', async () => {
+    const { inbox, id, reads, reply, now } = await laptop();
+    const { askMessageId, items } = now();
+    const fold = { choice: 'override' as const, text: 'A, B and C are in.', answeredAt: at(3), itemHash: hashDecisionItem(items[0]), itemNumber: 1, by: 'words' as const, whose: 'agent' as const, said: 'later' };
+    inbox.store.updateCardMetadata(id, { ...now().metadata, answeredDecisions: { askMessageId, items: { 0: fold }, revisions: { 0: at(3) } } });
+    await reply('Who decided that? Leave B out.', { markDone: false });
+    expect(reads.asked[0].question.items).toMatchObject([{ number: 1, settledBy: null }, { number: 2, settledBy: null }, { number: 3, settledBy: null }]);
   });
 
   it('closes the card with the last item, and Undo takes back what those words settled', async () => {

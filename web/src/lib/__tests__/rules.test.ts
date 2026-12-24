@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { hideTarget, movedByRules, ruleReason, ruleSentence } from '@/lib/rules';
+import { hideTarget, isOneOf, movedByRules, ruleReason, ruleSentence } from '@/lib/rules';
 import type { DashboardSnapshot, InboxCard, PreferenceRule } from '@/lib/types';
 
 const rule = (change: Partial<PreferenceRule>): PreferenceRule => ({
@@ -42,6 +42,14 @@ it('goes under the group that shows the card, for one of due tasks under the fir
   const due = { kind: 'tracker_triage', threadId: null, sender: 'Linear', workspace: 'work' } as InboxCard;
   const groups = ['northwind', null, undefined].map((groupId) => hideTarget({ ...due, groupId, taskGroups: { a: null, b: 'studio', c: 'home' } })?.groupId);
   expect(groups).toEqual(['northwind', 'studio', 'work']);
+});
+
+it('goes by who a card of due tasks is from, also while an agent works on it in a thread', () => {
+  const request = { words: 'Close the first' } as InboxCard['request'];
+  const [atWork, inThread] = [{ request }, {}].map((more) => ({ kind: 'tracker_triage', threadId: 'thread-1', threadTitle: 'Close them', sender: 'Linear', workspace: 'work', ...more }) as InboxCard);
+  expect([atWork, inThread].map((card) => hideTarget(card)?.matchValue)).toEqual(['Linear', 'thread-1']);
+  // A rule for the thread of that agent hides other cards and not this one.
+  expect([atWork, inThread].map((card) => isOneOf(card, hideTarget(inThread)!))).toEqual([false, true]);
 });
 
 it('repeats what a person wrote about a rule, and nothing that Dusk wrote itself', () => {
