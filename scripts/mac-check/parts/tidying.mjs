@@ -97,12 +97,12 @@ export default async function run(report, { repo, out, home, temp }) {
     return `${settings.provider}, ${settings.model}, effort ${settings.effort}\n${step.words}`;
   }, { needs: [runs, listed] });
 
-  /** Presses "Run all now" in Settings and waits until every task has done its work. Returns what each did. */
+  /** Presses the button in Settings that starts all of them, and waits until every task has done its work. Returns what each did. */
   const tidy = async (name) => {
     const from = new Date().toISOString();
     const wanted = (await api('/api/automation/settings')).settings.tasks.filter((one) => one.enabled).map((one) => one.label);
     await page.goto(`${BASE}/?view=settings`, { waitUntil: 'domcontentloaded' });
-    await page.getByRole('button', { name: 'Run all now' }).click({ timeout: 20_000 });
+    await page.locator('[data-run-all-automation]').click({ timeout: 20_000 });
     let done = [];
     for (let i = 0; i < 240 && done.length < wanted.length; i++) {
       await sleep(1000);

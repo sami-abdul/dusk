@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { CODE } from './product.mjs';
+import { again, CODE } from './product.mjs';
 import { run } from './shell.mjs';
 import { Stop } from './talk.mjs';
 import { fill, writeWhole } from './versions.mjs';
@@ -45,7 +45,7 @@ function read(file) {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (err) {
-    throw new Stop(`${file} cannot be read: ${err.message}. Fix it, then run this again.`);
+    throw new Stop(`${file} cannot be read: ${err.message}. Fix it, then run this again:${again()}`);
   }
 }
 
