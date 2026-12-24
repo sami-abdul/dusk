@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AutomationSettingsView } from '@/components/AutomationSettingsView';
 import { FluidProvider } from '@/lib/fluid-provider';
-import { sectionFromLocation, viewFromLocation, withoutParams } from '@/lib/location-links';
+import { addressOf, commsFromLocation, sectionFromLocation, viewFromLocation, withoutParams, type CommsPlace, type ViewId } from '@/lib/location-links';
 import type { DashboardSnapshot } from '@/lib/types';
 
 afterEach(() => {
@@ -15,6 +15,24 @@ describe('links in the address', () => {
     expect(viewFromLocation('?view=admin')).toBe('inbox');
     expect(sectionFromLocation('?view=settings&tab=connections')).toBe('connections');
     expect(sectionFromLocation('?tab=secrets')).toBeNull();
+  });
+
+  it('gives the address of what is on the screen', () => {
+    const inComms: CommsPlace = { tab: 'drafts', itemId: 'mail:a&b' };
+    const place = (view: ViewId, comms = inComms) => {
+      const { search } = new URL(addressOf('', view, 'connectors', comms), 'https://host.test');
+      return [viewFromLocation(search), sectionFromLocation(search), commsFromLocation(search)];
+    };
+    expect(addressOf('', 'inbox', 'connectors', inComms)).toBe('/');
+    expect(place('settings')).toEqual(['settings', 'connectors', { itemId: null }]);
+    expect(place('comms')).toEqual(['comms', null, inComms]);
+    // The list is in front of it.
+    expect(place('comms', { tab: 'all', itemId: null })).toEqual(['comms', null, { tab: 'all', itemId: null }]);
+  });
+
+  it('leaves the rest of the address as it is', () => {
+    expect(addressOf('?theme=dark&view=comms&tab=all&comms=c1', 'inbox', 'general', { itemId: null })).toBe('/?theme=dark');
+    expect(addressOf('?theme=dark', 'health', 'general', { itemId: null })).toBe('/?theme=dark&view=health');
   });
 
   it('takes only the named parameters out of the address', () => {

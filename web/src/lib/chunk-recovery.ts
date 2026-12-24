@@ -1,4 +1,4 @@
-import { lazy, type ComponentType, type LazyExoticComponent } from 'react';
+import { lazy, useEffect, type ComponentType, type LazyExoticComponent } from 'react';
 import { untilDuskAnswers } from './away';
 import { hasUnsentComposerInput } from './draft-store';
 
@@ -126,6 +126,11 @@ export function registerUnsentWorkGuard(guard: () => boolean): () => void {
   return () => {
     unsentWorkGuards.delete(guard);
   };
+}
+
+/** Keeps the page from loading itself anew while `waits` says that something here would end with it. */
+export function useUnsentWork(waits: boolean): void {
+  useEffect(() => (waits ? registerUnsentWorkGuard(() => true) : undefined), [waits]);
 }
 
 /** Subscribes to notifications when a chunk preload auto-reload was suppressed to protect unsent work. */
