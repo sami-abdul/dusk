@@ -459,6 +459,8 @@ export interface DashboardSnapshot {
   t3?: T3Health;
   /** Set while the plan picked for tidying cannot run. */
   tidyingFault?: TidyingFault;
+  /** When tidying last ran or was changed. A page with older settings of it reads them again. */
+  tidyingUpdatedAt?: string | null;
   subscriptions: SubscriptionStatus[];
   trackers: TrackerItem[];
   rules: PreferenceRule[];

@@ -339,7 +339,14 @@ export class AutomationService {
     this.saveSorting();
   }
 
+  /** When something of it last changed. Open pages compare it with what they have. */
+  get updatedAt(): string | null {
+    return this.state.updatedAt;
+  }
+
   private save() {
+    // Later than before in any case, so a page also sees two changes at once, and one after the clock was set back.
+    this.state.updatedAt = new Date(Math.max(Date.now(), Date.parse(this.state.updatedAt ?? '') + 1 || 0)).toISOString();
     // Read anew each time the settings are read, so neither is stored here.
     const { profile: _profile, sorting: _sorting, ...stored } = this.state;
     this.store.setMeta(SETTINGS_KEY, JSON.stringify(stored));
@@ -445,7 +452,6 @@ export class AutomationService {
       if (enabled && Object.hasOwn(enabled, task.id)) task.enabled = enabled[task.id];
     }
     this.changes += 1;
-    this.state.updatedAt = new Date().toISOString();
     if (plan) this.savePicks();
     else this.save();
     const { settings } = this;
@@ -498,7 +504,6 @@ export class AutomationService {
   private note(text: string | null) {
     if (this.state.providerNote === text) return;
     this.state.providerNote = text;
-    this.state.updatedAt = new Date().toISOString();
     this.save();
   }
 
@@ -706,6 +711,7 @@ export class AutomationService {
       task.lastSummary = task.lastError = task.lastDurationMs = null;
       try {
         this.save();
+        this.announce();
         const definition = tasks.find((entry) => entry.id === task.id)!;
         const result = await definition.run({
           store: this.store, config: this.config, settings, signal: controller.signal,
