@@ -11,6 +11,7 @@ import type { InboxCard, RuntimeConfig } from '../types.js';
 import { isPlaceholder, onOneRun, sameFailure, tellsOfFailure, time, LEFT_LIST, MAYBE_ASKED_SINCE, NOT_PENDING, OUT_OF_SIGHT, RECOVERED,
   REWORDED, type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
 import { closedByThread, linkedSource, type LinkedSource } from './linked-source.js';
+import { APPROVAL_ANSWERED, approvalOf, changedWords } from './approvals.js';
 import { questionOf, REQUEST_ENDS } from './questions.js';
 import { textHash, type Environment } from './types.js';
 
@@ -40,6 +41,11 @@ export function whyClosed(note: string | null, machine: string): string {
   switch (note) {
     case 'answered_in_t3': return 'This was already answered in T3.';
     case 'answered_in_dusk': return 'This was already answered.';
+    case 'allowed_in_t3': case 'allowed_for_session_in_t3': return 'This was already allowed in T3.';
+    case 'allowed_in_dusk': case 'allowed_for_session_in_dusk': return 'This was already allowed.';
+    case 'declined_in_t3': return 'This was already declined in T3.';
+    case 'declined_in_dusk': return 'This was already declined.';
+    case 'cancelled_in_t3': return 'This was cancelled in T3.';
     case LEFT_LIST: return 'This thread was archived, settled or deleted in T3.';
     case NOT_PENDING: return 'T3 no longer waits for this.';
     case REQUEST_ENDS.cancelled: return 'The agent was stopped before it got an answer.';
@@ -48,7 +54,7 @@ export function whyClosed(note: string | null, machine: string): string {
     case OUT_OF_SIGHT: return 'So much happened in this thread since that nothing shows whether somebody answered. Look in T3, and answer there.';
     case MAYBE_ASKED_SINCE:
       return 'So much happened in this thread since that the agent may wait for something else by now. Look in T3, or answer in your own words.';
-    case REWORDED: return 'The agent changed this question. Read it again, then answer.';
+    case REWORDED: return 'The agent changed what it asks. Read it again, then answer.';
     case MACHINE_REMOVED: return `${machine} was taken out of Connections.`;
     default: return 'The agent has moved on from this question.';
   }
@@ -208,9 +214,11 @@ export class LinkedCards {
       if (left > 0) return left;
     }
     const words = this.words(ask, threadId, card);
-    // T3 waits once more on a question that was answered. One that may stay open can go out without any answer to tell.
-    let askedAgain = ask.kind === 'request' && card?.status === 'done' &&
-      (Boolean(questionOf(card)?.told?.length) || card.resolutionNote === 'answered_in_dusk');
+    // T3 waits once more on what was answered. A question that may stay open can go out without any answer to tell. An
+    // approval that goes on to its next step has other words then, also when a person finished the card of the last one.
+    let askedAgain = ask.kind === 'request' && card?.status === 'done' && (Boolean(questionOf(card)?.told?.length) ||
+      card.resolutionNote === 'answered_in_dusk' || APPROVAL_ANSWERED.test(card.resolutionNote ?? '') ||
+      (linkedSource(card) !== null && changedWords(approvalOf(card), ask.content.approval)));
     if (!card) {
       card = this.store.getCardByFingerprint(words.fingerprint);
       // The clocks of two machines are never compared: what counts is when this inbox first saw the ask.
@@ -235,6 +243,7 @@ export class LinkedCards {
       metadata: { ...(card && !askedAgain && card.askMessageId === words.askMessageId ? otherFacts(card) : {}), ...words.metadata },
     }, { card, askedAgain });
     this.asks.filed(ask.id, filed.card.id);
+    if (card && askedAgain && ask.kind === 'request') this.store.forgetPushes(card.id);
     // The agent asked again, in the same words, what a person had opened again: this card shows the new ask alone.
     const before = card && linkedSource(card);
     if (before && before.askId !== ask.askId) this.asks.resolve(shownAsk(before), 'superseded_in_t3');
@@ -394,7 +403,8 @@ export class LinkedCards {
     if (ask.kind === 'request' && card?.metadata.t3RuntimeRequest) {
       return { ...card, threadTitle: content.threadTitle, workspace: classifyWorkspace(this.config, content.threadTitle),
         priority: card.basePriority, status: 'open',
-        metadata: { environment, closingState: 'NEEDS YOU', ...(content.question ? { t3Question: content.question } : {}) } };
+        metadata: { environment, closingState: 'NEEDS YOU', ...(content.question ? { t3Question: content.question } : {}),
+          ...(content.approval ? { t3Approval: content.approval } : {}) } };
     }
     const report = this.untiedReport(ask);
     // Words that turned out to be another run's report are not this run's, which only failed.
@@ -415,7 +425,7 @@ export class LinkedCards {
       }),
       metadata: { environment, closingState: said.state, ...draftLines(said), ...(content.runFailed ? { runFailed: true } : {}),
         // Without a value it also takes the words from before off the card, once T3 asks something that no card can show.
-        ...(ask.kind === 'request' ? { t3Question: content.question ?? undefined } : {}) },
+        ...(ask.kind === 'request' ? { t3Question: content.question ?? undefined, t3Approval: content.approval } : {}) },
     };
   }
 }
@@ -433,7 +443,7 @@ function shows(card: InboxCard, ask: StoredAsk): boolean {
 function unread(ask: StoredAsk, summary: string): ClosingAsk {
   const failed = ask.kind === 'failed';
   return {
-    state: failed ? 'FAILED' : 'NEEDS YOU', kind: failed ? 'failed_run' : 'decision', priority: failed ? 'urgent' : 'high',
+    state: failed ? 'FAILED' : 'NEEDS YOU', kind: failed ? 'failed_run' : ask.content.cardKind, priority: failed ? 'urgent' : 'high',
     summary, askText: summary, fingerprint: ask.id, items: [], drafts: [],
   };
 }

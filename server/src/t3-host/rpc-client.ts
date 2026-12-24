@@ -2,15 +2,14 @@ import { randomUUID } from 'node:crypto';
 import type { Socket } from 'node:net';
 import WebSocket from 'ws';
 import { z } from 'zod';
-import type { T3Answers } from '@dusk/shared/t3-asks';
 import type { Launch } from './new-thread.js';
 import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js';
 import { socketOptions } from './address.js';
 import { authorization, requestJson, socketUrl, type Target } from './transport.js';
 import {
-  AuthError, HostError, UnknownOutcome, dispatchPayload, message, newThreadSettings, notGiven, project, projection, provider, questionItem, run,
-  runtimeRequest, sequence, shellThread, threadId, threadPart, type AuthSession, type Dispatch, type NewThreadSettings, type ShellThread,
-  type StreamEvent,
+  AuthError, HostError, UnknownOutcome, approvalItem, dispatchPayload, message, newThreadSettings, notGiven, project, projection, provider,
+  questionItem, run, runtimeRequest, sequence, shellThread, threadId, threadPart, type AuthSession, type Dispatch, type NewThreadSettings,
+  type RequestAnswer, type ShellThread, type StreamEvent,
 } from './types.js';
 
 interface Options {
@@ -608,8 +607,10 @@ export class RpcClient {
       if (update) return { type: update.status === 'queued' ? 'queue.updated' : 'run.updated', threadId: id, run: update, sequence };
     }
     if (type === 'turn-item.updated') {
-      const item = questionItem.safeParse(payload).data;
-      if (item) return { type: 'question.updated', threadId: id, item };
+      const question = questionItem.safeParse(payload).data;
+      if (question) return { type: 'question.updated', threadId: id, item: question };
+      const approval = approvalItem.safeParse(payload).data;
+      if (approval) return { type: 'approval.updated', threadId: id, item: approval };
       const update = step.safeParse(payload).data;
       // Of the agent's steps only its messages show, and the text of one that it still writes comes as the message itself.
       if (update?.type === 'user_message' || (update?.type === 'assistant_message' && update.status !== 'running')) {
@@ -729,22 +730,24 @@ export class RpcClient {
   }
 
   /**
-   * What T3 has of a request just now: how it stands and, for a question, its words and what was answered once it was.
-   * `itemId` names the entry with the words. Without it only the request is read.
+   * What T3 has of its requests in a thread just now, and the entry with the words of one, as T3 keeps it. `itemId` names
+   * that entry. Without it only the requests are read.
    */
-  async question(id: string, itemId: string | null) {
+  async request(id: string, itemId: string | null) {
     const thread = threadId.parse(id);
     const [live, entry] = await Promise.all([
-      this.call('orchestration.getThreadProjection', { threadId: thread, fields: ['runtimeRequests', 'runs'], omitCheckpointFiles: true }, { waits: SLOW_WAITS }),
+      this.call('orchestration.getThreadProjection', {
+        threadId: thread, fields: ['runtimeRequests', 'runs', 'providerSessions'], omitCheckpointFiles: true,
+      }, { waits: SLOW_WAITS }),
       itemId && this.call('orchestration.getTurnItem', { threadId: thread, itemId }, { waits: SLOW_WAITS }),
     ]);
-    return { live: projection.parse(live), item: itemId ? questionItem.safeParse(z.object({ item: z.unknown() }).parse(entry).item).data ?? null : null };
+    return { live: projection.parse(live), entry: itemId ? z.object({ item: z.unknown() }).parse(entry).item : null };
   }
 
-  /** Answers a question that T3 waits on, as T3's own page does. An error without an answer from T3 is an `UnknownOutcome`. */
-  async respond(id: string, requestId: string, commandId: string, answers: T3Answers) {
+  /** Answers a request that T3 waits on, as T3's own page does. An error without an answer from T3 is an `UnknownOutcome`. */
+  async respond(id: string, requestId: string, commandId: string, answer: RequestAnswer) {
     if (!this.canReply) throw new HostError('This session cannot answer that thread.', 403);
-    await this.command({ type: 'runtime-request.respond', commandId, threadId: threadId.parse(id), requestId, answers }, 'answer');
+    await this.command({ type: 'runtime-request.respond', commandId, threadId: threadId.parse(id), requestId, ...answer }, 'answer');
   }
 
   /**

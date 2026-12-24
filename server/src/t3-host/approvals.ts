@@ -1,0 +1,100 @@
+import { sha256Hex } from '@dusk/shared/decisions';
+import {
+  APPROVAL_DECISIONS, isApprovalKind, type Approval, type ApprovalAnswer, type ApprovalChoice, type ApprovalDecision, type CardApproval,
+} from '@dusk/shared/t3-approvals';
+import { z } from 'zod';
+import { NOT_PENDING } from './asks.js';
+import { REQUEST_ENDS } from './questions.js';
+import type { TriedAnswer } from './tried-answers.js';
+import type { RuntimeRequest } from './types.js';
+
+/**
+ * The approvals that T3 waits on. T3 keeps what an agent wants in one entry of the thread, and in another record whether
+ * an answer is still awaited. What the agent wrote is read when a person looks, and is neither stored nor logged here.
+ */
+
+/** An approval as its card keeps it. `itemId` names the entry with the words, once T3 sent that. */
+export type KeptApproval = CardApproval & { itemId: string | null };
+
+const text = z.string().nullish();
+/** What T3's entry says of an approval. Every field that T3 has for it is here, so a card shows all of it or nothing. */
+const entry = z.object({
+  type: z.literal('approval_request'), requestId: z.string(), requestKind: z.string(), prompt: text, reason: text, appName: text,
+  fullAccessOverride: z.enum(['ask_rule', 'provider_check']).nullish(),
+  pushHooks: z.object({
+    branch: z.string(), files: z.array(z.string()), commands: z.array(z.object({ name: z.string(), command: z.string() })),
+  }).nullish(),
+  options: z.array(z.object({ decision: z.string(), label: z.string(), warning: text, scope: text })).nullish(),
+});
+/** More than this nobody reads to its end before they allow it. */
+const MOST_LETTERS = 60_000;
+/** T3 cuts what some of the agent's tools are about to do at 400 letters, and says nothing of it. */
+const MAYBE_CUT = /^[^\s:]+: [^]{399,400}$/;
+/** What a choice is called where that says no more than the button here. */
+const PLAIN: Record<ApprovalDecision, RegExp> = {
+  accept: /^(?:allow once|approve|allow|yes|accept|run once)$/i,
+  acceptForSession: /^(?:always allow|allow for) this (?:session|thread)$/i,
+  decline: /^(?:decline|deny|no|reject|cancel)$/i,
+};
+
+/** What T3 offers of the answers that can be given here. Without a list T3's own page offers all of them. */
+function choicesOf(options: z.infer<typeof entry>['options']): ApprovalChoice[] {
+  return APPROVAL_DECISIONS.flatMap((decision) => {
+    const option = options ? options.find((one) => one.decision === decision) : { label: '', warning: null, scope: null };
+    // Some agents have leave that lasts for good under the same name.
+    if (!option || option.scope || (options && decision === 'acceptForSession' && !/\b(?:session|thread)\b/i.test(option.label))) return [];
+    const label = option.label.trim();
+    return [{ decision, label: !label || PLAIN[decision].test(label) ? null : label, warning: option.warning?.trim() || null }];
+  });
+}
+
+/**
+ * An approval for its card, or null when T3 does not have all of it or a card cannot show all of it. A person who saw only
+ * a part would allow the rest unread. `folder`: where the agent's session works.
+ */
+export function approvalNow(request: Pick<RuntimeRequest, 'id' | 'responseCapability'>, raw: unknown, folder: string | null): Approval | null {
+  const said = entry.safeParse(raw).data;
+  if (!said || said.requestId !== request.id || !isApprovalKind(said.requestKind) || !said.prompt?.trim() || MAYBE_CUT.test(said.prompt)) return null;
+  const { responseCapability: can } = request;
+  const choices = can?.type === 'live' ? choicesOf(said.options) : [];
+  const takesReason = can?.supportsFeedback === true && choices.some(({ decision }) => decision === 'decline');
+  const approval = {
+    requestId: request.id, kind: said.requestKind, words: said.prompt, reason: said.reason?.trim() ? said.reason : null,
+    app: said.appName?.trim() ? said.appName : null, hooks: said.pushHooks ?? null, despite: said.fullAccessOverride ?? null, folder, choices, takesReason,
+  };
+  const all = JSON.stringify(approval);
+  return all.length > MOST_LETTERS ? null : { ...approval, mark: sha256Hex(all) };
+}
+
+/** Names an answer, so that it can be told from another one without being kept. */
+export const approvalAnswerMark = ({ decision, feedback }: { decision?: string | null; feedback?: string | null }): string =>
+  sha256Hex(JSON.stringify([decision, feedback?.trim() || null]));
+
+/** What was said to an approval, by the word for it in the note of its card. */
+const SAID: Record<string, string> = {
+  accept: 'allowed', acceptAlways: 'allowed', acceptForSession: 'allowed_for_session', decline: 'declined', cancel: 'cancelled',
+};
+/**
+ * How an approval ended, by the note that its card closes with. `tried`: the answer that set out from here. `version`: the
+ * words that were asked last, as an earlier step of the same approval had others. Null where they are not known.
+ */
+export function howApprovalEnded({ status, decision, feedback }: Pick<RuntimeRequest, 'status' | 'decision' | 'feedback'>,
+  tried: Pick<TriedAnswer, 'mark' | 'answers'> | null, version: string | null): string {
+  if (status === 'expired' || status === 'cancelled') return REQUEST_ENDS[status];
+  if (!decision || !Object.hasOwn(SAID, decision)) return NOT_PENDING;
+  const isOurs = tried?.answers === approvalAnswerMark({ decision, feedback }) && (version === null || tried.mark === version);
+  return `${SAID[decision]}_in_${isOurs ? 'dusk' : 't3'}`;
+}
+
+/** The notes of a card whose approval somebody answered. */
+export const APPROVAL_ANSWERED = /^(?:allowed|allowed_for_session|declined|cancelled)_in_(?:dusk|t3)$/;
+
+/** Whether an approval has other words by now, as in its next step, as far as both are known. */
+export const changedWords = (before: Pick<KeptApproval, 'version'> | null | undefined, now: Pick<KeptApproval, 'version'> | null | undefined): boolean =>
+  Boolean(before?.version && now?.version && before.version !== now.version);
+
+/** The approval that a card shows, or null for any other card. */
+export function approvalOf(card: { metadata: Record<string, unknown> }): KeptApproval | null {
+  const approval = card.metadata.t3Approval as KeptApproval | null | undefined;
+  return approval && isApprovalKind(approval.kind) ? approval : null;
+}

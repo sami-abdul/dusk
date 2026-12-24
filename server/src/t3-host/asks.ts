@@ -4,6 +4,7 @@ import type { Store } from '../db.js';
 import { readableText } from '../long-texts.js';
 import type { NeedsOperatorItem } from '../types.js';
 import type { ToldAnswer } from '@dusk/shared/t3-asks';
+import type { KeptApproval } from './approvals.js';
 import type { KeptQuestion } from './questions.js';
 import type { Message } from './types.js';
 
@@ -20,7 +21,7 @@ export type AskKind = 'closing' | 'request' | 'failed';
 
 /** What the card shows. Stored with the ask, so the card survives the message leaving T3's window. */
 export interface AskContent {
-  cardKind: 'decision' | 'failed_run';
+  cardKind: 'decision' | 'failed_run' | 'auth_grant';
   title: string;
   threadTitle: string;
   summary: string;
@@ -51,6 +52,8 @@ export interface AskContent {
   runFailed?: boolean;
   /** For a question that T3 waits on: its words. Null while T3 has not sent them, or when a card cannot show all of them. */
   question?: KeptQuestion | null;
+  /** For an approval that T3 waits on: which one it is, and which words it has. */
+  approval?: KeptApproval;
 }
 
 /**

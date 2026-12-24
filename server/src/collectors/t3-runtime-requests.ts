@@ -1,11 +1,14 @@
 import { computeQuestionsHash, normalizeRuntimeQuestions, type RuntimeQuestion } from '@dusk/shared/decisions';
+import { approvalLine, approvalVersion, isApprovalKind, type Approval } from '@dusk/shared/t3-approvals';
 import { readQuestions } from '@dusk/shared/t3-asks';
 import { isValidThreadId } from '../actions/t3-dispatch.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
 import { withoutLongRuns } from '../long-texts.js';
+import { approvalNow, howApprovalEnded, type KeptApproval } from '../t3-host/approvals.js';
 import { NOT_PENDING } from '../t3-host/asks.js';
 import { headline, howItEnded, keep, questionOf, told, UNREAD_QUESTION, type KeptQuestion } from '../t3-host/questions.js';
+import { HostError } from '../t3-host/types.js';
 import type { InboxCard, NeedsOperatorItem, RuntimeConfig } from '../types.js';
 import { buildSqlExclusionClauses, cardDeadline, itemDeadline, listedThreadSql, runT3Sql, SETTLED_THREAD_SQL, withT3KeptReads } from './t3.js';
 import { eligibleThread, restoreThreadLinks, safeRequestUrl } from './t3-sign-in-links.js';
@@ -30,25 +33,26 @@ interface RuntimeRow {
   reason: string | null;
   url: string | null;
   placeholder: string | null;
-  prompt: string | null;
   request_kind: string | null;
   questions_json: string | null;
+  /** The whole entry of an approval. Only which words it has is taken from it. */
+  approval_json: string | null;
 }
 const REQUEST_COLUMNS = [
   'thread_id', 'run_id', 'thread_title', 'turn_item_id', 'request_id', 'type', 'status', 'created_at', 'label', 'reason', 'url',
-  'placeholder', 'prompt', 'request_kind', 'questions_json',
+  'placeholder', 'request_kind', 'questions_json', 'approval_json',
 ] as const satisfies readonly (keyof RuntimeRow)[];
 
 type RuntimeRequest = { turnItemId: string; status: RequestStatus } & (
   | { type: 'secret_request'; label: string; reason: string; url: string | null;
       deviceCode: string | null; placeholder: string | null }
   | { type: 'user_input_request'; requestId: string; questions: RuntimeQuestion[]; questionsHash: string }
-  | { type: 'approval_request'; requestId: string; prompt: string; reason: string; requestKind: string | null }
+  | { type: 'approval_request'; requestId: string; requestKind: string | null }
 );
 
 export type RuntimeCard = CardInput & {
   threadId: string;
-  metadata: { t3RuntimeRequest: RuntimeRequest; t3Question?: KeptQuestion };
+  metadata: { t3RuntimeRequest: RuntimeRequest; t3Question?: KeptQuestion; t3Approval?: KeptApproval };
 };
 
 export interface RuntimeCollection {
@@ -137,13 +141,15 @@ function redactSecretLabel(input: string, deviceCode?: string | null, url?: stri
 
 function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
   const { thread_id: threadId, thread_title: threadTitle, turn_item_id: turnItemId, type, status } = row;
-  const reason = text(row.reason, 12000);
+  const requestId = validItemId(row.request_id) ? row.request_id : turnItemId;
   let request: RuntimeRequest;
   let summary: string;
   let body: string;
   let items: NeedsOperatorItem[] = [];
   let question: KeptQuestion | null = null;
+  let approval: KeptApproval | null = null;
   if (type === 'secret_request') {
+    const reason = text(row.reason, 12000);
     const label = text(row.label, 300) || 'Sign-in requested';
     const url = safeRequestUrl(row.url);
     const deviceCode = extractDeviceCode(`${reason}\n${label}`);
@@ -152,7 +158,6 @@ function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
     body = [reason, url].filter(Boolean).join('\n\n') || label;
   } else if (type === 'user_input_request') {
     const questions = normalizeRuntimeQuestions(row.questions_json);
-    const requestId = validItemId(row.request_id) ? row.request_id : turnItemId;
     const questionsHash = computeQuestionsHash(questions);
     request = { turnItemId, requestId, type, questions, questionsHash, status };
     items = questions.map((one, index) => toItem(one, index, row.created_at));
@@ -160,31 +165,32 @@ function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
     summary = question ? headline(question.questions) : items[0]?.ask ?? UNREAD_QUESTION;
     body = items.map((item) => [item.ask, item.context].filter(Boolean).join('\n')).join('\n\n') || summary;
   } else {
-    const prompt = text(row.prompt, 8000);
+    // What the agent wrote stays in T3, and the card reads it there when a person looks.
     const requestKind = text(row.request_kind, 200) || null;
-    const requestId = validItemId(row.request_id) ? row.request_id : turnItemId;
-    request = { turnItemId, requestId, type, prompt, reason, requestKind, status };
-    summary = text(prompt || reason || requestKind, 300) || 'Approval requested';
-    body = [prompt, reason].filter(Boolean).join('\n\n') || summary;
+    request = { turnItemId, requestId, type, requestKind, status };
+    if (isApprovalKind(requestKind)) {
+      const said = parsed(row.approval_json);
+      approval = { requestId, itemId: turnItemId, kind: requestKind, version: said === null ? null : approvalVersion(requestId, record(said)) };
+    }
+    summary = body = approval ? approvalLine(approval.kind) : 'Waits for your approval in T3';
   }
 
   const decision = type === 'user_input_request';
-  const priority = decision ? 'high' : 'urgent';
+  const priority = type === 'secret_request' ? 'urgent' : 'high';
   return {
     fingerprint: `t3-request:${turnItemId}`,
     kind: decision ? 'decision' : 'auth_grant',
     workspace: classifyWorkspace(config, threadTitle),
-    priority, basePriority: priority, score: decision ? 85 : 116, status: 'open',
+    priority, basePriority: priority, score: { user_input_request: 85, approval_request: 91, secret_request: 116 }[type], status: 'open',
     title: `${threadTitle}: ${summary}`, summary, body,
     recommendedDefault: null,
-    ...cardDeadline(request.type === 'approval_request'
-      ? [itemDeadline(text(request.prompt || request.reason), null, row.created_at)] : items),
+    ...cardDeadline(items),
     askMessageId: null, reversibleDefault: false, items, threadId, threadTitle,
     threadLink: `t3-thread://v2/${config.t3EnvironmentId}/${threadId}`,
     sourceRef: `t3:${threadId}:request:${turnItemId}`, sender: threadTitle, channel: 'T3 Thread',
     buriedTurns: 0, askCreatedAt: row.created_at, snoozedUntil: null,
     resolvedAt: null, resolutionNote: null, appliedRuleIds: [],
-    metadata: { t3RuntimeRequest: request, ...(question ? { t3Question: question } : {}) },
+    metadata: { t3RuntimeRequest: request, ...(question ? { t3Question: question } : {}), ...(approval ? { t3Approval: approval } : {}) },
   };
 }
 
@@ -196,6 +202,8 @@ function readQuestion(json: string | null, requestId: string, turnItemId: string
     text(record(one).id).includes('[masked:') ? { ...record(one), id: `question-${index + 1}` } : one)) : raw);
   return questions && keep(requestId, turnItemId, questions);
 }
+
+const quoted = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
 function parsed(json: string | null): unknown {
   try {
@@ -246,9 +254,9 @@ export async function collectT3RuntimeRequests(config: RuntimeConfig): Promise<R
         json_extract(i.payload_json, '$.reason') AS reason,
         json_extract(i.payload_json, '$.url') AS url,
         json_extract(i.payload_json, '$.placeholder') AS placeholder,
-        json_extract(i.payload_json, '$.prompt') AS prompt,
         json_extract(i.payload_json, '$.requestKind') AS request_kind,
-        json_extract(i.payload_json, '$.questions') AS questions_json
+        json_extract(i.payload_json, '$.questions') AS questions_json,
+        CASE i.type WHEN 'approval_request' THEN i.payload_json END AS approval_json
       FROM orchestration_v2_projection_threads t
       CROSS JOIN orchestration_v2_projection_turn_items i ON i.thread_id = t.thread_id
       WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
@@ -316,8 +324,6 @@ export async function lookupT3RuntimeRequest(
   if (!isValidThreadId(threadId) || !isValidRuntimeRequestId(requestId)) {
     return { found: false, error: 'Invalid thread or request identifier' };
   }
-  const safeThread = threadId.replaceAll("'", "''");
-  const safeReq = requestId.replaceAll("'", "''");
   const result = await runT3Sql<{
     turn_item_id: string;
     request_id: string | null;
@@ -338,9 +344,9 @@ export async function lookupT3RuntimeRequest(
         (t.archived_at IS NOT NULL OR t.deleted_at IS NOT NULL) AS archived
       FROM orchestration_v2_projection_turn_items i
       JOIN orchestration_v2_projection_threads t ON t.thread_id = i.thread_id
-      WHERE i.thread_id = '${safeThread}'
+      WHERE i.thread_id = ${quoted(threadId)}
         AND i.type IN ${REQUEST_TYPES}
-        AND (json_extract(i.payload_json, '$.requestId') = '${safeReq}' OR i.turn_item_id = '${safeReq}')
+        AND (json_extract(i.payload_json, '$.requestId') = ${quoted(requestId)} OR i.turn_item_id = ${quoted(requestId)})
       LIMIT 1`
   );
   if (result.error) {
@@ -375,6 +381,28 @@ export async function lookupT3RuntimeRequest(
     status: row.archived ? 'archived' : row.status,
     terminal,
   };
+}
+
+/**
+ * What T3 has of an approval just now, as the history reader shows it. `approval` is null when a card cannot show all of
+ * it. It offers no answer, as none can go out this way.
+ */
+export async function readT3Approval(config: RuntimeConfig, threadId: string, requestId: string, itemId: string
+): Promise<{ isOver: boolean; approval: Approval | null }> {
+  if (!isValidThreadId(threadId) || !validItemId(itemId)) return { isOver: true, approval: null };
+  const { rows: [row], error } = await runT3Sql<{ thread_title: string; status: string; approval_json: string; folder: string | null }>(config,
+    `SELECT t.title AS thread_title, r.status, i.payload_json AS approval_json, json_extract(s.payload_json, '$.cwd') AS folder
+      FROM orchestration_v2_projection_turn_items i
+      JOIN orchestration_v2_projection_threads t ON t.thread_id = i.thread_id
+      JOIN orchestration_v2_projection_runtime_requests r ON r.runtime_request_id = json_extract(i.payload_json, '$.requestId')
+      LEFT JOIN orchestration_v2_projection_provider_sessions s
+        ON s.provider_session_id = json_extract(r.payload_json, '$.responseCapability.providerSessionId')
+      WHERE i.turn_item_id = ${quoted(itemId)} AND i.thread_id = ${quoted(threadId)} AND i.type = 'approval_request' AND t.deleted_at IS NULL`, 1);
+  if (error) throw new HostError('What the agent wants cannot be read right now.', 503);
+  if (!row || !eligibleThread(config, threadId, row.thread_title)) return { isOver: true, approval: null };
+  // The reader can take T3's name of the request for a token.
+  const said = { ...record(parsed(row.approval_json)), requestId };
+  return { isOver: row.status !== 'pending', approval: approvalNow({ id: requestId }, said, row.folder) };
 }
 
 function readAnswers(json: string | null | undefined): Record<string, unknown> | null {
@@ -456,6 +484,18 @@ function requestIdOf(card: InboxCard): string | undefined {
   return typeof requestId === 'string' ? requestId : questionOf(card)?.requestId;
 }
 
+/** How approvals ended, by their entries. T3 keeps what a person said to them in a table next to the entries. */
+async function decisionsOn(config: RuntimeConfig, itemIds: readonly string[]) {
+  const { rows } = itemIds.length ? await withT3KeptReads(null, () => runT3Sql<{
+    turn_item_id: string; status: string; decision: string | null; feedback: string | null;
+  }>(config, `SELECT i.turn_item_id, r.status, json_extract(r.payload_json, '$.decision') AS decision,
+      json_extract(r.payload_json, '$.feedback') AS feedback
+    FROM orchestration_v2_projection_turn_items i
+    JOIN orchestration_v2_projection_runtime_requests r ON r.runtime_request_id = json_extract(i.payload_json, '$.requestId')
+    WHERE i.turn_item_id IN (${itemIds.map(quoted).join(',')})`)) : { rows: [] };
+  return new Map(rows.map((row) => [row.turn_item_id, row]));
+}
+
 /** Request rows a by-ID read did not find, keyed by card and row, with how many reads in a row missed them. */
 const missingRequestReads = new Map<string, number>();
 
@@ -488,7 +528,6 @@ export async function resolveFinishedRuntimeRequests(
   for (const key of missingRequestReads.keys()) if (!pendingKeys.has(key)) missingRequestReads.delete(key);
   for (let start = 0; start < ids.length; start += 40) {
     const batch = ids.slice(start, start + 40);
-    const quoted = batch.map((id) => `'${id.replaceAll("'", "''")}'`);
     // Read past kept answers: each miss must come from its own read of T3.
     const result = await withT3KeptReads(null, () => runT3Sql<{
       turn_item_id: string; thread_id: string; status: string; archived: number; answers_json: string | null;
@@ -496,12 +535,17 @@ export async function resolveFinishedRuntimeRequests(
         (t.archived_at IS NOT NULL OR t.deleted_at IS NOT NULL) AS archived
       FROM orchestration_v2_projection_turn_items i
       LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = i.thread_id
-      WHERE i.turn_item_id IN (${quoted.join(',')})`, 1000));
+      WHERE i.turn_item_id IN (${batch.map(quoted).join(',')})`, 1000));
     if (result.error) {
       readAgain = true;
       continue;
     }
     const rows = new Map(result.rows.map((row) => [row.turn_item_id, row]));
+    const decisions = await decisionsOn(config, batch.filter((id) => {
+      const row = rows.get(id);
+      return row && !row.archived && TERMINAL_RUNTIME_STATES.has(row.status) &&
+        record(pending.get(id)!.metadata.t3RuntimeRequest).type === 'approval_request';
+    }));
     for (const id of batch) {
       const card = pending.get(id)!;
       const row = rows.get(id);
@@ -534,8 +578,10 @@ export async function resolveFinishedRuntimeRequests(
       const before = { status: fresh.status, snoozedUntil: fresh.snoozedUntil, note: fresh.resolutionNote };
       const question = questionOf(fresh);
       const answers = question && status === 'completed' ? readAnswers(row?.answers_json) : null;
-      // T3 writes "cancelled" on an approval that a person declined too, so here it says no more than that it is over.
+      const decided = decisions.get(id);
+      // T3 writes "cancelled" on the entry of an approval that a person declined too, so that alone says no more than that it is over.
       const note = question && answers ? howItEnded({ status: 'resolved', answers }, tried, question.questions)
+        : decided ? howApprovalEnded(decided, tried, null)
         : !question && /^cancell?ed$/.test(status) ? NOT_PENDING : `t3_request_${status}`;
       store.updateCardMetadata(card.id, {
         ...fresh.metadata,

@@ -21,6 +21,7 @@ import { classifyWorkspace } from './config.js';
 import { KeptRows, keepStatements } from './kept-rows.js';
 import type { LetInAs } from './own-devices.js';
 import { latestTime } from './person-time.js';
+import { approvalOf, changedWords } from './t3-host/approvals.js';
 import { closedByThread, linkedSource } from './t3-host/linked-source.js';
 import { TriedAnswers } from './t3-host/tried-answers.js';
 import {
@@ -1539,13 +1540,15 @@ export class Store {
       const closedRequest = existing.status === 'done' && previousRequest && nextRequest;
       const requestDiffers = closedRequest && (
         previousRequest.type !== nextRequest.type || previousRequest.requestId !== nextRequest.requestId ||
-        previousRequest.questionsHash !== nextRequest.questionsHash ||
-        // The line for a list is cut from the words of a question, which are compared whole below.
-        (nextRequest.type !== 'user_input_request' && existing.summary !== input.summary) || existing.body !== input.body ||
-        existing.items.length !== input.items.length ||
-        input.items.some((item, index) => item.ask !== existing.items[index].ask) ||
-        computeQuestionsHash(normalizeRuntimeQuestions(previousRequest.questions)) !==
-          computeQuestionsHash(normalizeRuntimeQuestions(nextRequest.questions))
+        // The card of an approval does not have the words, and only names them.
+        (nextRequest.type === 'approval_request' ? changedWords(approvalOf(existing), approvalOf(input)) :
+          previousRequest.questionsHash !== nextRequest.questionsHash ||
+          // The line for a list is cut from the words of a question, which are compared whole below.
+          (nextRequest.type !== 'user_input_request' && existing.summary !== input.summary) || existing.body !== input.body ||
+          existing.items.length !== input.items.length ||
+          input.items.some((item, index) => item.ask !== existing.items[index].ask) ||
+          computeQuestionsHash(normalizeRuntimeQuestions(previousRequest.questions)) !==
+            computeQuestionsHash(normalizeRuntimeQuestions(nextRequest.questions)))
       );
       // A request closed because its row was gone or its thread archived comes back when T3 lists it as
       // active again. One whose row was gone comes back as the person left it: hidden, or snoozed while
@@ -4252,6 +4255,11 @@ export class Store {
       for (const key of keys) insert.run(key, cardId, now);
       return true;
     });
+  }
+
+  /** Forgets that a card alerted, as T3 waits for another answer to what it shows. */
+  forgetPushes(cardId: string): void {
+    this.db.prepare('DELETE FROM push_sent_log WHERE card_id = ?').run(cardId);
   }
 
   /** Gives back a claim whose alert reached no device, so a later pass can try again. */

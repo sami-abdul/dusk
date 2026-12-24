@@ -5,9 +5,11 @@ import { filterCardsForView, filterItemsByVisibleWorkspaces, isWorkspaceHidden }
 import type { Store } from '../db.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, T3Project, Workstream } from '../types.js';
 import type { T3HostAdapter } from './adapter.js';
+import { howApprovalEnded, type KeptApproval } from './approvals.js';
 import { alertInfo, isHostAlert, type AlertInfo } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import { planMachine } from '@dusk/shared/sorting';
+import { approvalLine, isApprovalKind } from '@dusk/shared/t3-approvals';
 import { questionsText } from '@dusk/shared/t3-asks';
 import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shared/types';
 import {
@@ -24,7 +26,7 @@ import type { MachinePlans } from './plan-checks.js';
 import type { T3ProviderLimits } from './provider-limits.js';
 import { headline, howItEnded, keep, told, UNREAD_QUESTION, type KeptQuestion } from './questions.js';
 import {
-  says, type ForCards, type NewThreadSettings, type Project, type Projection, type Provider, type QuestionItem, type Run, type RuntimeRequest,
+  says, type ApprovalItem, type ForCards, type NewThreadSettings, type Project, type Projection, type Provider, type QuestionItem, type Run, type RuntimeRequest,
   type ShellThread, type StreamEvent,
 } from './types.js';
 import type { MachineWork, WorkProject } from './work-list.js';
@@ -44,6 +46,8 @@ type Thread = {
   ends: Map<string, RuntimeRequest>;
   /** The words of its questions, by the ID of the request. Null for words that a card cannot show. */
   questions: Map<string, KeptQuestion | null>;
+  /** Which words its approvals have, by the ID of the request. */
+  approvals: Map<string, Pick<KeptApproval, 'itemId' | 'version'>>;
   queue: Set<string>;
   evidence: ThreadEvidence;
   /** When each run T3 has listed started, by run ID. */
@@ -198,7 +202,8 @@ function gotTo(state: Thread | undefined): string {
 /** Whether what T3 said may open or close a card of this computer, by what the thread's cards rested on `before`. */
 function mayChangeCards(event: StreamEvent, before: string | null, state: Thread | undefined): ForCards {
   const certain = (is: unknown) => (is ? 'certain' : null);
-  if (event.type === 'snapshot' || event.type === 'runtime-request.updated' || event.type === 'question.updated') return 'certain';
+  if (event.type === 'snapshot' || event.type === 'runtime-request.updated' || event.type === 'question.updated' ||
+      event.type === 'approval.updated') return 'certain';
   if (event.type === 'thread.removed') return certain(before !== null);
   if (event.type === 'run.updated' && !well.has(event.run.status)) return 'certain';
   // Something else than a message. Right after one, it can be the step by which the history reader takes that message
@@ -231,7 +236,7 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   const state: Thread = {
     row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
     again: existing?.again ?? new Set(), ends: existing?.ends ?? new Map(), questions: existing?.questions ?? new Map(),
-    queue: existing?.queue ?? new Set<string>(), evidence,
+    approvals: existing?.approvals ?? new Map(), queue: existing?.queue ?? new Set<string>(), evidence,
     runStarts: existing?.runStarts ?? new Map(), runStates: existing?.runStates ?? new Map(), said,
     news: existing && sequence < Infinity && sameConversation(existing.row, row) ? existing.news : ++lastNews,
   };
@@ -239,10 +244,15 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   return state;
 }
 
-/** Takes in the words of a question. Once it is over, nobody needs them any more. */
-function hear(state: Thread, { id, requestId, questions }: QuestionItem) {
-  if (state.finished.has(requestId)) state.questions.delete(requestId);
-  else state.questions.set(requestId, questions && keep(requestId, id, questions));
+/**
+ * Takes in the words of a question. Once it is over, nobody needs them any more. Of an approval it notes which words it
+ * has, and that tells afterwards what an answer was for.
+ */
+function hear(state: Thread, item: QuestionItem | ApprovalItem) {
+  const { id, requestId } = item;
+  if ('version' in item) state.approvals.set(requestId, { itemId: id, version: item.version });
+  else if (state.finished.has(requestId)) state.questions.delete(requestId);
+  else state.questions.set(requestId, item.questions && keep(requestId, id, item.questions));
 }
 
 /** Takes in that a question or an approval no longer waits, and how it ended. */
@@ -340,7 +350,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
       if (state.finished.delete(event.request.id)) state.again.add(event.request.id);
       state.requests.set(event.request.id, event.request);
     } else close(state, event.request);
-  } else if (event.type === 'question.updated') {
+  } else if (event.type === 'question.updated' || event.type === 'approval.updated') {
     hear(state, event.item);
   } else if (event.type === 'message.updated') {
     noteMessage(state.evidence, event.message);
@@ -406,6 +416,12 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
     content: { ...content, title: row.title, threadTitle: row.title },
   });
   const asks: AskInput[] = [...state.requests.values()].map((request) => {
+    if (isApprovalKind(request.kind)) {
+      const { id: requestId, kind } = request;
+      const summary = approvalLine(kind);
+      return make('request', requestId, request.createdAt, { cardKind: 'auth_grant', summary, body: summary, items: [], priority: 'high',
+        approval: { requestId, kind, itemId: null, version: null, ...state.approvals.get(requestId) } });
+    }
     if (request.kind !== 'user_input') {
       const summary = 'Review ' + request.kind.replaceAll('_', ' ') + ' in T3';
       return make('request', request.id, request.createdAt, { cardKind: 'decision', summary, body: summary, items: [], priority: 'high' });
@@ -698,7 +714,7 @@ export class EnvironmentAggregator {
       const asides = this.asides(environmentId, threadId);
       const state = { ...held, evidence: { ...withAsides(held.evidence, asides), doneRuleFrom } };
       const window = read && notAnswers(read, asides);
-      this.closeRequests(environmentId, threadId, state.ends);
+      this.closeRequests(environmentId, threadId, state);
       const stored = this.asks.standing(environmentId, threadId);
       const runs = runList(state);
       const stillFailed = state.row.status === 'failed';
@@ -808,8 +824,11 @@ export class EnvironmentAggregator {
       for (const ask of live) {
         // After a start T3 names a question before it sends the words, which are known from before. Words that it did
         // send and that no card can show take the place of those.
-        const before = ask.content.question === null && !state.questions.has(ask.askId) ? stored.find(({ id }) => id === ask.id)?.content : undefined;
-        if (before?.question) ask.content = { ...ask.content, summary: before.summary, body: before.body, question: before.question };
+        const before = stored.find(({ id }) => id === ask.id)?.content;
+        if (ask.content.question === null && !state.questions.has(ask.askId) && before?.question) {
+          ask.content = { ...ask.content, summary: before.summary, body: before.body, question: before.question };
+        }
+        if (ask.content.approval?.version === null && before?.approval) ask.content = { ...ask.content, approval: before.approval };
         // A full read may open again an ask that an inference closed: a closing block, or the
         // agent's own report on a failed run that is still the thread's latest word. A run's
         // placeholder, once its report replaced it, never opens again. An ask a person answered opens
@@ -830,7 +849,8 @@ export class EnvironmentAggregator {
         if (ask.kind === 'request') {
           if (state.finished.has(ask.askId) || (state.requestsKnown && !state.requests.has(ask.askId))) {
             this.forgetTyped(ask);
-            if (this.asks.over(ask.id, NOT_PENDING)) this.onUnclear?.(environmentId, threadId, ask.askId, ask.content.question?.itemId ?? null);
+            const { question, approval } = ask.content;
+            if (this.asks.over(ask.id, NOT_PENDING)) this.onUnclear?.(environmentId, threadId, ask.askId, (question ?? approval)?.itemId ?? null);
           }
           continue;
         }
@@ -906,13 +926,15 @@ export class EnvironmentAggregator {
   }
 
   /** Closes the questions and approvals of which T3 said how they ended, also one that closed before T3 said so. */
-  private closeRequests(environmentId: string, threadId: string, ends: Thread['ends']) {
+  private closeRequests(environmentId: string, threadId: string, { ends, approvals }: Pick<Thread, 'ends' | 'approvals'>) {
     if (!ends.size) return;
     for (const ask of this.asks.unclear(environmentId, threadId)) {
       const end = ends.get(ask.askId);
       if (!end) continue;
       const tried = this.store.answers.get(this.keyOf(environmentId, threadId), ask.askId);
-      this.asks.over(ask.id, howItEnded(end, tried), told(ask.content.question?.questions ?? [], end.answers ?? {}));
+      const { question, approval } = ask.content;
+      const note = approval ? howApprovalEnded(end, tried, approvals.get(ask.askId)?.version ?? approval.version) : howItEnded(end, tried);
+      this.asks.over(ask.id, note, told(question?.questions ?? [], end.answers ?? {}));
       this.forgetTyped(ask);
     }
     ends.clear();

@@ -61,6 +61,10 @@
       "types": "./dist/t3-asks.d.ts",
       "default": "./dist/t3-asks.js"
     },
+    "./t3-approvals": {
+      "types": "./dist/t3-approvals.d.ts",
+      "default": "./dist/t3-approvals.js"
+    },
     "./whatsapp": {
       "types": "./dist/whatsapp.d.ts",
       "default": "./dist/whatsapp.js"

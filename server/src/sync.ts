@@ -60,6 +60,7 @@ import { isDecisionItemSensitive } from './services/decisions.js';
 import { evaluateCardWithRules } from './services/preferences.js';
 import type { PushService } from './services/push.js';
 import type { VoiceService } from './services/voice.js';
+import { approvalOf } from './t3-host/approvals.js';
 import { linkedSource } from './t3-host/linked-source.js';
 import type { PlanReport } from './t3-host/plan-checks.js';
 import { questionOf } from './t3-host/questions.js';
@@ -2329,11 +2330,19 @@ export class SyncEngine {
     this.announce();
   }
 
-  /** The card of a question says what set out for these very words while nobody knows whether that arrived. */
+  /**
+   * The card of a question says what set out for these very words while nobody knows whether that arrived. The one of an
+   * approval says only that something did, as a page reads the words themselves from T3.
+   */
   private withTriedAnswer(card: InboxCard): InboxCard {
-    const question = card.status === 'open' || card.status === 'snoozed' ? questionOf(card) : null;
-    const tried = question && card.threadId ? this.store.answers.get(card.threadId, question.requestId) : null;
-    return tried?.drafts && tried.mark === question?.mark
+    if (!card.threadId || (card.status !== 'open' && card.status !== 'snoozed')) return card;
+    const question = questionOf(card);
+    const approval = approvalOf(card);
+    const asked = question ?? approval;
+    const tried = asked && this.store.answers.get(card.threadId, asked.requestId);
+    if (!tried?.drafts) return card;
+    if (approval) return { ...card, metadata: { ...card.metadata, t3Approval: { ...approval, isUnsure: true } } };
+    return tried.mark === question?.mark
       ? { ...card, metadata: { ...card.metadata, t3Question: { ...question, tried: tried.drafts, ...(tried.taken && { taken: true }) } } } : card;
   }
 

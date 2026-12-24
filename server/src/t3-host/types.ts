@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { z } from 'zod';
-import { readQuestions } from '@dusk/shared/t3-asks';
+import { approvalVersion, type ApprovalAnswer } from '@dusk/shared/t3-approvals';
+import { readQuestions, type T3Answers } from '@dusk/shared/t3-asks';
 import {
   ROUTE_KINDS, type EnvironmentPatch, type EnvironmentRoute, type HostStatus, type PairRequest, type RouteHealth,
   type RouteKind, type T3Environment,
@@ -180,12 +181,18 @@ export type Project = z.infer<typeof project>;
 /** What T3 keeps of a question or an approval that an agent waits on. The words are in an entry of the thread. */
 export const runtimeRequest = pending.extend({
   status: z.string(),
-  /** Whether an answer still finds the agent. `message` is one that goes on with a new turn. */
-  responseCapability: z.object({ type: z.string() }).optional().catch(undefined),
+  /** Whether an answer still finds the agent, and in which session. `message` is one that goes on with a new turn. */
+  responseCapability: z.object({
+    type: z.string(), providerSessionId: z.string().optional().catch(undefined), supportsFeedback: z.boolean().optional().catch(undefined),
+  }).optional().catch(undefined),
   /** What was answered, by the ID of the question. */
   answers: z.record(z.string(), z.unknown()).nullish().catch(null),
+  /** What was said to an approval, and why. */
+  decision: z.string().nullish().catch(null), feedback: z.string().nullish().catch(null),
 });
 export type RuntimeRequest = z.infer<typeof runtimeRequest>;
+/** What T3 gets for a question, or for an approval. */
+export type RequestAnswer = { answers: T3Answers } | ApprovalAnswer;
 /** The entry of a thread with the words of a question. `questions` is null when a card cannot show every one of them whole. */
 export const questionItem = z.object({
   id: threadId, type: z.literal('user_input_request'), requestId: threadId, questions: z.unknown().transform(readQuestions),
@@ -194,6 +201,13 @@ export const questionItem = z.object({
 }).transform(({ id, requestId, questions, status, questionAnswer }) => ({
   id, requestId, questions, status: status ?? null, answers: questionAnswer?.answers ?? null }));
 export type QuestionItem = z.infer<typeof questionItem>;
+/** The entry with what an agent asks leave for. The words are only named here, and are read when a person looks. */
+export const approvalItem = z.object({ id: threadId, type: z.literal('approval_request'), requestId: threadId }).passthrough()
+  .transform(({ id, requestId, ...said }) => ({ id, requestId, version: approvalVersion(requestId, said) }));
+export type ApprovalItem = z.infer<typeof approvalItem>;
+/** What an entry of a thread says of a question or an approval, or null for any other entry. */
+export const askedItem = (raw: unknown): QuestionItem | ApprovalItem | null => questionItem.safeParse(raw).data ?? approvalItem.safeParse(raw).data ?? null;
+const session = z.object({ id: z.string(), cwd: z.string() });
 export const run = z.object({
   id: threadId, status: z.string(), startedAt: z.string().nullish(), completedAt: z.string().nullish(),
   /** The message that started the run. T3 lists it after it stopped sending the message itself. */
@@ -211,8 +225,10 @@ export const projection = z.object({
   }).optional(),
   messages: z.array(message).default([]), runtimeRequests: z.array(runtimeRequest).default([]),
   runs: z.array(run).default([]),
-  // Of the entries of a thread only the questions are read here. A window always has those that wait.
-  turnItems: z.array(z.unknown()).transform((items) => items.flatMap((one) => questionItem.safeParse(one).data ?? [])).optional().catch(undefined),
+  // Of the entries of a thread only the questions and approvals are read here. A window always has those that wait.
+  turnItems: z.array(z.unknown()).transform((items) => items.flatMap((one) => askedItem(one) ?? [])).optional().catch(undefined),
+  /** The agents' sessions, each with the folder it works in. */
+  providerSessions: z.array(z.unknown()).transform((all) => all.flatMap((one) => session.safeParse(one).data ?? [])).optional().catch(undefined),
 });
 export type Projection = z.infer<typeof projection>;
 /**
@@ -258,6 +274,7 @@ export const streamEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('message.updated'), threadId, message }),
   z.object({ type: z.literal('runtime-request.updated'), threadId, request: runtimeRequest, sequence }),
   z.object({ type: z.literal('question.updated'), threadId, item: z.custom<QuestionItem>() }),
+  z.object({ type: z.literal('approval.updated'), threadId, item: z.custom<ApprovalItem>() }),
   z.object({ type: z.literal('run.updated'), threadId, run, sequence }),
   z.object({ type: z.literal('queue.updated'), threadId, run }),
   z.object({ type: z.literal('projection'), threadId, projection, sequence }),

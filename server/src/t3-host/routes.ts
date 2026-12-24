@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { BRAND } from '@dusk/shared/brand';
+import type { ApprovalAnswer, ApprovalNow } from '@dusk/shared/t3-approvals';
 import type { T3Drafts, ToldAnswer } from '@dusk/shared/t3-asks';
 import { askerStillIn, SIGNED_OUT_UNSAVED } from '../access/asker.js';
 import type {
@@ -11,12 +12,14 @@ import { historyReadWithin, localHistoryReadable, t3HistoryAvailable } from '../
 import { t3AppInstalled, t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
 import { endT3Session, listT3Links, t3SessionId } from '../adapters/t3-links.js';
 import { checkLocalHistory, t3WrittenAt } from '../collectors/t3.js';
+import { readT3Approval } from '../collectors/t3-runtime-requests.js';
 import { readEnvironmentId, t3ProfileProblem, t3ProfileState } from '../config.js';
 import type { Store } from '../db.js';
 import type { SyncEngine } from '../sync.js';
 import { clientName, computerName } from '../this-computer.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
-import { answerQuestion } from './answer-question.js';
+import { answerApproval, answerQuestion, versionOf, type AnswerWay } from './answer-request.js';
+import type { KeptApproval } from './approvals.js';
 import { T3HostAdapter, cannotAnswer, discoverLocal, localCredential, localCredentialProblem, readLinked, type Linked } from './adapter.js';
 import { EnvironmentAggregator, listState, threadOf } from './aggregator.js';
 import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
@@ -170,9 +173,9 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   });
   aggregate.onOpened = (card) => sync.notifyCards([card]);
   aggregate.onChanged = () => publish(config.t3EnvironmentId);
-  // T3 said no more than that a question is over, as its list does after a reconnect. One look says how.
+  // T3 said no more than that a request is over, as its list does after a reconnect. One look says how.
   aggregate.onUnclear = (id, threadId, requestId, itemId) => {
-    void hosts.get(id)?.question(threadId, requestId, itemId).then((now) => {
+    void hosts.get(id)?.request(threadId, requestId, itemId).then((now) => {
       if (now && now.status !== 'pending') publish(id, { type: 'runtime-request.updated', threadId, request: now });
     }, () => undefined);
   };
@@ -280,6 +283,28 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     const adapter = hosts.get(id);
     if (!adapter) throw new HostError('Machine not found.', 404);
     return adapter;
+  }
+
+  /** The machine whose agent asks on a card, and T3's own ID of the thread there. */
+  function askerOf(card: InboxCard) {
+    const source = linkedSource(card);
+    const { environmentId, threadId } = source ?? { environmentId: config.t3EnvironmentId, threadId: card.threadId! };
+    const adapter = hosts.get(environmentId);
+    return { environmentId, threadId, adapter, machine: adapter?.host.name ?? source?.environmentName ?? 'This device' };
+  }
+
+  /** Does something over the link to the machine whose agent asks on a card. An error says what a person can make of it. */
+  async function overLink<T>(card: InboxCard, verb: 'send to' | 'read from', act: (way: AnswerWay) => Promise<T>): Promise<T> {
+    const { environmentId, threadId, adapter, machine } = askerOf(card);
+    if (!adapter) throw unreachable(machine);
+    try {
+      return await act({ adapter, machine, threadId, cardThreadId: card.threadId!, tried: deps.store.answers,
+        news: (event) => publish(environmentId, event) });
+    } catch (error) {
+      if (error instanceof UnknownOutcome) throw error;
+      if (!(error instanceof HostError)) throw new HostError(`Could not ${verb} ${machine}.`, 502);
+      throw error.status === 503 ? unreachable(machine) : error;
+    }
   }
 
   /** The machines this device's T3 links to, as its `t3` command listed them when it was asked at `listedAt`. */
@@ -1249,20 +1274,32 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
      * Sends what a person chose on the card of a question over the link to its machine, and returns what the agent got. It
      * fails with an `UnknownOutcome` when that may have arrived. After any other error nothing went out.
      */
-    async answerQuestion(card: InboxCard, question: KeptQuestion, chosen: T3Drafts): Promise<ToldAnswer[]> {
-      const source = linkedSource(card);
-      const { environmentId, threadId } = source ?? { environmentId: config.t3EnvironmentId, threadId: card.threadId! };
-      const adapter = hosts.get(environmentId);
-      const machine = adapter?.host.name ?? source?.environmentName ?? 'This device';
-      if (!adapter) throw unreachable(machine);
-      try {
-        return await answerQuestion({ adapter, machine, threadId, cardThreadId: card.threadId!, question, tried: deps.store.answers,
-          byReader: Boolean(card.metadata.t3RuntimeRequest), news: (event) => publish(environmentId, event) }, chosen);
-      } catch (error) {
-        if (error instanceof UnknownOutcome) throw error;
-        if (!(error instanceof HostError)) throw new HostError(`Could not send to ${machine}.`, 502);
-        throw error.status === 503 ? unreachable(machine) : error;
+    answerQuestion: (card: InboxCard, question: KeptQuestion, chosen: T3Drafts): Promise<ToldAnswer[]> =>
+      overLink(card, 'send to', (way) => answerQuestion(way, question, Boolean(card.metadata.t3RuntimeRequest), chosen)),
+    /** Sends what a person said to the approval on a card, in the same way, and returns the note that the card closes with. */
+    answerApproval: (card: InboxCard, approval: KeptApproval, mark: string, answer: ApprovalAnswer): Promise<string> =>
+      overLink(card, 'send to', (way) => answerApproval(way, approval, mark, answer)),
+    /**
+     * What an agent asks leave for, as T3 has it just now. It is for the person who looks at the card, and is kept nowhere.
+     * While this computer has no link to its own T3, its history reader says it, which hides tokens, and nothing goes out.
+     */
+    async approval(card: InboxCard, { requestId, itemId }: KeptApproval): Promise<ApprovalNow> {
+      const { environmentId, threadId, adapter } = askerOf(card);
+      if (environmentId === config.t3EnvironmentId && adapter?.status !== 'online' && itemId !== null && t3HistoryAvailable(config)) {
+        const { isOver, approval } = await readT3Approval(config, threadId, requestId, itemId);
+        return { approval, kept: isOver ? 'over' : 'not_connected', tried: null };
       }
+      return await overLink(card, 'read from', async ({ adapter: machine, news }) => {
+        const now = await machine.request(threadId, requestId, itemId);
+        const isOver = now?.status !== 'pending';
+        // It is news for the card too.
+        if (now && isOver && card.status !== 'done') news({ type: 'runtime-request.updated', threadId, request: now });
+        const tried = now && deps.store.answers.get<ApprovalAnswer>(card.threadId!, requestId);
+        return {
+          approval: now?.approval ?? null, kept: isOver ? 'over' : adapter!.canReply ? null : 'read_only',
+          tried: tried && tried.mark === versionOf(now) ? tried.drafts : null,
+        };
+      });
     },
     /** An answer to the ask of a card is through, so its thread waits on it no longer. */
     answered: (source: Pick<LinkedSource, 'environmentId' | 'threadId' | 'askId'>) => aggregate.answered(shownAsk(source)),
