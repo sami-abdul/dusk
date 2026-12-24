@@ -864,7 +864,7 @@ export function App() {
     icon: typeof Inbox;
     badge?: keyof typeof railBadges;
   }[] = [
-    { id: 'inbox', label: 'Needs you', shortLabel: 'Inbox', icon: Inbox, badge: 'inbox' },
+    { id: 'inbox', label: 'Needs you', shortLabel: 'Needs you', icon: Inbox, badge: 'inbox' },
     { id: 'workstreams', label: 'Workstreams', shortLabel: 'Streams', icon: Activity },
     { id: 'comms', label: 'Comms', shortLabel: 'Comms', icon: MessageSquare, badge: 'comms' },
     { id: 'health', label: 'Health', shortLabel: 'Health', icon: Server, badge: 'health' },

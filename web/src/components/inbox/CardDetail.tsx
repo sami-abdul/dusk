@@ -1532,7 +1532,10 @@ export function CardDetail({
                         return (
                           <li key={item.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-[var(--surface-raised)] px-2.5 py-1.5">
                             <span className="font-mono text-[11.5px] text-[var(--ink-secondary)]">{item.issueKey}</span>
-                            <span className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--ink)]">{item.title}</span>
+                            {/* On a phone the title and the buttons each get a line of their own, or one letter of it is left. */}
+                            <span className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--ink)] max-sm:-order-1 max-sm:basis-full max-sm:whitespace-normal">
+                              {item.title}
+                            </span>
                             <span className={`text-[11.5px] ${item.isOverdue ? 'text-[var(--u-urgent-ink)]' : 'text-[var(--ink-tertiary)]'}`}>
                               {item.stateName}
                               {item.dueDate ? ` · due ${item.dueDate}` : ''}
@@ -1554,7 +1557,7 @@ export function CardDetail({
                                 </Button>
                               )
                             ) : (
-                              <>
+                              <span className="flex gap-2 max-sm:basis-full">
                                 <Button
                                   type="button"
                                   size="compact"
@@ -1575,7 +1578,7 @@ export function CardDetail({
                                 >
                                   Close
                                 </Button>
-                              </>
+                              </span>
                             )}
                           </li>
                         );
