@@ -93,6 +93,8 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
   const presses = useRef(0);
   /** The change or test that is on its way. It never fails. */
   const work = useRef<Promise<unknown> | null>(null);
+  /** What stands again when the presses that wait for the server fail: the last choice that it took. */
+  const standing = useRef<AlertChoice>('off');
   /** The state that the last read found, which the message on the page is about. */
   const found = useRef<BrowserAlertState>('checking');
   // Where nobody chose, the browser can have alerts from before there was a choice. It takes a moment to say so.
@@ -171,6 +173,7 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
     run('on', async (newest) => {
       if (!vapidPublicKey) throw new Error(`${BRAND.name} has no key to sign alerts with. Restart it and try again.`);
       setMessage(SIGNS_UP);
+      standing.current = chosenAlerts() ?? 'notices';
       const sub = await signUpAnew(vapidPublicKey);
       renewed?.settled();
       // Switched off again meanwhile, so no test.
@@ -226,7 +229,7 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
     setBusy(null);
   };
 
-  const turnOff = async (before: AlertChoice) => {
+  const turnOff = async () => {
     // A sign-up or a test can take half a minute or longer. The press counts, and its turn comes after that.
     if (work.current && !(await itsTurn('off'))) return;
     return run('off', async () => {
@@ -242,7 +245,7 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
         // The answer can get lost after the server heard it, so ask before saying that nothing changed.
         if (!sub || (await alertsApi.status(sub.endpoint).catch(() => null))?.known !== false) {
           rememberTurnedOff(false);
-          if (chosenAlerts() === 'off') chooseAlerts(before);
+          if (chosenAlerts() === 'off') chooseAlerts(standing.current);
           throw err;
         }
       }
@@ -253,33 +256,36 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
   };
 
   /** Tells the server whether alerts ring in this browser now, once nothing else is on its way to it. */
-  const tellSound = async (before: AlertChoice) => {
+  const tellSound = async () => {
     // What the page says while something is on its way is about that.
     if (!busy) setMessage(null);
     while (work.current) await work.current;
+    const given = chosenAlerts();
     // Turned off meanwhile, which ends everything here.
-    if (chosenAlerts() === 'off') return;
+    if (given === 'off') return;
     const told = signUp().then((sub) => (sub && !alertsTurnedOff() ? giveSignUp(sub) : undefined));
     work.current = told.catch(() => null);
     const failure = await told.then(() => null, notChanged);
     work.current = null;
+    if (!failure && given) standing.current = given;
     await check();
-    // The open page followed at once. But while it is closed, everything would go on as before.
-    if (!failure || chosenAlerts() === 'off') return;
-    chooseAlerts(before);
+    // The open page followed at once. But while it is closed, everything would go on as before. A newer press has its own turn.
+    if (!failure || chosenAlerts() !== given) return;
+    chooseAlerts(standing.current);
     setMessage(failure);
   };
 
   /** The choice counts from the press on, for the open page. Then the browser is asked for what the rest needs. */
   const choose = (next: AlertChoice): void => {
     const before = chosenAlerts() ?? choice ?? 'off';
+    if (!work.current) standing.current = before;
     chooseAlerts(next);
     const mayReach = ['on', 'checking', 'unknown'].includes(alerts.state);
     // The press lets this page play sounds, so the person hears what they chose.
     if (next === 'sound' && before !== 'sound') void playSound();
-    if (next === 'off') void turnOff(before);
+    if (next === 'off') void turnOff();
     else if (before === 'off' || (!mayReach && (!busy || busy === 'asks'))) void turnOn();
-    else if (next !== before) void tellSound(before);
+    else if (next !== before) void tellSound();
   };
 
   /** Plays the sound, whatever the choice is. */
@@ -287,7 +293,11 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
     if (!(await playSound())) setMessage(noSound());
   };
 
-  const sendTest = () => run('test', async () => testHere(await signUp(), chosenAlerts() === 'sound'), noTest);
+  const sendTest = async () => {
+    // The page does not show that a change of the sound is on its way.
+    while (work.current && !busy) await work.current;
+    return run('test', async () => testHere(await signUp(), chosenAlerts() === 'sound'), noTest);
+  };
 
   // What keeps the browser from more is not settled while it asks or signs up.
   const state = busy === 'asks' || busy === 'on' ? 'checking' : alerts.state;

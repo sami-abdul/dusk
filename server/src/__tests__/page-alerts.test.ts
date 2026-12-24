@@ -37,14 +37,14 @@ describe('open pages', () => {
   let told: { alert: PageAlert; verdicts: PageAlertVerdict[] }[];
   let sent: { to: string; cardId: string; title: string; silent: boolean }[];
   let quietHours: QuietHoursConfig;
+  const start = () => new PushService(store, { get quietHours() { return quietHours; }, t3EnvironmentId: 'here' } as RuntimeConfig, null, { still: () => true, recheck: async () => {} });
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
     vi.setSystemTime(new Date('2026-01-15T12:00:00Z'));
     [open, told, sent, quietHours] = [[], [], [], NEVER];
     store = new Store(':memory:');
-    const config = { get quietHours() { return quietHours; }, t3EnvironmentId: 'here' } as RuntimeConfig;
-    push = new PushService(store, config, null, { still: () => true, recheck: async () => {} });
+    push = start();
     const pages: Pick<LivePages, 'size' | 'openSince' | 'send'> = {
       get size() { return open.length; },
       openSince: (time) => open.some(({ since = 0 }) => since <= time),
@@ -89,7 +89,7 @@ describe('open pages', () => {
     open = [{ browser: LAPTOP, inUse: true }];
     expect(await alertFor(cardOf('a'))).toEqual([true]);
     expect(told.map(({ alert }) => alert.cardIds)).toEqual([['a']]);
-    expect(told[0].verdicts).toEqual([{ due: ['a'], sound: null }]);
+    expect(told[0].verdicts).toEqual([{ due: ['a'], sound: null, notified: true }]);
     expect(sent.map(({ to }) => to)).toEqual([PHONE]);
   });
 
@@ -105,6 +105,31 @@ describe('open pages', () => {
     await vi.advanceTimersByTimeAsync(200);
     expect(await done).toBe(true);
     expect(sent.map(({ to }) => to).sort()).toEqual([LAPTOP, PHONE]);
+  });
+
+  it('hear whether a notification comes in their browser: none of a card from before it was signed up, nor where the last one was refused', async () => {
+    const before = cardOf('before');
+    signUp(PHONE);
+    later(60_000);
+    signUp(LAPTOP);
+    open = [{ browser: LAPTOP }, { browser: PHONE }];
+    vi.mocked(webpush.sendNotification).mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { statusCode: 403 }));
+    await alertFor(before);
+    await alertFor(cardOf('now'));
+    expect(told.map(({ verdicts }) => verdicts.map(({ notified }) => notified))).toEqual([[false, true], [true, false]]);
+  });
+
+  it('lose no alert when the server stops while it waits for them', async () => {
+    signUp(PHONE);
+    open = [{ asleep: true }];
+    const card = cardOf('a');
+    store.upsertCard(card);
+    const done = push.notifyForCard(card);
+    await vi.advanceTimersByTimeAsync(1_000);
+    // What starts in its place has the same store, and nothing else of it.
+    expect([push.wouldNotify(card), start().wouldNotify(card)]).toEqual([false, true]);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect([await done, start().wouldNotify(card)]).toEqual([true, false]);
   });
 
   it('are waited for only until the last of them has answered, and an answer to an earlier alert counts for nothing', async () => {
@@ -123,8 +148,8 @@ describe('open pages', () => {
     await vi.advanceTimersByTimeAsync(100);
     const [earlier, now] = told.map(({ alert: { id } }) => id);
     const says = (id: string) => push.openPages.answer({ id, browser: LAPTOP, inUse: true, sound: 'off' });
-    expect(await says(earlier)).toEqual({ due: [], sound: null });
-    expect(await Promise.all([says(now), second])).toEqual([{ due: ['b'], sound: null }, true]);
+    expect(await says(earlier)).toEqual({ due: [], sound: null, notified: false });
+    expect(await Promise.all([says(now), second])).toEqual([{ due: ['b'], sound: null, notified: false }, true]);
   });
 
   it('hear of a burst as one alert, also of what comes while they answer', async () => {
@@ -147,7 +172,7 @@ describe('open pages', () => {
     store.updateCardStatus('a', 'done');
     await vi.advanceTimersByTimeAsync(1_500);
     expect(await done).toEqual([false, true]);
-    expect(told[0].verdicts[0]).toEqual({ due: ['b'], sound: 'play' });
+    expect(told[0].verdicts[0]).toEqual({ due: ['b'], sound: 'play', notified: false });
     expect(sent.map(({ cardId }) => cardId)).toEqual(['b']);
   });
 
@@ -331,10 +356,10 @@ describe('a running copy', () => {
     const alert = await page.alert();
     expect(alert.cardIds).toEqual(['a']);
     const verdict = await send('POST', '/api/alerts/page', { id: alert.id, browser: LAPTOP, inUse: true, sound: 'ready' });
-    expect(verdict.json()).toEqual({ due: ['a'], sound: 'play' });
+    expect(verdict.json()).toEqual({ due: ['a'], sound: 'play', notified: true });
     expect(sent.mock.calls).toEqual([]);
     // The round is over.
-    expect((await send('POST', '/api/alerts/page', { id: alert.id, browser: LAPTOP, inUse: true, sound: 'ready' })).json()).toEqual({ due: [], sound: null });
+    expect((await send('POST', '/api/alerts/page', { id: alert.id, browser: LAPTOP, inUse: true, sound: 'ready' })).json()).toEqual({ due: [], sound: null, notified: false });
     expect((await send('POST', '/api/alerts/page', { id: alert.id, browser: '', inUse: true, sound: 'ready' })).statusCode).toBe(400);
     page.stream.destroy();
   });

@@ -11,7 +11,7 @@ import type { LetInAs } from '../own-devices.js';
 import { stands } from '../t3-host/asks.js';
 import { linkedSource } from '../t3-host/linked-source.js';
 import type { EnvironmentSource, InboxCard, RuntimeConfig } from '../types.js';
-import { PageAlerts } from './page-alerts.js';
+import { PageAlerts, type Heard } from './page-alerts.js';
 
 /**
  * Who a push service can write to about these alerts, as its standard asks. Apple refuses every alert
@@ -199,7 +199,9 @@ export class PushService {
   private readonly refusals = new Map<string, AlertRefusal>();
   private readonly nobodyLeftOutSince: string;
   /** The open pages, which hear of a card first. */
-  readonly openPages = new PageAlerts((card) => this.stillWaits(card));
+  readonly openPages = new PageAlerts((card) => this.stillWaits(card), (browser, cards) => this.notifies(browser, cards));
+  /** What the open pages are asked about now, as `alertKeys` names it. */
+  private readonly asking = new Set<string>();
 
   constructor(
     private readonly store: Store,
@@ -327,7 +329,7 @@ export class PushService {
   }
 
   /** The browsers these cards alert: the ones signed up when one of them came, so a new one gets no old cards. */
-  private browsersFor(...cards: readonly InboxCard[]) {
+  private browsersFor(...cards: readonly Pick<InboxCard, 'kind' | 'askCreatedAt'>[]) {
     if (!this.keys) return [];
     return this.devices().filter((sub) => cards.some((card) => {
       const cameBefore = (time: string) => Date.parse(card.askCreatedAt) < Date.parse(time);
@@ -335,6 +337,11 @@ export class PushService {
       const leftOut = cameBefore(this.nobodyLeftOutSince) && (card.kind === 'pr_review' || pushServiceOf(sub.endpoint) === 'Apple');
       return !leftOut && !cameBefore(sub.createdAt);
     }));
+  }
+
+  /** Whether a notification of these cards goes to this browser. Where the last one was refused, this one probably is too. */
+  private notifies(browser: string, cards: readonly Pick<InboxCard, 'kind' | 'askCreatedAt'>[]): boolean {
+    return !this.refusals.has(browser) && this.browsersFor(...cards).some(({ endpoint }) => endpoint === browser);
   }
 
   /** Whether anybody would hear of one of these cards: a browser that gets alerts, or a page that is open. */
@@ -348,7 +355,7 @@ export class PushService {
   /** Whether nobody heard yet of what a card asks. What the person opened again themself is no news to them. */
   private isNews(card: InboxCard): boolean {
     if (card.reopenedAt && Date.parse(card.reopenedAt) >= Date.parse(card.askCreatedAt)) return false;
-    return !alertKeys(card, this.config.t3EnvironmentId).some((key) => this.store.hasPushBeenSent(key));
+    return !alertKeys(card, this.config.t3EnvironmentId).some((key) => this.asking.has(key) || this.store.hasPushBeenSent(key));
   }
 
   /** Notes that the person knows what a card asks now, because they brought it back or raised it themself. It alerts for the next ask. */
@@ -448,25 +455,27 @@ export class PushService {
     await this.recheck();
     if (reachedNobody || !this.reachesSomebody(cards)) return false;
 
-    // The same ask can reach the inbox from this device's store and from its paired stream, at the
-    // same moment. Only one of them gets the claim.
     const keysOf = (one: InboxCard) => alertKeys(one, this.config.t3EnvironmentId);
-    const claimed = cards.filter((one) => this.store.claimPush(keysOf(one), one.id));
-    // Nothing reached a device, so the claims are given back for a later pass.
-    const giveBack = () => { for (const one of claimed) this.store.releasePush(keysOf(one), one.id); };
-    if (claimed[0] !== card) {
-      giveBack();
-      return false;
-    }
-
     const mayRing = !isQuietAt(this.quietHours(), nowDate);
-    const pages = await this.openPages.tell(claimed, mayRing);
-    // Somebody can deal with a card while the pages answer.
-    const due = claimed.filter((one) => this.stillWaits(one));
-    if (due.length === 0) {
-      giveBack();
-      return false;
+    const asked = cards.filter((one) => {
+      // The same ask can reach the inbox from this device's store and from its paired stream, at the same moment.
+      // Only one of them goes on.
+      if (!this.isNews(one)) return false;
+      for (const key of keysOf(one)) this.asking.add(key);
+      return true;
+    });
+    let pages: Heard;
+    let due: InboxCard[];
+    try {
+      if (asked[0] !== card) return false;
+      pages = await this.openPages.tell(asked, mayRing);
+      // Somebody can deal with a card while the pages answer. The store notes the others only now: what waits for the
+      // pages while this server stops alerts after its next start.
+      due = asked.filter((one) => this.stillWaits(one) && this.store.claimPush(keysOf(one), one.id));
+    } finally {
+      for (const key of asked.flatMap(keysOf)) this.asking.delete(key);
     }
+    if (due.length === 0) return false;
     const subs = this.browsersFor(...due);
     const outcomes = await Promise.all(subs.filter(({ endpoint }) => !pages.inUse.has(endpoint)).map(async (sub) => {
       const rings = sub.sound && mayRing && this.openPages.takesTurn(sub.endpoint, due);
@@ -475,7 +484,8 @@ export class PushService {
       return outcome;
     }));
     const reached = outcomes.includes('sent') || pages.inUse.size > 0 || (subs.length === 0 && pages.answered);
-    if (!reached) giveBack();
+    // Nothing reached a device, so a later pass tries again.
+    if (!reached) for (const one of due) this.store.releasePush(keysOf(one), one.id);
     return reached;
   }
 

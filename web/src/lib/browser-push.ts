@@ -119,11 +119,11 @@ function nameOfItsOwn(): string {
   return ownName;
 }
 
-/** What the server knows this browser by when a card comes, and whether the system shows alerts in it. */
-export async function thisBrowser(): Promise<{ name: string; signedUp: boolean }> {
+/** What the server knows this browser by when a card comes. */
+export async function thisBrowser(): Promise<string> {
   const sub = await inTime(signUp(), NAME_LIMIT_MS).catch(() => lastSignUp);
   lastSignUp = sub;
-  return sub && !alertsTurnedOff() ? { name: sub.endpoint, signedUp: true } : { name: nameOfItsOwn(), signedUp: false };
+  return sub && !alertsTurnedOff() ? sub.endpoint : nameOfItsOwn();
 }
 
 const drop = (sub: PushSubscription) => sub.unsubscribe().catch(() => false);

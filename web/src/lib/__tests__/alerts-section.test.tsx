@@ -987,6 +987,42 @@ describe('the choice between a notification and one with a sound', () => {
     expect([picked(), reaches(), asked().at(-1)]).toEqual(['sound', true, true]);
   });
 
+  /** Keeps back what the server says to a choice, until the test lets it go or fail. */
+  function holdBack() {
+    const held: { goAhead: () => void; fail: () => void }[] = [];
+    const real = answer.getMockImplementation()!;
+    onTestFinished(() => void answer.mockImplementation(real));
+    answer.mockImplementation(async (url, body) => {
+      if (url === '/api/push/subscribe') await new Promise<void>((goAhead, fail) => held.push({ goAhead, fail: () => fail(new TypeError('Failed to fetch')) }));
+      return real(url, body);
+    });
+    return held;
+  }
+
+  it('is what the server took last when two changes on their way fail, and not what was pressed first', async () => {
+    signedUpBefore();
+    chooseAlerts('notices');
+    await mount();
+    const held = holdBack();
+    await pick('sound');
+    await pick('notices');
+    await act(async () => held[0].fail());
+    await act(async () => held[1].fail());
+    expect([picked(), text().includes('Could not change it.')]).toEqual(['notices', true]);
+  });
+
+  it('sends a test that is pressed while a change is on its way, after it', async () => {
+    signedUpBefore();
+    chooseAlerts('notices');
+    await mount();
+    const held = holdBack();
+    await pick('sound');
+    await press('Send a test');
+    expect(sent('/api/push/test')).toEqual([]);
+    await act(async () => held[0].goAhead());
+    expect(sent('/api/push/test')).toEqual([{ endpoint: HERE }]);
+  });
+
   it('is "Off" in the end when that was pressed last, whatever else is on its way', async () => {
     let goAhead!: () => void;
     const real = subscribe.getMockImplementation()!;
@@ -1110,6 +1146,16 @@ describe('the choice between a notification and one with a sound', () => {
       const { unsubscribe } = browser.sub!;
       await openApp();
       expect([[...signedUp], unsubscribe.mock.calls.length, asked()]).toEqual([[], 1, []]);
+    });
+
+    it('leaves the browser its new sign-up when the person turned them on again while the old one was ending', async () => {
+      signedUpBefore();
+      chooseAlerts('off');
+      const { unsubscribe } = browser.sub!;
+      const real = answer.getMockImplementation()!;
+      answer.mockImplementationOnce(async (url, body) => { chooseAlerts('notices'); return real(url, body); });
+      await openApp();
+      expect([sent('/api/push/unsubscribe').length, unsubscribe.mock.calls.length]).toEqual([1, 0]);
     });
 
     it('is none where the person has turned them off, and stays what they chose', async () => {

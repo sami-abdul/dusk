@@ -12,14 +12,14 @@ const BURST_MS = 10_000;
 /** So many rings are remembered, by browser and ask. */
 const RINGS = 500;
 
-const NOTHING: PageAlertVerdict = { due: [], sound: null };
+const NOTHING: PageAlertVerdict = { due: [], sound: null, notified: false };
 
 /** What a page said, and the way to tell it what comes of it. */
 interface Said extends PageAlertAnswer {
   decide: (verdict: PageAlertVerdict) => void;
 }
 
-type Asked = Pick<InboxCard, 'id' | 'askCreatedAt'>;
+type Asked = Pick<InboxCard, 'id' | 'kind' | 'askCreatedAt'>;
 type OpenPages = Pick<LivePages, 'size' | 'openSince' | 'send'>;
 
 /** What the server knows once the pages answered. */
@@ -53,8 +53,11 @@ export class PageAlerts {
   private readonly rangAt = new Map<string, number>();
   private readonly rang = new Set<string>();
 
-  /** `waits` says whether a card still asks what it asked. */
-  constructor(private readonly waits: (card: Asked) => boolean) {}
+  /** `waits` says whether a card still asks what it asked, `notifies` whether a notification of these cards goes to a browser. */
+  constructor(
+    private readonly waits: (card: Asked) => boolean,
+    private readonly notifies: (browser: string, cards: readonly Asked[]) => boolean
+  ) {}
 
   /** From when the server has pages to tell. */
   follow(pages: OpenPages): void {
@@ -110,7 +113,7 @@ export class PageAlerts {
     try {
       const due = round.cards.filter(this.waits);
       if (due.length > 0) {
-        for (const page of said) verdicts.set(page, { due: due.map(({ id }) => id), sound: null });
+        for (const page of said) verdicts.set(page, { due: due.map(({ id }) => id), sound: null, notified: this.notifies(page.browser, due) });
         if (round.mayRing) this.ring(said, due, verdicts);
       }
     } finally {
@@ -146,14 +149,14 @@ export class PageAlerts {
    * have the card before their eyes.
    */
   private ring(said: readonly Said[], due: readonly Asked[], verdicts: Map<Said, PageAlertVerdict>): void {
-    const cardIds = due.map(({ id }) => id);
+    const say = (page: Said, sound: PageAlertVerdict['sound']) => verdicts.set(page, { ...verdicts.get(page)!, sound });
     for (const browser of new Set(said.map((page) => page.browser))) {
       const pages = said.filter((page) => page.browser === browser);
       const player = pages.find(({ inUse, sound }) => inUse && sound !== 'blocked') ?? pages.find(({ sound }) => sound === 'ready');
       if (player?.sound === 'ready') {
-        if (this.takesTurn(browser, due)) verdicts.set(player, { due: cardIds, sound: 'play' });
+        if (this.takesTurn(browser, due)) say(player, 'play');
       } else if (!player) {
-        for (const page of pages) if (page.sound === 'blocked') verdicts.set(page, { due: cardIds, sound: 'missed' });
+        for (const page of pages) if (page.sound === 'blocked') say(page, 'missed');
       }
     }
   }
