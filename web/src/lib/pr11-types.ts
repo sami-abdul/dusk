@@ -135,6 +135,8 @@ export interface AutomationSettingsPatch {
   enabled?: boolean;
   /** The T3 profile the plan was listed under. Required with any change to provider, model or effort. */
   profile?: string;
+  /** The page also said what sorting the work sends to that plan. */
+  sorting?: true;
   provider?: string;
   model?: string;
   effort?: string | null;

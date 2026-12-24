@@ -3,6 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { vi } from 'vitest';
 import { createApp } from '../../index.js';
+import { pushKey } from '../../services/push.js';
+import type { InboxCard } from '../../types.js';
 import { FakeServices, type ServiceId } from './services.js';
 
 type AppOptions = NonNullable<Parameters<typeof createApp>[0]>;
@@ -28,7 +30,9 @@ export async function accountsBench(options: AppOptions = {}) {
   vi.stubGlobal('fetch', services.fetch);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dusk-accounts-'));
   vi.stubEnv('COMMAND_INBOX_CONFIG', path.join(root, 'missing.json'));
+  /** What went to the phone, by the titles of the cards. */
   const pushed: string[] = [];
+  const claimed = new Set<string>();
   const open = async () => {
     const instance = await createApp({
       dbPath: path.join(root, 'inbox.sqlite'), disableTimer: true, onboardingAutoStart: false,
@@ -46,8 +50,14 @@ export async function accountsBench(options: AppOptions = {}) {
         ...options.connectors,
       },
     });
-    vi.spyOn((instance.sync as unknown as { push: { notifyForCard: (card: { title: string }) => Promise<boolean> } }).push, 'notifyForCard')
-      .mockImplementation(async (card) => { pushed.push(card.title); return true; });
+    vi.spyOn((instance.sync as unknown as { push: { notifyForCard: (card: InboxCard) => Promise<boolean> } }).push, 'notifyForCard')
+      .mockImplementation(async (card) => {
+        // Every pass offers each open card, on a slow computer more often, and the push log lets it through once.
+        if (claimed.has(pushKey(card))) return false;
+        claimed.add(pushKey(card));
+        pushed.push(card.title);
+        return true;
+      });
     return instance;
   };
   const bench = {
