@@ -61,7 +61,6 @@ import {
   followDusk,
   notifyLiveSnapshot,
   notifyTimelineUpdated,
-  notifyWorkstreamsUpdated,
   SSE_HEARTBEAT_WATCHDOG_MS,
 } from '@/lib/live-events';
 import { FluidProvider } from '@/lib/fluid-provider';
@@ -643,13 +642,6 @@ export function App() {
           // ignore parse glitch
         }
       },
-      onWorkstreamsUpdatedData: (rawData) => {
-        try {
-          if (active) notifyWorkstreamsUpdated(JSON.parse(rawData) as unknown);
-        } catch {
-          // ignore parse glitch
-        }
-      },
       onCatalogData: (rawData) => {
         try {
           const parsed = JSON.parse(rawData) as unknown;
@@ -1196,7 +1188,7 @@ export function App() {
                   setAuthNonce((n) => n + 1);
                 }}
               />
-            ) : view !== 'health' && view !== 'settings' && areAllContextsHidden(snapshot) ? (
+            ) : (view === 'inbox' || view === 'comms') && areAllContextsHidden(snapshot) ? (
               <AllContextsHidden onOpenSettings={() => setView('settings')} />
             ) : view === 'inbox' ? (
               <ChunkErrorBoundary key="inbox" label="Inbox" resetKey={`${selectedCardId} ${jumpRequest?.nonce}`}>

@@ -9,7 +9,9 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { storeCommsPeople } from './lib/comms-fixture.mjs';
+import { standInForFinding } from './lib/found-work.mjs';
 import { bootSyntheticApp, connectPlans, openBrowser, REPO_ROOT, sleep } from './lib/synthetic-app.mjs';
 
 function readArg(name, fallback) {
@@ -22,6 +24,9 @@ const prefix = readArg('prefix', 'screen');
 
 async function main() {
   fs.mkdirSync(outDir, { recursive: true });
+  // Workstreams shows made-up work in several groups, more than the server would find in the fixtures
+  const { FoundWorkstreams } = await import(pathToFileURL(path.join(REPO_ROOT, 'server/dist/workstreams/found/service.js')));
+  standInForFinding(FoundWorkstreams);
   const synthetic = await bootSyntheticApp();
   const browser = await openBrowser();
   const { cdp } = browser;
@@ -102,15 +107,27 @@ async function main() {
         await shot(`${name}-about-${theme}`);
       }
     }
+
+    // Workstreams in its three forms: the list with the panel, the list alone, and one at a time on a phone
+    for (const [name, size] of [
+      ['workstreams', { width: 1440, height: 900, scale: 2 }],
+      ['workstreams-folded', { width: 1100, height: 760, scale: 2 }],
+      ['mobile-workstreams', { width: 390, height: 844, scale: 2, mobile: true }],
+    ]) {
+      await cdp.setViewport(size);
+      for (const theme of ['light', 'dark']) {
+        await browser.navigate(`${synthetic.baseUrl}/?view=workstreams`);
+        await cdp.waitFor(`document.querySelectorAll('[data-work-row]').length >= 5`, 'the workstreams');
+        await setTheme(theme === 'dark');
+        if (size.mobile) await shot(`${name}-list-${theme}`);
+        await cdp.click('[data-work-row="shop"] .work-name', 'the online shop');
+        await cdp.waitFor(`Boolean(document.querySelector('${size.mobile ? '[data-work-side="page"] ' : ''}[data-work-items="ready"]'))`, 'its tasks');
+        await shot(`${name}-${theme}`);
+      }
+    }
     await cdp.setViewport({ width: 1440, height: 900, scale: 2 });
     await browser.navigate(synthetic.baseUrl);
     await setTheme(false);
-
-    await cdp.click('[data-nav="workstreams"]', 'Workstreams nav');
-    await cdp.waitFor(`document.querySelector('[data-workstream-title]')`, 'workstreams');
-    await cdp.clickText('Payments');
-    await cdp.waitFor(`document.body.innerText.includes('PAY-42')`, 'tracker issues');
-    await shot('workstreams-light');
 
     connectPlans(synthetic);
     await cdp.click('[data-nav="health"]', 'Health nav');

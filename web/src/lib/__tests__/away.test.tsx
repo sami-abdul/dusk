@@ -19,7 +19,6 @@ import Lightbox from '@/components/rich/Lightbox';
 import { AboutSection } from '@/components/settings/AboutSection';
 import { TidyingPlanSection } from '@/components/settings/TidyingPlanSection';
 import { useWhatsApp, type WhatsAppControl } from '@/components/whatsapp/useWhatsApp';
-import { TrackerBoardView } from '@/components/workstreams/TrackerBoard';
 import { WorkstreamsView } from '@/components/WorkstreamsView';
 import { ASK_EVERY_MS, awayNow, doubtDusk, lastAlive, OLD_MS, QUIET_MS, useAgainWhenBack, watchDusk, type DuskWatch } from '@/lib/away';
 import { awayWords, OPENING, START_WITH, type Away } from '@/lib/away-words';
@@ -539,7 +538,6 @@ describe('a screen that opens while Dusk is stopped', () => {
 
   it.each([
     ['Workstreams', '/api/workstreams', () => WorkstreamsView({} as never)],
-    ['the board of the trackers', '/api/workstreams/tracker', () => TrackerBoardView({} as never)],
     ['the plans in Settings', '/api/automation/plans', () => TidyingPlanSection({ settings: { profile: 'a' }, saving: false, onSave() {}, onReload() {} } as never)],
     ['the connectors in Settings', '/api/connectors', () => ConnectorsView({ workspaces: [] })],
     ['the version that runs', '/api/about', () => AboutSection({})],
@@ -557,26 +555,6 @@ describe('a screen that opens while Dusk is stopped', () => {
     expect(before).toBeGreaterThan(0);
     await comeBack();
     expect(reads()).toBe(before + 1);
-    await unmountAll();
-  });
-
-  it('reads the rows of the trackers again, though none had failed to load', async () => {
-    http.mockImplementation(async () => Response.json({ workstreams: [], configured: [], unavailable: [], syncedAt: null }));
-    await mount(() => TrackerBoardView({} as never));
-    await settle();
-    const reads = () => http.mock.calls.filter(([url]) => url === '/api/workstreams/tracker').length;
-    expect(reads()).toBe(1);
-    await comeBack();
-    expect(reads()).toBe(2);
-    // This one hangs while Dusk comes back once more, and then fails.
-    let drop!: () => void;
-    http.mockImplementation((url) => (url === '/api/health' ? status(200)() : new Promise((_, lose) => { drop = () => lose(new TypeError('Failed to fetch')); })));
-    await comeBack();
-    await comeBack();
-    expect(reads()).toBe(3);
-    await call(drop);
-    await settle();
-    expect(reads()).toBe(4);
     await unmountAll();
   });
 

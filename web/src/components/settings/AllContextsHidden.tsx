@@ -1,7 +1,7 @@
 import { Eye, EyeOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
-/** Stands in for Needs you, Workstreams and Comms while every workspace is hidden. */
+/** Stands in for Needs you and Comms while every workspace is hidden. Workstreams has groups of its own, and lists the hidden ones. */
 export function AllContextsHidden({ onOpenSettings }: { onOpenSettings: () => void }) {
   return (
     <div

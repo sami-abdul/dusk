@@ -2,10 +2,9 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { useAgainWhenBack } from '@/lib/away';
 import { errorWords } from '@/lib/comms-words';
-import { findWorkstreams, readFoundWorkstreams } from '@/lib/found-workstreams-api';
+import { findWorkstreams, readFoundWorkstreams, readToolsNow } from '@/lib/found-workstreams-api';
 import { subscribeWorkstreamsFound } from '@/lib/live-events';
 import type { WorkstreamsAnswer, WorkstreamsChanged } from '@/lib/types';
-import { fetchWorkstreams } from '@/lib/workstreams-api';
 
 /** Draws a change of the list. The page keeps the row under the mouse where it is while it does. */
 export type Commit = (change: () => void) => void;
@@ -109,7 +108,7 @@ export function useFoundWork(commit: RefObject<Commit | null>): FoundWork {
   const checkNow = useCallback(async () => {
     setChecking(true);
     try {
-      await fetchWorkstreams(true);
+      await readToolsNow();
       read.current();
     } catch (error) {
       if (mounted.current) toast.error('Your tools could not be read', { description: errorWords(error) });

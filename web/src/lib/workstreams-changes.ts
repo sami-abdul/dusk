@@ -211,9 +211,12 @@ export const restoreWork = ({ id, name }: DismissedWorkstream, hiddenIn?: string
   refused: `“${name}” could not be brought back`,
 });
 
-export const hideGroup = ({ id, name }: WorkGroup, hidden: boolean): WorkChange => ({
+/** `everywhere` is true for a workspace of the settings. The other screens leave that one out as well. */
+export const hideGroup = ({ id, name }: WorkGroup, hidden: boolean, everywhere: boolean): WorkChange => ({
   send: () => changeWorkGroup(id, { hidden }),
   edit: withGroup(id, { hidden }),
-  said: hidden ? { title: `${name} is hidden`, description: 'The work in it goes on.' } : { title: `${name} shows again` },
+  said: hidden
+    ? { title: `${name} is hidden`, description: `${everywhere ? 'So are its cards and conversations. ' : ''}The work in it goes on.` }
+    : { title: `${name} shows again` },
   refused: `${name} could not be ${hidden ? 'hidden' : 'shown'}`,
 });

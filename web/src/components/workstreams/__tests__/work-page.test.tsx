@@ -162,8 +162,10 @@ describe('what stands above and in place of the list', () => {
     expect(first).not.toContain('role="tab"');
     const empty = told({}, { configured: [] }, none);
     expect(empty).toContain('|No workstreams yet|Start a thread in T3, or connect GitHub, Linear or Plane, and your work comes up here.|');
-    expect(empty).toContain('|Connect a tool|');
+    expect(empty).toContain('|Connect a tool|Look again|');
     expect(told({}, {}, none)).not.toContain('Connect a tool');
+    // Nothing is connected, so there was nothing to look at either
+    expect(told({ state: 'never', by: null, foundAt: null }, { configured: [], syncedAt: null }, none)).toContain('|No workstreams yet|Start a thread in T3, or connect GitHub, Linear or Plane, and your work comes up here.|Connect a tool|Look now|');
   });
 });
 

@@ -1,15 +1,13 @@
 import { stateName } from '@dusk/shared';
 import { watchDusk } from './away';
 import { stateFrom } from './known-state';
-import type { DashboardSnapshot, TimelineUpdatedEvent, WorkstreamSource, WorkstreamsUpdatedEvent } from './types';
+import type { DashboardSnapshot, TimelineUpdatedEvent } from './types';
 
 type TimelineListener = (event: TimelineUpdatedEvent) => void;
 type SnapshotListener = (snapshot: DashboardSnapshot) => void;
-type WorkstreamsListener = (event: WorkstreamsUpdatedEvent) => void;
 
 const timelineListeners = new Set<TimelineListener>();
 const snapshotListeners = new Set<SnapshotListener>();
-const workstreamsListeners = new Set<WorkstreamsListener>();
 const foundListeners = new Set<() => void>();
 
 /**
@@ -27,38 +25,6 @@ export function notifyWorkstreamsFound(): void {
   for (const listener of foundListeners) {
     try {
       listener();
-    } catch {
-      // ignore listener errors
-    }
-  }
-}
-
-export function subscribeWorkstreamsUpdated(listener: WorkstreamsListener): () => void {
-  workstreamsListeners.add(listener);
-  return () => {
-    workstreamsListeners.delete(listener);
-  };
-}
-
-/** Passes on a `workstreams_updated` event. Malformed fields are dropped, never guessed. */
-export function notifyWorkstreamsUpdated(raw: unknown): void {
-  if (!raw || typeof raw !== 'object') return;
-  const { changed, syncedAt, reload, disconnected } = raw as Partial<Record<keyof WorkstreamsUpdatedEvent, unknown>>;
-  const event: WorkstreamsUpdatedEvent = {
-    changed: (Array.isArray(changed) ? changed : []).filter(
-      (row): row is WorkstreamsUpdatedEvent['changed'][number] =>
-        Boolean(row) && typeof row.id === 'string' && typeof row.contextId === 'string' &&
-        typeof row.contextLabel === 'string'
-    ).map(({ id, contextId, contextLabel }) => ({ id, contextId, contextLabel })),
-    syncedAt: typeof syncedAt === 'string' ? syncedAt : null,
-    ...(reload === true ? { reload: true } : {}),
-    ...(Array.isArray(disconnected)
-      ? { disconnected: disconnected.filter((t): t is WorkstreamSource => ['linear', 'plane', 'github'].includes(t as string)) }
-      : {}),
-  };
-  for (const listener of workstreamsListeners) {
-    try {
-      listener(event);
     } catch {
       // ignore listener errors
     }
@@ -125,7 +91,6 @@ export interface ManagedSseStreamOptions {
   /** Gets each new state whole. Returns `true` when it was valid and counts as live stream activity. */
   onState: (state: unknown) => boolean;
   onTimelineUpdatedData?: (rawData: string) => void;
-  onWorkstreamsUpdatedData?: (rawData: string) => void;
   onCatalogData?: (rawData: string) => void;
   /**
    * Loads the state, before each connection. The stream then sends what changed since. It calls `comes`
@@ -298,12 +263,6 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
       opts.onTimelineUpdatedData?.((ev as MessageEvent).data);
     });
 
-    source.addEventListener('workstreams_updated', (ev) => {
-      if (!active || es !== source) return;
-      recordLiveActivity();
-      opts.onWorkstreamsUpdatedData?.((ev as MessageEvent).data);
-    });
-
     source.addEventListener('workstreams_found', () => {
       if (!active || es !== source) return;
       recordLiveActivity();
@@ -371,5 +330,5 @@ export function followDusk(opts: ManagedSseStreamOptions): () => void {
 export function clearLiveEventListeners(): void {
   timelineListeners.clear();
   snapshotListeners.clear();
-  workstreamsListeners.clear();
+  foundListeners.clear();
 }

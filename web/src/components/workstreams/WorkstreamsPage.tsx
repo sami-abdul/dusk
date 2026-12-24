@@ -476,7 +476,7 @@ export function WorkstreamsPage({
     const going = goingTo(leaves(current) ? null : current, open && leaves({ kind: 'work', id: open }) ? null : open);
     const only = hidden && groupId === own.id;
     void changes.make({
-      ...hideGroup(own, hidden),
+      ...hideGroup(own, hidden, contexts?.some(({ contextId }) => contextId === own.id) ?? false),
       ...going,
       undone: () => {
         going.undone?.();
@@ -785,7 +785,7 @@ export function WorkstreamsPage({
               {answer.tools.configured.length === 0 && onOpenConnectors && (
                 <Button type="button" size="default" variant="primary" leadingIcon={Plug} onClick={() => onOpenConnectors(null)}>Connect a tool</Button>
               )}
-              <Button type="button" size="default" variant="secondary" leadingIcon={RefreshCw} loading={work.asking} disabled={work.asking || offline} onClick={work.sort}>Look again</Button>
+              <Button type="button" size="default" variant="secondary" leadingIcon={RefreshCw} loading={work.asking} disabled={work.asking || offline} onClick={work.sort}>{answer.finding.state === 'never' ? 'Look now' : 'Look again'}</Button>
             </CenterState>
           ) : sections.length === 0 ? empty() : (
             <WorkList
