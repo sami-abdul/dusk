@@ -120,6 +120,18 @@ describe('tidying plan at run time', () => {
     expect(store.getCardById(PLAN_CARD_ID)).toMatchObject({ status: 'done', resolutionNote: 'recovered_automatically' });
   });
 
+  it('raises that card again for the next outage, also when the person was done with the one before', async () => {
+    let room = false;
+    const { automation, store } = setup(() => [limits('claude-main', room ? 40 : 100), limits('codex-main', 100)]);
+    automation.update({ provider: 'claude-main', model: 'small-haiku' }, { profile: t3ProfileOnDisk(config()) });
+    await automation.choosePlan();
+    store.updateCardStatus(PLAN_CARD_ID, 'done', { resolutionNote: 'marked_done_in_inbox' });
+    await automation.choosePlan();
+    expect(store.getCardById(PLAN_CARD_ID)?.status).toBe('done');
+    for (room of [true, false]) await automation.choosePlan();
+    expect(store.getCardById(PLAN_CARD_ID)?.status).toBe('open');
+  });
+
   it('speaks of plans only, never of the rules that run without one', async () => {
     let state = [limits('claude-main', 70), limits('codex-main', 20)];
     const { automation, store } = setup(() => state);

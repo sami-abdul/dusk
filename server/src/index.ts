@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { canCheckAgain, isHostAlert, onlyClosesByItself } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import { matchesDraftBodyHash, normalizeDraftReceiptBodyHash, sha256Hex } from '@dusk/shared/decisions';
 import type { DraftCheckAnswer } from '@dusk/shared/later-activity';
@@ -169,6 +170,8 @@ import { ContextService } from './contexts/service.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const MAX_SSE_CLIENTS = 20;
+/** The longest a press on "Check again" waits for its answer. */
+const CHECK_WAIT_MS = 20_000;
 const FAST_T3_WATCH_INTERVAL_MS = 2500;
 const modelOptions = z.custom<Record<string, string>>(isValidT3Options, 'Invalid model options').optional();
 
@@ -2427,6 +2430,9 @@ export async function createApp(opts?: {
 
   // ---- Card Actions ----
 
+  const asksNothing = { error: 'This card asks no question, so there is nothing to answer.', dispatchFailedBeforeDelivery: true };
+  const staysOpen = { error: 'This card closes by itself once its cause is gone. Snooze it to deal with it later.' };
+
   /**
    * An agent that knows no lanes is told none, also when a page from before an update still sends one. The IDs of
    * a try are made from the lane the page sent, so one from before the kit went is still found when it is repeated.
@@ -3053,6 +3059,7 @@ export async function createApp(opts?: {
       if (earlier === 'answered') return reply;
       const card = store.getCardById(id);
       if (!card) return reply.code(404).send({ error: 'Card not found' });
+      if (isHostAlert(card)) return reply.code(409).send(asksNothing);
       const source = linkedSource(card);
       const expectedAskMsgId = card.askMessageId ?? null;
       const tried = earlier?.sent ?? null;
@@ -3292,6 +3299,7 @@ export async function createApp(opts?: {
       if (earlier === 'answered') return reply;
       const card = store.getCardById(id);
       if (!card) return reply.code(404).send({ error: 'Card not found' });
+      if (isHostAlert(card)) return reply.code(409).send(asksNothing);
       if (earlier && earlier.state !== 'absent') return arrived(earlier.sent);
       if (changed()) return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
       const source = linkedSource(card);
@@ -3565,6 +3573,7 @@ export async function createApp(opts?: {
         (body.expectedSnoozedUntil !== undefined && card.snoozedUntil !== body.expectedSnoozedUntil)) {
       return reply.code(409).send({ error: 'This card changed. Refresh before updating its status.' });
     }
+    if (isClosed(body.status) && onlyClosesByItself(card)) return reply.code(409).send(staysOpen);
 
     let createdRuleId: string | undefined;
     let resolutionNote = body.note ?? null;
@@ -3612,6 +3621,30 @@ export async function createApp(opts?: {
     return { ok: true, createdRuleId, snapshot: sync.emitSnapshot() };
   });
 
+  /** Looks again at what an alert is about, for a person who has just put it right. */
+  app.post('/api/cards/:id/check', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const card = store.getCardById(id);
+    if (!card) return reply.code(404).send({ error: 'Card not found' });
+    if (!canCheckAgain(card)) return reply.code(409).send({ error: 'There is nothing to check again on this card.' });
+
+    const checkId = String(card.metadata.checkId);
+    const looked = sync.checkAgain(checkId).then(() => true);
+    // A tool can take minutes to answer. The page then says that the check goes on, and hears how it ended.
+    looked.catch((err) => console.warn(`[alerts] ${checkId} could not be checked:`, err));
+    let timer: NodeJS.Timeout | undefined;
+    const ended = await Promise.race([
+      looked,
+      new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), CHECK_WAIT_MS); }),
+    ]).finally(() => clearTimeout(timer));
+    const works = store.getCardById(id)?.resolutionNote === 'recovered_automatically';
+    return {
+      state: works ? 'works' : ended ? 'same' : 'checking',
+      checkedAt: store.listHealthChecks().find((check) => check.id === checkId)?.lastCheckedAt ?? null,
+      snapshot: sync.emitSnapshot(),
+    };
+  });
+
   app.post('/api/cards/batch-status', async (req, reply) => {
     const body = batchCardStatusRequestSchema.parse(req.body);
 
@@ -3619,8 +3652,15 @@ export async function createApp(opts?: {
       return reply.code(400).send({ error: 'snoozedUntil is required when batch-snoozing cards' });
     }
 
+    // Among cards that are closed together, an alert stays.
+    const ids = body.ids.filter((id) => {
+      const card = isClosed(body.status) && store.getCardById(id);
+      return !card || !onlyClosesByItself(card);
+    });
+    if (ids.length === 0 && body.ids.length > 0) return reply.code(409).send(staysOpen);
+
     const res = store.transaction(() => {
-      for (const id of body.ids) {
+      for (const id of ids) {
         const state = body.expectedCardStates && Object.hasOwn(body.expectedCardStates, id)
           ? body.expectedCardStates[id] : undefined;
         const legacyAsk = body.expectedAskMessageIds && Object.hasOwn(body.expectedAskMessageIds, id)
@@ -3634,7 +3674,7 @@ export async function createApp(opts?: {
               expectedAskMessageId: state?.askMessageId,
             })) return null;
       }
-      const updated = store.batchUpdateCardStatus(body.ids, body.status, {
+      const updated = store.batchUpdateCardStatus(ids, body.status, {
         snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
         resolutionNote: body.note ?? `batch_${body.status}_in_inbox`,
       });

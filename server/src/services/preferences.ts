@@ -50,7 +50,7 @@ export function ruleMatchesCard(
   card: Pick<
     InboxCard,
     'workspace' | 'threadId' | 'threadTitle' | 'sourceRef' | 'sender' | 'channel' | 'title' | 'summary' | 'kind'
-  >
+  > & Partial<Pick<InboxCard, 'metadata'>>
 ): boolean {
   if (!rule.active) return false;
   if (rule.workspace != null && rule.workspace !== card.workspace) return false;
@@ -64,7 +64,8 @@ export function ruleMatchesCard(
     case 'thread_id':
       return (card.threadId ?? '').toLowerCase() === target;
     case 'sender':
-      return named(card.sender).includes(target);
+      // An alert was named after its check in earlier versions, so a rule may be saved under that name.
+      return [card.sender, card.metadata?.checkName].some((name) => typeof name === 'string' && named(name).includes(target));
     case 'source':
       return (card.sourceRef ?? '').toLowerCase().includes(target) || named(card.channel).includes(target);
     case 'kind':
@@ -95,7 +96,7 @@ export function evaluateCardWithRules(
     | 'title'
     | 'summary'
     | 'reopenedAt'
-  >,
+  > & Partial<Pick<InboxCard, 'metadata'>>,
   rules: PreferenceRule[]
 ): {
   priority: Priority;

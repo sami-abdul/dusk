@@ -49,6 +49,12 @@ export class SignedInReads {
     return running;
   }
 
+  /** Lets the next read ask the service, also when the last one failed a moment ago or it asked for a pause. */
+  askAgain(id: SignInServiceId): void {
+    const known = this.kept.get(id);
+    if (known?.error) known.until = 0;
+  }
+
   /** Keeps what was read while the person signed in, so their items are there at once. */
   keep(id: SignInServiceId, generation: number, data: unknown): void {
     this.kept.set(id, { generation, running: null, value: { data }, error: null, until: this.now() + KEEP_MS });

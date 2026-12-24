@@ -4,10 +4,10 @@ import {
   Check, ChevronRight, CircleCheck, Clock, Cloud, Eye, KeyRound, Laptop, LoaderCircle, MonitorOff, RefreshCw, Server, Waypoints,
   type LucideIcon,
 } from 'lucide-react';
-import { BRAND, type HealthCheck, type MachineHealth, type T3Health } from '@dusk/shared';
+import { BRAND, type FixPlace, type HealthCheck, type MachineHealth, type T3Health } from '@dusk/shared';
 import {
   agoWords, computerRows, healthEntries, healthHeadline, machineWords, planRows, toolRows,
-  type FixPlace, type HealthEntry, type HealthHeadline, type StateWords,
+  type HealthEntry, type HealthHeadline, type StateWords,
 } from '@/components/health/health-words';
 import { useHealthReads, type HealthReads } from '@/components/health/useHealthReads';
 import { PlanLogo, ToolLogo } from '@/components/logos/Logo';
