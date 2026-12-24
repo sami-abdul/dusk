@@ -79,6 +79,28 @@ A task and a build SHALL show the messages about them, each with its channel, it
 - **WHEN** the person says of a proposed message that it is not about the task
 - **THEN** it leaves the task, and no later look proposes it there again
 
+### Requirement: How Far It Is, In The List
+Each row of the list SHALL say how far its workstream is, in a bar that begins at one place in every row and has its number beside it. In the bar, what is done SHALL be solid, what waits for a review striped and what is in progress pale, so that it reads without its colour. In a list under 720px of width the bar SHALL stand without its number, and on a phone both SHALL be the last line of the row. A row without progress SHALL say what is known in the place of the bar: how many tasks are open when a tracker was read only in part, how many pull requests are open and merged when there is no tracker, and nothing when there is neither. "About" in the panel SHALL say why there is no bar. When one workstream goes into another, the row SHALL show both together before the server has answered, and no bar when a tracker of one of them was read only in part.
+
+#### Scenario: Read only in part
+- **WHEN** Linear gave the seven open tasks of a workstream and not the done ones
+- **THEN** its row says "7 open tasks" where the bar would be, and "About" says that Linear did not give every task
+
+#### Scenario: One goes into another
+- **WHEN** a workstream with 7 of 12 tasks done goes into one with 1 of 5 done
+- **THEN** the row says "8 of 17 done" at once
+
+### Requirement: What Is Built, In The Panel
+"Pull requests" in the panel SHALL list every open pull request and every thread at work that has none yet: first what the person has to do, then what is stuck, what others have to do, what an agent works on, what can land and what rests. Those merged in the last 30 days SHALL stand below. A line SHALL say whose turn it is and since when, all else that holds it back, who looked at it, its task, and the threads that work on it with their model. A press SHALL open the pull request, or the thread in T3. Where the workstream has modules, these SHALL be the headings, each with how far it is, and a press on one SHALL fold or unfold it. Older ones SHALL come on a press, and one that the panel showed SHALL NOT disappear because a newer one was merged.
+
+#### Scenario: A thread without a pull request
+- **WHEN** an agent has worked on "Order again" since 18:05 and has opened no pull request
+- **THEN** the panel has a line "Order again" that says "At work since 18:05" with its model and machine, and a press opens the thread in T3
+
+#### Scenario: Older ones after a press
+- **WHEN** the person has asked for the older ones, and the merge of a newer one takes the oldest of the last 40 off the list
+- **THEN** that one stands among the older ones
+
 ### Requirement: Words From A Tool
 A title, a name or a message out of a tool SHALL be shown on one line, without marks, cut at a length and never as HTML. Only a link of http or https SHALL open.
 

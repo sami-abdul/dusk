@@ -74,6 +74,7 @@
 [data-standing="done"]:is([data-work-chosen], [data-work-held]) > .work-row { --twice: linear-gradient(var(--done-soft), var(--done-soft)); background: var(--twice), var(--twice), var(--surface); }
 [data-standing="done"][data-work-chosen] > .work-row { box-shadow: inset 0 0 0 1px var(--done-edge); }
 [data-standing="done"] > .work-row .work-name { font-variation-settings: "wght" 620; }
+[data-standing="done"] > .work-row .work-bar { background: var(--hairline); }
 [data-standing="done"] > .work-row .work-standing { display: inline-block; padding: 0 7px; border-radius: 999px; background: var(--done); color: var(--on-done); font-size: 11px; line-height: 16px; font-variation-settings: "wght" 640; }
 /* The number of what is done, in its tab */
 [role="tab"][data-done]::before { content: attr(data-done); order: 1; min-width: 17px; margin-left: 2px; padding: 0 5px; border-radius: 999px; background: var(--done); color: var(--on-done); font-size: 11px; line-height: 17px; font-variation-settings: "wght" 640; text-align: center; }
