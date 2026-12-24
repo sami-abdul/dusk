@@ -13,7 +13,7 @@ export function fieldIn(view: Element): Element | null {
  */
 export function fieldKeeper(view: HTMLElement) {
   let held: { field: Element; top: number } | null = null;
-  /** The last press was beside the field. A phone leaves the caret in it then. */
+  /** The last press was on a button beside the field, which may open something. A phone leaves the caret in the field then. */
   let beside = false;
   const topOf = (field: Element) => field.getBoundingClientRect().top - view.getBoundingClientRect().top;
 
@@ -26,6 +26,7 @@ export function fieldKeeper(view: HTMLElement) {
 
   /** Call it once messages have joined. False when nobody is in a field that is in sight. */
   const joined = (): boolean => {
+    beside = false;
     if (!held || fieldIn(view) !== held.field) return false;
     view.scrollTop += topOf(held.field) - held.top;
     return true;
@@ -40,7 +41,7 @@ export function fieldKeeper(view: HTMLElement) {
       note();
     },
     pressed(target: EventTarget | null) {
-      beside = target !== fieldIn(view);
+      beside = target !== fieldIn(view) && Boolean((target as Element | null)?.closest('button, summary, label'));
     },
     /** Call it once something has another size. What a press beside the field opens above it stays in sight instead. */
     resized() {

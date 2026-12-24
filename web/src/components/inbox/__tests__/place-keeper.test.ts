@@ -141,17 +141,22 @@ describe('the field that a person types in', () => {
   it('gives way to what a press beside it opens, and to nothing else', () => {
     const { page, field, view, keeper } = typing();
     const grow = (by: number) => { page.field += by; keeper.resized(); keeper.note(); return view.scrollTop; };
+    const press = (what: 'button' | null) => keeper.pressed({ closest: () => what } as unknown as EventTarget);
     keeper.pressed(field as unknown as EventTarget);
     expect(grow(100)).toBe(1300);
+    // A finger that only moves the conversation opens nothing.
+    press(null);
+    expect(grow(100)).toBe(1400);
     // First its place is made, and then the words come.
-    keeper.pressed({} as EventTarget);
-    expect(grow(20)).toBe(1300);
-    expect(grow(60)).toBe(1300);
-    // The conversation comes by itself.
+    press('button');
+    expect(grow(20)).toBe(1400);
+    expect(grow(60)).toBe(1400);
+    keeper.used();
+    expect(grow(10)).toBe(1410);
+    // Earlier messages join in their place, and a picture in them comes later.
+    press('button');
     page.field += 700;
     expect(keeper.joined()).toBe(true);
-    expect(view.scrollTop).toBe(2000);
-    keeper.used();
-    expect(grow(10)).toBe(2010);
+    expect(grow(200)).toBe(2310);
   });
 });

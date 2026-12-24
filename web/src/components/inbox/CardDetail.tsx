@@ -21,7 +21,7 @@ import { AnswerElsewhere } from '@/components/environments/EnvironmentCard';
 import { answeredElsewhere, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf } from '@/components/inbox/card-actions';
 import { HideCardForm, type HideCardFormProps } from '@/components/inbox/HideCardForm';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
-import { fieldKeeper, placeKeeper } from '@/components/inbox/place-keeper';
+import { fieldIn, fieldKeeper, placeKeeper } from '@/components/inbox/place-keeper';
 import {
   hasMultipleDecisionAsksInPlay,
   reconcileDecisionDraftAfterConflict,
@@ -747,7 +747,7 @@ export function CardDetail({
         noSize.current = false;
         settleUntil.current = performance.now() + 1500;
       }
-      const settling = performance.now() < settleUntil.current;
+      const settling = performance.now() < settleUntil.current && !fieldIn(viewport);
       if (settling) alignAsk();
       else field.resized();
       place?.resized(!settling);
