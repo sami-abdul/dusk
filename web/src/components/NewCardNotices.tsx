@@ -1,0 +1,169 @@
+import { useEffect, useRef, type ReactNode } from 'react';
+import { BRAND } from '@dusk/shared';
+import { CardGlassToaster } from '@/components/CardGlassToaster';
+import { newerInThread } from '@/components/inbox/NewerInThread';
+import { createToaster, toast } from '@/components/liquid-glass/glass-toast';
+import { InlineMarkdown } from '@/components/MarkdownText';
+import { usePageAlerts } from '@/hooks/usePageAlerts';
+import { chosenAlerts } from '@/lib/alert-choice';
+import { onSoundAllowed, playSound, soundAllowed } from '@/lib/alert-sound';
+import { cardHeadline, cardSource } from '@/lib/card-kinds';
+import { cardToastRef } from '@/lib/cardToast';
+import { groupNamer } from '@/lib/groups';
+import type { DashboardSnapshot, InboxCard } from '@/lib/types';
+import { cn } from '@/lib/utils';
+
+/** How long a notice stays while the page is looked at and the pointer is not on it. */
+const STAYS_MS = 8_000;
+/** The state with a card in it can come a moment after the alert that names it. */
+const COMES_WITHIN_MS = 5_000;
+const NEW_CARDS = 'new-cards';
+const NO_SOUND = 'no-sound';
+/** The press that allows the sound can be the one on the notice, which plays it. So the notice stays that long. */
+const PRESS_MS = 500;
+
+/** On a computer the notices of the page stand in the sidebar, and these have a place and a queue of their own. */
+const topRight = createToaster<ReactNode>();
+
+/** What a notice says of the cards: the one card, or how many they are and where they come from. */
+export function newCardWords(cards: InboxCard[], groupOf: ReturnType<typeof groupNamer>): { title: string; from: string } {
+  const [card, ...others] = cards;
+  if (others.length > 0) {
+    const sources = [...new Set(cards.map(cardSource))];
+    const more = sources.length - 3;
+    return { title: `${cards.length} new cards need you`, from: more > 0 ? `${sources.slice(0, 3).join(', ')} and ${more} more` : sources.join(', ') };
+  }
+  const source = cardSource(card);
+  const title = cardToastRef(card).cardTitle ?? source;
+  // Where the thread names the card, its headline is only a state, such as "Run failed".
+  const from = [title === source ? cardHeadline(card) : source, groupOf(card)];
+  return { title, from: from.filter((words) => words && words !== title).join(' · ') };
+}
+
+/**
+ * Tells of each card that newly needs the person while the page is in view, with the way to it. Several are one notice.
+ * It goes once they are dealt with, on whatever device, or on the screen.
+ */
+export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead, chatOpen, onOpen }: {
+  snapshot: DashboardSnapshot | null;
+  phone: boolean;
+  covered: boolean;
+  openCardId: string | null;
+  /** The page has a head like the one of a conversation. */
+  tallHead: boolean;
+  /** The chat with the maintenance agent lies over the right part of the page. */
+  chatOpen: boolean;
+  onOpen: (cardId: string) => void;
+}) {
+  const queue = phone ? toast : topRight;
+  /** The cards of the notice, with the time each was named and what it asks, once the page has it. */
+  const fresh = useRef(new Map<string, { at: number; ask?: string }>());
+  /** What each card asked when the person had seen it. The server names it again as long as no notification of it gets through. */
+  const told = useRef(new Map<string, string>());
+  /** The page takes its notice away itself. */
+  const closing = useRef(false);
+  /** What the notice says now, so that it starts anew only when that changes. */
+  const said = useRef('');
+  /** Whether a sound was missed. The page says so once. */
+  const missed = useRef<'no' | 'untold' | 'told'>('no');
+
+  const update = () => {
+    const cards: InboxCard[] = [];
+    const open = snapshot?.cards.find(({ id }) => id === openCardId);
+    // A strip in the open card leads to a newer one of its thread.
+    const inStrip = open && newerInThread(snapshot?.cards ?? [], open)?.id;
+    for (const [id, news] of fresh.current) {
+      const card = snapshot?.cards.find((one) => one.id === id && one.status === 'open');
+      if (card && (id === openCardId || id === inStrip)) told.current.set(id, card.askCreatedAt);
+      if (card && told.current.get(id) !== card.askCreatedAt) {
+        news.ask = card.askCreatedAt;
+        cards.push(card);
+        // What it asks now can be on its way to the page.
+      } else if (news.ask || Date.now() - news.at > COMES_WITHIN_MS) fresh.current.delete(id);
+    }
+    const words = snapshot && cards.length > 0 && !covered ? newCardWords(cards, groupNamer(snapshot)) : null;
+    const next = words ? JSON.stringify([words, cards[0].id]) : '';
+    if (next !== said.current) {
+      said.current = next;
+      if (words) {
+        queue(<span className="line-clamp-2"><InlineMarkdown plainLinks text={words.title} /></span>, {
+          id: NEW_CARDS,
+          duration: STAYS_MS,
+          description: words.from && <span className="line-clamp-2">{words.from}</span>,
+          action: { label: 'Open', onAction: () => onOpen(cards[0].id) },
+          onDismiss: () => {
+            // Here its cards are dealt with, or something covers the page.
+            if (closing.current) return;
+            for (const [id, { ask }] of fresh.current) {
+              if (!ask) continue;
+              told.current.set(id, ask);
+              fresh.current.delete(id);
+            }
+            said.current = '';
+            queueMicrotask(() => latest.current());
+          },
+        });
+      } else {
+        closing.current = true;
+        queue.dismiss(NEW_CARDS);
+        closing.current = false;
+      }
+    }
+    if (missed.current !== 'untold' || words || covered || document.hidden) return;
+    missed.current = 'told';
+    if (soundAllowed() || chosenAlerts() !== 'sound') return;
+    queue(`${BRAND.name} could not ring for a card`, {
+      id: NO_SOUND,
+      duration: STAYS_MS,
+      description: 'Your browser lets it ring once you press something here.',
+      action: { label: 'Allow sound', onAction: () => void playSound() },
+    });
+  };
+  const latest = useRef(update);
+  latest.current = update;
+
+  usePageAlerts({ openCardId, covered }, (cardIds) => {
+    for (const id of cardIds) fresh.current.set(id, { at: Date.now() });
+    latest.current();
+  }, () => {
+    if (missed.current === 'no') missed.current = 'untold';
+    latest.current();
+  });
+
+  useEffect(() => latest.current(), [snapshot, openCardId, covered]);
+  useEffect(() => {
+    const look = () => latest.current();
+    document.addEventListener('visibilitychange', look);
+    return () => document.removeEventListener('visibilitychange', look);
+  }, []);
+  useEffect(() => {
+    const heard = onSoundAllowed(() => setTimeout(() => queue.dismiss(NO_SOUND), PRESS_MS));
+    return () => {
+      heard();
+      queue.dismiss(NEW_CARDS);
+      queue.dismiss(NO_SOUND);
+    };
+  }, [queue]);
+
+  if (phone) return null;
+  return (
+    <CardGlassToaster
+      toaster={topRight}
+      aria-label="New cards"
+      // A notice clears all that stand at another place, and those in the sidebar hold an Undo. So this one names
+      // their place, and its classes put it at the top right, under the buttons in the head of the page.
+      side="bottom"
+      align="start"
+      className={cn(
+        'top-[calc(var(--away-height,0px)+max(8px,var(--edge-top,env(safe-area-inset-top)))+var(--head))]! bottom-auto! start-auto! end-[calc(env(safe-area-inset-right)+var(--beside,0px)+20px)]!',
+        tallHead ? '[--head:166px]' : '[--head:68px]',
+        // Next to the chat, where the window has room for both.
+        chatOpen && 'min-[1024px]:[--beside:408px]'
+      )}
+      // The words of the page would be read through it.
+      tint={0.9}
+      maxVisible={1}
+      onJumpToCard={onOpen}
+    />
+  );
+}

@@ -12,7 +12,7 @@ A button with a speech bubble SHALL stand in the row of "Tidy now" on every page
 - **THEN** a notice names the first thing that was done and how many more there are, and the button shows a dot until the chat is opened
 
 ### Requirement: The Chat Lies Beside the Work
-On a computer the chat SHALL lie over the right part of the page, about 400 pixels wide, and the rest of the page SHALL stay in use. It SHALL stay open while the person goes to another page or opens another card. Escape SHALL close it and give the focus back. After a reload it SHALL be open as it was, without taking the focus. On a phone it SHALL fill the screen above the keyboard, and the back gesture SHALL close it.
+On a computer the chat SHALL lie over the right part of the page, about 400 pixels wide, and the rest of the page SHALL stay in use. It SHALL stay open while the person goes to another page or opens another card. Escape SHALL close it and give the focus back. After a reload it SHALL be open as it was, without taking the focus. A notice of a new card SHALL stand next to it where the window has room for both. On a phone it SHALL fill the screen above the keyboard, and the back gesture SHALL close it. A card under it SHALL count as not on the screen.
 
 #### Scenario: Another page
 - **WHEN** the chat is open and the person goes from Needs you to Workstreams

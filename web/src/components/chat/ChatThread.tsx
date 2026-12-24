@@ -38,6 +38,7 @@ export function ChatThread({
   nowMs,
   channelIcon,
   showSenderNames,
+  renderSender,
   faces,
   askRef,
   askTone = 'normal',
@@ -54,6 +55,8 @@ export function ChatThread({
   channelIcon?: LucideIcon;
   /** Name each inbound group. Defaults to on when more than one person writes on the left. */
   showSenderNames?: boolean;
+  /** Draws a sender's name, where a press on it leads somewhere. */
+  renderSender?: (name: string, message: ChatMessage) => ReactNode;
   /** Off leaves out the faces on the left, where the head already says who writes. */
   faces?: boolean;
   /** Receives the ask bubble's row, so the view can bring it on screen. */
@@ -109,6 +112,7 @@ export function ChatThread({
                 first={row.first}
                 last={row.last}
                 showSender={namesOn}
+                renderSender={renderSender}
                 channelIcon={channelIcon}
                 face={faces}
                 animateIn={arrived.has(row.message.id)}

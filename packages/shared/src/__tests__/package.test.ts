@@ -13,7 +13,7 @@ describe('package layout', () => {
     expect(withZod).toEqual([
       'contracts/access.schema.ts', 'contracts/asks.schema.ts', 'contracts/comms.schema.ts', 'contracts/contexts.schema.ts',
       'contracts/environments.schema.ts', 'contracts/found-workstreams.schema.ts', 'contracts/maintenance.schema.ts',
-      'contracts/onboarding.schema.ts', 'contracts/workstreams.schema.ts', 'schemas.ts',
+      'contracts/onboarding.schema.ts', 'contracts/page-alerts.schema.ts', 'contracts/workstreams.schema.ts', 'schemas.ts',
     ]);
     const importsSchemas = sources.filter(({ file, text }) => /schemas?\.js'/.test(text) && !/schemas?\.ts$/.test(file));
     expect(importsSchemas.map(({ file }) => file)).toEqual([]);

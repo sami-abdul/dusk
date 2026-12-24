@@ -13,6 +13,7 @@ import { t3HealthSchema } from './contracts/environments.schema.js';
 import { workstreamsFoundEventSchema } from './contracts/found-workstreams.schema.js';
 import { maintenanceEventSchema } from './contracts/maintenance.schema.js';
 import { alertRefusalSchema, alertSettingsSchema, tidyingFaultSchema } from './contracts/onboarding.schema.js';
+import { pageAlertSchema } from './contracts/page-alerts.schema.js';
 import { workstreamsUpdatedEventSchema } from './contracts/workstreams.schema.js';
 import type { StateChanges } from './state-changes.js';
 import {
@@ -32,6 +33,7 @@ export * from './contracts/environments.schema.js';
 export * from './contracts/found-workstreams.schema.js';
 export * from './contracts/maintenance.schema.js';
 export * from './contracts/onboarding.schema.js';
+export * from './contracts/page-alerts.schema.js';
 export * from './contracts/contexts.schema.js';
 export * from './contracts/workstreams.schema.js';
 
@@ -231,6 +233,8 @@ export const commsMessageSchema = z.object({
   automatedEvidence: z.boolean().optional(),
   truncated: z.boolean().optional(),
   syntheticId: z.boolean().optional(),
+  address: z.string().optional(),
+  knownBy: z.enum(['name', 'address']).optional(),
   keyText: z.string().optional(),
   speaksTo: z.enum(['you', 'others']).optional(),
 }) satisfies z.ZodType<CommsMessage>;
@@ -482,6 +486,7 @@ export const liveEventSchemas = {
   workstreams_updated: workstreamsUpdatedEventSchema,
   workstreams_found: workstreamsFoundEventSchema,
   maintenance: maintenanceEventSchema,
+  alert: pageAlertSchema,
   catalog: z.object({ providers: z.array(z.unknown()) }),
   heartbeat: z.object({ ts: z.string() }),
 } satisfies { [Name in LiveEventName]: z.ZodType<LiveEventMap[Name]> };

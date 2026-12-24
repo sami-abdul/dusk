@@ -16,6 +16,7 @@ import {
 } from '@dusk/shared/types';
 import { hasWhatsAppMedia, isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import type { AboutDeps } from '../comms/about.js';
+import { namesOf } from '../comms/own-messages.js';
 import { summarizeWhoWaits } from '../comms/summaries.js';
 import { isHidden } from '../contexts/service.js';
 import { alertCard, resolveRecoveredHealth, type AlertCard } from './alert-cards.js';
@@ -1079,7 +1080,7 @@ async function reconcileComms({ store, config, settings, signal, permit, mayRead
   for (const item of store.listComms()) {
     if (item.state !== 'needs_reply' || item.direction !== 'inbound') continue;
     const team = config.workspaces.find((ws) => ws.id === item.workspace)?.teamMemberNames;
-    const attention = classifyStoredCommsItem(item, config.operatorNames, team);
+    const attention = classifyStoredCommsItem(item, namesOf(config), team);
     if (attention.state === 'waiting' && attention.waitReason) {
       if (store.resolveCommsEvent(item, attention.waitReason)) count++;
       continue;

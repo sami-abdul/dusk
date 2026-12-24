@@ -10,6 +10,7 @@ import {
   deriveStoredConversationKey,
   extractSnapshotClock,
   extractVaultFileDate,
+  isFromSomebodyElse,
 } from './collectors/comms.js';
 import { shownEntry } from './activity.js';
 import {
@@ -86,6 +87,25 @@ function isOlderCopy(item: CommsItem, stored: CommsItem): boolean {
   // The person's zone moved one of the times. The messages tell: an older copy ends with one that has others behind it.
   return item.sourceMessageId !== stored.sourceMessageId &&
     Boolean(stored.messages?.some((message) => message.id === item.sourceMessageId));
+}
+
+/**
+ * How a copy compares with the stored row when it became known better since who wrote a message. Their keys and times
+ * say nothing then, and only a message that came since counts. Null when both agree on who wrote.
+ */
+function comparedByMessages(item: CommsItem, stored: CommsItem): { changed: boolean; older: boolean } | null {
+  const now = item.messages ?? [];
+  const here = new Set(now.map(({ id }) => id));
+  // A mail that was taken for the person's own stood with the one it went to. It is in a row of its writer's now.
+  const before = (stored.messages ?? []).filter(({ id, isOperator, sender }) => here.has(id) || isOperator || !isFromSomebodyElse(stored, sender));
+  const marks = new Map(before.map(({ id, isOperator }) => [id, isOperator]));
+  const agree = before.length === (stored.messages ?? []).length && now.every(({ id, isOperator }) => (marks.get(id) ?? isOperator) === isOperator);
+  if (agree || now.length === 0) return null;
+  const newer = now.slice(now.findLastIndex(({ id }) => marks.has(id)) + 1);
+  return {
+    changed: newer.some(({ isOperator }) => !isOperator),
+    older: newer.length === 0 && now.at(-1)!.id !== before.at(-1)!.id,
+  };
 }
 
 function legacyCommsEventKey(item: CommsItem): string {
@@ -458,7 +478,8 @@ export class Store {
         user_agent TEXT,
         created_at TEXT NOT NULL,
         let_in_kind TEXT,
-        let_in_value TEXT
+        let_in_value TEXT,
+        sound INTEGER NOT NULL DEFAULT 0
       );
 
       CREATE TABLE IF NOT EXISTS push_sent_log (
@@ -657,6 +678,7 @@ export class Store {
     for (const column of ['let_in_kind', 'let_in_value']) {
       if (!pushCols.some((c) => c.name === column)) this.db.exec(`ALTER TABLE push_subscriptions ADD COLUMN ${column} TEXT`);
     }
+    if (!pushCols.some((c) => c.name === 'sound')) this.db.exec('ALTER TABLE push_subscriptions ADD COLUMN sound INTEGER NOT NULL DEFAULT 0');
     const subCols = this.db.prepare('PRAGMA table_info(subscriptions)').all() as { name: string }[];
     if (!subCols.some((c) => c.name === 'quota_exhausted')) {
       this.db.exec('ALTER TABLE subscriptions ADD COLUMN quota_exhausted INTEGER NOT NULL DEFAULT 0');
@@ -3594,11 +3616,19 @@ export class Store {
           ? prior.event_key
           : commsEventKey(existing))
       : null;
-    const changed = Boolean(existing && existingEventKey !== eventKey);
-    if (changed && existing && isOlderCopy(item, existing)) return;
+    const compared = existing ? comparedByMessages(item, existing) : null;
+    const changed = compared?.changed ?? Boolean(existing && existingEventKey !== eventKey &&
+      // A row whose messages were marked again does not know what time its newest one has in keys.
+      (existing.keyAt || existingEventKey !== commsEventKey({ ...item, keyAt: undefined })));
+    if (compared?.older ?? (changed && existing && isOlderCopy(item, existing))) return;
 
     const suppression = suppressionKey({ ...item, channel: normalizedChannel, conversationKey });
-    const storedSuppression = this.getMeta(suppression);
+    let storedSuppression = this.getMeta(suppression);
+    if (!changed && storedSuppression !== null && storedSuppression === existingEventKey && storedSuppression !== eventKey) {
+      // The same messages under another key: what was settled stays settled.
+      this.setMeta(suppression, eventKey);
+      storedSuppression = eventKey;
+    }
     const suppressed = Boolean(
       inbound &&
       (storedSuppression === eventKey ||
@@ -3847,6 +3877,35 @@ export class Store {
       changed++;
     }
     return changed;
+  }
+
+  /**
+   * Goes through every stored conversation after it became known better who the person is. `repaired` returns the
+   * same object for one that stays as it is. What was put away or settled stays so.
+   */
+  repairOwnMessages(repaired: (item: CommsItem) => CommsItem): void {
+    const rows = this.db.prepare(`SELECT id FROM comms_items WHERE direction <> 'outbound_draft' AND messages_json LIKE '%"isOperator":%'`).all();
+    const write = this.db.prepare(`UPDATE comms_items SET messages_json = ?, direction = ?, state = ?, wait_reason = ?,
+      source_message_id = ?, last_inbound_at = ?, key_at = ?, event_key = ? WHERE id = ?`);
+    for (const id of idsOf(rows)) {
+      const before = this.getCommsById(id)!;
+      const item = repaired(before);
+      if (item === before) continue;
+      // A message from an account that it no longer lists waits for nothing, and gives no reason.
+      const settled = before.state === 'archived' || before.state === 'approved' || before.waitReason === 'resolved_by_reconciler' ||
+        Boolean(before.linkedReply && before.state === 'waiting' && !before.waitReason);
+      const { direction, state, waitReason } = settled ? before : item;
+      // Without this the next read would take it for a new message, and bring back what was put away.
+      const key = commsEventKey(item);
+      const suppression = suppressionKey(before);
+      if (this.getMeta(suppression) === commsEventKey(before)) this.setMeta(suppression, key);
+      write.run(JSON.stringify(item.messages), direction, state, waitReason ?? null, item.sourceMessageId ?? null, item.lastInboundAt ?? null,
+        item.keyAt ?? null, key, id);
+      if (!item.linkedReply || state === before.state) continue;
+      const card = this.getCardByFingerprint(id);
+      if (state !== 'needs_reply') this.closeLinkedCommsCard(id);
+      else if (card?.resolutionNote === 'comms_closed') this.updateCardStatus(card.id, 'open');
+    }
   }
 
   /**
@@ -4308,19 +4367,21 @@ export class Store {
     userAgent?: string | null;
     /** Asked about again before each alert. */
     letInAs: LetInAs | null;
+    /** Whether alerts may ring there. Left out, that stays as it was, and a new browser is silent. */
+    sound?: boolean;
   }): boolean {
     const res = this.db
       .prepare(
-        `INSERT INTO push_subscriptions (endpoint, p256dh, auth, user_agent, created_at, let_in_kind, let_in_value)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO push_subscriptions (endpoint, p256dh, auth, user_agent, created_at, let_in_kind, let_in_value, sound)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, COALESCE(?8, 0))
          ON CONFLICT(endpoint) DO UPDATE
            SET p256dh = excluded.p256dh, auth = excluded.auth, user_agent = excluded.user_agent,
-             let_in_kind = excluded.let_in_kind, let_in_value = excluded.let_in_value
-           WHERE (p256dh, auth, user_agent, let_in_kind, let_in_value)
-             IS NOT (excluded.p256dh, excluded.auth, excluded.user_agent, excluded.let_in_kind, excluded.let_in_value)`
+             let_in_kind = excluded.let_in_kind, let_in_value = excluded.let_in_value, sound = COALESCE(?8, sound)
+           WHERE (p256dh, auth, user_agent, let_in_kind, let_in_value, sound)
+             IS NOT (excluded.p256dh, excluded.auth, excluded.user_agent, excluded.let_in_kind, excluded.let_in_value, COALESCE(?8, sound))`
       )
       .run(sub.endpoint, sub.p256dh, sub.auth, sub.userAgent ?? null, new Date().toISOString(),
-        sub.letInAs?.kind ?? null, sub.letInAs?.value ?? null);
+        sub.letInAs?.kind ?? null, sub.letInAs?.value ?? null, sub.sound === undefined ? null : Number(sub.sound));
     return Number(res.changes) > 0;
   }
 
@@ -4329,18 +4390,21 @@ export class Store {
   }
 
   /** Every subscription. `letInAs` is null for one from before that was kept. */
-  listPushSubscriptions(): { endpoint: string; keys: { p256dh: string; auth: string }; createdAt: string; letInAs: LetInAs | null }[] {
+  listPushSubscriptions(): {
+    endpoint: string; keys: { p256dh: string; auth: string }; createdAt: string; letInAs: LetInAs | null; sound: boolean;
+  }[] {
     const rows = this.db
-      .prepare('SELECT endpoint, p256dh, auth, created_at, let_in_kind, let_in_value FROM push_subscriptions')
+      .prepare('SELECT endpoint, p256dh, auth, created_at, let_in_kind, let_in_value, sound FROM push_subscriptions')
       .all() as {
         endpoint: string; p256dh: string; auth: string; created_at: string;
-        let_in_kind: LetInAs['kind'] | null; let_in_value: string | null;
+        let_in_kind: LetInAs['kind'] | null; let_in_value: string | null; sound: number;
       }[];
     return rows.map((r) => ({
       endpoint: r.endpoint,
       keys: { p256dh: r.p256dh, auth: r.auth },
       createdAt: r.created_at,
       letInAs: r.let_in_kind && { kind: r.let_in_kind, value: r.let_in_value ?? '' },
+      sound: r.sound === 1,
     }));
   }
 

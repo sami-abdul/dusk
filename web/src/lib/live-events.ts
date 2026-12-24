@@ -1,4 +1,4 @@
-import { stateName } from '@dusk/shared';
+import { stateName, type PageAlert } from '@dusk/shared';
 import { watchDusk } from './away';
 import { rememberUpdate } from './dusk-about';
 import { stateFrom } from './known-state';
@@ -6,11 +6,34 @@ import type { DashboardSnapshot, TimelineUpdatedEvent } from './types';
 
 type TimelineListener = (event: TimelineUpdatedEvent) => void;
 type SnapshotListener = (snapshot: DashboardSnapshot) => void;
+type PageAlertListener = (alert: PageAlert) => void;
 
 const timelineListeners = new Set<TimelineListener>();
 const snapshotListeners = new Set<SnapshotListener>();
 const foundListeners = new Set<() => void>();
 const maintenanceListeners = new Set<() => void>();
+const pageAlertListeners = new Set<PageAlertListener>();
+
+/** Calls the listener when cards newly need the person. The server waits for its answer: see `usePageAlerts`. */
+export function subscribePageAlerts(listener: PageAlertListener): () => void {
+  pageAlertListeners.add(listener);
+  return () => {
+    pageAlertListeners.delete(listener);
+  };
+}
+
+/** Passes on an `alert` event. One that is not whole is dropped, and the server then takes this page for closed. */
+export function notifyPageAlert(rawData: string): void {
+  let alert: Partial<PageAlert> | null;
+  try {
+    alert = JSON.parse(rawData) as Partial<PageAlert> | null;
+  } catch {
+    return;
+  }
+  const { id, cardIds } = alert ?? {};
+  if (typeof id !== 'string' || !Array.isArray(cardIds)) return;
+  for (const listener of pageAlertListeners) listener({ id, cardIds: cardIds.filter((card) => typeof card === 'string') });
+}
 
 /**
  * Calls the listener when the list of found workstreams changed, or how far the finding is. It also calls
@@ -133,6 +156,9 @@ export interface ManagedSseStream {
   stop: () => void;
 }
 
+/** Since then the person has this page. The server goes by it when it says what is new to them. */
+const LOADED_AT = Date.now();
+
 /**
  * Manages the `/api/events` SSE `EventSource` with a ~35s heartbeat watchdog so silently
  * stalled streams are detected, surfaced as reconnecting, closed/reopened, and reconciled
@@ -221,7 +247,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
     /** The last state this stream sent, and at first the one the page has. Its changes lead on from there. */
     let latest = whole ? null : opts.knownState?.() ?? null;
     const since = latest && stateName(latest);
-    const source = createEventSource(`${url}?changes=1${since ? `&since=${encodeURIComponent(since)}` : ''}`);
+    const source = createEventSource(`${url}?changes=1${since ? `&since=${encodeURIComponent(since)}` : ''}&open=${Date.now() - LOADED_AT}`);
     es = source;
     armWatchdog();
     let first = true;
@@ -298,6 +324,12 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
       notifyMaintenance();
     });
 
+    source.addEventListener('alert', (ev) => {
+      if (!active || es !== source) return;
+      recordLiveActivity();
+      notifyPageAlert((ev as MessageEvent).data);
+    });
+
     source.addEventListener('catalog', (ev) => {
       if (!active || es !== source) return;
       recordLiveActivity();
@@ -369,4 +401,5 @@ export function clearLiveEventListeners(): void {
   snapshotListeners.clear();
   foundListeners.clear();
   maintenanceListeners.clear();
+  pageAlertListeners.clear();
 }

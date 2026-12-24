@@ -35,6 +35,7 @@ What the agent can do, how it asks the plan and what it may never do belongs to 
 - `web/src/components/workstreams/WorkMenu.tsx`, `web/src/components/workstreams/WorkstreamsPage.tsx`, `web/src/components/workstreams/useWorkJump.ts`: the entry in the menus, what is open, and the way to a group.
 - `web/src/components/inbox/CardDetail.tsx`, `web/src/components/inbox/AlertCard.tsx`, `web/src/components/inbox/PhoneCardHead.tsx`, `web/src/components/InboxView.tsx`: the same for cards.
 - `web/src/components/chat/ChatBubble.tsx`, `web/src/components/chat/ChatThread.tsx`, `web/src/components/chat/OutgoingRows.tsx`: parts that the chat shares with the cards.
+- `web/src/components/NewCardNotices.tsx`: a notice of a new card stands next to the open chat, not on it.
 - `web/src/lib/key-scope.ts`, `web/src/lib/newest-page.ts`: a key pressed on the page beside the open chat still belongs to the page, and an open chat does not hold back a newer version of the page.
 - `web/src/lib/location-links.ts`: the places in Settings by name, for an answer and for Search to lead there.
 - The tests of these, in the folder `__tests__` beside each.

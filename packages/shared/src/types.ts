@@ -12,6 +12,7 @@ import type { T3Health } from './contracts/environments.js';
 import type { WorkstreamsFoundEvent } from './contracts/found-workstreams.js';
 import type { MaintenanceEvent } from './contracts/maintenance.js';
 import type { AlertRefusal, AlertSettings, TidyingFault } from './contracts/onboarding.js';
+import type { PageAlert } from './contracts/page-alerts.js';
 import type { WorkstreamsUpdatedEvent } from './contracts/workstreams.js';
 import type { StateChanges } from './state-changes.js';
 
@@ -23,6 +24,7 @@ export * from './contracts/environments.js';
 export * from './contracts/found-workstreams.js';
 export * from './contracts/maintenance.js';
 export * from './contracts/onboarding.js';
+export * from './contracts/page-alerts.js';
 export * from './contracts/sign-in.js';
 export * from './contracts/contexts.js';
 export * from './contracts/workstreams.js';
@@ -214,6 +216,10 @@ export interface CommsMessage {
   truncated?: boolean;
   /** True when `id` was synthesized locally rather than read from an explicit source event ID. */
   syntheticId?: boolean;
+  /** The address a mail in a shared inbox came from. Elsewhere it stands in `sender`. */
+  address?: string;
+  /** With `isOperator`: the tool did not say that the person wrote it. They were known by this, and it is looked at again when more is known. */
+  knownBy?: 'name' | 'address';
   /** The text it has in keys. Set when names stand in `text` for the numbers that WhatsApp writes in a mention. */
   keyText?: string;
   /** Whom somebody else's message in a group speaks to by a mention. Not set when that is everybody, or nobody can tell. */
@@ -598,6 +604,7 @@ export interface LiveEventMap {
   workstreams_updated: WorkstreamsUpdatedEvent;
   workstreams_found: WorkstreamsFoundEvent;
   maintenance: MaintenanceEvent;
+  alert: PageAlert;
   catalog: { providers: unknown[] };
   heartbeat: { ts: string };
 }
@@ -605,7 +612,7 @@ export interface LiveEventMap {
 export type LiveEventName = keyof LiveEventMap;
 
 export const LIVE_EVENT_NAMES = [
-  'snapshot', 'changes', 'timeline_updated', 'workstreams_updated', 'workstreams_found', 'maintenance', 'catalog', 'heartbeat',
+  'snapshot', 'changes', 'timeline_updated', 'workstreams_updated', 'workstreams_found', 'maintenance', 'alert', 'catalog', 'heartbeat',
 ] as const satisfies readonly LiveEventName[];
 
 // ---- Optional host integrations (GET /api/health) ----

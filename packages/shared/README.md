@@ -6,7 +6,7 @@ Types and rules that the server and the web app have to agree on.
 |---|---|
 | `@dusk/shared` | Everything below except the schemas |
 | `@dusk/shared/brand` | Product name, links, colours, logo, install manifest |
-| `@dusk/shared/types` | API types, live events, host capabilities, and the contracts for access, asks, environments, onboarding, connectors, contexts, tracker workstreams, found workstreams, the maintenance agent and the people in Comms |
+| `@dusk/shared/types` | API types, live events, host capabilities, and the contracts for access, asks, environments, onboarding, alerts in open pages, connectors, contexts, tracker workstreams, found workstreams, the maintenance agent and the people in Comms |
 | `@dusk/shared/schemas` | A Zod schema for each type, and the request bodies the server accepts |
 | `@dusk/shared/groups` | Under which groups of Workstreams a card, a thread or a message shows |
 | `@dusk/shared/comms-people` | Which conversations in Comms are one person, and who has the next move |
@@ -32,7 +32,7 @@ Types and rules that the server and the web app have to agree on.
 - **No Node or browser APIs.** The build has neither set of types, so using one fails to compile.
 - **Zod stays behind `/schemas`.** The web app does not import that path, so its bundle holds no validation library.
 - **A type and its schema change together.** `pnpm typecheck` fails when they differ.
-- **Each feature edits its own contract files** in `src/contracts/`: `access`, `asks`, `environments`, `onboarding`, `connectors`, `sign-in`, `contexts`, `workstreams`, `found-workstreams`, `maintenance` or `comms`. All but `connectors` and `sign-in` have a `.schema.ts` beside them.
+- **Each feature edits its own contract files** in `src/contracts/`: `access`, `asks`, `environments`, `onboarding`, `page-alerts`, `connectors`, `sign-in`, `contexts`, `workstreams`, `found-workstreams`, `maintenance` or `comms`. All but `connectors` and `sign-in` have a `.schema.ts` beside them.
 - **Never give a contract a credential field.** Schemas drop fields they do not know, which keeps a token that was attached by mistake out of a response.
 
 `dist/` is built by `pnpm install` and by the root scripts. After an edit, run `pnpm build:shared` or keep `pnpm dev` running.
