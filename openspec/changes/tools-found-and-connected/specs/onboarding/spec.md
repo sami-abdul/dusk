@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Connect Tools During Setup
-Setup's tools screen SHALL list every service that can be connected on this install except Gmail, and a WhatsApp row whose Connect opens the same panel as Settings, each with its real logo, and each with its own action that finishes the connection on that screen. The screen SHALL look for tools on this computer by itself and SHALL say which it found. The user MAY connect any number of services, or none, and continue. Setup SHALL NOT record services to connect later. Settings, Connectors SHALL show what is connected and how. This requirement supersedes "Connectors Screen on the Connector Registry".
+Setup's tools screen SHALL list every service that can be connected on this install except Gmail, and a WhatsApp row whose Connect opens the same panel as Settings, each with its real logo, and each with its own action that finishes the connection on that screen. The screen SHALL ask once before it looks for tools on this computer, and then SHALL say which it found. The user MAY connect any number of services, or none, and continue. Setup SHALL NOT record services to connect later. Settings, Connectors SHALL show what is connected and how. This requirement supersedes "Connectors Screen on the Connector Registry".
 
 #### Scenario: Connect during setup
 - **WHEN** the user connects Linear on the tools screen and continues
@@ -14,6 +14,10 @@ Setup's tools screen SHALL list every service that can be connected on this inst
 #### Scenario: Continue while the scan runs
 - **WHEN** the user continues before the scan or a first read has ended
 - **THEN** setup moves on at once
+
+#### Scenario: Continue without the scan
+- **WHEN** the user never lets Dusk look for tools
+- **THEN** every tool can still be connected from its row, and setup moves on
 
 #### Scenario: Replay of setup
 - **WHEN** the user replays setup from Settings and presses a tool's button

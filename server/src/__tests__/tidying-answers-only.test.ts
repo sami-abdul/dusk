@@ -147,6 +147,12 @@ describe('A tidying run can only answer', () => {
     profile('codex');
     fs.writeFileSync(at('refuse'), 'user\nMy printer says unknown option, can you help?\n'
       + 'It also says: You cannot use --strict-mcp-config\nERROR: network unreachable\n');
+    expect(await run()).toEqual({ ok: false, error: 'The automation provider failed or timed out.', sent: true });
+  });
+
+  it('says nothing went out when the program would not even start', async () => {
+    profile('claudeAgent');
+    fs.writeFileSync(at('program.cjs'), '#!/no/such/program\n');
     expect(await run()).toEqual({ ok: false, error: 'The automation provider failed or timed out.' });
   });
 });

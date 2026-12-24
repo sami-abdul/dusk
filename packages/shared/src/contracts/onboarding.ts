@@ -50,6 +50,35 @@ export interface AlertPreferences {
   routineAgentTurnsMuted: boolean;
 }
 
+/** What may alert the person, and when not. Setup asks for it first and Settings changes it. */
+export interface AlertSettings {
+  quietHours: QuietHoursConfig;
+  alerts: Pick<AlertPreferences, 'humanBlockingAsks' | 'urgentFailures'>;
+}
+
+/** `PATCH /api/alerts`. Only the fields it names change. */
+export interface AlertSettingsPatch {
+  quietHours?: Partial<QuietHoursConfig>;
+  alerts?: Partial<AlertSettings['alerts']>;
+}
+
+/** An alert a browser's push service did not take, such as Apple's or Google's. */
+export interface AlertRefusal {
+  /** Who runs the service, such as `Apple`. */
+  service: string;
+  /** The answer in short, such as `403 BadJwtToken`, or null when the service could not be reached. */
+  answer: string | null;
+  at: string;
+}
+
+/** `POST /api/push/test`. */
+export interface TestAlertResult {
+  sent: number;
+  failed: number;
+  /** Why the last failed one failed. Null when the browser's sign-up was gone or none failed. */
+  refusal: AlertRefusal | null;
+}
+
 /** Rename a detected workspace cluster, merge it into another cluster, or both. */
 export interface WorkspaceClusterOverride {
   clusterId: string;
@@ -213,7 +242,8 @@ export interface ScanPreviewResult {
   machines: ScanMachine[];
   totals: {
     userThreads: number;
-    buriedAsks: number;
+    /** Null when nobody could count them, such as from the machines' live lists, which hold no messages. */
+    buriedAsks: number | null;
     excluded: { subagents: number; settled: number; archived: number; filtered: number; total: number };
   };
   clusters: WorkspaceCluster[];
@@ -295,9 +325,12 @@ export const SETTINGS_AUTOMATION_TAB = 'Automation & Rules';
 /** What tidying does and what to pick, in the same words in setup and in Settings. */
 export const TIDYING_ASK = `${BRAND.name} clears asks that no longer need you. Pick the plan that runs this.`;
 
-/** What tidying sends, in the same words wherever a plan is picked or offered. */
+/**
+ * All that tidying sends, in the same words wherever a plan is picked or offered. A task that sends
+ * anything else needs new words here first.
+ */
 export const TIDYING_DISCLOSURE =
-  "Tidying sends the text of waiting messages to the plan you pick, and to another of your plans when that one can't run.";
+  "Tidying sends open asks, failed checks and conversations that wait for you, each message with its sender, channel, subject and day, to the plan you pick, and to another of your plans when that one can't run.";
 
 /** A fresh copy of the defaults: quiet 22:00 to 08:00, Tier-1 alerts on, routine turns muted. */
 export function defaultOnboardingPreferences(): OnboardingPreferences {
@@ -320,6 +353,14 @@ export function consentFor(
   plan: MaintenanceModelConfig | null
 ): MaintenanceConsent | null {
   return consent && samePlan(consent.plan, plan) ? consent : null;
+}
+
+/** Applies a change from Settings, field by field. */
+export function mergeAlertSettings(base: AlertSettings, patch: AlertSettingsPatch): AlertSettings {
+  return {
+    quietHours: { ...base.quietHours, ...patch.quietHours },
+    alerts: { ...base.alerts, ...patch.alerts },
+  };
 }
 
 /** Applies a partial edit. Lists and the maintenance model are replaced whole. */

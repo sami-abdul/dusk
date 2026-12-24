@@ -19,3 +19,8 @@
 
 - [x] 3.1 One command that starts the check, waits, and prints what broke
 - [x] 3.2 A list of what only a person with a Mac can try
+
+## 4. A computer without the optional tools
+
+- [x] 4.1 Command-K offers a new thread only where a project is known, names no optional tool, and finds a command by its name
+- [x] 4.2 A walk through every screen without the optional tools, with a list of what quietly needs them

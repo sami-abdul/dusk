@@ -1,17 +1,31 @@
 # Installs and updates the real program next to a real login service, when a push changes one of the
-# commands. What it does is in scripts/ci/try-commands.mjs.
+# commands and whenever someone asks for it. What it does is in scripts/ci/try-commands.mjs.
 #
 # The answer is the commit status `dusk/commands`. A failure does not make the run red, for the reason
 # in tests.yml.
 name: commands
 
 on:
+  # GitHub compares a push only with the push before it, so merging main into a branch that changes a
+  # command may start nothing here. Whoever needs an answer for the merge asks for it:
+  # gh workflow run commands.yml --ref <branch>
+  workflow_dispatch:
   push:
     branches: ['**']
+    # What the commands are made of, and what they read. The rest of the program is left out, because
+    # tests.yml builds and starts it for each push.
     paths:
+      - .gitattributes
       - .github/workflows/commands.yml
-      - package.json
+      - .gitignore
+      - '**/package.json'
+      - packages/shared/src/brand.ts
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
       - scripts/**
+      - server/src/adapters/t3-install.ts
+      - server/src/build-info.ts
+      - server/src/config.ts
       - server/src/restart.ts
       - server/src/start*.ts
 

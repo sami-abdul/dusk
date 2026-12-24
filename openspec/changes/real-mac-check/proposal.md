@@ -16,6 +16,7 @@ GitHub gives a public repository real Macs for nothing, with a signed-in user an
 
 ### New Capabilities
 - `real-mac-check`: what is checked on a real Mac, and how a person starts it and reads its result.
+- `only-what-works-here`: a computer without the optional tools offers nothing that needs them.
 
 ### Modified Capabilities
 - `command-inbox`: Dusk finds tools that came after its login service, asks Tailscale's Mac app as a command, and `status` says when the service's Node.js is gone.
