@@ -971,7 +971,12 @@ export class Rig {
       // T3 keeps the files as they are after each turn, a moment after its end, and goes back only from there.
       if (!point || !checkpoints.some((one) => one.runId === last)) continue;
       await client.command({ type: 'checkpoint.rollback', threadId, scopeId: point.scopeId, checkpointId: point.id, restoreFiles: false });
-      return;
+      // T3 takes the command at once and goes back a moment later.
+      for (; Date.now() < until; await sleep(200)) {
+        const now = await client.call('orchestration.getThreadProjection', { threadId, fields: ['runs'] });
+        if (now.runs.find((one) => one.id === last)?.status === 'rolled_back') return;
+      }
+      throw new RigError(`T3 on ${label(machine)} did not go back in that thread within ${seconds} seconds.`);
     }
     throw new RigError(`T3 on ${label(machine)} kept nothing to go back to in that thread.`);
   }
