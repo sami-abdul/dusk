@@ -45,13 +45,14 @@ describe('what a machine says of the work on it', () => {
     expect(list.all.threads.map(({ id }) => id)).toEqual(['t2']);
   });
 
-  it('follows changes, and drops what is put away or removed', () => {
+  it('follows changes, and drops what is put away, removed or moved to another machine', () => {
     const { projects, threads } = listOf(
-      whole([project('p1'), project('p2'), project('p3')], [thread('t1'), thread('t2'), thread('t3'), thread('t4')]),
+      whole([project('p1'), project('p2'), project('p3')], ['t1', 't2', 't3', 't4', 't5'].map((id) => thread(id))),
       { kind: 'thread.updated', thread: thread('t1', { title: 'Returns' }), location: 'active' },
       { kind: 'thread.updated', thread: thread('t2'), location: 'archive' },
       { kind: 'thread.updated', thread: thread('t3', { deletedAt: '2026-12-24T09:00:00Z' }) },
       { kind: 'thread.removed', threadId: 't4' },
+      { kind: 'thread.updated', thread: thread('t5', { handoff: { state: 'departed', environmentId: 'studio', label: 'Studio' } }), location: 'active' },
       { kind: 'project.updated', project: project('p1', { title: 'Shop' }) },
       { kind: 'project.updated', project: project('p2', { archivedAt: '2026-12-24T09:00:00Z' }) },
       { kind: 'project.removed', projectId: 'p3' },
