@@ -17,7 +17,7 @@ const VIEWPORTS = [
   { name: '700x600', width: 700, height: 600, scale: 1 },
   { name: '390x844', width: 390, height: 844, scale: 2, mobile: true },
   // A phone held sideways, as its browser leaves it.
-  { name: '800x290', width: 800, height: 290, scale: 1 },
+  { name: '800x290', width: 800, height: 290, scale: 2, mobile: true },
   WIDE,
   SHORT,
 ];
