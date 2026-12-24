@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Setup Map Of T3 Machines
-The server SHALL list, at `GET /api/environments/setup-map`, this device, every paired machine, every machine a paired T3 links to, and every T3 server the last tailnet scan found, once per T3 environment ID. Before this device is connected, the machines its T3 links to SHALL come from T3's own `t3 environment list`, read in the background without a session. The map SHALL answer at once and SHALL say that it is still looking until T3 has given that list. A list that runs out of time or fails on the way SHALL be read again and SHALL NOT end the looking. Only a T3 that cannot be asked this way SHALL end it: no command here, another profile, or a version that does not know the command. The map SHALL then list the other machines and raise no error. Each entry SHALL carry its routes with a kind read from its address, whether it is paired, how it was found, and its state from `machine-connections`. The server SHALL NOT read T3's connection catalog, touch the system keychain, or carry a T3 client ID.
+The server SHALL list, at `GET /api/environments/setup-map`, this device, every paired machine, every machine a paired T3 links to, and every T3 server the last tailnet scan found, once per T3 environment ID. Before this device is connected, the machines its T3 links to SHALL come from T3's own `t3 environment list`, read in the background without a session. The map SHALL answer at once and SHALL say that it is still looking until T3 has given that list. A list that runs out of time or fails on the way SHALL be read again and SHALL NOT end the looking. Only a T3 that cannot be asked this way SHALL end it: no command here, another profile, or a version that does not know the command. The map SHALL then list the other machines and raise no error. Once this device is connected, its T3 SHALL name the links over its interface, and the map SHALL say that it is still looking until T3 has answered there, whatever its command said before. While T3 does not answer there, the list of the command SHALL stand in. Each entry SHALL carry its routes with a kind read from its address, whether it is paired, how it was found, and its state from `machine-connections`. The server SHALL NOT read T3's connection catalog, touch the system keychain, or carry a T3 client ID.
 
 #### Scenario: Linked machine with a Tailscale address
 - **WHEN** this device's T3 links to a machine whose address is on a `*.ts.net` host
@@ -19,12 +19,16 @@ The server SHALL list, at `GET /api/environments/setup-map`, this device, every 
 - **WHEN** T3's command takes longer than the server waits for it
 - **THEN** the map still says that it is looking, setup does not go on by itself, and T3 is asked again
 
+#### Scenario: T3 opened late
+- **WHEN** T3 is closed when step 2 opens, and the user opens it, links it to another machine or not, and connects this device at once
+- **THEN** the map says that it is looking until T3 has named its links, and setup does not go on without a machine T3 links to
+
 #### Scenario: T3 from before it linked machines
 - **WHEN** T3's command does not know `environment list`
 - **THEN** the map says that it is no longer looking, and setup goes on with this device
 
 ### Requirement: Tailnet Scan On Request
-The server SHALL look for T3 servers on the tailnet only when the user asks, by reading `tailscale status --json` and asking each online peer for T3's public descriptor over https, over plain http on its Tailscale name while the connection leaves over this device's own Tailscale, and over plain http on its tailnet address when insecure LAN is allowed. Without the Tailscale command it SHALL find nothing and raise no error. A machine only the scan found SHALL be paired with a pairing link from its own T3.
+The server SHALL look for T3 servers on the tailnet only when the user asks, by reading `tailscale status --json` and asking each online peer for T3's public descriptor over https, over plain http on its Tailscale name while the connection leaves over this device's own Tailscale, and over plain http on its tailnet address when insecure LAN is allowed. The map SHALL say whether Tailscale is on this device with its command there, and the look SHALL be offered only then. Without the Tailscale command it SHALL find nothing and raise no error. A machine only the scan found SHALL be paired with a pairing link from its own T3.
 
 #### Scenario: Peer runs T3
 - **WHEN** the user presses the scan button and an online peer answers T3's descriptor

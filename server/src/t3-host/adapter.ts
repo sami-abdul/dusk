@@ -177,6 +177,8 @@ export class T3HostAdapter {
   /** T3 gave addresses with its links, not names alone. */
   private linksDetailed = false;
   private linksRead = false;
+  /** T3 did not answer when it was last asked for them. */
+  private linksFailed = false;
   private linksAt = 0;
   /** Counts changes to what the server advertises, so an answer to an older question is dropped. */
   private linksGeneration = 0;
@@ -238,8 +240,9 @@ export class T3HostAdapter {
       // Names alone say nothing about where the machines are, unless there are none.
       this.linksDetailed = !links.length || links.some((link) => link.status !== 'unknown');
       this.linksRead = true;
+      this.linksFailed = false;
       this.event();
-    }, () => undefined).finally(() => {
+    }, () => { this.linksFailed = true; }).finally(() => {
       if (this.linksLoading?.done === done) this.linksLoading = undefined;
     });
     this.linksLoading = { generation, done };
@@ -482,6 +485,12 @@ export class T3HostAdapter {
   linked(): { links: readonly Linked[]; detailed: boolean; read: boolean } {
     return this.host.enabled ? { links: this.links, detailed: this.linksDetailed, read: this.linksRead }
       : { links: [], detailed: false, read: false };
+  }
+
+  /** This machine's T3 is there to say what it links to and has not said it: at the `first` question, or `again` after one it did not answer. */
+  get linksAwaited(): 'first' | 'again' | null {
+    if (this.linksRead || !this.peerLinks || !this.connected) return null;
+    return this.linksFailed ? 'again' : 'first';
   }
 
   /** The stored environment and its status, with nothing secret. Its state and its links are added to it. */

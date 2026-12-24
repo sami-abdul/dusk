@@ -23,7 +23,7 @@ import { replyIds, type ReplyIds } from './reply-ids.js';
 import { MOST_LINKS, readPeerLinks } from './rpc-client.js';
 import { EnvironmentStore } from './store.js';
 import { buildSetupMap, scanTailnet, tailnetOrigins, TAILNET_PROBE_MS, type FoundServer } from './setup-map.js';
-import { tailnetPeers } from '../adapters/tailscale.js';
+import { tailnetPeers, tailscaleAddresses, tailscaleBin } from '../adapters/tailscale.js';
 import { badCode } from './address.js';
 import { describe, directTarget, exchange, verifySession, type Target } from './transport.js';
 import { AuthError, BASE_SCOPES, HostError, LOCAL_SCOPES, MACHINE_SCOPES, UnknownOutcome, dispatchPayload, environment, environmentId,
@@ -208,6 +208,19 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       // A press that found the links changed meanwhile has asked for the next run at once.
       nextList = Math.min(nextList, Date.now() + pause);
     });
+  }
+
+  /**
+   * Whether machines may still come to the list. Once this device is connected, its T3 names its links
+   * itself. What the command said until then may be from while T3 was closed, or from before the person
+   * linked a machine, so it stands in only when T3 does not answer.
+   */
+  function looking(): boolean {
+    const adapter = localAdapter();
+    if (adapter && !adapter.host.enabled) return false;
+    const awaited = adapter?.linksAwaited;
+    if (awaited === 'first') return true;
+    return !listed && !adapter?.linked().read && (awaited === 'again' || !cannotList);
   }
 
   const connector = new Connector({
@@ -575,13 +588,12 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     const connection = adapter ? connector.paired(adapter) : await connector.here();
     // Read after that wait, so the answer holds the links that came in meanwhile.
     const own = links();
-    const known = localAdapter()?.linked().read || listed !== null;
     return buildSetupMap({
       here: { environmentId: config.t3EnvironmentId, label: connector.hereName ?? deviceName(), connection },
       machines: [...hosts.values()].map(view), linkOrder: own.map((link) => link.environmentId), links: unpaired(own),
       pressed: connector.leftovers((id) => hosts.has(id) || own.some((link) => link.environmentId === id)),
-      found, elsewhere: connector.elsewhere(), scannedAt,
-      looking: !known && !cannotList && localAdapter()?.host.enabled !== false,
+      found, elsewhere: connector.elsewhere(), scannedAt, looking: looking(),
+      tailscale: tailscaleAddresses().size > 0 && tailscaleBin() !== null,
     });
   }
 
