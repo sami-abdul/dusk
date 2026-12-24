@@ -65,11 +65,12 @@ A group SHALL say in the same way when the person is needed next for what is in 
 - **THEN** the first group that is not hidden says that it needs the person now, for that question
 
 ### Requirement: Before The First Look
-Until the first look for work since the start is through, the list SHALL say that nobody has read the tasks and the pull requests yet, also after a look that failed. A page SHALL NOT claim then that nothing needs the person.
+Until the first look for work since the start is through, the list SHALL say that nobody has read the tasks and the pull requests yet, also after a look that failed. A page SHALL NOT claim then that nothing needs the person. It SHALL say instead that Dusk is still looking, or that the last look did not work, on the rows that need them for nothing and in the line over the list. What is known by then, such as a question that waits now, SHALL stand there as ever. Beside a server that does not say yet when the person is needed, the page SHALL show the work and claim nothing of it.
 
 #### Scenario: Right after an update
 - **WHEN** the person opens Workstreams a moment after a restart, and a late task of theirs is in none of the workstreams
-- **THEN** the list says that it is not read yet, and after the look the group of that task says that it needs them
+- **THEN** the list says that it is not read yet, and the page says that Dusk is still looking
+- **AND** after the look the group of that task says that it needs them
 
 ### Requirement: A New Day
 At midnight of the person's clock, and when a question moves to another day, every open page SHALL hear that the list is another one, without waiting for other news.
@@ -102,7 +103,7 @@ Every row of Workstreams SHALL say at one fixed place when the person is needed 
 - **THEN** the panel shows the card of that question
 
 ### Requirement: The Tab By Day
-The tab "Needs you" SHALL list all work that needs the person under the headings of the list of Needs you, each with its count, and none that is empty. Its number SHALL count what is overdue or for today. What a group needs them for in none of its workstreams SHALL stand under its day with the name of the group, among the rows by its time. In the other tabs the groups of the person SHALL stay as they are, and in each group the row that needs them first SHALL stand first. A row that needs them on any day SHALL NOT be folded away with the quiet ones. Where all work is listed, a group SHALL also have a line for what it needs them for in none of its workstreams, even when no task, no pull request and no workstream is there. Only until the first look for work is over, the page SHALL show that look, or the way to it, in place of such a line alone. While the panel is open, a row or such a line SHALL keep its place once the person has answered. At midnight every row SHALL go under its new day, but not while a pointer, a finger or the keyboard is at work in the list.
+The tab "Needs you" SHALL list all work that needs the person under the headings of the list of Needs you, each with its count, and none that is empty. Its number SHALL count what is overdue or for today. What a group needs them for in none of its workstreams SHALL stand under its day with the name of the group, among the rows by its time. In the other tabs the groups of the person SHALL stay as they are, and in each group the row that needs them first SHALL stand first. A row that needs them on any day SHALL NOT be folded away with the quiet ones. Where all work is listed, a group SHALL also have a line for what it needs them for in none of its workstreams, even when no task, no pull request and no workstream is there. Only until the first look for work is over, the page SHALL show that look, or the way to it, in place of such a line alone. While the panel is open, a row or such a line SHALL keep its place once the person has answered or has more time for it. When it needs them before the day under which it stands, it SHALL go under that earlier day at once. At midnight every row SHALL go under its new day, but not while a pointer, a finger or the keyboard is at work in the list.
 
 #### Scenario: Days of every kind
 - **WHEN** one workstream has a late task, one a question for today, one a task for Friday, and one a review without a day
@@ -121,16 +122,29 @@ The tab "Needs you" SHALL list all work that needs the person under the headings
 - **THEN** its line stands between the rows of those two under Today, and names the group
 - **AND** the arrow keys go from the first of them to that line, and on to the second one
 
+#### Scenario: Sooner than Tuesday
+- **WHEN** a row stands under Tuesday while the person reads another one, and its agent asks something now
+- **THEN** the row goes under Today at once, and stays there after they have answered
+
 #### Scenario: Midnight
 - **WHEN** the page is open at midnight, nobody is at work in the list, and a task is due on the new day
 - **THEN** its row goes from Tomorrow to Today, and the number of the tab counts it
 
 ### Requirement: One Line Over The List
-One line over the list SHALL say when the person is needed next in all that the page shows, where, and for what, in every tab. When nothing is left for today, it SHALL say so and then name the next day. A press on it SHALL open what it names, and SHALL go to the tab "Needs you" when the list leaves that row out.
+One line over the list SHALL say two things of all that the page shows, in every tab: how much of it is overdue, and when the person is needed next from now on, where and for what. The number SHALL be that of the rows and lines under Overdue, and a press on it SHALL go to the tab "Needs you", which begins with that heading. What comes next SHALL be the first that is not overdue, also in a workstream where something else is overdue: what waits now, then what is for today by its time, then the next day that has something. A press on it SHALL open just that, and SHALL go to the tab "Needs you" when the list leaves its row out. When nothing is overdue, the line SHALL have the second part alone, and when nothing is left for today it SHALL say so first. When nothing is ahead, it SHALL say that nothing else has a date. On a phone the second part SHALL stand on a line of its own.
 
-#### Scenario: Something is late
-- **WHEN** a review in "Timetable" was due yesterday, and nothing else is late
-- **THEN** the line says "Next for you: overdue since yesterday, Timetable" and names the review
+#### Scenario: A lot is late
+- **WHEN** eleven rows are overdue, the oldest for a month, and an agent in "Online shop" stands still for an answer
+- **THEN** the line says "11 overdue" and "Next: now, Online shop" with the question
+- **AND** a press on the first goes to Overdue in the tab "Needs you", and a press on the second opens the card of that question
+
+#### Scenario: Late and ahead in one workstream
+- **WHEN** a task in "Price list" was due last week, another one there is due on Tuesday, and nothing else needs the person
+- **THEN** the line says "1 overdue" and "Next: Tue 29 Dec, Price list" with the second task, and a press on that marks the second task in the panel
+
+#### Scenario: Only what is late
+- **WHEN** two tasks are overdue, and nothing else needs the person on any day
+- **THEN** the line says "2 overdue" and "Nothing else has a date."
 
 #### Scenario: Nothing for today
 - **WHEN** the first thing that needs the person is on Tuesday at 08:00

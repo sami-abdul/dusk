@@ -19,7 +19,9 @@
 
 - [x] 3.1 The day on each row, in one fixed place, and what opens it
 - [x] 3.2 The tab "Needs you" under the same days as the list of Needs you
-- [x] 3.3 One line on top: when the person is needed next in all of it, and where
+- [x] 3.3 One line on top: how much is overdue, and when the person is needed next from now on, where and for what. Each opens on its own
+- [x] 3.4 What the page says until the first look is through, and beside a server that does not say when the person is needed
+- [x] 3.5 A row that needs the person sooner goes under that day at once, also while the list keeps its places
 
 ## 4. Before it is done
 
