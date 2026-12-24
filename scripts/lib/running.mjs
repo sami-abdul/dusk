@@ -151,16 +151,30 @@ export async function copyAt(port, root) {
     const url = URL.parse(readNote(places(folder))?.url ?? '');
     return url && Number(url.port || 80);
   };
-  return [...folders].find((folder) => folder && folder !== root && portOf(folder) === port) ?? null;
+  // Compared on the disk, because a Mac opens `~/Dusk` as `~/dusk` too, and both names stay as they were typed.
+  const isOther = (folder) => {
+    try {
+      const [at, own] = [folder, root].map((one) => fs.statSync(one));
+      return at.dev !== own.dev || at.ino !== own.ino;
+    } catch {
+      // The folder of another person on this computer, whose note nobody else can read either.
+      return false;
+    }
+  };
+  return [...folders].find((folder) => folder && isOther(folder) && portOf(folder) === port) ?? null;
 }
 
 /** How a person stops the copy in another folder. */
 export function howToStop(folder) {
+  const inTerminal = 'press Ctrl+C in the terminal it runs in.';
   const [service] = servicesOf(folder);
-  if (!service) return 'press Ctrl+C in the terminal it runs in.';
+  if (!service) return inTerminal;
+  // It can have a login service and run in a terminal all the same. The service goes first, or it would take over.
+  const parent = readNote(places(folder))?.parent;
+  const then = parent && isAlive(parent) ? `\nThen ${inTerminal}` : '';
   // `keep-running.sh` leaves a service alone that it did not write.
-  if (!service.ours) return `stop the login service ${service.name}, which someone made by hand. Its file is\n  ${service.file}`;
-  return `run: ${command(folder, `keep-running.sh uninstall${service.name === NAME ? '' : ` --name ${service.name}`}`)}`;
+  if (!service.ours) return `stop the login service ${service.name}, which someone made by hand. Its file is\n  ${service.file}${then}`;
+  return `run: ${command(folder, `keep-running.sh uninstall${service.name === NAME ? '' : ` --name ${service.name}`}`)}${then}`;
 }
 
 /** Whether any program has the inbox open. Asking takes the whole file for a moment, which no one else then has. */

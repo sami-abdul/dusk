@@ -75,6 +75,12 @@ describe('Installing', () => {
     fs.writeFileSync(unit, written.replace('Written by scripts/keep-running.sh', 'Mine'));
     expect(await keep()).toEqual({ code: 1, out: `${taken}stop the login service command-inbox, which someone made by hand. Its file is\n  ${unit}\n` });
     fs.writeFileSync(unit, written);
+    // It can run in a terminal although it has a login service, and then both have to go.
+    const note = path.join(folder, 'data/running.json');
+    const noted = read(note);
+    fs.writeFileSync(note, JSON.stringify({ ...JSON.parse(noted), parent: process.pid }));
+    expect(await keep()).toEqual({ code: 1, out: `${taken}run: sh "${folder}/scripts/keep-running.sh" uninstall\nThen press Ctrl+C in the terminal it runs in.\n` });
+    fs.writeFileSync(note, noted);
     // Something of the same name that answers at the address of the settings is not this copy.
     const service = (action: string) => execFileSync(path.join(product.dir, 'bin/systemctl'), ['--user', action, 'command-inbox.service'], { env: product.env });
     service('stop');
