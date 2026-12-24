@@ -5,10 +5,10 @@ running launchd, and is thrown away after its job. This check does there what a 
 what that person would see.
 
 ```sh
-pnpm check:mac                      # every part, on the branch you are on
-pnpm check:mac readme,tests         # only these parts
-pnpm check:mac --branch main
-pnpm check:mac --mac macos-26       # Apple silicon. The wait for one can be long
+node scripts/mac-check/run.mjs                      # every part, on the branch you are on
+node scripts/mac-check/run.mjs readme,tests         # only these parts
+node scripts/mac-check/run.mjs --branch main
+node scripts/mac-check/run.mjs --mac macos-26       # Apple silicon. The wait for one can be long
 ```
 
 You need the [GitHub CLI](https://cli.github.com), signed in as someone who may write to the
@@ -16,7 +16,9 @@ repository, and your commits pushed. The command waits, prints each point that f
 seen, and names the folder with the logs and pictures. GitHub's page of the run lists every point. The
 commit gets the status `dusk/mac`, or `dusk/mac (tests)` after a run of only that part.
 
-It also starts by itself when a change to what sets Dusk up on a Mac reaches `main`.
+It also starts by itself when a change to what sets Dusk up on a Mac reaches `main`. That run leaves out
+`t3`, `linked`, `old-copy` and `tidying`, so two of the five Macs stay free, and its status is
+`dusk/mac (by itself)`. Before you give a version to somebody, run every part on it.
 
 ## The parts
 
@@ -42,7 +44,7 @@ another `report.point(...)`. A part that breaks off, or says nothing for 20 minu
 is stopped with all it started, and the parts after it still run.
 
 The parts share machines as `lib/machines.mjs` says, since an account gets five Macs at once. When no
-Mac comes for 13 minutes the run is cancelled, and `pnpm check:mac` starts those parts again. The commit
+Mac comes for 13 minutes the run is cancelled, and the command above starts those parts again. The commit
 then says that the check was stopped, and not that it failed.
 
 ## Everything is public
