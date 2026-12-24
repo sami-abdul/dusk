@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  commsCallDay, commsFullName, countCommsPeople, findCommsPerson, groupCommsPeople, groupCommsRows, isWaitingOnOperator,
-  normalizeChannelGroup, readCommsRow, spelledForNames, type CommsItem, type CommsMessage,
+  commsCallDay, commsDisplayName, commsFullName, countCommsPeople, emailAddressIn, findCommsPerson, groupCommsPeople, groupCommsRows,
+  isWaitingOnOperator, normalizeChannelGroup, readCommsRow, spelledForNames, type CommsItem, type CommsMessage,
 } from '../index.js';
 
 const at = (day: number, hour = 9) => new Date(Date.UTC(2026, 11, day, hour)).toISOString();
@@ -279,6 +279,28 @@ describe('who is one person', () => {
     expect(rest).toHaveLength(1);
     expect([person, ...rest].map((entry) => entry.conversations.length).sort()).toEqual([1, 2]);
     expect(person.conversations[0].subject).toBeNull();
+  });
+});
+
+describe('an address in a name', () => {
+  it.each([
+    ['Dana Reyes <Dana@Northwind.example>', 'dana@northwind.example'],
+    ['Dana (dana@northwind.example), Lee', 'dana@northwind.example'],
+    ['dana@northwind.example...', 'dana@northwind.example'],
+    ['@studio, write to dana@mail.northwind.example', 'dana@mail.northwind.example'],
+    ['dana@northwind', null], ['dana@northwind.e', null], ['@northwind.example', null], ['Dana Reyes', null],
+    // It does not say which of the two it belongs to.
+    ['dana@northwind.example@mail.example', null],
+  ])('is read from "%s"', (name, address) => expect(emailAddressIn(name)).toBe(address));
+
+  it('is missed when the name goes on without an end, and such a name is nobody\'s', () => {
+    const name = `Dana Reyes ${'of Northwind '.repeat(1_000)}`;
+    expect(commsDisplayName(name)).toMatch(/^Dana Reyes of Northwind .*…$/);
+    expect(commsDisplayName(name).length).toBeLessThanOrEqual(300);
+    expect(commsFullName(name)).toBeNull();
+    expect(names(
+      item({ contact: name, ...chat('491700000001@s.whatsapp.net') }), item({ contact: name, ...mail('dana@northwind.example') }),
+    )).toHaveLength(2);
   });
 });
 

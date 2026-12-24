@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { emailAddressIn, groupCommsPeople } from '@dusk/shared/comms-people';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { WhatsAppMacAdapter } from '../adapters/whatsapp-mac.js';
 import {
@@ -13,6 +14,8 @@ import { Store } from '../db.js';
 import { linkedItemCard } from '../linked-accounts/index.js';
 import { cutText, readableText } from '../long-texts.js';
 import { canSafelySupersede, cardResolutions } from '../services/card-dedup.js';
+import { readDefaultNote, requiresExplicitAnswer } from '../services/decision-policy.js';
+import { formatReplyContextSummary } from '../services/reply-context.js';
 import { closedIn, markOf } from '../t3-host/asks.js';
 import { shellThread, type Message } from '../t3-host/types.js';
 import type { CommsItem, CommsMessage, InboxCard, RuntimeConfig } from '../types.js';
@@ -109,9 +112,13 @@ describe('a rule reads a hard text in little time', () => {
   /** What has to read a text as it comes. */
   const WHOLE: Record<string, (text: string) => unknown> = {
     'the name of a sender': (text) => [isOperatorSender(text, ['Operator'], 'operator@studio.example'), isAutomatedSender(text)],
+    'the person of a conversation': (text) => [emailAddressIn(text), groupCommsPeople([{ id: 'c', workspace: 'studio', channel: 'Email',
+      direction: 'inbound', state: 'waiting', contact: text, subject: text, preview: '', sourceFile: null, threadId: null, threadLink: null,
+      createdAt: AT, updatedAt: AT, lastActivityAt: AT }])],
     'a mail in HTML': (text) => [looksLikeHtml(text), stripHtmlToText(text)],
     'the time in a question and in its default': (text) => itemDeadline(text, text, AT),
-    'what a question asks for': (text) => inferCardKindAndPriority('NEEDS YOU', text, false),
+    'what a question asks for': (text) => [inferCardKindAndPriority('NEEDS YOU', text, false), requiresExplicitAnswer(text), readDefaultNote(text)],
+    'the question that goes out with an answer': (text) => formatReplyContextSummary(text),
     'a text with links': (text) => restoreThreadLinks(NOTHING, 'thread-1', [`[masked:high-entropy] https://id.example/${text}`]),
   };
   it.each(Object.entries(WHOLE))('%s', (_, rule) => expect(slowText(rule, [1_000, 20_000, 60_000])).toBeNull());

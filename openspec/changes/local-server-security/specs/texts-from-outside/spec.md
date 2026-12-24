@@ -19,3 +19,28 @@ The page draws texts that other people and their agents wrote. An error in the d
 
 - **WHEN** a message holds lists in lists, quotes in quotes, tables, dividers and code as people and agents write them
 - **THEN** it is drawn as before
+
+### Requirement: One text never holds up the server
+
+The server reads texts that other people, their agents and linked machines wrote, and it answers nobody else while it reads. A message SHALL be shortened where it comes in: it keeps its first 10,000 and its last 13,500 characters, at most 200 blanks in a row and at most 4,000 characters of one word. A name, a title and the words of an alert SHALL keep as much as a person reads of them. A chat or a mail SHALL say when a part of it is missing. Each rule SHALL read what is kept in a time that grows no faster than the text, whatever it is made of, and SHALL read a question once, however many others it is compared with. An ordinary text SHALL stay word for word.
+
+#### Scenario: A message of several megabytes
+
+- **WHEN** an agent ends a message of several megabytes with a question
+- **THEN** its card shows the question, and the person can answer it
+- **AND** the other cards and pages go on meanwhile
+
+#### Scenario: A mail made of one character
+
+- **WHEN** a mail, a chat, a note or a name repeats one character or one mark thousands of times
+- **THEN** it is listed like any other, and the inbox is read as fast as before
+
+#### Scenario: A hundred open questions
+
+- **WHEN** a thread holds a hundred open questions, or a chat goes on for thousands of messages
+- **THEN** each question is still compared with the others, and is read once for that
+
+#### Scenario: An ordinary long message
+
+- **WHEN** a message has no more than 24,000 characters, and holds blanks and links as people write them
+- **THEN** every character of it stays
