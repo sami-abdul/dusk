@@ -5400,6 +5400,8 @@ export async function createApp(opts?: {
     sync.halt();
     stopReaders(config);
     pages.close();
+    // A press that waits for Tailscale holds its connection open.
+    ownAddress.close();
     if (syncInterval) clearInterval(syncInterval);
     if (fastWatchInterval) {
       clearInterval(fastWatchInterval);
@@ -5409,7 +5411,6 @@ export async function createApp(opts?: {
   });
 
   app.addHook('onClose', async () => {
-    ownAddress.close();
     automation.close();
     await scheduledRun;
     await sync.close();

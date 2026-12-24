@@ -9,7 +9,8 @@ export type ShownCode =
   | { is: 'ready'; code: PhoneCode; until: number }
   | { is: 'used'; usedBy: NonNullable<PhoneCodeFate['usedBy']> }
   | { is: 'over' }
-  | { is: 'missing'; missing: NonNullable<PhoneCodeResponse['missing']> }
+  /** `ended`: the command gave the page in `allowAt` and waits no more, so it takes another press after that. */
+  | { is: 'missing'; missing: NonNullable<PhoneCodeResponse['missing']>; ended?: boolean }
   | { is: 'failed'; message: string };
 
 /**
@@ -46,6 +47,16 @@ const stillRefused = (now: ShownCode, next: ShownCode): boolean =>
   && next.missing.problem === 'forward' && !next.missing.allowAt
   && (now.missing.command ?? '').endsWith(next.missing.command ?? ' ');
 
+/** What to show after a question nobody pressed for. It takes nothing away that somebody still needs. */
+function afterLook(now: ShownCode, next: ShownCode): ShownCode {
+  if (stillRefused(now, next)) return now;
+  const allowAt = now.is === 'missing' ? now.missing.allowAt : undefined;
+  // One lost answer does not end the wait for somebody who is on that page.
+  if (allowAt && next.is === 'failed') return now;
+  if (!allowAt || next.is !== 'missing' || next.missing.problem !== 'forward' || next.missing.allowAt) return next;
+  return { is: 'missing', missing: { ...next.missing, allowAt }, ended: true };
+}
+
 /** How often to look whether somebody has allowed https at Tailscale's page by now. */
 const ALLOWED_YET_MS = 3_000;
 
@@ -72,7 +83,7 @@ export function usePhoneCode(): {
     );
     if (own !== asked.current) return;
     // Somebody who comes back from a terminal still needs the words and the command they went there with.
-    setShown((now) => (unasked && stillRefused(now, next) ? now : next));
+    setShown((now) => (unasked ? afterLook(now, next) : next));
   }, []);
   const make = useCallback(() => {
     setShown({ is: 'loading' });
@@ -122,10 +133,16 @@ export function usePhoneCode(): {
   // Tailscale goes on by itself as soon as https is allowed.
   const allowing = shown.is === 'missing' && shown.missing.allowAt !== undefined;
   useEffect(() => {
-    if (!allowing) return;
-    const timer = setInterval(() => { if (!document.hidden) void ask(); }, ALLOWED_YET_MS);
+    if (!allowing || settingUp) return;
+    // One at a time: a newer question would drop the answer to one that takes longer than this.
+    let waiting = false;
+    const timer = setInterval(() => {
+      if (document.hidden || waiting) return;
+      waiting = true;
+      void ask(accessApi.code, true).finally(() => { waiting = false; });
+    }, ALLOWED_YET_MS);
     return () => clearInterval(timer);
-  }, [allowing, ask]);
+  }, [allowing, settingUp, ask]);
 
   return { shown, make, setUp: () => void setUp(), settingUp };
 }

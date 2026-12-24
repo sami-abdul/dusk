@@ -36,6 +36,8 @@ export class OwnAddress {
   private asking: Promise<ServedAt> | null = null;
   private askedAt = -Infinity;
   private readonly serve = new ServeSetUp();
+  /** The last press. The next one waits for it. */
+  private pressed: Promise<unknown> = Promise.resolve();
 
   constructor(
     private readonly port: number,
@@ -96,7 +98,16 @@ export class OwnAddress {
    * Never one that is open to the internet, and never in place of something else. Then the same as
    * `forPhone`, with what Tailscale said when it did not do it.
    */
-  async setUp(): Promise<ForPhone> {
+  setUp(): Promise<ForPhone> {
+    // One after the other, or the second would see the port the first just took as used and set up another.
+    const own = this.pressed.then(() => this.setUpNow());
+    this.pressed = own.catch(() => {});
+    return own;
+  }
+
+  private async setUpNow(): Promise<ForPhone> {
+    // A question from before this press may be older than what the last one did.
+    await this.asking;
     const before = await this.look();
     const came = before.state === 'nowhere' && askerStillIn() ? await this.serve.start(before.args) : null;
     // A question that somebody asked while the command ran may miss what it did.

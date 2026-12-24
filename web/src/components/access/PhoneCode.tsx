@@ -41,22 +41,23 @@ export function PhoneCode() {
           <p>This code does not work any more. Each one works once and for ten minutes, and signing a phone out ends it too.</p>
         )}
         {shown.is === 'failed' && <p>{shown.message}</p>}
-        {shown.is === 'missing' && <Missing {...shown.missing} setUp={setUp} settingUp={settingUp} />}
+        {shown.is === 'missing' && <Missing {...shown.missing} ended={shown.ended} setUp={setUp} settingUp={settingUp} />}
       </div>
       {shown.is === 'used' && <Again label="Add another" onClick={make} />}
       {shown.is === 'over' && <Again label="New code" onClick={make} />}
-      {(shown.is === 'failed' || shown.is === 'missing') && <Again label="Check again" onClick={make} />}
+      {(shown.is === 'failed' || shown.is === 'missing') && <Again label="Check again" onClick={make} disabled={settingUp} />}
     </div>
   );
 }
 
-function Again({ label, onClick }: { label: string; onClick: () => void }) {
+function Again({ label, onClick, disabled }: { label: string; onClick: () => void; disabled?: boolean }) {
   return (
     <Button
       type="button"
       variant="secondary"
       leadingIcon={label === 'Check again' ? RefreshCw : QrIcon}
       onClick={onClick}
+      disabled={disabled}
       className={`mt-3 ${TOUCH}`}
     >
       {label}
@@ -130,7 +131,7 @@ const MISSING: Record<Exclude<PhoneAddressProblem, 'forward'>, ReactNode> = {
   ),
 };
 
-type MissingProps = NonNullable<PhoneCodeResponse['missing']> & { setUp: () => void; settingUp: boolean };
+type MissingProps = NonNullable<PhoneCodeResponse['missing']> & { ended?: boolean; setUp: () => void; settingUp: boolean };
 
 function Missing({ problem, command, ...forward }: MissingProps) {
   return (
@@ -149,14 +150,20 @@ function Missing({ problem, command, ...forward }: MissingProps) {
 }
 
 /** Tailscale is ready, and one command away from leading a phone here. */
-function Forward({ command, allowAt, refused, setUp, settingUp }: Omit<MissingProps, 'problem' | 'command'> & { command: string }) {
+function Forward({ command, allowAt, ended, refused, setUp, settingUp }: Omit<MissingProps, 'problem' | 'command'> & { command: string }) {
   if (allowAt) {
     return (
       <>
-        <p>Tailscale wants you to allow https first. Allow it on its page, and the code shows here.</p>
+        <p>Tailscale wants you to allow https first. Allow it on its page, {ended ? 'then set up the address here.' : 'and the code shows here.'}</p>
         <Button asChild trailingIcon={ExternalLink} className={TOUCH}>
           <a href={allowAt} target="_blank" rel="noreferrer">Open Tailscale&apos;s page</a>
         </Button>
+        {ended && (
+          <>
+            <Button type="button" variant="secondary" loading={settingUp} onClick={setUp} className={TOUCH}>Set up the address</Button>
+            <Line text={command} spaced />
+          </>
+        )}
       </>
     );
   }

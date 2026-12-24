@@ -139,13 +139,14 @@ const PAGE = /^\s*(https:\/\/(?!(?:www\.)?tailscale\.com\/)\S+)\s*\n/m;
  */
 export class ServeSetUp {
   private running: { child: ChildProcess; answer: Promise<SetUp> } | null = null;
+  private stopped = false;
   /** The page where somebody has to allow https, as long as the command waits for that. */
   page: string | null = null;
 
   start(args: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<SetUp> {
     if (this.running) return this.running.answer;
     const bin = tailscaleBin(env);
-    if (!bin) return Promise.resolve({ is: 'refused', words: '' });
+    if (!bin || this.stopped) return Promise.resolve({ is: 'refused', words: '' });
     let tell!: (answer: SetUp) => void;
     const answer = new Promise<SetUp>((resolve) => { tell = resolve; });
     let said = '';
@@ -175,7 +176,9 @@ export class ServeSetUp {
     return answer;
   }
 
+  /** Ends the command that runs, and starts none any more. */
   stop(): void {
+    this.stopped = true;
     this.running?.child.kill();
   }
 }

@@ -93,7 +93,7 @@ When Tailscale is there and carries nothing for Dusk, the screen offers a button
 
 - What Tailscale serves is in its own settings. A web server that listens on the computer without Tailscale is not, and `tailscale serve` would take its place at the Tailscale address. So Dusk asks at the port first, only at an address of the computer itself.
 - Dusk reads Tailscale's settings again at the press. The command is made from that answer, so an address that came up since the screen opened is used and not set up twice.
-- Where https has to be allowed for the tailnet first, the command prints a link and waits. It goes on by itself once that is done. Dusk lets it wait for ten minutes, shows the link on every screen that opens meanwhile, and looks every three seconds whether the address is there. One command runs at a time, and it ends with Dusk.
+- Where https has to be allowed for the tailnet first, the command prints a link and waits. It goes on by itself once that is done. Dusk lets it wait for ten minutes, shows the link on every screen that opens meanwhile, and looks every three seconds whether the address is there. One command runs at a time, and it ends with Dusk. Where the command prints the link and does not wait, the link stays and the button comes back under it.
 - On Linux only an administrator may change what Tailscale serves, unless somebody allowed a user to. The command then says so, with the words that allow it, and the screen shows them.
 - An address that is open to the internet gets no button. What to do about it may concern more than Dusk, so a person runs that command.
 

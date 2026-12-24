@@ -207,6 +207,20 @@ describe('The code for a phone', () => {
       expect(asked('/api/access/code')).toBe(3);
     });
 
+    it('keeps that page and offers the press again when the command does not wait', async () => {
+      answers.setUp = missing('forward', command, { allowAt: page });
+      const screen = await open();
+      await call((await setUp(screen)).onClick);
+      await settle();
+      await wait(6_000);
+      expect(screen.markup()).toContain(`href="${page}"`);
+      expect(reads(screen)).toContain('then set up the address here.');
+      answers.setUp = ready();
+      await call((await setUp(screen)).onClick);
+      await settle();
+      expect(reads(screen)).toContain('ABCD-EFGH');
+    });
+
     it('says why Tailscale refused, and what an administrator can run', async () => {
       answers.setUp = missing('forward', `sudo ${command}`, { refused: 'Access denied: serve config denied' });
       const screen = await open();
