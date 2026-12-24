@@ -15,8 +15,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { question } from '../lib/github.mjs';
 import { readResults } from '../mac-check/lib/results.mjs';
-import { JOBS, lines, setups, verdict } from './lib/jobs.mjs';
+import { lines, setupOf, verdict } from './lib/jobs.mjs';
 
 /** GitHub may not answer for this long before the command gives up. */
 const PATIENCE = 300_000;
@@ -42,36 +43,51 @@ if (run('gh', ['auth', 'status']).status !== 0) stop('This needs the GitHub CLI,
 const repository = must('gh', ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'], 'This is no folder of the repository.');
 const here = wanted === 'HEAD' ? must('git', ['rev-parse', 'HEAD'], 'This is no folder of the repository.') : wanted;
 const commit = must('gh', ['api', `repos/${repository}/commits/${encodeURIComponent(here)}`, '--jq', '.sha'], `GitHub does not have ${wanted}. Push it first.`);
-// A check takes eight of the twenty machines GitHub gives, and the tests of pull requests need the others.
-for (let told = false; ; told = true) {
-  const other = run('gh', ['run', 'list', '--workflow', 't3.yml', '--json', 'status,url', '--jq', 'map(select(.status != "completed"))[0].url // ""']).stdout.trim();
-  if (!other) break;
-  if (!told) tell(`Another check runs. This one starts after it: ${other}`);
-  await new Promise((resolve) => setTimeout(resolve, 10_000 + 20_000 * Math.random()));
+
+/** Asks GitHub until `look` is content with the answer. One that does not come is asked for again, for a while. */
+async function until(path, look, problem) {
+  const ask = question(`repos/${repository}/actions/${path}`);
+  for (let heard = Date.now(); ;) {
+    try {
+      if (look(ask())) return;
+      heard = Date.now();
+    } catch (error) {
+      if (Date.now() - heard > PATIENCE) stop(`${problem}\n${error.message}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10_000 + 10_000 * Math.random()));
+  }
 }
+
+// A check takes eight of the twenty machines GitHub gives, and the tests of pull requests need the others.
+let waits = false;
+await until('workflows/t3.yml/runs?per_page=30', ({ workflow_runs: runs }) => {
+  const other = runs.find(({ status }) => status !== 'completed');
+  if (other && !waits) tell(`Another check runs. This one starts after it: ${other.html_url}`);
+  waits = Boolean(other);
+  return !other;
+}, 'GitHub does not say whether another check runs.');
 const said = must('gh', ['workflow', 'run', 't3.yml', '--ref', opt.with, '-f', `commit=${commit}`, '-f', `minutes=${opt.minutes}`], 'It did not start.');
 const id = /\/runs\/(\d+)/.exec(said)?.[1];
 if (!id) stop('It has started, but this GitHub CLI is too old to say where. Update it, or look at the Actions page of the repository.');
 const url = `https://github.com/${repository}/actions/runs/${id}`;
 tell(`${commit.slice(0, 8)} is on its way: ${url}`);
 
+// The check can come from another branch than this command, so the run says itself which jobs it has.
+const jobsOf = question(`repos/${repository}/actions/runs/${id}/jobs?per_page=100`);
 const told = new Set();
-for (let heard = Date.now(); ;) {
-  await new Promise((resolve) => setTimeout(resolve, 10_000));
-  const { status, stdout, stderr } = run('gh', ['run', 'view', id, '--json', 'status,jobs']);
-  if (status !== 0) {
-    if (Date.now() - heard > PATIENCE) stop(`GitHub does not say how the run is going: ${stderr.trim()}\nIt goes on there: ${url}`);
-    continue;
-  }
-  heard = Date.now();
-  const now = JSON.parse(stdout);
-  for (const { name, status: state } of now.jobs) {
-    if (state !== 'completed' || told.has(name) || !JOBS.some((job) => job.name === name)) continue;
+let names = [];
+await until(`runs/${id}`, (now) => {
+  const jobs = jobsOf().jobs.filter(({ name }) => setupOf(name));
+  for (const { name, status } of jobs) {
+    if (status !== 'completed' || told.has(name)) continue;
     told.add(name);
     tell(`${name}: done`);
   }
-  if (now.status === 'completed') break;
-}
+  // Their names sort in the order of the check. GitHub lists them as it got machines for them.
+  names = jobs.map(({ name }) => name).sort();
+  return now.status === 'completed';
+}, `GitHub does not say how the run is going. It goes on there: ${url}`);
+if (names.length === 0) stop(`The run ended before it checked anything. Its page says why: ${url}`);
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 't3-check-'));
 for (let tries = 3; run('gh', ['run', 'download', id, '--dir', folder, '--pattern', 't3-*']).status !== 0;) {
   if (--tries === 0) stop(`The results did not reach this computer. They are at the end of ${url}`);
@@ -79,7 +95,8 @@ for (let tries = 3; run('gh', ['run', 'download', id, '--dir', folder, '--patter
   fs.rmSync(folder, { recursive: true, force: true });
 }
 
-const { results, failed } = readResults(folder, JOBS.map(({ name }) => name));
+const { results, failed } = readResults(folder, names);
+const setups = [...new Set(names.map(setupOf))];
 const word = (state) => ({ ok: 'ok', failed: 'FAILED', undefined: '' }[state] ?? state).padEnd(13);
 console.log(`\n${setups.map((setup) => setup.padEnd(13)).join('  ')}`);
 for (const [title, states] of lines(results)) console.log(`${setups.map((setup) => word(states[setup])).join('  ')}  ${title}`);

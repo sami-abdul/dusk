@@ -74,7 +74,9 @@ const listChange = z.discriminatedUnion('kind', [
 export const threadMessage = z.object({
   id, threadId: id, runId: id.nullable(), role: z.enum(['user', 'assistant', 'system']), text, streaming: z.boolean(),
   attachments: list, createdBy: creator, creationSource: source, createdAt: moment, updatedAt: moment,
-}).refine((message) => message.role !== 'assistant' || message.runId !== null, 'names the turn its agent wrote it in');
+});
+/** Whether each message of the agent names its turn. It does everywhere but in the thread of a subagent. */
+const namesTurns = (messages: { role: string; runId: string | null }[]) => messages.every((one) => one.role !== 'assistant' || one.runId !== null);
 export const threadRun = z.object({
   id, threadId: id, ordinal: count, status: z.enum(RUN_STATES), userMessageId: id,
   requestedAt: moment, startedAt: moment.nullable(), completedAt: moment.nullable(),
@@ -102,7 +104,8 @@ export const threadRead = z.object({
   attempts: list, nodes: list, subagents: list, providerSessions: list, providerThreads: list, providerTurns: list, plans: list,
   turnItems: list, checkpointScopes: list, checkpoints: list, contextHandoffs: list, contextTransfers: list, visibleTurnItems: list,
   updatedAt: moment,
-}).refine((read) => inTurns(read.messages, read.runs), 'lists its messages turn by turn, and in a turn by when each was begun');
+}).refine((read) => inTurns(read.messages, read.runs), 'lists its messages turn by turn, and in a turn by when each was begun')
+  .refine((read) => read.thread.lineage.relationshipToParent === 'subagent' || namesTurns(read.messages), 'names the turn its agent wrote each message in');
 const threadSnapshot = z.object({
   kind: z.literal('snapshot'), snapshotSequence: count, projection: threadRead,
   historyCursor: id.nullable(), hasMoreHistory: z.boolean(), latestLocalTurnOrdinal: count.nullable(),
@@ -251,7 +254,8 @@ function session(t3: T3UnderTest, ...scopes: string[]) {
   if (!shared.has(t3)) shared.set(t3, new Map());
   const held = shared.get(t3)!;
   const key = scopes.join(' ');
-  if (!held.has(key)) held.set(key, pair(t3, ...scopes));
+  // One that failed is not kept, so the next check tries again and does not fail for the same moment.
+  if (!held.has(key)) held.set(key, pair(t3, ...scopes).catch((error) => { held.delete(key); throw error; }));
   return held.get(key)!;
 }
 
@@ -433,7 +437,7 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       const { status, data } = await ticketFor(t3, await session(t3, READ, OPERATE));
       assert.equal(status, 200);
       const left = Date.parse(data.expiresAt) - Date.now();
-      assert.ok(left > 0 && left <= 5 * 60_000 + 60_000, 'a ticket lasts five minutes');
+      assert.ok(left > 4 * 60_000 && left <= 6 * 60_000, `a ticket lasts five minutes, not ${Math.round(left / 1000)} seconds`);
       for (let i = 0; i < 2; i++) {
         const dialled = await dial(socketUrl(t3, data.ticket));
         assert.ok('socket' in dialled);
@@ -585,6 +589,7 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
 
       const steps = line.values(stream).slice(1);
       steps.forEach(threadItem);
+      assert.ok(namesTurns(steps.flatMap(({ event }) => (event.type === 'message.updated' ? [event.payload] : []))), 'each message of the agent names its turn');
       const told = steps.flatMap(({ event: { type, payload } }) => (
         type === 'run.created' || type === 'run.updated' ? [payload.status]
           : type === 'message.updated' && !payload.streaming ? [`${payload.role}: ${payload.text}`] : []));
@@ -614,7 +619,8 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       const { open } = t3.threads;
       const stream = line.request(WATCH, { threadId: open, acceptBoundedSnapshot: true });
       await line.until('the thread so far', () => line.values(stream)[0]);
-      await t3.answers(open, ['The big ones.', 'And the small ones.'], 1000);
+      // Long enough that the next message is sent and read before the turn is over, on a busy computer too.
+      await t3.answers(open, ['The big ones.', 'And the small ones.'], 3000);
       await line.value(COMMAND, message(open, 'Which chairs are there?'));
       await line.until('the first answer', () => line.values(stream).some(({ event }) => event?.payload.text === 'The big ones.'), 60_000);
       await t3.answers(open, ['Four.']);

@@ -13,7 +13,8 @@ const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../.
 const load = (file: string) => import(new URL(`../../../scripts/${file}`, import.meta.url).href);
 const { Scene } = await load('t3-check/lib/scene.mjs');
 const { Watch } = await load('t3-check/lib/watch.mjs');
-const { JOBS, lines, setups, verdict } = await load('t3-check/lib/jobs.mjs');
+const { JOBS, lines, setupOf, setups, verdict } = await load('t3-check/lib/jobs.mjs');
+const { question } = await load('lib/github.mjs');
 const { openAlert, subscription } = await load('t3-rig/lib/alerts.mjs');
 const { fetchT3 } = await load('t3-rig/lib/fetch.mjs');
 const { Rig } = await load('t3-rig/lib/rig.mjs');
@@ -181,14 +182,14 @@ describe('a run at GitHub', () => {
   it('does every part in both setups', () => {
     const parts = fs.readdirSync(path.join(scripts, 't3-check/parts')).map((file) => path.basename(file, '.mjs')).sort();
     for (const setup of setups) {
-      expect(JOBS.filter((job: { setup: string }) => job.setup === setup).flatMap(({ args }: { args: string }) => args.split(' ')[0].split(',')).sort()).toEqual(parts);
+      expect(JOBS.filter(({ name }: { name: string }) => setupOf(name) === setup).flatMap(({ args }: { args: string }) => args.split(' ')[0].split(',')).sort()).toEqual(parts);
     }
   });
 
   /** What each job left: one point, "It connects", which holds unless `states` says otherwise for that job. */
   const run = (states: Record<string, string> = {}) => new Map<string, { finished: boolean; points: object[] }>(JOBS.map(({ name }: { name: string }) => (
     [name, { finished: true, points: [{ title: 'It connects', state: states[name] ?? 'ok' }] }])));
-  const [here, there] = setups.map((setup: string) => JOBS.filter((job: { setup: string }) => job.setup === setup).map(({ name }: { name: string }) => name));
+  const [here, there] = setups.map((setup: string) => JOBS.map(({ name }: { name: string }) => name).filter((name: string) => setupOf(name) === setup));
 
   it('has one line for a point, with the answer of each setup, and one failure is enough', () => {
     expect([...lines(run())]).toEqual([['It connects', { [setups[0]]: 'ok', [setups[1]]: 'ok' }]]);
@@ -205,10 +206,27 @@ describe('a run at GitHub', () => {
 
   it('counts a job that left nothing, or broke off, as failed', () => {
     const results = run();
-    results.delete(here[0]);
+    results.set(here[0], { finished: false, points: [] });
     results.get(there[1])!.finished = false;
     expect([...lines(results).keys()]).toEqual([`"${here[0]}" ran to its end`, 'It connects', `"${there[1]}" ran to its end`]);
     expect(verdict(results)).toBe('2 of 3 points failed');
+  });
+
+  it('is asked how it goes at no cost while nothing changes', () => {
+    const [asked, answers] = [[] as string[], [
+      { status: 0, stdout: 'HTTP/2.0 200 OK\r\nEtag: W/"one"\r\nServer: github.com\r\n\r\n{"status":"queued"}' },
+      { status: 1, stdout: 'HTTP/2.0 304 Not Modified\r\n\r\n', stderr: 'gh: HTTP 304' },
+      { status: 1, stdout: '', stderr: 'gh: API rate limit exceeded (HTTP 403)' },
+      { status: 0, stdout: 'HTTP/2.0 200 OK\r\nEtag: W/"two"\r\n\r\n{"status":"completed"}' },
+    ]];
+    const ask = question('runs/7', (args: string[]) => {
+      asked.push(args.find((one) => one.startsWith('If-None-Match'))!);
+      return answers.shift();
+    });
+    expect([ask(), ask()]).toEqual([{ status: 'queued' }, { status: 'queued' }]);
+    expect(ask).toThrow('rate limit');
+    expect(ask()).toEqual({ status: 'completed' });
+    expect(asked).toEqual(['If-None-Match: ', ...Array(3).fill('If-None-Match: W/"one"')]);
   });
 
   it('refuses a commit that is no full name', () => {

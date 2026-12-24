@@ -17,7 +17,9 @@ export const setups = Object.keys(SETUPS);
 const WORK = ['connect,contract', 'restarts', 'stay', 'update'];
 
 export const JOBS = setups.flatMap((setup) => WORK.map((parts) => (
-  { name: `${setup}, ${parts.replace(',', ' and ')}`, setup, args: [parts, ...SETUPS[setup]].join(' ') })));
+  { name: `${setup}, ${parts.replace(',', ' and ')}`, args: [parts, ...SETUPS[setup]].join(' ') })));
+/** The setup of a job, by its name. The other jobs of a run have none. */
+export const setupOf = (job) => /^(.+?), /.exec(job)?.[1];
 
 /**
  * Every point once, with its state in each setup. One that several jobs tried counts as failed when one
@@ -29,10 +31,9 @@ export function lines(results) {
     if (!points.has(title)) points.set(title, {});
     if (points.get(title)[setup] !== 'failed') points.get(title)[setup] = state;
   };
-  for (const { name, setup } of JOBS) {
-    const { points: tried = [], finished } = results.get(name) ?? {};
-    for (const { title, state } of tried) add(title, setup, state);
-    if (!finished) add(`"${name}" ran to its end`, setup, 'failed');
+  for (const [name, { points: tried, finished }] of results) {
+    for (const { title, state } of tried) add(title, setupOf(name), state);
+    if (!finished) add(`"${name}" ran to its end`, setupOf(name), 'failed');
   }
   return points;
 }
