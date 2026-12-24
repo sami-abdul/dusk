@@ -18,7 +18,7 @@ export interface OnceMoreProps {
   rides: string;
   roomy: boolean;
   /** The second press, where the question is the only one. Elsewhere that is Send. */
-  second?: { sending: boolean; canSend: boolean; onSend: () => void; onBack: () => void };
+  second?: { canSend: boolean; onSend: () => void; onBack: () => void };
 }
 
 /** What a chosen answer does, before it goes out: the agent's own words, and the exact answer to them. */
@@ -37,10 +37,10 @@ export function OnceMore({ once, quote, says, rides, roomy, second }: OnceMorePr
       {rides && pair('With it', rides)}
       {second && (
         <div className={cn('mt-2.5 flex flex-wrap items-center', roomy ? 'gap-2' : 'gap-1.5')}>
-          <RowButton roomy={roomy} variant="primary" data-send-decisions loading={second.sending} disabled={!second.canSend} onClick={second.onSend}>
+          <RowButton roomy={roomy} variant="primary" data-send-decisions disabled={!second.canSend} onClick={second.onSend}>
             Send this answer
           </RowButton>
-          <RowButton roomy={roomy} variant="ghost" data-once-back disabled={second.sending} onClick={second.onBack}>
+          <RowButton roomy={roomy} variant="ghost" data-once-back onClick={second.onBack}>
             Back
           </RowButton>
         </div>

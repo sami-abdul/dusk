@@ -33,8 +33,10 @@ The web app SHALL take the name of a card's kind, who asks, the name of its link
 - **THEN** one button takes the default, and it sends at once
 
 #### Scenario: Sign-in an agent needs
-- **WHEN** an agent asks the person to sign in somewhere
-- **THEN** the card offers "I did it", "Answer" and "Not now", and nothing to approve
+- **WHEN** an agent asks the person to sign in somewhere or do a task outside Dusk
+- **THEN** the card offers "Done", "Answer" and "Not now", and nothing to approve
+- **AND** with a default it offers "Approve default", "Done", "Something else" and "Not now"
+- **AND** when the agent asked for one word to say after it, such as reply "filed", "Done" sends that word along
 
 #### Scenario: Item from GitHub
 - **WHEN** a card comes from a linked GitHub account
@@ -46,7 +48,7 @@ While the server cannot reach the machine of an open card, the card SHALL say so
 #### Scenario: A computer that sleeps
 - **WHEN** Studio has been out of reach since 14:05 and the person opens a card of an agent there
 - **THEN** the card says that Studio has been out of reach since 14:05, and that an answer waits here and goes out by itself once it is back
-- **AND** its row in the list says "Studio is out of reach"
+- **AND** its row in the list says "Out of reach" beside the name of the machine
 
 #### Scenario: T3 starts again
 - **WHEN** T3 on Studio is gone for ten seconds
@@ -287,10 +289,3 @@ A message of an agent SHALL show the agent's name and logo. A card from an accou
 #### Scenario: Older message of an agent
 - **WHEN** a conversation holds an older message that ends with "DONE", "Needs operator: none" and "Default: none"
 - **THEN** the message shows without those lines
-
-### Requirement: An Inbox Without T3 Says So
-When no T3 is connected, an empty Inbox SHALL say that nothing can arrive yet and lead to connecting one.
-
-#### Scenario: Setup skipped
-- **WHEN** a person skips setup and no T3 is connected
-- **THEN** the empty Inbox offers to connect T3 and does not say that they are caught up

@@ -10,6 +10,7 @@ import { asksInT3 } from '@/components/inbox/T3Question';
 import { SectionLabel } from '@/components/SectionLabel';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { cardFace } from '@/lib/card-kinds';
+import { keysHere } from '@/lib/keys';
 import { spring } from '@/lib/springs';
 import type { InboxCard } from '@/lib/types';
 
@@ -26,7 +27,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: 'Anywhere',
     items: [
-      { keys: ['⌘K'], label: 'Search and commands' },
+      { keys: ['⌘K'], label: 'Search, and go to any place' },
       { keys: ['1', '2', '3', '4', '5'], label: 'Needs you, Workstreams, Comms, Health, Settings' },
       { keys: ['?'], label: 'Show or hide this list' },
       { keys: ['Esc'], label: 'Close a dialog, or leave Select mode' },
@@ -48,7 +49,10 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { keys: ['J', '↓'], label: 'Next workstream' },
       { keys: ['K', '↑'], label: 'Previous workstream' },
-      { keys: ['↵'], label: 'Show its tasks and pull requests' },
+      { keys: ['↵'], label: 'Show what needs you there' },
+      { keys: ['A'], label: 'Answer it, with the keys of a card' },
+      { keys: ['Esc'], label: 'Go back from a question to its row' },
+      { keys: ['→', '←'], label: 'Show its tasks, or fold them' },
       { keys: ['C'], label: 'Write what it is about' },
       { keys: ['R'], label: 'Rename it' },
       { keys: ['P'], label: 'Pin it to the top' },
@@ -80,7 +84,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: 'Reply',
     items: [
-      { keys: ['R', '/'], label: 'Put the caret in the reply', needs: 'reply' },
+      { keys: ['R', '/'], label: 'Write a reply', needs: 'reply' },
       { keys: ['↵'], label: 'Send', needs: 'compose' },
       { keys: ['⇧↵'], label: 'New line', needs: 'compose' },
       { keys: ['↑'], label: 'Bring back your last reply', needs: 'compose' },
@@ -209,7 +213,7 @@ export function ShortcutsModal({ open, card, onClose }: {
                             <span className="text-[var(--ink-secondary)]">{item.label}</span>
                             <span className="flex shrink-0 items-center gap-1">
                               {item.keys.map((k) => (
-                                <Kbd key={k}>{k}</Kbd>
+                                <Kbd key={k}>{keysHere(k)}</Kbd>
                               ))}
                             </span>
                           </div>

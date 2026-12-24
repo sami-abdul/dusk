@@ -36,7 +36,7 @@ async function questions(card: InboxCard, extra: Partial<DecisionPanelProps> = {
   let state!: DecisionDraftState;
   const onSend = vi.fn();
   const sent = vi.fn(async (_: DecisionSelection[]): Promise<string | undefined> => undefined);
-  const props = { disabled: false, sending: false, hasNote: false, fileCount: 0, previewText: '', keysEnabled: false, onSend, onSendSelections: sent, ...extra };
+  const props = { disabled: false, hasNote: false, fileCount: 0, previewText: '', keysEnabled: false, onSend, onSendSelections: sent, ...extra };
   const panel = await mount(() => {
     state = useDecisionDraft(card);
     return DecisionPanel({ state, ...props });

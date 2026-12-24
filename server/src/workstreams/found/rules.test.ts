@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { busy, facts, machine, many, mixed, project, pull, reviews, row, thread, workspace } from '../../__tests__/made-up-work.js';
+import { apart as sameNames, busy, clients, facts, machine, many, mixed, neighbours, project, pull, reviews, row, scattered, thread, workspace } from '../../__tests__/made-up-work.js';
+import { strangers } from '../../__tests__/strangers.js';
 import { gather, type WorkFacts } from './facts.js';
+import { Owners } from './owners.js';
 import { sortByRules } from './rules.js';
 import { shareOut } from './shares.js';
 
@@ -47,6 +49,21 @@ describe('a busy life', () => {
     expect(inside(busy(), 'Reports').tasks).toEqual(['NW-35']);
     expect(inside(busy(), 'Exports').tasks).toEqual(['NW-36']);
     expect(inside(busy(), 'Northwind')).toMatchObject({ tasks: ['NW-37'], pulls: [90] });
+  });
+
+  it.each([false, true])('leaves a task in the project that the person put it into, whatever its title begins with (settings file: %s)', (own) => {
+    const given = clients({ own });
+    const desk = row('plane:planeProjects', 'Front desk', null, [
+      ['FD-1', 'Ask for the name'], ['FD-2', 'Booking: a form for it'], ['FD-3', 'API: let it in'], ['FD-4', 'Ring twice'], ['FD-5', 'Write down the hours'],
+    ], own ? 'fabrikam' : 'work');
+    for (const board of [[desk, ...given.board], [...given.board, desk]]) {
+      expect(inside({ ...given, board }, 'Front desk')).toMatchObject({ tasks: ['FD-1', 'FD-2', 'FD-3', 'FD-4', 'FD-5'], places: ['Front desk'] });
+      expect([inside({ ...given, board }, 'Booking').tasks, inside({ ...given, board }, 'API').tasks]).toEqual([['BOOK-1'], ['API-1']]);
+    }
+    // A thread that names one works on it.
+    const [studio] = given.machines;
+    const named = { ...given, board: [...given.board, desk], machines: [{ ...studio, threads: [...studio.threads, thread('f-app', 'Let them in', { by: 'agent', from: 'Studio:booking', issues: ['FD-3'] })] }] };
+    expect(inside(named, 'Booking')).toMatchObject({ tasks: ['BOOK-1', 'FD-3'], places: ['Booking', 'Front desk by chosen', 'fabrikam-labs/app'] });
   });
 
   it('is the same list whatever comes first', () => {
@@ -247,6 +264,136 @@ describe('a life with a client that is kept apart', () => {
       const placed = new Set([...groups, ...workstreams].flatMap(({ threads }) => threads));
       expect([...gather(given).threads.values()].filter(({ own, settled: closed, ref }) => own && !closed && !placed.has(ref))).toEqual([]);
     }
+  });
+});
+
+/** The two clients with more threads on their machine, or with other projects. */
+const clientsWith = (threads: Parameters<typeof machine>[2], more: Partial<WorkFacts> = {}) => {
+  const given = clients();
+  const [studio] = given.machines;
+  return { ...given, machines: [{ ...studio, threads: [...studio.threads, ...threads] }], ...more };
+};
+
+describe('two owners who call their things alike', () => {
+  const repositories = ['core', 'agents', 'website', 'api', 'security', 'designs'].map((name) => `boiler-shop/${name}`).sort();
+
+  it('have two workstreams of a name', () => {
+    expect(list(clients())).toEqual({
+      'Fabrikam labs': ['API', 'Booking', 'Security', 'Wiki'], Personal: ['Agents', 'Boiler Shop', 'Fabrikam website', 'Launch security', 'Rocket', 'Website'],
+    });
+    const shop = inside(clients(), 'Boiler Shop');
+    expect(shop.tasks).toEqual(['DR-1', 'DR-2', 'DR-3', 'DR-4', 'DR-5']);
+    expect(shop.places.sort()).toEqual(['Boiler Shop', ...repositories]);
+    expect(inside(clients(), 'Agents')).toMatchObject({ tasks: ['AG-1', 'AG-2', 'AG-3', 'AG-4'], places: ['Agents'] });
+    expect(inside(clients(), 'API').places).toEqual(['API', 'fabrikam-labs/api']);
+    expect(inside(clients(), 'Security')).toMatchObject({ threads: 1, tasks: ['SEC-1', 'SEC-2'], places: ['Security', 'fabrikam-labs/platform'] });
+    expect(inside(clients(), 'Launch security')).toMatchObject({ threads: 1, tasks: [], places: ['danareyes/rocket'] });
+    expect([inside(clients(), 'Fabrikam website').tasks, inside(clients(), 'Website').tasks]).toEqual([['WEB-1'], ['DR-21']]);
+  });
+
+  it('have the same with a settings file that says whose is whose', () => {
+    expect(list(clients({ own: true }))).toEqual({
+      Fabrikam: ['API', 'Agents', 'Booking', 'Security', 'Website', 'Wiki'], Launch: ['Launch security', 'Launch website', 'Rocket'],
+      'Boiler Shop': ['Boiler Shop API', 'Boiler Shop agents', 'Boiler Shop security', 'Boiler Shop website', 'Designs'],
+    });
+  });
+
+  it.each<[life: string, given: WorkFacts]>([
+    ['busy', busy()], ['scattered', scattered()], ['neighbours', neighbours()], ['mixed', mixed()], ['apart', sameNames()], ['settled', settled()], ['clients', clients()], ['clients with a settings file', clients({ own: true })],
+  ])('share no workstream that nothing ties, in any life: %s', (_life, given) => {
+    const work = gather(given);
+    const owners = new Owners(given, work);
+    expect(sortByRules(given, work).workstreams.flatMap((one) => strangers(owners, work, one))).toEqual([]);
+  });
+
+  it('leave alone what can be anybody\'s when both have something of that name, whichever comes first', () => {
+    const names = ['misc', 'northwind/app', 'contoso/www', 'northwind/website', 'contoso/website', 'danareyes/website'];
+    const projects = names.map((name) => project(name, name.split('/').at(-1)!, name.includes('/') ? name : undefined));
+    const booking = ['misc', 'northwind/app', 'contoso/www'].map((name) => thread(name, 'Patient booking', { id: `booking-${name}`, made: 20, pinned: name === 'misc' }));
+    const looks = ['northwind/website', 'danareyes/website', 'contoso/website'].map((name) => thread(name, 'Look at it', { id: `look-${name}`, by: 'agent', moved: 1, pulls: [[name, 4, 'A small step']] }));
+    for (const turn of [0, 1, 2]) {
+      const turned = <T>(all: readonly T[]) => [...all.slice(turn), ...all.slice(0, turn)];
+      const given = facts({ machines: [machine('Studio', turned(projects), [...turned(booking), ...turned(looks)])] });
+      const { workstreams } = sortByRules(given);
+      expect(workstreams.map(({ threads }) => threads.filter((ref) => ref.includes('booking'))).filter(({ length }) => length).map((refs) => refs.join()).sort())
+        .toEqual(['Studio:booking-contoso/www', 'Studio:booking-misc', 'Studio:booking-northwind/app']);
+      expect(workstreams.filter(({ places }) => places.some(({ id }) => id.endsWith('/website'))).map(({ places }) => places.map(({ id }) => id).join()).sort())
+        .toEqual(['contoso', 'danareyes', 'northwind'].map((owner) => `repository:github.com/${owner}/website`));
+    }
+  });
+
+  it('have the same names whichever tool answers first', () => {
+    const [website, site] = [row('plane:planeProjects', 'Website', null, [['WEB-1', 'Start page'], ['WEB-2', 'Menu'], ['WEB-3', 'Footer']]), row('linear:linearProjects', 'Website', null, [['DR-1', 'Photos'], ['DR-2', 'Prices'], ['DR-3', 'Map']])];
+    const machines = [machine('Studio', [project('n', 'app', 'northwind/app'), project('c', 'www', 'contoso/www')], [
+      thread('n', 'Fix the menu', { made: 3, issues: ['WEB-1', 'WEB-2', 'WEB-3'] }), thread('c', 'Fix the map', { made: 3, issues: ['DR-1', 'DR-2', 'DR-3'] }),
+    ])];
+    const [one, other] = [[website, site], [site, website]].map((board) => facts({ machines, board }));
+    expect(list(other)).toEqual(list(one));
+    expect([inside(other, 'Website').tasks, inside(one, 'Website').tasks]).toEqual([['DR-1', 'DR-2', 'DR-3'], ['DR-1', 'DR-2', 'DR-3']]);
+    expect(Object.values(list(one)).flat()).toEqual(['Northwind website', 'Website']);
+  });
+
+  it('are the same whatever comes first', () => {
+    for (const given of [clients(), clientsWith([thread('misc', 'Website', { made: 20 }), thread('misc', 'API', { made: 20 })])]) {
+      const turned = { ...given, board: [...given.board].reverse(), machines: given.machines.map((one) => ({ ...one, threads: [...one.threads].reverse(), projects: [...one.projects].reverse() })) };
+      expect(list(turned)).toEqual(list(given));
+    }
+  });
+
+  it('share one that a pull request of the one ties to a task of the other', () => {
+    const tied = clientsWith([thread('b-agents', 'Lock it', { by: 'agent', pulls: [['boiler-shop/agents', 9, 'AG-1 Lock it', 'fix/ag-1']] })]);
+    expect(inside(tied, 'Agents').places).toEqual(['Agents', 'boiler-shop/agents']);
+    expect(inside(tied, 'Boiler Shop').places).not.toContain('Agents');
+  });
+
+  it('give one task that a thread names by the way, and not all of its project', () => {
+    const [agents, ...board] = clients().board.filter(({ title }) => title === 'Agents').concat(clients().board.filter(({ title }) => title !== 'Agents'));
+    const few = { ...agents, issues: agents.issues.slice(0, 3) };
+    const given = clientsWith([thread('b-core', 'Boiler prices', { made: 20, pinned: true, issues: ['AG-1'] })], { board: [few, ...board] });
+    expect(inside(given, 'Boiler prices')).toMatchObject({ tasks: ['AG-1'], places: ['Agents by chosen', 'boiler-shop/core'] });
+    expect(inside(given, 'Agents').tasks).toEqual(['AG-2', 'AG-3']);
+    // Whoever names most of it works on it.
+    const most = clientsWith([thread('b-core', 'Boiler prices', { made: 20, pinned: true, issues: ['AG-1', 'AG-2'] })], { board: [few, ...board] });
+    expect(inside(most, 'Boiler prices').tasks).toEqual(['AG-1', 'AG-2', 'AG-3']);
+  });
+
+  it('leave a thread alone that both have something for, when nothing says whose it is', () => {
+    const given = clientsWith([thread('misc', 'Website', { id: 'loose', made: 20 })]);
+    const work = gather(given);
+    const loose = sortByRules(given, work).workstreams.find(({ threads }) => threads.includes('Studio:loose'))!;
+    expect(loose.places.map(({ id }) => work.places.get(id)!.name)).toEqual(['projects']);
+  });
+
+  it('share out a project that is no work of its own among the work of its owner only', () => {
+    const given = clientsWith([thread('b-core', 'Lamps', { made: 20, pinned: true }), thread('f-app', 'Fabrikam: Doors', { made: 20 })], {
+      board: [...clients().board, row('plane:planeProjects', 'Autumn', null, [
+        ['AU-1', 'Lamps: brighter ones'], ['AU-2', 'Lamps: a new switch'], ['AU-3', 'Doors: a new lock'], ['AU-4', 'Doors: paint them'], ['AU-5', 'Booking: by phone'], ['AU-6', 'Booking: in groups'],
+      ])],
+    });
+    expect(inside(given, 'Lamps')).toMatchObject({ threads: 1, tasks: [], places: ['boiler-shop/core'] });
+    expect(inside(given, 'Fabrikam lamps')).toMatchObject({ threads: 0, tasks: ['AU-1', 'AU-2'], places: ['Autumn by start Lamps'] });
+    expect(inside(given, 'Doors').tasks).toEqual(['AU-3', 'AU-4']);
+    expect(inside(given, 'Booking').tasks).toEqual(['BOOK-1', 'AU-5', 'AU-6']);
+  });
+
+  it('are nobody\'s in a life without a client, where two teams have a part of one shop', () => {
+    const board = [row('linear:linearProjects', 'Shop - Checkout', null, [['CHK-1', 'Pay by card']]), row('linear:linearProjects', 'Shop - Returns', null, [['RET-1', 'Print the label']])];
+    const of = (threads: Parameters<typeof machine>[2]) => facts({ machines: [machine('Studio', [project('own', 'notes', 'danareyes/notes'), project('misc', 'projects')], threads)], board });
+    expect(inside(of([thread('own', 'Sort them')]), 'Shop').tasks).toEqual(['CHK-1', 'RET-1']);
+    expect(inside(of([thread('misc', 'Shop', { made: 20, pinned: true })]), 'Shop')).toMatchObject({ threads: 1, tasks: ['CHK-1', 'RET-1'] });
+  });
+
+  it('are one where the person works for one account only, though no branch names a task yet', () => {
+    const given = facts({
+      machines: [machine('Studio', [project('pa', 'patient-app', 'northwind/patient-app'), project('own', 'notes', 'danareyes/notes')], [thread('pa', 'Fix the login', { made: 9 }), thread('own', 'Sort them', { made: 9 })])],
+      board: [row('linear:linearProjects', 'Patient app', 'Engineering', [['ENG-1', 'Sign in with a code']])],
+    });
+    expect(inside(given, 'Patient app')).toMatchObject({ tasks: ['ENG-1'], places: ['Patient app', 'northwind/patient-app'] });
+  });
+
+  it('say where one is that only a tracker has, when nobody can be named for it', () => {
+    expect(list(scattered()).Personal).toContain('Rota in Plane');
+    expect(inside(scattered(), 'Rota in Plane').tasks).toEqual(['ROT-1', 'ROT-2']);
   });
 });
 

@@ -1,5 +1,6 @@
 import type { ReactNode, RefObject } from 'react';
 import { ArrowLeft, Check, Ellipsis, ExternalLink, EyeOff, Globe, Layers } from 'lucide-react';
+import { plainWords } from '@dusk/shared/markdown';
 import { PhoneSheet } from '@/components/PhoneSheet';
 import { SignalMeter } from '@/components/SignalMeter';
 import { Button } from '@/components/ui/button';
@@ -34,6 +35,8 @@ export interface PhoneCardHeadProps {
   onMore: (open: boolean) => void;
   moreRef: RefObject<HTMLButtonElement | null>;
   onBack?: () => void;
+  /** What the card-level Done button explains on hover, so it stays apart from a row's Done. */
+  doneTip?: string;
   /** Each action stands only on a card that can take it. */
   onDone?: () => void;
   onSnooze?: (until: string) => void;
@@ -75,7 +78,7 @@ export function ThreadRows({ link, inBrowser, name = threadWords(inBrowser), onP
 
 /** The head of a card on a phone: the way back, what it is, Done, and everything else behind More. */
 export function PhoneCardHead({
-  title, meta, headline, level, open, priority, busy, finishing, threadLink, linkName, threadInBrowser = null, thread, more, onMore, moreRef, onBack, onDone, onSnooze, onPriority, onHide,
+  title, meta, headline, level, open, priority, busy, finishing, threadLink, linkName, threadInBrowser = null, thread, more, onMore, moreRef, onBack, doneTip, onDone, onSnooze, onPriority, onHide,
 }: PhoneCardHeadProps) {
   /** Closes the sheet first, so what the action brings up is not under it. */
   const pick = (act: () => void) => () => {
@@ -112,6 +115,7 @@ export function PhoneCardHead({
           variant="secondary"
           className="h-11 shrink-0 px-3.5"
           leadingIcon={Check}
+          title={doneTip}
           data-action="done"
           loading={finishing}
           disabled={busy}
@@ -136,7 +140,7 @@ export function PhoneCardHead({
           <Ellipsis />
         </Button>
       )}
-      <PhoneSheet open={more} title={headline} from={moreRef} onClose={() => onMore(false)}>
+      <PhoneSheet open={more} title={plainWords(headline)} from={moreRef} onClose={() => onMore(false)}>
         {open && onSnooze && (
           <Group label="Snooze until">
             <div className="grid grid-cols-2 gap-2">

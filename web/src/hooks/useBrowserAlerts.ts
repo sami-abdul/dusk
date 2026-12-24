@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BRAND, type AlertRefusal } from '@dusk/shared';
 import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
+import { useSoundHeld } from '@/hooks/useSoundHeld';
+import { chooseAlerts, chosenAlerts, useAlertChoice, type AlertChoice } from '@/lib/alert-choice';
+import { playSound } from '@/lib/alert-sound';
 import {
-  ALERTS_STOPPED, alertStateText, asks, lastRefused, noAnswer, noTest, notTurnedOff, notTurnedOn, SIGNS_UP, TEST_SENT,
-  testCame, testLate, testRefused, type AlertMessage, type BrowserAlertState,
+  alertLimitAction, alertLimitText, alertStateText, asks, lastRefused, noAnswer, noSound, noTest, notChanged, notTurnedOff, notTurnedOn, SIGNS_UP,
+  TEST_SENT, testCame, testLate, testRefused, type AlertMessage, type BrowserAlertState,
 } from '@/lib/alert-words';
 import { alertsApi } from '@/lib/alerts-api';
 import { useAgainWhenBack } from '@/lib/away';
 import {
-  alertsTurnedOff, alertsWanted, awaitTestAlert, madeWithKey, rememberTurnedOff, rememberWanted, signUp, signUpAnew,
+  alertsTurnedOff, alertsWanted, awaitTestAlert, giveSignUp, madeWithKey, rememberTurnedOff, rememberWanted, signUp, signUpAnew,
 } from '@/lib/browser-push';
 import { thisDevice } from '@/lib/this-device';
 import type { DashboardSnapshot } from '@/lib/types';
@@ -48,8 +51,8 @@ async function readState(publicKey: string | null): Promise<BrowserAlerts> {
 /** What a press led to, and what it leads to a while later. */
 type Outcome = AlertMessage & { later?: Promise<AlertMessage> };
 
-/** Sends a test to this browser and hears what becomes of it. */
-async function testHere(sub: PushSubscription | null): Promise<Outcome> {
+/** Sends a test to this browser and hears what becomes of it. It comes without a sound, so the page `rings` for it, as for a card. */
+async function testHere(sub: PushSubscription | null, rings = false): Promise<Outcome> {
   const test = awaitTestAlert();
   try {
     const result = sub && (await alertsApi.test(sub.endpoint));
@@ -57,6 +60,7 @@ async function testHere(sub: PushSubscription | null): Promise<Outcome> {
       const limit = setTimeout(test.giveUp, TEST_WAIT_MS);
       const later = test.shown.then((shown) => {
         clearTimeout(limit);
+        if (shown && rings) void playSound();
         return shown ? testCame() : testLate();
       });
       return { ...TEST_SENT, later };
@@ -74,11 +78,13 @@ async function testHere(sub: PushSubscription | null): Promise<Outcome> {
   }
 }
 
-/** Turns alerts on and off in this browser, and knows whether they are on. */
+/** The choice of this browser, what it leads to here, and what keeps it from more. */
 export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], renewed?: RenewedAlerts) {
   const { vapidPublicKey, subscriptionCount, refusal } = pushStatus;
   // The page is giving the server this browser's sign-up again. Until then the answer would be old.
   const renewing = renewed?.renewing ?? false;
+  const chosen = useAlertChoice();
+  const soundHeld = useSoundHeld(chosen === 'sound');
   const [alerts, setAlerts] = useState<BrowserAlerts>({ state: 'checking', stopped: false, refusal: null });
   /** While the browser `asks`, everything can be pressed: a question that was clicked away comes again so. */
   const [busy, setBusy] = useState<'asks' | 'on' | 'off' | 'test' | null>(null);
@@ -89,6 +95,8 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
   const work = useRef<Promise<unknown> | null>(null);
   /** The state that the last read found, which the message on the page is about. */
   const found = useRef<BrowserAlertState>('checking');
+  // Where nobody chose, the browser can have alerts from before there was a choice. It takes a moment to say so.
+  const choice = chosen ?? (alerts.state === 'on' ? 'notices' : ['checking', 'unknown'].includes(alerts.state) ? null : 'off');
 
   const check = useCallback(async () => {
     if (typeof window === 'undefined' || renewing) return;
@@ -119,8 +127,17 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
       if (!goOn.current()) void check();
     };
     window.addEventListener('focus', again);
+    // Chrome lets a person allow notifications beside the address, and an app of its own gets the yes from the Mac.
+    // The page keeps the focus all the while. Safari does not tell.
+    let left = false;
+    let permission: PermissionStatus | undefined;
+    void Promise.resolve(navigator.permissions?.query({ name: 'notifications' })).then((now) => {
+      if (!left) (permission = now)?.addEventListener('change', again);
+    }, () => undefined);
     return () => {
+      left = true;
       window.removeEventListener('focus', again);
+      permission?.removeEventListener('change', again);
       reads.current += 1;
     };
   }, [check]);
@@ -181,15 +198,21 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
     const press = ++presses.current;
     setBusy(what);
     setMessage(null);
-    await work.current;
+    // Another change can have waited for the same, and goes first.
+    while (work.current) await work.current;
     return press === presses.current;
   };
 
   const turnOn = async () => {
     // Nothing to add to a sign-up or a test. But whoever switches back on while alerts go off wants them on.
     if (work.current && (busy !== 'off' || !(await itsTurn('on')))) return;
-    const press = ++presses.current;
+    // Where the browser refuses, the person may still allow it, as the page says how.
     rememberWanted(true);
+    if (hindrance()) {
+      setBusy(null);
+      return check();
+    }
+    const press = ++presses.current;
     setBusy('asks');
     setMessage(Notification.permission === 'default' ? asks() : null);
     const answer = await Notification.requestPermission();
@@ -203,21 +226,23 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
     setBusy(null);
   };
 
-  const turnOff = async () => {
+  const turnOff = async (before: AlertChoice) => {
     // A sign-up or a test can take half a minute or longer. The press counts, and its turn comes after that.
     if (work.current && !(await itsTurn('off'))) return;
     return run('off', async () => {
-      const sub = await signUp();
-      // Nothing may sign this browser up again behind the person's back, also not on the next visit.
-      renewed?.settled();
-      if (!sub) return null;
-      rememberTurnedOff(true);
+      let sub: PushSubscription | null = null;
       try {
+        sub = await signUp();
+        // Nothing may sign this browser up again behind the person's back, also not on the next visit.
+        renewed?.settled();
+        if (!sub) return null;
+        rememberTurnedOff(true);
         await alertsApi.unsubscribe(sub.endpoint);
       } catch (err) {
         // The answer can get lost after the server heard it, so ask before saying that nothing changed.
-        if ((await alertsApi.status(sub.endpoint).catch(() => null))?.known !== false) {
+        if (!sub || (await alertsApi.status(sub.endpoint).catch(() => null))?.known !== false) {
           rememberTurnedOff(false);
+          if (chosenAlerts() === 'off') chooseAlerts(before);
           throw err;
         }
       }
@@ -227,15 +252,56 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
     }, notTurnedOff);
   };
 
-  const sendTest = () => run('test', async () => testHere(await signUp()), noTest);
+  /** Tells the server whether alerts ring in this browser now, once nothing else is on its way to it. */
+  const tellSound = async (before: AlertChoice) => {
+    // What the page says while something is on its way is about that.
+    if (!busy) setMessage(null);
+    while (work.current) await work.current;
+    // Turned off meanwhile, which ends everything here.
+    if (chosenAlerts() === 'off') return;
+    const told = signUp().then((sub) => (sub && !alertsTurnedOff() ? giveSignUp(sub) : undefined));
+    work.current = told.catch(() => null);
+    const failure = await told.then(() => null, notChanged);
+    work.current = null;
+    await check();
+    // The open page followed at once. But while it is closed, everything would go on as before.
+    if (!failure || chosenAlerts() === 'off') return;
+    chooseAlerts(before);
+    setMessage(failure);
+  };
 
+  /** The choice counts from the press on, for the open page. Then the browser is asked for what the rest needs. */
+  const choose = (next: AlertChoice): void => {
+    const before = chosenAlerts() ?? choice ?? 'off';
+    chooseAlerts(next);
+    const mayReach = ['on', 'checking', 'unknown'].includes(alerts.state);
+    // The press lets this page play sounds, so the person hears what they chose.
+    if (next === 'sound' && before !== 'sound') void playSound();
+    if (next === 'off') void turnOff(before);
+    else if (before === 'off' || (!mayReach && (!busy || busy === 'asks'))) void turnOn();
+    else if (next !== before) void tellSound(before);
+  };
+
+  /** Plays the sound, whatever the choice is. */
+  const play = async () => {
+    if (!(await playSound())) setMessage(noSound());
+  };
+
+  const sendTest = () => run('test', async () => testHere(await signUp(), chosenAlerts() === 'sound'), noTest);
+
+  // What keeps the browser from more is not settled while it asks or signs up.
+  const state = busy === 'asks' || busy === 'on' ? 'checking' : alerts.state;
   return {
+    choice,
     state: alerts.state,
     stopped: alerts.stopped,
-    text: alerts.stopped ? ALERTS_STOPPED : alertStateText(alerts.state),
+    text: alertStateText(choice, alerts.state),
+    limit: alertLimitText(choice, state, alerts.stopped),
+    /** What a button says that asks the browser once more, or null where that is of no use. */
+    again: alertLimitAction(choice, state),
     busy,
     // Nothing about the last alert while a change or a test is on its way, and no old good news after a refusal.
     message: busy || !alerts.refusal || message?.tone === 'high' ? message : lastRefused(alerts.refusal),
-    check, turnOn, turnOff, sendTest,
+    soundHeld, check, choose, turnOn, sendTest, play,
   };
 }

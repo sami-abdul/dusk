@@ -9,6 +9,7 @@ import { ChatMessage } from '@/components/ui/chat-message';
 import type { DecisionSelection } from '@/lib/api';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { KeyCaps } from '@/lib/key-cap';
+import { keysHere } from '@/lib/keys';
 import { claimDecisionDigits, isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
   ensureShortcutGuardInstalled,
@@ -17,7 +18,7 @@ import {
 import { spring } from '@/lib/springs';
 import { cn } from '@/lib/utils';
 import { DecisionRow } from './DecisionRow';
-import { PhoneSendRow } from './PhoneSendRow';
+import { DockSendRow } from './DockSendRow';
 import {
   answerKey,
   canTakeAllDefaults,
@@ -42,9 +43,8 @@ import type { DecisionDraftState } from './useDecisionDraft';
 
 export interface DecisionPanelProps {
   state: DecisionDraftState;
-  /** The card cannot take answers right now (a send is in flight, or the card is closed). */
+  /** The card cannot take answers right now. */
   disabled: boolean;
-  sending: boolean;
   /** The composer holds text that will ride along as a note. */
   hasNote: boolean;
   /** Files attached in the composer that will ride along. */
@@ -65,11 +65,13 @@ export interface DecisionPanelProps {
   onOpenComms?: (id: string) => void;
   /** False while another surface owns the keyboard (batch select, the palette). */
   keysEnabled: boolean;
+  /** On a phone everything has the size of a thumb. */
+  phone?: boolean;
   /**
-   * On a phone the list stands in the conversation, under the question, at the size of a thumb.
+   * On a phone and in a narrow column the list stands in the conversation, under the question.
    * The row that sends goes into `sendSlot`, a place in the dock, so it is always in view.
    */
-  phone?: boolean;
+  inTalk?: boolean;
   sendSlot?: HTMLElement | null;
 }
 
@@ -86,7 +88,6 @@ const ALL = 'all';
 export function DecisionPanel({
   state,
   disabled,
-  sending,
   hasNote,
   fileCount,
   lane = null,
@@ -98,6 +99,7 @@ export function DecisionPanel({
   onOpenComms,
   keysEnabled,
   phone = false,
+  inTalk = phone,
   sendSlot = null,
 }: DecisionPanelProps) {
   const { rows, draft, pending, staleRows, selections, problems, setChoice, setText, setChanged, reopen, closeReopened, reviewLatest, selectSafe } = state;
@@ -106,9 +108,9 @@ export function DecisionPanel({
   const [previewOpen, setPreviewOpen] = useState(false);
   const listId = useId();
   const earlierId = useId();
-  // The list can fold away so the conversation gets the room. On a phone it is part of the conversation.
+  // The list can fold away so the conversation gets the room, unless it is part of the conversation.
   const [shut, setFolded] = useState(false);
-  const folded = shut && !phone;
+  const folded = shut && !inTalk;
   // Key hints are noise where there is no keyboard.
   const touch = useFinger();
   const rowRefs = useRef(new Map<number, HTMLDivElement>());
@@ -137,6 +139,8 @@ export function DecisionPanel({
   const allSafe = !reads && canTakeAllDefaults(inView, draft);
   // Words of the person's own can stand in a row whose field is closed again. They must not be lost at one press.
   const written = inView.some((row) => holdsWork(draft.rows[String(row.index)]));
+  // What stands in the composer would go out with any answer, so nothing goes at one press then: Send shows all of it first.
+  const composerDirty = hasNote || fileCount > 0 || lane !== null;
   const safeUnset = useMemo(
     () => (reads ? [] : safeDefaultRows(inView, draft).filter((row) => !(draft.rows[String(row.index)] ?? EMPTY_ROW).choice)),
     [inView, draft, reads]
@@ -151,7 +155,7 @@ export function DecisionPanel({
   useEffect(() => {
     if (last && last.turn !== turn) setLast(null);
   }, [last, turn]);
-  const busy = sending || atOnce !== null || stood?.stands === 'Sent';
+  const busy = atOnce !== null || stood?.stands === 'Sent';
 
   // The row the keyboard acts on: the one picked, or the only one there is.
   const activeRow: RowModel | null = useMemo(() => {
@@ -307,7 +311,7 @@ export function DecisionPanel({
   const drawn = (row: RowModel) => {
     const entry = draft.rows[String(row.index)] ?? EMPTY_ROW;
     const staleReason = rowDraftStaleReason(row, draft.rows[String(row.index)], draft.reopened.includes(row.index));
-    const now = row === alone && staleReason === null && entry.choice === null && entry.text.trim() === '';
+    const now = row === alone && !composerDirty && staleReason === null && entry.choice === null && entry.text.trim() === '';
     const mine = (key: string | undefined) => (key?.startsWith(`${row.index}/`) ? key.slice(`${row.index}/`.length) : null);
     return (
       <DecisionRow
@@ -330,7 +334,7 @@ export function DecisionPanel({
         stands={mine(stood?.key) && stood!.stands}
         reads={reads}
         rides={asksOnce ? ridesWords({ hasNote, files: fileCount, lane }) : ''}
-        second={asksOnce && row === alone ? { sending, canSend, onSend } : undefined}
+        second={asksOnce && row === alone ? { canSend, onSend } : undefined}
         onAnswer={(answer) => {
           // Where it did not go out, the row says so.
           if (now && goesAtOnce(answer)) void sendNow(`${row.index}/${answerKey(answer)}`, [selectionFor(row, answer, draft)]).catch(() => undefined);
@@ -361,14 +365,14 @@ export function DecisionPanel({
       aria-label={title}
       className="flex min-h-0 shrink flex-col"
     >
-      {/* On a phone a single question stands right under the message that asks it, and needs no head */}
-      {(!phone || multi) && <header
+      {/* In the conversation a single question stands right under the message that asks it, and needs no head */}
+      {(!inTalk || multi) && <header
         className={cn(
           'flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-1',
           folded ? 'pb-0.5' : 'pb-2'
         )}
       >
-        {phone ? (
+        {inTalk ? (
           <span className="flex min-w-0 items-center gap-2">{name}</span>
         ) : (
           <button
@@ -388,7 +392,7 @@ export function DecisionPanel({
             <span className="sr-only">{folded ? 'Show the list' : 'Hide the list'}</span>
           </button>
         )}
-        {allSafe && !hasChoices && !written && inView.length > 1 ? (
+        {allSafe && !hasChoices && !written && !composerDirty && inView.length > 1 ? (
           <div data-approve-defaults className="ml-auto max-w-full shrink-0">
             <GlassActionButton
               size={phone ? 'lg' : touch ? 'md' : 'sm'}
@@ -431,7 +435,7 @@ export function DecisionPanel({
         data-decision-rows
         hidden={folded}
         className={cn(
-          phone
+          inTalk
             ? 'flex-col gap-2'
             : '-mx-1 min-h-0 max-h-[66dvh] shrink flex-col gap-2 overflow-y-auto px-1 pb-1 scroll-fade [--scroll-fade-size:28px]! [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:shrink-0 [@media(max-height:500px)]:overflow-visible max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:shrink-0 max-sm:[@media(max-height:680px)]:overflow-visible',
           folded ? 'hidden' : 'flex'
@@ -461,23 +465,24 @@ export function DecisionPanel({
         )}
       </div>
 
-      {phone && sendSlot && createPortal(
+      {inTalk && sendSlot && createPortal(
         footer && (
-          <PhoneSendRow
+          <DockSendRow
+            roomy={phone}
             outcome={outcome}
             sends={selections.length > 0 ? sends : null}
             sendLabel={sendLabel}
             previewText={previewText}
             canPreview={selections.length > 0}
             canSend={canSend}
-            sending={sending}
+            keysEnabled={keysEnabled}
             onSend={onSend}
           />
         ),
         sendSlot
       )}
       <AnimatePresence initial={false}>
-        {footer && !phone && (
+        {footer && !inTalk && (
           <motion.div
             ref={footerRef}
             key="footer"
@@ -513,8 +518,7 @@ export function DecisionPanel({
                 variant="primary"
                 data-send-decisions
                 disabled={!canSend}
-                loading={sending}
-                shortcut={touch ? undefined : '⌘↵'}
+                shortcut={touch ? undefined : keysHere('⌘↵')}
                 onClick={onSend}
               >
                 {sendLabel}

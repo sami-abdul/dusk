@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Per-Decision Matrix with Persisted Drafts
-For an open card with decision items the Inbox SHALL show one row per item with the exact ask and the exact proposed default (`Agent will: ...`, `Agent will, once you approve: ...` for an irreversible default, `The default is: ...` or `Once you approve: ...` for one that only answers the question, `Default: ...` with the agent's own words for one that names no step, such as `wait`, or `The agent waits for your answer` without a default). It SHALL offer per row only the choices the server accepts: first `Approve default` on every row whose text gives a default, also when the default is to wait or cannot be undone; `Approve` where the agent waits for a yes, called `Go ahead` beside `Approve default`; `I did it` where the item is a step of the person; `Something else` beside a default and else `Answer`, both with inline text; and `Not now`. `Approve default` on the only open item SHALL send at one press when the default can be undone or nothing happens by it. The Inbox SHALL offer `Approve all defaults` when two or more open items have such a default: it SHALL send them at one press when every open item has one and no row holds words of the operator, and else only choose them. It SHALL keep the draft with the card's reply box in the browser, one copy for every open window, SHALL show the words that go out before they do, and SHALL send through `POST /api/cards/:id/decide` with `expectedAskMessageId` on every call and `expectedDefaultAction` on every `default` and `approve` choice.
+For an open card with decision items the Inbox SHALL show one row per item with the exact ask and the exact proposed default (`Agent will: ...`, `Agent will, once you approve: ...` for an irreversible default, `The default is: ...` or `Once you approve: ...` for one that only answers the question, `Default: ...` with the agent's own words for one that names no step, such as `wait`, or `The agent waits for your answer` without a default). It SHALL offer per row only the choices the server accepts: first `Approve default` on every row whose text gives a default, also when the default is to wait or cannot be undone; `Done` on every row that names something to do, also beside a default and before `Approve`, and not on a question nor where the first step is only to say or to choose something, with a tooltip saying the agent is told while the card header's `Done` says the agent is not told; `Approve` where the agent waits for a yes, called `Go ahead` beside `Approve default`; `Something else` beside a default and else `Answer`, both with inline text; and `Not now`. `Approve default` on the only open item SHALL send at one press when the default can be undone or nothing happens by it. The Inbox SHALL offer `Approve all defaults` when two or more open items have such a default: it SHALL send them at one press when every open item has one and no row holds words of the operator, and else only choose them. It SHALL keep the draft with the card's reply box in the browser, one copy for every open window, SHALL show the words that go out before they do, and SHALL send through `POST /api/cards/:id/decide` with `expectedAskMessageId` on every call and `expectedDefaultAction` on every `default` and `approve` choice.
 
 #### Scenario: Mixed card sends one default and one override
 - **WHEN** a card has item 1 with a reversible default and item 2 with no default, and the operator chooses `Approve default` on item 1 and types an answer on item 2
@@ -9,8 +9,8 @@ For an open card with decision items the Inbox SHALL show one row per item with 
 
 #### Scenario: The default of the only open item
 - **WHEN** one item is open, its default can be undone, and the operator presses `Approve default`
-- **THEN** the answer goes out at that press, and the button says `Sent` once it is out
-- **AND** when it did not go out the button says `Not sent`, and the next press sends the same message again, or a new one in its place when the item was answered elsewhere since
+- **THEN** the answer goes out at that press, and its row says that it is on its way until T3 has it
+- **AND** when it stops the item is open again, and the next press sends the same message again, or a new one in its place when the item was answered elsewhere since
 
 #### Scenario: The default behind a message that was not sent
 - **WHEN** an earlier message of the card was not sent and the operator presses `Approve default`
@@ -25,10 +25,19 @@ For an open card with decision items the Inbox SHALL show one row per item with 
 - **THEN** the row says `Agent will, once you approve: ...`, its `Approve default` goes out with Send and not at one press, and `Approve all defaults` leaves that row unselected
 
 #### Scenario: A step of the operator
-- **WHEN** an agent asks the operator to sign in somewhere and gives no default
-- **THEN** the row offers `I did it`, `Answer` and `Not now`, and nothing to approve
+- **WHEN** an agent asks the operator to sign in somewhere or do a task outside Dusk and gives no default
+- **THEN** the row offers `Done`, `Answer` and `Not now`, and nothing to approve
 - **AND** the agent reads `I did it.`, or `1. Done.` for one of several steps, which no other server takes for all of them
-- **AND** with a default the row offers `Approve default` first, and what that sends never says that the step was done
+- **AND** with a default the row offers `Approve default`, `Done`, `Something else` and `Not now`, and what `Approve default` sends never says that the step was done
+
+#### Scenario: A task that names the word to say after it
+- **WHEN** an agent asks `file the request above, then reply "filed" here`
+- **THEN** the row offers `Done`, the line beside Send shows `Done: "filed"` before it goes, or `1. Done: "filed"` for one of several, and the agent reads the same
+- **AND** another server that reads the thread takes that step as done
+
+#### Scenario: An order that the agent would carry out after a yes
+- **WHEN** an agent asks `merge #12` without a default
+- **THEN** the row offers `Done`, `Approve`, `Answer` and `Not now`, since the operator may have done it already
 
 #### Scenario: Draft survives leaving the card
 - **WHEN** the operator selects choices on a card, opens another card, and returns

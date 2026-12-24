@@ -5,7 +5,9 @@ import { formatDueChip, type DueChipInfo } from '@/lib/urgency';
 import {
   agreesToWait,
   askedWords,
+  doneAnswerText,
   isImplicitReferenceApproval,
+  isPlainQuestion,
   itemPrefix,
   offeredPress,
   offeredWords,
@@ -19,14 +21,15 @@ import {
   type DefaultNote,
   type OwnDefault,
 } from '@dusk/shared';
+import { plainWords } from '@dusk/shared/markdown';
 
 /** What the server recorded for an item the operator already answered. */
 export interface StoredAnswer {
   choice: DecisionChoice;
   text: string;
   answeredAt: string;
-  /** Sent, but not known to have arrived. Until then it cannot be changed here. One that is held stands behind a message that stopped. */
-  onItsWay?: boolean | 'held';
+  /** Sent, but not known to have arrived. Until then it cannot be changed here. */
+  onItsWay?: boolean;
 }
 
 /** What the agent says it will do with an item, and under which condition. */
@@ -45,7 +48,7 @@ export interface Press {
   says: string;
   /** Set when it asks for a second press, with these reasons and its words on the card. */
   once?: Once;
-  /** A yes to an ask that no plan has read. The rules miss what some of them set off, so it is chosen first, and Send sends it. */
+  /** An ask that no plan has read, and the answer can count as a yes to it. The rules miss what some of those set off, so it is chosen first, and Send sends it. */
   unread?: true;
   /** It says that the person sent the text that the question brings, so that text can be changed first. */
   sent?: true;
@@ -70,7 +73,8 @@ export interface RowModel {
   note: DefaultNote | null;
   /**
    * What one press can answer, the first one first: the default, whatever it does, then the answers that the plan read
-   * in the message. Without a reading a yes to the ask, or "I did it" for a step of the person. Empty where only words fit.
+   * in the message. Without a reading "Done", where the ask names something to do, and then a yes to the ask. Empty
+   * where only words fit.
    */
   presses: Press[];
   /**
@@ -130,8 +134,6 @@ export interface DecisionDraft {
   reopened: number[];
   /** The composer's text: a free reply, or a note that rides along with the answers. */
   note: string;
-  /** Native T3 `user_input_request` `questionsHash` observed when `note` was drafted. */
-  baseQuestionsHash?: string | null;
   /**
    * The hash of the words that this answers. Only on a card of a paired machine, where the words can
    * change while the ask keeps its ID. Other words then count as a newer ask.
@@ -156,12 +158,9 @@ export type AskChangedMark = (typeof MARKS)[number];
 export function withNote(
   current: DecisionDraft,
   note: string,
-  baseQuestionsHash: string | null | undefined,
   askChanged?: AskChangedMark
 ): DecisionDraft {
   const next: DecisionDraft = { ...current, note };
-  if (baseQuestionsHash !== undefined) next.baseQuestionsHash = baseQuestionsHash;
-  else delete next.baseQuestionsHash;
   if (askChanged && note.trim() !== '') next.askChanged = askChanged;
   else delete next.askChanged;
   return next;
@@ -320,7 +319,9 @@ function describeItem(
   const humanAction = card.kind === 'auth_grant' || card.kind === 'outbound_draft';
   const sensitive = Boolean(item.sensitive) || (humanAction && !card.items.some((row) => row.sensitive));
   const pointsBack = isImplicitReferenceApproval(item.ask);
-  const wantsWords = (sensitive ? stepAsksForWords : requiresExplicitAnswer)(item.ask) || pointsBack;
+  const yesNo = !sensitive && !requiresExplicitAnswer(item.ask) && !pointsBack;
+  const canDo = !pointsBack && !isPlainQuestion(item.ask) && (!sensitive || !stepAsksForWords(item.ask));
+  const wantsWords = !yesNo && !canDo;
   const undoable = (reversible || Boolean(own?.rests)) && !sensitive && !humanAction && !card.metadata?.t3RuntimeRequest && !pointsBack;
   const row: RowModel = {
     index,
@@ -353,8 +354,10 @@ function describeItem(
   const unsure = !sensitive && (pointsBack || (item.onceMore ?? (hasDefault && !reversible)));
   if (own && !isOwnPlan(row)) press('default', !own.rests);
   else if (hasDefault || own) press(undoable ? 'default' : 'approve', !undoable && unsure);
-  // A yes to a step of the person would do nothing, so there it is "I did it".
-  if (!wantsWords && (sensitive || !hasDefault)) press(sensitive ? 'done' : 'approve', unsure, !sensitive);
+  // Whatever names something to do has "Done". Where a yes would fit too, nobody knows whose step it is, and the agent may
+  // take it for that yes, so there it is chosen first as well.
+  if (canDo) press('done', false, yesNo);
+  if (yesNo && !hasDefault) press('approve', unsure, true);
   return row;
 }
 
@@ -424,13 +427,13 @@ export function choiceLabel(
         : row.presses.some(({ offered }) => offered !== 'missing');
     return other ? 'Something else' : 'Answer';
   }
-  return { done: 'I did it', hold: 'Not now', offered: 'Answer' }[choice];
+  return { done: 'Done', hold: 'Not now', offered: 'Answer' }[choice];
 }
 
 /** What the person told the agent, on the line of an answered item. */
 export function answerWords({ choice, text }: Pick<StoredAnswer, 'choice' | 'text'>, reading?: AskItem): string {
   if (choice === 'offered' && text && text === reading?.default?.says) return 'You approved the default';
-  if (choice === 'override' || choice === 'offered') return text ? `You said: ${text}` : 'You answered';
+  if (choice === 'override' || choice === 'offered') return text ? `You said: ${plainWords(text)}` : 'You answered';
   return { default: 'You approved the default', approve: 'You approved', done: 'You did it', hold: 'You said not now' }[choice];
 }
 
@@ -746,9 +749,6 @@ interface ConflictedDraft {
   currentDraft: DecisionDraft;
   previousDraft?: DecisionDraft | null;
   submittedDecisions?: DecisionSelection[];
-  submittedNote?: string;
-  /** The ask that the refused message answers. */
-  submittedAskId?: string | null;
   /** The items it answers, for their numbers. */
   submittedItems?: readonly Pick<NeedsOperatorItem, 'itemNumber'>[];
   refreshedCard: Pick<InboxCard, 'kind' | 'status' | 'askMessageId' | 'items' | 'metadata' | 'askReading'>;
@@ -764,10 +764,9 @@ interface ConflictedDraft {
  *   the ask changed, the card closed, or another window answered that item.
  */
 export function reconcileDecisionDraftAfterConflict(args: ConflictedDraft): DecisionDraft {
-  const { currentDraft, previousDraft, submittedDecisions = [], submittedNote, submittedItems, refreshedCard } = args;
+  const { currentDraft, previousDraft, submittedDecisions = [], submittedItems, refreshedCard } = args;
   const askMessageId = refreshedCard.askMessageId ?? null;
-  const { submittedAskId = previousDraft ? previousDraft.askMessageId : askMessageId } = args;
-  const sameAsk = (submittedAskId ?? null) === askMessageId;
+  const sameAsk = !previousDraft || (previousDraft.askMessageId ?? null) === askMessageId;
   const rows = rowsThatStillFit({ ...args, submittedDecisions: sameAsk ? submittedDecisions : [] });
   /** What was typed, without what its row still holds. */
   const placeless = (typed: DecisionDraft['rows']): DecisionDraft['rows'] => Object.fromEntries(Object.entries(typed).map(([index, row]) => {
@@ -781,7 +780,7 @@ export function reconcileDecisionDraftAfterConflict(args: ConflictedDraft): Deci
   const itemsThen = submittedItems ?? refreshedCard.items;
   const since = typedText({ ...currentDraft, rows: placeless(currentDraft.rows) },
     (currentDraft.askMessageId ?? null) === askMessageId ? refreshedCard.items : itemsThen);
-  const back = typedPieces({ rows: placeless({ ...previousDraft?.rows, ...refused }), note: submittedNote || previousDraft?.note || '' }, itemsThen)
+  const back = typedPieces({ rows: placeless({ ...previousDraft?.rows, ...refused }), note: previousDraft?.note ?? '' }, itemsThen)
     .filter((piece) => !`\n${since}\n`.includes(`\n${piece.trim()}\n`));
   const note = [back.join('\n'), since].filter(Boolean).join('\n\n');
 
@@ -790,7 +789,7 @@ export function reconcileDecisionDraftAfterConflict(args: ConflictedDraft): Deci
     return (expectedAsk ?? ask).trim() !== ask.trim() || (expectedContext ?? context ?? '').trim() !== (context ?? '').trim();
   });
   // Never keep externally answered/updated items reopened after a conflict refresh.
-  return { ...withNote(emptyDraft(askMessageId), note, undefined, currentDraft.askChanged ?? (askChanged && back.length > 0 ? 'text' : undefined)), rows };
+  return { ...withNote(emptyDraft(askMessageId), note, currentDraft.askChanged ?? (askChanged && back.length > 0 ? 'text' : undefined)), rows };
 }
 
 /** The staged answers that still fit the card: the same ask, an item nobody answered since, its question unchanged. */
@@ -1078,7 +1077,7 @@ function choiceWords(row: RowModel, selection: Omit<DecisionSelection, 'index'>,
     case 'override':
       return prefix ? `${prefix}Answer: ${(selection.overrideText ?? '').trim()}` : (selection.overrideText ?? '').trim();
     case 'done':
-      return prefix ? `${prefix}Done.` : 'I did it.';
+      return doneAnswerText(row.ask, prefix);
     case 'hold':
       return `${prefix}${NOT_NOW}`;
     case 'offered':
@@ -1196,18 +1195,11 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
     const reopened = Array.isArray(parsed.reopened)
       ? parsed.reopened.filter((n): n is number => Number.isInteger(n) && n >= 0)
       : [];
-    const baseQuestionsHash =
-      typeof parsed.baseQuestionsHash === 'string' && parsed.baseQuestionsHash.trim()
-        ? parsed.baseQuestionsHash.trim()
-        : parsed.baseQuestionsHash === null
-          ? null
-          : undefined;
     return {
       askMessageId,
       rows,
       reopened,
       note,
-      ...(baseQuestionsHash !== undefined ? { baseQuestionsHash } : {}),
       ...(answers ? { question: answers } : {}),
       // A choice alone can have reached the agent too.
       ...(mark && (note.trim() || mark === 'again') ? { askChanged: mark } : {}),

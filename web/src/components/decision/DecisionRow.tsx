@@ -57,7 +57,7 @@ export interface DecisionRowProps {
   /** What else goes out with an answer, as in "your note, 2 files". */
   rides?: string;
   /** The second press for an answer that asks for one, where the question is the only one. */
-  second?: Pick<NonNullable<OnceMoreProps['second']>, 'sending' | 'canSend' | 'onSend'>;
+  second?: Pick<NonNullable<OnceMoreProps['second']>, 'canSend' | 'onSend'>;
   onAnswer: (answer: Answer) => void;
   onText: (text: string) => void;
   onChanged: (text: string | undefined) => void;
@@ -105,7 +105,6 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
 
   if (!pending && row.answered) {
     const { onItsWay } = row.answered;
-    const goes = onItsWay === 'held' ? 'Waiting' : 'On its way';
     const words = answerWords(row.answered, reading);
     return (
       <div ref={ref} data-decision-row data-index={row.index} data-state={onItsWay ? 'on-its-way' : 'answered'} className="group/answered">
@@ -113,7 +112,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
           type="button"
           onClick={onReopen}
           disabled={disabled || Boolean(onItsWay)}
-          aria-label={`${number ? `Question ${number}` : 'Question'} answered. ${words}. ${onItsWay ? goes : 'Change the answer'}`}
+          aria-label={`${number ? `Question ${number}` : 'Question'} answered. ${words}. ${onItsWay ? 'On its way' : 'Change the answer'}`}
           className={cn(
             'flex w-full items-center gap-2 rounded-lg px-2.5 text-left transition-colors hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none',
             roomy ? 'min-h-11 py-2.5' : 'py-1.5'
@@ -129,7 +128,9 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
           {number && (
             <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)]">{number}</span>
           )}
-          <span className="min-w-0 flex-1 truncate text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">{row.ask}</span>
+          <span className="min-w-0 flex-1 truncate text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
+            <InlineMarkdown plainLinks text={row.ask} />
+          </span>
           <span className="max-w-[46%] shrink-0 truncate text-[12px] leading-[18px] text-[var(--ink-tertiary)]">{words}</span>
           <span
             className={cn(
@@ -140,7 +141,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               !roomy && !onItsWay && 'opacity-0 transition-opacity group-hover/answered:opacity-100 group-focus-within/answered:opacity-100'
             )}
           >
-            {onItsWay ? goes : 'Change'}
+            {onItsWay ? 'On its way' : 'Change'}
           </span>
         </button>
       </div>

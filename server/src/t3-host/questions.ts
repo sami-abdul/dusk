@@ -30,8 +30,8 @@ export function keep(requestId: string, itemId: string, questions: readonly T3Qu
 
 /** What a card says while the words of a question are not known, or are more than it can show. */
 export const UNREAD_QUESTION = 'The agent asks something in T3';
-/** The line that a list, a title and an alert have for a question. The card itself shows every word. */
-export const headline = ([first]: readonly T3Question[]): string => cutText(first.question.replace(/\s+/g, ' ').trim(), 300);
+/** What a list, a title and an alert have of a question, as it was written: they take the marks out when they show it. The card itself shows every word. */
+export const headline = ([first]: readonly T3Question[]): string => cutText(first.question.trim(), 300);
 
 /** The question that a card shows, or null for any other card. */
 export function questionOf(card: { metadata: Record<string, unknown> }): KeptQuestion | null {

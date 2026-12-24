@@ -1,13 +1,17 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { clipLine } from '@dusk/shared/comms-people';
+import { RUN_STOPPED, type RunFailure } from '@dusk/shared/types';
 import { readPlainAsk, type PlainAsk } from '../collectors/plain-ask.js';
-import { isOver, isScheduledPrompt, parseClosingBlock, tellUnread } from '../collectors/t3.js';
+import { isOver, isScheduledPrompt, parseClosingBlock, tellUnread, type DraftBlock } from '../collectors/t3.js';
+import { collected, DRAFT_START } from '../collectors/thread-drafts.js';
 import type { Store } from '../db.js';
-import { readableText } from '../long-texts.js';
 import type { NeedsOperatorItem } from '../types.js';
+import { DRAFT_BLOCK } from '@dusk/shared/drafts';
+import { beforeCut } from '@dusk/shared/long-text';
 import type { ToldAnswer } from '@dusk/shared/t3-asks';
 import type { CardSignIn } from '@dusk/shared/t3-sign-ins';
 import type { KeptQuestion } from './questions.js';
-import type { Message } from './types.js';
+import type { Message, Run } from './types.js';
 
 /**
  * The asks of paired machines, kept in the inbox database so they outlive a reconnect, a restart and
@@ -55,6 +59,8 @@ export interface AskContent {
   buriedTurns?: number;
   /** For a closing block: the run that ended with it failed, so this one card says both. */
   runFailed?: boolean;
+  /** Why the run failed. An older T3 never says it, and then this is left out. */
+  failure?: RunFailure;
   /** For a request: it came in an agent's thread, which is here only while T3 waits for a person in it. */
   inAgents?: boolean;
   /** For a question in plain words: the agent is done and only offers more, so its card is quiet. */
@@ -63,6 +69,13 @@ export interface AskContent {
   question?: KeptQuestion | null;
   /** For a sign-in that T3 waits on: which one it is. Its words are never stored. Null while T3 has only named it. */
   signIn?: Omit<CardSignIn, 'words'> | null;
+}
+
+/** What a card says of a run that failed without a word of its agent. */
+export function stopped(failure?: RunFailure): Pick<AskContent, 'summary' | 'body'> {
+  const { reason } = failure ?? {};
+  if (reason) return { summary: `${RUN_STOPPED}: ${clipLine(reason.split('\n', 1)[0], 160)}`, body: `${RUN_STOPPED}: ${reason}` };
+  return { summary: RUN_STOPPED, body: failure ? `${RUN_STOPPED}. T3 does not say why.` : RUN_STOPPED };
 }
 
 /**
@@ -640,8 +653,16 @@ export interface MessageMark {
   plain: PlainAsk | null;
   /** A rule failed on it, so nobody knows whether it asks something. It closes no ask, and none before it opens again. */
   unread?: boolean;
-  /** The text of a message that asks for something, which a card shows, or of one that cannot be read. */
+  /** The agent addressed a draft to somebody in it. */
+  draft: boolean;
+  /**
+   * The words of a message that the cards and the drafts of its thread are read from: all of one that asks for
+   * something, since an answer to its card is for those, and of one that cannot be read, and what the rules read of
+   * any other with a draft and of every one that was sent to the agent.
+   */
   text: string | null;
+  /** The drafts in all of its words, when the rules read only a part of them. */
+  drafts?: readonly DraftBlock[];
   /** A card may come from it, or close by it. Most of what an agent writes only tells how it gets on. */
   forCards: boolean;
   /** The run that wrote it, when T3 says. */
@@ -714,18 +735,30 @@ export function emptyEvidence(threadId?: string): ThreadEvidence {
   return { threadId, marks: [], undone: { after: Infinity, until: -Infinity }, humanAt: -Infinity, listedAt: -Infinity, formAt: -Infinity };
 }
 
-/** What a finished message asks. One on which a rule fails asks nothing, so it keeps no other thread of its machine away. */
-function asksOf({ id, text }: Message, writtenAt: string): Pick<MessageMark, 'closing' | 'plain' | 'unread'> {
+type ReadMessage = Pick<MessageMark, 'closing' | 'plain' | 'unread' | 'text' | 'drafts'>;
+
+/**
+ * What a message says, and what the agent asks in it. One on which a rule fails asks nothing, so it keeps no other
+ * thread of its machine away.
+ */
+function asksOf({ id, role, text }: Message, writtenAt: string): ReadMessage {
   try {
-    const readable = readableText(text);
-    const closing = parseClosingBlock(readable, writtenAt);
+    const read = collected(text);
+    const closing = role === 'assistant' ? parseClosingBlock(read.text, writtenAt) : null;
     // The closing lines decide alone where a message has them.
-    return { closing, plain: closing ? null : readPlainAsk(readable) };
+    return { ...read, closing, plain: closing || role !== 'assistant' ? null : readPlainAsk(besideDrafts(read)) };
   } catch (error) {
     tellUnread(`message ${id}`, error);
-    return { closing: null, plain: null, unread: true };
+    return { closing: null, plain: null, unread: true, text };
   }
 }
+
+/**
+ * What the agent says itself in a message. What a draft asks is for the one who gets it. Of a message that was read
+ * only in part nobody knows where a draft ends, so there it is what stands before them all.
+ */
+const besideDrafts = ({ text, drafts }: ReturnType<typeof collected>) =>
+  (drafts?.length ? (beforeCut(text) ?? text).split(DRAFT_START, 1)[0] : text.replace(DRAFT_BLOCK, ''));
 
 /**
  * What the ask rules need of a message. `threadId` is the thread it stands in. `held` is what is already known of
@@ -741,16 +774,18 @@ export function markOf(message: Message, threadId?: string, held?: MessageMark):
   const writtenAt = message.createdAt ?? message.updatedAt;
   const { length } = message.text.trim();
   const same = held && held.updatedAt === message.updatedAt && held.streaming === streaming && held.length === length;
-  const { closing, plain, unread }: Pick<MessageMark, 'closing' | 'plain' | 'unread'> =
-    same ? held : finished ? asksOf(message, writtenAt) : { closing: null, plain: null };
+  const read: ReadMessage = same ? held : finished || sent ? asksOf(message, writtenAt) : { closing: null, plain: null, text: null };
+  const { closing, plain, unread } = read;
+  const draft = finished && message.text.includes(DRAFT_START);
   // A person's message counts from when it was written; an ask from when it was finished.
   return {
     id: message.id, updatedAt: message.updatedAt, writtenAt, finishedAt: message.updatedAt,
     at: time(human ? writtenAt : message.updatedAt),
-    human, agent: message.role === 'assistant', sent, streaming, length, closing, plain, unread,
+    human, agent: message.role === 'assistant', sent, streaming, length, closing, plain, unread, draft,
     // An agent that goes on after its thread moved names itself as the sender.
     byAgent: sent && Boolean(message.linkedSender || (message.senderThreadId && message.senderThreadId !== threadId)),
-    text: closing || plain || unread ? message.text : null,
+    text: closing || plain || unread ? message.text : draft || sent ? read.text : null,
+    ...(draft && read.drafts ? { drafts: read.drafts } : {}),
     forCards: message.role !== 'assistant' || (finished && FOR_CARDS.test(message.text)), runId: message.runId ?? null,
   };
 }
@@ -778,6 +813,12 @@ function chronological(marks: readonly MessageMark[]): MessageMark[] {
   return finishedInTurn(marks).map((mark, index) => ({ mark, index }))
     .sort((a, b) => (a.mark.at === b.mark.at ? 0 : a.mark.at < b.mark.at ? -1 : 1) || a.index - b.index)
     .map(({ mark }) => mark);
+}
+
+/** Oldest first, by when each message was begun, as the history reader lists them. */
+export function asBegun(marks: readonly MessageMark[]): MessageMark[] {
+  const begun = (mark: MessageMark) => time(mark.writtenAt);
+  return [...marks].sort((a, b) => (begun(a) === begun(b) ? 0 : begun(a) < begun(b) ? -1 : 1));
 }
 
 /**
@@ -857,7 +898,16 @@ export function noteWindow(evidence: ThreadEvidence, messages: readonly Message[
 
 /** What T3 says of a run once a person went back in the thread to before it. The agent knows nothing of it any more. */
 const UNDONE = 'rolled_back';
-const isUndone = ({ undone }: ThreadEvidence, at: string) => time(at) > undone.after && time(at) <= undone.until;
+const isUndone = ({ undone }: Pick<ThreadEvidence, 'undone'>, at: string) => time(at) > undone.after && time(at) <= undone.until;
+
+/** What goes when a person goes back to before a run: the run, and the message that started it. T3 keeps what was written in it. */
+export const takenBackBy = ({ id, status, userMessageId }: Run): string[] =>
+  status === UNDONE ? [id, ...(userMessageId ? [userMessageId] : [])] : [];
+
+/** Whether a message went like that: with a run that T3 named, or by when it was written. */
+export const isTakenBack = ({ evidence, takenBack }: { evidence: Pick<ThreadEvidence, 'undone'>; takenBack: ReadonlySet<string> },
+  { id, runId, writtenAt }: Pick<MessageMark, 'id' | 'runId' | 'writtenAt'>): boolean =>
+  takenBack.has(id) || Boolean(runId && takenBack.has(runId)) || isUndone(evidence, writtenAt);
 
 /**
  * Takes in a read of the thread, and returns its messages, oldest first. T3 deletes none when a person goes back:

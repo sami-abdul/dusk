@@ -11,6 +11,7 @@ import type { ContextVisibilityState } from './contracts/contexts.js';
 import type { T3Health } from './contracts/environments.js';
 import type { WorkstreamsFoundEvent } from './contracts/found-workstreams.js';
 import type { AlertRefusal, AlertSettings, TidyingFault } from './contracts/onboarding.js';
+import type { PageAlert } from './contracts/page-alerts.js';
 import type { WorkstreamsUpdatedEvent } from './contracts/workstreams.js';
 import type { StateChanges } from './state-changes.js';
 
@@ -21,6 +22,7 @@ export * from './contracts/connectors.js';
 export * from './contracts/environments.js';
 export * from './contracts/found-workstreams.js';
 export * from './contracts/onboarding.js';
+export * from './contracts/page-alerts.js';
 export * from './contracts/sign-in.js';
 export * from './contracts/contexts.js';
 export * from './contracts/workstreams.js';
@@ -144,6 +146,18 @@ export interface InboxCard {
   askReadSince?: string;
 }
 
+/** Why the run of a card failed, as T3 says it. The server puts it in `metadata.failure`. */
+export interface RunFailure {
+  /** In T3's own words, or null when it gives none. */
+  reason: string | null;
+  /** When the limit of the plan that stopped the run is over. */
+  limitEndsAt?: string;
+  /** T3 has the agent go on by itself then. */
+  goesOn?: boolean;
+}
+/** How the card of a failed run begins when its agent left no word on it. */
+export const RUN_STOPPED = 'The run stopped';
+
 export interface OpenPullRequest {
   repository: string;
   number: number;
@@ -222,6 +236,10 @@ export interface CommsMessage {
   truncated?: boolean;
   /** True when `id` was synthesized locally rather than read from an explicit source event ID. */
   syntheticId?: boolean;
+  /** The address a mail in a shared inbox came from. Elsewhere it stands in `sender`. */
+  address?: string;
+  /** With `isOperator`: the tool did not say that the person wrote it. They were known by this, and it is looked at again when more is known. */
+  knownBy?: 'name' | 'address';
   /** The text it has in keys. Set when names stand in `text` for the numbers that WhatsApp writes in a mention. */
   keyText?: string;
   /** Whom somebody else's message in a group speaks to by a mention. Not set when that is everybody, or nobody can tell. */
@@ -259,6 +277,8 @@ export interface CommsItem {
   /** Stable identity of the conversation across dated snapshot files. */
   conversationKey?: string | null;
   sourceMessageId?: string | null;
+  /** Stands for the question at the end of a draft's message. Two versions of a draft that ask the same share it. */
+  askKey?: string;
   lastInboundAt?: string | null;
   lastActivityAt?: string | null;
   /**
@@ -506,6 +526,8 @@ export interface T3Coverage {
   threadsOmitted: number;
   messageWindowsTruncated: number;
   asksOmitted: number;
+  /** Very long messages of which not every draft could be read. Missing on servers from before those are read whole. */
+  draftsUnread?: number;
   /** Threads that hold something that cannot be read. Their cards stay as they were. */
   threadsUnread?: number;
 }
@@ -550,6 +572,8 @@ export interface DashboardSnapshot {
   t3?: T3Health;
   /** Set while the plan picked for tidying cannot run. */
   tidyingFault?: TidyingFault;
+  /** When tidying last ran or was changed. A page with older settings of it reads them again. */
+  tidyingUpdatedAt?: string | null;
   /** Set while tidying runs, whoever started it: this window, another one or the clock. */
   tidying?: true;
   subscriptions: SubscriptionStatus[];
@@ -603,6 +627,7 @@ export interface LiveEventMap {
   timeline_updated: TimelineUpdatedEvent;
   workstreams_updated: WorkstreamsUpdatedEvent;
   workstreams_found: WorkstreamsFoundEvent;
+  alert: PageAlert;
   catalog: { providers: unknown[] };
   heartbeat: { ts: string };
 }
@@ -610,7 +635,7 @@ export interface LiveEventMap {
 export type LiveEventName = keyof LiveEventMap;
 
 export const LIVE_EVENT_NAMES = [
-  'snapshot', 'changes', 'timeline_updated', 'workstreams_updated', 'workstreams_found', 'catalog', 'heartbeat',
+  'snapshot', 'changes', 'timeline_updated', 'workstreams_updated', 'workstreams_found', 'alert', 'catalog', 'heartbeat',
 ] as const satisfies readonly LiveEventName[];
 
 // ---- Optional host integrations (GET /api/health) ----
