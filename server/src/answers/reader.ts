@@ -527,13 +527,18 @@ export class AnswerReader {
 
   /**
    * Whether the person has put something of this ask off to another day, also when nobody could read to which, and when they took
-   * the day off again or answered that item. No DONE of the agent closes such an ask, and no other ask does.
+   * the day off again or answered that item. No DONE of the agent closes such an ask, and no other ask does. `mark`: that item alone.
    */
-  isPutOff({ threadId, askMessageId }: Pick<OpenAsk, 'threadId' | 'askMessageId'>): boolean {
+  isPutOff({ threadId, askMessageId }: Pick<OpenAsk, 'threadId' | 'askMessageId'>, mark?: string): boolean {
     if (!threadId || !askMessageId) return false;
     return [...this.going].some((one) => one.threadId === threadId && one.asks.has(askMessageId) && !one.isUndone && movesAway(ownWords(one.text))) ||
-      (this.readings.hasAny(threadId) &&
-        this.readings.ofAsk(threadId, askMessageId).some(({ state, items }) => (state === 'read' || state === 'going') && Object.values(items).some(isPutOffBy)));
+      (this.readings.hasAny(threadId) && this.readings.ofAsk(threadId, askMessageId).some(({ state, items }) =>
+        (state === 'read' || state === 'going') && Object.entries(items).some(([of, verdict]) => (mark === undefined || of === mark) && isPutOffBy(verdict))));
+  }
+
+  /** Whether the person took back the day that this message of theirs gave the item with this mark, or went on from it since. */
+  tookBack({ threadId, askMessageId }: Pick<OpenAsk, 'threadId' | 'askMessageId'>, mark: string, messageId: string): boolean {
+    return Boolean(threadId && askMessageId && this.readings.get(threadId, messageId, askMessageId)?.items[mark]?.keeps);
   }
 
   /** The person takes back the day that their words gave an item. It stands where the agent had put it, and stays open. */
@@ -926,7 +931,8 @@ export class AnswerReader {
     const settled = new Map(itemsOf(card).map(({ index, mark }) => [mark, answers[index]]));
     const items = itemsOf(ask).filter(({ mark }) => !one.pressed.has(mark)).flatMap((item): AskedItem[] => {
       const by = settled.get(item.mark);
-      if (!by || !isBefore(by.answeredAt)) return [{ ...item, settledBy: closedWith }];
+      // What the agent wrote is no answer of the person, who may say another one now.
+      if (!by || by.whose === 'agent' || !isBefore(by.answeredAt)) return [{ ...item, settledBy: closedWith }];
       return by.by === 'words' || one.numbered?.items[item.mark]?.settled === 'moved' ? [{ ...item, settledBy: by.text }] : [];
     });
     const isOver = this.overruled(card, writtenAt, messageId);

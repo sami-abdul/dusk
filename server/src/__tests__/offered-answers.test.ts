@@ -132,7 +132,7 @@ describe('an answer that was read in the message', () => {
 
   it('says which text went out, also one that the person changed', () => {
     const text = 'Hi Nora, the two test quotes are ready.';
-    const sent = answer('I sent it', { says: sentWords('Nora', text), effect: 'none', sent: true });
+    const sent = answer('Done', { says: sentWords('Nora', text), effect: 'none', sent: true });
     const brings = [{ what: 'message' as const, to: 'Nora', via: 'WhatsApp', text, messageId: 'm-0', writtenAt: null }];
     const on = card([item(read({ kind: 'do', answers: [sent], brings }))]);
     expect(say(on, { offered: 0 })).toMatchObject({ message: 'I sent Nora your text “Hi Nora, the two test quotes are ready.”' });

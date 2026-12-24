@@ -1948,6 +1948,17 @@ export class EnvironmentAggregator {
     return this.hosts.get(environmentId)?.adapter.work.threadNow(thread) ?? null;
   }
 
+  /** When something happened last in each of these threads and whether its agent works now, by the name that a card has for it. */
+  activityOf(names: Iterable<string>): Map<string, { at: string; isRunning: boolean }> {
+    const found = new Map<string, { at: string; isRunning: boolean }>();
+    for (const name of names) {
+      const [, environmentId = this.config.t3EnvironmentId, threadId = name] = /^@([^/]+)\/(.+)$/.exec(name) ?? [];
+      const thread = this.hosts.get(environmentId)?.threads.get(threadId);
+      if (thread) found.set(name, { at: thread.row.updatedAt, isRunning: statusOf(thread, false) === 'running' });
+    }
+    return found;
+  }
+
   /** How far each of the person's own threads is, by machine. What an agent's thread says is for that agent. */
   lastWords(): MachineWords[] {
     return [...this.hosts.values()].filter(({ adapter }) => adapter.host.enabled).map(({ adapter, threads, listed }) => ({

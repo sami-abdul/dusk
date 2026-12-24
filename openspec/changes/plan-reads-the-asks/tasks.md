@@ -5,25 +5,41 @@
 
 ## 2. A time with a city
 
-- [ ] 2.1 "18:30 Istanbul" is that moment in Istanbul, wherever Dusk runs
+- [x] 2.1 "18:30 Istanbul" is that moment in Istanbul, wherever Dusk runs
 
 ## 3. The question to the plan
 
-- [ ] 3.1 The message with the ask and what was written before it go out as data, bounded, without keys, with numbers in place of links
-- [ ] 3.2 Each quote, number, address and name is checked against the thread, and what does not hold is thrown away
-- [ ] 3.3 What an item points at is cut out of the thread, or named as missing
+- [x] 3.1 The conversation as it stands now goes out as data, bounded, without keys, with a number for each sentence and each link
+- [x] 3.2 Each word, number, address and name is checked against the thread, what does not hold is left out, and an ask of the rules that the plan says nothing about stays
+- [x] 3.3 What an item points at is cut out of the thread, or named as missing
 - [x] 3.4 An answer counts as soon as Claude Code took it, not when the program is gone
+- [x] 3.5 A thing to do has the button "Done", which sends the word that the agent wants to hear, two matters in one sentence come apart, and what lost a piece is not shown
+- [x] 3.6 The plan can ask for a second press and takes none away that the rules ask for, and a merge that goes live asks for it
+- [x] 3.7 What is finished, and how to look at it
+- [x] 3.8 When the person is needed for an item, and when next, counted by code from the day of the words
+- [x] 3.9 No text to send, name, link, day or settling word from somebody else's words, and only the person settles what acts by itself, has a time or goes outside
 
-## 4. When it is read
+## 4. When it is read, and what a card gets of it
 
-- [ ] 4.1 At once when a run ends in a thread of the person's own, and the newest open asks at the start
-- [ ] 4.2 Kept by all that was asked, gone with its card, with the agreement and with a fresh start
-- [ ] 4.3 The buttons and the alert wait a few seconds for it, and the rules serve after that
-- [ ] 4.4 A reading takes nothing out of the list by itself that acts, has a time or goes outside
-- [ ] 4.5 An answer that was read goes out only while the message still says what was read, and not when another reading came while it was on its way
-- [ ] 4.6 No reading is kept before the page shows its answers, and a text that the person changed is not lost when it could not go out
+- [x] 4.1 Right after a card was filed, the newest first, and again when something was written in its thread and the agent has stopped
+- [x] 4.2 Kept over a restart by the ask and what the rules found in it, never of a group that the person hid, and gone with the agreement
+- [x] 4.3 A new card alerts once it was read, or after twenty seconds
+- [x] 4.4 A card closes once nothing on it waits, with the words that settled it, and what the person opens again stays open
+- [x] 4.5 What is settled is folded while something else waits, and each other item gets the day on which the person is needed
+- [x] 4.6 What gives an access, what was put off and what the agent itself calls for stays until the person's words settle it, and nothing closes while the agent writes
 
-## 5. How good it is
+## 5. The items that were read, on the card
 
-- [ ] 5.1 A command that shows for each ask of a list what the rules show and what was read
-- [ ] 5.2 Made-up messages that try to trick it, and tests for each check that fail without it
+- [ ] 5.1 Every reader of T3 shows them in place of the ones of the rules, and compares by the ones of the rules
+- [ ] 5.2 The buttons wait up to twenty seconds for them, and the rules serve after that
+- [ ] 5.3 An answer that was read goes out only while the message still says what was read, and not when another reading came while it was on its way
+- [ ] 5.4 No reading is kept before the page shows its answers, and a text that the person changed is not lost when it could not go out
+
+## 6. Threads without a card
+
+- [ ] 6.1 What is finished, and when the person is needed next, reach Workstreams for each thread of the person's own that has come to an end
+
+## 7. How good it is
+
+- [x] 7.1 A command that shows for each ask of a list what the rules show and what was read
+- [x] 7.2 Made-up messages that try to trick it, and tests for each check that fail without it

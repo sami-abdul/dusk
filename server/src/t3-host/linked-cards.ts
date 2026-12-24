@@ -191,6 +191,7 @@ export class LinkedCards {
       }
       this.asks.forget(environmentId);
       this.store.answers.forgetThreads(scoped(environmentId, ''));
+      this.store.asksRead.forgetThreads(scoped(environmentId, ''));
       // The threads of this computer have no machine in their names. From now on only the reader hears how its own questions end.
       for (const { threadId, requestId } of isLocal ? this.store.answers.typed() : []) {
         const card = threadId.startsWith('@') ? null : this.store.getCardByAsk(threadId, requestId);
