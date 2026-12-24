@@ -28,6 +28,8 @@ Two things are wrong on the cards where a person picks the plan for tidying.
 - `server/src/services/maintenance-plans.ts`: which model a plan starts with, and the room of each model.
 - `server/src/t3-host/provider-limits.ts`, `server/src/services/provider-catalog.ts`: which limits count for one model, and the model T3 marks as a plan's default.
 - `server/src/services/automation.ts`, `server/src/services/automation-llm.ts`: the words for a full model, and how long an answer may take.
-- `packages/shared/src/contracts/onboarding.ts`: a model may have a room of its own.
+- `packages/shared/src/contracts/onboarding.ts`, `packages/shared/src/contracts/onboarding.schema.ts`: a model may have a room of its own.
 - `web/src/components/tidying/`: the card shows the room of the model on it.
-- `web/src/components/health/health-words.ts`: the words for a full model, and for a plan whose models do not all have the same room.
+- `web/src/components/health/`: the words for a full model, and for a plan whose models do not all have the same room.
+- `web/src/components/composer/usePlanRooms.ts`: takes those last words from the same place.
+- Tests: `server/src/__tests__/maintenance-plans.test.ts`, `server/src/__tests__/onboarding.test.ts`, `server/src/__tests__/t3-own-plans.test.ts`.
