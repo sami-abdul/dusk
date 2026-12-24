@@ -1,6 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { AnimatePresence, motion } from 'motion/react';
 import { ArrowLeft, Check, CheckCheck, Clock, ExternalLink, EyeOff, Globe, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { AgentWorkingRow } from '@/components/chat/AgentWorkingRow';
 import { ChatThread } from '@/components/chat/ChatThread';
@@ -20,9 +19,9 @@ import { AnswerElsewhere } from '@/components/environments/EnvironmentCard';
 import {
   answeredElsewhere, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf, type CameAs,
 } from '@/components/inbox/card-actions';
-import { HideCardForm, type HideCardFormProps } from '@/components/inbox/HideCardForm';
+import { NewerInThread, newerInThread } from '@/components/inbox/NewerInThread';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
-import { fieldIn, fieldKeeper, placeKeeper } from '@/components/inbox/place-keeper';
+import { fieldIn, fieldKeeper, footIn, placeKeeper } from '@/components/inbox/place-keeper';
 import { hasMultipleDecisionAsksInPlay } from '@/components/decision/logic';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { InTheBrowser } from '@/components/inbox/InTheBrowser';
@@ -32,7 +31,6 @@ import { WaitsBelow, waitsBelow } from '@/components/inbox/WaitsBelow';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
 import { TimelineSkeleton } from '@/components/LoadingSkeleton';
 import { Menu, MenuContent } from '@/components/Menu';
-import { PhoneSheet } from '@/components/PhoneSheet';
 import { CopyAction } from '@/components/rich/CopyAction';
 import { FilesOn } from '@/components/rich/RichContent';
 import { stripClosingBlock, stripDraftBlock } from '@/components/rich/text';
@@ -46,7 +44,6 @@ import { DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
 import { MessageScroller, MessageScrollerContent } from '@/components/ui/message-scroller';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
-import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useCardKeys } from '@/hooks/useCardKeys';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useFinger } from '@/hooks/useMediaQuery';
@@ -69,13 +66,11 @@ import { IN_THE_BROWSER, threadWords, useOpenInT3 } from '@/lib/open-in-t3';
 import { askOf, isHeld, sendAgain, useArrived, useOutgoing } from '@/lib/outgoing';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { useCanReach } from '@/lib/reach';
-import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, InboxCard, Priority, ThreadMessageItem, TrackerItem } from '@/lib/types';
 import { getUrgencyLevel } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
 import { useThreadTimeline } from './useThreadTimeline';
 
-const HIDE_TITLE = "Why didn't this need you?";
 const STATUS_LABELS: Record<InboxCard['status'], string> = {
   open: 'Open',
   snoozed: 'Snoozed',
@@ -218,6 +213,8 @@ export interface CardDetailProps {
   connectorNudges?: ConnectorNudges | null;
   onOpenComms?: (id: string) => void;
   onOpenConnectors?: (toolId: string) => void;
+  /** Opens another card, in its tab. */
+  onOpenCard?: (id: string) => void;
 }
 
 /**
@@ -245,8 +242,10 @@ export function CardDetail({
   connectorNudges = null,
   onOpenComms,
   onOpenConnectors,
+  onOpenCard,
 }: CardDetailProps) {
   const open = card.status === 'open';
+  const newer = useMemo(() => newerInThread(snapshot.cards, card), [snapshot.cards, card]);
   /** The paired machine that brings the card. Null for a card that this computer reads by itself. */
   const source = (card.metadata.environment as Source | undefined) ?? null;
   const { environmentName, stale = false } = card as Partial<Source>;
@@ -492,7 +491,8 @@ export function CardDetail({
 
   // ── Bring the ask on screen when the card opens and when its history arrives ──
   const askRef = useRef<HTMLDivElement | null>(null);
-  const prepend = useRef<{ height: number; top: number } | null>(null);
+  /** The first message while earlier ones are on their way, and where it ends in the conversation. */
+  const prepend = useRef<{ first: Element; foot: number } | null>(null);
   // While the thread is still settling (history, images and tables arrive after the first
   // paint), the view is put back on the ask. The reader's first touch ends that.
   const settleUntil = useRef(0);
@@ -532,9 +532,9 @@ export function CardDetail({
       return;
     }
     if (reader) {
-      // Older messages were added above: stay on the message the reader was on.
+      // Earlier messages joined above: stay on the message the reader is on, also when they have read on since.
       settleUntil.current = 0;
-      viewport.scrollTop = reader.top + (viewport.scrollHeight - reader.height);
+      if (reader.first.isConnected) viewport.scrollTop += footIn(viewport, reader.first) - reader.foot;
       return;
     }
     alignAsk();
@@ -554,6 +554,7 @@ export function CardDetail({
         noSize.current = false;
         settleUntil.current = performance.now() + 1500;
       }
+      if (prepend.current) prepend.current.foot = footIn(viewport, prepend.current.first);
       const settling = performance.now() < settleUntil.current && !fieldIn(viewport);
       if (settling) alignAsk();
       else field.resized();
@@ -571,8 +572,6 @@ export function CardDetail({
     const onScroll = () => {
       place?.note();
       field.note();
-      // Who reads on while earlier messages are on their way stays there once they have come.
-      if (prepend.current) prepend.current = { height: viewport.scrollHeight, top: viewport.scrollTop };
     };
     const options = { passive: true } as const;
     viewport.addEventListener('scroll', onScroll, options);
@@ -597,14 +596,16 @@ export function CardDetail({
 
   const loadEarlier = () => {
     const viewport = askRef.current?.closest<HTMLElement>('[role="region"]');
-    if (viewport) prepend.current = { height: viewport.scrollHeight, top: viewport.scrollTop };
+    const first = viewport?.querySelector('[data-chat-row]');
+    if (viewport && first) prepend.current = { first, foot: footIn(viewport, first) };
     void timeline.loadEarlier();
   };
+  // When none came, the next question may come into sight by itself again.
+  useEffect(() => {
+    if (timeline.earlier !== 'loading') prepend.current = null;
+  }, [timeline.earlier]);
 
   // ── Card actions ──
-  const [hideOpen, setHideOpen] = useState(false);
-  const [hideKeyword, setHideKeyword] = useState('');
-  const [hideReason, setHideReason] = useState('');
   const [priorityOpen, setPriorityOpen] = useState(false);
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   /** The sheet with every action but Done, on a phone. */
@@ -614,7 +615,6 @@ export function CardDetail({
     // A turned tablet has no such sheet, and turning it back must not bring it up again
     if (!phone) setMoreOpen(false);
   }, [phone]);
-  const hideInputRef = useRef<HTMLInputElement | null>(null);
 
   const markDone = useCallback(
     () => actions.runAction('header:done', 'done', () => moveCards([card], 'done', { show: onSnapshot })),
@@ -628,37 +628,7 @@ export function CardDetail({
   const snooze = (snoozedUntil: string) =>
     actions.runAction('header:snooze', 'snooze', () => moveCards([card], 'snoozed', { show: onSnapshot, snoozedUntil }));
 
-  const openHide = useCallback(() => {
-    setHideKeyword(card.sender ?? card.threadTitle ?? '');
-    setHideReason('');
-    setHideOpen(true);
-  }, [card.sender, card.threadTitle]);
-  const closeHide = useCallback(() => setHideOpen(false), []);
-  // On a phone the form is a sheet, which does the same.
-  useBackLayer(BACK.menu, hideOpen && touch && !phone, closeHide);
-  useEffect(() => {
-    if (hideOpen) hideInputRef.current?.focus();
-  }, [hideOpen]);
-
-  const confirmHide = (remember: boolean) => {
-    const keyword = hideKeyword.trim();
-    return actions.runAction('header:hide', remember ? 'remember' : 'once', () =>
-      moveCards([card], 'hidden', {
-        show: onSnapshot,
-        note: hideReason || undefined,
-        rememberRule:
-          remember && keyword
-            ? {
-                matchField: card.threadId ? 'keyword' : 'sender',
-                matchValue: keyword,
-                reason: hideReason.trim() || `Skip items matching "${keyword}"`,
-                workspace: card.workspace,
-              }
-            : undefined,
-        onMoved: closeHide,
-      })
-    );
-  };
+  const hide = () => actions.runAction('header:hide', 'hide', () => moveCards([card], 'hidden', { show: onSnapshot }));
 
   const reopen = () =>
     actions.runAction('header:reopen', 'reopen', () => moveCards([card], 'open', { show: onSnapshot }));
@@ -801,21 +771,11 @@ export function CardDetail({
       setSnoozeOpen(false);
       setPriorityOpen((value) => !value);
     },
-    x: openHide,
+    x: () => void hide(),
   });
-  useEffect(() => {
-    if (!keysEnabled || !hideOpen) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.key !== 'Escape') return;
-      event.preventDefault();
-      setHideOpen(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [keysEnabled, hideOpen]);
 
   // Work that would be lost by leaving the view: files, a staged lane, an edited draft.
-  const busy = reply.files.length > 0 || reply.lane !== null || (isDraftCard && draftText !== originalDraft) || hideOpen;
+  const busy = reply.files.length > 0 || reply.lane !== null || (isDraftCard && draftText !== originalDraft);
   useEffect(() => {
     onBusyChange?.(busy);
   }, [busy, onBusyChange]);
@@ -846,17 +806,6 @@ export function CardDetail({
   const headerHideBusy = actions.isBusy('header:hide');
   const headerReopenBusy = actions.isBusy('header:reopen');
   const anyHeaderBusy = headerDoneBusy || headerSnoozeBusy || headerPriorityBusy || headerHideBusy;
-
-  const hideWaits = actions.busyAction('header:hide');
-  const hideForm: HideCardFormProps = {
-    keyword: hideKeyword,
-    onKeyword: setHideKeyword,
-    reason: hideReason,
-    onReason: setHideReason,
-    waiting: hideWaits === 'once' || hideWaits === 'remember' ? hideWaits : null,
-    busy: headerHideBusy,
-    onHide: (remember) => void confirmHide(remember),
-  };
 
   // What the card asks for. On a phone it stands in the conversation, after the question. Elsewhere in the dock.
   const nudgeChip = nudge && connectorNudges && onOpenConnectors && (
@@ -946,7 +895,7 @@ export function CardDetail({
             onDone={() => void markDone()}
             onSnooze={(until) => void snooze(until)}
             onPriority={(priority) => void setPriority(priority)}
-            onHide={openHide}
+            onHide={() => void hide()}
           />
         ) : (
           <header
@@ -1057,12 +1006,11 @@ export function CardDetail({
                       </MenuContent>
                     </Menu>
                     <GlassButtonGroupItem
-                      aria-label="Hide and teach"
-                      title="Hide and teach"
+                      aria-label="Hide card"
+                      title="Hide card"
                       data-action="hide"
-                      aria-expanded={hideOpen}
                       disabled={anyHeaderBusy}
-                      onClick={() => (hideOpen ? setHideOpen(false) : openHide())}
+                      onClick={() => void hide()}
                     >
                       {headerHideBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <EyeOff className="size-3.5" />}
                       <span className="ml-1.5 hidden text-[12.5px] xl:inline">Hide</span>
@@ -1074,35 +1022,9 @@ export function CardDetail({
           </header>
         )}
 
-        <AnimatePresence>
-          {hideOpen && !phone && (
-            <motion.div
-              role="dialog"
-              aria-label="Hide this card"
-              data-hide-dialog
-              initial={{ opacity: 0, y: -6, scale: 0.98 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: -4, scale: 0.98, transition: spring.fast.exit }}
-              transition={spring.fast}
-              className="absolute top-full right-3 z-30 mt-1 w-[min(400px,calc(100%-1.5rem))] origin-top-right rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface-raised)] p-4 shadow-[0_18px_48px_-18px_rgba(17,25,48,0.35)]"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-[13.5px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 600' }}>
-                  {HIDE_TITLE}
-                </h3>
-                <span className="text-[11.5px] text-[var(--ink-tertiary)]">Optional</span>
-              </div>
-              <HideCardForm {...hideForm} inputRef={hideInputRef} />
-            </motion.div>
-          )}
-        </AnimatePresence>
-        {phone && (
-          <PhoneSheet open={hideOpen} title={HIDE_TITLE} from={moreRef} onClose={closeHide}>
-            <HideCardForm {...hideForm} roomy />
-          </PhoneSheet>
-        )}
       </div>
 
+      {newer && onOpenCard && <NewerInThread card={newer} onOpen={() => onOpenCard(newer.id)} />}
       {timeline.error && (
         <div
           role="alert"

@@ -68,7 +68,7 @@ function Page({ list, workspace: first, chosen }: { list: InboxCard[]; workspace
   };
   view = InboxView({
     snapshot, workspaceFilter: workspace, selectedCardId, jumpRequest, paletteOpen: false,
-    onJumpHandled: () => setJumpRequest(null), onSelectCard: setSelectedCardId,
+    onJumpHandled: () => setJumpRequest(null), onSelectCard: setSelectedCardId, onJumpToCard: page.jump,
     onSnapshot: setSnapshot, onOpenHealth: () => undefined,
   });
   return null;
@@ -254,6 +254,23 @@ describe('which card opens', () => {
     await press('d');
     await returnFromAnotherView(list);
     expect(openCard()).toBe('b');
+  });
+
+  it('has the card that returns first at the top of Later, and the one closed last at the top of Closed', async () => {
+    const back = (snoozedUntil: string | null): Partial<InboxCard> => ({ status: 'snoozed', snoozedUntil });
+    const closed = (status: CardStatus, resolvedAt: string | null, updatedAt: string): Partial<InboxCard> => ({ status, resolvedAt, updatedAt });
+    await mount(cards(
+      ['tomorrow', back('2026-01-02T09:00:00.000Z')], ['no time', back(null)], ['tonight', back('2026-01-01T19:00:00.000Z')],
+      // It was closed first, and the server has written it anew since.
+      ['first', closed('done', '2026-01-01T06:00:00.000Z', '2026-01-01T09:00:00.000Z')],
+      ['last', closed('hidden', '2026-01-01T08:00:00.000Z', '2026-01-01T08:00:00.000Z')],
+      ['between', closed('done', null, '2026-01-01T07:00:00.000Z')]
+    ));
+    const shown = () => queue().cards.map((card) => card.id);
+    await tab('later');
+    expect(shown()).toEqual(['tonight', 'tomorrow', 'no time']);
+    await tab('closed');
+    expect(shown()).toEqual(['last', 'between', 'first']);
   });
 
   it('stays open when its thread goes to another group, names that one, and is followed by the next in the list', async () => {
@@ -496,6 +513,16 @@ describe('a link that opens a card', () => {
     expect([openCard(), queue().query, queue().statusTab]).toEqual(['x', '', 'later']);
     await act(async () => page.jump('a'));
     expect([openCard(), queue().statusTab]).toEqual(['a', 'open']);
+  });
+
+  it('leads from a closed card to the newer question of its thread, past a filter', async () => {
+    const list = cards(['first', { threadId: 'labels', status: 'done' }], ['second', { threadId: 'labels' }], ['other']);
+    await mount(list);
+    await tab('closed');
+    await act(async () => queue().onQuery('first'));
+    expect(openCard()).toBe('first');
+    await act(async () => find<ComponentProps<typeof CardDetail>>(CardDetail, view)!.onOpenCard!('second'));
+    expect([openCard(), queue().statusTab, queue().query]).toEqual(['second', 'open', '']);
   });
 
   it('leads from a card that is gone to the Open tab', async () => {

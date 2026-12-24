@@ -29,7 +29,7 @@
 
 ## 5. Hide, rules and priority
 
-- [ ] 5.1 Hide once by default, a rule as a second step in words
+- [x] 5.1 Hide once by default, a rule as a second step in words. Made in `inbox-list-and-notices`
 - [ ] 5.2 A hidden card names its rule, with Remove rule and Show this card
 - [ ] 5.3 Reopen wins over the rule
 - [ ] 5.4 Priority for this card, with a named switch for later ones
