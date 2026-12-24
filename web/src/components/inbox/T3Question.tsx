@@ -32,7 +32,7 @@ export function T3Question({ card, question, online, onSnapshot }: {
     try {
       const { snapshot } = await api.answerCard(card.id, question, answers);
       // The answered card closes and the next one opens, so the page says it where it stays.
-      cardToast.success(source ? `Answer sent to ${source.environmentName}` : 'Answer sent', { ...cardToastRef(card), description: card.summary.slice(0, 80) });
+      cardToast.success(source ? `Answer sent to ${source.environmentName}` : 'Answer sent', cardToastRef(card));
       onSnapshot(snapshot);
     } catch (error) {
       // The card is no longer what the person answered, or it says on every page that an answer may have arrived.

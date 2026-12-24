@@ -99,14 +99,25 @@ async function during(work: () => unknown): Promise<Cost> {
   }
   return cost;
 }
-const quietPass = () => during(() => server.sync.syncNow(true, { cached: true }));
+const quietPass = () => {
+  // A moment after the last one, or a pass that writes something anew only for the time in it would not count.
+  vi.setSystemTime(Date.now() + 5);
+  return during(() => server.sync.syncNow(true, { cached: true }));
+};
 const fullState = () => during(() => server.sync.buildSnapshot());
 
 function expectWithin(what: string, spent: Cost, limits: Cost) {
   const over = (Object.keys(limits) as (keyof Cost)[]).filter((name) => spent[name] > limits[name])
     .map((name) => `${name}: ${spent[name]}, limit ${limits[name]}`);
-  expect(over, `${what} does more work than it may`).toEqual([]);
+  expect(over, `${what} does more work than it may: ${over.join(', ')}`).toEqual([]);
 }
+
+// The clocks stand still while work is counted, and no timer runs, so a pass that waits for one here would hang.
+// A job that waits for its time, such as a look one second after a pass, would otherwise fall into the next pass on
+// a slow computer and count as its work. And a pass that took two seconds there would ask T3 again what it read.
+beforeAll(() => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+});
 
 // One inbox for all the tests here, made in steps, so a busy computer has time for each.
 beforeAll(() => {
@@ -147,9 +158,9 @@ beforeAll(async () => {
 });
 
 beforeAll(async () => {
-  // The clock stands still from here, or a pass that begins a new five minutes reads the last 24 hours
-  // again. It is ten seconds on, as T3's files count as unchanged only when they were at rest for a moment.
-  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+  // Ten seconds on, as T3's files count as unchanged only when they were at rest for a moment. It stays at
+  // that, or a pass that begins a new five minutes reads the last 24 hours again.
+  vi.setSystemTime(vi.getRealSystemTime() + 10_000);
   await server.sync.syncNow(false);
 });
 
@@ -165,6 +176,7 @@ beforeAll(async () => {
 afterAll(async () => {
   for (const back of undo.splice(0).reverse()) back();
   vi.restoreAllMocks();
+  vi.useRealTimers();
   await server.app.close();
   projection.close();
   fs.rmSync(dir, { recursive: true, force: true });

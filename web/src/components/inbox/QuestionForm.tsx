@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { Send } from 'lucide-react';
+import { Loader2, Send } from 'lucide-react';
 import { REPLY_MAX_CHARS } from '@dusk/shared';
 import {
   answersFor, explanationOf, headingOf, pick, picksNeeded, startDraft, stateOf, takesOwnWords, writeOwn,
@@ -11,9 +11,12 @@ import { Button } from '@/components/ui/button';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
 import { replyFailure } from '@/lib/api';
 import { clearScopedDraft, readScopedDraft, writeScopedDraft } from '@/lib/draft-store';
+import type { IconComponent } from '@/lib/icon-context';
 import { fieldTouchClass } from '@/lib/type-scale';
 import type { ReplyFailure } from '@/lib/types';
 import { cn } from '@/lib/utils';
+
+const Sending: IconComponent = (props) => <Loader2 {...props} className="motion-safe:animate-spin" />;
 
 /** What was answered, question by question. */
 export function ToldAnswers({ told }: { told: readonly ToldAnswer[] }) {
@@ -173,9 +176,9 @@ function Form({ question, draftKey, blocked, waits = false, onSend }: QuestionFo
     {blocked && <div data-answer-blocked className="text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">{blocked}</div>}
     {!(blocked && !waits) && <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
       {left && <p role="status" className="text-[12px] leading-[17px] text-[var(--ink-secondary)]">{left}</p>}
-      <Button type="button" leadingIcon={Send} loading={sending} disabled={Boolean(blocked) || !whole} data-send-answers
-        className="pointer-coarse:h-11" onClick={() => void send()}>
-        {unsure && !sending ? 'Send the same answer again' : questions.length === 1 ? 'Send answer' : 'Send answers'}
+      <Button type="button" leadingIcon={sending ? Sending : Send} aria-busy={sending || undefined} disabled={sending || Boolean(blocked) || !whole}
+        data-send-answers className="pointer-coarse:h-11" onClick={() => void send()}>
+        {sending ? 'Sending…' : unsure ? 'Send the same answer again' : questions.length === 1 ? 'Send answer' : 'Send answers'}
       </Button>
     </div>}
   </div>;

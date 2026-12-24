@@ -122,6 +122,18 @@ describe('a question that T3 waits on', () => {
     expect(looks()).not.toContain('The agent changed this question');
   });
 
+  it('says that it is sending, and takes no second press meanwhile', async () => {
+    answer = () => new Promise(() => undefined);
+    await open(ask(COLOUR));
+    await choose('colour', [0]);
+    expect(looks()).toContain('Send answer');
+    await press();
+    expect(looks()).toContain('Sending…');
+    expect(button()!.disabled).toBe(true);
+    await press();
+    expect(sent).toHaveLength(1);
+  });
+
   it('forgets it once it was sent', async () => {
     await open(ask(COLOUR));
     await choose('colour', [0]);
