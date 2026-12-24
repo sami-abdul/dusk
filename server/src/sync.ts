@@ -1115,7 +1115,7 @@ export class SyncEngine {
       t3Res.latestDoneAtByThread,
       verifiedAuthConfirms,
       t3Res.latestProgressAfterReplyByThread,
-      { resolvedCardIds, managedThreadIds }
+      { resolvedCardIds, managedThreadIds, isPutOff: (ask) => this.answers?.isPutOff(ask) ?? false }
     );
     for (const card of parked) {
       const resolvedAt = resolvedCardIds.get(card.id);

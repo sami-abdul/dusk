@@ -9,10 +9,15 @@ export interface Verdict {
   settled: 'yes' | 'no' | 'unsure' | 'again' | 'moved';
   words: string;
   choice?: DecisionChoice;
-  /** With `moved`: the day where the person is, such as "2026-12-29", and the time, such as "09:30", when they named one. */
+  /** With `moved`: the day where the person is, such as "2026-12-29", and the time, such as "09:30", when they named one. Without a day nobody could read it. */
   day?: string;
   time?: string | null;
+  /** The person moved this item, or something of its ask, and what they did later took the day off it. */
+  keeps?: true;
 }
+
+/** Whether the person has put something off to another day here. Its ask then stays, whatever the agent does, until it asks for the same anew. */
+export const isPutOffBy = ({ settled, keeps }: Verdict): boolean => settled === 'moved' || keeps === true;
 
 /** One message of a person, read for one ask. */
 export interface Reading {

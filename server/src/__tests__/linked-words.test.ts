@@ -52,7 +52,7 @@ function thread(id = 'shop') {
     /** Sends the row of the list, as T3 does after each step. */
     lists: () => send({ type: 'thread.updated', thread: row() }),
     /** Sends the thread whole, as T3 does when Dusk reads it. */
-    shows: (all = messages) => send({ type: 'projection', threadId: id, projection: { messages: all, runs, runtimeRequests: [], turnItems: { questions: [], signIns: [], wrong: [] } } }),
+    shows: (all = messages) => send({ type: 'projection', threadId: id, projection: { messages: all, runs, runtimeRequests: [] } }),
     snapshot: () => ({ type: 'snapshot', threads: [row()] }),
     says(message: Said) {
       const known = messages.findIndex((m) => m.id === message.id);
@@ -713,6 +713,46 @@ describe('An ask that the person moves to another day', () => {
     expect(d.list().map(([id]) => id)).toEqual(['ask-4']);
   });
 
+  it.each([true, false])('is not answered by lines for a newer ask that Dusk sees together with them (a plan can read: %s)', async (withPlan) => {
+    const { t3, d } = asking({ withPlan });
+    moves(t3);
+    if (withPlan) await reads(d);
+    await settled();
+    const [moved, asked] = [days(d), d.asked.length];
+    t3.away(() => {
+      t3.begins('run-3', 30);
+      t3.ends('ask-3', ASKS('Pick a colour', 'Pick a day'), 31);
+      t3.says({ ...said('lines-2', 'user', '1. the blue one\n2. Friday is fine', 35), runId: 'run-4' });
+      t3.run({ id: 'run-4', status: 'running', startedAt: at(35), userMessageId: 'lines-2' });
+    });
+    d.hears(t3.snapshot());
+    t3.shows();
+    await settled();
+    expect([d.list(), days(d)]).toEqual([[['ask-1', [1, 2, 3]]], moved]);
+    // A plan that reads them for the older ask too hears what the newer one asked.
+    for (const { question, answer } of d.asked.slice(asked)) {
+      if (question.items.length === 3) expect(question.later.join()).toContain('Pick a colour');
+      answer(null);
+    }
+    await settled();
+    expect([d.list(), days(d)]).toEqual([[['ask-1', [1, 2, 3]]], moved]);
+  });
+
+  it('stays next to a newer ask also when no plan can tell the day', async () => {
+    const { t3, d } = asking({ withPlan: false });
+    t3.says({ ...said('lines', 'user', POINTS.map((_, i) => `${i + 1}. Move to Tuesday next week.`).join('\n'), 20), runId: 'run-2' });
+    t3.run({ id: 'run-2', status: 'running', startedAt: at(20), userMessageId: 'lines' });
+    t3.lists();
+    t3.ends('done', DONE, 22, 'run-2');
+    await settled();
+    stays(d);
+    t3.begins('run-3', 30);
+    t3.ends('ask-3', ASKS('Pick a colour'), 31);
+    t3.shows();
+    await settled();
+    expect(d.list().map(([id]) => id).sort()).toEqual(['ask-1', 'ask-3']);
+  });
+
   it('keeps what a message moves, puts off or does not name, and Hold takes back an answer from before', async () => {
     const { t3, d } = waiting(ASKS(...FIVE), { withPlan: false });
     t3.queues('words-1', `4. blue\n5. Move to ${inWords(day(9))}.\n1. Not now. Do not act on this yet.`, 5, 'run-3');
@@ -735,7 +775,7 @@ describe('An ask that the person moves to another day', () => {
     await reads(d);
     await isMoved(d, t3);
     const source = linkedSource(d.card('ask-1')!)!;
-    const live = { messages: t3.messages, runs: t3.runs, runtimeRequests: [], turnItems: { questions: [], signIns: [], wrong: [] } } as unknown as Parameters<ReturnType<typeof d.machines.closedBy>>[0];
+    const live = { messages: t3.messages, runs: t3.runs, runtimeRequests: [] } as unknown as Parameters<ReturnType<typeof d.machines.closedBy>>[0];
     expect(d.machines.closedBy(source, 'reply-1', false)(live)).toBeNull();
     d.machines.answered(shownAsk(source));
     expect(d.list()).toEqual([]);

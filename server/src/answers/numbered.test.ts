@@ -76,13 +76,13 @@ describe('Lines with the numbers of the items', () => {
     const at = '2026-12-24T18:11:00.000Z';
     const moved = (text: string, asked = FIVE) => {
       const said = numberedAnswers(asked, text, at);
-      return said && { hasMove: said.hasMove, settled: said.settled.size, leftOpen: said.leftOpen, moved: Object.fromEntries([...said.moved].map(([index, { day, time }]) => [index + 1, time ? `${day} ${time}` : day])) };
+      return said && { settled: said.settled.size, leftOpen: said.leftOpen, moved: Object.fromEntries([...said.moved].map(([index, { day = null, time }]) => [index + 1, time ? `${day} ${time}` : day])) };
     };
 
     it('settle nothing, and count more than a button for the same item', () => {
       expect(moved('1. Move to Tuesday next week.\n2. Move to Tuesday next week.\n3. Move to 31 Dec.'))
-        .toEqual({ hasMove: true, settled: 0, leftOpen: [0, 1, 2], moved: { 3: '2026-12-31' } });
-      expect(moved('1. blue\n2. not before Monday\n3. remind me on the 31st')).toEqual({ hasMove: false, settled: 1, leftOpen: [1, 2], moved: {} });
+        .toEqual({ settled: 0, leftOpen: [0, 1, 2], moved: { 1: null, 2: null, 3: '2026-12-31' } });
+      expect(moved('1. blue\n2. not before Monday\n3. remind me on the 31st')).toEqual({ settled: 1, leftOpen: [1, 2], moved: {} });
     });
 
     it.each([['31 Dec.', '2026-12-31'], ['4 January', '2027-01-04'], ['Dec 31', '2026-12-31'], ['December 31st', '2026-12-31'], ['2027-02-01', '2027-02-01'],
@@ -94,8 +94,12 @@ describe('Lines with the numbers of the items', () => {
       expect(moved(`Move to ${date}`, card([item('Sign the lease')]))?.moved).toEqual({ 1: day });
     });
 
-    it.each(['Tuesday', 'next week', 'Monday, 4 January, or later', '31 Dec or the day after', '24 Dec', '30 Feb', '12 seats', 'the archive'])('have no other day: Move to %s', (day) => {
-      expect(moved(`4. Move to ${day}`)?.moved).toEqual({});
+    it.each(['Tuesday', 'next week', 'Monday, 4 January, or later', '31 Dec or the day after', '24 Dec', '30 Feb'])('have no other day: Move to %s', (day) => {
+      expect(moved(`4. Move to ${day}`)?.moved).toEqual({ 4: null });
+    });
+
+    it.each(['12 seats', 'the archive'])('are no move to a day: Move to %s', (place) => {
+      expect(moved(`4. Move to ${place}`)?.moved).toEqual({});
     });
 
     it('are told from answers that begin alike', () => {

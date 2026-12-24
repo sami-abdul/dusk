@@ -46,10 +46,8 @@ export const movesAway = (text: string): boolean =>
 export interface NumberedAnswers {
   /** By the index of the item, the words that answer it. */
   settled: Map<number, string>;
-  /** The items whose line moves them to an exact date, such as "Move to 31 Dec.", for when no plan can tell more of it. */
-  moved: Map<number, { words: string; day: string; time: string | null }>;
-  /** A line moves its item, to whatever day. */
-  hasMove: boolean;
+  /** The items whose line moves them, with the day of an exact date such as "Move to 31 Dec.". Only a plan can tell any other. */
+  moved: Map<number, { words: string; day?: string; time?: string | null }>;
   /** The items whose line asks something or puts them off, also to another day. */
   leftOpen: number[];
   /** Those of them that have only what Hold writes, as on a card of the same ask on another computer. */
@@ -85,16 +83,14 @@ export function numberedAnswers(ask: Pick<InboxCard, 'kind' | 'items' | 'summary
   // Whoever moves the only thing there is needs no number for it.
   const lines = linesOf(own) ?? (!others.length && movesAway(own) && !own.includes('\n') ? new Map([[only, own]]) : null);
   if (!lines || [...lines.keys()].some((number) => !items.has(number))) return null;
-  const said: NumberedAnswers = { settled: new Map(), moved: new Map(), hasMove: false, leftOpen: [], held: [], isWhole: false };
+  const said: NumberedAnswers = { settled: new Map(), moved: new Map(), leftOpen: [], held: [], isWhole: false };
   for (const [number, words] of lines) {
     const item = items.get(number)!;
     const isMove = movesAway(words);
     if (isHold(words)) said.held.push(item.index);
     if (!isMove && isAnswer(item, words, isTheirs(ask, item))) said.settled.set(item.index, safeWords(words));
     else if (isMove || isHold(words) || words.includes('?') || isGeneralFollowUp(words) || namesDay(words)) said.leftOpen.push(item.index);
-    said.hasMove ||= isMove;
-    const later = isMove ? exactDay(words, writtenAt) : null;
-    if (later) said.moved.set(item.index, { words: safeWords(words), ...later });
+    if (isMove) said.moved.set(item.index, { words: safeWords(words), ...exactDay(words, writtenAt) });
   }
   said.isWhole = said.settled.size + said.held.length === lines.size;
   return said;
