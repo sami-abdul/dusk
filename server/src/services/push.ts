@@ -295,7 +295,8 @@ export class PushService {
       return 'gone';
     }
     try {
-      await webpush.sendNotification(sub, payload, { timeout: SEND_TIMEOUT_MS });
+      // With less urgency Apple and Google may hold an alert back while a phone or a computer saves power.
+      await webpush.sendNotification(sub, payload, { timeout: SEND_TIMEOUT_MS, urgency: 'high' });
       this.refusals.delete(sub.endpoint);
       return 'sent';
     } catch (err: unknown) {

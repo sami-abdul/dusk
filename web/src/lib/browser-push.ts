@@ -82,7 +82,8 @@ export async function giveSignUp(sub: PushSubscription, signal?: AbortSignal): P
   try {
     await alertsApi.subscribe({ endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth } }, signal);
   } catch (err) {
-    if (err instanceof ApiError && err.status === 400) await drop(sub);
+    // A proxy in front of the server can answer 400 for a reason of its own, which says nothing about the browser.
+    if (err instanceof ApiError && err.status === 400 && err.isServerJsonError) await drop(sub);
     throw err;
   }
 }
@@ -107,8 +108,11 @@ export async function signUpAnew(publicKey: string): Promise<PushSubscription> {
   const own = ++tries;
   const made = browserSignsUp(publicKey);
   const sub = await inTime(made, SIGN_UP_LIMIT_MS).catch((err) => {
-    // One that comes after all is of no use, unless a newer try got the same.
-    made.then((late) => own === tries && drop(late), () => null);
+    // One that comes after all is of no use, unless a newer try got the same, here or in another window.
+    made.then(async (late) => {
+      const inUse = (await alertsApi.status(late.endpoint).catch(() => null))?.known;
+      if (own === tries && !inUse) await drop(late);
+    }, () => null);
     throw err;
   });
   rememberTurnedOff(false);

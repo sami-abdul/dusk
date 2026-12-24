@@ -37,6 +37,14 @@ In setup, in Settings and on a phone, one press SHALL lead to the browser's own 
 - **WHEN** the person switches alerts off in Settings again before they answer the browser's question
 - **THEN** an answer that comes later turns nothing on
 
+#### Scenario: Switched off while the browser signs up
+- **WHEN** the person switches alerts off while the browser still signs up or a test is on its way
+- **THEN** alerts go off as soon as that is over, and no test follows
+
+#### Scenario: Two windows
+- **WHEN** a press got no answer, and alerts are turned on and off again in another window
+- **THEN** the first window turns nothing on
+
 #### Scenario: The test does not come
 - **WHEN** the push service took the test and the browser does not show it within 20 seconds
 - **THEN** the page says that there is no sign of it yet and what to check, and offers another test
@@ -61,11 +69,15 @@ A push service may not know a browser for some seconds after it signed up. When 
 - **THEN** the server forgets it, and the page says that the test did not reach this browser
 
 ### Requirement: Alerts Work In Every Usual Browser
-Alerts SHALL work in Chrome, Edge, Firefox and Chromium, also as the Linux systems ship it and as a beta, in Brave once its push service is on, and in Safari on a Mac and on an iPhone's Home Screen. The server SHALL send alerts to the push services on its own list and to no other address, so that nobody can make it send to an address inside the person's network. The list SHALL hold only names that the browsers' own sources or documents give, and `jmt17.google.com` SHALL count only as that whole name.
+Alerts SHALL work in Chrome, Edge, Firefox and Chromium, also as the Linux systems ship it and as a beta, in Brave once its push service is on, and in Safari on a Mac and on an iPhone's Home Screen. The server SHALL send alerts to the push services on its own list and to no other address, so that nobody can make it send to an address inside the person's network. The list SHALL hold only names that the browsers' own sources or documents give, and `jmt17.google.com` SHALL count only as that whole name. Each alert SHALL go out as urgent, since a push service may hold back any other while a phone or a computer saves power.
 
 #### Scenario: Chromium of a Linux system
 - **WHEN** a person turns alerts on in Debian's Chromium, whose push service is at `jmt17.google.com`
 - **THEN** the server takes the sign-up, and alerts arrive
+
+#### Scenario: A phone that sleeps
+- **WHEN** a card needs the person while their phone lies on the table and saves power
+- **THEN** the push service hears that the alert is urgent, and Apple and Google bring such a one at once
 
 #### Scenario: An address that is not on the list
 - **WHEN** a sign-up names `https://192.168.1.10/`, `https://router.local/`, `https://evil.jmt17.google.com/` or `https://www.google.com/`
@@ -86,6 +98,10 @@ Where alerts cannot work, the page SHALL say why in plain words and what to do, 
 #### Scenario: Blocked
 - **WHEN** the browser blocks notifications, by the person's choice or because the window is private
 - **THEN** the page says where this browser allows them, and that a private window may never allow them
+
+#### Scenario: Another page of this computer in Safari
+- **WHEN** Safari blocks Dusk at `127.0.0.1` or `localhost`, which it also does after "Allow" when a page with the same name and another port has alerts already
+- **THEN** the page also says so and gives Dusk's other address on this computer, which Safari takes for a page of its own
 
 #### Scenario: Plain http, or an iPhone's Safari
 - **WHEN** the page is open over plain http away from Dusk's own computer, or in Safari on an iPhone

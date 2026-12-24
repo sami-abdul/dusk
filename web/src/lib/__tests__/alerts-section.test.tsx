@@ -292,6 +292,93 @@ describe('alerts in this browser', () => {
     expect(subscribe).not.toHaveBeenCalled();
   });
 
+  it('says nothing of an earlier press while the browser asks again', async () => {
+    const questions = askLater();
+    await mount();
+    await flip('browser-alerts', true);
+    // The browser takes its time to say what it is signed up with.
+    let say!: () => void;
+    const { getRegistration } = navigator.serviceWorker;
+    Object.assign(navigator.serviceWorker, { getRegistration: () => new Promise((resolve) => { say = () => resolve(undefined); }) });
+    await act(async () => questions[0]('default'));
+    Object.assign(navigator.serviceWorker, { getRegistration });
+    await flip('browser-alerts', false);
+    await flip('browser-alerts', true);
+    await act(async () => say());
+    expect(questions).toHaveLength(2);
+    expect(text()).toContain('Your browser asks you now.');
+    expect(text()).not.toContain('got no answer');
+    expect(isOn('browser-alerts')).toBe(true);
+  });
+
+  it('turns off when that is pressed while the browser signs up or a test is on its way', async () => {
+    let goAhead!: () => void;
+    const until = () => new Promise<void>((resolve) => { goAhead = resolve; });
+    const real = subscribe.getMockImplementation()!;
+    subscribe.mockImplementationOnce(async (options) => { await until(); return real(options); });
+    await mount();
+    await flip('browser-alerts', true);
+    await flip('browser-alerts', false);
+    expect(isOn('browser-alerts')).toBe(false);
+    await act(async () => goAhead());
+    expect([isOn('browser-alerts'), browser.sub, [...signedUp], sent('/api/push/test')]).toEqual([false, null, [], []]);
+
+    const server = answer.getMockImplementation()!;
+    onTestFinished(() => void answer.mockImplementation(server));
+    answer.mockImplementation(async (url, body) => {
+      if (url === '/api/push/test') await until();
+      return server(url, body);
+    });
+    await flip('browser-alerts', true);
+    expect(isOn('browser-alerts')).toBe(true);
+    await flip('browser-alerts', false);
+    await act(async () => goAhead());
+    expect([isOn('browser-alerts'), browser.sub, [...signedUp]]).toEqual([false, null, []]);
+    expect(text()).not.toContain('test alert');
+  });
+
+  it('goes on turning off when a test before it ends late', async () => {
+    await mount();
+    await flip('browser-alerts', true);
+    const server = answer.getMockImplementation()!;
+    onTestFinished(() => void answer.mockImplementation(server));
+    const goAhead: Record<string, () => void> = {};
+    answer.mockImplementation(async (url, body) => {
+      if (url !== '/api/push/test') await new Promise<void>((resolve) => { goAhead[url] = resolve; });
+      return server(url, body);
+    });
+    await press('Send a test');
+    await flip('browser-alerts', false);
+    await act(async () => goAhead['/api/push/status']());
+    expect(isOn('browser-alerts')).toBe(false);
+    expect(text()).not.toContain('test alert');
+    await act(async () => goAhead['/api/push/unsubscribe']());
+    expect([isOn('browser-alerts'), browser.sub]).toEqual([false, null]);
+  });
+
+  it('leaves alerts off that were turned on and off again in another window', async () => {
+    browser.answer = 'default';
+    await mount();
+    await flip('browser-alerts', true);
+    browser = { ...browser, sub: signUpOf(KEY), permission: 'granted' };
+    signedUp.add(HERE);
+    await act(async () => receive(snapshot()));
+    expect(isOn('browser-alerts')).toBe(true);
+    browser.sub = null;
+    signedUp.clear();
+    await act(async () => receive(snapshot()));
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(isOn('browser-alerts')).toBe(false);
+    expect(subscribe).not.toHaveBeenCalled();
+  });
+
+  it('keeps a sign-up when a proxy in front of the server answers 400', async () => {
+    browser = { ...browser, sub: signUpOf(KEY), permission: 'granted' };
+    answer.mockImplementationOnce(async () => new Response('Bad Request', { status: 400 }));
+    await expect(giveSignUp(browser.sub as unknown as PushSubscription)).rejects.toThrow('HTTP 400');
+    expect(browser.sub).not.toBeNull();
+  });
+
   /** The words a person reads after a press that did not turn alerts on. Nothing of the try may be left. */
   async function failedPress(): Promise<string> {
     await mount();
@@ -320,6 +407,11 @@ describe('alerts in this browser', () => {
     await expect(giveSignUp(browser.sub as unknown as PushSubscription)).rejects.toThrow('No');
     await mount();
     expect(text()).toContain('Off. Nothing appears in this browser.');
+  });
+
+  it('names no other browser when a proxy in front of the server answers 400', async () => {
+    answer.mockImplementationOnce(async () => new Response('Bad Request', { status: 400 }));
+    expect(await failedPress()).toContain(`Could not turn alerts on. ${BRAND.name} answered with an error, HTTP 400.`);
   });
 
   it.each([
@@ -369,6 +461,12 @@ describe('alerts in this browser', () => {
       await act(async () => signUps[0]());
       expect(browser.sub).toBeNull();
       expect([isOn('browser-alerts'), sent('/api/push/subscribe')]).toEqual([false, []]);
+    });
+
+    it('keeps it when another window has turned alerts on with it by then', async () => {
+      signedUp.add(HERE);
+      await act(async () => signUps[0]());
+      expect(browser.sub).not.toBeNull();
     });
 
     it('keeps it when the person has pressed again by then', async () => {

@@ -80,7 +80,8 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
   const [message, setMessage] = useState<AlertMessage | null>(null);
   const reads = useRef(0);
   const presses = useRef(0);
-  const working = useRef(false);
+  /** The change or test that is on its way. It never fails. */
+  const work = useRef<Promise<unknown> | null>(null);
   /** The person pressed to turn alerts on, and their browser has not said yes. */
   const wanted = useRef(false);
 
@@ -89,7 +90,11 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
     const read = ++reads.current;
     const next = await readState(vapidPublicKey).catch((): BrowserAlerts => ({ state: 'unknown', stopped: false, refusal: null }));
     // Only the newest read counts, and none while a change of ours is on its way.
-    if (read === reads.current && !working.current) setAlerts(next);
+    if (read !== reads.current || work.current) return;
+    // Another window turned them on after a press here got no answer. That press is done with, or this
+    // window would turn alerts on again once they are off.
+    if (next.state === 'on') wanted.current = false;
+    setAlerts(next);
   }, [vapidPublicKey, renewing]);
   useAgainWhenBack(alerts.state === 'unknown', () => void check());
 
@@ -111,16 +116,24 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
     };
   }, [check]);
 
-  const run = async (what: 'on' | 'off' | 'test', work: () => Promise<Outcome | null>, failed: (err: unknown) => AlertMessage) => {
-    if (working.current) return;
-    working.current = true;
+  /** `act` hears whether its press is still the newest one. */
+  const run = async (
+    what: 'on' | 'off' | 'test',
+    act: (newest: () => boolean) => Promise<Outcome | null>,
+    failed: (err: unknown) => AlertMessage
+  ) => {
+    if (work.current) return;
     wanted.current = false;
     const press = ++presses.current;
     setBusy(what);
     setMessage(null);
-    const outcome = await work().catch((err): Outcome => failed(err));
-    working.current = false;
+    const own = act(() => press === presses.current).catch((err): Outcome => failed(err));
+    work.current = own;
+    const outcome = await own;
+    work.current = null;
     await check();
+    // The person may have pressed something else since. What the page says is about that then.
+    if (press !== presses.current) return;
     setMessage(outcome);
     setBusy(null);
     const later = await outcome?.later;
@@ -129,11 +142,13 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
   };
 
   const signUpHere = () =>
-    run('on', async () => {
+    run('on', async (newest) => {
       if (!vapidPublicKey) throw new Error(`${BRAND.name} has no key to sign alerts with. Restart it and try again.`);
       setMessage(SIGNS_UP);
       const sub = await signUpAnew(vapidPublicKey);
       renewed?.settled();
+      // Switched off again meanwhile, so no test.
+      if (!newest()) return null;
       setAlerts({ state: 'on', stopped: false, refusal: null });
       setBusy('test');
       setMessage(TEST_SENT);
@@ -153,7 +168,7 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
   };
 
   const turnOn = async () => {
-    if (working.current) return;
+    if (work.current) return;
     const press = ++presses.current;
     wanted.current = true;
     setBusy('asks');
@@ -162,13 +177,22 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
     // The person may have pressed something else since.
     if (press !== presses.current || goOn.current(answer)) return;
     await check();
+    // That can take seconds, and the person may have pressed again or said yes by then.
+    if (press !== presses.current) return;
     // The state says what to do about a no.
     setMessage(answer === 'default' ? noAnswer() : null);
     setBusy(null);
   };
 
-  const turnOff = () =>
-    run('off', async () => {
+  const turnOff = async () => {
+    // A sign-up or a test can take half a minute or longer. The press counts, and its turn comes after that.
+    if (work.current) {
+      presses.current += 1;
+      setBusy('off');
+      setMessage(null);
+      await work.current;
+    }
+    return run('off', async () => {
       const sub = await signUp();
       // Nothing may sign this browser up again behind the person's back, also not on the next visit.
       renewed?.settled();
@@ -187,6 +211,7 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
       setAlerts({ state: 'off', stopped: false, refusal: null });
       return null;
     }, notTurnedOff);
+  };
 
   const sendTest = () => run('test', async () => testHere(await signUp()), noTest);
 

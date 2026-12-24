@@ -469,6 +469,13 @@ describe('alerts of one browser', () => {
       expect(push.browserStatus(LAPTOP)).toEqual({ known: true, refusal: null });
     });
 
+    it('gets a card and a test at once, also while it saves power', async () => {
+      const sent = vi.spyOn(webpush, 'sendNotification').mockResolvedValue(took);
+      await push.notifyForCard(card({ askCreatedAt: new Date().toISOString() }));
+      await push.sendTest();
+      expect(sent.mock.calls.map(([, , options]) => options?.urgency)).toEqual(['high', 'high']);
+    });
+
     it('is forgotten when the push service still says after half a minute that it is gone', async () => {
       const sent = vi.spyOn(webpush, 'sendNotification').mockRejectedValue(GONE);
       const test = push.sendTest(LAPTOP);
