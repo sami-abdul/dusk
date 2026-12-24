@@ -351,6 +351,7 @@ export function readCommsRow(
       lastActivityAt: at,
       next,
       canSend: commsSendWay(item),
+      ...(item.groupId === undefined ? {} : { groupId: item.groupId }),
       ...(putAway ? { archived: true as const } : {}),
     },
     lastLine: lastLineOf(item, name, group !== null, channelGroup, isSomeoneElse),

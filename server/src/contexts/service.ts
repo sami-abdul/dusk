@@ -1,10 +1,14 @@
 import { isHostAlert } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
+import { withDueItems } from '../collectors/tracker-triage.js';
 import { workspaceContextName } from '../config.js';
 import type { Store } from '../db.js';
 import type {
-  ContextVisibilityState, ContextVisibilityUpdate, InboxCard, RuntimeConfig, TrackerWorkstream, WorkspaceDefinition,
+  ContextVisibilityEntry, ContextVisibilityState, ContextVisibilityUpdate, InboxCard, PreferenceRule, RuntimeConfig,
+  TrackerItem, TrackerWorkstream, WorkspaceDefinition,
 } from '../types.js';
+import type { Filing } from '../workstreams/found/filing.js';
+import { Grouping, type GroupOf, type GroupSources } from './grouping.js';
 import { ContextStore } from './store.js';
 
 export interface WorkContext {
@@ -25,83 +29,121 @@ export function listContexts(workspaces: readonly WorkspaceDefinition[]): WorkCo
     id,
     // A context can be named after another workspace's id. That workspace then lends its label.
     label: group.find((ws) => workspaceContextName(ws) === null)?.label ?? id,
-    description:
-      group.length > 1 ? group.map((ws) => ws.label).join(', ') : (group[0].description ?? null),
+    description: group.length > 1 ? null : (group[0].description ?? null),
     workspaceIds: [...new Set(group.map((ws) => ws.id))],
   }));
 }
 
-export function isWorkspaceHidden(workspaceId: string, hiddenWorkspaceIds: ReadonlySet<string>): boolean {
-  return hiddenWorkspaceIds.has(workspaceId);
+/** Whether something stands in one of the hidden groups. What stands in no group is always shown. */
+export function isHidden({ groupId }: { groupId?: string | null }, hiddenGroups: ReadonlySet<string>): boolean {
+  return Boolean(groupId && hiddenGroups.has(groupId));
 }
 
-export function filterItemsByVisibleWorkspaces<T extends { workspace: string }>(
-  items: T[],
-  hiddenWorkspaceIds: ReadonlySet<string>
-): T[] {
-  return items.filter((item) => !isWorkspaceHidden(item.workspace, hiddenWorkspaceIds));
+export function outsideHidden<T extends { groupId?: string | null }>(rows: readonly T[], hiddenGroups: ReadonlySet<string>): T[] {
+  return rows.filter((row) => !isHidden(row, hiddenGroups));
 }
 
 /**
- * Drops hidden contexts' cards, except host alerts: a broken connector, an expired sign-in or a machine
- * to pair again. Those are filed under a workspace only because every card needs one, and the background
- * work of every context depends on them, so they move to a visible workspace. If none is left, Health and
- * Connections list them.
+ * Drops hidden groups' cards, except host alerts: a broken connector, an expired sign-in or a machine to pair again.
+ * Those are filed under a group only because every card needs a workspace, and the background work of every group
+ * depends on them, so they stay in view, in no group.
  */
-export function filterCardsForView(
-  cards: InboxCard[],
-  hiddenWorkspaceIds: ReadonlySet<string>,
-  visibleWorkspaceId: string | undefined
-): InboxCard[] {
+export function cardsForView(cards: readonly InboxCard[], hiddenGroups: ReadonlySet<string>): InboxCard[] {
   return cards.flatMap((card) => {
-    if (!isWorkspaceHidden(card.workspace, hiddenWorkspaceIds)) return [card];
-    return isHostAlert(card) && visibleWorkspaceId ? [{ ...card, workspace: visibleWorkspaceId }] : [];
+    if (!isHidden(card, hiddenGroups)) return [card];
+    return isHostAlert(card) ? [{ ...card, groupId: null }] : [];
   });
 }
 
-class UnknownContextError extends Error {
+/**
+ * A card that counts due tasks, as the app shows it: without the tasks of hidden groups, and with the groups of the
+ * others when it does not stand in the only one. Null when each of its tasks is hidden.
+ */
+export function dueCardForView(
+  card: InboxCard, tasks: ReadonlyMap<string, TrackerItem>, hiddenGroups: ReadonlySet<string>, rules: PreferenceRule[]
+): InboxCard | null {
+  const ids = Array.isArray(card.metadata.trackerItemIds) ? card.metadata.trackerItemIds.map(String) : [];
+  const kept = ids.filter((id) => !isHidden(tasks.get(id) ?? {}, hiddenGroups));
+  if (ids.length > 0 && kept.length === 0) return null;
+  const shown = kept.length === ids.length ? card : withDueItems(card, kept, kept.flatMap((id) => tasks.get(id) ?? []), rules);
+  const taskGroups = [...new Set(kept.flatMap((id) => tasks.get(id)?.groupId ?? []))];
+  return taskGroups.every((id) => id === card.groupId) ? shown : { ...shown, taskGroups };
+}
+
+class UnknownGroupError extends Error {
   readonly statusCode = 400;
   constructor(id: string) {
-    super(`${BRAND.name} has no workspace "${id}" any more. Reload the page.`);
+    super(`${BRAND.name} has no group "${id}" any more. Reload the page.`);
   }
 }
 
+/** The groups of the settings file alone, where nothing says more. */
+const settingsOnly = (config: Pick<RuntimeConfig, 'workspaces'>): GroupSources => ({
+  list: (): Filing => ({
+    version: 0, groups: listContexts(config.workspaces).map(({ id, label }) => ({ id, name: label, hidden: false })), went: {},
+    groupOf: () => null, groupOfPlace: () => null,
+  }),
+  routeOf: () => ({ mode: 'all', workspaceIds: [], updatedAt: null }),
+});
+
 /**
- * Knows the contexts and decides what the app shows. Collectors, sync passes and automation never ask
- * it anything, which is what keeps a hidden context's background work running.
+ * Knows the groups, which one everything stands in, and what the app shows of them. Collectors, sync passes and
+ * automation never ask it what is hidden, which is what keeps a hidden group's background work running.
  */
 export class ContextService {
   private readonly saved: ContextStore;
+  private readonly grouping: Grouping;
+  private settings: { workspaces: readonly WorkspaceDefinition[]; contextOf: ReadonlyMap<string, string> } | null = null;
 
   constructor(
     store: Store,
-    private readonly config: Pick<RuntimeConfig, 'workspaces'>
+    private readonly config: Pick<RuntimeConfig, 'workspaces' | 't3EnvironmentId'>,
+    sources: GroupSources = settingsOnly(config)
   ) {
     this.saved = new ContextStore(store);
+    this.grouping = new Grouping(store, config, sources, (workspace) => this.contextOf(workspace), () => this.alertsBy());
   }
 
   getState(): ContextVisibilityState {
+    const groups = this.groups();
     const flags = this.saved.read();
     const active = this.saved.countActiveItems();
-    const contexts = listContexts(this.config.workspaces).map((context) => ({
-      contextId: context.id,
-      label: context.label,
-      description: context.description,
-      workspaceIds: context.workspaceIds,
-      hidden: flags.get(context.id)?.hidden ?? false,
-      backgroundSyncActive: true as const,
-      activeItemCount: context.workspaceIds.reduce((sum, id) => sum + (active.get(id) ?? 0), 0),
-      updatedAt: flags.get(context.id)?.updatedAt ?? null,
+    const contexts = groups.map(({ id, name, description, workspaceIds }): ContextVisibilityEntry => ({
+      contextId: id,
+      label: name,
+      description,
+      workspaceIds,
+      hidden: flags.get(id)?.hidden ?? false,
+      backgroundSyncActive: true,
+      activeItemCount: active.get(id) ?? 0,
+      updatedAt: flags.get(id)?.updatedAt ?? null,
     }));
     const hidden = contexts.filter((context) => context.hidden);
     return {
       contexts,
       hiddenContextIds: hidden.map((context) => context.contextId),
       hiddenWorkspaceIds: hidden.flatMap((context) => context.workspaceIds),
+      movedGroups: { ...this.grouping.current()?.went },
     };
   }
 
-  /** Saves the change. Rejects the whole request if it names a context that is not configured. */
+  /** The hidden groups, also one that is not in the list at the moment. */
+  hiddenGroups(): ReadonlySet<string> {
+    this.grouping.current();
+    return new Set([...this.saved.read()].filter(([, flag]) => flag.hidden).map(([id]) => id));
+  }
+
+  /** Says in which group something stands that is not stored, by the list as it is now. */
+  groupOf(): GroupOf {
+    return this.grouping.now();
+  }
+
+  /** The person chose other groups for what comes in from an account. */
+  rerouted(): void {
+    this.grouping.rerouted();
+  }
+
+  /** Saves the change. Rejects the whole request if it names a group that is not in the list. */
   update(change: ContextVisibilityUpdate): void {
     const known = this.requireKnown('contextId' in change ? [change.contextId] : change.hiddenContextIds);
     this.saved.write(
@@ -111,10 +153,28 @@ export class ContextService {
     );
   }
 
+  /** The groups in the order of the page, each with the workspaces of the settings file it is made of. */
+  private groups() {
+    const contexts = new Map(listContexts(this.config.workspaces).map((context) => [context.id, context]));
+    const groups = this.grouping.current()?.groups ?? Array.from(contexts.values(), ({ id, label }) => ({ id, name: label }));
+    return groups.map(({ id, name }) => {
+      const { description = null, workspaceIds = [] } = contexts.get(id) ?? {};
+      return { id, name, description, workspaceIds };
+    });
+  }
+
+  private contextOf(workspace: string): string | null {
+    const { workspaces } = this.config;
+    if (this.settings?.workspaces !== workspaces) {
+      this.settings = { workspaces, contextOf: new Map(listContexts(workspaces).flatMap(({ id, workspaceIds }) => workspaceIds.map((ws) => [ws, id]))) };
+    }
+    return this.settings.contextOf.get(workspace) ?? null;
+  }
+
   private requireKnown(named: readonly string[]): string[] {
-    const known = listContexts(this.config.workspaces).map((context) => context.id);
+    const known = this.groups().map(({ id }) => id);
     const unknown = named.find((id) => !known.includes(id));
-    if (unknown !== undefined) throw new UnknownContextError(unknown);
+    if (unknown !== undefined) throw new UnknownGroupError(unknown);
     return known;
   }
 
@@ -126,28 +186,31 @@ export class ContextService {
 
   /** Adds each workstream's context: the one picked for it, or else its workspace's. */
   placeWorkstreams<T extends Pick<TrackerWorkstream, 'id' | 'workspaceId' | 'workspaceLabel'>>(rows: readonly T[]) {
-    const contexts = listContexts(this.config.workspaces);
+    const groups = this.groups();
     const picked = this.saved.readAssignments();
     return rows.map((row) => {
       // A picked context can leave workspaces.json. Its workstreams wait in their own until it is back.
-      const context = contexts.find(({ id }) => id === picked.get(row.id)) ??
-        contexts.find(({ workspaceIds }) => workspaceIds.includes(row.workspaceId));
-      return { ...row, contextId: context?.id ?? row.workspaceId, contextLabel: context?.label ?? row.workspaceLabel };
+      const group = groups.find(({ id }) => id === picked.get(row.id)) ??
+        groups.find(({ workspaceIds }) => workspaceIds.includes(row.workspaceId));
+      return { ...row, contextId: group?.id ?? row.workspaceId, contextLabel: group?.name ?? row.workspaceLabel };
     });
   }
 
   /**
-   * Which cards may alert the operator. A hidden context stays quiet, and showing it again does not
+   * Which cards may alert the operator. A hidden group stays quiet, and showing it again does not
    * alert for everything that arrived in the meantime. Host alerts always go out.
    */
   pushFilter(): (card: InboxCard) => boolean {
-    const byWorkspace = new Map(
-      this.getState().contexts.flatMap((context) => context.workspaceIds.map((id) => [id, context] as const))
-    );
+    this.grouping.current();
+    return this.alertsBy();
+  }
+
+  private alertsBy(): (card: InboxCard) => boolean {
+    const flags = this.saved.read();
     return (card) => {
-      const context = byWorkspace.get(card.workspace);
-      if (!context?.updatedAt || isHostAlert(card)) return true;
-      return !context.hidden && !(Date.parse(card.askCreatedAt) < Date.parse(context.updatedAt));
+      const flag = card.groupId ? flags.get(card.groupId) : undefined;
+      if (!flag || isHostAlert(card)) return true;
+      return !flag.hidden && !(Date.parse(card.askCreatedAt) < Date.parse(flag.updatedAt));
     };
   }
 }

@@ -26,6 +26,10 @@ When the list changes, everything stored SHALL be filed again once, and open pag
 - **WHEN** the person moves the workstream "Patient app" from "Acme" to "Northwind"
 - **THEN** its open and closed cards, the counts and the filter show "Northwind" with the next event, in the order they had
 
+#### Scenario: The person dismisses a workstream
+- **WHEN** the person dismisses the workstream "Patient app"
+- **THEN** its cards stay in the group they were in, new asks of its threads go on coming there, and no card is opened, closed or alerted by it. Those of a duplicate stand in the group of the workstream it went into
+
 #### Scenario: Out of a hidden group
 - **WHEN** a workstream with an open ask goes from a hidden group to one that is shown
 - **THEN** the ask is in the Inbox and no alert is sent for it

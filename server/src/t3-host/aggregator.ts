@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { classifyWorkspace } from '../config.js';
-import { filterCardsForView, filterItemsByVisibleWorkspaces, isWorkspaceHidden } from '../contexts/service.js';
+import type { GroupOf } from '../contexts/grouping.js';
+import { cardsForView, isHidden, outsideHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, Workstream } from '../types.js';
 import type { T3HostAdapter } from './adapter.js';
@@ -106,6 +107,7 @@ type Host = {
 /** A machine's thread, for a page that only links to it. */
 export type LiveThread = Pick<Workstream, 'threadId' | 'title' | 'workspace' | 'status' | 'threadLink' | 'lastActivityAt'> & {
   nativeThreadId: string;
+  groupId: string | null;
   /** The machine's name while it is not connected: what is known of its threads can be old. */
   offline: string | null;
   /** This device's own T3, whose threads the store also lists when something reads its history. */
@@ -412,15 +414,15 @@ function askOf(card: InboxCard): string | null {
 
 /** Whether a snooze that T3 ends then still lasts. */
 const lasts = (snoozedUntil: string | null | undefined) => time(snoozedUntil) > Date.now();
-/** How many removed threads keep their workspace on record, so news of their removal can be filtered. */
+/** How many removed threads keep their group on record, so news of their removal can be filtered. */
 const REMOVED_LIMIT = 1000;
 
 /** Reads never await network I/O. Each socket publishes independently, including during recovery. */
 export class EnvironmentAggregator {
   private hosts = new Map<string, Host>();
   private readonly cards: LinkedCards;
-  /** The workspace each removed thread had, by thread key, newest last. */
-  private removed = new Map<string, string>();
+  /** The group each removed thread stood in, by thread key, newest last. */
+  private removed = new Map<string, string | null>();
   /** Called with the card of each new ask. */
   onOpened?: (card: InboxCard) => void;
   /** Called when cards changed with no news from a machine, so the inbox is sent again. */
@@ -428,7 +430,11 @@ export class EnvironmentAggregator {
   /** Files again the asks that wait for the history reader. */
   private later?: NodeJS.Timeout;
 
-  constructor(private readonly config: RuntimeConfig, private readonly asks: EnvironmentAskStore, private readonly store: Store) {
+  constructor(
+    private readonly config: RuntimeConfig, private readonly asks: EnvironmentAskStore, private readonly store: Store,
+    /** Says in which group each thread stands, by the list as it is when it is called. */
+    private readonly groups: () => GroupOf
+  ) {
     this.cards = new LinkedCards(config, store, asks, (id) => this.hosts.get(id)?.adapter.host, (ask) => {
       const state = this.hosts.get(ask.environmentId)?.threads.get(ask.nativeThreadId);
       return state ? runList(state) : [];
@@ -834,34 +840,37 @@ export class EnvironmentAggregator {
   }
 
   /**
-   * The workspace a paired machine's thread belongs to, for a thread key such as `@machine/thread`.
-   * A thread removed from T3 keeps the workspace it had, so its removal stays out of a hidden context.
+   * The group a paired machine's thread stands in, for a thread key such as `@machine/thread`.
+   * A thread removed from T3 keeps the group it had, so its removal stays out of a hidden one.
    */
-  workspaceOf(key: string): string | null {
+  groupOfThread(key: string): string | null {
     for (const [environmentId, host] of this.hosts) {
       const prefix = '@' + environmentId + '/';
       if (!key.startsWith(prefix)) continue;
       const state = host.threads.get(key.slice(prefix.length));
-      if (state) return classifyWorkspace(this.config, state.row.title);
+      if (state) return this.place(environmentId, state).groupId;
     }
     return this.removed.get(key) ?? null;
   }
 
+  /** Where a thread stands: its workspace by its title, and the group that the list has it in. */
+  private place(environmentId: string, { row }: Thread, groupOf = this.groups()) {
+    const workspace = classifyWorkspace(this.config, row.title);
+    return { workspace, groupId: groupOf(workspace, { machine: environmentId, id: row.id }) };
+  }
+
   /**
    * The feed the browser may read on its own: no card, thread, run, request or link from a hidden
-   * context. Host alerts move to a visible workspace, as in the inbox.
+   * group. Host alerts stay, as in the inbox.
    */
-  publicFeed(hiddenWorkspaceIds: ReadonlySet<string>) {
+  publicFeed(hiddenGroups: ReadonlySet<string>) {
     const feed = this.feed();
-    const hiddenKeys = new Set(feed.workstreams
-      .filter((w) => isWorkspaceHidden(w.workspace, hiddenWorkspaceIds)).map((w) => w.threadId));
+    const hiddenKeys = new Set(feed.workstreams.filter((w) => isHidden(w, hiddenGroups)).map((w) => w.threadId));
     const shown = (environmentId: string, threadId: string) => !hiddenKeys.has(scoped(environmentId, threadId));
-    const visibleWorkspace = this.config.workspaces.find((ws) => !hiddenWorkspaceIds.has(ws.id))?.id;
-    const asks = feed.cards;
     const activeRunsByThread = Object.fromEntries(Object.entries(feed.activeRunsByThread).filter(([key]) => !hiddenKeys.has(key)));
     return {
       ...feed,
-      cards: filterCardsForView(asks, hiddenWorkspaceIds, visibleWorkspace),
+      cards: cardsForView(feed.cards, hiddenGroups),
       workstreams: feed.workstreams.filter((w) => !hiddenKeys.has(w.threadId)),
       threads: feed.threads.filter((t) => shown(t.environmentId, t.threadId)),
       requests: feed.requests.filter((r) => shown(r.environmentId, r.nativeThreadId)),
@@ -908,13 +917,14 @@ export class EnvironmentAggregator {
       const { environmentId, threadId } = linkedSource(card)!;
       return scoped(environmentId, threadId);
     }));
+    const groupOf = this.groups();
     return [...this.hosts.values()].filter(({ adapter }) => adapter.host.enabled).flatMap(({ adapter, threads }) => {
       const { environmentId, environmentName, stale } = tags(adapter);
       return [...threads.values()].filter(({ row }) => passes(row)).map((state) => {
         const { row } = state;
         const threadId = scoped(environmentId, row.id);
         return {
-          threadId, nativeThreadId: row.id, title: row.title, workspace: classifyWorkspace(this.config, row.title),
+          threadId, nativeThreadId: row.id, title: row.title, ...this.place(environmentId, state, groupOf),
           status: statusOf(state, waiting.has(threadId)), threadLink: link(environmentId, row.id), lastActivityAt: row.updatedAt,
           offline: stale ? environmentName : null, isThisDevice: environmentId === this.config.t3EnvironmentId,
         };
@@ -923,6 +933,7 @@ export class EnvironmentAggregator {
   }
 
   feed() {
+    const groupOf = this.groups();
     const cards = this.onList().map((card) => this.tagged(card));
     const byThread = new Map<string, InboxCard[]>();
     for (const card of cards) byThread.set(card.threadId!, [...(byThread.get(card.threadId!) ?? []), card]);
@@ -932,7 +943,10 @@ export class EnvironmentAggregator {
     const providers = enabled.flatMap(({ adapter, providers }) => providers.map((p) => ({ ...p, ...tags(adapter) })));
     const threads = enabled.flatMap(({ adapter, threads }) => {
       const info = tags(adapter);
-      if (adapter.status === 'sign_in') cards.push(signInCard(this.config, adapter));
+      if (adapter.status === 'sign_in') {
+        const card = signInCard(this.config, adapter);
+        cards.push({ ...card, groupId: groupOf(card.workspace) });
+      }
       return [...threads.values()].map((state) => {
         const row = state.row;
         const threadId = scoped(info.environmentId, row.id);
@@ -949,7 +963,7 @@ export class EnvironmentAggregator {
         } : null;
         if (activeRun) activeRunsByThread[threadId] = activeRun;
         workstreams.push({
-          ...source, id: threadId, threadId, title: row.title, workspace: classifyWorkspace(this.config, row.title),
+          ...source, id: threadId, threadId, title: row.title, ...this.place(info.environmentId, state, groupOf),
           status: statusOf(state, open.length > 0),
           activeProvider: row.providerInstanceId, activeModel: row.modelSelection.model, lane: 'unknown',
           blockedOnMeCount: open.length, blockedOnMeSummary: open.map((card) => card.summary),
@@ -986,10 +1000,10 @@ export class EnvironmentAggregator {
 
   /**
    * Adds what every machine reports to a snapshot of the local store. `base` already leaves hidden
-   * workspaces out, so the live rows leave them out too. Otherwise a hidden thread would pass for one
+   * groups out, so the live rows leave them out too. Otherwise a hidden thread would pass for one
    * the store has not read yet, and come straight back.
    */
-  merge(base: DashboardSnapshot, hiddenWorkspaceIds: ReadonlySet<string>): DashboardSnapshot {
+  merge(base: DashboardSnapshot, hiddenGroups: ReadonlySet<string>): DashboardSnapshot {
     // The closed cards of machines that were removed still name them.
     if (!this.hosts.size) return { ...base, cards: base.cards.map((c) => (linkedSource(c) ? this.tagged(c) : c)) };
     const localId = this.config.t3EnvironmentId;
@@ -1015,8 +1029,8 @@ export class EnvironmentAggregator {
       return active && this.ownCard(c, localId) ? [{ ...c, ...localMeta(c.threadId) }] : [];
     });
     const feed = this.feed();
-    const added = filterCardsForView(feed.cards.filter(isHostAlert), hiddenWorkspaceIds, base.workspaces[0]?.id);
-    const liveStreams = filterItemsByVisibleWorkspaces(feed.workstreams, hiddenWorkspaceIds);
+    const added = cardsForView(feed.cards.filter(isHostAlert), hiddenGroups);
+    const liveStreams = outsideHidden(feed.workstreams, hiddenGroups);
     const byId = new Map(liveStreams.map((w) => [w.threadId, w]));
     const activeRunsByThread: Record<string, ActiveRunInfo> = Object.fromEntries(
       liveStreams.flatMap((w) => w.activeRun ? [[w.threadId, w.activeRun]] : []));
@@ -1054,7 +1068,7 @@ export class EnvironmentAggregator {
       ...base.contextVisibility,
       contexts: base.contextVisibility.contexts.map((context) => ({
         ...context,
-        activeItemCount: context.activeItemCount - away.filter((c) => context.workspaceIds.includes(c.workspace)).length,
+        activeItemCount: context.activeItemCount - away.filter((c) => c.groupId === context.contextId).length,
       })),
     };
     // The machines' lists ride along for the browser. They are not part of the stored snapshot type.

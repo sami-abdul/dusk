@@ -1,4 +1,5 @@
 import { commsFullName, spelledForNames } from '@dusk/shared/comms-people';
+import { isHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
 import type { LiveThread } from '../t3-host/aggregator.js';
 import type { CommsLinkedWork, OpenPullRequest, Workstream } from '../types.js';
@@ -23,8 +24,8 @@ export interface PersonNames {
   isIn: (spelledTitle: string) => boolean;
 }
 
-/** A stored thread or issue, with the thread's ID or the full name of who does it. */
-type Titled = [rowid: number, owner: string, spelledTitle: string];
+/** A stored thread or issue, with the thread's ID or the full name of who does it, and its group. */
+type Titled = [rowid: number, owner: string, spelledTitle: string, groupId: string | null];
 
 const newestFirst = (a: CommsLinkedWork, b: CommsLinkedWork) => (Date.parse(b.at ?? '') || 0) - (Date.parse(a.at ?? '') || 0);
 
@@ -63,12 +64,13 @@ export class LinkedWork {
     const read = (sql: string, ownerOf: (owner: string) => string): Titled[] => {
       const statement = this.store.db.prepare(sql);
       statement.setReturnArrays(true);
-      return (statement.all(workspace) as unknown as Titled[]).map(([rowid, owner, title]) => [rowid, ownerOf(owner), this.spell(title)]);
+      return (statement.all(workspace) as unknown as Titled[])
+        .map(([rowid, owner, title, groupId]) => [rowid, ownerOf(owner), this.spell(title), groupId]);
     };
     const titles = {
       mark,
-      threads: read('SELECT rowid, thread_id, title FROM workstreams WHERE workspace = ?', (threadId) => threadId),
-      issues: read("SELECT rowid, COALESCE(assignee_name, ''), title FROM tracker_items WHERE workspace = ?", this.fullName),
+      threads: read('SELECT rowid, thread_id, title, group_id FROM workstreams WHERE workspace = ?', (threadId) => threadId),
+      issues: read("SELECT rowid, COALESCE(assignee_name, ''), title, group_id FROM tracker_items WHERE workspace = ?", this.fullName),
     };
     this.titles.set(workspace, titles);
     return titles;
@@ -96,18 +98,19 @@ export class LinkedWork {
     return [...own.filter(({ row }) => row.kind === 'call'), ...calls.filter(({ row }) => this.isNamedIn(row.name, names))];
   }
 
-  /** What wrote them a draft, or names them in full. */
-  of(workspace: string, own: readonly StoredRow[], names: PersonNames): CommsLinkedWork[] {
+  /** What wrote them a draft, or names them in full. Never what stands in a hidden group. */
+  of(workspace: string, own: readonly StoredRow[], names: PersonNames, hiddenGroups: ReadonlySet<string>): CommsLinkedWork[] {
     const { db } = this.store;
+    const isShown = (groupId: string | null) => !isHidden({ groupId }, hiddenGroups);
     const titles = this.titlesOf(workspace);
     const wrote = new Set(own.flatMap(({ threadId }) => threadId ?? []));
     const live = this.liveThreads(({ id, title }) => wrote.has(id) || names.isIn(this.spell(title)));
     const here = new Map(live.filter((thread) => thread.isThisDevice).map((thread) => [thread.nativeThreadId, thread]));
     const pulls: CommsLinkedWork[] = [];
     const threads: CommsLinkedWork[] = [];
-    for (const [rowid, threadId, spelledTitle] of titles.threads) {
+    for (const [rowid, threadId, spelledTitle, groupId] of titles.threads) {
       const isNamed = names.isIn(spelledTitle);
-      if (!isNamed && !wrote.has(threadId)) continue;
+      if ((!isNamed && !wrote.has(threadId)) || !isShown(groupId)) continue;
       type Row = { title: string; status: Workstream['status']; thread_link: string; last_activity_at: string; open_prs_json: string; asks: number };
       const row = db.prepare(`SELECT title, status, thread_link, last_activity_at, open_prs_json, blocked_on_me_count AS asks
         FROM workstreams WHERE rowid = ?`).get(rowid) as Row;
@@ -129,23 +132,23 @@ export class LinkedWork {
 
     // The database holds this device's threads, when something reads its history. Every other one is live only.
     for (const thread of live) {
-      if (thread.workspace !== workspace || (thread.isThisDevice && titles.threads.some(([, threadId]) => threadId === thread.nativeThreadId))) continue;
+      if (thread.workspace !== workspace || !isShown(thread.groupId) || (thread.isThisDevice && titles.threads.some(([, threadId]) => threadId === thread.nativeThreadId))) continue;
       const state = thread.offline ? `${thread.offline} is offline` : THREAD_STATES[thread.status];
       threads.push({ kind: 'thread', title: thread.title, state, link: thread.threadLink, at: thread.lastActivityAt, threadId: thread.threadId });
     }
 
     const issues: CommsLinkedWork[] = [];
-    for (const [rowid, assignee, spelledTitle] of titles.issues) {
-      if (!names.full.has(assignee) && !names.isIn(spelledTitle)) continue;
+    for (const [rowid, assignee, spelledTitle, groupId] of titles.issues) {
+      if ((!names.full.has(assignee) && !names.isIn(spelledTitle)) || !isShown(groupId)) continue;
       type Row = { issue_key: string; title: string; state_name: string; url: string | null; updated_at: string };
       const row = db.prepare('SELECT issue_key, title, state_name, url, updated_at FROM tracker_items WHERE rowid = ?').get(rowid) as Row;
       issues.push({ kind: 'issue', title: `${row.issue_key} ${row.title}`, state: row.state_name, link: row.url, at: row.updated_at });
     }
 
-    type Card = { title: string; thread_link: string; sender: string | null; ask_created_at: string };
-    const cards = db.prepare(`SELECT title, thread_link, sender, ask_created_at FROM cards
+    type Card = { title: string; thread_link: string; sender: string | null; ask_created_at: string; group_id: string | null };
+    const cards = db.prepare(`SELECT title, thread_link, sender, ask_created_at, group_id FROM cards
       WHERE status IN ('open', 'snoozed') AND kind = 'linked_item' AND workspace = ? AND thread_link LIKE 'http%'`).all(workspace) as unknown as Card[];
-    for (const card of cards) {
+    for (const card of cards.filter((one) => isShown(one.group_id))) {
       // "Review requested: Add the landing page"
       const [, state = '', title = card.title] = /^([^:]{1,40}): (.+)$/.exec(card.title) ?? [];
       if (!names.full.has(this.fullName(card.sender ?? '')) && !this.isNamedIn(title, names)) continue;

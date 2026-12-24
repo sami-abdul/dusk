@@ -1,0 +1,221 @@
+import type { WorkspaceRoute } from '../connectors/types.js';
+import type { Store } from '../db.js';
+import { pushKey } from '../services/push.js';
+import type { InboxCard, RuntimeConfig } from '../types.js';
+import type { Filing } from '../workstreams/found/filing.js';
+
+export interface GroupSources {
+  /** The list of workstreams. Left out until it is up. */
+  list?: () => Filing;
+  /** Which groups the person chose for what comes in from an account. Left out until the accounts are up. */
+  routeOf?: (connectorId: string) => WorkspaceRoute;
+}
+
+/** The group of a thread, or of what has only a workspace. */
+export type GroupOf = (workspace: string, thread?: { machine: string; id: string }) => string | null;
+
+/** The stored rows that stand in a group, and what each says besides its workspace of where that is. */
+const FILED = {
+  tracker_items: ['source', 'issue_key'],
+  t3_projects: ['id'],
+  workstreams: ['thread_id', 'thread_link'],
+  comms_items: ['id', 'thread_id', 'thread_link'],
+  // After the tasks, because a card that counts due tasks stands where they stand.
+  cards: ['fingerprint', 'thread_id', 'thread_link', 'kind', 'metadata_json'],
+} as const;
+type Table = keyof typeof FILED;
+const TABLES = Object.keys(FILED) as Table[];
+type Says = readonly (string | null)[];
+
+/** Undefined while nobody can say, such as for a machine that is away. Null for what the list has nowhere. */
+type Found = string | null | undefined;
+
+/** An ask of the last minute may still alert after it moved, because the list has only now seen its thread. */
+const NEWS_MS = 60_000;
+
+/** A stored thread by its machine and its ID there. The key of a linked machine's thread begins with that machine. */
+function threadAt(key: string, link: string | null, thisDevice: string): [machine: string, id: string] {
+  const [, machine, id] = /^@([^/]+)\/(.+)$/s.exec(key) ?? [];
+  if (machine) return [machine, id];
+  const named = /^t3-thread:\/\/v2\/([^/]+)\//.exec(link ?? '')?.[1];
+  // `local` is this computer until T3 has written its ID.
+  return [named && named !== 'local' ? named : thisDevice, key];
+}
+
+/**
+ * Which group everything stands in. The list of workstreams decides. What it has nowhere stands in the context of its
+ * workspace, as the settings file files it, for as long as the list has that context.
+ *
+ * Each stored row keeps its group in `group_id`. A trigger files it as it is written, so no path that writes a row can
+ * forget to, and all rows are filed again once for each version of the list. That changes nothing else of a row: not its
+ * state, not its version and not its place in a list.
+ */
+export class Grouping {
+  private list: Filing | null = null;
+  private listed: ReadonlySet<string> = new Set();
+  /** What the stored rows were last filed by, besides the list. */
+  private filedFor: { workspaces: RuntimeConfig['workspaces']; machine: string } | null = null;
+
+  constructor(
+    private readonly store: Store,
+    private readonly config: Pick<RuntimeConfig, 'workspaces' | 't3EnvironmentId'>,
+    private readonly sources: GroupSources,
+    /** The context of a workspace, or null when the settings file has no such workspace. */
+    private readonly contextOf: (workspace: string) => string | null,
+    /** Which cards may alert, each by the group it is given with. */
+    private readonly alertsNow: () => (card: InboxCard) => boolean
+  ) {
+    for (const table of TABLES) this.fileWhenWritten(table);
+  }
+
+  /** The list, or null while it is not up. When it is another one, everything stored is filed by it first. */
+  current(): Filing | null {
+    const list = this.sources.list?.();
+    const { workspaces, t3EnvironmentId: machine } = this.config;
+    const same = this.filedFor?.workspaces === workspaces && this.filedFor.machine === machine && this.list?.version === list?.version;
+    if (!list || same) return this.list;
+    const before = [this.list, this.listed] as const;
+    this.list = list;
+    this.listed = new Set(list.groups.map(({ id }) => id));
+    try {
+      this.store.transaction(() => TABLES.forEach((table) => this.fileAgain(table)));
+      this.filedFor = { workspaces, machine };
+    } catch (err) {
+      // The rows stay where they stood until the next look.
+      [this.list, this.listed] = before;
+      console.warn('[groups] what is stored could not be filed again:', (err as Error).message);
+    }
+    return this.list;
+  }
+
+  /** For what is not stored, such as the threads a machine has at the moment. */
+  now(): GroupOf {
+    const list = this.current();
+    return (workspace, thread) => {
+      const filed = thread && list?.groupOf(thread.machine, thread.id);
+      return this.settle(filed ? filed.groupId : null, null, workspace);
+    };
+  }
+
+  /** Files what came in from the accounts again, because the person chose other groups for one. */
+  rerouted(): void {
+    this.filedFor = null;
+    this.current();
+  }
+
+  /** The group that a group is by now: itself, or the one that its work went to. */
+  private byNow(id: string): string | null {
+    const now = this.listed.has(id) ? id : this.list?.went[id];
+    return now && this.listed.has(now) ? now : null;
+  }
+
+  /** `stood` is the group the row has so far. It stays there while nobody can say another. */
+  private settle(found: Found, stood: string | null, workspace: string): string | null {
+    const context = this.contextOf(workspace);
+    if (!this.list) return stood ?? context;
+    const stays = found === undefined && stood ? this.byNow(stood) : null;
+    return found || stays || (context && this.listed.has(context) ? context : null);
+  }
+
+  private groupOf(table: Table, stood: string | null, workspace: string, says: Says): string | null {
+    const { list, config: { t3EnvironmentId } } = this;
+    const settle = (found: Found) => this.settle(found, stood, workspace);
+    if (!list) return settle(undefined);
+    const ofThread = (key: string, link: string | null) => {
+      const filed = list.groupOf(...threadAt(key, link, t3EnvironmentId));
+      if (filed !== undefined || stood) return settle(filed && filed.groupId);
+      return this.settle(undefined, this.besides(key), workspace);
+    };
+    switch (table) {
+      case 'tracker_items':
+        return settle(list.groupOfPlace({ kind: 'task', tracker: says[0] as 'linear' | 'plane', key: says[1]! }));
+      case 't3_projects':
+        return settle(list.groupOfPlace({ kind: 't3_project', environmentId: t3EnvironmentId, projectId: says[0]! }));
+      case 'workstreams':
+        return ofThread(says[0]!, says[1]);
+      case 'comms_items': {
+        const [id, thread, link] = says;
+        return thread ? ofThread(thread, link) : this.ofAccount(list, id!, settle);
+      }
+      case 'cards': {
+        const [fingerprint, thread, link, kind, metadata] = says;
+        if (thread) return ofThread(thread, link);
+        if (kind !== 'tracker_triage') return this.ofAccount(list, fingerprint!, settle);
+        // One that counts tasks of several groups stands in none. The app shows it under each of those.
+        const groups = this.ofTasks(metadata!);
+        return groups.length > 1 ? null : settle(groups[0]);
+      }
+    }
+  }
+
+  /** The group that another row of the same thread stands in, for a new row while nobody can say. */
+  private besides(thread: string): string | null {
+    const row = this.store.db
+      .prepare(
+        `SELECT group_id FROM cards WHERE thread_id = $thread AND group_id IS NOT NULL
+         UNION ALL SELECT group_id FROM workstreams WHERE id = $thread AND group_id IS NOT NULL LIMIT 1`
+      )
+      .get({ thread }) as { group_id: string } | undefined;
+    return row?.group_id ?? null;
+  }
+
+  /** The groups of the tasks a card counts, as far as the tasks are still stored. */
+  private ofTasks(metadata: string): (string | null)[] {
+    const rows = this.store.db
+      .prepare(`SELECT DISTINCT group_id FROM tracker_items WHERE id IN (SELECT value FROM json_each(?, '$.trackerItemIds'))`)
+      .all(metadata) as { group_id: string | null }[];
+    return rows.map((row) => row.group_id);
+  }
+
+  /**
+   * What came in from an account stands where the person sends it: of several groups they chose, in the one it belongs
+   * to, or else in the first. A pull request belongs to the group of its repository.
+   */
+  private ofAccount(list: Filing, name: string, settle: (found: Found) => string | null): string | null {
+    const [, connector, item] = /^linked:([^:]+):(.*)$/s.exec(name) ?? [];
+    if (!connector) return settle(null);
+    const route = this.sources.routeOf?.(connector);
+    if (!route) return settle(undefined);
+    const repository = connector === 'github' ? /^[^/]+\/[^/]+(?=\/)/.exec(item)?.[0].toLowerCase() : undefined;
+    const group = settle(repository ? list.groupOfPlace({ kind: 'repository', key: `github.com/${repository}` }) : null);
+    const chosen = route.mode === 'selected' ? route.workspaceIds.flatMap((id) => this.byNow(this.contextOf(id) ?? id) ?? []) : [];
+    return chosen.length === 0 || (group && chosen.includes(group)) ? group : chosen[0];
+  }
+
+  private fileWhenWritten(table: Table): void {
+    const { db } = this.store;
+    const name = `group_of_${table}`;
+    db.function(name, { varargs: true }, (stood, workspace, ...says) =>
+      this.groupOf(table, stood as string | null, String(workspace), says as Says));
+    const columns = ['workspace', ...FILED[table]];
+    const of = (row: string) => columns.map((column) => `${row}.${column}`).join(', ');
+    const file = `BEGIN UPDATE ${table} SET group_id = ${name}(NEW.group_id, ${of('NEW')}) WHERE id = NEW.id; END;`;
+    db.exec(`
+      CREATE TEMP TRIGGER ${table}_filed AFTER INSERT ON main.${table} ${file}
+      CREATE TEMP TRIGGER ${table}_filed_anew AFTER UPDATE OF ${columns.join(', ')} ON main.${table}
+        WHEN (${of('OLD')}) IS NOT (${of('NEW')}) ${file}
+    `);
+  }
+
+  private fileAgain(table: Table): void {
+    const { db } = this.store;
+    const says = FILED[table].map((column, index) => `${column} AS says_${index}`).join(', ');
+    const rows = db.prepare(`SELECT id, group_id, workspace, ${says} FROM ${table}`).all() as Record<string, string | null>[];
+    const write = db.prepare(`UPDATE ${table} SET group_id = ? WHERE id = ?`);
+    const mayAlert = this.alertsNow();
+    for (const { id, group_id: stood, workspace, ...rest } of rows) {
+      const group = this.groupOf(table, stood, workspace!, Object.values(rest));
+      if (group === stood) continue;
+      if (table === 'cards') this.keepQuiet(id!, stood ?? this.contextOf(workspace!), mayAlert);
+      write.run(group, id);
+    }
+  }
+
+  /** A card that could not alert where it stood does not begin to in another group: what it asks is no news. */
+  private keepQuiet(id: string, stood: string | null, mayAlert: (card: InboxCard) => boolean): void {
+    const card = this.store.getCardById(id)!;
+    const waits = card.status === 'open' || card.status === 'snoozed';
+    if (!waits || Date.now() - Date.parse(card.askCreatedAt) < NEWS_MS) return;
+    if (!mayAlert({ ...card, groupId: stood })) this.store.markPushSent(pushKey(card), id);
+  }
+}
