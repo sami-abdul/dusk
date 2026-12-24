@@ -21,7 +21,7 @@ export function describeTarget(target: EventTarget | null): { typing: boolean; o
   if (!el || typeof el.closest !== 'function') return { typing: false, onControl: false };
   return {
     typing: Boolean(el.closest('input, textarea, select, [contenteditable="true"]')),
-    onControl: Boolean(el.closest('button, a[href], summary, [role="button"], [role="switch"], [role="radio"], [role="menuitem"]')),
+    onControl: Boolean(el.closest('button, a[href], summary, [role="button"], [role="switch"], [role="radio"], [role^="menu"]')),
   };
 }
 

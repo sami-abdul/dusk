@@ -90,10 +90,11 @@ export function CardGlassToaster({ onJumpToCard, openCardId, frontRef, offset = 
                   <GlassToastDescription />
                 )}
               </div>
+              {/* `relative` puts these over the name's larger area for a finger where they stand under it. */}
               {item.cancel && (
-                <GlassToastClose action={item.cancel.onCancel} className="pointer-coarse:h-11">{item.cancel.label}</GlassToastClose>
+                <GlassToastClose action={item.cancel.onCancel} className="relative pointer-coarse:h-11">{item.cancel.label}</GlassToastClose>
               )}
-              <GlassToastAction className="pointer-coarse:h-11" aria-keyshortcuts={withKey ? 'Z' : undefined} onClick={goBack}>
+              <GlassToastAction className="relative pointer-coarse:h-11" aria-keyshortcuts={withKey ? 'Z' : undefined} onClick={goBack}>
                 {item.action?.label}
                 {withKey && (
                   <KeyCap aria-hidden className="ml-2 -mr-1 bg-current/10 text-current pointer-coarse:hidden">
@@ -101,6 +102,17 @@ export function CardGlassToaster({ onJumpToCard, openCardId, frontRef, offset = 
                   </KeyCap>
                 )}
               </GlassToastAction>
+              {card?.offer && (
+                <GlassToastAction
+                  data-toast-offer=""
+                  className="relative h-auto! min-h-8 basis-full px-3! py-1.5 leading-[18px] whitespace-normal! pointer-coarse:min-h-11"
+                  onAction={card.offer.onPress}
+                  dismiss={false}
+                  onClick={goBack}
+                >
+                  {card.offer.label}
+                </GlassToastAction>
+              )}
             </div>
           </GlassToast>
         );

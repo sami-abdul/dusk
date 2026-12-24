@@ -19,6 +19,8 @@
 - [ ] 4.2 Kept by all that was asked, gone with its card, with the agreement and with a fresh start
 - [ ] 4.3 The buttons and the alert wait a few seconds for it, and the rules serve after that
 - [ ] 4.4 A reading takes nothing out of the list by itself that acts, has a time or goes outside
+- [ ] 4.5 An answer that was read goes out only while the message still says what was read, and not when another reading came while it was on its way
+- [ ] 4.6 No reading is kept before the page shows its answers, and a text that the person changed is not lost when it could not go out
 
 ## 5. How good it is
 

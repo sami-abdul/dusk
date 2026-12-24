@@ -249,13 +249,16 @@ export function legacyHashDecisionItem(
 // ---- Answers that the picked plan read in the message ----
 
 
+/** The question of an item as the agent knows it: in its own words, never in the sentence that a plan made of them. */
+export const askedWords = ({ ask, reading }: { ask: string; reading?: AskItem }): string => reading?.quote ?? ask;
+
 /** The press that `offered` names. Null when this item has none of that name. */
 export function offeredPress(
   reading: AskItem | undefined,
   offered: DecisionSelection['offered']
-): Pick<OfferedAnswer, 'says' | 'confirm'> | null {
+): Pick<OfferedAnswer, 'says' | 'effect' | 'confirm'> | null {
   if (!reading || offered === undefined) return null;
-  if (offered === 'missing') return reading.missing && { says: reading.missing.says, confirm: false };
+  if (offered === 'missing') return reading.missing && { says: reading.missing.says, effect: 'none', confirm: false };
   return (offered === 'default' ? reading.default : reading.answers[offered]) ?? null;
 }
 

@@ -15,7 +15,7 @@ import { alertRefusalSchema, alertSettingsSchema, tidyingFaultSchema } from './c
 import { workstreamsUpdatedEventSchema } from './contracts/workstreams.schema.js';
 import type { StateChanges } from './state-changes.js';
 import {
-  HOST_CAPABILITY_NAMES, REPLY_MAX_CHARS,
+  HOST_CAPABILITY_NAMES, LONGEST_BROUGHT, REPLY_MAX_CHARS,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState,
   type AutomationTaskConfig, type CommsItem, type CommsMessage, type DashboardSnapshot, type HealthCheck,
   type HealthResponse, type HostCapabilities, type InboxCard, type LiveEventMap, type LiveEventName,
@@ -214,6 +214,7 @@ export const t3CoverageSchema = z.object({
   threadsOmitted: count,
   messageWindowsTruncated: count,
   asksOmitted: count,
+  threadsUnread: count.optional(),
 }) satisfies z.ZodType<T3Coverage>;
 
 // ---- Messages ----
@@ -329,6 +330,7 @@ export const preferenceRuleSchema = z.object({
   ruleType: z.enum(['boost', 'demote', 'suppress']),
   matchField: z.enum(['thread_id', 'source', 'sender', 'keyword', 'kind']),
   matchValue: z.string(),
+  matchName: nullableText.optional(),
   priorityOverride: priority.nullable(),
   reason: z.string(),
   active: z.boolean(),
@@ -579,7 +581,7 @@ export const cardDecideRequestSchema = z.object({
         choice: z.enum(['default', 'approve', 'override', 'hold', 'defer', 'done', 'offered'])
           .transform((choice) => choice === 'defer' ? 'hold' as const : choice),
         awaitOperator: z.boolean().optional(),
-        overrideText: z.string().max(4000).optional(),
+        overrideText: z.string().max(LONGEST_BROUGHT + 2_000).optional(),
         offered: z.union([z.number().int().min(0).max(20), z.enum(['default', 'missing'])]).optional(),
         reading: z.string().max(64).optional(),
         confirmed: z.boolean().optional(),
@@ -634,13 +636,6 @@ export const cardStatusRequestSchema = cardExpectations.extend({
   expectedSnoozedUntil: z.string().max(128).nullable().optional(),
   snoozedUntil: z.string().datetime().nullable().optional(),
   note: z.string().max(1000).nullable().optional(),
-  rememberRule: z
-    .object({
-      matchField: z.enum(['thread_id', 'source', 'sender', 'keyword', 'kind']),
-      matchValue: z.string().min(1).max(200),
-      reason: z.string().min(1).max(300),
-    })
-    .optional(),
 });
 
 /** `POST /api/cards/batch-status`. */

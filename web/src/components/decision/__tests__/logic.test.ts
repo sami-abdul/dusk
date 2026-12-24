@@ -387,6 +387,9 @@ describe('reply preview', () => {
     );
     const [one] = buildRowModels(card([item('Shall rule 9 change?', { reading: { ...reading, number: 2, oneOfSeveral: true } })]));
     expect(previewReply([one], answered.slice(0, 1))).toBe('2. amend rule 9');
+    // The server takes no plain approval of such an item, so the page offers none.
+    const [read] = buildRowModels(card([item('Merge it?', { defaultAction: 'I merge it.', hasDefault: true, reversible: true, reading })]));
+    expect([read.accept, read.proposal, choicesFor(read)]).toEqual([null, 'will', ['override', 'hold']]);
     expect([willResolve(rows, answered), remainingAfter(rows, answered)]).toEqual([false, 1]);
   });
 

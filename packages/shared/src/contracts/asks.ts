@@ -17,17 +17,23 @@ import type { Priority } from '../types.js';
 export const ANSWER_EFFECTS = ['none', 'here', 'outside', 'final', 'unsure'] as const;
 export type AnswerEffect = (typeof ANSWER_EFFECTS)[number];
 
+/** What goes to the agent for an answer that needs no words of its own. */
+export const PLAIN_ANSWERS = { yes: 'Yes.', no: 'No.', yesToAll: 'Yes to all.', noToAll: 'No to all.', done: 'Done.' } as const;
+
 /** An answer of one press. */
 export interface OfferedAnswer {
-  /** On the button: the agent's own words for this answer, or "Yes", "No", "Yes to all", "No to all", "Done" or "I sent it". */
+  /**
+   * On the button: the agent's own words for this answer, up to 40 characters and cut at the end of a word, or "Yes",
+   * "No", "Yes to all", "No to all", "Done" or "I sent it".
+   */
   label: string;
   /** What the agent gets, word for word. It stands beside the button when the label does not say all of it. */
   says: string;
   effect: AnswerEffect;
   /**
-   * The press asks once more, because the plan or the rules say that this goes outside or cannot be taken back. It shows
-   * the agent's own words (`quote`) and what goes out (`says`), never the plan's sentence, which a text in the message can
-   * bend. The server refuses it without `confirmed`.
+   * The press asks once more, because the plan or the rules say that this goes outside or cannot be taken back. Code
+   * sets it, never the plan. That press shows the agent's own words (`quote`) and what goes out (`says`), never the
+   * plan's sentence, which a text in the message can bend. The server refuses the answer without `confirmed`.
    */
   confirm: boolean;
   /** It says that the person sent the message in `brings`. Only with this one can the text be changed first. */
@@ -45,6 +51,9 @@ export interface OfferedDefault extends Omit<OfferedAnswer, 'label' | 'sent'> {
 /** What an item can point at, and what a card calls it: "The agent did not give the text.", "Ask for the text". */
 export const BROUGHT_NAMES = { message: 'text', question: 'question', text: 'text', link: 'link', file: 'file' } as const;
 export type BroughtKind = keyof typeof BROUGHT_NAMES;
+
+/** The longest text that a card brings. The one who sends it may add a little. */
+export const LONGEST_BROUGHT = 8_000;
 
 /** Something that an item points at, cut out of the thread by code, so each word, number and address is the real one. */
 export interface Brought {
@@ -90,14 +99,14 @@ export interface AskItem {
   oneOfSeveral: boolean;
   /** What it is about, in one or two sentences that stand alone, or ''. */
   about: string;
-  /** The words of the message it was read from. */
+  /** The words of the message it was read from. No two items of a card have the same `itemPrefix`. */
   quote: string;
   /** It wants words or a value, which no button can give. */
   open: boolean;
   /** Up to four, in the order of the message. */
   answers: OfferedAnswer[];
   default: OfferedDefault | null;
-  /** Up to three, each of up to 8,000 characters. At most one is a `message`: texts for two people are two items. */
+  /** Up to three, each no longer than `LONGEST_BROUGHT`. At most one is a `message`: texts for two people are two items. */
   brings: Brought[];
   missing: MissingThing | null;
   priority: Priority;

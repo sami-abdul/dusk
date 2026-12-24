@@ -73,6 +73,18 @@ describe('an answer that was read in the message', () => {
     const on = card([item(read({ answers: [answer('Yes', { says: 'Yes.', effect: 'outside', confirm: true })] }))]);
     expect(say(on, { offered: 0 })).toMatchObject({ ok: false, status: 400 });
     expect(say(on, { offered: 0, confirmed: true })).toMatchObject({ ok: true, message: 'Yes.' });
+    // Also when the reading does not say so itself: by what it sets off, and by what the rules know of the item.
+    for (const effect of ['outside', 'final', 'unsure'] as const) {
+      expect(say(card([item(read({ answers: [answer('Yes', { effect })] }))]), { offered: 0 })).toMatchObject({ ok: false, status: 400 });
+    }
+    // The plan's own sentence may hide it, and so may what it says of "Yes".
+    const quote = 'Shall I send the email to the customer?';
+    const mail = { ...item(read({ quote, answers: [answer('Yes', { says: 'Yes.', effect: 'none' }), answer('No', { says: 'No.', effect: 'none' })] })), ask: 'Go on?' };
+    expect(say(card([mail]), { offered: 0 })).toMatchObject({ ok: false, status: 400 });
+    expect(say(card([mail]), { offered: 1 })).toMatchObject({ ok: true, message: 'No.' });
+    const deletes = { does: 'I delete the backups.', says: 'Go with your default: I delete the backups.', waits: false, effect: 'here' as const, confirm: false };
+    expect(say(card([item(read({ default: deletes }))]), { offered: 'default' })).toMatchObject({ ok: false, status: 400 });
+    expect(say(card([item(read({ default: { ...deletes, waits: true } }))]), { offered: 'default' })).toMatchObject({ ok: true });
   });
 
   it('can be the default, also one that only waits', () => {
