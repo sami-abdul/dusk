@@ -16,6 +16,8 @@ export interface AtOnceAsk<T> {
   validator: z.ZodType<T, z.ZodTypeDef, unknown>;
   /** The person waits for it. It goes before the others, and has room of its own. */
   first?: boolean;
+  /** Easy enough for the picked model at its level `low`, which answers sooner. */
+  quick?: boolean;
   signal?: AbortSignal;
   /** Asked right before the send. False once nobody needs the answer any more. */
   stillWanted?: () => boolean;
@@ -103,11 +105,11 @@ export class PlanAtOnce {
     }
   }
 
-  private async put<T>({ workspace, groupId, prompt, schema, validator, signal, stillWanted }: AtOnceAsk<T>, kind: Kind): Promise<AtOnceAnswer<T>> {
+  private async put<T>({ workspace, groupId, prompt, schema, validator, quick, signal, stillWanted }: AtOnceAsk<T>, kind: Kind): Promise<AtOnceAnswer<T>> {
     const unwanted = () => signal?.aborted === true || stillWanted?.() === false;
     if (unwanted()) return NOT_WANTED;
     if (this.isEnough(kind)) return ENOUGH;
-    const chosen = await this.deps.automation.planAtOnce({ workspace, groupId }, signal);
+    const chosen = await this.deps.automation.planAtOnce({ workspace, groupId }, signal, quick);
     if ('none' in chosen) return chosen;
     if (unwanted()) return NOT_WANTED;
     const allow = () => chosen.allow() ?? (unwanted() ? NOT_WANTED.why : null);

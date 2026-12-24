@@ -719,7 +719,7 @@ export async function createApp(opts?: {
     read: async (question, signal, about) => {
       if (opts?.readAnswer) return opts.readAnswer(question, signal);
       const answer = await planAtOnce?.ask({
-        ...about, prompt: answerPrompt(question), schema: answerSchema, validator: answerValidator(question), first: true, signal,
+        ...about, prompt: answerPrompt(question), schema: answerSchema, validator: answerValidator(question), first: true, quick: true, signal,
       });
       return answer && 'data' in answer ? answer.data : null;
     },
@@ -1630,12 +1630,27 @@ export async function createApp(opts?: {
   /** Whether a plan read that the person's own words settled the last of this card. They can go on all the same. */
   const isClosedByWords = (card: InboxCard) => card.status === 'done' && closedByWords(card) !== undefined;
   const takesAnswer = (card: InboxCard) => card.status === 'open' || isClosedByWords(card);
-  /** How long after a press its answer still goes out on a card that the person's words have closed. */
-  const PRESS_IS_NEW_MS = 60_000;
   const closedMeanwhile = (card: InboxCard) => ({
     error: `This card closed with what you wrote: “${closedByWords(card)!.words.slice(0, 80)}”. Look at it again before you send this.`,
     dispatchFailedBeforeDelivery: true,
   });
+  /** When the person pressed, by this computer's clock. Read as soon as a request is there, since what follows takes its time. */
+  const pressedAt = ({ waitedMs = 0 }: { waitedMs?: number }) => Date.now() - waitedMs;
+  /** How long an answer goes out whatever the person wrote meanwhile, because its page may not have shown that yet. */
+  const PRESS_IS_NEW_MS = 60_000;
+  /** What a slow line can add to the age of an answer. Two answers of one page keep their order by themselves. */
+  const SLOW_LINE_MS = 10_000;
+  /**
+   * Why an answer that waited for a connection does not go out any more, or null. The person wrote to the agent about the same
+   * ask since, so the older words must not get there last.
+   */
+  function overtaken(card: InboxCard, { waitedMs = 0 }: { waitedMs?: number }, pressMs: number, { presses }: { presses: boolean }) {
+    const words = waitedMs > PRESS_IS_NEW_MS ? answers.writtenSince(card, pressMs + SLOW_LINE_MS, presses) : null;
+    return words === null ? null : {
+      error: `You wrote ${words ? `“${words.slice(0, 80)}”` : 'to this agent'} meanwhile. Look at it again before you send this.`,
+      dispatchFailedBeforeDelivery: true,
+    };
+  }
 
   /** Whether a card still shows an ask, as it was before its answer went out. The link may close it for that very answer. */
   function stillShows(fresh: InboxCard | null, asked: InboxCard): fresh is InboxCard {
@@ -1771,11 +1786,11 @@ export async function createApp(opts?: {
   }
 
   /**
-   * Has a plan read the words of a reply that goes out now, or null while the word rules alone decide. `closes` is what they
-   * say, and `note` is what the card closes with then.
+   * Has a plan read the words of a reply that goes out now, where one can. `closes` is what the word rules say, and `note` is
+   * what the card closes with then. Null for a draft that went out, since that is a button.
    */
-  const readWords = (card: InboxCard, { message, confirmSent }: CardReply, closes: boolean, note: string) => (confirmSent ? null
-    : answers.begin(card, message, {
+  const readWords = (card: InboxCard, { message, confirmSent }: CardReply, pressMs: number, closes: boolean, note: string) => (confirmSent ? null
+    : answers.begin(card, message, new Date(pressMs).toISOString(), {
       closes,
       close: (messageId, at) => {
         store.replyLeavesOpen(card.threadId!, messageId, null);
@@ -2478,6 +2493,7 @@ export async function createApp(opts?: {
     const { id } = req.params as { id: string };
     const sentByPage = cardReplyRequestSchema.parse(req.body);
     const body = withKnownLane(sentByPage);
+    const pressMs = pressedAt(body);
 
     if (inFlightCardMutations.has(id)) {
       return reply.code(409).send({ error: 'Another reply or decision is already in flight for this card', repeat: true });
@@ -2514,7 +2530,7 @@ export async function createApp(opts?: {
         // A reply that T3 has closes its card, whichever try brought it there, for what it answered alone.
         const closes = card?.status === 'open' && !itemsChanged && !isRead && !leavesOpen(card, body);
         if (card?.status === 'open' && sent && !itemsChanged && !isRead && (card.askMessageId ?? null) === sent.askMessageId) {
-          words = readWords(card, body, closes, body.message);
+          words = readWords(card, body, pressMs, closes, body.message);
         }
         const answer = alreadySent(attempt, sent, body.message, { closes: closes && !words?.keepsOpen, itemsChanged });
         if (sent) words?.sent(name, sent.sentAt);
@@ -2559,6 +2575,13 @@ export async function createApp(opts?: {
       if (rejectStaleReply(card)) return reply;
       if (!card) return reply.code(404).send({ error: 'Card not found' });
       if (!takesAnswer(card)) return reply.code(409).send({ error: 'This card is no longer open' });
+      // That a message went out stays true, whatever the person wrote since.
+      const isOvertaken = (now: InboxCard) => {
+        const refusal = body.confirmSent ? null : overtaken(now, body, pressMs, { presses: true });
+        if (refusal) reply.code(409).send(refusal);
+        return refusal !== null;
+      };
+      if (isOvertaken(card)) return reply;
       const isMore = isClosedByWords(card);
       if (
         body.expectedAskMessageId !== undefined &&
@@ -2623,7 +2646,7 @@ export async function createApp(opts?: {
       finalMessage = sentWords();
       if (source) {
         const closes = !isMore && !leavesOpen(card, body);
-        if (!environments.keepsBack(source, isMore)) words = readWords(card, body, closes, unquotedMessage);
+        if (!environments.keepsBack(source, isMore)) words = readWords(card, body, pressMs, closes, unquotedMessage);
         const keptOpen = !isMore && (!closes || Boolean(words?.keepsOpen));
         const answer = body.confirmSent ? { words: finalMessage, bare: finalMessage === unquotedMessage } : linkedAnswer(card, finalMessage);
         finalMessage = answer.words;
@@ -2779,7 +2802,7 @@ export async function createApp(opts?: {
       const isNativeRuntimeReq = Boolean(card.metadata?.t3RuntimeRequest);
       const closes = !isMore && !leavesOpen(card, body);
       // The plan reads the words while T3 is looked at once more and gets them.
-      words = readWords(card, body, closes, unquotedMessage);
+      words = readWords(card, body, pressMs, closes, unquotedMessage);
       const keptOpen = !isMore && (!closes || Boolean(words?.keepsOpen));
       let messageId = retry?.messageId ?? null;
       let dispatchId: string | null = null;
@@ -2819,6 +2842,7 @@ export async function createApp(opts?: {
         if (latest?.threadId !== card.threadId || !cardAskStillMatches(latest, expectedAskMsgId, expectedItemHashes)) {
           return reply.code(409).send({ error: 'The ask changed or closed. Refresh before replying.' });
         }
+        if (!messageId && isOvertaken(latest!)) return reply;
         if (!(prior ? reserveRequest(requestKey, { retryUncertain: true }) : reserveCardRequest(
           requestKey, body.confirmNotDelivered, retry, hadPriorUncertainReceipt ? confirmReceiptKeys : undefined
         ))) {
@@ -3025,6 +3049,7 @@ export async function createApp(opts?: {
     const { id } = req.params as { id: string };
     const sentByPage = cardDecideRequestSchema.parse(req.body);
     const body = withKnownLane(sentByPage);
+    const pressMs = pressedAt(body);
 
     const rejectNativeDecision = (current: InboxCard) => reply.code(409).send({
       error: 'Native T3 requests cannot be answered through /decide. Use the prompt controls above or open the thread in T3.',
@@ -3062,10 +3087,11 @@ export async function createApp(opts?: {
       }
       const decideRequestKey = clientRequestKey(body.clientRequestId, 'decide', id);
       const expectedItemHashes = card.items.map((it) => hashDecisionItem(it));
-      // An older press does not go out after the words that closed the card: the agent may have gone on with them.
-      if (!arrived && isClosedByWords(card) && (body.waitedMs ?? 0) > PRESS_IS_NEW_MS) return reply.code(409).send(closedMeanwhile(card));
-      const pressedAt = body.waitedMs === undefined ? null : Date.now() - body.waitedMs;
-      const composed = validateAndComposeDecisions(card, body, uploadsDir, pressedAt);
+      const late = arrived ? null : overtaken(card, body, pressMs, { presses: false });
+      if (late) return reply.code(409).send(late);
+      // A page from before this says nothing of its age, and its press wins over nothing.
+      const known = body.waitedMs === undefined ? null : pressMs;
+      const composed = validateAndComposeDecisions(card, body, uploadsDir, known);
       if (!composed.ok) {
         return arrived ? finished() : reply.code(composed.status).send({ error: composed.error });
       }
@@ -3076,7 +3102,7 @@ export async function createApp(opts?: {
       const progressFor = (latest: InboxCard) => {
         const current = extractDecisionProgress(latest);
         for (const { index } of body.decisions) {
-          if (current.revisions[index] !== validated.revisions[index] && !isPressedAfter(current.items[index], pressedAt)) {
+          if (current.revisions[index] !== validated.revisions[index] && !isPressedAfter(current.items[index], known)) {
             return staleDecisionError(latest.items[index].itemNumber ?? index + 1, current.items[index]);
           }
         }
@@ -3133,6 +3159,8 @@ export async function createApp(opts?: {
         ) {
           return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
         }
+        const lateNow = retry?.messageId ? null : overtaken(beforeDispatch!, body, pressMs, { presses: false });
+        if (lateNow) return reply.code(409).send(lateNow);
         const progress = progressFor(beforeDispatch);
         if (!progress.ok) return reply.code(progress.status).send({ error: progress.error });
         composed.allResolved = progress.allResolved;
@@ -3207,6 +3235,7 @@ export async function createApp(opts?: {
       }
 
       if (!retry?.messageId) recordOutcome(decideRequestKey, 'confirmed');
+      if (messageId) answers.notePress(card, messageId, composed.message, new Date(pressMs).toISOString());
       // Guard post-dispatch state update: only record progress or close if the same ask is still active
       // and the card is not a live native T3 runtime request.
       const freshCard = store.getCardById(card.id);
