@@ -98,7 +98,7 @@ const launches = (t3: StandIn) => t3.state.calls.filter((tag) => tag === LAUNCH)
 const firstWords = (t3: StandIn, at = 0): string => t3.state.started[at].initialMessage.text;
 const said = (t3: StandIn) => t3.state.sent.map((one) => one.text);
 /** What the ID of each message to an agent says of the ask that it answers. */
-const namedIn = (t3: StandIn) => t3.state.sent.map((one) => askOfReply(one.messageId, asked()));
+const namedIn = (t3: StandIn) => t3.state.sent.map((one) => askOfReply(String(one.messageId), asked()));
 /** What T3 calls the message of every ask that Dusk knows. */
 const asked = () => (bench.store.db.prepare('SELECT ask_message_id AS id FROM cards WHERE ask_message_id IS NOT NULL').all() as { id: string }[]).map(({ id }) => id);
 /** Waits until the card says that its agent stands like this. */
