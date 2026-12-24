@@ -109,11 +109,15 @@ Every change SHALL work by keyboard alone and by touch. The keyboard SHALL stay 
 - **THEN** the list is there without names to press or menus, and the step says that nothing changes here
 
 ### Requirement: Setup Says Why No Plan Sorted The Work
-Without a plan the step SHALL say "Without a plan, Dusk can only sort by T3 project. You can add one later in Settings." and SHALL have a button that goes back to the plan's step. When a plan is picked and the person has not agreed that it sorts their work, the step SHALL say that and have the same button. When tidying is off, or the plan is out of room or did not answer, the step SHALL say so, with what helps.
+Without a plan the step SHALL say "Without a plan, Dusk can only sort by T3 project. You can add one later in Settings." and SHALL have a button that goes back to the plan's step. It SHALL say so as soon as a list sorted without a plan is there, also when Dusk does not name the reason yet. When a plan is picked and it is gone from T3 or cannot run here, or the person has not agreed that it sorts their work, the step SHALL say that and have the same button. When tidying is off, or the plan is out of room or did not answer, the step SHALL say so, with what helps.
 
 #### Scenario: No plan
 - **WHEN** the person went on without a plan and comes to the step
 - **THEN** the step shows the list by T3 project, says so in that sentence, and its button opens the plan's step
+
+#### Scenario: The plan is gone
+- **WHEN** the person agreed to "Studio Max", and T3 no longer has it as the work is sorted
+- **THEN** the step says that the plan is no longer in T3 and to pick another one, not that there is none, and its button opens the plan's step
 
 #### Scenario: A plan from an earlier build
 - **WHEN** the person agreed to "Studio Max" in a build that did not say what sorting sends

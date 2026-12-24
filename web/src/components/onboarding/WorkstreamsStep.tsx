@@ -18,7 +18,7 @@ import { FOUND_NAME } from '../workstreams/WorkRow';
 import { WORK_STEP } from './flow-state';
 import { StepLayout } from './StepLayout';
 import { useFootHeight } from './useFootHeight';
-import { arrangeWork, awayText, countsText, missingText, noteText, reasonText, threadsText, toolTexts, wordsFor, type WorkView } from './work-step';
+import { arrangeWork, awayText, countsText, missingText, noteText, reasonText, threadsText, toolTexts, whyNoPlan, wordsFor, type WorkView } from './work-step';
 
 /** A workstream or a group on this screen, by its kind and its ID. */
 type Key = `${OpenMenu['kind']}:${string}`;
@@ -42,7 +42,7 @@ const LEAVE_AFTER_MS = 4_000;
 export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onContinue, onBack }: {
   /** False in a replay of setup, which shows the list and changes nothing. */
   live: boolean;
-  /** The plan that the person agreed to, by its name on screen. */
+  /** The plan that the person agreed to in setup, by its name on screen. Null without one. */
   planName: string | null;
   touch: boolean;
   /** Filled while the step is open. It saves what is typed and says whether the step can be left. */
@@ -127,8 +127,8 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   const sorting = state === 'asking' ? answer?.finding.plan ?? 'Your plan' : null;
   const sorted = view === 'list' && state === 'done' && answer?.finding.by === 'plan' ? answer.finding.plan : null;
   const { title, copy } = wordsFor(view, live, sorting);
-  const reason = answer ? reasonText(answer.finding, planName) : null;
-  const toPlan = answer?.finding.reason === 'no_plan' || answer?.finding.reason === 'not_agreed';
+  const why = answer ? whyNoPlan(answer.finding, live && !planName) : null;
+  const reason = answer ? reasonText(why, answer.finding, planName) : null;
   const notes = answer ? [
     ...(work.failed ? ['The newest list could not be read, so this one may be old.'] : []),
     ...(state === 'failed' && view === 'list' ? [answer.finding.note ?? 'The last look did not work, so this list may be old.'] : []),
@@ -343,11 +343,11 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
       extra={
         <>
           {reason && (
-            <div className="onb-work-why" data-work-why={answer?.finding.reason}>
+            <div className="onb-work-why" data-work-why={why}>
               <p>{reason}</p>
-              {toPlan && (
+              {(why === 'no_plan' || why === 'not_agreed') && (
                 <button type="button" className="onb-btn" data-size="xs" data-onb-pick-plan onClick={onPickPlan}>
-                  {answer?.finding.reason === 'no_plan' ? 'Pick a plan' : 'Go to the plan'}
+                  {why === 'no_plan' ? 'Pick a plan' : 'Go to the plan'}
                 </button>
               )}
             </div>

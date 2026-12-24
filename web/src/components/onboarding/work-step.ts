@@ -65,12 +65,21 @@ export function wordsFor(view: WorkView, live: boolean, sorting: string | null):
   }
 }
 
-/** Why no plan sorted the list. Null when one did, or while nobody can tell. `planName` is the plan the person agreed to. */
-export function reasonText({ reason, note, plan }: WorkstreamsAnswer['finding'], planName: string | null): string | null {
-  switch (reason) {
+/**
+ * Why no plan sorted the list. Null when one did, or while nobody can tell. Where the server does not say it,
+ * setup knows it of a person who goes on `without` a plan.
+ */
+export const whyNoPlan = ({ by, reason }: WorkstreamsAnswer['finding'], without: boolean): WorkstreamsAnswer['finding']['reason'] =>
+  reason ?? (by === 'rules' && without ? 'no_plan' : null);
+
+/** The same in words. `planName` is the plan the person agreed to in setup. */
+export function reasonText(why: WorkstreamsAnswer['finding']['reason'], { note, plan }: WorkstreamsAnswer['finding'], planName: string | null): string | null {
+  switch (why) {
     case null:
       return null;
     case 'no_plan':
+      // One was picked, and the note says what is wrong with it.
+      if (planName && note) return `${note} For now the list goes by T3 project.`;
       return `Without a plan, ${BRAND.name} can only sort by T3 project. You can add one later in Settings.`;
     case 'not_agreed':
       return `${plan ?? planName ?? 'Your plan'} sorts your work as soon as you agree to it. Until then the list goes by T3 project.`;

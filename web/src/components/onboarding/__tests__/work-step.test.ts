@@ -1,7 +1,7 @@
 import { BRAND } from '@dusk/shared';
 import { describe, expect, it } from 'vitest';
 import { group, row } from '@/lib/__tests__/work-builders';
-import { arrangeWork, awayText, countsText, missingText, noteText, reasonText, threadsText, toolTexts, wordsFor, type WorkView } from '../work-step';
+import { arrangeWork, awayText, countsText, missingText, noteText, reasonText, threadsText, toolTexts, whyNoPlan, wordsFor, type WorkView } from '../work-step';
 import { dismissed, foundWork } from './work-server';
 
 describe('the Workstreams step in words', () => {
@@ -41,9 +41,14 @@ describe('the Workstreams step in words', () => {
   });
 
   it('blames no plan while one sorted the list, or while nobody can tell yet', () => {
-    const finding = foundWork().finding;
-    expect(reasonText(finding, null)).toBeNull();
-    expect(reasonText({ ...finding, plan: null, reason: 'not_agreed' }, null)).toBe('Your plan sorts your work as soon as you agree to it. Until then the list goes by T3 project.');
+    const sorted = foundWork().finding;
+    const byRules = { ...sorted, by: 'rules' as const, plan: null };
+    const why = (finding: typeof sorted, without: boolean) => reasonText(whyNoPlan(finding, without), finding, without ? null : 'Studio Max');
+    expect([why(sorted, true), why(sorted, false), why({ ...byRules, by: null }, true), why(byRules, false)]).toEqual([null, null, null, null]);
+    // Dusk does not say why, and setup knows that nobody picked one.
+    expect(why(byRules, true)).toBe(`Without a plan, ${BRAND.name} can only sort by T3 project. You can add one later in Settings.`);
+    // It says why, and that counts.
+    expect(why({ ...byRules, reason: 'not_agreed' }, true)).toBe('Your plan sorts your work as soon as you agree to it. Until then the list goes by T3 project.');
   });
 
   it('tells nobody to press a button that a replay does not have', () => {

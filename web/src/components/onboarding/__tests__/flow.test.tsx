@@ -289,6 +289,17 @@ describe('the setup flow', () => {
     expect(step(later)).toBe(6);
   });
 
+  it('tells the step with the work whether a plan was agreed to, also while its name is not known', async () => {
+    route({ 'POST /api/onboarding/scan-preview': () => reply({ ok: false, error: 'down' }, 500) });
+    const at = savedStep('workstreams');
+    for (const [state, planName] of [[agreedState(at), 'Your plan'], [stateDto({ status: 'in_progress', currentStep: at }), null]] as const) {
+      const flow = await mountRun(state);
+      await settle();
+      expect(byType(flow.view(), WorkstreamsStep).planName).toBe(planName);
+      await flow.unmount();
+    }
+  });
+
   it('a card picked after going back keeps the dashes shut until its button is pressed', async () => {
     const flow = await mountRun(agreedState(6));
     await settle();

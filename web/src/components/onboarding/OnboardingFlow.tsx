@@ -569,8 +569,8 @@ export function OnboardingFlow({
   }, [go, skip, finish, leaveConnect, leaveSaved, leaveTidying]);
 
   const crumb = ONBOARDING_STEPS[flow.step - 1].crumb;
-  const agreed = agreedPlan(flow.prefs)?.providerInstanceId;
-  const planName = flow.scan.result?.maintenance.candidates.find((one) => one.providerInstanceId === agreed)?.displayName ?? null;
+  const agreed = agreedPlan(flow.prefs);
+  const planName = agreed && (flow.scan.result?.maintenance.candidates.find((one) => one.providerInstanceId === agreed.providerInstanceId)?.displayName ?? 'Your plan');
   // After the connect screen, a first run that went on without this device, or without its replies, says so on every screen.
   const here = firstRun && flow.step >= 3 ? thisDevice?.connection.state : undefined;
   const deviceNote = here === 'read_only' ? READ_ONLY_NOTE

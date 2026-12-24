@@ -231,6 +231,7 @@ describe('what the workstreams step shows', () => {
 
   it.each([
     ['no_plan', { plan: null }, `Without a plan, ${BRAND.name} can only sort by T3 project. You can add one later in Settings.`, 'Pick a plan'],
+    ['no_plan', { plan: null, note: 'The plan you picked is no longer in T3. Pick another one.' }, 'The plan you picked is no longer in T3. Pick another one. For now the list goes by T3 project.', 'Pick a plan'],
     ['not_agreed', { plan: null }, 'Studio Max sorts your work as soon as you agree to it. Until then the list goes by T3 project.', 'Go to the plan'],
     ['off', { note: 'Tidying is off, so no plan sorts.' }, 'Tidying is off, so no plan sorts.', null],
     ['no_room', { note: null }, 'No plan could sort your work this time, so the list goes by T3 project.', null],
@@ -244,6 +245,22 @@ describe('what the workstreams step shows', () => {
     expect(part(screen.markup(), /data-onb-pick-plan="true"[^>]*>(.*?)<\/button>/)).toBe(button);
     await click(byAttr(screen.view(), 'data-onb-pick-plan'));
     expect(onPickPlan).toHaveBeenCalledTimes(1);
+  });
+
+  it('leads back to the plan when nobody picked one, also while the server does not say so', async () => {
+    const byRules = foundWork({ finding: { by: 'rules', plan: null, reason: null } });
+    const without = await openStep(byRules, { planName: null });
+    expect(why(without)).toBe(`Without a plan, ${BRAND.name} can only sort by T3 project. You can add one later in Settings.`);
+    await click(byAttr(without.view(), 'data-onb-pick-plan'));
+    expect(onPickPlan).toHaveBeenCalledTimes(1);
+    await without.unmount();
+    // With one picked, or in a replay, which knows nothing of the plan in use, the step claims nothing.
+    for (const more of [{}, { live: false, planName: null }]) {
+      const other = await openStep(byRules, more);
+      expect(rows(other)).toHaveLength(2);
+      expect(hasAttr(other.view(), 'data-work-why')).toBe(false);
+      await other.unmount();
+    }
   });
 
   it('names what is not in the list, and keeps an old list when a new one cannot be read', async () => {
