@@ -3,6 +3,7 @@ import { BRAND } from '@dusk/shared/brand';
 import type { WhatsAppChat, WhatsAppSelection, WhatsAppStatusResponse } from '@dusk/shared/whatsapp';
 import { ApiError } from '@/lib/api';
 import { tellElsewhere } from '@/lib/away';
+import { registerUnsentWorkGuard } from '@/lib/chunk-recovery';
 import { restartServer, type RestartStep } from '@/lib/restart-api';
 import { whatsappApi, type WhatsAppApi } from '@/lib/whatsapp-api';
 import { keepOrder, NO_PICKS, samePicks } from './chat-picks';
@@ -36,6 +37,7 @@ export function keepStep(step: StepId | null): void {
 
 /** Picks not saved yet, for a panel that is left and drawn again, as with Back in setup. Never stored, as above. */
 export const leftPicks: { current: WhatsAppSelection | null } = { current: null };
+registerUnsentWorkGuard(() => leftPicks.current !== null);
 
 type Press = 'connect' | 'check' | 'save' | 'disconnect';
 
@@ -86,9 +88,6 @@ export function useWhatsApp({
 } = {}): WhatsAppControl {
   const [view, setView] = useState<WhatsAppView | null>(initial);
   const [draft, setDraft] = useState<WhatsAppSelection | null>(() => leftPicks.current);
-  useEffect(() => {
-    leftPicks.current = draft;
-  }, [draft]);
   const [busy, setBusy] = useState<Press | null>(null);
   const [problem, setProblem] = useState<{ text: string; ofPress: boolean } | null>(null);
   const [step, setStep] = useState<StepId>(() => storedStep() ?? STEP_IDS[0]);
@@ -287,11 +286,16 @@ export function useWhatsApp({
 
   const saved = view?.status.selection ?? NO_PICKS;
   const picks = draft ?? saved;
+  const unsaved = draft !== null && !samePicks(draft, saved);
+  // What is saved is not known before the first answer.
+  useEffect(() => {
+    leftPicks.current = unsaved || !view ? draft : null;
+  }, [draft, unsaved, view]);
   return {
     status: view?.status ?? null,
     chats: view?.chats ?? null,
     picks,
-    unsaved: draft !== null && !samePicks(draft, saved),
+    unsaved,
     pick: setDraft,
     busy,
     problem: problem?.text ?? null,
