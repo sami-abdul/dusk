@@ -43,9 +43,10 @@ function about(inbox: Inbox, id: string) {
   /** The day that the person gave each item, as its row says it. */
   const days = () => now().items.map(({ needed }) => (needed?.saidBy === 'person' ? needed.day : null));
   /** Gives an item its old day back, as the page asks for it. */
-  const undoMove = (index: number, over: object = {}) => {
+  const undoMove = async (index: number, over: object = {}) => {
     const { day, messageId } = now().items[index].needed ?? {};
-    return inbox.post(`${url}/undo-move`, { index, day, messageId, ...over });
+    const res = await inbox.app.inject({ method: 'POST', url: `${url}/undo-move`, payload: { index, day, messageId, ...over } });
+    return { status: res.statusCode, ...res.json() };
   };
   return { id, now, answered, reply, press, defersAndTypes, shown, undo, closedBy, days, undoMove };
 }

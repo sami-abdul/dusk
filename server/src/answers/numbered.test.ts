@@ -91,7 +91,8 @@ describe('Lines with the numbers of the items', () => {
     });
 
     it('are told from answers that begin alike', () => {
-      expect(['Move to next week', 'push to Monday', 'Please reschedule it for 4 January', 'shift that to tomorrow'].filter((text) => !movesAway(text))).toEqual([]);
+      expect(['Move to next week', 'push to Monday', 'Please reschedule it for 4 January', 'shift that to tomorrow',
+        '1. Move to Tuesday next week.\n2. yes', 'All fine.\n\n2) please move it to 31 Dec'].filter((text) => !movesAway(text))).toEqual([]);
       expect(['Push it.', 'Move the folder to the archive', 'push to production', 'yes, on Monday', 'Tuesday'].filter(movesAway)).toEqual([]);
       expect(read('2. Push it.\n4. Move the folder to the archive')).toEqual({ isWhole: true, 2: 'Push it.', 4: 'Move the folder to the archive' });
     });

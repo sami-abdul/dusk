@@ -4322,7 +4322,7 @@ export interface ThreadReadingRules {
   /** T3's data on the runs could not be read, so nothing here tells what people wrote. */
   metadataUnavailable?: boolean;
   /** Tells what the person's own words settle. Where it has read them, the rules on words pass over them. */
-  answers?: Pick<AnswerReader, 'isGone' | 'isMissed' | 'isPutOff' | 'look'>;
+  answers?: Pick<AnswerReader, 'from' | 'isGone' | 'isMissed' | 'isPutOff' | 'look'>;
   /** The context of the thread, which says whether a plan may read it. */
   workspace?: InboxCard['workspace'];
   /** What the person sent and T3 still holds back from the agent. `own` went out from a card of this inbox. */
@@ -4475,7 +4475,7 @@ export interface CollectFromT3Options {
   /** Brings what can be read when the reader runs out of time for a part. Without this such a pass brings nothing. */
   insists?: boolean;
   /** Reads the person's own words. It also hears which of them reached the agent, and which never did. */
-  answers?: Pick<AnswerReader, 'gone' | 'isGone' | 'isMissed' | 'isPutOff' | 'look' | 'reached'>;
+  answers?: Pick<AnswerReader, 'from' | 'gone' | 'isGone' | 'isMissed' | 'isPutOff' | 'look' | 'reached'>;
 }
 
 export interface DispatchedReplyRecord {
@@ -5713,16 +5713,18 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
    */
   const wordsFor = (ask: EvaluatedThreadAsk): PersonsWords[] => {
     const isBeforeOpening = (ms: number) => ask.openedAtMs !== undefined && !(ms > ask.openedAtMs);
+    // What a button of this version says is on the card, or comes there with the next try.
+    const isMissed = (sentAtMs: number, one: PersonsWords) => sentAtMs < answers!.from && answers!.isMissed(asShown(ask), one);
     const read = userTurns.filter((i) => {
       const ms = Date.parse(messages[i].created_at);
       if (!operatorTurn(i) || !messages[i].text?.trim() || isBeforeOpening(ms)) return false;
       // T3 may date a message by when its run began, and this inbox knows when it was sent.
       if (canResolve(ask, i, ms)) {
-        return !dispatches.has(i) || dispatches.get(i)!.createdAtMs < ask.createdAtMs || answers!.isGone(threadId, messages[i].message_id) || answers!.isMissed(asShown(ask), wordsAt(i));
+        return !dispatches.has(i) || dispatches.get(i)!.createdAtMs < ask.createdAtMs || answers!.isGone(threadId, messages[i].message_id) || isMissed(dispatches.get(i)!.createdAtMs, wordsAt(i));
       }
       return i < ask.msgIdx && !hadRead(i, ask.msgIdx);
     });
-    const held = waiting.filter((one) => !isBeforeOpening(Date.parse(one.at)) && !(one.own && Date.parse(one.at) > ask.createdAtMs && !answers!.isMissed(asShown(ask), one)));
+    const held = waiting.filter((one) => !isBeforeOpening(Date.parse(one.at)) && !(one.own && Date.parse(one.at) > ask.createdAtMs && !isMissed(Date.parse(one.at), one)));
     return [...read.map(wordsAt), ...held.map(({ messageId, text, at }) => ({ messageId, text, at }))]
       .sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).map((one) => withTheirAsk(one, ask));
   };

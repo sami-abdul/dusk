@@ -36,8 +36,12 @@ const MOVES = /^(?:please )?(?:move|shift|push|reschedule)\b/i;
 /** The same with a day alone behind it. */
 const MOVES_TO = /^(?:please )?(?:move|shift|push|reschedule)(?: (?:it|this|that|these|them|both|all))? (?:to|until|till) (\S.{2,30}?)[\s.!]*$/i;
 
-/** Whether somebody writes that a thing shall move to another day. The word rules never take that for the answer. */
-export const movesAway = (text: string): boolean => MOVES.test(text.trim()) && namesDay(text);
+/**
+ * Whether somebody writes that a thing shall move to another day, also in a line with its number. The word rules never take such a
+ * message for the answer.
+ */
+export const movesAway = (text: string): boolean =>
+  [text.trim(), ...text.split(/\r?\n/).map((line) => line.trim().replace(LINE, '$2'))].some((words) => MOVES.test(words) && namesDay(words));
 
 export interface NumberedAnswers {
   /** By the index of the item, the words that answer it. */
