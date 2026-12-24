@@ -72,6 +72,7 @@ import { IN_THE_BROWSER, threadWords, useOpenInT3 } from '@/lib/open-in-t3';
 import { askOf, isHeld, sendAgain, useArrived, useOutgoing } from '@/lib/outgoing';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { useCanReach } from '@/lib/reach';
+import { isKept, letGo, useReading, useStaysFor } from '@/lib/still-open';
 import type { DashboardSnapshot, InboxCard, Priority, ThreadMessageItem, TrackerItem } from '@/lib/types';
 import { getUrgencyLevel } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
@@ -637,7 +638,8 @@ export function CardDetail({
   }, [phone]);
 
   const markDone = useCallback(
-    () => actions.runAction('header:done', 'done', () => moveCards([card], 'done', { show: onSnapshot })),
+    // The person's own words closed it already, and it only stayed for what they have in it.
+    () => (isKept(card.id) ? letGo(card.id) : actions.runAction('header:done', 'done', () => moveCards([card], 'done', { show: onSnapshot }))),
     [actions, card, onSnapshot]
   );
   const setPriority = (priority: Priority) => {
@@ -801,6 +803,10 @@ export function CardDetail({
   }, [busy, onBusyChange]);
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
 
+  const reading = useReading(card);
+  // What the person wrote can close the card some seconds later. Not while they write more, or have something open.
+  useStaysFor(card.id, !leaving && (busy || decision.dirty || onItsWay || snoozeOpen || priorityOpen || moreOpen), detailRef);
+
   const { link: threadLink, inBrowser: threadInBrowser, place: threadPlace } = useOpenInT3()(card.threadLink);
 
   // Decisions that still need the person: no complete answer is chosen yet, or the chosen one has to be reviewed.
@@ -860,6 +866,8 @@ export function CardDetail({
   );
   const decisionPanel = showDecisions && (
     <DecisionPanel
+      cardId={card.id}
+      reading={reading}
       state={decision}
       disabled={reply.missingFiles.length > 0}
       hasNote={reply.hasNote}
@@ -1251,6 +1259,7 @@ export function CardDetail({
           <OutgoingRows
             card={asked}
             shown={shownMessages}
+            asksBelow={phone && Boolean(decisionPanel || draftBar)}
             // Words that come back bring the box of a card that shows none without them. A question of T3 has no box at all.
             onEdit={open && !answeredElsewhere(asked, true) ? edit : undefined}
           />
@@ -1298,7 +1307,7 @@ export function CardDetail({
         </MessageScrollerContent>
         {phone ? (
           <WaitsBelow
-            label={waitsBelow({ decisions: showDecisions ? unchosen : 0, draft: open && isDraftCard })}
+            label={waitsBelow({ decisions: showDecisions ? unchosen : 0, draft: open && isDraftCard, reading })}
             target={answersRef}
           />
         ) : (

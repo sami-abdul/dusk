@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import type { CardStateSnapshot } from '@/lib/api';
-import { moveCards, noticesWithRoom, openCardsWith, prioritizeCard, takeBackLast, takesBackNext } from '@/lib/card-moves';
+import { moveCards, noticesWithRoom, openCardsWith, prioritizeCard, sayAnswered, takeBackLast, takesBackNext } from '@/lib/card-moves';
 import { extractCardToastData } from '@/lib/cardToast';
 import { change, send, take } from '@/lib/outgoing';
 import type { CardStatus, DashboardSnapshot, InboxCard, PreferenceRule } from '@/lib/types';
@@ -507,6 +507,36 @@ describe('a card that a reply is on its way to', () => {
     await moveCards([card('a')], 'done', { show });
     expect(dusk.card('a').status).toBe('done');
     take(reply);
+  });
+});
+
+describe('a card that the words of the person closed', () => {
+  const closed = (id: string, words: string) => ({ card: card(id), now: card(id, { status: 'done', resolvedAt: '2026-12-24T05:00:00.000Z', resolutionNote: words }) });
+
+  it('is told with those words, and Undo opens it again', async () => {
+    const one = closed('a', 'accept on all');
+    const dusk = serve(one.now);
+    sayAnswered([one], show);
+    expect(notices()).toEqual(['Your answer closed this card | Pick a colour for a | You wrote “accept on all”. | Undo']);
+    await press();
+    expect(dusk.card('a')).toMatchObject({ status: 'open', resolutionNote: null });
+    expect(dusk.asked[0].entries).toEqual([{ id: 'a', status: 'open', snoozedUntil: null, resolvedAt: null, resolutionNote: null,
+      expectedStatus: 'done', expectedSnoozedUntil: null, expectedResolutionNote: 'accept on all' }]);
+    expect(opened).toHaveBeenCalledExactlyOnceWith('a');
+  });
+
+  it('says so when something that was not sent is still in it', () => {
+    sayAnswered([closed('a', 'accept on all')], show, true);
+    expect(notices()).toEqual(['Your answer closed this card | Pick a colour for a | What you had begun to write is still there. | Undo']);
+  });
+
+  it('comes back with the key Z too, together with others that closed at once', async () => {
+    const both = [closed('a', 'yes to both'), closed('b', 'yes to both')];
+    const dusk = serve(...both.map(({ now }) => now));
+    sayAnswered(both, show);
+    expect(notices()).toEqual(['Your answers closed 2 cards | Undo']);
+    await pressZ();
+    expect([dusk.card('a').status, dusk.card('b').status]).toEqual(['open', 'open']);
   });
 });
 

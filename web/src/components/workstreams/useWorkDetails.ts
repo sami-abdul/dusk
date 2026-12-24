@@ -33,9 +33,9 @@ export interface WorkDetails {
   /** Reads it, unless it is there and still right. */
   ask: (one: Chosen) => void;
   /** Reads all of them that are not there or no longer right, for a search. */
-  askAll: (ids: readonly string[]) => void;
+  askAll: (ones: readonly Chosen[]) => void;
   /** How many of these were never read. */
-  missing: (ids: readonly string[]) => number;
+  missing: (ones: readonly Chosen[]) => number;
 }
 
 /** What each workstream holds, read when somebody comes near it. What was read before stays until the new one is there. */
@@ -98,12 +98,11 @@ export function useWorkDetails(round: number, commit: RefObject<Commit | null>):
     if (again) redraw();
   }, [next]);
 
-  const askAll = useCallback((ids: readonly string[]) => {
-    room.current = KEEP + ids.length;
+  const askAll = useCallback((ones: readonly Chosen[]) => {
+    room.current = KEEP + ones.length;
     const waiting = new Set(line.current.map(keyOf));
     let again = false;
-    for (const id of ids) {
-      const one: Chosen = { kind: 'work', id };
+    for (const one of ones) {
       const key = keyOf(one);
       if (kept.get(key)?.round === latest.current || running.current.has(key) || waiting.has(key)) continue;
       again = broken.current.delete(key) || again;
@@ -138,7 +137,7 @@ export function useWorkDetails(round: number, commit: RefObject<Commit | null>):
     failed: (one) => broken.current.has(keyOf(one)) && !running.current.has(keyOf(one)),
     ask,
     askAll,
-    missing: (ids) => ids.filter((id) => !kept.has(`work:${id}`) && !broken.current.has(`work:${id}`)).length,
+    missing: (ones) => ones.map(keyOf).filter((key) => !kept.has(key) && !broken.current.has(key)).length,
     // `drawn` is what says that one of them came in
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [ask, askAll, drawn]);

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { BRAND } from '@dusk/shared/brand';
 import type { T3Drafts, ToldAnswer } from '@dusk/shared/t3-asks';
 import { askerStillIn, SIGNED_OUT_UNSAVED } from '../access/asker.js';
+import type { AnswerReader } from '../answers/reader.js';
 import type {
   EnvironmentDisconnected, EnvironmentPaired, EnvironmentView, LinkedEnvironment, MachineKind, OpenInT3, ReplyFailure, RouteHint, SetupMap,
 } from '@dusk/shared/types';
@@ -53,6 +54,8 @@ type Dependencies = {
    * is completed. A fresh install waits for the operator.
    */
   autoRegister?: () => boolean;
+  /** Reads what the person writes to their agents. */
+  answers?: AnswerReader;
   /** Whether the first setup is over, finished or not. Until then it shows itself which machines are not connected. */
   setupOver?: () => boolean;
 };
@@ -153,7 +156,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   sync.environmentThreadGroup = (key) => aggregate.groupOfThread(key);
   const planChecks = new PlanChecks(deps.store, config);
   sync.environmentPlans = (subscriptions) => planChecks.read(aggregate.plans(), subscriptions);
-  sync.environmentCheckPlan = async (machine, plan) => get({ id: machine }).refreshPlan(plan);
+  sync.environmentCheckPlan = async (machine, plan) => {
+    const adapter = get({ id: machine });
+    return adapter.whole(adapter.refreshPlan(plan));
+  };
   /** The checks that a start or a finished setup asked for. While one runs, a T3 that is not there may still turn up. */
   let searching = 0;
   /** Whether T3's app is on this computer, as of the server's last check. Every state of the inbox says it, and reads no file for that. */
@@ -985,6 +991,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       if (origin) hereAt = { origin, at: Date.now() };
       else if (!away || Date.now() - (hereAt?.at ?? 0) >= AWAY_MS) hereAt = undefined;
       if (hereAt?.origin !== before) sync.announce();
+      // Another machine whose connection is in its last days gets the next one. This device's own was renewed above.
+      if (!force) {
+        for (const adapter of [...hosts.values()]) await connector.renew(adapter);
+      }
     } finally {
       if (force) {
         searching--;
@@ -1196,35 +1206,40 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     },
     /**
      * Why an answer to a linked card cannot go out, as far as this inbox knows, or null. It passes by itself
-     * only with a 503, such as while the machine sleeps.
+     * only with a 503, such as while the machine sleeps. `more`: the person's own words closed the card, and they go on.
      */
-    keepsBack(source: LinkedSource): HostError | null {
+    keepsBack(source: LinkedSource, more = false): HostError | null {
       const name = hosts.get(source.environmentId)?.host.name ?? source.environmentName;
-      const closed = hosts.has(source.environmentId) ? aggregate.closedAsk(source) : null;
+      const closed = !more && hosts.has(source.environmentId) ? aggregate.closedAsk(source) : null;
       return closed ? new HostError(whyClosed(closed, name), 409) : noWay(source.environmentId, name);
     },
     /**
      * Sends an answer over the link to the machine of a linked card, under IDs of ours. It goes out only while
      * T3 says just now that the thread still waits on the ask of that card, in the words the card shows. It fails
      * with an `UnknownOutcome` when the answer may have arrived. After any other error nothing went out. `bare`: the
-     * answer does not say itself what it is for, such as an approval. Returns what the message is called in T3,
-     * which is another window's name for it when that one sent one of `alike` and the agent has not answered yet.
+     * answer does not say itself what it is for, such as an approval. `more`: the person's own words closed the card, and
+     * they go on, so the thread need not wait on that ask any more. `late`: why it comes too late, once that read is there.
+     * Returns what the message is called in T3, which is another window's name for it when that one sent one of `alike` and
+     * the agent has not answered yet.
      */
-    async answer(source: LinkedSource, text: string, { commandId, messageId }: ReplyIds,
-      { bare, alike }: { bare: boolean; alike: readonly string[] }): Promise<string> {
+    async answer(source: LinkedSource, text: string, { commandId, messageId }: ReplyIds, { bare, alike, more = false, late }: {
+      bare: boolean; alike: readonly string[]; more?: boolean; late?: () => string | null;
+    }): Promise<string> {
       const { environmentId, environmentName, threadId } = source;
       const adapter = hosts.get(environmentId);
       const name = adapter?.host.name ?? environmentName;
       const closedBy = aggregate.closedBy(source, messageId, bare);
       try {
         if (!adapter) throw unreachable(name);
-        const sent = await adapter.dispatch({ environmentId, threadId, text, requestId: commandId, confirmed: true }, messageId, (live) => {
-          const closed = closedBy(live);
-          if (!closed) return aggregate.sentAlready(source, messageId, live, alike);
+        const sent = await adapter.whole(adapter.dispatch({ environmentId, threadId, text, requestId: commandId, confirmed: true }, messageId, (live) => {
+          const closed = more ? null : closedBy(live);
+          const there = closed ? null : aggregate.sentAlready(source, messageId, live, alike);
+          const why = closed ? whyClosed(closed, name) : there ? null : late?.();
+          if (!why) return there;
           // What keeps the answer back is news for the card too, which the person looks at next.
           publish(environmentId, { type: 'projection', threadId, projection: live });
-          return new HostError(whyClosed(closed, name), 409);
-        });
+          return new HostError(why, 409);
+        }));
         return sent.messageId;
       } catch (error) {
         if (error instanceof UnknownOutcome) throw error;
@@ -1251,7 +1266,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       if (!project && adapter.status !== 'online') throw unreachable(name);
       if (!project) throw new HostError(`${name} no longer has that project. Pick another one.`, 404);
       try {
-        return { machine: name, project: project.title, threadId: await adapter.startThread(asked, ids, project, offers) };
+        return { machine: name, project: project.title, threadId: await adapter.whole(adapter.startThread(asked, ids, project, offers)) };
       } catch (error) {
         throw error instanceof HostError && !(error instanceof UnknownOutcome) && error.status === 503 ? unreachable(name) : error;
       }
@@ -1287,6 +1302,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     },
     /** A person closed or opened cards by hand, so the asks of linked ones follow. */
     cardsMoved: () => aggregate.check(),
+    /** Something besides T3 says now what counts in the thread with this key, so its asks are weighed again. */
+    heard: (_threadKey: string) => aggregate.check(),
     /**
      * Sends what a person chose on the card of a question over the link to its machine, and returns what the agent got. It
      * fails with an `UnknownOutcome` when that may have arrived. After any other error nothing went out.
@@ -1298,8 +1315,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const machine = adapter?.host.name ?? source?.environmentName ?? 'This device';
       if (!adapter) throw unreachable(machine);
       try {
-        return await answerQuestion({ adapter, machine, threadId, cardThreadId: card.threadId!, question, tried: deps.store.answers,
-          byReader: Boolean(card.metadata.t3RuntimeRequest), news: (event) => publish(environmentId, event) }, chosen);
+        return await adapter.whole(answerQuestion({ adapter, machine, threadId, cardThreadId: card.threadId!, question, tried: deps.store.answers,
+          byReader: Boolean(card.metadata.t3RuntimeRequest), news: (event) => publish(environmentId, event) }, chosen));
       } catch (error) {
         if (error instanceof UnknownOutcome) throw error;
         if (!(error instanceof HostError)) throw new HostError(`Could not send to ${machine}.`, 502);

@@ -1,0 +1,102 @@
+import type { DatabaseSync } from 'node:sqlite';
+import type { DecisionChoice } from '@dusk/shared/decisions';
+
+/** What one message of a person says of one item. `words` settle it. `choice` is there when they pressed a button instead. */
+export interface Verdict {
+  settled: 'yes' | 'no' | 'unsure';
+  words: string;
+  choice?: DecisionChoice;
+}
+
+/** One message of a person, read for one ask. */
+export interface Reading {
+  /** The thread as a card names it. */
+  threadId: string;
+  /** The ID of the person's message in T3. */
+  messageId: string;
+  askMessageId: string;
+  /** Tells the words from others under the same ID: a message can be edited while it waits in T3's queue. */
+  wordsHash: string;
+  /** By the mark of the item, so that an ask that repeats it finds its answer. */
+  items: Record<string, Verdict>;
+  writtenAt: string;
+  /** `undone`: the person opened the card again. `gone`: the message never reached the agent. Neither settles anything. */
+  state: 'read' | 'undone' | 'gone';
+}
+
+type Row = {
+  thread_id: string; message_id: string; ask_message_id: string; words_hash: string; items_json: string; written_at: string; state: Reading['state'];
+};
+const fromRow = (row: Row): Reading => ({
+  threadId: row.thread_id, messageId: row.message_id, askMessageId: row.ask_message_id, wordsHash: row.words_hash,
+  items: JSON.parse(row.items_json) as Reading['items'], writtenAt: row.written_at, state: row.state,
+});
+
+/** What was read of the person's own words. No message is read twice for one ask, also after a restart. */
+export class AnswerReadings {
+  /** The threads with a reading. A reader of T3 asks for each message of each thread, on every pass. */
+  private readonly threads: Set<string>;
+
+  constructor(private readonly db: DatabaseSync) {
+    db.exec(`CREATE TABLE IF NOT EXISTS answer_readings (
+      thread_id TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      ask_message_id TEXT NOT NULL,
+      words_hash TEXT NOT NULL,
+      items_json TEXT NOT NULL,
+      written_at TEXT NOT NULL,
+      state TEXT NOT NULL,
+      read_at TEXT NOT NULL,
+      PRIMARY KEY (thread_id, message_id, ask_message_id)
+    )`);
+    this.threads = new Set((db.prepare('SELECT DISTINCT thread_id AS id FROM answer_readings').all() as { id: string }[]).map((row) => row.id));
+  }
+
+  /** Whether a message was read for any ask. */
+  has(threadId: string, messageId: string): boolean {
+    return this.threads.has(threadId) &&
+      this.db.prepare('SELECT 1 FROM answer_readings WHERE thread_id = ? AND message_id = ? LIMIT 1').get(threadId, messageId) !== undefined;
+  }
+
+  get(threadId: string, messageId: string, askMessageId: string): Reading | null {
+    const row = this.db.prepare('SELECT * FROM answer_readings WHERE thread_id = ? AND message_id = ? AND ask_message_id = ?')
+      .get(threadId, messageId, askMessageId) as Row | undefined;
+    return row ? fromRow(row) : null;
+  }
+
+  /** The same message, read for every ask it met, oldest first. */
+  ofMessage(threadId: string, messageId: string): Reading[] {
+    return (this.db.prepare('SELECT * FROM answer_readings WHERE thread_id = ? AND message_id = ? ORDER BY rowid')
+      .all(threadId, messageId) as Row[]).map(fromRow);
+  }
+
+  /** Every message that was read for an ask, oldest first. */
+  ofAsk(threadId: string, askMessageId: string): Reading[] {
+    return (this.db.prepare('SELECT * FROM answer_readings WHERE thread_id = ? AND ask_message_id = ? ORDER BY rowid')
+      .all(threadId, askMessageId) as Row[]).map(fromRow);
+  }
+
+  put({ threadId, messageId, askMessageId, wordsHash, items, writtenAt, state }: Reading): void {
+    this.threads.add(threadId);
+    this.db.prepare(`INSERT INTO answer_readings (thread_id, message_id, ask_message_id, words_hash, items_json, written_at, state, read_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (thread_id, message_id, ask_message_id) DO UPDATE SET words_hash = excluded.words_hash,
+        items_json = excluded.items_json, state = excluded.state, read_at = excluded.read_at`)
+      .run(threadId, messageId, askMessageId, wordsHash, JSON.stringify(items), writtenAt, state, new Date().toISOString());
+  }
+
+  /** Forgets what was read of a message. */
+  forget(threadId: string, messageId: string): void {
+    this.db.prepare('DELETE FROM answer_readings WHERE thread_id = ? AND message_id = ?').run(threadId, messageId);
+  }
+
+  mark(threadId: string, messageId: string, state: Reading['state']): void {
+    this.db.prepare('UPDATE answer_readings SET state = ? WHERE thread_id = ? AND message_id = ?').run(state, threadId, messageId);
+  }
+
+  /** Forgets what is long past. While a card still shows the ask, its readings stay, however old they are. */
+  prune(days = 30): void {
+    this.db.prepare(`DELETE FROM answer_readings WHERE read_at < ? AND NOT EXISTS (SELECT 1 FROM cards
+      WHERE cards.thread_id = answer_readings.thread_id AND cards.ask_message_id = answer_readings.ask_message_id AND cards.status IN ('open', 'snoozed'))`)
+      .run(new Date(Date.now() - days * 86_400_000).toISOString());
+  }
+}

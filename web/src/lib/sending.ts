@@ -26,7 +26,8 @@ const linkTo = ({ cardId, title }: Outgoing) => ({ cardId, cardTitle: title });
 
 /** What stays to do on a card after an answer. Without anything it closes, and the next one opens. */
 function leftOn(card: InboxCard | undefined): string | undefined {
-  if (card?.status !== 'open') return undefined;
+  // While the plan reads the answer nobody knows how many it leaves.
+  if (card?.status !== 'open' || askedOn(card).reading) return undefined;
   const left = getRemainingDecisionItems(askedOn(card)).length;
   if (left > 0) return `${left} ${left === 1 ? 'item is' : 'items are'} still open on this card.`;
   // With an agent on it, a card stays until its tasks are done, and shows how that one stands.
@@ -61,10 +62,11 @@ function sayStopped(message: Outgoing, status: number): void {
 
 /** One try. The card closes with the last message that waits for its ask, because a closed card takes no more. */
 async function bring(message: Outgoing): Promise<CardReplyResult | CardDecideResult> {
-  const { id, cardId, askCardId = cardId, ask, at, request, sentAnyway, knows } = message;
+  const { id, cardId, askCardId = cardId, ask, at, againAt = at, request, sentAnyway, knows } = message;
   const more = outgoing().some((other) => other.cardId === cardId && other.ask === ask && other.at > at);
   const each = {
     clientRequestId: id,
+    waitedMs: Math.max(0, Date.now() - againAt),
     markDone: request.options.markDone !== false && !more,
     signal: AbortSignal.timeout(LIMIT_MS),
     ...(sentAnyway && { confirmNotDelivered: true }),

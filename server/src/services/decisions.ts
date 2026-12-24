@@ -12,7 +12,7 @@ import {
 } from '@dusk/shared/decisions';
 import { classifyDefaultAction, inferCardKindAndPriority } from '../collectors/t3.js';
 import type { InboxCard, NeedsOperatorItem, Priority } from '../types.js';
-import { isImplicitReferenceApproval, proposedDefaultAction, requiresExplicitAnswer } from './decision-policy.js';
+import { agreesToWait, isImplicitReferenceApproval, ownDefault, proposedDefaultAction, requiresExplicitAnswer } from './decision-policy.js';
 import { resolveUploadedAttachmentPath } from './media.js';
 
 export { hashDecisionItem, legacyHashDecisionItem };
@@ -46,13 +46,20 @@ export interface DecisionCompositionError {
   error: string;
 }
 
-export function staleDecisionError(itemNumber: number): DecisionCompositionError {
+/** `answer`: what the item has now. */
+export function staleDecisionError(itemNumber: number, answer?: StoredAnsweredDecision): DecisionCompositionError {
   return {
     ok: false,
     status: 409,
-    error: `Item ${itemNumber} was already answered or updated. Refresh to review the latest decision before sending.`,
+    error: answer?.by === 'words'
+      ? `You wrote “${answer.text.slice(0, 80)}” about item ${itemNumber} meanwhile. Look at it again before you send this.`
+      : `Item ${itemNumber} was already answered or updated. Refresh to review the latest decision before sending.`,
   };
 }
+
+/** Whether the person pressed after they wrote the words that a plan read as this answer. Their page may not have heard of it yet. */
+export const isPressedAfter = (answer: StoredAnsweredDecision | undefined, pressedAt: number | null): boolean =>
+  answer?.by === 'words' && pressedAt !== null && pressedAt > Date.parse(answer.answeredAt);
 
 export function extractDecisionProgress(
   card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>,
@@ -99,6 +106,9 @@ export function extractDecisionProgress(
     if (stored?.itemHash && stored.itemHash !== expectedHash && stored.itemHash !== legacyHash) {
       continue;
     }
+    // The words of a default that names no step are not in the hash. Who agreed with other ones has not answered these.
+    const step = card.items[i].hasDefault && proposedDefaultAction(card.items[i].defaultAction);
+    if (stored?.choice === 'default' && !step && stored.text !== (ownDefault(card.items[i])?.text ?? '')) continue;
     if (typeof revision === 'string' && revision) progress.revisions[i] = revision;
     if (!stored || typeof stored !== 'object') {
       if (Array.isArray(state?.legacyPending) && state.legacyPending.includes(srcIdx)) {
@@ -231,10 +241,12 @@ export function mergeDecisionProgress(
   };
 }
 
+/** `pressedAt`: when the person pressed, or null when nobody knows. */
 export function validateAndComposeDecisions(
   card: InboxCard,
   payload: DecisionRequestPayload,
-  uploadsDir: string
+  uploadsDir: string,
+  pressedAt: number | null = null
 ): DecisionCompositionResult | DecisionCompositionError {
   const note = (payload.note ?? '').trim();
   const rawAttachments = payload.attachments ?? [];
@@ -290,9 +302,9 @@ export function validateAndComposeDecisions(
     const item = card.items[d.index];
     const itemNum = item.itemNumber ?? d.index + 1;
     const revision = previous.revisions[d.index] ?? null;
-    if (revision !== (d.expectedPriorAnsweredAt ?? null) &&
+    if (revision !== (d.expectedPriorAnsweredAt ?? null) && !isPressedAfter(previous.items[d.index], pressedAt) &&
         !(previous.legacyPending?.includes(d.index) && unversionedSelection(payload, d))) {
-      return staleDecisionError(itemNum);
+      return staleDecisionError(itemNum, previous.items[d.index]);
     }
     // An intentional change needs a fresh version even in the same clock tick.
     if (revision) {
@@ -307,9 +319,13 @@ export function validateAndComposeDecisions(
     }
     const defaultInfo = classifyDefaultAction(item.defaultAction, item.ask + ' ' + (item.context ?? ''));
     const hasRealDefault = Boolean(item.hasDefault && defaultInfo.hasDefault);
+    // A default that names no step, such as "wait". Agreeing with one that rests grants nothing and sends nothing to
+    // anybody, so it answers a sign-in too, and never says that it was done.
+    const own = ownDefault(item);
+    const agrees = own !== null && d.choice === 'default';
     if (
-      (d.choice === 'approve' && !hasRealDefault && requiresExplicitAnswer(item.ask)) ||
-      ((d.choice === 'approve' || d.choice === 'default') && isImplicitReferenceApproval(item.ask))
+      d.choice === 'approve' && !hasRealDefault && !(own && d.awaitOperator) &&
+      (requiresExplicitAnswer(item.ask) || isImplicitReferenceApproval(item.ask))
     ) {
       return {
         ok: false,
@@ -326,10 +342,16 @@ export function validateAndComposeDecisions(
       return { ok: false, status: 400, error: `Item ${itemNum} reaches somebody else or cannot be taken back, so confirm it once more.` };
     }
     if (d.awaitOperator) {
-      // This sends a fixed wait instruction, never a grant or an outbound default.
-      if (!requiresOperator || d.choice !== 'approve' || d.expectedDefaultAction !== '' ||
+      // This sends a fixed wait instruction, never a grant or an outbound default. A page that shows the agent's own
+      // words for what it does later says which ones it showed.
+      const shown = d.expectedDefaultAction?.trim();
+      if (!requiresOperator || d.choice !== 'approve' || (shown !== '' && (!own || shown !== own.text)) ||
           payload.expectedAskMessageId === undefined) {
         return { ok: false, status: 409, error: `Review the operator action for item ${itemNum}.` };
+      }
+    } else if (agrees && (own.rests || !requiresOperator)) {
+      if (d.expectedDefaultAction?.trim() !== own.text) {
+        return { ok: false, status: 409, error: `Item ${itemNum} proposed default changed since you viewed it.` };
       }
     } else if (d.choice === 'default' || d.choice === 'approve') {
       if (requiresOperator) {
@@ -457,10 +479,13 @@ export function validateAndComposeDecisions(
     if (d.awaitOperator) {
       line = `${numPrefix}I approve the plan. Wait for me to complete this step.`;
     } else if (d.choice === 'default') {
-      storedText = item.defaultAction.trim();
-      line = numPrefix
-        ? `${numPrefix}Default: ${storedText}`
-        : `Go with your default: ${storedText}`;
+      const own = ownDefault(item);
+      storedText = own?.text ?? item.defaultAction.trim();
+      line = own?.rests
+        ? agreesToWait(storedText, numPrefix ? itemNum : null)
+        : numPrefix
+          ? `${numPrefix}Default: ${storedText}`
+          : `Go with your default: ${storedText}`;
     } else if (d.choice === 'approve') {
       storedText = d.expectedDefaultAction?.trim() || 'Approved. Please proceed.';
       line = d.expectedDefaultAction ? `${numPrefix}Approved: ${storedText}` : `${numPrefix}${storedText}`;

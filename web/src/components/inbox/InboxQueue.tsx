@@ -19,6 +19,7 @@ import { closedAt, howClosed } from '@/lib/closed-reason';
 import { plannedWords } from '@/lib/comms-words';
 import type { Source } from '@/lib/environments-api';
 import { spring } from '@/lib/springs';
+import { useReading } from '@/lib/still-open';
 import type { CardStatus, InboxCard } from '@/lib/types';
 import {
   formatDueChip,
@@ -30,6 +31,7 @@ import {
 } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
 import { listScrolls, revealQueueRow } from './queue-place';
+import { ReadingBadge } from './ReadingBadge';
 
 export type QueueStatusTab = 'open' | 'later' | 'closed';
 const TAB_ORDER: QueueStatusTab[] = ['open', 'later', 'closed'];
@@ -109,6 +111,8 @@ function QueueRow({
       : card.items.length > 1
         ? getRemainingDecisionItems(card).length
         : card.items.length;
+  const decisions = `${remainingDecisions} ${card.kind === 'tracker_triage' ? 'due items' : 'decisions'}`;
+  const reading = useReading(card);
 
   return (
     <motion.button
@@ -249,11 +253,7 @@ function QueueRow({
                 {due.label}
               </ToneBadge>
             )}
-            {remainingDecisions > 1 && (
-              <ToneBadge tone="brand" numeric>
-                {remainingDecisions} {card.kind === 'tracker_triage' ? 'due items' : 'decisions'}
-              </ToneBadge>
-            )}
+            {remainingDecisions > 1 && (reading ? <ReadingBadge count={decisions} /> : <ToneBadge tone="brand" numeric>{decisions}</ToneBadge>)}
             {workspaceLabel && <ToneBadge tone="neutral">{workspaceLabel}</ToneBadge>}
           </span>
         )}

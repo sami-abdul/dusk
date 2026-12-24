@@ -482,6 +482,8 @@ export const api = {
       /** The tasks that such a card showed, by ID. */
       tasks?: string[];
       clientRequestId?: string;
+      /** How long ago the person sent it. What they have written to the agent since then counts more. */
+      waitedMs?: number;
       signal?: AbortSignal;
     }
   ) =>
@@ -515,6 +517,7 @@ export const api = {
         ...(opts.start ? { start: opts.start } : {}),
         ...(opts.tasks ? { tasks: opts.tasks } : {}),
         ...(opts.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
+        waitedMs: opts.waitedMs,
       }),
     }).then(assertMutationResult),
 
@@ -538,6 +541,8 @@ export const api = {
       markDone?: boolean;
       confirmNotDelivered?: boolean;
       clientRequestId?: string;
+      /** How long ago the person pressed. What they have written to the agent since then counts more. */
+      waitedMs: number;
       signal?: AbortSignal;
     }
   ) =>
@@ -554,6 +559,7 @@ export const api = {
         markDone: payload.markDone,
         ...(payload.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
         clientRequestId: payload.clientRequestId,
+        waitedMs: payload.waitedMs,
       }),
     }).then(assertMutationResult),
 

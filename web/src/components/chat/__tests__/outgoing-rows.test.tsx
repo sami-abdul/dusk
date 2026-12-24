@@ -164,6 +164,15 @@ describe('the messages under a conversation', () => {
     expect(scrollToEnd).toHaveBeenCalledOnce();
   });
 
+  it('come into view and no further where the card asks below them', async () => {
+    const page = await open({ asksBelow: true });
+    const scrollIntoView = vi.fn();
+    (byAttr(page.view(), 'data-outgoing-rows').ref as { current: unknown }).current = { lastElementChild: { scrollIntoView } };
+    await call(() => write('Red'));
+    expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: 'nearest' });
+    expect(scrollToEnd).not.toHaveBeenCalled();
+  });
+
   it('can be sent again for the same ask, changed while the card is open, and removed', async () => {
     const id = write('Red');
     const page = await open();

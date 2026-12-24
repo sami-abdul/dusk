@@ -50,6 +50,21 @@ export interface StoredAnsweredDecision {
   answeredAt: string;
   itemHash: string;
   itemNumber: number;
+  /**
+   * `words`: no button was pressed. The person wrote to the agent, and the picked plan read that this settles
+   * the item. `choice` is `override` then, and `text` holds the words of theirs that settle it.
+   */
+  by?: 'words';
+  /** The ID that message has in T3. */
+  said?: string;
+}
+
+/** `metadata.closedByWords` of a card that is done because the plan read that the person's own words settled what was left. */
+export interface ClosedByWords {
+  at: string;
+  words: string;
+  /** The ID that message has in T3. */
+  said?: string;
 }
 
 export interface StoredAnsweredDecisionsState {

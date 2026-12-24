@@ -61,6 +61,7 @@ Use an installed component before writing a control by hand.
 - The ask is always open, at full column width, with a soft urgency border. A card opens scrolled to its ask, with the message before it in view.
 - The reply field is always on screen and never takes focus by itself.
 - When the thread asks something newer while its older card is open, a strip under the header says what, and leads there. The words a person reads stay where they are on the screen.
+- Nothing folds or leaves below a hand. An item that the person's own words settled shows its tick and keeps its height while a finger, the pointer or the keyboard's focus is at the decisions, and folds after that. A card that words closed stays while something typed or chosen in it is not sent. `web/src/lib/hand.ts` and `web/src/lib/still-open.ts` know both.
 - Day pills ride the top of the conversation while the reader scrolls and fade once the view rests. A scroll the app makes, as when a card opens, does not raise them.
 - The jump-to-latest button sits in the right corner of the conversation, clear of the text.
 - Notices leave the work in view. On a computer they stand in the sidebar, right above its foot and as wide as its rows, so no row of the list, action of the card or reply field is covered. On a phone they stand top-centre, and under the head of an open card. The page stays still as one arrives: `gather` is off.
@@ -101,6 +102,18 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 - The logo of a tool (`web/src/components/logos`) stands only beside its name: in the channel tabs and in the channel filter. Avatars and messages carry the quiet icon of the channel's kind.
 - Buttons are 28px high beside a mouse. Where a finger works the screen, on a phone and on a tablet, every target is at least 44px high. `web/src/components/comms/controls.tsx` holds both sizes. Where that makes the row short, the person's name comes before the smaller words beside it.
 - On a phone the conversation is a container named `comms`, as high as the visible part of the page. `low:` (up to 460px) is a phone on its side: the channels stand beside the line about whose turn it is, and the last two rows of the composer are one. `flat:` (up to 260px) is the same phone with its keyboard up: the name and that line go, the field and the newest message stay. Both are defined in `web/src/index.css`.
+
+## Workstreams
+
+- One wide list, with the panel about one workstream (300 to 344px) beside it from 1280px. Below that a button in the title bar opens the panel over the page. On a phone a press on a row opens one page with all of it.
+- A row says four things: how it stands, where it stands with what comes next, who it waits on, and when it last moved. In a list under 600px of width the sentences stand under the name. A press folds it open for its tasks and pull requests, one row at a time.
+- `web/src/lib/workstreams-words.ts` holds the sentences of the list and the panel, and `web/src/lib/workstreams-list.ts` what is listed and in which order.
+- Each standing has a mark and a word. "Needs you" is the only one in the brand colour.
+- What would push the rest of the list away is one line: the quiet ones of a group, what belongs to none of its workstreams, the dismissed ones and the hidden groups. Hundreds of tasks open in the panel, 40 at a time and with a search.
+- The list never jumps. A new answer or a change of the person is drawn through `commit` of the page, which keeps the line under the mouse where it is.
+- Above the list stands only what somebody has to know to read it right, such as a machine that is missing. That the work is being sorted stands in the title bar, where it moves nothing.
+- Each workstream, group, repository and project has one menu: behind its three dots, on a right-click, and on a long press. Another page takes the place of the first one, so nothing opens beside it. Whatever dragging does is in the menu too.
+- A change shows at once and has Undo in its notice. A refused one goes back, and the notice says why in the words of the server. What somebody writes about their work saves when they leave the field, and the field says so.
 
 ## Motion
 

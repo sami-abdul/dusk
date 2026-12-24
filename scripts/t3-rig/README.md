@@ -71,9 +71,14 @@ rig's own authority, which T3 and Dusk trust there.
 | Send the reminder for invoice 1042 | Laptop | `NEEDS YOU`, snoozed for three days |
 | Check the totals of the January invoices | Laptop | settled |
 | Old notes about the first version | Studio | archived |
-| Speed up the search | Studio | `DONE`, and it started the next two |
-| Measure the search on real pages | Studio | `NEEDS YOU`, but an agent started it |
+| Speed up the search | Studio | `DONE`, and it started the next one |
 | Read the search code and list its slow parts. | Studio | a subagent |
+| Check the words on the start page | Laptop | `NEEDS YOU`, started with T3's own command |
+| Copy the orders to the archive | Studio | the run failed, started with T3's own command |
+| Measure the search on real pages | Studio | `NEEDS YOU`, but an agent started it |
+| Try the app on an old phone | Laptop | asks a question, and an agent started it |
+| Delete the pages nobody reads | Studio | waits for approval of a command, and an agent started it |
+| Give this to another agent | both | no ask. Its agent started one of the last three |
 
 Every project is a git repository, so T3 sends its repository details as it does for a person.
 
@@ -104,7 +109,8 @@ add studio "Fix the login" --project Docs --say "All fixed."
 add laptop "Delete the logs" --approve "rm -r logs"
 add studio "Choose a colour" --ask "Which colour?" --option Blue --option Green
 add studio "Build it" --fail "The build stopped."
-add studio "Side job" --needs "Say if it may go" --by agent
+add studio "Side job" --needs "Say if it may go" --by agent       # started by another agent
+add studio "Night job" --needs "Say if it may go" --by command    # started with "t3 thread start"
 add studio "Long job" --work 60 --say "Finished."
 
 say laptop "Choose a name" "One more thing." --needs "Say where it goes"
@@ -144,7 +150,8 @@ plan laptop Shop --used 100                # now it is out of room
 plan laptop Work --signed-out
 add laptop "Paint the door" --plan Shop    # a thread that runs on that plan
 expect laptop "words in a prompt" "the answer"
-                                           # what the agent says whenever a prompt has these words
+                                           # what the agent says whenever a prompt has these words. Also what a
+                                           # plan says to a question that Dusk itself puts to it, without a thread
 ```
 
 **Looking inside**

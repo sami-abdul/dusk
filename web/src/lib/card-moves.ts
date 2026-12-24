@@ -334,13 +334,29 @@ function hideLater(step: Step, card: InboxCard, page: DashboardSnapshot): ToastO
   return offer;
 }
 
-/** Says which cards tidying closed. They come back like those that a person closed. */
-export function sayTidied(left: CardStateSnapshot[], show: Show, { card, ...rest }: Pick<Notice, 'card' | 'line' | 'type' | 'cancel'>): void {
+type Told = Pick<Notice, 'card' | 'line' | 'type' | 'cancel'>;
+/** Says which cards closed without a press here. They come back like those that a person closed. */
+function sayClosed(title: string, left: CardStateSnapshot[], show: Show, { card, ...rest }: Told): void {
   const step: Step = { id: newId(), card, from: left[0].status, staying: 0, left, total: left.length, back: 0, show };
   steps = [...steps, step].slice(-KEPT);
-  say(step.id, `${left.length} card${left.length === 1 ? '' : 's'} closed`, {
-    ...rest, card, action: undo(step),
-  });
+  say(step.id, title, { ...rest, card, action: undo(step) });
+}
+
+/** Says which cards tidying closed. */
+export const sayTidied = (left: CardStateSnapshot[], show: Show, told: Told): void =>
+  sayClosed(`${left.length} card${left.length === 1 ? '' : 's'} closed`, left, show, told);
+
+/**
+ * Says which cards closed because of what the person wrote to them. `card` is each of them as it was, and `now` as it is.
+ * `unsent`: they had begun to write more there.
+ */
+export function sayAnswered(closed: { card: InboxCard; now: InboxCard }[], show: Show, unsent = false): void {
+  const [{ card, now }] = closed;
+  const words = now.resolutionNote?.trim();
+  const left = closed.map((one) => wayBack(one.card, one.now));
+  const kept = unsent ? 'What you had begun to write is still there.' : undefined;
+  if (closed.length > 1) sayClosed(`Your answers closed ${closed.length} cards`, left, show, { line: kept });
+  else sayClosed('Your answer closed this card', left, show, { card, line: kept ?? (words && `You wrote “${words}”.`) });
 }
 
 /** Gives a card another priority and says so. */

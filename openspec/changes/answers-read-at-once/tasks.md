@@ -1,0 +1,33 @@
+## 1. The shape for the page
+
+- [x] 1.1 An answered item says that words settled it, and holds those words. A card says while an answer is being read.
+
+## 2. The question to the plan
+
+- [x] 2.1 The open items, the agent's message, what was written just before and the new words go out as data, short and without links or keys
+- [x] 2.2 For each item `yes`, `no` or `unsure`, with the person's words that settle it, and whether they ask something back
+- [x] 2.3 A quote that the person did not write settles nothing, and neither does an answer that does not hold
+
+## 3. What closes and what comes back
+
+- [x] 3.1 What is settled closes at once, and the card with the last of it, with Undo
+- [x] 3.2 The rules close no card with several open items while a plan can read the words
+- [x] 3.3 A repeated ask that the agent wrote before it had the answer stays closed
+- [x] 3.4 It comes back when the agent asks again after it had read it, and when the message never reaches the agent
+- [ ] 3.5 The same for words written in T3 itself, on this computer and on a linked one, and for several messages in a row
+- [x] 3.6 "Reading your answer" for about ten seconds at most, and the rules when no plan can read
+- [x] 3.7 More words on a card that words closed go out, and an answer that waited does not go out after newer words
+- [x] 3.8 The words that a person agrees to name their answers
+
+## 4. The page
+
+- [x] 4.1 "Reading your answer", the folded item with the words, the count, and the card that leaves
+- [x] 4.2 Nothing folds or leaves below a hand, and nothing typed goes away
+- [x] 4.3 A press and a reply say how long they have waited, so that newer words count more
+- [x] 4.4 The whole of it in the browser test, on a wide window and with a finger on a phone
+
+## 5. Checks
+
+- [x] 5.1 Tests for each rule that fail without it, with a made-up plan and a clock that a test moves
+- [x] 5.2 A script with made-up answers and the right reading beside each, for a real plan
+- [ ] 5.3 Two real T3 servers and an agent that repeats its closing lines while the answer waits in the queue

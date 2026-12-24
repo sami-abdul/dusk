@@ -69,7 +69,7 @@ export interface NeedsOperatorItem {
   context?: string | null;
   defaultAction: string;
   hasDefault?: boolean;
-  /** The agent's default line when it proposes no action but says more than "wait", such as why. */
+  /** The agent's default line when it proposes no step, such as "wait". */
   defaultNote?: string | null;
   reversible: boolean;
   /** Requires a human action. A plan approval must leave this item open. */
@@ -132,6 +132,8 @@ export interface InboxCard {
   request?: CardRequest;
   /** Where words on this card start an agent. Null while no machine starts threads. Left out where no agent takes them. */
   start?: RequestPlace | null;
+  /** The picked plan reads right now which of the items the person's own words settle, for about ten seconds at most. */
+  reading?: { since: string };
   /** What the picked plan read in the message behind this card. Without it, the card is as the rules made it. */
   askReading?: AskReading;
   /** Since when the picked plan reads that message. The buttons wait for it for `ASK_READ_WAIT_MS` at most. */
@@ -250,6 +252,10 @@ export interface CommsMessage {
   truncated?: boolean;
   /** True when `id` was synthesized locally rather than read from an explicit source event ID. */
   syntheticId?: boolean;
+  /** The text it has in keys. Set when names stand in `text` for the numbers that WhatsApp writes in a mention. */
+  keyText?: string;
+  /** Whom somebody else's message in a group speaks to by a mention. Not set when that is everybody, or nobody can tell. */
+  speaksTo?: 'you' | 'others';
 }
 
 /**
@@ -258,7 +264,7 @@ export interface CommsMessage {
  */
 export type CommsWaitReason =
   | 'operator_replied' | 'automated' | 'acknowledged' | 'call' | 'unparsed'
-  | 'archive_backfill' | 'bridge_stub' | 'handled_by_team' | 'resolved_by_reconciler';
+  | 'archive_backfill' | 'bridge_stub' | 'handled_by_team' | 'resolved_by_reconciler' | 'for_someone_else';
 
 export interface CommsItem {
   /** Set only for messages read from a linked account. The server owns the reply destination. */

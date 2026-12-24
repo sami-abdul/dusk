@@ -4,10 +4,11 @@ import { useReducedMotion } from 'motion/react';
 import { Button } from '@/components/ui/button';
 import { MessageScrollerButton, useMessageScroller } from '@/components/ui/message-scroller';
 import { cn } from '@/lib/utils';
+import { READING_WORDS } from './ReadingBadge';
 
 /** What the person still has to do on this card, in a few words. Null when nothing waits. */
-export function waitsBelow({ decisions, draft }: { decisions: number; draft: boolean }): string | null {
-  if (decisions > 0) return decisions === 1 ? '1 decision' : `${decisions} decisions`;
+export function waitsBelow({ decisions, draft, reading = false }: { decisions: number; draft: boolean; reading?: boolean }): string | null {
+  if (decisions > 0) return reading ? READING_WORDS : decisions === 1 ? '1 decision' : `${decisions} decisions`;
   return draft ? 'Copy and confirm' : null;
 }
 

@@ -66,7 +66,6 @@ import {
   followDusk,
   notifyLiveSnapshot,
   notifyTimelineUpdated,
-  notifyWorkstreamsUpdated,
   SSE_HEARTBEAT_WATCHDOG_MS,
 } from '@/lib/live-events';
 import { FluidProvider } from '@/lib/fluid-provider';
@@ -98,6 +97,7 @@ import { NoAnswerError } from '@/lib/reach';
 import { noteMachines, noteStarted, startSending } from '@/lib/sending';
 import { laterSnapshot } from '@/lib/snapshot-order';
 import { spring } from '@/lib/springs';
+import { useStillOpen } from '@/lib/still-open';
 import { THEME_KEY } from '@/lib/theme';
 import { tidyNow, useTidying, type TidyingPlace } from '@/lib/tidy-now';
 import type { DashboardSnapshot, TimelineUpdatedEvent, Workstream } from '@/lib/types';
@@ -259,10 +259,13 @@ function NavItem({
 
 export const BOOT_STALL_TIMEOUT_MS = 12_000;
 
-/** Whether a page has nothing to show because every group is hidden. What stands in no group is shown all the same. */
+/**
+ * Whether a page has nothing to show because every group is hidden. What stands in no group is shown all the same, and
+ * Workstreams lists the hidden groups itself.
+ */
 function hidesEverything(snapshot: DashboardSnapshot, view: ViewId): boolean {
   if (!areAllContextsHidden(snapshot)) return false;
-  return view === 'workstreams' || (view === 'inbox' && snapshot.cards.length === 0) || (view === 'comms' && snapshot.comms.length === 0);
+  return (view === 'inbox' && snapshot.cards.length === 0) || (view === 'comms' && snapshot.comms.length === 0);
 }
 
 export function App() {
@@ -353,6 +356,7 @@ export function App() {
   const [commsJumpRequest, setCommsJumpRequest] = useState<CommsJump | null>(() =>
     linkedComms.itemId ? { commsId: linkedComms.itemId, tab: linkedComms.tab, nonce: 1 } : null
   );
+  const [workJump, setWorkJump] = useState<{ id: string } | null>(null);
   /** What Comms shows, for a page that is loaded anew. At first it is what the link names. */
   const commsPlace = useRef(linkedComms);
   const noteCommsPlace = useCallback((place: CommsPlace) => { commsPlace.current = place; }, []);
@@ -394,6 +398,8 @@ export function App() {
     noteMachines(snapshot?.cards ?? []);
     noteStarted(snapshot?.cards ?? []);
   }, [snapshot?.cards]);
+  // The Inbox keeps a card that the person's own words closed for as long as they are at it.
+  const inboxSnapshot = useStillOpen(snapshot, setSnapshot);
   // Runs again once the connection is back, because a restarted server may let the same browser in as somebody else.
   const alerts = useRenewedAlerts(letIn && !sseDisconnected ? (snapshot?.pushStatus.vapidPublicKey ?? null) : null);
   // Setup opens on its own only for a brand-new install, or as a replay with ?onboarding=1.
@@ -673,13 +679,6 @@ export function App() {
           // ignore parse glitch
         }
       },
-      onWorkstreamsUpdatedData: (rawData) => {
-        try {
-          if (active) notifyWorkstreamsUpdated(JSON.parse(rawData) as unknown);
-        } catch {
-          // ignore parse glitch
-        }
-      },
       onCatalogData: (rawData) => {
         try {
           const parsed = JSON.parse(rawData) as unknown;
@@ -872,6 +871,16 @@ export function App() {
     [snapshot, workspaceFilter]
   );
 
+  const handleJumpToWork = useCallback((id: string) => {
+    setWorkJump({ id });
+    setView('workstreams');
+  }, []);
+  const handleWorkJumped = useCallback(() => setWorkJump(null), []);
+  // Whoever left before the page was there does not land on it the next time
+  useEffect(() => {
+    if (view !== 'workstreams') setWorkJump(null);
+  }, [view]);
+
   const navRef = useRef<HTMLDivElement>(null);
   const navHover = useFluidHover(navRef, { axis: 'y' });
 
@@ -891,8 +900,8 @@ export function App() {
   }, []);
 
   const railBadges = useMemo(
-    () => computeRailBadges(snapshot, workspaceFilter, clockMs),
-    [snapshot, workspaceFilter, clockMs]
+    () => computeRailBadges(inboxSnapshot, workspaceFilter, clockMs),
+    [inboxSnapshot, workspaceFilter, clockMs]
   );
 
   const badgesStale = useMemo(
@@ -1227,7 +1236,7 @@ export function App() {
             ) : view === 'inbox' ? (
               <ChunkErrorBoundary key="inbox" label="Inbox" resetKey={`${selectedCardId} ${jumpRequest?.nonce}`}>
                 <InboxView
-                  snapshot={snapshot}
+                  snapshot={inboxSnapshot ?? snapshot}
                   workspaceFilter={workspaceFilter}
                   selectedCardId={selectedCardId}
                   jumpRequest={jumpRequest}
@@ -1261,6 +1270,8 @@ export function App() {
                     onOpenPlan={openTidyingPlan}
                     onWorkspaceFilter={setWorkspaceFilter}
                     onCover={setBarsCovered}
+                    jump={workJump}
+                    onJumped={handleWorkJumped}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1382,6 +1393,7 @@ export function App() {
                     onNavigate={setView}
                     onSelectCard={handleJumpToCard}
                     onSelectWorkstream={handleJumpToThread}
+                    onSelectWork={handleJumpToWork}
                     onSelectComms={handleJumpToComms}
                     onSyncNow={() => void handleSync()}
                     onOpenActivity={() => setActivityOpen(true)}

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { ChevronDown, Eye, ListChecks } from 'lucide-react';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
+import { READING_WORDS, ReadingBadge } from '@/components/inbox/ReadingBadge';
 import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { ChatMessage } from '@/components/ui/chat-message';
@@ -30,13 +31,18 @@ import {
   rowRevision,
   safeDefaultRows,
   sendSummary,
+  settledByWords,
   willResolve,
   type RowModel,
 } from './logic';
 import type { DecisionDraftState } from './useDecisionDraft';
+import { useWaitingRows } from './useWaitingRows';
 
 export interface DecisionPanelProps {
+  cardId: string;
   state: DecisionDraftState;
+  /** The plan reads which of the open items the person's words settle. */
+  reading?: boolean;
   /** The card cannot take answers right now. */
   disabled: boolean;
   /** The composer holds text that will ride along as a note. */
@@ -59,14 +65,25 @@ export interface DecisionPanelProps {
   sendSlot?: HTMLElement | null;
 }
 
+/** Tells a screen reader that the answer is being read, and then how many items are open. */
+function ReadingAloud({ reading, count }: { reading: boolean; count: string }) {
+  const [read, setRead] = useState(false);
+  useEffect(() => {
+    if (reading) setRead(true);
+  }, [reading]);
+  return <span role="status" className="sr-only">{reading ? READING_WORDS : read && count}</span>;
+}
+
 /**
  * The agent's open questions, one row each, docked above the composer. Each row shows the exact
  * ask and the exact default, and takes one choice. Nothing is sent until the operator presses
- * Send, except "Take all defaults", which is offered only when every open row is a reversible
+ * Send, except "Approve all defaults", which is offered only when every open row is a reversible
  * default.
  */
 export function DecisionPanel({
+  cardId,
   state,
+  reading = false,
   disabled,
   hasNote,
   fileCount,
@@ -94,6 +111,9 @@ export function DecisionPanel({
   // withdraws it, so the row never takes the caret back out of an override field.
   const focusRowFor = useRef<number | null>(null);
   const footerRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLElement | null>(null);
+  /** The rows that the person's words settled while somebody is at the panel. */
+  const waiting = useWaitingRows(cardId, rows, panelRef);
 
   const hasChoices = selections.length > 0 || problems.length > 0;
   const takeAll = canTakeAllDefaults(rows, draft) && !hasChoices;
@@ -101,6 +121,14 @@ export function DecisionPanel({
     () => safeDefaultRows(rows, draft).filter((row) => !(draft.rows[String(row.index)] ?? EMPTY_ROW).choice),
     [rows, draft]
   );
+
+  // One of the two buttons only marks rows, and the other sends. While somebody is at the panel neither turns into the other, or goes away.
+  const offered = useRef<{ button: 'all' | 'safe' | null; count: number }>({ button: null, count: 0 });
+  if (waiting.size === 0) {
+    offered.current = { button: takeAll ? 'all' : safeUnset.length > 0 ? 'safe' : null, count: takeAll ? pending.length : safeUnset.length };
+  }
+  const { button, count: offeredCount } = offered.current;
+  const safeWords = (count: number) => `Use ${count} safe ${count === 1 ? 'default' : 'defaults'}`;
 
   // The row the keyboard acts on: the one picked, or the only one there is.
   const activeRow: RowModel | null = useMemo(() => {
@@ -175,10 +203,10 @@ export function DecisionPanel({
       }
       // A folded list takes no blind choices: its letter keys wait until it is open again.
       if (event.shiftKey || !activeRow || folded) return;
-      const takes = activeRow.accept ?? 'approve';
-      if (letter === 'd' && choicesFor(activeRow).includes(takes)) {
+      const [first] = choicesFor(activeRow);
+      if (letter === 'd' && (first === 'default' || first === 'approve')) {
         event.preventDefault();
-        choose(activeRow, takes);
+        choose(activeRow, first);
       } else if (letter === 'o') {
         event.preventDefault();
         choose(activeRow, 'override');
@@ -267,15 +295,20 @@ export function DecisionPanel({
       };
     });
 
+  const count = pending.length > 0 ? `${pending.length} open` : multi ? 'All answered' : 'Answered';
   const name = (
     <>
       <ListChecks size={14} className="shrink-0 text-[var(--ink-tertiary)]" aria-hidden />
-      <h3 className="text-[12.5px] leading-[18px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 600' }}>
+      <h3
+        // A narrow phone has no room for both beside the button, and a second line would push the rows down.
+        className={cn('text-[12.5px] leading-[18px] text-[var(--ink)]', reading && phone && 'sr-only')}
+        style={{ fontVariationSettings: '"wght" 600' }}
+      >
         {multi ? 'Decisions' : 'Decision'}
       </h3>
-      {multi && (
+      {reading ? <ReadingBadge /> : (multi || (pending.length === 0 && settledByWords(rows[0]))) && (
         <ToneBadge tone={pending.length > 0 ? 'brand' : 'ok'} numeric data-decision-count>
-          {pending.length > 0 ? `${pending.length} open` : 'All answered'}
+          {count}
         </ToneBadge>
       )}
     </>
@@ -283,11 +316,13 @@ export function DecisionPanel({
 
   return (
     <section
+      ref={panelRef}
       data-decision-panel
       data-open-count={pending.length}
       aria-label="Decisions"
       className="flex min-h-0 shrink flex-col"
     >
+      <ReadingAloud reading={reading} count={count} />
       <header
         className={cn(
           'flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-1',
@@ -314,27 +349,27 @@ export function DecisionPanel({
             <span className="sr-only">{folded ? 'Show the list' : 'Hide the list'}</span>
           </button>
         )}
-        {takeAll ? (
-          <div className="ml-auto max-w-full shrink-0">
+        {button === 'all' ? (
+          <div data-approve-defaults className="ml-auto max-w-full shrink-0">
             <GlassActionButton
               size={phone ? 'lg' : touch ? 'md' : 'sm'}
-              disabled={disabled || staleRows.length > 0}
+              disabled={disabled || staleRows.length > 0 || !takeAll}
               resetKey={draft.askMessageId ?? 'none'}
               pendingLabel="Sending"
               successLabel="Sent"
               errorLabel="Not sent"
               onAction={() => onSendSelections(takeAllSelections())}
             >
-              {pending.length === 1 ? 'Take default' : 'Take all defaults'}
+              {offeredCount === 1 ? 'Approve default' : 'Approve all defaults'}
             </GlassActionButton>
           </div>
         ) : (
-          safeUnset.length > 0 && (
+          button === 'safe' && (
             <Button
               type="button"
               size="compact"
               variant="tertiary"
-              disabled={disabled}
+              disabled={disabled || safeUnset.length === 0}
               aria-keyshortcuts={touch ? undefined : 'Shift+D'}
               data-safe-defaults
               className={cn(
@@ -344,7 +379,11 @@ export function DecisionPanel({
               onClick={selectSafe}
             >
               <span className="inline-flex flex-wrap items-center justify-center gap-1">
-                <span>{`Use ${safeUnset.length} safe ${safeUnset.length === 1 ? 'default' : 'defaults'}`}</span>
+                {/* Fewer words would bring the button beside the count on a small phone, and the rows up with it. */}
+                <span className="grid justify-items-center">
+                  {waiting.size > 0 && <span className="col-start-1 row-start-1 invisible" aria-hidden>{safeWords(offeredCount)}</span>}
+                  <span className="col-start-1 row-start-1">{safeWords(safeUnset.length || offeredCount)}</span>
+                </span>
                 {!touch && <KeyCaps aria-hidden keys="⇧D" className="hidden sm:inline-flex" />}
               </span>
             </Button>
@@ -359,7 +398,8 @@ export function DecisionPanel({
         className={cn(
           phone
             ? 'flex-col gap-2'
-            : '-mx-1 min-h-0 shrink flex-col gap-1.5 overflow-y-auto px-1 pb-1 max-h-[min(28dvh,320px)] sm:max-h-[min(30dvh,340px)] [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:shrink-0 [@media(max-height:500px)]:overflow-visible max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:shrink-0 max-sm:[@media(max-height:680px)]:overflow-visible',
+            // Without "relative" the hidden words of rows out of sight would make the whole card scroll
+            : 'relative -mx-1 min-h-0 shrink flex-col gap-1.5 overflow-y-auto px-1 pb-1 max-h-[min(28dvh,320px)] sm:max-h-[min(30dvh,340px)] [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:shrink-0 [@media(max-height:500px)]:overflow-visible max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:shrink-0 max-sm:[@media(max-height:680px)]:overflow-visible',
           folded ? 'hidden' : 'flex'
         )}
       >
@@ -378,7 +418,9 @@ export function DecisionPanel({
             }}
             row={row}
             draft={draft.rows[String(row.index)] ?? EMPTY_ROW}
-            pending={isPending(row, draft)}
+            pending={waiting.has(row.index) || isPending(row, draft)}
+            waiting={waiting.has(row.index)}
+            settled={!isPending(row, draft)}
             stale={staleReason !== null}
             staleReason={staleReason}
             multi={multi}
