@@ -50,7 +50,7 @@ export function deliveryOf(message: Outgoing, before: Outgoing | undefined, now:
 const ICONS: Record<Delivery['state'], LucideIcon> = { sending: Loader2, queued: Clock, failed: AlertCircle, sent: Check };
 
 /** One message of the person's, in the look of the conversation, with what became of it so far. */
-function Row({ id, at, text, delivery: { state, label, why, busy = false }, children }: {
+export function OutgoingRow({ id, at, text, delivery: { state, label, why, busy = false }, children }: {
   id: string; at: number; text: string; delivery: Delivery;
   /** What the person can do with it. */
   children?: ReactNode;
@@ -177,7 +177,7 @@ export function OutgoingRows({ card, shown, onEdit }: OutgoingRowsProps) {
     const delivery = deliveryOf(message, before, now, online);
     const off = delivery.busy;
     return (
-      <Row key={id} id={id} at={at} text={text} delivery={delivery}>
+      <OutgoingRow key={id} id={id} at={at} text={text} delivery={delivery}>
         {delivery.state !== 'sending' && (
           <>
             {stopped && answers === ask && (
@@ -197,7 +197,7 @@ export function OutgoingRows({ card, shown, onEdit }: OutgoingRowsProps) {
             </Button>
           </>
         )}
-      </Row>
+      </OutgoingRow>
     );
   };
 
@@ -206,7 +206,7 @@ export function OutgoingRows({ card, shown, onEdit }: OutgoingRowsProps) {
     <div data-outgoing-rows className="flex flex-col">
       <AnimatePresence initial={false}>
         {rows.map((one) =>
-          'request' in one ? rowOf(one) : <Row key={one.id} id={one.id} at={one.at} text={one.text} delivery={{ state: 'sent', label: 'Sent' }} />
+          'request' in one ? rowOf(one) : <OutgoingRow key={one.id} id={one.id} at={one.at} text={one.text} delivery={{ state: 'sent', label: 'Sent' }} />
         )}
       </AnimatePresence>
     </div>

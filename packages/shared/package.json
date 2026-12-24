@@ -57,6 +57,10 @@
       "types": "./dist/long-text.d.ts",
       "default": "./dist/long-text.js"
     },
+    "./maintenance-examples": {
+      "types": "./dist/maintenance-examples.d.ts",
+      "default": "./dist/maintenance-examples.js"
+    },
     "./restart": {
       "types": "./dist/restart.d.ts",
       "default": "./dist/restart.js"

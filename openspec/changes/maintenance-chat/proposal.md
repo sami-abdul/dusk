@@ -1,0 +1,34 @@
+## Why
+
+When something in the list is wrong, such as two customers' work in one workstream, a person has to find the menu that puts it right, and do it again for each part. Many never find it. The plan that tidies the list could do it from one sentence, but there is no place to say that sentence.
+
+## What Changes
+
+- A chat with the maintenance agent, which is the plan picked for tidying. The person writes what is wrong or what should change, and the agent does it.
+- A button with a speech bubble stands in the row of "Tidy now", on every page, and among the icons at the top of a phone. The key A and an entry in Search open it too.
+- It opens at the right, over the page, and stays while the person goes from page to page. The page beside it can still be used. Escape closes it. On a phone it fills the screen.
+- The box says what the words are about: the card or the workstream that is open, or what the person pressed. A cross takes that away.
+- Each thing that was done is a line with "Undo". A question back has buttons. An agent that was started in T3 is a line that leads to its card.
+- "Something is wrong here" stands in the menu of each card, of each workstream, and of each repository and project in its panel. It opens the chat with that thing in the box.
+- Settings lists, under Tidying, what the person told the agent about their work in general, each with a way to change and to remove it.
+
+What the agent can do, how it asks the plan and what it may never do belongs to the server and has a change of its own. This one is the page.
+
+## Capabilities
+
+### New Capabilities
+- `maintenance-chat`: where the person talks to the maintenance agent, what they see of its work, and what it remembers.
+
+### Modified Capabilities
+
+## Impact
+
+- `packages/shared/src/contracts/maintenance.ts`, `packages/shared/src/maintenance-examples.ts`: the conversation as the page gets it, and the three examples.
+- `web/src/components/maintenance/`: the chat, its button, its box, the lines of what was done, and the list in Settings.
+- `web/src/lib/maintenance-api.ts`, `web/src/lib/maintenance-chat.ts`: the requests, and one state for the button, the menus and the chat.
+- `web/src/lib/live-events.ts`: the event that says the conversation changed.
+- `web/src/App.tsx`, `web/src/components/CommandPalette.tsx`, `web/src/components/ShortcutsModal.tsx`, `docs/shortcuts.md`: the button, the key and the entry in Search.
+- `web/src/components/workstreams/WorkMenu.tsx`, `web/src/components/workstreams/WorkstreamsPage.tsx`, `web/src/components/inbox/CardDetail.tsx`, `web/src/components/inbox/PhoneCardHead.tsx`: "Something is wrong here", and what is open.
+- `web/src/components/composer/PromptComposer.tsx`, `web/src/components/chat/`: parts that the chat shares with the cards.
+- `web/src/components/AutomationSettingsView.tsx`: the list under Tidying.
+- `web/src/lib/key-scope.ts`: a key pressed on the page beside the open chat still belongs to the page.

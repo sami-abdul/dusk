@@ -12,6 +12,7 @@ const timelineListeners = new Set<TimelineListener>();
 const snapshotListeners = new Set<SnapshotListener>();
 const workstreamsListeners = new Set<WorkstreamsListener>();
 const foundListeners = new Set<() => void>();
+const maintenanceListeners = new Set<() => void>();
 
 /**
  * Calls the listener when the list of found workstreams changed, or how far the finding is. It also calls
@@ -26,6 +27,24 @@ export function subscribeWorkstreamsFound(listener: () => void): () => void {
 
 export function notifyWorkstreamsFound(): void {
   for (const listener of foundListeners) {
+    try {
+      listener();
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+/** Calls the listener when the conversation with the maintenance agent changed, and each time the stream opens. */
+export function subscribeMaintenance(listener: () => void): () => void {
+  maintenanceListeners.add(listener);
+  return () => {
+    maintenanceListeners.delete(listener);
+  };
+}
+
+export function notifyMaintenance(): void {
+  for (const listener of maintenanceListeners) {
     try {
       listener();
     } catch {
@@ -261,6 +280,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
       fillingSince = Date.now();
       armWatchdog();
       notifyWorkstreamsFound();
+      notifyMaintenance();
     };
 
     source.addEventListener('heartbeat', () => {
@@ -311,6 +331,12 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
       if (!active || es !== source) return;
       recordLiveActivity();
       notifyWorkstreamsFound();
+    });
+
+    source.addEventListener('maintenance', () => {
+      if (!active || es !== source) return;
+      recordLiveActivity();
+      notifyMaintenance();
     });
 
     source.addEventListener('catalog', (ev) => {
@@ -383,4 +409,5 @@ export function clearLiveEventListeners(): void {
   timelineListeners.clear();
   snapshotListeners.clear();
   workstreamsListeners.clear();
+  maintenanceListeners.clear();
 }

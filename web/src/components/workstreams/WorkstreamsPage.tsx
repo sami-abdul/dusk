@@ -13,11 +13,12 @@ import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import type { Point } from '@/hooks/useHold';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { isTypingTarget } from '@/lib/key-scope';
+import { openChat, showsNow } from '@/lib/maintenance-chat';
 import { spring } from '@/lib/springs';
 import type { ContextVisibilityEntry, DismissedWorkstream, FoundWorkstream, WorkGroup, WorkPlace, WorkstreamsAnswer } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import {
-  describeWork, dismissWork, hideGroup, mergeWork, movePlaceInto, moveWork, moveWorkToNewGroup, pinWork, placeAlone, renameWork, restoreWork, type WorkChange,
+  describeWork, dismissWork, hideGroup, mergeWork, movePlaceInto, moveWork, moveWorkToNewGroup, pinWork, placeAlone, placeName, renameWork, restoreWork, type WorkChange,
 } from '@/lib/workstreams-changes';
 import { WORK_TABS, countWork, firstToShow, listWork, rowsInOrder, shownWork, type WorkTab } from '@/lib/workstreams-list';
 import { counted, lookingWords } from '@/lib/workstreams-words';
@@ -174,6 +175,11 @@ export function WorkstreamsPage({
     if (current && at && !same(at, current)) focusLine(listRef.current, current);
   }, [current]);
   const panelRow = row ?? shown.rows.find(({ id }) => id === first);
+  // What is written to the maintenance agent meanwhile is about the one that is open.
+  const onScreen = phone && !side ? undefined : group ?? panelRow;
+  const [onScreenId, onScreenName] = [onScreen?.id, onScreen?.name];
+  useEffect(() => showsNow(onScreenId && onScreenName ? { kind: group ? 'group' : 'workstream', id: onScreenId, name: onScreenName } : null), [group === undefined, onScreenId, onScreenName]);
+  useEffect(() => () => showsNow(null), []);
 
   /** The group that would fold the open one away, once that is quiet or a search ends. */
   const foldedIn = open === null || phone ? undefined : sections.find((one) => one.quiet.some((hit) => hit.row.id === open))?.id;
@@ -499,6 +505,10 @@ export function WorkstreamsPage({
     if (what.do === 'rename') return startNaming(one, from);
     if (what.do === 'context') return write(one);
     const group = kind === 'group' ? groupOf(id) : undefined;
+    if (what.do === 'tell') {
+      const name = (group ?? workOf(id))?.name ?? '';
+      return openChat(what.place ? { kind: 'place', id: what.place.id, within: id, name: placeName(what.place) } : { kind: group ? 'group' : 'workstream', id, name });
+    }
     if (group && what.do === 'hide') hide(group, true);
     const own = kind === 'work' ? workOf(id) : undefined;
     if (!own) return;

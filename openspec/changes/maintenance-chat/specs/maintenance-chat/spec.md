@@ -1,0 +1,94 @@
+## ADDED Requirements
+
+### Requirement: The Chat Is One Press Away
+A button with a speech bubble SHALL stand in the row of "Tidy now" on every page. Where the page has no sidebar, as on a phone, it SHALL be an icon among those at the top. The key A SHALL open and close the chat while no field has the focus, and Search SHALL list it. The button SHALL show a dot when an answer came while the chat was closed.
+
+#### Scenario: Press the button
+- **WHEN** the person presses the button with the speech bubble
+- **THEN** the chat opens at the right, and the caret stands in its box
+
+#### Scenario: An answer comes while it is closed
+- **WHEN** the person closes the chat while the agent reads, and the answer comes
+- **THEN** the button shows a dot until the chat is opened
+
+### Requirement: The Chat Lies Beside the Work
+On a computer the chat SHALL lie over the right part of the page, about 400 pixels wide, and the rest of the page SHALL stay in use. It SHALL stay open while the person goes to another page or opens another card. Escape SHALL close it and give the focus back. On a phone it SHALL fill the screen above the keyboard, and the back gesture SHALL close it.
+
+#### Scenario: Another page
+- **WHEN** the chat is open and the person goes from Needs you to Workstreams
+- **THEN** the chat stays as it is, with the conversation and what was typed
+
+#### Scenario: Escape
+- **WHEN** the caret stands in the box and the person presses Escape
+- **THEN** the chat closes, and what was typed is there the next time
+
+### Requirement: The Box Says What the Words Are About
+The box SHALL name the card, the workstream or the group that is open on the page, with a cross that takes it away. Once something is typed the name SHALL stay, whatever opens on the page meanwhile, and the person SHALL be able to change it to what is open now. The message SHALL be about what the box names at that moment, and SHALL show it in the conversation.
+
+#### Scenario: Another card opens by itself
+- **WHEN** the person has typed half a sentence about a card, and that card closes and the next one opens
+- **THEN** the box still names the first card
+
+#### Scenario: Take it away
+- **WHEN** the person presses the cross
+- **THEN** the message is about nothing in particular, until something else is opened
+
+### Requirement: Something Is Wrong Here
+The menu of each card, of each workstream, and of each repository and project in the panel of a workstream SHALL have "Something is wrong here". It SHALL open the chat with that thing in the box, and the box SHALL keep it until the message is sent or the cross is pressed.
+
+#### Scenario: A project that belongs elsewhere
+- **WHEN** the person opens the menu of a project in a workstream and presses "Something is wrong here"
+- **THEN** the chat opens, the box names the project, and the caret stands in it
+
+### Requirement: Each Thing That Was Done Can Be Taken Back
+An answer SHALL list each thing that was done as a line with "Undo", and with two or more a button SHALL take all of them back. A line that was taken back SHALL say so. One that cannot be taken back SHALL say why.
+
+#### Scenario: One of three
+- **WHEN** the agent did three things and the person presses "Undo" on the second
+- **THEN** that line says that it was taken back, and the other two keep "Undo"
+
+### Requirement: An Answer Shows How Far It Is
+From the moment the words are sent the conversation SHALL show that they are read. A question back SHALL have a button for each answer, and own words SHALL do as well. An agent that was started in T3 SHALL be a line with its state that opens its card. When no answer comes, the conversation SHALL say why and offer to ask again.
+
+#### Scenario: A question back
+- **WHEN** the agent asks which of two workstreams is meant
+- **THEN** one press on a button answers, and the buttons take no second press
+
+#### Scenario: No answer
+- **WHEN** the plan does not answer
+- **THEN** the conversation says so, says that nothing was changed, and has a button that asks again
+
+### Requirement: Nothing Typed Is Lost
+What stands in the box SHALL survive closing the chat, going to another page and a reload. A message that did not get through SHALL stay in the conversation as not sent, with a way to send it again and to change it. A second try SHALL never do anything twice.
+
+#### Scenario: Dusk does not answer
+- **WHEN** the person sends a message while Dusk cannot be reached
+- **THEN** the message stands in the conversation as not sent, with "Send again" and "Edit"
+
+### Requirement: One Conversation on Every Device
+Every open page SHALL show the same conversation, and SHALL show a change on another device within two seconds. "New conversation" SHALL empty it everywhere. What was done SHALL stay done and in Recent activity.
+
+#### Scenario: Two devices
+- **WHEN** the person writes on the phone while the chat is open on the computer
+- **THEN** the words and the answer appear on both
+
+### Requirement: The Chat Says Who Answers
+The head of the chat SHALL name the plan that answers, and a press on it SHALL open the choice of the plan in Settings. Without a plan the chat SHALL say that one has to be picked first, and lead there.
+
+#### Scenario: No plan is picked
+- **WHEN** the person opens the chat and no plan is picked for tidying
+- **THEN** it says so in place of the box, and its button opens Settings at the plans
+
+### Requirement: An Empty Chat Shows What It Can Do
+An empty chat SHALL say "Tell me what is wrong or what you want changed." and SHALL offer up to three examples made from the person's own list. A press on one SHALL put it into the box and SHALL NOT send it.
+
+#### Scenario: Press an example
+- **WHEN** the person presses the example "Move Agents to Security"
+- **THEN** the words stand in the box, and nothing happens until the person sends them
+
+### Requirement: What the Agent Remembers Can Be Changed
+Settings SHALL list under Tidying, as "What your plan knows about your work", each sentence that the agent keeps, word for word. The person SHALL be able to change and to remove each, and to take a removal back.
+
+#### Scenario: Remove a sentence
+- **WHEN** the person removes a sentence and presses "Undo" in the notice
+- **THEN** the sentence stands in the list again

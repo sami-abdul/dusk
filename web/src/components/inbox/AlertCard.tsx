@@ -5,6 +5,7 @@ import { SNOOZE_CHOICES } from '@/components/inbox/card-actions';
 import { ConnectMachine } from '@/components/inbox/ConnectMachine';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
+import { aboutCard, WrongHere } from '@/components/maintenance/WrongHere';
 import { Menu, MenuContent } from '@/components/Menu';
 import { SignalMeter } from '@/components/SignalMeter';
 import { Button } from '@/components/ui/button';
@@ -20,6 +21,7 @@ import { moveCards } from '@/lib/card-moves';
 import { closedReason, isOver } from '@/lib/closed-reason';
 import { capital, momentWords, plannedWords, sinceWords, whenWords } from '@/lib/comms-words';
 import { saidByServer, type Source } from '@/lib/environments-api';
+import { openChat } from '@/lib/maintenance-chat';
 import { plansPage } from '@/lib/open-in-t3';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 import { getUrgencyLevel } from '@/lib/urgency';
@@ -112,6 +114,7 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
           onBack={onBack}
           onDone={canClose ? done : undefined}
           onSnooze={canSnooze ? snooze : undefined}
+          onWrong={() => openChat(aboutCard(card))}
         />
       ) : (
         <header
@@ -132,6 +135,7 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
               <time dateTime={shownAt} title={fullTime}>{time}</time>
             </p>
           </div>
+          <WrongHere card={card} />
           {open && (canClose || canSnooze) && (
             // The glass is white unless it is given a colour: the raised surface keeps it in the theme.
             <GlassButtonGroup aria-label="Card actions" size={touch ? 'lg' : 'sm'} className="shrink-0 bg-[var(--surface-raised)] text-[var(--ink)]">

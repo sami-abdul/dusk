@@ -38,6 +38,7 @@ export function ChatThread({
   nowMs,
   channelIcon,
   showSenderNames,
+  faces,
   askRef,
   askTone = 'normal',
   askBadge = 'Needs you',
@@ -53,6 +54,8 @@ export function ChatThread({
   channelIcon?: LucideIcon;
   /** Name each inbound group. Defaults to on when more than one person writes on the left. */
   showSenderNames?: boolean;
+  /** Off leaves out the faces on the left, where the head already says who writes. */
+  faces?: boolean;
   /** Receives the ask bubble's row, so the view can bring it on screen. */
   askRef?: Ref<HTMLDivElement>;
   askTone?: Tone;
@@ -107,6 +110,7 @@ export function ChatThread({
                 last={row.last}
                 showSender={namesOn}
                 channelIcon={channelIcon}
+                face={faces}
                 animateIn={arrived.has(row.message.id)}
                 marked={row.message.id === markedId}
                 tone={askTone}

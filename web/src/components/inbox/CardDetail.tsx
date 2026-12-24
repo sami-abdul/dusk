@@ -32,6 +32,7 @@ import { parseT3RuntimeRequest, SecretRequestBanner } from '@/components/inbox/S
 import { AnswerInT3, asksInT3, questionOf, T3Question } from '@/components/inbox/T3Question';
 import { WaitsBelow, waitsBelow } from '@/components/inbox/WaitsBelow';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
+import { aboutCard, WrongHere } from '@/components/maintenance/WrongHere';
 import { TimelineSkeleton } from '@/components/LoadingSkeleton';
 import { Menu, MenuContent } from '@/components/Menu';
 import { FilesOn } from '@/components/rich/RichContent';
@@ -64,6 +65,7 @@ import {
 } from '@/lib/draft-store';
 import { notifyEditableContainerUnmounting } from '@/lib/shortcut-guard';
 import type { Source } from '@/lib/environments-api';
+import { openChat } from '@/lib/maintenance-chat';
 import { IN_THE_BROWSER, threadWords, useOpenInT3 } from '@/lib/open-in-t3';
 import { useArrived } from '@/lib/outgoing';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
@@ -1087,6 +1089,7 @@ export function CardDetail({
             onSnooze={(until) => void snooze(until)}
             onPriority={(priority) => void setPriority(priority)}
             onHide={() => void hide()}
+            onWrong={() => openChat(aboutCard(card))}
           />
         ) : (
           <header
@@ -1128,6 +1131,7 @@ export function CardDetail({
               </div>
             </div>
 
+            <WrongHere card={card} />
             {(threadLink || open) && (
               <div data-card-actions className="ml-auto flex max-w-full shrink-0 items-center gap-1.5">
                 {threadLink && (

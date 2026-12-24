@@ -24,6 +24,7 @@ import { SettingsSkeleton } from '@/components/LoadingSkeleton';
 import { SectionLabel } from '@/components/SectionLabel';
 import { AlertsSection } from '@/components/settings/AlertsSection';
 import { ContextsSection } from '@/components/settings/ContextsSection';
+import { RememberedSection } from '@/components/settings/RememberedSection';
 import { RulesSection } from '@/components/settings/RulesSection';
 import { SignedInSection } from '@/components/settings/SignedInSection';
 import { ToggleSwitch } from '@/components/settings/ToggleSwitch';
@@ -840,6 +841,8 @@ export function AutomationSettingsView({
                 </div>
               </div>
             </section>
+
+            <RememberedSection />
 
             {/* What tidying does */}
             <section ref={partsPlace} className="scroll-mt-4 space-y-3">

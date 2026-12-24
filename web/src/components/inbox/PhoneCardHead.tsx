@@ -1,5 +1,6 @@
 import type { ReactNode, RefObject } from 'react';
-import { ArrowLeft, Check, Ellipsis, ExternalLink, EyeOff, Globe, Layers } from 'lucide-react';
+import { ArrowLeft, Check, Ellipsis, ExternalLink, EyeOff, Globe, Layers, MessageCircleWarning } from 'lucide-react';
+import { WRONG_HERE } from '@/components/maintenance/maintenance-words';
 import { PhoneSheet } from '@/components/PhoneSheet';
 import { SignalMeter } from '@/components/SignalMeter';
 import { Button } from '@/components/ui/button';
@@ -39,6 +40,8 @@ export interface PhoneCardHeadProps {
   onSnooze?: (until: string) => void;
   onPriority?: (priority: Priority) => void;
   onHide?: () => void;
+  /** Tells the maintenance agent what is wrong with the card. */
+  onWrong: () => void;
 }
 
 const ROW =
@@ -75,7 +78,7 @@ export function ThreadRows({ link, inBrowser, onPick }: { link: ThreadLink | nul
 
 /** The head of a card on a phone: the way back, what it is, Done, and everything else behind More. */
 export function PhoneCardHead({
-  title, meta, stale = false, headline, level, open, priority, busy, finishing, threadLink, threadInBrowser = null, thread, more, onMore, moreRef, onBack, onDone, onSnooze, onPriority, onHide,
+  title, meta, stale = false, headline, level, open, priority, busy, finishing, threadLink, threadInBrowser = null, thread, more, onMore, moreRef, onBack, onDone, onSnooze, onPriority, onHide, onWrong,
 }: PhoneCardHeadProps) {
   /** Closes the sheet first, so what the action brings up is not under it. */
   const pick = (act: () => void) => () => {
@@ -121,22 +124,20 @@ export function PhoneCardHead({
           Done
         </Button>
       )}
-      {((open && (onSnooze || onPriority || onHide)) || threadLink || thread) && (
-        <Button
-          ref={moreRef}
-          type="button"
-          size="icon"
-          variant="ghost"
-          aria-label="More"
-          aria-haspopup="dialog"
-          aria-expanded={more}
-          data-card-more
-          className="size-11 shrink-0"
-          onClick={() => onMore(true)}
-        >
-          <Ellipsis />
-        </Button>
-      )}
+      <Button
+        ref={moreRef}
+        type="button"
+        size="icon"
+        variant="ghost"
+        aria-label="More"
+        aria-haspopup="dialog"
+        aria-expanded={more}
+        data-card-more
+        className="size-11 shrink-0"
+        onClick={() => onMore(true)}
+      >
+        <Ellipsis />
+      </Button>
       <PhoneSheet open={more} title={headline} from={moreRef} onClose={() => onMore(false)}>
         {open && onSnooze && (
           <Group label="Snooze until">
@@ -177,6 +178,10 @@ export function PhoneCardHead({
             </button>
           )}
           <ThreadRows link={threadLink} inBrowser={threadInBrowser} onPick={() => onMore(false)} />
+          <button type="button" className={ROW} data-wrong-here onClick={pick(onWrong)}>
+            <MessageCircleWarning aria-hidden />
+            {WRONG_HERE}
+          </button>
           {open && onHide && (
             <button type="button" className={ROW} data-action="hide" disabled={busy} onClick={pick(onHide)}>
               <EyeOff aria-hidden />

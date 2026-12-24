@@ -69,6 +69,8 @@ export interface ChatBubbleProps {
   /** Show the sender's name on the first bubble of a group (group chats, mixed senders). */
   showSender?: boolean;
   channelIcon?: LucideIcon;
+  /** Off where only one other ever writes: no face beside its messages, and no room for one. */
+  face?: boolean;
   /** Spring in. Off for history that is already there when the thread opens. */
   animateIn?: boolean;
   /** A link led here: a ring shows which message it meant. */
@@ -91,7 +93,7 @@ export interface ChatBubbleProps {
  * with an urgency edge and never folds. A draft is dashed: written, not sent.
  */
 export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function ChatBubble(
-  { message, first, last, showSender = false, channelIcon, animateIn = false, marked = false, tone = 'normal', badge, onLoadFull, children, footer },
+  { message, first, last, showSender = false, channelIcon, face = true, animateIn = false, marked = false, tone = 'normal', badge, onLoadFull, children, footer },
   ref
 ) {
   const variant = message.variant ?? 'message';
@@ -145,7 +147,7 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
       data-marked={marked || undefined}
       className={cn('flex items-end gap-2', isOut ? 'justify-end pl-8' : 'justify-start', first ? 'mt-2.5' : 'mt-0.5')}
     >
-      {!isOut && (last ? <ChatAvatar name={message.sender} icon={channelIcon} /> : <span className="w-6 shrink-0" aria-hidden />)}
+      {!isOut && face && (last ? <ChatAvatar name={message.sender} icon={channelIcon} /> : <span className="w-6 shrink-0" aria-hidden />)}
       <motion.div
         data-chat-bubble
         initial={animateIn ? { opacity: 0, y: 8, scale: 0.97 } : false}

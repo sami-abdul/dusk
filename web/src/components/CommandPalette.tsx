@@ -8,6 +8,7 @@ import {
   EyeOff,
   History,
   Inbox,
+  MessageCircle,
   MessageSquare,
   Plus,
   RefreshCw,
@@ -149,6 +150,7 @@ export function CommandPalette({
   onSyncNow,
   onOpenActivity,
   onNewWorkstream,
+  onOpenChat,
 }: {
   open: boolean;
   onClose: () => void;
@@ -161,6 +163,7 @@ export function CommandPalette({
   onSyncNow: () => void;
   onOpenActivity?: () => void;
   onNewWorkstream?: () => void;
+  onOpenChat?: () => void;
 }) {
   const touch = useFinger();
   const [query, setQuery] = useState('');
@@ -261,6 +264,20 @@ export function CommandPalette({
         icon: History,
         onSelect: () => {
           onOpenActivity();
+          onClose();
+        },
+      });
+    }
+
+    if (onOpenChat) {
+      command('maintenance agent chat ask tell say fix wrong change undo', {
+        id: 'act_maintenance',
+        group: 'Action',
+        label: 'Talk to the maintenance agent',
+        sublabel: 'Say what is wrong or what you want changed',
+        icon: MessageCircle,
+        onSelect: () => {
+          onOpenChat();
           onClose();
         },
       });
@@ -391,7 +408,7 @@ export function CommandPalette({
     ];
     return [...firstOf(groups, 14 - mentioned.length, q ? 2 : 0), ...mentioned];
     // A start or a text is kept while this is closed.
-  }, [open, query, snapshot, workspaceFilter, onNavigate, onSelectCard, onSelectWorkstream, onSelectComms, onSyncNow, onOpenActivity, onNewWorkstream, onClose]);
+  }, [open, query, snapshot, workspaceFilter, onNavigate, onSelectCard, onSelectWorkstream, onSelectComms, onSyncNow, onOpenActivity, onNewWorkstream, onOpenChat, onClose]);
 
   const resolvedIndex = useMemo(() => {
     if (results.length === 0) return -1;

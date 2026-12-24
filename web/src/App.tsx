@@ -37,6 +37,7 @@ import { recallList, rememberList } from '@/components/inbox/queue-place';
 import { AppBootSkeleton, SkeletonBone, ViewSkeleton } from '@/components/LoadingSkeleton';
 import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSettingsEntry';
 import { PhoneReminder } from '@/components/onboarding/PhoneReminder';
+import { MaintenanceButton } from '@/components/maintenance/MaintenanceButton';
 import { TidyNowButton, type TidyNow } from '@/components/tidying/TidyNowButton';
 import { useOnboardingController } from '@/components/onboarding/useOnboardingController';
 import { useConnectorNudges } from '@/components/connectors/useConnectorNudges';
@@ -90,6 +91,7 @@ import { HealthStrip } from '@/components/health/HealthStrip';
 import { allGroupsLabel, areAllContextsHidden } from '@/lib/contexts-api';
 import { resolveFilter, shownGroups } from '@/lib/groups';
 import { lazyPart, loadAhead } from '@/lib/chunk-recovery';
+import { closeChat, openChat, toggleChat, useMaintenanceChat } from '@/lib/maintenance-chat';
 import { follow, openThread, T3State } from '@/lib/open-in-t3';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
@@ -99,7 +101,7 @@ import { laterSnapshot } from '@/lib/snapshot-order';
 import { spring } from '@/lib/springs';
 import { THEME_KEY } from '@/lib/theme';
 import { tidyNow, useTidying, type TidyingPlace } from '@/lib/tidy-now';
-import type { DashboardSnapshot, TimelineUpdatedEvent, Workstream } from '@/lib/types';
+import type { DashboardSnapshot, MaintenanceDoor, TimelineUpdatedEvent, Workstream } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 // Secondary views and dialogs load after the Inbox, which keeps its own bundle light
@@ -126,6 +128,9 @@ const NewWorkstreamModal = lazyPart(() =>
 );
 const ShortcutsModal = lazyPart(() =>
   import('@/components/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal }))
+);
+const MaintenanceChat = lazyPart(() =>
+  import('@/components/maintenance/MaintenanceChat').then((m) => ({ default: m.MaintenanceChat }))
 );
 const NO_HEALTH: DashboardSnapshot['health'] = [];
 
@@ -265,6 +270,9 @@ function hidesEverything(snapshot: DashboardSnapshot, view: ViewId): boolean {
 }
 
 export function App() {
+  const phone = usePhoneLayout();
+  /** On a phone the chat lies over everything, so whatever leads somewhere closes it. */
+  const uncover = useCallback(() => { if (phone) closeChat(); }, [phone]);
   const [snapshot, setSnapshotRaw] = useState<DashboardSnapshot | null>(null);
   const hasSnapshotRef = useRef(false);
   hasSnapshotRef.current = snapshot !== null;
@@ -312,7 +320,8 @@ export function App() {
     setToolToConnect(toolId);
     setSettingsVisit((count) => count + 1);
     setView('settings');
-  }, []);
+    uncover();
+  }, [uncover]);
   const openTidyingPlan = useCallback(() => openSettingsAt('tidying-plan'), [openSettingsAt]);
   const openConnectors = useCallback((toolId: string | null) => openSettingsAt('connectors', toolId), [openSettingsAt]);
   const [providerCatalog, setProviderCatalog] = useState<ProviderCatalogEntry[]>([]);
@@ -385,6 +394,7 @@ export function App() {
   const [activityEverOpened, setActivityEverOpened] = useState(false);
   const [newWorkstreamEverOpened, setNewWorkstreamEverOpened] = useState(false);
   const [shortcutsEverOpened, setShortcutsEverOpened] = useState(false);
+  const [chatEverOpened, setChatEverOpened] = useState(false);
 
   const letIn = Boolean(snapshot) && !authRequired;
   // An answered card closes in the same moment as its message leaves the browser, so it never looks open again.
@@ -401,11 +411,10 @@ export function App() {
     snapshot?.health ?? NO_HEALTH
   );
 
-  const anyOverlayOpen = Boolean(
-    snapshot &&
-      !authRequired &&
-      (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen || onboardingOpen)
-  );
+  const chatOpen = useMaintenanceChat((chat) => chat.open) && letIn;
+  const windowOpen = letIn && (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen || onboardingOpen);
+  // The chat lies beside the work on a computer, which stays in use. On a phone it covers all of it.
+  const anyOverlayOpen = windowOpen || (chatOpen && phone);
   const appLayoutRef = useRef<HTMLDivElement>(null);
   const overlayReturnFocusRef = useRef<HTMLElement | null>(null);
   const wasOverlayOpenRef = useRef(false);
@@ -448,6 +457,10 @@ export function App() {
   useEffect(() => {
     if (paletteOpen && !paletteEverOpened) setPaletteEverOpened(true);
   }, [paletteOpen, paletteEverOpened]);
+
+  useEffect(() => {
+    if (chatOpen && !chatEverOpened) setChatEverOpened(true);
+  }, [chatOpen, chatEverOpened]);
 
   useEffect(() => {
     if (activityOpen && !activityEverOpened) setActivityEverOpened(true);
@@ -713,6 +726,7 @@ export function App() {
           setView('inbox');
           setSelectedCardId(cardId);
           setJumpRequest({ cardId, nonce: Date.now() });
+          uncover();
         }
       } catch {
         // ignore invalid URL
@@ -720,9 +734,9 @@ export function App() {
     };
     navigator.serviceWorker.addEventListener('message', onMessage);
     return () => navigator.serviceWorker.removeEventListener('message', onMessage);
-  }, []);
+  }, [uncover]);
 
-  // Global shortcuts outside inputs: Cmd+K palette, ? shortcuts guide, Z undo, and 1-5 view switching
+  // Global shortcuts outside inputs: Cmd+K palette, ? shortcuts guide, Z undo, A chat, and 1-5 view switching
   useEffect(() => {
     ensureShortcutGuardInstalled();
     const onKey = (e: KeyboardEvent) => {
@@ -759,6 +773,11 @@ export function App() {
         // The Workstreams page took its own last change back with this press
         if (e.defaultPrevented) return;
         if (e.repeat || takeBackLast(view === 'inbox')) e.preventDefault();
+        return;
+      }
+      if (e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        if (!e.repeat) toggleChat();
         return;
       }
       if ((view === 'inbox' && inboxBusy) || (view === 'comms' && commsBusy)) return;
@@ -820,8 +839,9 @@ export function App() {
       setView('inbox');
       setSelectedCardId(cardId);
       setJumpRequest({ cardId, nonce: Date.now() });
+      uncover();
     },
-    [snapshot, workspaceFilter]
+    [snapshot, workspaceFilter, uncover]
   );
 
   const openFromNotice = useCallback((cardId: string) => {
@@ -864,9 +884,21 @@ export function App() {
       setSelectedCommsId(commsId);
       setCommsJumpRequest({ commsId, tab, nonce: Date.now() });
       setView('comms');
+      uncover();
     },
-    [snapshot, workspaceFilter]
+    [snapshot, workspaceFilter, uncover]
   );
+
+  /** Where a line or a button in the chat leads. */
+  const openDoor = useCallback((to: MaintenanceDoor) => {
+    if (to.kind === 'card') handleJumpToCard(to.id);
+    else if (to.kind === 'comms') handleJumpToComms(to.id);
+    else if (to.kind === 'settings') openSettingsAt(to.id as SettingsSectionId | TidyingPlace);
+    else {
+      setView('workstreams');
+      uncover();
+    }
+  }, [handleJumpToCard, handleJumpToComms, openSettingsAt, uncover]);
 
   const navRef = useRef<HTMLDivElement>(null);
   const navHover = useFluidHover(navRef, { axis: 'y' });
@@ -906,7 +938,6 @@ export function App() {
   }, [authRequired, railBadges.inbox.count]);
 
   const isDesktop = useIsDesktop();
-  const phone = usePhoneLayout();
   const takeNewest = useNewestPage(inboxBusy || commsBusy, authRequired, () =>
     addressOf(window.location.search, view, shownSection, commsPlace.current)
   );
@@ -956,7 +987,7 @@ export function App() {
       <span className="flex size-6 shrink-0 items-center justify-center">
         <DuskLogo />
       </span>
-      <span className={cn('truncate text-[14px] leading-none text-[var(--ink)] max-[339px]:hidden', reconnecting && 'max-sm:hidden')} style={{ fontVariationSettings: '"wght" 620' }}>
+      <span className={cn('truncate text-[14px] leading-none text-[var(--ink)] max-[379px]:hidden', reconnecting && 'max-sm:hidden')} style={{ fontVariationSettings: '"wght" 620' }}>
         {BRAND.name}
       </span>
       {reconnecting && (
@@ -977,15 +1008,16 @@ export function App() {
     <TooltipGroup>
       {!authRequired && (
         <>
-          {/* A narrow phone has no room for it next to "Reconnecting", and no run starts then. */}
-          {!isDesktop && <TidyNowButton {...tidyNowButton} iconOnly variant="ghost" className={cn(reconnecting && 'max-[379px]:hidden')} data-tidy-now />}
+          {/* A phone has no room for it next to "Reconnecting", and no run starts then. A narrow one has none for the check either. */}
+          {!isDesktop && <TidyNowButton {...tidyNowButton} iconOnly variant="ghost" className={cn(reconnecting && 'max-sm:hidden')} data-tidy-now />}
+          {!isDesktop && <MaintenanceButton variant="ghost" />}
           <Tooltip content="Recent activity">
             <Button type="button" size="icon-compact" variant="ghost" aria-label="Recent activity" onClick={() => setActivityOpen(true)}>
               <History />
             </Button>
           </Tooltip>
           <Tooltip content="Check everything now">
-            <Button type="button" size="icon-compact" variant="ghost" aria-label="Check everything now" disabled={syncing} onClick={() => void handleSync()}>
+            <Button type="button" size="icon-compact" variant="ghost" aria-label="Check everything now" className={cn(reconnecting && 'max-[379px]:hidden')} disabled={syncing} onClick={() => void handleSync()}>
               <RefreshCw className={syncing ? 'motion-safe:animate-spin' : ''} />
             </Button>
           </Tooltip>
@@ -1017,7 +1049,7 @@ export function App() {
             side={phone ? 'top' : 'bottom'}
             align={phone ? 'center' : 'start'}
             // 10 px is the room the sidebar keeps free around its rows.
-            offset={phone ? (barsCovered ? 68 : undefined) : sidebarFootHeight + 10}
+            offset={phone ? (barsCovered || chatOpen ? 68 : undefined) : sidebarFootHeight + 10}
             // A turned device moves them from the top to the bottom. Without `top-auto` the browser's
             // own rule for a popover would hold them at the top. The sidebar is as wide with a larger
             // font, so they are too.
@@ -1126,7 +1158,12 @@ export function App() {
                   <PhoneReminder show={onboarding.showPill && !phone} onDismiss={onboarding.dismissPill} />
                 </div>
               )}
-              {!authRequired && <TidyNowButton {...tidyNowButton} variant="secondary" className="mb-2 h-8 w-full" data-tidy-now />}
+              {!authRequired && (
+                <div className="mb-2 flex gap-1.5">
+                  <TidyNowButton {...tidyNowButton} variant="secondary" className="h-8 min-w-0 flex-1" data-tidy-now />
+                  <MaintenanceButton variant="secondary" className="size-8" />
+                </div>
+              )}
               <div className="flex items-center justify-between gap-1 px-0.5">{utilities}</div>
             </div>
           </aside>
@@ -1346,6 +1383,21 @@ export function App() {
 
         {snapshot && !authRequired && (
           <>
+            {(chatEverOpened || chatOpen) && (
+              <ChunkErrorBoundary
+                label="the maintenance agent"
+                inline
+                resetKey={String(chatOpen)}
+                onDismiss={() => {
+                  closeChat();
+                  setChatEverOpened(false);
+                }}
+              >
+                <Suspense fallback={chatOpen ? <ViewSkeleton view="drawer" label="the maintenance agent" onCancel={closeChat} /> : null}>
+                  <MaintenanceChat phone={phone} covered={windowOpen} onOpen={openDoor} onOpenPlan={openTidyingPlan} />
+                </Suspense>
+              </ChunkErrorBoundary>
+            )}
             {(paletteEverOpened || paletteOpen) && (
               <ChunkErrorBoundary
                 label="search"
@@ -1382,6 +1434,7 @@ export function App() {
                     onSyncNow={() => void handleSync()}
                     onOpenActivity={() => setActivityOpen(true)}
                     onNewWorkstream={() => setNewWorkstreamOpen(true)}
+                    onOpenChat={() => openChat()}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
