@@ -335,6 +335,8 @@ export class AutomationService {
       if (provider !== undefined || model !== undefined) {
         this.state.suggestedPlan = null;
         this.closeCard(PICK_CARD_ID);
+        // It asked for this. The next run raises it again when none of the plans can tidy then either.
+        this.closeCard(PLAN_CARD_ID);
       }
     } else if (plan) {
       // Cleared, or only half a plan, which is none.
@@ -986,8 +988,15 @@ export function resolveRecoveredHealth(store: Store): number {
   return count;
 }
 
-/** A check as a question to the model has it. When it was last looked at changes with every pass, also while nothing else does. */
-const asAsked = (check: HealthCheck | undefined) => JSON.stringify([check?.state, check?.name, check?.summary]);
+/**
+ * A check as a question to the model has it. When it was last looked at changes with every pass, and so
+ * does a number that runs on in its words, such as the minutes since the last update.
+ */
+const asAsked = (check: HealthCheck) => JSON.stringify([check.state, check.name, check.summary.replace(/\d+/g, '0')]);
+
+/** A fault that lasts, not a limit or a pause that ends by itself. */
+const lasts = (check: HealthCheck) =>
+  check.state === 'broken' || (check.state !== 'ok' && !transient.test([check.summary, check.detail].join(' ')));
 
 async function triageHealth({ store, config, settings, signal, permit }: TaskContext): Promise<TaskResult> {
   const recovered = resolveRecoveredHealth(store);
@@ -996,7 +1005,7 @@ async function triageHealth({ store, config, settings, signal, permit }: TaskCon
   const subscriptions = store.listSubscriptions();
   const signedOut = subscriptions.filter((s) => s.state === 'signed_out');
   for (const check of store.listHealthChecks()) {
-    if (check.state === 'ok' || (check.state !== 'broken' && transient.test([check.summary, check.detail].join(' ')))) continue;
+    if (!lasts(check)) continue;
     if (check.id === 'wattson:logins' && signedOut.length) continue;
     const kind = issueKind(check);
     if (kind) alerts.set(check.id, healthCard(config, check.id, check.name, check.summary, kind));
@@ -1010,10 +1019,12 @@ async function triageHealth({ store, config, settings, signal, permit }: TaskCon
   for (const card of alerts.values()) if (store.upsertCard(card).isNew) filed++;
   const summary = () => 'Filed ' + filed + ' urgent alerts. Resolved ' + recovered + ' recovered alerts.';
   if (configured(settings) && ambiguous.size) {
-    const unchanged = () => {
-      const now = new Map(store.listHealthChecks().map((c) => [c.id, c]));
-      return [...ambiguous].every(([id, check]) => asAsked(now.get(id)) === asAsked(check));
-    };
+    /** The checks that still are what the question to the model says of them. */
+    const still = () => new Set(store.listHealthChecks().flatMap((now) => {
+      const asked = ambiguous.get(now.id);
+      return asked && asAsked(now) === asAsked(asked) && lasts(now) && !issueKind(now) ? [now.id] : [];
+    }));
+    const unchanged = () => still().size === ambiguous.size;
     const allow = () => permit() ?? (unchanged() ? null : STOPPED_GONE);
     const before = allow();
     if (before) return { summary: summary() + ' ' + before };
@@ -1028,10 +1039,10 @@ async function triageHealth({ store, config, settings, signal, permit }: TaskCon
       }).strict()).max(ambiguous.size) }).strict(), signal, allow);
     const stop = afterCall(result, signal, summary());
     if (stop || !result.ok) return stop!;
-    const current = new Map(store.listHealthChecks().map((c) => [c.id, c]));
+    const current = still();
     for (const { id, kind } of result.data.alerts) {
+      if (!current.has(id)) continue;
       const check = ambiguous.get(id)!;
-      if (asAsked(current.get(id)) !== asAsked(check)) continue;
       if (store.upsertCard(healthCard(config, id, check.name, check.summary, kind)).isNew) filed++;
     }
   }

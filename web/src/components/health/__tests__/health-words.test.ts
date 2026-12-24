@@ -168,6 +168,7 @@ describe('what needs a look', () => {
     expect(said(fault({ headroomPct: 0, exhausted: true, oneModel: true }))).toEqual([
       'Work is out of room for the model you picked', 'Until it has room, tidying uses another of your plans.',
     ]);
+    expect(entriesOf({ tidyingFault: fault({ headroomPct: 0, exhausted: true, oneModel: true }) })[0].fix).toEqual({ text: 'Pick another model', to: 'tidying-plan' });
     expect(said(fault({ note: 'Turned off in T3' }))).toEqual(['Work is turned off in T3', 'Until you turn it on in T3, tidying uses another of your plans.']);
     expect(said(fault({ note: 'T3 reports an error' }, false))).toEqual(['T3 cannot use Work', 'Tidying waits until T3 can use it.']);
     expect(said({ plan: null, covered: false })).toEqual([

@@ -43,10 +43,11 @@ export interface PlanInputs {
   now?: number;
 }
 
-/** The version in a model's name, such as 5.6 in `claude-opus-5-6`, and the name without it. A date in it is no version. */
+/** The version in a model's name, such as 5-6 in `claude-opus-5-6`, and the name without it. A date in it is no version. */
 function versionOf(id: string): { version: string; name: string } {
-  const digits = /\d+(?:[.-]\d+)*/.exec(id)?.[0] ?? '';
-  return { version: digits.split(/[.-]/).filter((part) => part.length < 4).join('.'), name: id.replace(digits, '') };
+  const undated = id.replace(/-(?:\d{8}|\d{4}-\d{2}-\d{2})(?!\d)/, '');
+  const version = /-\d+(?:[.-]\d+)*/.exec(undated)?.[0] ?? '';
+  return { version: version.slice(1), name: undated.replace(version, '') };
 }
 
 /**
@@ -57,10 +58,11 @@ function versionOf(id: string): { version: string; name: string } {
 function inOrder(models: ProviderCatalogEntry['models'], driver: string): ProviderCatalogEntry['models'] {
   const first = FIRST_MODEL[driver];
   // The shortest name is the family itself. The longer ones are kinds of it, such as a mini, and come after it.
+  // A name without a version, such as one the person added, comes last.
   const family = models.filter((m) => first?.family.test(m.id)).sort((a, b) => {
     const [one, other] = [versionOf(a.id), versionOf(b.id)];
-    return Number(b.id === first!.id) - Number(a.id === first!.id) || one.name.length - other.name.length ||
-      other.version.localeCompare(one.version, 'en', { numeric: true });
+    return Number(b.id === first!.id) - Number(a.id === first!.id) || Number(!one.version) - Number(!other.version) ||
+      one.name.length - other.name.length || other.version.localeCompare(one.version, 'en', { numeric: true });
   });
   const start = family[0] ?? models.find((m) => m.isDefault) ?? models[0];
   const at = models.indexOf(start);

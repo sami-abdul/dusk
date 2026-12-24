@@ -156,7 +156,7 @@ function tidyingWords({ plan, covered }: TidyingFault): Words {
     : quota.note === 'Turned off in T3' ? `${displayName} is turned off in T3`
     : quota.exhausted ? `${displayName} is out of room${quota.oneModel ? ' for the model you picked' : ''}`
     : `T3 cannot use ${displayName}`;
-  return { title, line: untilItRuns(plan, covered), fix };
+  return { title, line: untilItRuns(plan, covered), fix: quota.oneModel ? { ...fix, text: 'Pick another model' } : fix };
 }
 
 /**

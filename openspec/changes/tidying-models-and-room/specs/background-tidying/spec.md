@@ -22,9 +22,9 @@ Until the person picks a model, a plan SHALL start with one model on medium effo
 ### Requirement: Room Is That of the Model on the Card
 The room a card shows, and whether tidying can run on that plan, SHALL go by the limits that count for the model on the card: those of the plan as a whole, and the week that T3 counts for this model alone. A used-up week of another model SHALL NOT count, nor SHALL a limit on spending beside the plan while the plan has limits of its own. A limit that has reset since T3 read it SHALL count as unused.
 
-While the model a plan starts with has no room and another model of the plan has some, the plan SHALL start with that other one, the next in T3's list first. A model picked under "Change model" SHALL show its own room at once. When only that model is out of room, the card SHALL say so, and SHALL NOT call the plan out of room. When no other plan can tidy meanwhile, the card in Needs You SHALL say that another model of the plan has room and lead to where it is picked.
+While the model a plan starts with has no room and another model of the plan has some, the plan SHALL start with that other one, the next in T3's list first. A model picked under "Change model" SHALL show its own room at once. When only that model is out of room, the card SHALL say so, and SHALL NOT call the plan out of room. When no other plan can tidy meanwhile, the card in Needs You SHALL say that another model of the plan has room and lead to where it is picked. A pick SHALL close that card at once.
 
-Health SHALL go by the same limits. The plan picked for tidying is out of room there only while the model picked has none. A plan in Health's list SHALL show what is left of the plan as a whole, and SHALL say when some of its models have less.
+Health SHALL go by the same limits. The plan picked for tidying is out of room there only while the model picked has none, and the button then says "Pick another model". A plan in Health's list SHALL show what is left of the plan as a whole, and SHALL say when some of its models have less.
 
 #### Scenario: Another model's week is full
 - **WHEN** T3 says a Claude plan has used 45% of its week and 100% of the week for Fable

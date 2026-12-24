@@ -360,6 +360,8 @@ describe('the model a plan starts with', () => {
     ['the newest of the family without it', 'codex', ['gpt-6.2-sol*', 'gpt-6.2-astra', 'gpt-6.10-astra', 'gpt-6.9-astra'], 'gpt-6.10-astra'],
     ['the family itself, not a newer kind of it', 'codex', ['gpt-6.4-astra-mini', 'gpt-6.2-astra', 'gpt-6.2-astra-mini', 'gpt-6.1-astra'], 'gpt-6.2-astra'],
     ['the newest by its version, not by the date in a name', 'claudeAgent', ['claude-opus-4-20250514', 'claude-opus-4-5', 'claude-3-opus-20240229'], 'claude-opus-4-5'],
+    ['the newest also when its name has a date', 'codex', ['gpt-6.2-astra', 'gpt-6.4-astra-2026-11-01', 'gpt-6.4-astra-mini'], 'gpt-6.4-astra-2026-11-01'],
+    ['one with a version, not a short name the person added', 'claudeAgent', ['opus', 'opus[1m]', 'claude-opus-5-5[1m]', 'claude-opus-5-5'], 'claude-opus-5-5'],
     ['the default of the plan without the family', 'codex', ['gpt-6-luna', 'gpt-6.2-sol*'], 'gpt-6.2-sol'],
     ['the first one listed where T3 marks none', 'claudeAgent', ['claude-sonnet-5-6', 'claude-haiku-5-5'], 'claude-sonnet-5-6'],
   ])('is %s', (_, driver, models, first) => {
@@ -446,8 +448,9 @@ describe('the room of the model tidying would run', () => {
     expect(store.getCardById(PLAN_CARD_ID)?.body).toContain('Fix one of them in T3, or wait until one has room again.');
     expect(store.getCardById(PLAN_CARD_ID)?.metadata.settingsTarget).toBeUndefined();
     opus = 0;
-    // The full week of a model that is not picked stops nothing.
+    // The full week of a model that is not picked stops nothing, and the pick closes the card at once.
     automation.update({ provider: 'claude-main', model: 'claude-opus-5-6' }, { profile: t3ProfileOnDisk(config()) });
+    expect(store.getCardById(PLAN_CARD_ID)?.status).toBe('done');
     expect(await automation.choosePlan()).toMatchObject({ provider: 'claude-main', model: 'claude-opus-5-6' });
     fable = 0;
     automation.update({ provider: 'claude-main', model: 'claude-fable-5-2' }, { profile: t3ProfileOnDisk(config()) });
