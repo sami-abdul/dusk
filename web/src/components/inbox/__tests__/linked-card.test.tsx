@@ -228,6 +228,23 @@ describe('the card of a paired machine', () => {
     expect(words(page.markup())).toContain('Could not refresh this thread. Showing saved messages.');
   });
 
+  it('shows its question in the words that an answer is for, whatever news of the thread the page missed', async () => {
+    const page = await open(linkedCard());
+    read = cannotRead;
+    await page.show(linkedCard({ body: ASK.replace('The shop', 'The other shop') }));
+    expect(askOf(page.markup())[0]).toContain('The other shop has two shades of blue.');
+
+    // Of a very long one the thread brings its start and its end, and the page asks for all of it, again once it changed.
+    const long = (about: string) => ({ cut: `It is for ${about}.\n...[truncated]...`, whole: `It is for ${about}. And so on.` });
+    for (const { cut, whole } of [long('the shop'), long('the other shop')]) {
+      read = (url) => (url.endsWith('/messages/message-ask') ? json({ ok: true, message: { ...said('message-ask', 10, whole) } })
+        : json({ ok: true, messages: [{ ...said('message-ask', 10, cut), truncated: true }], activeRun: null }));
+      await page.show(linkedCard({ body: cut, askCreatedAt: at(20) }));
+      await page.show(linkedCard({ body: cut, askCreatedAt: at(20) }, { stale: true }));
+      expect(askOf(page.markup())[0]).toContain(whole);
+    }
+  });
+
   it('sends a reply again that failed before the link brought the card, and leaves its words out of the box', async () => {
     const reply = createQueuedMessageItem('card-1', {
       text: 'The dark one.', outgoingText: 'The dark one.', expectedAskMessageId: 'message-ask' } as Parameters<typeof createQueuedMessageItem>[1]);

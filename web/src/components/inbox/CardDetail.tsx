@@ -105,6 +105,7 @@ function toChatMessage(item: ThreadMessageItem): ChatMessage {
  *
  * The card of a paired machine (`linked`) has no decision list yet, so its closing block stays. It
  * names no message for what T3 asks by itself or a run that failed, and is then found by its words.
+ * An answer to it is for the words of the card, so its ask says those, whatever the thread says by now.
  */
 export function buildCardChat(
   card: Pick<InboxCard, 'id' | 'askMessageId' | 'askCreatedAt' | 'body' | 'summary' | 'kind'>,
@@ -148,7 +149,7 @@ export function buildCardChat(
     out[askIndex] = {
       ...source,
       variant: 'ask',
-      text: askText(opts.askFullText ?? source.text),
+      text: askText(opts.askFullText ?? ((opts.linked && card.body?.trim()) || source.text)),
       truncated: opts.askFullText ? false : source.truncated,
     };
   } else {
@@ -640,19 +641,22 @@ export function CardDetail({
   }, [draftStorageKey, originalDraftHash, originalDraft]);
 
   // ── The ask, in full. The list endpoint cuts very long messages, the ask is never cut. ──
-  const [askFull, setAskFull] = useState<{ id: string; text: string } | null>(null);
+  const [askFull, setAskFull] = useState<{ id: string; body: string; text: string } | null>(null);
   const [askFullFailedId, setAskFullFailedId] = useState<string | null>(null);
   const [askFullRetryNonce, setAskFullRetryNonce] = useState(0);
   const askItem = card.askMessageId ? timeline.messages.find((m) => m.id === card.askMessageId) : undefined;
   const { loadFull } = timeline;
+  // The agent can change its ask in place.
+  const { body } = card;
+  const askFullText = askFull && askFull.id === card.askMessageId && askFull.body === body ? askFull.text : null;
   useEffect(() => {
-    if (!askItem?.truncated || askFull?.id === askItem.id) return;
+    if (!askItem?.truncated || askFullText !== null) return;
     let live = true;
     setAskFullFailedId((prev) => (prev === askItem.id ? null : prev));
     loadFull(askItem.id)
       .then((text) => {
         if (live) {
-          setAskFull({ id: askItem.id, text });
+          setAskFull({ id: askItem.id, body, text });
           setAskFullFailedId(null);
         }
       })
@@ -662,17 +666,17 @@ export function CardDetail({
     return () => {
       live = false;
     };
-  }, [askItem?.id, askItem?.truncated, askFull?.id, askFullRetryNonce, loadFull]);
+  }, [askItem?.id, askItem?.truncated, body, askFullText, askFullRetryNonce, loadFull]);
 
   const chat = useMemo(
     () =>
       buildCardChat(card, timeline.messages, {
-        askFullText: askFull && askFull.id === card.askMessageId ? askFull.text : null,
+        askFullText,
         draftText: isDraftCard ? draftText : null,
         originalDraft: isDraftCard ? originalDraft : null,
         linked: source !== null,
       }),
-    [card, timeline.messages, askFull, isDraftCard, draftText, originalDraft, source]
+    [card, timeline.messages, askFullText, isDraftCard, draftText, originalDraft, source]
   );
 
   // ── Bring the ask on screen when the card opens and when its history arrives ──
