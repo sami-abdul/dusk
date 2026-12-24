@@ -60,8 +60,14 @@ describe('Opening a thread in T3 from another computer', () => {
   it('uses an address of T3 on the network over which the page was opened', () => {
     const t3 = t3State({ app: true });
     for (const hostname of [TAILSCALE, '100.101.102.103']) expect(openThread(HERE, t3, hostname), hostname).toEqual(inATab('https://laptop.example.ts.net/threads/laptop/one'));
-    for (const hostname of ['192.168.1.20', '10.0.0.4', '172.20.0.4', 'laptop.local', 'laptop']) expect(openThread(HERE, t3, hostname), hostname).toEqual(inATab('http://192.168.1.20:3773/threads/laptop/one'));
+    for (const hostname of ['192.168.1.20', '10.0.0.4', '172.20.0.4', 'laptop.local']) expect(openThread(HERE, t3, hostname), hostname).toEqual(inATab('http://192.168.1.20:3773/threads/laptop/one'));
     expect(openThread(STUDIO, t3, TAILSCALE)).toEqual(inATab('https://laptop.example.ts.net/linked/laptop/studio/two'));
+  });
+
+  it('takes a name without a dot for one of the local network, but not where Tailscale is in use, which gives such names too', () => {
+    const t3 = t3State({ machines: { laptop: pages(['local', 'http://127.0.0.1:3773'], ['lan', 'http://192.168.1.20:3773']) } });
+    expect(openThread(HERE, t3, 'laptop')).toEqual(inATab('http://192.168.1.20:3773/threads/laptop/one'));
+    expect(openThread(HERE, t3State(), 'laptop')).toEqual(inATab('https://app.t3.codes/threads/laptop/one'));
   });
 
   it('takes the address the page was opened at when the computer has several of one kind', () => {

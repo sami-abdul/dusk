@@ -9,10 +9,15 @@ import { thisDevice } from './this-device';
  * same place, and none is shown that would lead nowhere.
  */
 
-/** The network over which another device opened this page, as far as the page's own address tells. A name without a dot is one of a local network. */
-function networkOf(hostname: string): RouteKind | null {
+/**
+ * The network over which another device opened this page, as far as the page's own address tells. A name without a dot is
+ * one of a local network, but nobody can tell where Tailscale is in use, which gives its machines such names too.
+ */
+function networkOf(hostname: string, machines: OpenInT3['machines']): RouteKind | null {
   if (hostname.endsWith('.ts.net') || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+$/.test(hostname)) return 'tailscale';
-  return /^[^.:]+$|\.local$|^(10\.\d+|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d+\.\d+$/.test(hostname) ? 'lan' : null;
+  if (/\.local$|^(10\.\d+|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d+\.\d+$/.test(hostname)) return 'lan';
+  const onTailscale = Object.values(machines).some(({ pages }) => pages.some(({ kind }) => kind === 'tailscale'));
+  return /^[^.:]+$/.test(hostname) && !onTailscale ? 'lan' : null;
 }
 
 /** An ID as T3 itself writes it into an address. A dot in one would make some servers look for a file. */
@@ -25,7 +30,7 @@ const part = (id: string) => encodeURIComponent(id).replace(/[.!~*'()]/g, (char)
 function ownPage(machine: string, thread: string, { here, machines }: OpenInT3, hostname: string): string | undefined {
   const to = `${part(machine)}/${part(thread)}`;
   const nearby = onDuskComputer(hostname);
-  const network = networkOf(hostname);
+  const network = networkOf(hostname, machines);
   // A computer on two networks of one kind has an address in each. The one this page came from is surely reached.
   const page = (id: string) => {
     const pages = machines[id]?.pages ?? [];

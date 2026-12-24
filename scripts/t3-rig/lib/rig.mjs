@@ -142,7 +142,8 @@ export function keep({ version, file }) {
   if (fs.existsSync(page) && (anew || !fs.existsSync(copied))) {
     const half = `${copied}.${process.pid}`;
     fs.cpSync(page, half, { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
-    fs.rmSync(copied, { recursive: true, force: true });
+    // Another rig may run on the page of before. Then it has that folder, which stays until no rig is on this version.
+    if (fs.existsSync(copied)) fs.renameSync(copied, `${copied}.before-${Date.now()}`);
     fs.renameSync(half, copied);
   }
   if (anew) {
@@ -154,12 +155,14 @@ export function keep({ version, file }) {
   return { version, file: own };
 }
 
-/** Deletes the copies that no rig has and none was started with for a week. */
+/** Deletes the copies that no rig has and none was started with for a week, and at once the pages of an earlier build. */
 function forgetPrograms() {
   const used = new Set(Rig.names().flatMap((name) => Object.values(new Rig(name).info.t3 ?? {}).map((one) => one.version)));
   for (const { version } of programs(KEPT)) {
+    if (used.has(version)) continue;
     const dir = path.join(KEPT, version);
-    if (!used.has(version) && Date.now() - fs.statSync(dir).mtimeMs > 7 * 24 * 3_600_000) fs.rmSync(dir, { recursive: true, force: true });
+    const old = Date.now() - fs.statSync(dir).mtimeMs > 7 * 24 * 3_600_000 ? [''] : fs.readdirSync(dir).filter((name) => name.startsWith('client.before-'));
+    for (const name of old) fs.rmSync(path.join(dir, name), { recursive: true, force: true });
   }
 }
 

@@ -56,7 +56,7 @@ A button that opens a thread in T3 SHALL lead to that thread on the device it is
 - **THEN** the card has no button "Open in T3" and says "In T3 on this computer"
 
 #### Scenario: T3 is open and the server is not connected to it
-- **WHEN** the T3 on this computer answers, and refuses the server's session or was never paired with it
+- **WHEN** the T3 on this computer answers, but refuses the server's session, was never paired with it or was disconnected by the person
 - **THEN** the card has the button, and it leads to T3's own page
 
 ### Requirement: Nothing Is Claimed That Did Not Happen

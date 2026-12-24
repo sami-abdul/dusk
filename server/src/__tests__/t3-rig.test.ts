@@ -92,7 +92,7 @@ describe('the download of T3', () => {
 });
 
 describe('the copy of T3 that the rig keeps', () => {
-  it('brings the page along when a person built T3 again', () => {
+  it('brings the page along when a person built T3 again, and leaves the one before to a rig that runs on it', () => {
     const own = path.join(state, 'built');
     /** Both builds have the same size, and the second one is newer than the copy. */
     const build = (words: string, at = Date.now()) => {
@@ -108,6 +108,9 @@ describe('the copy of T3 that the rig keeps', () => {
     expect(kept()).toEqual(['one', 'one']);
     build('two', Date.now() + 60_000);
     expect(kept()).toEqual(['two', 'two']);
+    const copies = path.join(state, 'programs', '0.1.18');
+    const before = fs.readdirSync(copies).filter((name) => name.startsWith('client.before-'));
+    expect(before.map((name) => fs.readFileSync(path.join(copies, name, 'index.html'), 'utf8'))).toEqual(['one']);
   });
 });
 

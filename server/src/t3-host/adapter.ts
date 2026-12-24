@@ -530,13 +530,16 @@ export class T3HostAdapter {
   /**
    * The addresses at which a browser finds this machine's T3, the one in use first. It signs in there itself and gets
    * nothing from this app, so plain http on a local network is one too, and so is one where T3 refuses this app. T3
-   * Connect's are for T3's own programs. None once nothing has answered for a minute. A T3 that starts again is back sooner.
+   * Connect's are for T3's own programs. One that stopped answering stays for a minute, because a T3 that starts again
+   * is back sooner.
    */
   get pages(): RouteHint[] {
-    const answering = this.host.routes.filter(({ origin, health }) => origin && (health === 'healthy' || health === 'unauthorized'));
-    if (!answering.length && this.downMs >= RECONNECT_MS) return [];
-    const reached = [this.lastUsed, ...answering]
-      .flatMap((route) => (route?.origin && route.kind !== 't3_connect' ? [{ kind: route.kind, origin: route.origin }] : []));
+    const { lastUsed } = this;
+    const lately = this.downMs < RECONNECT_MS;
+    const answering = this.host.routes.filter(({ health }) => health === 'healthy' || health === 'unauthorized');
+    const reached = [...(lastUsed && (lately || answering.includes(lastUsed)) ? [lastUsed] : []), ...answering]
+      .flatMap(({ kind, origin }) => (origin && kind !== 't3_connect' ? [{ kind, origin }] : []));
+    if (!reached.length && !lately) return [];
     // Where the T3 on this computer says it is, it is. This app has not tried what another machine says of itself.
     const all = this.host.id === this.config.t3EnvironmentId ? [...reached, ...this.ownPages] : reached;
     return all.filter((page, i) => all.findIndex(({ origin }) => origin === page.origin) === i);
