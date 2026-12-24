@@ -67,18 +67,34 @@ describe('what needs a look', () => {
       check({ id: 'linked:github', name: 'GitHub account', state: 'broken', summary: 'Sign in to GitHub again in Settings.' }),
       check({ id: 'connector:plane', name: 'Plane', state: 'broken', summary: 'connect ECONNREFUSED 127.0.0.1:9' }),
       check({ id: 'linked:jira', name: 'Jira account', state: 'degraded', summary: 'Jira did not answer. HTTP 503' }),
-      check({ id: 'linked:gitlab', name: 'GitLab account', state: 'degraded', summary: 'Partial read of GitLab' }),
     ];
     const entries = entriesOf({ health });
     expect(entries.map((entry) => [entry.tone, entry.title, entry.fix?.to ?? null])).toEqual([
       ['urgent', 'Linear does not accept the key', 'connectors'],
       ['urgent', 'Connect GitHub again', 'connectors'],
-      ['urgent', 'Plane has not answered for a while', null],
-      ['high', 'Jira does not answer', null],
-      ['high', 'GitLab sent only a part of your issues', null],
+      ['urgent', 'Plane could not be read for a while', 'connectors'],
+      ['high', 'Jira could not be read', null],
     ]);
-    expect(entries.map((entry) => entry.picture)).toMatchObject([{ tool: 'linear' }, { tool: 'github' }, { tool: 'plane' }, { tool: 'jira' }, { tool: 'gitlab' }]);
+    expect(entries.map((entry) => entry.picture)).toMatchObject([{ tool: 'linear' }, { tool: 'github' }, { tool: 'plane' }, { tool: 'jira' }]);
     expect(JSON.stringify(entries)).not.toMatch(/HTTP|40\d|50\d|ECONN|127\.0|\.key/);
+  });
+
+  it('says what is missing of a tool that was read only in part', () => {
+    const of = (patch: Partial<HealthCheck>) => {
+      const [{ title, line, fix }] = entriesOf({ health: [check({ state: 'degraded', ...patch })] });
+      expect(fix).toBeNull();
+      return [title, line];
+    };
+    // The texts as the server writes them.
+    expect(of({ id: 'linked:gitlab', name: 'GitLab account', summary: '2 items need you. 1 to-do could not be read.' }))
+      .toEqual(['Not everything in GitLab could be read', `1 to-do could not be read. ${BRAND.name} tries again by itself.`]);
+    const linear = { id: 'connector:linear', name: 'Linear Tracker' };
+    const partial = 'Linear read partial: 12 open items synced, and some it sent incomplete';
+    expect(of({ ...linear, summary: `${partial} keep their last good rows until Linear sends them whole` }))
+      .toEqual(['Not everything in Linear could be read', `What could not be read shows as it was. ${BRAND.name} tries again by itself.`]);
+    expect(of({ ...linear, summary: `${partial} were left out` })[1]).toMatch(/^What could not be read is missing here\./);
+    expect(of({ id: 'connector:plane', name: 'Plane Tracker', summary: 'Plane partial sync failed (Payments: HTTP 500)' })[1])
+      .toMatch(/^What could not be read shows as it was\./);
   });
 
   it('names a plan, a WhatsApp and a history that cannot be read', () => {
@@ -259,13 +275,13 @@ describe('machines, tools and plans', () => {
       service('github', { intake: { state: 'read', line: '7 issues assigned to you' } as ConnectorSetupService['intake'] }),
       service('linear', { status: 'expired' }),
       service('jira', { intake: { state: 'reading', line: 'Reading your issues' } as ConnectorSetupService['intake'] }),
-      service('plane', { intake: { state: 'failed', line: 'Plane did not answer' } as ConnectorSetupService['intake'] }),
+      service('plane', { intake: { state: 'failed', line: 'Plane does not let this sign-in read.' } as ConnectorSetupService['intake'] }),
       service('gitlab', { status: 'error', intake: { state: 'read', line: '3 issues assigned to you' } as ConnectorSetupService['intake'] }),
       service('slack', { status: 'not_connected' as ConnectorSetupService['status'], usedBy: ['Claude Code'] }),
     ), null);
     expect(rows.map((row) => [row.id, row.state, row.tone])).toEqual([
       ['github', 'Connected', 'ok'], ['linear', 'Connect again', 'high'], ['jira', 'Reading', 'neutral'],
-      ['plane', 'Does not answer', 'high'], ['gitlab', 'Connected', 'neutral'],
+      ['plane', 'Cannot be read', 'high'], ['gitlab', 'Connected', 'neutral'],
     ]);
     expect(rows[0].line).toBe('7 issues assigned to you');
     expect(rows[4].line).toBe('The last check of this account did not work.');

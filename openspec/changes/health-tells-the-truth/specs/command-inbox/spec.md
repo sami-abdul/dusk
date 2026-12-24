@@ -8,9 +8,14 @@ Health SHALL start with one list of everything that does not work: a tool, an ac
 - **THEN** Health says that Linear does not accept the key, with a button that opens Linear's row among the tools in Settings, ready for a new one
 - **AND** it shows neither the status code nor a file name
 
-#### Scenario: A tool that does not answer
-- **WHEN** a tool cannot be reached
-- **THEN** Health says that it does not answer and that Dusk tries again by itself
+#### Scenario: A tool that could not be read
+- **WHEN** a tool cannot be reached, or does not let the sign-in read
+- **THEN** Health says that it could not be read and that Dusk tries again by itself
+- **AND** once that has lasted, a button opens the tool's row in Settings
+
+#### Scenario: A tool that was read only in part
+- **WHEN** GitLab sends a to-do that cannot be read beside others that can
+- **THEN** Health says that not everything in GitLab could be read, and what is missing
 
 #### Scenario: The plan that tidies cannot run
 - **WHEN** tidying runs on a schedule and T3 says that the plan picked for it is signed out, turned off, out of room or gone
@@ -18,7 +23,7 @@ Health SHALL start with one list of everything that does not work: a tool, an ac
 - **AND** another plan in the same state is named only among the plans
 
 #### Scenario: The badge and the page agree
-- **WHEN** one tool is refused and another does not answer
+- **WHEN** one tool is refused and another could not be read
 - **THEN** the list has two entries and the badge says 2
 
 ### Requirement: Health Is Green Only When It Is True

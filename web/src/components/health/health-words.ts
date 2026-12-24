@@ -71,6 +71,15 @@ const toolName = (check: HealthCheck) => check.name.replace(/ (?:account|tracker
 /** The tool a row is about when it is one of those in Settings: `github` for `linked:github`. */
 const toolId = (check: HealthCheck) => /^(?:connector|linked):(.+)$/.exec(check.id)?.[1] ?? null;
 
+/** What a read that brought only a part left out. Null for any other read. */
+function leftOut(summary: string): string | null {
+  // An account read with a sign-in names it after the count of its items.
+  const named = /^\d+ items? needs? you\. (.+)$/.exec(summary);
+  if (named) return named[1];
+  if (!/\bpartial\b/i.test(summary)) return null;
+  return /left out$/.test(summary) ? 'What could not be read is missing here.' : 'What could not be read shows as it was.';
+}
+
 function checkWords(check: HealthCheck): Words {
   const tool = toolName(check);
   const broken = check.state === 'broken';
@@ -107,10 +116,13 @@ function checkWords(check: HealthCheck): Words {
     if (broken && isTrackerAuthError(check.summary)) {
       return { title: `${tool} does not accept the key`, line: 'Nothing new comes in from it until you connect it again.', fix: CONNECT_AGAIN };
     }
-    if (broken) return { title: `${tool} has not answered for a while`, line: `${old} ${name} keeps trying.` };
-    return /\bpartial\b/i.test(check.summary)
-      ? { title: `${tool} sent only a part of your issues`, line: `The others show as they were. ${again}` }
-      : { title: `${tool} does not answer`, line: `${old} ${again}` };
+    if (broken) {
+      return { title: `${tool} could not be read for a while`, line: `${old} ${name} keeps trying.`, fix: { text: 'Open in Settings', to: 'connectors' } };
+    }
+    const missing = leftOut(check.summary);
+    return missing
+      ? { title: `Not everything in ${tool} could be read`, line: `${missing} ${again}` }
+      : { title: `${tool} could not be read`, line: `${old} ${again}` };
   }
   // What the agents of this computer read by themselves, such as a mailbox for their notes.
   if (broken && /^re-?auth/i.test(check.repairHint ?? '')) return { title: `Sign in to ${tool} again`, line: 'Your agents cannot read it until then.' };
@@ -285,7 +297,7 @@ export function toolRows(setup: ConnectorSetupResponse | null, whatsapp: WhatsAp
     const state = toolState(service);
     if (state === 'sign_in_again') return row('Connect again', 'high', null);
     if (state !== 'connected') return [];
-    if (intake?.state === 'failed') return row('Does not answer', 'high', intake.line);
+    if (intake?.state === 'failed') return row('Cannot be read', 'high', intake.line);
     if (intake?.state === 'reading') return row('Reading', 'neutral', intake.line);
     // The words of Settings, but never as good: it has not answered since that check.
     if (service.status === 'error') return row('Connected', 'neutral', 'The last check of this account did not work.');

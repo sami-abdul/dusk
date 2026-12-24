@@ -201,9 +201,10 @@ export function ConnectorsView({ workspaces, hiddenWorkspaceIds = [], openTool =
     const service = tools.services.find((s) => s.id === openTool);
     if (service && toolWords(service, place).main?.press.kind === 'open') tools.toggle(openTool);
     requestAnimationFrame(() => {
-      const row = document.querySelector(`[data-onb-service="${openTool}"]`);
+      const row = document.querySelector<HTMLElement>(`[data-onb-service="${openTool}"]`);
       row?.scrollIntoView({ block: 'center' });
-      row?.querySelector<HTMLElement>('[data-onb-connect]')?.focus({ preventScroll: true });
+      // Where its button only comes with the answer of the company, the row takes the keyboard.
+      (row?.querySelector<HTMLElement>('[data-onb-connect]') ?? row)?.focus({ preventScroll: true });
     });
   }, [openTool, place, tools]);
 
