@@ -114,6 +114,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const signal = (ms = 8000) => AbortSignal.any([closing.signal, AbortSignal.timeout(ms)]);
   sync.environmentFeed = (base, hiddenWorkspaceIds) => aggregate.merge(base, hiddenWorkspaceIds);
   sync.environmentShows = (card) => aggregate.shows(card);
+  sync.environmentAlerts = () => aggregate.refused();
   sync.environmentThreadWorkspace = (key) => aggregate.workspaceOf(key);
   /** The checks that a start or a finished setup asked for. While one runs, a T3 that is not there may still turn up. */
   let looking = 0;
