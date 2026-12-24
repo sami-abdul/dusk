@@ -45,12 +45,15 @@ export interface PlanSorted {
 export async function sortByPlan(facts: WorkFacts, work: Work, sorted: Sorted, { last, settled, hidden, ask, signal }: PlanAsked): Promise<PlanSorted> {
   const first = last ? await inTurns(layOver(facts, work, { sorted, settled, hidden }, last)) : { sorted, settled };
   // A group that has the name of a hidden one now is that one to the person, although Dusk found it by itself.
-  const names = new Set(first.sorted.groups.filter(({ key }) => hidden.has(key)).map(({ name }) => nameKey(name)));
+  const names = new Set([...first.sorted.groups, ...last?.groups ?? []].filter(({ key }) => hidden.has(key)).map(({ name }) => nameKey(name)));
   const away = new Set([...hidden, ...first.sorted.groups.filter(({ name }) => names.has(nameKey(name))).map(({ key }) => key)]);
   const question = await inTurns(asking(facts, work, { ...first, hidden: away }));
   if (!question.rows.size && !question.things.size) return { sorted: first.sorted, plan: null, why: null, last };
   const answer = await ask(question.text, question.schema, answerSchema, signal);
   if (!answer.ok) return { sorted: first.sorted, plan: null, why: { reason: answer.reason, note: answer.note }, last };
-  const { sorted: after } = await inTurns(new Answering(facts, work, first.sorted, question, answer.data, { groups: sorted.groups }).result());
-  return { sorted: after, plan: answer.plan, why: null, last: keeping(after, work) };
+  // Like a row, a group that stood in the last list keeps the name that the person has read until now.
+  const stood = new Set(last?.groups.map(({ key }) => key));
+  const said = { ...answer.data, groups: answer.data.groups.filter(({ id }) => !stood.has(question.groups.get(id) ?? '')) };
+  const { sorted: after } = await inTurns(new Answering(facts, work, first.sorted, question, said, { groups: sorted.groups }).result());
+  return { sorted: after, plan: answer.plan, why: null, last: keeping(after, work, away) };
 }

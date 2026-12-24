@@ -153,24 +153,45 @@ describe('a second look', () => {
     expect(list.Contoso).toEqual(['Newsletter', 'Shop']);
   });
 
+  it('keeps the name of a group too, and lets the plan name one that is new', async () => {
+    const given = busy();
+    const { machines: [one] } = given;
+    const { result: { last }, list: before } = await askPlan(given, (ids) => but(ids, [], [{ id: ids.group('Contoso'), name: 'Retail' }]));
+    expect(before.Retail).toEqual(BY_RULES.Contoso);
+    const grown = { ...given, machines: [{ ...one, threads: [...one.threads, ...['Menu', 'Rota'].map((name) => thread('home', `Fabrikam / ${name}`, { made: 5 }))] }] };
+    const names = (ids: Ids) => [['Retail', 'Shops'], ['Northwind', 'Clinics'], ['Fabrikam', 'Restaurant']].map(([name, now]) => ({ id: ids.group(name), name: now }));
+    const { list } = await askPlan(grown, (ids) => but(ids, [], names(ids)), { last });
+    expect(list).toEqual({ Personal: BY_RULES.Personal, Northwind: BY_RULES.Northwind, Retail: BY_RULES.Contoso, Restaurant: ['Menu', 'Rota'] });
+  });
+
+  it('knows a row and a group by the name that the person reads, when they title new threads with it', async () => {
+    const given = busy();
+    const { machines: [one] } = given;
+    const { result: { last } } = await askPlan(given, (ids) => but(ids, [{ name: 'Online shop', group: ids.group('Contoso'), has: [ids.row('Shop')] }], [{ id: ids.group('Contoso'), name: 'Retail' }]));
+    const titles = ['Retail / Garden', 'Retail / Kitchen', 'Retail / Online shop', 'Contoso / Online shop', 'Contoso / Shop: Gift cards'];
+    const grown = { ...given, machines: [{ ...one, threads: [...one.threads, ...titles.map((title) => thread('home', title, { made: 5 }))] }] };
+    const { list, inside } = await askPlan(grown, () => null, { last, ask: silent });
+    expect(list).toEqual({ Personal: BY_RULES.Personal, Northwind: BY_RULES.Northwind, Retail: ['Garden', 'Kitchen', 'Newsletter', 'Online shop'] });
+    expect(inside('Online shop').threads).toEqual(['Contoso / Online shop', 'Contoso / Shop', 'Contoso / Shop: Gift cards', 'Retail / Online shop']);
+  });
+
+  /** Contoso, which the plan calls "Retail" now. */
+  const renamed = async () => {
+    const { result: { last }, sorted } = await askPlan(busy(), (ids) => but(ids, [], [{ id: ids.group('Contoso'), name: 'Retail' }]));
+    return { last, hidden: new Set([sorted.groups.find(({ name }) => name === 'Retail')!.key]) };
+  };
   it('sends nothing of a hidden group when new titles make one of the same name', async () => {
-    const one = await askPlan(busy(), (ids) => but(ids, ['Taxes 2026', 'Lisbon trip'].map((name) => ({ name, group: 'N1', has: [ids.row(name)] })), [{ id: 'N1', name: 'Family' }]));
-    const two = await askPlan(busy(), (ids) => but(ids, [], [{ id: ids.group('Family'), name: 'Home life' }]), { last: one.result.last });
-    const { key } = two.sorted.groups.find(({ name }) => name === 'Home life')!;
     const given = busy();
     const { machines: [studioMac] } = given;
-    const grown = { ...given, machines: [{ ...studioMac, threads: [...studioMac.threads, ...['Garden', 'Kitchen'].map((name) => thread('home', `Home life / ${name}`, { made: 9 }))] }] };
-    const { question } = await askPlan(grown, (ids) => ids.same(), { last: two.result.last, hidden: new Set([key]) });
-    expect(JSON.stringify(dataOf(question))).not.toMatch(/taxes|lisbon|home life|garden|kitchen/i);
+    const grown = { ...given, machines: [{ ...studioMac, threads: [...studioMac.threads, ...['Garden', 'Kitchen'].map((name) => thread('home', `Retail / ${name}`, { made: 9 }))] }] };
+    const { question } = await askPlan(grown, (ids) => ids.same(), await renamed());
+    expect(JSON.stringify(dataOf(question))).not.toMatch(/contoso|shop|newsletter|retail|garden|kitchen/i);
   });
 
   it('sends nothing of a group that the person hid, whatever the plan called it since', async () => {
-    const one = await askPlan(busy(), (ids) => but(ids, ['Taxes 2026', 'Lisbon trip'].map((name) => ({ name, group: 'N1', has: [ids.row(name)] })), [{ id: 'N1', name: 'Family' }]));
-    const two = await askPlan(busy(), (ids) => but(ids, [], [{ id: ids.group('Family'), name: 'Home life' }]), { last: one.result.last });
-    const { key } = two.sorted.groups.find(({ name }) => name === 'Home life')!;
-    const { question, list } = await askPlan(busy(), (ids) => ids.same(), { last: two.result.last, hidden: new Set([key]) });
-    expect(JSON.stringify(dataOf(question))).not.toMatch(/taxes|lisbon|home life/i);
-    expect(list['Home life']).toEqual(['Lisbon trip', 'Taxes 2026']);
+    const { question, list } = await askPlan(busy(), (ids) => ids.same(), await renamed());
+    expect(JSON.stringify(dataOf(question))).not.toMatch(/contoso|shop|newsletter|retail/i);
+    expect(list.Retail).toEqual(BY_RULES.Contoso);
   });
 
   it.each([['with two clients', busy], ['with a settings file', studio]] as const)('gives the same list again when nobody answers, %s', async (_whose, make) => {

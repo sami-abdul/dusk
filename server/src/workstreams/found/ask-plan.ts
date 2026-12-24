@@ -7,6 +7,7 @@ import type { MaintenancePlanner } from '../../services/maintenance-plans.js';
 import type { SortingPlan } from '../../services/sorting-plan.js';
 import type { RuntimeConfig } from '../../types.js';
 import type { Ask, WhyNot } from './plan.js';
+import type { Sorter } from './planning.js';
 
 export interface PlanAsking {
   config: Pick<RuntimeConfig, 't3DataDir' | 't3BoundEnvironmentId'>;
@@ -84,3 +85,13 @@ export function askPickedPlan({ config, sorter, planner, onAsk, run = runStructu
     return answer;
   };
 }
+
+/** The picked plan for whoever decides when to ask it. */
+export const pickedSorter = ({ byItself, ...asking }: Omit<PlanAsking, 'onAsk'> & Pick<Sorter, 'byItself'>): Sorter => ({
+  byItself,
+  refusal: () => {
+    const now = asking.sorter();
+    return now.plan ? null : unasked(now.why, asking.config);
+  },
+  asking: (onAsk) => askPickedPlan({ ...asking, onAsk }),
+});

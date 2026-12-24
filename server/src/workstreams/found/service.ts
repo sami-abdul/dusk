@@ -10,6 +10,7 @@ import type { SourceSnapshot } from '../service.js';
 import { Filer, type Filing } from './filing.js';
 import { Finder } from './finder.js';
 import { People } from './people.js';
+import type { Sorter } from './planning.js';
 import { detailOf, looseOf, showRows } from './shown.js';
 import { hasOwnWorkspaces, type WorkSource } from './source.js';
 import type { Now } from './standing.js';
@@ -31,6 +32,8 @@ export interface FoundDependencies {
   source: WorkSource;
   /** Waits as long as this at most for machines that are about to send their threads. */
   settled?: (ms: number) => Promise<void>;
+  /** The plan that the person picked to sort their work. */
+  sorter?: Sorter;
   /** Tells every open window that the list changed. */
   announce?: (event: WorkstreamsFoundEvent) => void;
   /** A group was hidden or shown, which changes what every other screen shows. */
@@ -71,7 +74,7 @@ export class FoundWorkstreams {
   constructor(private readonly deps: FoundDependencies) {
     this.saved = new FoundStore(deps.store);
     this.finder = new Finder({
-      source: deps.source, saved: this.saved, read: () => deps.tools.read(), settled: deps.settled, warn: deps.warn,
+      source: deps.source, saved: this.saved, read: () => deps.tools.read(), settled: deps.settled, sorter: deps.sorter, warn: deps.warn,
       changed: () => this.announce(), news: () => this.tell(),
       shown: () => new Map(this.workstreams().map((row) => [row.id, row])), groups: () => this.groups().map(({ id }) => id),
     });
@@ -91,7 +94,7 @@ export class FoundWorkstreams {
 
   answer(): WorkstreamsAnswer {
     return {
-      groups: this.groups(), workstreams: this.workstreams(), dismissed: this.dismissed(), finding: this.finding(), tools: this.tools(), unsorted: 0,
+      groups: this.groups(), workstreams: this.workstreams(), dismissed: this.dismissed(), finding: this.finding(), tools: this.tools(), unsorted: this.finder.unsorted,
     };
   }
 

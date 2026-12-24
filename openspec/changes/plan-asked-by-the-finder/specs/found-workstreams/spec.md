@@ -1,0 +1,45 @@
+## ADDED Requirements
+
+### Requirement: A Plan Is Asked By Itself, And Only When Something Is New
+As soon as the person has let a plan sort their work and that work is found, the plan SHALL get its first question without a press. After an answer it SHALL be asked again by itself only when a thread or a project came that no plan has placed and that the rules did not put into a row of the last answer. At least an hour SHALL lie between two questions that nobody asked for, or a minute when at least five things and a fifth of the list are new. A press SHALL ask at once, and SHALL stop a question that is out. When the person tidies only by hand, only a press SHALL ask. Nothing SHALL be asked about an empty list or about a hidden group, also when the person hides that group while the question is made. Once they show it, what is in it SHALL count as new. No look and no page SHALL wait for an answer.
+
+#### Scenario: The person agrees
+- **WHEN** the person lets their plan sort their work
+- **THEN** the list of the rules is there at once, the page says that the plan sorts it, and the list changes when the plan has answered
+
+#### Scenario: Nothing is new
+- **WHEN** a day goes by in which the person only writes in threads that are in the list
+- **THEN** no plan is asked
+
+#### Scenario: A tool is connected after the first answer
+- **WHEN** the plan has just sorted the threads and the person connects Linear with twelve projects
+- **THEN** the plan is asked again a minute after the first question
+
+#### Scenario: A hidden group is shown again
+- **WHEN** the person hid the group "Personal" before the plan was asked and shows it now
+- **THEN** the page counts what is in it as not sorted yet, and the next question has it
+
+### Requirement: The Last Answer Stays
+What a plan said SHALL be stored and laid over every later look, also after a restart, and the server SHALL NOT ask again for that. A question that is cut off because the server stops SHALL go out again at the next start. A question that went out SHALL count as one without an answer until the answer is there, so that a server that fails on it does not send it again and again. When a stored answer cannot be laid any more, the list of the rules SHALL stand and the plan SHALL be asked anew.
+
+#### Scenario: A restart
+- **WHEN** the plan has sorted the list and the server starts again
+- **THEN** the list has the same rows, names, groups and IDs, and no plan is asked
+
+### Requirement: The List Says How Far It Is
+While a plan has the question, the list SHALL name that plan. After an answer it SHALL name the plan that sorted it. As long as no plan has sorted it, it SHALL say in one sentence why, and SHALL stand as the rules have it. When a plan has sorted it before, that list SHALL stand, and only somebody who asked for a new one SHALL read why there is none. A question without an answer SHALL go out again after a quarter of an hour, and after twice as long each further time, up to a day. The list SHALL say how many threads and projects no plan has placed since they came, and SHALL say none when no plan may sort.
+
+#### Scenario: No room at the first time
+- **WHEN** the person has agreed and the plan has no room
+- **THEN** the list of the rules says that the plan is out of room, and it is sorted without a press once there is room
+
+#### Scenario: A later question gets no answer
+- **WHEN** the plan has sorted the list before, something is new, and the plan does not answer
+- **THEN** the page shows the list with what is new in it, and says nothing of the plan
+
+### Requirement: Names That The Person Reads
+A group of the last answer SHALL keep its name, whatever a plan says later. A new thread whose title has the name of a row of its group SHALL go into that row, also when the name came from a plan. A title that names a group as the list calls it SHALL mean that group.
+
+#### Scenario: A title with the plan's words
+- **WHEN** the plan called the group "Contoso" "Retail" and its row "Shop" "Online shop", and the person makes a thread "Retail / Online shop"
+- **THEN** the thread is in "Online shop", and there is no second group "Retail"

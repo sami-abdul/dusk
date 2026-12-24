@@ -91,6 +91,7 @@ import { unsortable } from './collectors/signed-in-trackers.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
 import { applyStartingWorkspaces, fallbackWorkspaceId, STARTING_WORKSPACES_KEY, isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileOnDisk, t3ProfileProblem } from './config.js';
 import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
+import { pickedSorter } from './workstreams/found/ask-plan.js';
 import { registerFoundWorkstreamsRoutes } from './workstreams/found/routes.js';
 import { FoundWorkstreams } from './workstreams/found/service.js';
 import { workSource } from './workstreams/found/source.js';
@@ -141,7 +142,7 @@ import {
   registerOnboardingRoutes,
 } from './onboarding/index.js';
 import { inspectT3Result, pendingRequestIdentity, T3McpClient, type T3McpTransport } from './services/t3-mcp.js';
-import { sortOnceAgreed } from './services/sorting-plan.js';
+import { sortingPlan, sortOnceAgreed } from './services/sorting-plan.js';
 import { VoiceBusyError, VoiceService } from './services/voice.js';
 import { LivePages } from './live-pages.js';
 import {
@@ -2258,6 +2259,11 @@ export async function createApp(opts?: {
     tools: trackerWorkstreams,
     source: workSource({ config, store, contexts, tools: trackerWorkstreams, machines: environments }),
     settled: (ms) => environments.settled(ms),
+    // The plans and the settings of tidying are up further down. Nothing asks before that.
+    sorter: pickedSorter({
+      config, sorter: () => sortingPlan({ config, onboarding, automation }), planner: { candidates: (options) => maintenancePlanner.candidates(options) },
+      byItself: () => automation.settings.intervalMinutes > 0,
+    }),
     announce: (event) => pages.send('workstreams_found', event),
     visibilityChanged: () => sync.emitSnapshot(),
     warn: (err) => app.log.warn({ err }, 'The workstreams could not be sorted'),
