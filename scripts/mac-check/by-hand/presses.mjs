@@ -42,7 +42,7 @@ export async function open(what, seconds = 60) {
   for (const from = Date.now(); Date.now() - from < seconds * 1000; await sleep(500)) {
     if (failed) throw new Error(wrong.trim());
     const { name, windows, asked } = front();
-    if (asked) return 'macOS asks something first.';
+    if (asked) return 'macOS checks it first, and then asks something.';
     if (wanted ? name.toLowerCase() === wanted && (windows > 0 || wanted === 'finder') : Date.now() - from > 3000) return sleep(1000).then(() => '');
   }
   throw new Error(`It was started, and after ${seconds} seconds its window is not in front. In front is ${front().name}.`);
