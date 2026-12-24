@@ -5,6 +5,7 @@ import { evaluateT3ThreadAsks, parseClosingBlock, type CardMark, type Dispatched
 const VENUE = 'Which venue for Friday, the mill or the barn?';
 const MENU = 'Which menu for the dinner, fish or pasta?';
 const LABEL = 'Which label colour, red or blue?';
+const BAND = 'Which band, jazz or swing?';
 const SIGN_IN = 'Sign in to the Copper account';
 const RELEASE = 'Reply "go" or "ship it" to release the new version.';
 const THREE = [VENUE, MENU, LABEL];
@@ -58,6 +59,7 @@ function thread({ named = true, ruleFrom = 0 } = {}) {
     otherAgent: (words = 'The export is ready.') => turn('agent', words),
     done: (runId = run, words = 'All set.') => { say('assistant', 'agent', `${words}\n\n${block('DONE')}`, runId); },
     says: (words: string, state = 'RUNNING') => { say('assistant', 'agent', `${words}\n\n${block(state)}`, run); },
+    progress: (words: string) => { say('assistant', 'agent', words, run); },
     closesCard: (ask: string) => mark(ask, false),
     opensCard: (ask: string) => mark(ask, true),
     read: (from = ruleFrom) => evaluateT3ThreadAsks({ threadId: 'th', messages, dispatches, doneRuleFrom: from, cardMarks }),
@@ -243,6 +245,21 @@ describe('words typed in T3', () => {
     expect(t.open()).toEqual([VENUE]);
   });
 
+  it.each([
+    ['one question', [LABEL], 'Red for the label, and look at the logs.'],
+    ['two questions', [VENUE, LABEL], 'Red for the label, and the mill as the venue.'],
+  ])('close no newer question when they are for %s that a DONE left open', (_what, older, words) => {
+    for (const newer of [[MENU], [MENU, BAND]]) {
+      const t = thread();
+      for (const ask of older) t.asks(ask);
+      t.otherAgent(); t.done();
+      for (const ask of newer) t.asks(ask);
+      t.types(words);
+      t.done();
+      expect(t.open()).toEqual([...older, ...newer]);
+    }
+  });
+
   it('answer a question that is asked again', () => {
     const t = thread();
     t.asks(VENUE); t.otherAgent(); t.done(); t.asks(VENUE); t.types('The cheaper one.');
@@ -261,6 +278,23 @@ describe('words typed in T3', () => {
       t.otherAgent(); confirm(t);
       expect(t.open()).toEqual([VENUE]);
     }
+  });
+
+  it('confirm the one sign-in of the talk, whatever other questions a DONE left open', () => {
+    for (const older of [[VENUE], [VENUE, MENU]]) {
+      const t = thread();
+      for (const ask of older) t.asks(ask);
+      t.otherAgent(); t.done();
+      t.asks(SIGN_IN); t.otherAgent(); t.says('Login complete. I verified the connection.');
+      expect(t.open()).toEqual(older);
+    }
+  });
+
+  it('confirm neither of two sign-ins when they do not say which', () => {
+    const t = thread();
+    t.asks(SIGN_IN); t.otherAgent(); t.done();
+    t.asks('Sign in to the Silver account'); t.otherAgent(); t.says('Login complete. I verified the connection.');
+    expect(t.open()).toEqual([SIGN_IN, 'Sign in to the Silver account']);
   });
 
   it('are not those of a prompt that the scheduler sends', () => {
@@ -305,6 +339,28 @@ describe('the cards of a thread', () => {
       happens(t);
       expect(t.open()).toEqual(open);
     }
+  });
+});
+
+describe('a reading that begins in the middle of a thread', () => {
+  it.each(RUNS)('takes no DONE for one that nobody led to when it does not show what did, %s', (_name, given) => {
+    const t = thread(given);
+    t.asks(VENUE); t.fails(); t.card(VENUE, 'The mill.'); t.done();
+    const [ask] = t.read().unresolvedAsks;
+    const card = { id: 'failure', fingerprint: ask.dedupKey, kind: ask.kind, priority: ask.priority, summary: ask.askText,
+      body: ask.bodyText, askMessageId: ask.messageId, askCreatedAt: ask.createdAt, items: ask.block!.items };
+    const begins = t.messages.length;
+    t.types('Write the report.');
+    for (const page of [1, 2, 3]) t.progress(`Page ${page} is written.`);
+    /** Whether the failure is still open for a reading that holds the person's message, and for one that does not. */
+    const waits = () => [begins, begins + 2].map((from) => !evaluateT3ThreadAsks({
+      threadId: 'th', messages: t.messages.slice(from), dispatches: new Map(), doneRuleFrom: 0, storedCards: [card],
+    }).resolvedCardIds.has('failure'));
+    t.done();
+    expect(waits()).toEqual([true, true]);
+    // Both hold all of the next turn, which no person led to.
+    t.otherAgent(); t.done();
+    expect(waits()).toEqual([false, false]);
   });
 });
 

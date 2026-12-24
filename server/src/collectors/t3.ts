@@ -4315,7 +4315,7 @@ export interface CollectFromT3Options {
   doneRuleFrom?: number;
   /** What was done on the cards of each thread. */
   cardMarksByThread?: ReadonlyMap<string, readonly CardMark[]>;
-  /** When the last sync that read a long thread whole began, for each of them. */
+  /** Up to when a long thread needs no second look, for each of them: it was read whole then, and no question from before that waits. */
   readUntil?: ReadonlyMap<string, number>;
 }
 
@@ -5367,6 +5367,14 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     return topics.every((t) => own.has(t)) && topics.some((t) => !SOLE_ASK_GENERIC_ACTION_VERBS.has(t));
   };
 
+  /** Whether words name a question that a DONE left open, and none of the current talk. */
+  const isForLeftOpen = (words: string): boolean => {
+    const topics = [...tokenizeTopicText(stripReplyEnvelope(words))].filter((t) => !SOLE_ASK_GENERIC_ACTION_VERBS.has(t));
+    const name = (asks: readonly EvaluatedThreadAsk[]): boolean =>
+      asks.some((ask) => topics.some((t) => getAskOnlyTokens(ask).has(t)));
+    return name(leftOpen) && !name(cycleAsks);
+  };
+
   const cardMarks = (args.cardMarks ?? [])
     .map((mark) => ({ ...mark, atMs: Date.parse(mark.at) }))
     .filter((mark) => Number.isFinite(mark.atMs))
@@ -5401,14 +5409,20 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   const hadRead = (message: number, done: number): boolean =>
     inOneRun(message, done) || !messages.slice(0, message).some((m) => m.run_id === messages[done].run_id);
 
-  /** Closes what a DONE settles beside the questions that closed with their answer. The talk is over then. */
+  /**
+   * Closes what a DONE settles beside the questions that closed with their answer. The talk is over then. This is
+   * the one place that says which questions a DONE may close. A question in plain words, once such a one is an
+   * ask, belongs here too: only a DONE whose run began with the person's own message closes it.
+   */
   const settle = (i: number, doneMs: number): void => {
     const before = [...parsedByIdx].filter(([k, block]) => k < i && block.state !== 'RUNNING').at(-1)?.[0] ?? -1;
     const answered = userTurns.filter((j) =>
       messages[j].run_id && messages[i].run_id ? inOneRun(j, i) : j > before);
     const askedForAll = answered.length > 0 && answered.every((j) =>
       operatorTurn(j) && !dispatches.has(j) && HOW_THINGS_STAND_RE.test(normalizeSpaces(stripReplyEnvelope(operatorText(j)))));
-    const onItsOwn = !answered.some(operatorTurn);
+    // A reading that begins in the middle of what led to this DONE does not show who did.
+    const isCut = answered.length === 0 && (messages[0].run_id && messages[i].run_id ? inOneRun(0, i) : before < 0);
+    const onItsOwn = !isCut && !answered.some(operatorTurn);
     for (const ask of [...leftOpen, ...openAsks]) {
       if (!canResolveDone(ask, i, doneMs)) continue;
       const inOneGo = ask.msgIdx >= 0 && inOneRun(ask.msgIdx, i) &&
@@ -5503,7 +5517,11 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
               scopedReply = true;
             }
           }
-          if (scopedHeaderMatchesSingle && isAnswerTo(single, i, scopedHeaderMatch ? strippedReplyBody : undefined)) {
+          if (
+            scopedHeaderMatchesSingle &&
+            (scopedHeaderMatch || !isForLeftOpen(msgText)) &&
+            isAnswerTo(single, i, scopedHeaderMatch ? strippedReplyBody : undefined)
+          ) {
             resolveAsk(single, msg.created_at);
           }
         }
@@ -5679,6 +5697,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
               eligible.every((ask) => openAsks.includes(ask)) &&
               openAsks.includes(newest) &&
               matchCycleAskKeys(evalUserText, distinctiveMap).every((key) => key === newest.dedupKey) &&
+              !isForLeftOpen(evalUserText) &&
               (!BARE_ACK_OR_RESUME_RE.test(command) || /^(?:resume|continue|proceed|go\s+ahead)\b/i.test(command)) &&
               isAnswerTo(newest, i)
             ) {
@@ -5791,7 +5810,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       // 1. Explicit assistant auth verification (e.g., "Copper login complete. I verified the connection.")
       const eligibleAuth = [...leftOpen, ...openAsks].filter((a) => a.isAuthAsk && canResolve(a, i, msgMs));
       if (eligibleAuth.length > 0) {
-        const allAsks = [...leftOpen, ...cycleAsks];
+        const allAsks = [...leftOpen.filter((a) => a.isAuthAsk), ...cycleAsks];
         const confirmedKeys = evaluateAssistantAuthConfirmation(
           msg.text,
           parsed,
@@ -7551,7 +7570,8 @@ async function readT3History(
   // initial 60-message window is full, has no unscoped DONE boundary, and the thread has open
   // asks/activity requiring backfill. Reuse cached older messages when unchanged; otherwise fetch
   // the remaining messages up to THREAD_DEEP_MSG_CEILING in batched single queries (never per-page loops).
-  // A DONE that closes only what it answers is no such boundary, unless an earlier sync read what is older.
+  // A DONE that closes only what it answers is no such boundary, unless an earlier sync read what is older and
+  // no question waits there.
   const { doneRuleFrom = Infinity, readUntil } = options ?? {};
   const readWhole = new Set<string>();
   const deepCandidates = withMessages.filter((th) => {

@@ -796,6 +796,8 @@ const asksForSomething = (closing: MessageMark['closing']) =>
  * Whether a later closing block deals with an ask that nobody answered. One that asks for something takes its
  * place. One that asks for nothing says only that the agent is done with what it was sent, or at work on it. A
  * DONE settles the ask when the agent wrote both in one go, or went on by itself after the ask's default was due.
+ * A question in plain words, once such a one is an ask, belongs here too: only a DONE whose run began with the
+ * person's own message closes it.
  */
 function settles({ marks, asides = [], doneRuleFrom = Infinity }: ThreadEvidence, ask: Pick<Closable, 'askId' | 'content'>, at: number): boolean {
   const later = marks[at];

@@ -1266,6 +1266,11 @@ export class SyncEngine {
     this.t3ListedAt = performance.now();
     this.t3ReadFrom = new Date().toISOString();
     const requests = collectT3RuntimeRequests(this.config);
+    // What was typed since a question that still waits, and what led to a DONE since, can lie before the newest messages.
+    const readUntil = this.t3ReadUntil();
+    for (const [threadId, askedAt] of this.store.oldestOpenT3Asks()) {
+      if (askedAt < (readUntil.get(threadId) ?? -Infinity)) readUntil.set(threadId, askedAt);
+    }
     const autoReconcileEnabled = isAutomationTaskEnabled(this.store, 'reconcile_cards');
     const t3Res = await collectFromT3(
       this.config,
@@ -1281,7 +1286,7 @@ export class SyncEngine {
         manualPriorityByFingerprint: this.collectManualPriorityOverrides(),
         storedOpenCardsByFingerprint: this.collectStoredOpenCardsForCap(),
         doneRuleFrom: this.store.doneRuleFrom(),
-        readUntil: this.t3ReadUntil(),
+        readUntil,
       }
     );
     return { runtime: await requests, t3Res, autoReconcileEnabled };

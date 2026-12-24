@@ -61,6 +61,14 @@ A DONE from the agent SHALL leave open every question that nobody answered, howe
 - **WHEN** a DONE left a question open and the operator types a new task in T3 that does not name it
 - **THEN** the card is still open
 
+#### Scenario: An answer to the older question
+- **WHEN** a DONE left a question about a label open, the agent asks about a menu, and the operator types "Red for the label, and look at the logs"
+- **THEN** both cards are still open
+
+#### Scenario: A yes after long work
+- **WHEN** the agent asks one question, writes 70 more messages, the operator types "Yes, please" while the server is off, and the agent says DONE
+- **THEN** the card closes
+
 #### Scenario: The update
 - **WHEN** the server first starts with this rule on an inbox with closed cards and threads whose questions a DONE closed
 - **THEN** no card comes back

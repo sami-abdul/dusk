@@ -1354,6 +1354,17 @@ export class Store {
     return rows.map((r) => String(r.thread_id));
   }
 
+  /** When the oldest question of each T3 thread that still waits was asked, in milliseconds. One that the limit put aside waits too. */
+  oldestOpenT3Asks(): Map<string, number> {
+    const rows = this.db.prepare(
+      `SELECT thread_id, MIN(ask_created_at) AS asked_at FROM cards
+         WHERE thread_id IS NOT NULL AND thread_id NOT LIKE '@%'
+           AND (status IN ('open', 'snoozed') OR (status = 'done' AND resolution_note = 'capped_by_per_thread_limit'))
+         GROUP BY thread_id`
+    ).all() as { thread_id: string; asked_at: string }[];
+    return new Map(rows.map((row) => [row.thread_id, Date.parse(row.asked_at)]));
+  }
+
   /** `settledAt` is when T3 closed each thread. Without it that is now. A card opened again after that stays open. */
   pruneCardsForThreadIds(
     threadIds: ReadonlySet<string>,

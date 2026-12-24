@@ -214,6 +214,37 @@ describe('a DONE closes only the card it answers', { timeout: 60_000 }, () => {
       expect(open()).toEqual([VENUE, MENU]);
     });
 
+  it('closes a question with the yes typed in T3, however much the agent wrote after it before', async () => {
+    await agent.asks(VENUE);
+    for (let i = 0; i < 70; i += 1) await say('assistant', `Room ${i} is swept.`);
+    await start();
+    expect(open()).toEqual([VENUE]);
+    await restart(async () => {
+      await say('user', 'Yes, please.');
+      await agent.done();
+    });
+    expect(open()).toEqual([]);
+  });
+
+  it('keeps the card of a failure when the agent worked on for long on something else that the person asked for', async () => {
+    await agent.asks(VENUE);
+    await say('user', 'Go on.', { by: 'agent' });
+    asked.set('failure', await say('assistant', `The import stopped.\n\n${block('FAILED')}`));
+    await start();
+    await say('user', 'Take the mill as the venue.');
+    await agent.done();
+    await say('user', 'Write the report about the harbour.');
+    for (let i = 0; i < 70; i += 1) await say('assistant', `Page ${i} is written.`);
+    await sync();
+    await agent.done();
+    await sync();
+    expect(open()).toEqual(['failure']);
+    await say('user', 'Try the import again.', { by: 'agent' });
+    await agent.done();
+    await sync();
+    expect(open()).toEqual([]);
+  });
+
   it('reads the older messages of a long thread once, however many questions wait in another', async () => {
     for (let i = 0; i < 12; i += 1) await agent.asks(`Which colour for sign ${i + 1}, red or blue?`);
     t3.seedThread('th-2');
