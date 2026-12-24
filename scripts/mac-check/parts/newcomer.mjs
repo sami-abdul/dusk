@@ -161,6 +161,11 @@ export default async function run(report, { repo, out, home, temp }) {
     check(now === wanted, `It held:\n${wanted}\nNow it holds:\n${now}\n${said(answer)}`);
   };
   /** Opens the page anew: it has to be the inbox, with cards in it, and not setup. */
+  /**
+   * For the moments in which an empty inbox, or a version from before the machines, takes the place of what the page
+   * shows. That one cannot know the threads the open page asks about, and its answer is no fault.
+   */
+  const leavePage = () => page.goto('about:blank');
   const opens = async (name) => {
     await page.goto(BASE, { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(2500);
@@ -305,6 +310,7 @@ export default async function run(report, { repo, out, home, temp }) {
 
   await report.point('Start over with an empty inbox, and take the old one back', async () => {
     const command = leaving('start-over.sh');
+    await leavePage();
     const answer = await agree(terminal, command);
     check(answer.status === 0, `$ ${command}\n${said(answer)}`);
     await page.goto(BASE, { waitUntil: 'domcontentloaded' });
@@ -337,6 +343,7 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: ready });
 
   await report.point('Install it again, with that inbox', async () => {
+    await leavePage();
     receive('this');
     await comeBack('again');
     const { unpack, install } = installing();
@@ -390,6 +397,7 @@ export default async function run(report, { repo, out, home, temp }) {
       return `$ ${command}\n${said(answer)}\nafter ${answer.seconds.toFixed(0)} s, of which ${APP} did not answer for ${away} s. ${runsHere(place)}`;
     }, { needs: old });
     await report.point(`${kind}: go back`, async () => {
+      await leavePage();
       const answer = await agree(terminal, back(place));
       check(answer.status === 0, said(answer));
       check((await build()) === was, `Another version runs.\n${said(answer)}`);
