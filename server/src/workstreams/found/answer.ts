@@ -230,12 +230,16 @@ export class Answering {
   private readonly fixed: ReadonlySet<string>;
   private readonly repositories: ReadonlySet<string>;
   private readonly answered: readonly Entry[];
+  /** What the answer takes out of each row by its own ID. */
+  private readonly takenOut: ReadonlyMap<AskedRow | null, readonly AskedThing[]>;
   private readonly ties: ReadonlyMap<Asked, Tie | null>;
   /** The groups that somebody's word ties something to. Each can be another client. */
   private readonly clients: ReadonlySet<string>;
   private readonly owners: Owners;
   private readonly was: NonNullable<Before['was']>;
   private readonly apart = new Set<string>();
+  /** What an entry names and does not get. It stays in its row. */
+  private readonly refused = new Set<AskedThing>();
 
   constructor(
     private readonly facts: WorkFacts, private readonly work: Work, private readonly sorted: Sorted, private readonly asked: Numbered, private readonly answer: PlanAnswer, { groups = [], stood, hidden = new Set(), given = new Set(), was = (row) => row }: Before = {},
@@ -261,6 +265,7 @@ export class Answering {
     this.groupNames = new Map(this.oldGroupNames);
     this.readGroups();
     this.answered = this.entries();
+    this.takenOut = Map.groupBy(this.answered.flatMap(({ things }) => things), ({ row }) => row);
     // What a row of the last list had lost by then says no more where the rest of it belongs.
     const lost = stood ? this.answered.flatMap(({ rows, things }) => things.filter(({ row }) => row && !rows.includes(row))) : [];
     this.ties = new Map([...asked.rows.values(), ...asked.things.values()].map((one) => [one, this.readTie(one, new Set(lost.flatMap(({ row, ref }) => (row === one ? ref : []))))]));
@@ -384,6 +389,17 @@ export class Answering {
     return row.stream.places.some(({ id, part }) => part !== null && !taken.has(id)) || [...this.openWith.get(row)!].some((ref) => !taken.has(ref ?? ''));
   }
 
+  /**
+   * Whether the rest of a row, in which nothing is open, goes along with what was taken out of it. It does not when it is
+   * another owner's. And a repository of the person's own does not go to a client only because a project beside it does.
+   */
+  private goesAlong(row: AskedRow, taken: ReadonlySet<string>): boolean {
+    const [left, gone] = [false, true].map((isGone) => row.stream.places.filter((place) => this.isOwn(place) && taken.has(place.id) === isGone));
+    const part = { threads: row.stream.threads.filter((ref) => taken.has(ref)), places: gone };
+    const isBeside = !part.threads.length && this.owners.of(part).size > 0;
+    return left.map((place) => ({ threads: [], places: [place] })).every((one) => !this.owners.areOthers(one, part) && !(isBeside && this.owners.areAnybodys(one)));
+  }
+
   /** Whether something is a piece of work by itself. A place in which nothing is open is none. */
   private isWork({ ref, row }: AskedThing): boolean {
     return !row || this.openWith.get(row)!.has(ref);
@@ -407,6 +423,7 @@ export class Answering {
       const [taker, ...more] = new Set((work.length ? work : its).map((thing) => takes.get(thing)));
       if (!row || !taker || more.length) continue;
       const holder = holds.get(row);
+      if (holder !== taker && !this.goesAlong(row, new Set((work.length ? work : its).map(({ ref }) => ref)))) continue;
       if (holder && holder !== taker && this.isLeft(row, new Set(its.map(({ ref }) => ref)))) continue;
       taker.things = taker.things.filter((thing) => thing.row !== row);
       if (holder === taker) continue;
@@ -424,11 +441,12 @@ export class Answering {
     return !this.work.apart.has(group) && by !== 'firm' && !(by === 'word' && !this.stood && this.clients.has(group));
   }
 
-  /** What a row is made of, or what goes along with a thread or a place when it leaves its row. */
+  /** What a row is made of without what the answer takes out of it, or what goes along with a thread or a place when it leaves its row. */
   private partsOf(one: Asked): Things {
     if (isRow(one)) {
       const { threads, places } = this.was(one.stream) ?? one.stream;
-      return { threads, places: places.filter(this.isOwn) };
+      const gone = new Set((this.takenOut.get(one) ?? []).filter((thing) => !this.refused.has(thing)).map(({ ref }) => ref));
+      return { threads: threads.filter((ref) => !gone.has(ref)), places: places.filter((place) => this.isOwn(place) && !gone.has(place.id)) };
     }
     const { kind, ref, row } = one;
     const its = row ? row.stream.threads.filter((key) => { const thread = this.work.threads.get(key); return thread && follows(row.stream, thread) === ref; }) : [];
@@ -504,8 +522,21 @@ export class Answering {
     return home === undefined ? null : { group: isFree || by === 'firm' ? to : home, home, members, isOne };
   }
 
-  /** Which entry has each row and each thing. */
+  /**
+   * Which entry has each row and each thing. What another entry takes out of a row does not count for that row, as long as
+   * that one gets it. So the answer is read again when it does not.
+   */
   private read() {
+    for (;;) {
+      this.apart.clear();
+      const got = this.readOnce();
+      const stays = [...this.takenOut].flatMap(([row, its]) => (row && got.rowTo.has(row) ? its.filter((thing) => !this.refused.has(thing) && !got.thingTo.has(thing)) : []));
+      if (!stays.length) return got;
+      for (const thing of stays) this.refused.add(thing);
+    }
+  }
+
+  private readOnce() {
     const { rows } = this.asked;
     const [rowTo, thingTo] = [new Map<AskedRow, Target>(), new Map<AskedThing, Target>()];
     for (const entry of this.answered) {
@@ -543,7 +574,7 @@ export class Answering {
     // A row goes along with its work when others took all of that.
     for (const [row, target] of rowTo) {
       const taken = new Set((this.thingsOf.get(row) ?? []).filter((thing) => (thingTo.get(thing) ?? target) !== target).map(({ ref }) => ref));
-      if (!taken.size || this.isLeft(row, taken)) continue;
+      if (!taken.size || this.isLeft(row, taken) || !this.goesAlong(row, taken)) continue;
       rowTo.delete(row);
       target.rows = target.rows.filter((one) => one !== row);
     }
@@ -568,8 +599,8 @@ export class Answering {
         kept.push({ stream, at });
         continue;
       }
-      // Whoever has the row has what nobody took out of it. Without one the rest stands while something in it is open, or the largest part has it.
-      const isRest = !whole && taking.size < its.length && this.isLeft(row, taking);
+      // Whoever has the row has what nobody took out of it. Without one the rest stands while something in it is open or is not of the same owner, or the largest part has it.
+      const isRest = !whole && taking.size < its.length && (this.isLeft(row, taking) || !this.goesAlong(row, new Set(taking.keys())));
       const heir: Target = whole ?? (isRest ? { making: new Making(), group: stream.group, home: stream.group, said: null, rows: [row], at } : mostOf(taking.values())!);
       targets.add(heir);
       heir.at = Math.min(heir.at, at);

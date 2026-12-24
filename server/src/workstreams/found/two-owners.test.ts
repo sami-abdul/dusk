@@ -3,7 +3,8 @@ import { askPlan, but, dataOf, held, Ids } from '../../__tests__/made-up-plan.js
 import { clients, facts, machine, many, project, row, thread, workspace } from '../../__tests__/made-up-work.js';
 import { gather, type WorkFacts } from './facts.js';
 import { layOver, type LastList } from './last.js';
-import { asking, type Asked } from './question.js';
+import { Owners } from './owners.js';
+import { areShared, asking, type Asked } from './question.js';
 import { sortByRules } from './rules.js';
 import { atOnce } from './slices.js';
 
@@ -143,6 +144,52 @@ describe('the question about two clients who call their things alike', () => {
   });
 });
 
+describe('what works for two owners at once', () => {
+  const given = facts({
+    machines: [machine('Studio', [project('home', 'home', 'danareyes/home'), project('api', 'api', 'fabrikam-labs/api')], [
+      thread('home', 'Northwind: Offer', { id: 'offer', made: 9 }), thread('home', 'Contoso: Offer 2027', { id: 'later', made: 9, pulls: [['danareyes/home', 6, 'Write the offer']] }),
+      thread('home', 'Look up the limits', { id: 'look', by: 'agent', moved: 1, pulls: [['danareyes/home', 7, 'API-1 Look up the limits', 'feat/api-1']] }), thread('api', 'Limit the calls', { id: 'limit', by: 'agent', moved: 1, pulls: [['fabrikam-labs/api', 8, 'API-1 Limit the calls', 'feat/api-1']] }),
+    ])],
+    board: [row('plane:planeProjects', 'Limits', null, [['API-1', 'Limit the calls']])],
+  });
+  const work = gather(given);
+  const side = (threads: string[], ...places: string[]) => ({
+    threads: threads.map((id) => `Studio:${id}`), by: threads.map((id) => `Studio:${id}`), places: places.map((name) => ({ id: [...work.places.values()].find((place) => place.name === name)!.id, part: null })),
+  });
+  it.each<[string, boolean, ReturnType<typeof side>, ReturnType<typeof side>]>([
+    ['a branch in the repository of a client that names the task', true, side([], 'fabrikam-labs/api'), side([], 'Limits')],
+    ['a branch in a repository of the person that names the task', false, side(['offer'], 'danareyes/home'), side([], 'Limits')],
+    ['a pull request in a repository of the person that has work of both', false, side(['offer'], 'danareyes/home'), side(['later'])],
+  ])('is %s: %s', (_what, isIt, one, other) => {
+    const owners = new Owners(given, work);
+    expect([areShared(owners, work, one, other), areShared(owners, work, other, one)]).toEqual([isIt, isIt]);
+  });
+});
+
+describe('an answer that takes things out of a row', () => {
+  /** With agents for the doors: a repository in the person's own account, where nothing is open, and a project of the one client. */
+  const life = () => {
+    const { machines: [one], board, ...rest } = clients();
+    return { ...rest, machines: [{ ...one, projects: [...one.projects, project('doors', 'door-agents', 'danareyes/door-agents')], threads: [...one.threads, thread('doors', 'Open a door', { id: 'open', by: 'agent', moved: 9 })] }], board: [...board, row('plane:planeProjects', 'Door agents', null, [['DA-1', 'Open the door']], 'work')] };
+  };
+  const [PROJECT, REPOSITORY] = ['Door agents (Plane, fabrikam-labs)', 'door-agents'];
+  it.each<[string, (ids: Ids) => [string[], string[]]]>([
+    ['the project by its ID, and the row to another entry', (ids) => [[ids.place(PROJECT)], [ids.row('Door agents')]]],
+    ['the repository by its ID, and the row to another entry', (ids) => [[ids.row('Door agents')], [ids.place(REPOSITORY)]]],
+    ['both by their IDs', (ids) => [[ids.place(PROJECT)], [ids.place(REPOSITORY)]]],
+  ])('puts each where it says: %s', async (_what, say) => {
+    const got = await askPlan(life(), (ids) => {
+      const [theirs, own] = say(ids);
+      return but(ids, [{ name: 'Security', group: ids.group('Fabrikam labs'), has: [ids.row('Security'), ...theirs] }, { name: 'Launch security', group: ids.group('Personal'), has: [ids.row('Launch security'), ...own] }]);
+    });
+    for (const one of [got, await askPlan(life(), () => null, { last: got.result.last, ask: silent })]) {
+      expect(withThis(one, 'plane: Door agents')).toEqual([expect.arrayContaining(['Fabrikam: Security HQ'])]);
+      expect(withThis(one, 'danareyes/door-agents')).toEqual([expect.arrayContaining(['Launch: Security'])]);
+      expect(mixed(one)).toEqual([]);
+    }
+  });
+});
+
 describe('where a thread works for two owners', () => {
   const life = tying(clients());
   const LOCKS = ['boiler-shop/agents', 'fabrikam-labs/api', 'plane: API'];
@@ -185,6 +232,25 @@ describe('where a thread works for two owners', () => {
       const again = await askPlan(tying(clients(), open), (ids) => but(ids, [{ name: 'Door locks', group: ids.group('Fabrikam labs'), has: [ids.row('Door locks'), ...more(ids)] }]), { last });
       expect(rowsOf(again).map(({ has }) => has).sort()).toEqual(rowsOf(got).map(({ has }) => has).sort());
     }
+  });
+
+  const taking = (name: string) => async () => {
+    const { result: { last } } = await joining();
+    return askPlan(tying(clients(), false), (ids) => but(ids, [
+      { name: 'Door locks', group: ids.group('Fabrikam labs'), has: ids.rows('Door locks', 'Security') }, { name, group: ids.sent.list.find((one) => one.name === 'Boiler Shop')!.group, has: [ids.place('boiler-shop/agents'), ...(name ? [ids.row('Boiler Shop')] : [])] },
+    ]), { last });
+  };
+
+  it('an answer that takes the one out of it again can put more of the other to it', async () => {
+    const got = await taking('Boiler Shop')();
+    expect(withThis(got, 'boiler-shop/agents')).toEqual([expect.arrayContaining(['Boiler Shop HQ'])]);
+    expect(locks(got)).toEqual(['Fabrikam: Security HQ', 'fabrikam-labs/api', 'fabrikam-labs/platform', 'plane: API', 'plane: Security']);
+  });
+
+  it('what an entry names and does not get counts for the row that it stays in', async () => {
+    const got = await taking('')();
+    expect(withThis(got, 'plane: API')).toEqual([LOCKS]);
+    expect(withThis(got, 'Fabrikam: Security HQ')[0]).not.toContain('boiler-shop/agents');
   });
 
   it('what comes to a part of it later stays out, although the rules have both together', async () => {
