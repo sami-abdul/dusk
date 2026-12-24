@@ -73,11 +73,13 @@ export const workstreamsChangedSchema = workstreamsAnswerSchema.extend({
 
 // ---- What the person sends ----
 
-/** Shows nothing, or turns the letters after it around. */
+/** Characters that show nothing and that no script or emoji needs, as pages often have them in between letters. */
+const INVISIBLE = /[\u00AD\u200B\u200E\u200F\u2060\uFEFF]/gu;
+/** Shows nothing either, or turns the letters after it around. */
 const UNREADABLE = /[\p{Cc}\u202A-\u202E\u2066-\u2069]/u;
 /** A name as it is kept: on one line, with single spaces, also when it was pasted with tabs or line breaks. */
 const name = z.string()
-  .transform((value) => value.replace(/\s+/gu, ' ').trim())
+  .transform((value) => value.replace(INVISIBLE, '').replace(/\s+/gu, ' ').trim())
   .pipe(z.string()
     .refine((value) => /[\p{L}\p{N}\p{P}\p{S}]/u.test(value), 'Type a name first.')
     .refine((value) => !UNREADABLE.test(value), 'This name holds characters that nobody can see. Type it instead of pasting it.')

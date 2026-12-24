@@ -1,6 +1,6 @@
 import Fastify from 'fastify';
 import { workstreamsAnswerSchema, workstreamsChangedSchema } from '@dusk/shared/schemas';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { STARTING_WORKSPACES } from '../../config.js';
 import { Store } from '../../db.js';
 import { createApp } from '../../index.js';
@@ -9,27 +9,31 @@ import type { WorkstreamsFoundEvent } from '../../types.js';
 import { registerFoundWorkstreamsRoutes } from './routes.js';
 import { FoundWorkstreams } from './service.js';
 
-const machine = (label: string, state: MachineThreadList['state'], threads = 0): MachineThreadList => ({
-  environmentId: `env-${label.toLowerCase()}`, label, state,
-  threads: Array.from({ length: threads }, (_, n) => ({ id: `${label}-${n}`, title: `Thread ${n}` })),
-});
+const machine = (label: string, state: MachineThreadList['state'], arrived = false): MachineThreadList =>
+  ({ environmentId: `env-${label.toLowerCase()}`, label, state, arrived, threads: [] });
 
 describe('the calls for found workstreams', () => {
   let machines: MachineThreadList[];
   let told: WorkstreamsFoundEvent[];
   let app: ReturnType<typeof Fastify>;
   let store: Store;
+  let found: FoundWorkstreams;
 
   beforeEach(() => {
     machines = [];
     told = [];
     app = Fastify();
     store = new Store(':memory:');
-    registerFoundWorkstreamsRoutes(app, new FoundWorkstreams({
+    found = new FoundWorkstreams({
       store, config: { workspaces: STARTING_WORKSPACES }, machines: () => machines, announce: (event) => told.push(event),
-    }));
+    });
+    registerFoundWorkstreamsRoutes(app, found);
   });
-  afterEach(() => app.close());
+  afterEach(() => {
+    vi.useRealTimers();
+    found.stop();
+    return app.close();
+  });
 
   const read = async () => workstreamsAnswerSchema.strict().parse((await app.inject('/api/workstreams')).json());
   const send = async (method: 'POST' | 'PATCH', url: string, payload: object = {}) =>
@@ -39,7 +43,7 @@ describe('the calls for found workstreams', () => {
     machines = [
       machine('Studio', 'offline'), machine('Laptop', 'read'), machine('Attic', 'off'), machine('Desk', 'sending'),
       // Its threads arrived before it went away.
-      machine('Porch', 'offline', 3),
+      machine('Porch', 'offline', true),
     ];
     expect(await read()).toEqual({
       groups: [{ id: 'work', name: 'Work', hidden: false }, { id: 'personal', name: 'Personal', hidden: false }],
@@ -48,6 +52,21 @@ describe('the calls for found workstreams', () => {
       unsorted: 0,
     });
     expect((await app.inject('/api/workstreams')).headers['cache-control']).toBe('private, no-store');
+  });
+
+  it('tells the open windows once a missing machine sent its threads, and of nothing that changed no list', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const news = async (list: MachineThreadList[]) => {
+      machines = list;
+      for (let i = 0; i < 20; i++) found.noticed();
+      await vi.advanceTimersByTimeAsync(2_000);
+    };
+    await news([machine('Studio', 'sending')]);
+    expect(told).toHaveLength(1);
+    await news([machine('Studio', 'read', true)]);
+    expect(told).toHaveLength(2);
+    await news([machine('Studio', 'offline', true)]);
+    expect(told).toHaveLength(2);
   });
 
   it('adds, renames and hides a group, keeps it over a restart and tells the other windows', async () => {
@@ -97,6 +116,8 @@ describe('the found workstreams in the whole app', () => {
       };
       expect(await refused('   ')).toContain('Type a name first.');
       expect(await refused('\u200B\u200D')).toContain('Type a name first.');
+      const pasted = await app.inject({ method: 'POST', url: '/api/workstreams/groups', payload: { name: 'North\u200Bwind 👩\u200D🔧' } });
+      expect(pasted.json().groups.at(-1).name).toBe('Northwind 👩\u200D🔧');
       expect(await refused('North\u0007wind')).toContain('nobody can see');
       expect(await refused('North\u202Ewind')).toContain('nobody can see');
       expect(await refused('x'.repeat(61))).toContain('60');

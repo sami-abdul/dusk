@@ -2229,6 +2229,8 @@ export async function createApp(opts?: {
     visibilityChanged: () => sync.emitSnapshot(),
   });
   registerFoundWorkstreamsRoutes(app, foundWorkstreams);
+  sync.subscribe(() => foundWorkstreams.noticed());
+  app.addHook('onClose', async () => foundWorkstreams.stop());
 
   // Full live snapshot. `?includeHidden=1` returns the rows of hidden contexts too.
   app.get('/api/snapshot', async (req, reply) => {

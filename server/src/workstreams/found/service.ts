@@ -27,9 +27,15 @@ const gonePlace = () => new NotListedError('This repository or project is no lon
 const goneGroup = () => new NotListedError('This group is no longer in the list. Reload to see the groups there are.');
 const nothingToUndo = () => new NotListedError('This can no longer be taken back.');
 
+/** News comes in bursts, such as a machine's first list. The list is looked at once for each. */
+const LOOK_AGAIN_MS = 1_000;
+
 /** Knows what the person is working on, and keeps what they changed about it. */
 export class FoundWorkstreams {
   private readonly saved: FoundStore;
+  /** The list as open windows last heard of it, to tell them only of a change. */
+  private told = '';
+  private looking?: NodeJS.Timeout;
 
   constructor(private readonly deps: FoundDependencies) {
     this.saved = new FoundStore(deps.store);
@@ -84,7 +90,21 @@ export class FoundWorkstreams {
 
   /** Tells the open windows that something outside changed the list, such as a group hidden in Settings. */
   announce(): void {
-    this.deps.announce?.({ state: this.finding().state });
+    const answer = this.answer();
+    this.told = JSON.stringify(answer);
+    this.deps.announce?.({ state: answer.finding.state });
+  }
+
+  /** To call on any news from the machines or the Inbox. Open windows hear of it when it changed the list. */
+  noticed(): void {
+    this.looking ??= setTimeout(() => {
+      this.looking = undefined;
+      if (JSON.stringify(this.answer()) !== this.told) this.announce();
+    }, LOOK_AGAIN_MS).unref();
+  }
+
+  stop(): void {
+    clearTimeout(this.looking);
   }
 
   private configured() {
@@ -111,7 +131,7 @@ export class FoundWorkstreams {
   private finding(): WorkstreamsFinding {
     // One that went away after it sent its threads still has them in the list.
     const missing = this.deps.machines()
-      .filter(({ state, threads }) => state !== 'read' && state !== 'off' && threads.length === 0).map(({ label }) => label);
+      .filter(({ state, arrived }) => state !== 'read' && state !== 'off' && !arrived).map(({ label }) => label);
     return { state: 'never', by: null, plan: null, reason: null, note: null, foundAt: null, missing };
   }
 
