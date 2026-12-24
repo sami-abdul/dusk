@@ -190,19 +190,19 @@ describe('a connected tool that does not answer', () => {
 
   it('is no alert while no tool answers, because then the computer has no network', async () => {
     bench = await accountsBench();
-    const tools = ['github', 'linear', 'gitlab'] as const;
+    const tools = ['github', 'linear', 'gitlab', 'plane'] as const;
     for (const id of tools) await bench.connect(id);
     await readsFor(0);
     answers(tools);
     await readsFor(40);
     expect(bench.openCards()).toEqual([]);
     // The network is back, and one of them stays away.
-    for (const id of ['linear', 'gitlab'] as const) bench.services.services[id].instead = undefined;
+    for (const id of tools.slice(1)) bench.services.services[id].instead = undefined;
     await readsFor(24);
     expect(bench.openCards()).toEqual(['Nothing new from GitHub for a while']);
   });
 
-  it('closes once a part comes in again, and one project that refuses is no alert', async () => {
+  it('closes once a part comes in again, and one project that still fails is no alert', async () => {
     bench = await accountsBench();
     bench.services.plane.projects.push(make.planeProject(1, []), make.planeProject(2, []));
     await bench.connect('plane');
@@ -210,10 +210,10 @@ describe('a connected tool that does not answer', () => {
     answers(['plane'], { status: 503, body: null });
     await readsFor(16);
     expect(bench.openCards()).toEqual(['Nothing new from Plane for a while']);
-    bench.services.services.plane.instead = ({ url }) => (url.pathname.includes('/projects/project-2/') ? { status: 403, body: null } : undefined);
+    bench.services.services.plane.instead = ({ url }) => (url.pathname.includes('/projects/project-2/') ? { status: 503, body: null } : undefined);
     await readsFor(24);
     expect(bench.openCards()).toEqual([]);
-    expect(bench.health('connector:plane')).toMatchObject({ state: 'degraded', summary: expect.stringContaining('HTTP 403') });
+    expect(bench.health('connector:plane')).toMatchObject({ state: 'degraded', summary: expect.stringContaining('HTTP 503') });
   });
 
   it('is an alert only after two hours while a limit was reached, which ends by itself', async () => {
