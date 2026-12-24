@@ -241,11 +241,14 @@ describe('a draft in the composer', () => {
   });
 
   it('is held when the browser refuses to copy, because then it is copied by hand', async () => {
-    const { now, item } = await open();
+    const { now, item, unmount } = await open();
     writeText.mockRejectedValueOnce(new Error('Not allowed'));
     await act(() => now().copy());
     expect(toast.error).toHaveBeenCalledWith('Could not copy', { description: 'Select the text of the draft and copy it by hand.' });
-    expect([now().copied, isDraftHeld(item.id)]).toEqual([false, true]);
+    expect(now().copied).toBe(false);
+    // Also once they look at somebody else
+    await unmount();
+    expect(isDraftHeld(item.id)).toBe(true);
     // Nobody copies by hand what is no longer on the screen
     let refuse!: (error: Error) => void;
     writeText.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));

@@ -23,19 +23,18 @@ Open a terminal. On a Mac that is the app named Terminal. Run these commands:
 node --version
 mkdir -p ~/dusk
 curl -L https://github.com/sami-abdul/dusk/archive/refs/heads/main.tar.gz | tar -xz --strip-components=1 -C ~/dusk
-cd ~/dusk
-sh scripts/install.sh
+sh ~/dusk/scripts/install.sh
 ```
 
 The first one must print `v24` or a higher number. The last one says what it will do and asks before it changes anything.
 
-If somebody gave you Dusk as a file, use `tar -xzf ~/Downloads/dusk.tar.gz -C ~/dusk` in place of the third command.
+If somebody gave you Dusk as a file, use `tar -xf ~/Downloads/dusk*.tar* -C ~/dusk` in place of the third command. The stars fit the name that your browser gave it, since Safari saves `dusk.tar.gz` as `dusk.tar`. Delete an older one from Downloads first.
 
 ## What happens next
 
 The command fetches the packages Dusk needs, builds it and starts it. That takes a few minutes. It ends with the address of your Dusk, <http://127.0.0.1:8470>. Open it in your browser. From now on Dusk starts by itself whenever you log in. A Mac tells you that `node` was added as a background item. That is Dusk.
 
-Dusk begins with a sample inbox to try. Then choose **Set up mine**. Dusk connects to T3 Code, shows what comes in, asks which plan may tidy up, offers to connect your tools, and asks when it may alert you. **Skip** leaves all of that for later. You find it again in **Settings** under **Run setup again**.
+Dusk begins with a sample inbox to try. Then choose **Set up mine**. Dusk connects to T3 Code, asks which plan may tidy up, offers to connect your tools, shows what comes in, and asks when it may alert you. **Skip** leaves all of that for later. You find it again in **Settings** under **Run setup again**.
 
 [What Dusk can do](docs/features.md) goes through the screens.
 
@@ -123,6 +122,7 @@ Every command says in a line or two what is wrong and what to do. The most frequ
 | What you see | What to do |
 |---|---|
 | `command not found` for `node`, or Dusk asks for a newer Node.js | Install it from [nodejs.org](https://nodejs.org/en/download). Open a new terminal and run the command again. |
+| `error while loading shared libraries: libatomic.so.1` | On Ubuntu and Debian run `sudo apt install libatomic1`. Node.js 24 does without it. |
 | `command not found` for `curl` | On Ubuntu and Debian run `sudo apt install curl` first. |
 | The download stopped | Run the same commands again. |
 | Another program uses port 8470 | Run the command Dusk prints. It names a free port. |

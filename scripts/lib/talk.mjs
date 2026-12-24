@@ -1,6 +1,7 @@
 /** What the commands say and ask, and how they end. */
 import fs from 'node:fs';
 import readline from 'node:readline/promises';
+import { again } from './product.mjs';
 
 export const say = (...lines) => console.log(lines.join('\n'));
 
@@ -43,7 +44,7 @@ function onSignal() {
 /** Asks before anything changes. Enter means `usual`. Without a terminal to ask in, only `--yes` goes on. */
 export async function agree(question, yes, usual = 'yes') {
   if (yes) return true;
-  if (!process.stdin.isTTY) throw new Stop('Nothing was changed. Run it again with --yes to go on.', 2);
+  if (!process.stdin.isTTY) throw new Stop(`Nothing was changed. To go on without this question, run:${again('--yes')}`, 2);
   const terminal = readline.createInterface({ input: process.stdin, output: process.stdout });
   terminal.on('SIGINT', onSignal);
   const closed = new Promise((resolve) => terminal.once('close', () => resolve('no')));

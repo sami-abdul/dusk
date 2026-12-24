@@ -494,7 +494,7 @@
 .onb-led-bars > span { width: 7px; height: 2.5px; border-radius: 99px; background: rgb(0 0 0 / 0.2); }
 .onb-led-bars > span[data-on] { background: rgb(0 0 0 / 0.62); }
 
-/* Screen 1: the sample queue */
+/* The sample queue */
 .onb-queue { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 2px; }
 .onb-row {
   width: 100%;
@@ -661,7 +661,7 @@
 .onb-confetti { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
 .onb-confetti > span { position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; border-radius: 2px; }
 
-/* Screen 2: how a machine stands, as a dot. The words beside it say the same. */
+/* The connect screen: how a machine stands, as a dot. The words beside it say the same. */
 .onb-live-dot {
   width: 6px;
   height: 6px;
@@ -723,7 +723,7 @@
   background: color-mix(in oklab, var(--u-high-ink) 8%, transparent);
 }
 
-/* Screen 2: pairing a machine directly */
+/* The connect screen: pairing a machine directly */
 .onb-pair-panel {
   display: flex;
   flex-direction: column;
@@ -738,7 +738,7 @@
 .onb-pair-row { display: flex; align-items: center; gap: 6px; width: 100%; }
 .onb-pair-panel > .onb-input { width: 100%; }
 
-/* Screen 3: the machines the threads came from */
+/* The import screen: the machines the threads came from */
 .onb-section-label { font-size: 11.5px; font-weight: 600; color: var(--ink-secondary); margin: 2px 0 6px; }
 .onb-origins { margin-bottom: 12px; }
 .onb-origins > ul { list-style: none; margin: 0; padding: 0; }
@@ -813,13 +813,13 @@
   background-size: 200% 100%;
 }
 
-/* Screen 4: the tidying plan */
+/* The tidying plan */
 .onb-float[data-onb-tidying] { max-width: 448px; }
 .onb-tidy-note { margin: 8px 0 0; font-size: 12px; line-height: 17px; color: var(--ink); }
 .onb-float .plan-none { padding: 14px 0 6px; }
 .onb-link[aria-disabled="true"] { cursor: default; opacity: 0.6; }
 
-/* Screen 5: connectors. The rows and the scan are in connectors/tool-rows.css, which Settings shares. */
+/* Connectors. The rows and the scan are in connectors/tool-rows.css, which Settings shares. */
 .onb-float.tools-float { max-width: 452px; }
 .onb-svc-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .onb-svc {
@@ -841,7 +841,7 @@
 .onb-svc-form .onb-btn { align-self: flex-start; }
 .onb-foot-note { font-size: 11px; color: var(--ink-tertiary); }
 
-/* Screen 6: alerts and the phone */
+/* Alerts and the phone */
 .onb-quiet {
   display: flex;
   flex-wrap: wrap;
@@ -1046,7 +1046,7 @@
   .onb-float-foot[data-has-plan] > .onb-btn { justify-content: center; min-height: 40px; }
 }
 
-/* Screen 2: the list of T3 machines, one row each, and the two ways on */
+/* The connect screen: the list of T3 machines, one row each, and the two ways on */
 .onb-machines { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 10px; }
 .onb-machines-list { display: flex; flex-direction: column; gap: 6px; width: 100%; margin: 0; padding: 0; list-style: none; }
 .onb-machine {

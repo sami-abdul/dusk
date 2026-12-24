@@ -27,7 +27,7 @@ The server SHALL give this device, each paired machine and each machine this dev
 - **THEN** its row says that its threads show and cannot be answered yet and to open T3, setup stays on step 2, and the device is connected once T3 is open
 
 ### Requirement: One Press Connects Every Machine It Can
-Step 2's main button SHALL connect this device and every listed machine that this device's T3 can connect and does not report asleep, and SHALL say so, such as `Connect 2 machines`. Enter SHALL do the same, and so SHALL the marker of any later step. After such a press setup SHALL move on by itself once this device and every machine this device's T3 links to are connected, to the step whose marker was pressed or else to the import step, and only while step 2 is open. The server SHALL run at most ten presses at a time, and the others SHALL wait for their turn. A machine that fails SHALL keep its reason on screen with `Try again`, and one that refused SHALL keep it also when T3 then finds that it answers. Going on without a machine SHALL be a button of its own that names what is left out, and SHALL NOT follow from any other press. Each machine SHALL also connect from its own row, in any order, from setup and from Connections, without moving setup on, and the import step SHALL read T3 again after it.
+Step 2's main button SHALL connect this device and every listed machine that this device's T3 can connect and does not report asleep, and SHALL say so, such as `Connect 2 machines`. Enter SHALL do the same, and so SHALL the marker of any later step. After such a press setup SHALL move on by itself once this device and every machine this device's T3 links to are connected, to the step whose marker was pressed or else to the next one, and only while step 2 is open. The server SHALL run at most ten presses at a time, and the others SHALL wait for their turn. A machine that fails SHALL keep its reason on screen with `Try again`, and one that refused SHALL keep it also when T3 then finds that it answers. Going on without a machine SHALL be a button of its own that names what is left out, and SHALL NOT follow from any other press. Each machine SHALL also connect from its own row, in any order, from setup and from Connections, without moving setup on, and the import step SHALL read T3 again after it.
 
 #### Scenario: Two machines, one refuses
 - **WHEN** the person presses the main button, one linked machine connects and another refuses
@@ -35,7 +35,7 @@ Step 2's main button SHALL connect this device and every listed machine that thi
 
 #### Scenario: All connected
 - **WHEN** the main button was pressed and the last machine connects while step 2 is open
-- **THEN** setup moves to the import step, which shows the threads of every connected machine
+- **THEN** setup moves to the next step, and the import step shows the threads of every connected machine
 
 #### Scenario: One machine from its row
 - **WHEN** the person connects the last machine from its own row
