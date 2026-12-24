@@ -185,8 +185,8 @@ describe('Lines with the numbers of the items', () => {
     expect(t3.answers()[1]).toMatch(/\n\n1\. blue\n3\. Tuesday\n4\. no\n5\. 12$/);
     expect(t3.answers()[1]).not.toContain('Defer');
     expect(now().status).toBe('done');
-    // Only a plan can say what "later" is.
-    expect(reads.asked.map(({ question }) => question.items.map(({ number }) => number))).toEqual([[1, 3, 4, 5]]);
+    // Only a plan can say what "later" is. Nobody has to read anything for the first item, which the button puts off.
+    expect(reads.asked.map(({ question }) => question.items.map(({ number }) => number))).toEqual([[3, 4, 5]]);
   });
 
   it('count more than a button also when they ask something or put the item off, and leave it open then', async () => {
@@ -245,7 +245,8 @@ describe('An item that the person moves to another day', () => {
     expect(now().items[0]).toMatchObject({ deadlineAt: at, deadlinePkt: expect.stringMatching(/ 09:30$/), needed: { at } });
     expect(await press(0, 'hold', 0)).toMatchObject({ status: 200 });
     expect(days()).toEqual([TUESDAY, null, null]);
-    expect(await press(0, 'override', 0)).toMatchObject({ status: 200 });
+    const { revisions } = now().metadata.answeredDecisions as StoredAnsweredDecisionsState;
+    expect(await press(0, 'override', 0, { expectedPriorAnsweredAt: revisions![0] })).toMatchObject({ status: 200 });
     expect(days()).toEqual([null, null, null]);
     expect(answered().map(([number]) => number)).toEqual([1, 2]);
   });
@@ -391,6 +392,15 @@ describe('The person goes on while their words are read, or after they closed th
     const words = t3.answerIds().map((messageId, index) => ({ messageId, text: t3.answers()[index], at: at(3 + index) }));
     expect(inbox.answers.look(now(), words)).toMatchObject({ closed: null, answered: { items: { 1: {}, 2: {} } } });
     expect(t3.answers()).toHaveLength(3);
+  });
+
+  it('leaves alone what they had pressed when a question back opens the card without a plan', async () => {
+    const { reply, press, now, answered } = await laptop({}, false);
+    expect(await press(0, 'override', 0)).toMatchObject({ status: 200, allResolved: false });
+    expect(await reply('2. yes\n3. I am signed in')).toMatchObject({ status: 200, keptOpen: true });
+    await soon(() => expect(now().status).toBe('done'));
+    await reply('wait, what does B cost?');
+    expect([now().status, answered()]).toEqual(['open', [[1, 'override', 'no']]]);
   });
 
   it('opens a card that words have just closed when an item goes on Hold', async () => {

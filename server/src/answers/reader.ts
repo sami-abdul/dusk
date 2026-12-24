@@ -925,7 +925,7 @@ export class AnswerReader {
     if (!card || !isClosedByWords(card) || closedByWords(card)!.said === messageId) return;
     if (!(Date.parse(at) > closedAt(card)) || !this.deps.asksBack(card, ownWords(text))) return;
     const { items } = extractDecisionProgress(card);
-    this.reopen(card, itemsOf(card).filter(({ index }) => (items[index]?.by ?? 'words') === 'words'), at);
+    this.reopen(card, itemsOf(card).filter(({ index }) => !items[index] || items[index].by === 'words'), at);
   }
 
   /**
@@ -1048,11 +1048,15 @@ export class AnswerReader {
     const isByRule = this.isClosedBy(one.messageId!, card);
     const { items } = extractDecisionProgress(card);
     const isNewer = (at: string | undefined) => !at || Date.parse(at) < Date.parse(one.writtenAt);
-    // Who gives an item that they had settled another day, takes the answer back.
-    const again = itemsOf(card).filter(({ index, mark }) => (said[mark]?.settled === 'again' || (said[mark]?.settled === 'moved' && isNewer(items[index]?.answeredAt))) &&
-      (items[index]?.by ?? 'words') === 'words');
+    // Who gives an item that they had settled another day, takes the answer back. A plan is not asked about what they had pressed
+    // on, but a line with the number of such an item says so too.
+    const again = itemsOf(card).filter(({ index, mark }) => said[mark]?.settled === 'again' || (said[mark]?.settled === 'moved' && isNewer(items[index]?.answeredAt)));
     if (!isByRule && card.status !== 'open' && card.status !== 'snoozed') {
-      if (again.length && isClosedByWords(card)) this.reopen(card, again, one.writtenAt);
+      if (!again.length || !isClosedByWords(card)) return;
+      this.reopen(card, again, one.writtenAt);
+      const now = this.deps.store.getCardById(card.id);
+      // It is open now, so what the words move can get its day.
+      if (now?.status === 'open') this.settle(now, one, said);
       return;
     }
     const open = itemsOf(card).filter((item) => !items[item.index]);

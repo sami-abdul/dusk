@@ -1658,12 +1658,14 @@ export class Store {
   }
 
   updateCardMetadata(id: string, metadata: Record<string, unknown>): InboxCard | null {
-    const card = this.getCardById(id);
-    if (!card) return null;
+    const row = this.db.prepare('SELECT * FROM cards WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    // The days that the person gave its items are in there, and say when the card is due.
+    const card = this.rowToCard({ ...row, metadata_json: JSON.stringify(metadata) });
     this.updateCardColumns(id, {
       metadata_json: JSON.stringify(metadata),
       updated_at: nextCardVersion(card.updatedAt),
-      ...this.decisionSummaryColumns({ ...card, metadata }),
+      ...this.decisionSummaryColumns(card),
     });
     return this.getCardById(id);
   }
