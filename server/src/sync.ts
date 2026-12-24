@@ -3,6 +3,7 @@ import { planMachine, t3Faults } from '@dusk/shared/sorting';
 import type { T3Health, TidyingFault } from '@dusk/shared/types';
 import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
 import { localHistoryState, readerProfileKey, t3HistoryAvailable } from './adapters/t3-history.js';
+import type { AnswerReader } from './answers/reader.js';
 import { classifyStoredCommsItem, withOwnMessages } from './collectors/comms.js';
 import {
   buildVaultConnectorHealthAndAlerts,
@@ -68,6 +69,7 @@ import type { PushService } from './services/push.js';
 import type { VoiceService } from './services/voice.js';
 import { linkedSource } from './t3-host/linked-source.js';
 import type { PlanReport } from './t3-host/plan-checks.js';
+import type { CardRequests } from './requests/service.js';
 import { questionOf } from './t3-host/questions.js';
 import { computerName } from './this-computer.js';
 import type { WhatsAppIntake } from './whatsapp/intake.js';
@@ -143,6 +145,8 @@ const T3_JOIN_MS = 250;
 export class SyncEngine {
   /** Adds paired machines' threads to a snapshot. It leaves out the same groups the snapshot did. */
   environmentFeed?: (base: DashboardSnapshot, hiddenGroups: ReadonlySet<string>) => DashboardSnapshot;
+  /** Joins each card that no thread waits behind with the agent that works on it. */
+  requests?: Pick<CardRequests, 'show' | 'follow'>;
   /**
    * Whether a card is on the list now and alerts by itself. One of a paired machine that is turned off does not,
    * nor one that `notifyTogether` is about to tell of.
@@ -175,6 +179,8 @@ export class SyncEngine {
   }));
   /** How T3 and each machine in Connections stand now. */
   environmentHealth?: () => T3Health;
+  /** Reads what the person writes to their agents, and folds what their words settle. */
+  answers?: AnswerReader;
   /** Knows who the person is, for the messages in Comms. */
   whoIsMe?: WhoIsMe;
   /** The plan picked for tidying while it cannot run. */
@@ -202,6 +208,8 @@ export class SyncEngine {
   private fastInFlight: Promise<T3FastWatchResult> | null = null;
   private closing = false;
   private queuedResync = false;
+  /** A pass that weighs the threads again waits for the one that runs. */
+  private weighing = false;
   private queuedNotifyPush = false;
   /** Whether every sync queued behind the running one came from the 30-second timer. */
   private queuedCached = true;
@@ -265,7 +273,7 @@ export class SyncEngine {
       store, config,
       provider: () => this.linkedAccounts,
       healthAlertsOn: () => isAutomationTaskEnabled(store, 'triage_degraded_health'),
-      hiddenGroups: () => this.contexts.hiddenGroups(),
+      onAligned: () => this.requests?.follow(),
       onFiled: (filed) => this.accountFiled(filed),
     });
   }
@@ -385,7 +393,7 @@ export class SyncEngine {
   notifyCards(cards: readonly InboxCard[]): void {
     const mayAlert = this.contexts.pushFilter();
     // The list can be newer than the card. Then the stored one stands in its new group already.
-    const allowed = cards.filter((card) => mayAlert(this.store.getCardById(card.id) ?? card));
+    const allowed = cards.filter((card) => mayAlert(this.store.getCardById(card.id) ?? card) && !this.answers?.readingOf(card));
     this.alert(allowed.map((card) => this.push.notifyForCard(card)));
   }
 
@@ -419,7 +427,8 @@ export class SyncEngine {
    */
   private pushOpenCards(only: (card: InboxCard) => boolean = () => true, decidedOnKeptReads = false): void {
     const filter = this.contexts.pushFilter();
-    const shown = this.store.listCards('open').filter((card) => this.environmentShows?.(card) ?? true);
+    // A card may be about to close with what the person wrote. It alerts once it is known that something is open.
+    const shown = this.store.listCards('open').filter((card) => (this.environmentShows?.(card) ?? true) && !this.answers?.readingOf(card));
     let stored = [...shown, ...(this.environmentAlerts?.() ?? [])].filter(filter).filter(only);
     // A card read from answers kept against the fingerprint may be stale: its thread renamed to an
     // excluded title, or its ask answered, in a way the fingerprint does not see. Such a card alerts
@@ -463,6 +472,13 @@ export class SyncEngine {
       if (now !== 'due') return false;
     }
     return this.push.notifyForCard(card);
+  }
+
+  /** A stored card as a page gets it. It says which items the decide endpoint treats as sensitive, by the same rule. */
+  asShown(card: InboxCard): InboxCard {
+    const reading = this.answers?.readingOf(card);
+    const shown = { ...this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests))), ...(reading ? { reading } : {}) };
+    return shown.items.length === 0 ? shown : { ...shown, items: shown.items.map((item) => ({ ...item, sensitive: isDecisionItemSensitive(item) })) };
   }
 
   /** Says that what the app shows may have changed. Nothing is built here: nobody may be looking. */
@@ -1079,6 +1095,9 @@ export class SyncEngine {
               doneRuleFrom: evalInput.doneRuleFrom,
               cardMarks: evalInput.cardMarks,
               metadataUnavailable: evalInput.metadataUnavailable,
+              answers: evalInput.answers,
+              workspace: evalInput.workspace,
+              waiting: evalInput.waiting,
               nameDrafts: draftNames(tid, (threadId) => this.store.threadDrafts(threadId)),
             });
           } catch (error) {
@@ -1107,7 +1126,7 @@ export class SyncEngine {
       t3Res.latestDoneAtByThread,
       verifiedAuthConfirms,
       t3Res.latestProgressAfterReplyByThread,
-      { resolvedCardIds, managedThreadIds }
+      { resolvedCardIds, managedThreadIds, isPutOff: (ask) => this.answers?.isPutOff(ask) ?? false }
     );
     for (const card of parked) {
       const resolvedAt = resolvedCardIds.get(card.id);
@@ -1312,6 +1331,24 @@ export class SyncEngine {
     void this.syncT3Fast().catch((err) => console.warn('[sync] T3 read between two ticks failed:', err));
   }
 
+  /**
+   * Weighs this computer's threads once more, after the pass that runs now, because something besides T3 says what counts
+   * in one of them. Several calls before that make one pass.
+   */
+  weighAgain(): void {
+    if (this.weighing || this.closing || !t3HistoryAvailable(this.config)) return;
+    this.weighing = true;
+    void (async () => {
+      for (;;) {
+        const running = this.inFlight ?? this.fastInFlight;
+        if (!running || this.closing) break;
+        await running.catch(() => undefined);
+      }
+      this.weighing = false;
+      await this.syncT3Fast({ force: true });
+    })().catch((err) => console.warn('[sync] T3 read after an answer failed:', err));
+  }
+
   /** How long nothing has to be read, because T3 says by itself what changes, or is about to be looked at for that. */
   private canWaitMs(): number {
     if (performance.now() - this.t3LookedAt >= T3_LOOK_MS) return 0;
@@ -1430,6 +1467,7 @@ export class SyncEngine {
         readUntil,
         answeredThreads: this.store.answeredThreads(),
         insists,
+        answers: this.answers,
       }
     );
     const runtime = await requests;
@@ -1496,10 +1534,12 @@ export class SyncEngine {
         this.retireDrafts(t3Res, initialDispatchIds);
       }
 
-      // Wake up snoozed cards whose snooze deadline passed before rule re-evaluation
+      // Wake up snoozed cards whose snooze deadline passed before rule re-evaluation. Due tasks wait for the
+      // full pass, which puts them on the card of today.
       const nowMs = Date.now();
       for (const snoozed of this.store.listCards('snoozed')) {
         if (
+          snoozed.kind !== 'tracker_triage' &&
           snoozed.snoozedUntil &&
           Number.isFinite(Date.parse(snoozed.snoozedUntil)) &&
           Date.parse(snoozed.snoozedUntil) <= nowMs
@@ -1874,11 +1914,12 @@ export class SyncEngine {
     reusedKeptReads: boolean
   ): Promise<void> {
     const todayPkt = getTodayPkt();
+    const alignedAt = new Date();
     // One transaction, so no read in between sees an item under its new workspace while a card, in any
     // state, still shows it under the old one.
     this.store.transaction(() => {
       this.store.remapRetiredWorkspaces(this.config, todayPkt);
-      this.accountReads.alignTriageCards(new Date().toISOString(), todayPkt);
+      this.accountReads.alignTriageCards(alignedAt.toISOString(), todayPkt);
     });
     this.settledDuringSync.clear();
     const prevActiveRuns = new Map(this.activeRunsByThread);
@@ -2295,13 +2336,14 @@ export class SyncEngine {
       );
     }
 
-    // Wake up snoozed cards whose snooze deadline passed BEFORE rule re-evaluation
+    // Wake up snoozed cards whose snooze deadline passed BEFORE rule re-evaluation. Due tasks whose time came
+    // during this pass wait for the next one, which puts them on the card of today.
     const nowMs = Date.now();
     for (const snoozed of this.store.listCards('snoozed')) {
       if (
         snoozed.snoozedUntil &&
         Number.isFinite(Date.parse(snoozed.snoozedUntil)) &&
-        Date.parse(snoozed.snoozedUntil) <= nowMs
+        Date.parse(snoozed.snoozedUntil) <= (snoozed.kind === 'tracker_triage' ? alignedAt.getTime() : nowMs)
       ) {
         this.store.updateCardStatus(snoozed.id, 'open');
       }
@@ -2458,19 +2500,7 @@ export class SyncEngine {
     const allRules = this.store.listRules();
     const shownCards = cardsForView(this.store.listSnapshotCards(60, hiddenIds), hidden).flatMap((card) =>
       card.kind === 'tracker_triage' ? dueCardForView(card, tasks, hidden, allRules) ?? [] : card);
-    // Tell the client which items the decide endpoint treats as sensitive, with the same rule.
-    const cards = shownCards.map((card) => {
-      const hydrated = this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests)));
-      return hydrated.items.length === 0
-        ? hydrated
-        : {
-            ...hydrated,
-            items: hydrated.items.map((item) => ({
-              ...item,
-              sensitive: isDecisionItemSensitive(item),
-            })),
-          };
-    });
+    const cards = shownCards.map((card) => this.asShown(card));
     const workstreams = outsideHidden(this.store.listWorkstreams(), hidden);
     // The page starts a new thread in one of these, and only T3's history reader can check a project for
     // that. So the ones kept from a time with the reader are not sent without it.
@@ -2553,6 +2583,7 @@ export class SyncEngine {
       voiceStatus: this.adapters.voice.getStatus(),
       ...(this.adapters.lanes.isAvailable() ? { lanes: true } : {}),
     };
-    return this.environmentFeed?.(snapshot, hidden) ?? snapshot;
+    const state = this.environmentFeed?.(snapshot, hidden) ?? snapshot;
+    return this.requests?.show(state) ?? state;
   }
 }

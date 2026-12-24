@@ -20,10 +20,12 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
 import { Button } from '@/components/ui/button';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
+import { useDayClock, useSteadyClock } from '@/hooks/useDayClock';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { moveCards } from '@/lib/card-moves';
+import { linkedCard } from '@/lib/card-request';
 import { cardText } from '@/lib/card-search';
 import { cardToastRef } from '@/lib/cardToast';
 import {
@@ -275,17 +277,6 @@ export function findReplacementCard(
   return matches.length === 1 ? matches[0] : null;
 }
 
-/**
- * The card a link names. A failed run alerts once, maybe before the agent's own report on it arrives.
- * That report then has a card of its own in place of the one the alert names, so the link opens it.
- */
-function linkedCard(cards: readonly InboxCard[], id: string): InboxCard | undefined {
-  return cards.find((c) => c.id === id) ?? cards.find((c) => {
-    const run = (c.metadata?.environment as Source | undefined)?.runId;
-    return run !== undefined && id === `${c.threadId}/failed:${run}`;
-  });
-}
-
 /** On a narrow screen the open card covers the list, and what stands in its place still leads back to it. */
 export function BackToList({ onBack }: { onBack: () => void }) {
   return (
@@ -388,7 +379,8 @@ export function InboxView({
     };
   }, [covering]);
   const [detailBusy, setDetailBusy] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const nowMs = useDayClock();
+  const [queueNowMs, onQueueHand] = useSteadyClock(nowMs);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -397,12 +389,6 @@ export function InboxView({
     onChange();
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
-  }, []);
-
-  // Due chips and urgency are read against the clock, so the clock has to move.
-  useEffect(() => {
-    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
-    return () => window.clearInterval(timer);
   }, []);
 
   const { contextVisibility, workspaces } = snapshot;
@@ -418,10 +404,10 @@ export function InboxView({
       if (statusTab === 'later') return c.status === 'snoozed';
       return c.status === 'done' || c.status === 'hidden';
     });
-    if (statusTab === 'open') return sortOpenCards(matches, nowMs);
+    if (statusTab === 'open') return sortOpenCards(matches, queueNowMs);
     // By the time that a row shows: the one that comes back first, and the one that was closed last.
     return matches.sort(statusTab === 'later' ? byReturn : byClosing);
-  }, [snapshot.cards, statusTab, workspaceFilter, nowMs]);
+  }, [snapshot.cards, statusTab, workspaceFilter, queueNowMs]);
 
   const threadCardCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -450,8 +436,8 @@ export function InboxView({
   }, [statusScopedCards, threadFilter, queueQuery, trackerById, selectMode, workspaceFilter, groupNames]);
 
   const openSections = useMemo(
-    () => (statusTab === 'open' ? groupOpenCards(filteredCards, nowMs) : null),
-    [statusTab, filteredCards, nowMs]
+    () => (statusTab === 'open' ? groupOpenCards(filteredCards, queueNowMs) : null),
+    [statusTab, filteredCards, queueNowMs]
   );
 
   // A batch selection and a thread filter belong to one group and one status tab.
@@ -687,7 +673,8 @@ export function InboxView({
         sections={openSections}
         activeCardId={activeCard?.id ?? null}
         marksOpenCard={isLargeViewport || !touch}
-        nowMs={nowMs}
+        nowMs={queueNowMs}
+        onHand={onQueueHand}
         workspaceLabelFor={groupLabel}
         selectMode={selectMode}
         selectedIds={selectedIds}
@@ -785,6 +772,7 @@ export function InboxView({
                 keysEnabled={keysEnabled}
                 onSnapshot={onSnapshot}
                 onOpenHealth={onOpenHealth}
+                onOpenTidyingPlan={onOpenTidyingPlan}
                 onBusyChange={setDetailBusy}
                 onBack={() => setMobileDetailOpen(false)}
                 providerCatalog={providerCatalog}

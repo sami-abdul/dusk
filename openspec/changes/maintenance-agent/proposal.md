@@ -22,4 +22,4 @@ Tidying and sorting run on a plan that the person picked, and they cannot talk t
 
 - `packages/shared/src/contracts/maintenance.ts`: what the page and the server say to each other
 - `server/src/maintenance/`: the question, the check of its answer, the conversation, what is remembered. `hand.ts` is what a part of the app gives it: the cards here, the workstreams in `server/src/workstreams/found/`
-- `web/`: the conversation at the right of every page, its button and its key, "Something is wrong here", and the remembered sentences in Settings
+- `web/`: the conversation at the right of every page, its button and its key, "Tell the maintenance agent", and the remembered sentences in Settings

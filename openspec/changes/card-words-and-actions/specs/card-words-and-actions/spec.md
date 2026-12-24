@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Every Card Follows One Table
-The web app SHALL take the name of a card's kind, who asks, the name of its link and the actions it offers from one table by kind of card. A card SHALL offer an action only when that action does what it says for that card. A card no agent can read an answer for SHALL have no answer rows and no reply box.
+The web app SHALL take the name of a card's kind, who asks, the name of its link and the actions it offers from one table by kind of card. A card SHALL offer an action only when that action does what it says for that card. A card no agent can read an answer for SHALL have no answer rows, and a reply box only when what is typed there starts an agent.
 
 #### Scenario: Open question
 - **WHEN** an agent asks a question without a default
@@ -33,12 +33,30 @@ The web app SHALL take the name of a card's kind, who asks, the name of its link
 - **THEN** one button takes the default, and it sends at once
 
 #### Scenario: Sign-in an agent needs
-- **WHEN** an agent asks the person to sign in somewhere
-- **THEN** the card offers "I did it", "Answer" and "Not now", and nothing to approve
+- **WHEN** an agent asks the person to sign in somewhere or do a task outside Dusk
+- **THEN** the card offers "Done", "Answer" and "Not now", and nothing to approve
+- **AND** with a default it offers "Approve default", "Done", "Something else" and "Not now"
+- **AND** when the agent asked for one word to say after it, such as reply "filed", "Done" sends that word along
 
 #### Scenario: Item from GitHub
 - **WHEN** a card comes from a linked GitHub account
-- **THEN** its link reads "Open on GitHub", it names the person who asks, and it has no reply box
+- **THEN** its link reads "Open on GitHub", it names the person who asks, and it has no answer rows
+
+### Requirement: A Machine That Does Not Answer Is Named
+While the server cannot reach the machine of an open card, the card SHALL say so by the name of that machine, since when it is out of reach, and what happens to an answer given now. It SHALL NOT use words that could mean that the question is too old to answer. The list SHALL say it only once the machine has been away for more than a minute, because a T3 that updates itself is gone for a moment. A machine that has to be connected again SHALL lead to where that is done.
+
+#### Scenario: A computer that sleeps
+- **WHEN** Studio has been out of reach since 14:05 and the person opens a card of an agent there
+- **THEN** the card says that Studio has been out of reach since 14:05, and that an answer waits here and goes out by itself once it is back
+- **AND** its row in the list says "Out of reach" beside the name of the machine
+
+#### Scenario: T3 starts again
+- **WHEN** T3 on Studio is gone for ten seconds
+- **THEN** no row in the list changes
+
+#### Scenario: A machine that refused the server
+- **WHEN** T3 on Studio no longer lets the server in
+- **THEN** the card says that Studio has to be connected again before it takes an answer, with a link to Connections
 
 ### Requirement: A Thread Opens Where The Person Can Read It
 A button that opens a thread in T3 SHALL lead to that thread on the device it is pressed on, or SHALL NOT be there. On the computer that runs the server it SHALL open T3's app when that is installed, and else T3's own page there. Beside the app the card SHALL offer the page of a machine that the T3 on this computer does not link to. On another computer it SHALL open T3's own page when T3 answers at the address that computer came to, or at another one on the same network, and else T3's page on the web. On a phone or a tablet it SHALL lead to T3's page on the web, from which T3's app takes the thread, and the card SHALL offer T3's own page beside it when T3 answers at such an address. The page of the T3 on this computer SHALL be used for the threads of a machine it links to and reaches, and the page of that machine for all others. A person SHALL be able to choose T3's page on the web for a machine. A page SHALL open in a tab of its own. Where nothing would open the thread, the card SHALL say which computer it is on.

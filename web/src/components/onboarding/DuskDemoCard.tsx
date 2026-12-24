@@ -18,12 +18,12 @@ import {
 const CONFETTI = ['#EE6018', '#F59E0B', '#8B5CF6', '#3F5F9A', '#2E8540', '#EE6018', '#F59E0B', '#8B5CF6', '#1F7A8C', '#D97706'];
 
 const TASK_LABELS = [
-  ['approve', 'Approve'],
+  ['approve', 'Answer'],
   ['voice', 'Voice'],
   ['teach', 'Hide'],
 ] as const;
 
-/** Approve · Voice · Hide, ticking off as the operator tries each one. */
+/** Answer · Voice · Hide, ticking off as the operator tries each one. */
 export function SampleProgress({ state }: { state: SampleInboxState }) {
   const count = completedCount(state);
   return (
@@ -130,7 +130,7 @@ function Ask({ card, children }: { card: SampleCard; children?: ReactNode }) {
 
 /**
  * The sample inbox card: a list of three asks out of twelve threads, and one card each for
- * approving, replying by voice and hiding what needs nobody. Each is built as a card in the app is.
+ * approving the defaults, replying by voice and hiding what needs nobody. Each is built as a card in the app is.
  * Presentational: state comes from `useSampleInbox`.
  */
 export function DuskDemoCard({
@@ -251,11 +251,11 @@ export function DuskDemoCard({
                 >
                   {state.done.approve ? (
                     <>
-                      <Check aria-hidden="true" /> Approved
+                      <Check aria-hidden="true" /> Answered
                     </>
                   ) : (
                     <>
-                      Approve defaults {!touch && <Cap>↵</Cap>}
+                      Approve all defaults {!touch && <Cap>↵</Cap>}
                     </>
                   )}
                 </motion.button>

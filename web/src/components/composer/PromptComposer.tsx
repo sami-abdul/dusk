@@ -11,6 +11,8 @@ import {
   resolveWorkstreamEffort,
 } from '@/components/composer/ModelEffortPicker';
 import { Menu, MenuContent } from '@/components/Menu';
+import { AgentPlan, AgentStartLine } from '@/components/request/AgentStartLine';
+import type { AgentStartChoice } from '@/components/request/useAgentStart';
 import { Button } from '@/components/ui/button';
 import { DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
 import { InputMessage } from '@/components/ui/input-message';
@@ -31,6 +33,7 @@ import {
 import { pr11Api } from '@/lib/pr11-api';
 import type { ModelEffortSelection, ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
+import { useStaysWhile } from '@/lib/still-open';
 import type { DashboardSnapshot, InboxCard, Workstream } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { formatElapsed } from '@/lib/voice-levels';
@@ -127,6 +130,10 @@ export interface PromptComposerProps {
   providerCatalog?: ProviderCatalogEntry[];
   onRefreshCatalog?: (force?: boolean) => void;
   onOpenHealth?: () => void;
+  /** Where the words start an agent, on a card that no thread waits behind. */
+  start?: AgentStartChoice | null;
+  /** Opens the choice of a plan for tidying, which also reads such words. */
+  onPickPlan?: () => void;
 }
 
 /**
@@ -145,6 +152,8 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
     providerCatalog = [],
     onRefreshCatalog,
     onOpenHealth,
+    start = null,
+    onPickPlan,
   },
   ref
 ) {
@@ -163,13 +172,13 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
   const toastLink = useMemo(() => cardToastRef(card), [card]);
   /** The paired machine that brings the card. Null for a card that this computer reads by itself. */
   const source = (card.metadata?.environment as Source | undefined) ?? null;
-  /** The name of the other computer that the answer goes to, or null. */
-  const elsewhere = source && !source.thisDevice ? source.environmentName : null;
+  /** The name of the other computer that the answer goes to, or null. Files that are there already can still be taken out. */
+  const elsewhere = start ? (reply.files.length ? null : start.elsewhere) : source && !source.thisDevice ? source.environmentName : null;
 
   /** An agent is told where a file lies on its own computer, so only one on this computer can take files. */
   const refuseFiles = useCallback(
-    () => cardToast.info('Files stay on this computer', { ...toastLink, description: `Send your answer to ${elsewhere} without them.` }),
-    [elsewhere, toastLink]
+    () => cardToast.info('Files stay on this computer', { ...toastLink, description: `Send your ${start ? 'words' : 'answer'} to ${elsewhere} without them.` }),
+    [elsewhere, toastLink, start]
   );
   // The browser opens a dropped file that nobody takes, in place of this page.
   const refuseDrop = elsewhere && {
@@ -256,6 +265,8 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
     },
   });
   const voiceAvailable = snapshot.voiceStatus.available && whyNoRecording() === null;
+  // Their earlier words can close the card while they speak, and a recording ends with its field.
+  useStaysWhile(card.id, voice.recording || voice.transcribing);
 
   useEffect(() => {
     if (!voice.error) return;
@@ -483,6 +494,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         onOpenHealth={onOpenHealth}
       />
       {reply.askChangedLine && reply.open && <AskChangedLine mark={reply.askChangedLine} />}
+      {start && <AgentStartLine at={start} files={reply.files.length > 0} onPickPlan={onPickPlan} />}
       <AnimatePresence initial={false}>
         {(voice.recording || voice.transcribing) && (
           <VoiceBar
@@ -622,6 +634,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
                 </Tooltip>
               )}
 
+              {start && <AgentPlan at={start} />}
               {workstream && catalogEntries.length > 0 && (
                 <ModelEffortPicker
                   entries={catalogEntries}

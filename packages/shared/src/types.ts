@@ -11,6 +11,7 @@ import type { ContextVisibilityState } from './contracts/contexts.js';
 import type { T3Health } from './contracts/environments.js';
 import type { WorkstreamsFoundEvent } from './contracts/found-workstreams.js';
 import type { MaintenanceEvent } from './contracts/maintenance.js';
+import type { Needed } from './contracts/needed.js';
 import type { AlertRefusal, AlertSettings, TidyingFault } from './contracts/onboarding.js';
 import type { PageAlert } from './contracts/page-alerts.js';
 import type { WorkstreamsUpdatedEvent } from './contracts/workstreams.js';
@@ -23,6 +24,7 @@ export * from './contracts/connectors.js';
 export * from './contracts/environments.js';
 export * from './contracts/found-workstreams.js';
 export * from './contracts/maintenance.js';
+export * from './contracts/needed.js';
 export * from './contracts/onboarding.js';
 export * from './contracts/page-alerts.js';
 export * from './contracts/sign-in.js';
@@ -80,6 +82,8 @@ export interface NeedsOperatorItem {
   sensitive?: boolean;
   deadlinePkt: string | null;
   deadlineAt?: string | null;
+  /** When the person is needed for it, where somebody read that. It goes before `deadlineAt`, which the rules found. */
+  needed?: Needed | null;
   /** What the picked plan read of this item. Only on a card with `askReading`. */
   reading?: AskItem;
 }
@@ -132,11 +136,74 @@ export interface InboxCard {
   updatedAt: string;
   /** When the person opened this card again by hand. Only what came later closes it. */
   reopenedAt?: string;
+  /** What the person asked for here, on a card that had no thread. Its thread is the card's from then on. */
+  request?: CardRequest;
+  /** Where words on this card start an agent. Null while no machine starts threads. Left out where no agent takes them. */
+  start?: RequestPlace | null;
+  /** The picked plan reads right now which of the items the person's own words settle, for about ten seconds at most. */
+  reading?: { since: string };
   /** What the picked plan read in the message behind this card. Without it, the card is as the rules made it. */
   askReading?: AskReading;
   /** Since when the picked plan reads that message. The buttons wait for it for `ASK_READ_WAIT_MS` at most. */
   askReadSince?: string;
 }
+
+/**
+ * How the agent stands that a card went to. `starting`: T3 has not said yet that it made the thread. `asks`: it waits for
+ * the person. `answered`: it stopped and may have more to say in the conversation. `away`: its machine is not there.
+ */
+export type CardRequestState = 'starting' | 'working' | 'asks' | 'answered' | 'failed' | 'away';
+
+export interface CardRequest {
+  /** The person's own words. The agent got the card along with them. */
+  words: string;
+  askedAt: string;
+  /** What the browser called the press that sent them. */
+  press: string;
+  /** What T3 calls the message with these words. */
+  messageId: string;
+  machine: string;
+  project: string;
+  state: CardRequestState;
+  /** What the thread asks now. It has no place of its own in the list while this card is open. */
+  ask?: InboxCard;
+}
+
+/**
+ * What the app itself did with a card because the person's words on it asked for that, as a press on its buttons does.
+ * Both are null when the card had changed since, or when the time they named was over before they arrived.
+ */
+export interface CardMoved {
+  /** Brings the card back as it was. */
+  back: CardStateSnapshot | null;
+  /** The priority that the card has since. */
+  priority: Priority | null;
+}
+
+/** A machine whose T3 starts the thread, and the project there, or null when the person has to pick one. */
+export interface RequestPlace {
+  environmentId: string;
+  projectId: string | null;
+}
+
+/** A plan of T3's with a model and its choices, such as the effort. */
+export interface PlanChoice {
+  provider: string;
+  model: string;
+  options?: Record<string, string>;
+}
+
+/** Why the run of a card failed, as T3 says it. The server puts it in `metadata.failure`. */
+export interface RunFailure {
+  /** In T3's own words, or null when it gives none. */
+  reason: string | null;
+  /** When the limit of the plan that stopped the run is over. */
+  limitEndsAt?: string;
+  /** T3 has the agent go on by itself then. */
+  goesOn?: boolean;
+}
+/** How the card of a failed run begins when its agent left no word on it. */
+export const RUN_STOPPED = 'The run stopped';
 
 export interface OpenPullRequest {
   repository: string;
@@ -556,6 +623,13 @@ export interface DashboardSnapshot {
   tidyingUpdatedAt?: string | null;
   /** Set while tidying runs, whoever started it: this window, another one or the clock. */
   tidying?: true;
+  /**
+   * The plan picked for tidying, by the machines where a thread can start with it now. The agent that a card goes to
+   * starts with it. Elsewhere T3 picks, as for any new thread. Left out while no card takes words for an agent.
+   */
+  cardPlans?: Record<string, PlanChoice>;
+  /** The picked plan reads first what the person types on such a card. The app then puts it off, closes or hides it itself. */
+  readsCardWords?: true;
   subscriptions: SubscriptionStatus[];
   trackers: TrackerItem[];
   rules: PreferenceRule[];
@@ -591,10 +665,12 @@ export interface ReplyFailure {
   /** Nothing is wrong with the reply itself. The same request, sent again a little later, may go through. */
   repeat?: boolean;
   /**
-   * The message went out and T3 did not say whether it has it. When a repeat leaves this out, nothing
-   * new is known about the tries before it.
+   * The message went out and T3 did not say whether it has it. False: neither this try nor one before it went out.
+   * When a repeat leaves this out, nothing new is known about the tries before it.
    */
   mayHaveArrived?: boolean;
+  /** The same message would be refused again. The person has to change it first. */
+  needsEdit?: boolean;
 }
 
 // ---- Live events (GET /api/events) ----

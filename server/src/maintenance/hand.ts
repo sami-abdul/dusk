@@ -60,6 +60,8 @@ export interface Wanted {
   text: string;
   /** A moment that the plan gave in the person's own time. */
   at: Date | null;
+  /** What the person wrote, for a change that holds only by their own words. */
+  words: string;
 }
 
 /** What became of one thing, as `MaintenanceChange` shows it. */
@@ -72,6 +74,8 @@ export interface Outcome {
   refused?: string;
   /** What `takeBack` needs. It is kept as JSON. Left out when it cannot be taken back. */
   undo?: unknown;
+  /** Why it cannot be taken back, for one without `undo`. */
+  kept?: string;
   /** Something new that a later change of the same answer can go to. */
   made?: Named;
 }

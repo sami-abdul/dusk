@@ -43,6 +43,7 @@ export function ChatThread({
   askRef,
   askTone = 'normal',
   askBadge = 'Needs you',
+  cardBadge = askBadge,
   onLoadFull,
   renderBody,
   renderFooter,
@@ -59,10 +60,12 @@ export function ChatThread({
   renderSender?: (name: string, message: ChatMessage) => ReactNode;
   /** Off leaves out the faces on the left, where the head already says who writes. */
   faces?: boolean;
-  /** Receives the ask bubble's row, so the view can bring it on screen. */
+  /** Receives the ask bubble's row, or the last one when nothing is asked, so the view can bring it on screen. */
   askRef?: Ref<HTMLDivElement>;
   askTone?: Tone;
   askBadge?: string;
+  /** What stands on the bubble of the card itself, where it has one. Null for nothing. */
+  cardBadge?: string | null;
   onLoadFull?: (id: string) => Promise<string>;
   /** A custom body for a message: the inline editor of a draft, for example. */
   renderBody?: (message: ChatMessage) => ReactNode;
@@ -96,6 +99,7 @@ export function ChatThread({
 
   const rootRef = useRef<HTMLDivElement>(null);
   useStuckDatePills(rootRef, sections.length);
+  const opensAt = messages.findLast(({ variant }) => variant === 'ask') ?? messages.at(-1);
 
   return (
     <div ref={rootRef} data-chat-thread className="flex flex-col">
@@ -107,7 +111,7 @@ export function ChatThread({
             return (
               <ChatBubble
                 key={row.key}
-                ref={variant === 'ask' ? askRef : undefined}
+                ref={row.message === opensAt ? askRef : undefined}
                 message={row.message}
                 first={row.first}
                 last={row.last}
@@ -121,6 +125,8 @@ export function ChatThread({
                 badge={
                   variant === 'ask'
                     ? askBadge
+                    : variant === 'card'
+                    ? (cardBadge ?? undefined)
                     : variant === 'draft'
                       ? draftBadge
                       : variant === 'note'

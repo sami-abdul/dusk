@@ -100,7 +100,8 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
 ) {
   const variant = message.variant ?? 'message';
   const isOut = message.side === 'out';
-  const isAsk = variant === 'ask';
+  // What a card shows by itself looks like an ask, which is what it is to the person.
+  const isAsk = variant === 'ask' || variant === 'card';
   const isDraft = variant === 'draft';
   const isNote = variant === 'note';
   const isQueued = isOut && !isDraft && !isNote && message.delivery === 'queued';
@@ -199,7 +200,7 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
 
         {children ?? (
           <div className={cn('relative', folded && 'max-h-[294px] overflow-hidden')} data-folded={folded || undefined}>
-            <RichContent content={text} />
+            <RichContent content={text} asWritten={message.asWritten} />
             {folded && (
               <div
                 aria-hidden

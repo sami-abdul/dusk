@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { ClosedByWords } from '@dusk/shared/decisions';
 import type { CardKind, InboxCard, NeedsOperatorItem, Priority } from '../types.js';
 import type { PlainAsk } from './plain-ask.js';
 import {
@@ -68,14 +69,13 @@ export function readClosingAsk(
   // Classify EVERY item (not just the first) so a sensitive secondary item (auth_grant / outbound_draft)
   // can NEVER pass as reversible or be authorized by one press.
   const items = block.items.map((item, idx): NeedsOperatorItem => {
-    const itemClass = inferCardKindAndPriority(
-      state,
-      [item.ask, item.context, item.defaultAction].filter(Boolean).join('\n'),
-      false
-    );
+    const words = [item.ask, item.context, item.defaultAction].filter(Boolean).join('\n');
+    const itemClass = inferCardKindAndPriority(state, words, false);
     if (KIND_SEVERITY[itemClass.kind] > KIND_SEVERITY[kind]) kind = itemClass.kind;
     if (PRIORITY_SEVERITY[itemClass.priority] > PRIORITY_SEVERITY[priority]) priority = itemClass.priority;
-    const sensitive = itemClass.kind === 'auth_grant' || itemClass.kind === 'outbound_draft';
+    // A failed run asks for the same things as any other, and its card keeps the name of a failed run, also with a draft.
+    const asksFor = inferCardKindAndPriority('NEEDS YOU', words, false).kind;
+    const sensitive = asksFor === 'auth_grant' || asksFor === 'outbound_draft' || (state === 'FAILED' && drafts.length > 0);
     return { ...item, itemNumber: item.itemNumber ?? idx + 1, reversible: sensitive ? false : item.reversible };
   });
 
@@ -170,4 +170,12 @@ export function closingCard(
     resolutionNote: null,
     appliedRuleIds: [],
   };
+}
+
+/** How a card is filed whose every item the person's own words settled before it was one: done, with those words. Null for any other. */
+export function doneByWords({ kind, metadata }: Pick<InboxCard, 'kind' | 'metadata'>): Pick<InboxCard, 'status' | 'resolutionNote' | 'resolvedAt'> | null {
+  const closed = metadata.closedByWords as ClosedByWords | undefined;
+  return closed ? {
+    status: 'done', resolutionNote: kind === 'auth_grant' ? 'operator_confirmed' : closed.words.slice(0, 140), resolvedAt: closed.at,
+  } : null;
 }

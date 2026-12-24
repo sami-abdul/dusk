@@ -38,9 +38,9 @@ export const catalog = { instanceId: 'provider', driver: 'test', enabled: true, 
 type Fields = Record<string, any>;
 /**
  * A thread as this T3 holds it: what a test said of its row, what was said, done and asked in it, the words of what was
- * asked, how many tools the agent used after a message and before the next, and which message it listed ahead of which.
+ * asked and what went wrong, how many tools the agent used after a message and before the next, and which message it listed ahead of which.
  */
-interface Held { told: Fields; messages: Fields[]; runs: Fields[]; requests: Fields[]; forms: Fields[]; tools: Map<string, number>;
+interface Held { told: Fields; messages: Fields[]; runs: Fields[]; requests: Fields[]; entries: Fields[]; tools: Map<string, number>;
   place: 'list' | 'archived' | 'deleted'; ahead: Set<string> }
 
 const project = { id: 'project-1', title: 'website', workspaceRoot: '/work/website', createdAt: date, updatedAt: date };
@@ -56,7 +56,7 @@ function rowOf(held: Held): Fields {
   return {
     createdBy: 'user', creationSource: 'web', projectId: project.id, runtimeMode: 'full-access', interactionMode: 'default',
     forkedFrom: null, status: 'completed', latestRunId, latestRunStartedAt: latest?.startedAt ?? null, latestRunCompletedAt: latest?.completedAt ?? null,
-    activeRunId: null, pendingRuntimeRequest: null, latestUserMessageAt: null, latestUserAuthoredMessageAt: null,
+    lastError: null, usageLimitResetAt: null, limitRecovery: null, activeRunId: null, pendingRuntimeRequest: null, latestUserMessageAt: null, latestUserAuthoredMessageAt: null,
     itemCount: 2, createdAt: date, updatedAt: date, archivedAt: null, settledOverride: null, settledAt: null, unsettledAt: null,
     snoozedUntil: null, deletedAt: null, branch: null, worktreePath: null, ...told, latestVisibleMessage: null,
     modelSelection: { instanceId: told.providerInstanceId, ...told.modelSelection },
@@ -79,7 +79,7 @@ function shortened(rows: Fields[], { omitIdleSubagents, omitOlderSettled }: Fiel
 /** The command that answers what an agent asks. */
 const RESPOND = 'runtime-request.respond';
 /** What only the list says of a thread. */
-const LIST_ONLY = ['status', 'latestRunId', 'latestRunStartedAt', 'latestRunCompletedAt', 'activeRunId', 'pendingRuntimeRequest',
+const LIST_ONLY = ['status', 'latestRunId', 'latestRunStartedAt', 'latestRunCompletedAt', 'lastError', 'usageLimitResetAt', 'activeRunId', 'pendingRuntimeRequest',
   'latestVisibleMessage', 'latestUserMessageAt', 'latestUserAuthoredMessageAt', 'itemCount'];
 /** When a message was begun. What a test gives without that was written in one go. */
 const begun = (message: Fields): string => message.createdAt ?? message.updatedAt;
@@ -100,7 +100,7 @@ const written = (threadId: string, message: Fields, runs: Fields[]): Fields => (
   creationSource: message.role === 'user' ? 'web' : 'provider', createdAt: begun(message), ...message,
 });
 const ran = (threadId: string, run: Fields): Fields => ({
-  threadId, userMessageId: 'asked', requestedAt: run.startedAt ?? date, startedAt: null, completedAt: null, ...run,
+  threadId, userMessageId: 'asked', rootNodeId: 'root:' + run.id, requestedAt: run.startedAt ?? date, startedAt: null, completedAt: null, ...run,
 });
 const requested = (request: Fields): Fields => ({ status: 'pending', resolvedAt: null, responseCapability: { type: 'live', providerSessionId: 'session-1' }, ...request });
 /** Everything T3 says when it is asked about one thread, all of it empty until something is there. */
@@ -214,7 +214,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
   /** T3's number of the last thing that happened. */
   let sequence = 1;
   const isNew = (threadId: string): Held =>
-    ({ told: { ...row, id: threadId }, messages: [], runs: [], requests: [], forms: [], tools: new Map(), place: 'list', ahead: new Set() });
+    ({ told: { ...row, id: threadId }, messages: [], runs: [], requests: [], entries: [], tools: new Map(), place: 'list', ahead: new Set() });
   hold(row);
   const main = threads.get(row.id)!;
   let links: Link[] = [];
@@ -229,9 +229,10 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     started: [] as Fields[],
     /**
      * What gets lost of the next message or start: T3's answer to it, or the command before T3 has it. The connection breaks with
-     * it. Or the reason: T3 made the thread, and says only that something failed.
+     * it. Or the reason: T3 made the thread, and says only that something failed. Or the words of a start as well: T3 made the
+     * thread and failed on its first message, which the same start brings later.
      */
-    loses: null as 'answer' | 'command' | 'reason' | null,
+    loses: null as 'answer' | 'command' | 'reason' | 'words' | null,
     /** The branches of its projects. The first is checked out. Without any there is no commit yet, and T3 checks no base then. */
     branches: ['main', 'spring-sale'],
     /** What a new thread starts with. A new T3 is set like this. */
@@ -518,7 +519,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     const turns = turnsOf(held);
     const { messages, runs } = inSight(held.messages.map((one) => written(threadId, one, turns)), turns, tools, watched, whole);
     const all = { ...NOTHING, thread: { ...own, ...(held === main ? state.thread : {}) }, updatedAt: row.updatedAt,
-      ...asked('messages', messages), ...asked('runtimeRequests', requests.map(requested)), ...asked('turnItems', held.forms),
+      ...asked('messages', messages), ...asked('runtimeRequests', requests.map(requested)), ...asked('turnItems', held.entries),
       ...asked('runs', runs.map((one) => ran(threadId, one))) };
     fits(threadRead, all, 'a thread');
     return all;
@@ -563,7 +564,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     if (type === 'message.updated') { putMessage(held, payload); said = written(threadId, known(held.messages)!, turnsOf(held)); }
     if (type.startsWith('run.')) { held.runs = put(held.runs, payload); said = ran(threadId, known(turnsOf(held))!); }
     if (type === 'runtime-request.updated') { held.requests = put(held.requests, payload); said = requested(known(held.requests)!); }
-    if (type === 'turn-item.updated') { held.forms = put(held.forms, { threadId, ...payload }); said = known(held.forms)!; }
+    if (type === 'turn-item.updated') { held.entries = put(held.entries, { threadId, ...payload }); said = known(held.entries)!; }
     return { kind: 'event', sequence: ++sequence, event: { id: randomUUID(), threadId, type, occurredAt: date, payload: said } };
   }
   const CHECKS: Record<string, (value: Fields) => unknown> = { [SHELL]: listItem, [WATCH]: threadItem, [SETTINGS]: settingsItem };
@@ -609,7 +610,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     const run = { id: `run:${messageId}`, userMessageId: messageId, requestedAt: at };
     happened(held, 'run.created', { ...run, status: waits ? 'queued' : state.preparesMs ? 'preparing' : 'starting' });
     happened(held, 'message.updated', { id: messageId, role: 'user', text, updatedAt: at, ...agent });
-    inList(held, at, { latestUserMessageAt: at, ...(!agent && { latestUserAuthoredMessageAt: at, settledAt: null, settledOverride: null, snoozedUntil: null }) });
+    inList(held, at, { lastError: null, latestUserMessageAt: at, ...(!agent && { latestUserAuthoredMessageAt: at, settledAt: null, settledOverride: null, snoozedUntil: null }) });
     if (waits) return;
     if (state.preparesMs) setTimeout(() => void work(held, run.id), state.preparesMs);
     else void work(held, run.id);
@@ -630,10 +631,14 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     const whole = (message: string | undefined) => {
       if (message) happened(held, 'message.updated', { id: message, streaming: false, updatedAt: next(held) });
     };
-    let status = 'completed';
+    let status = 'completed', lastError: string | null = null;
     for (let step = steps.shift(); step && status !== 'failed'; step = steps.shift()) {
       if ('wait' in step) await new Promise((resolve) => setTimeout(resolve, (step as { wait: number }).wait));
-      else if ('fail' in step) status = 'failed';
+      else if ('fail' in step) {
+        [status, lastError] = ['failed', step.fail];
+        happened(held, 'turn-item.updated', { id: 'turn-item:error:' + id, threadId: held.told.id, runId: id, nodeId: 'root:' + id, type: 'error', status,
+          title: 'Provider error', failure: { class: 'provider_error', message: lastError, code: null, retryable: false } });
+      }
       else if ('command' in step) {
         const before = held.messages.findLast((one) => turnOf(one, held.runs) === id)!;
         if (before.streaming) whole(before.id);
@@ -659,7 +664,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     whole(messages.at(-1));
     const completedAt = next(held);
     happened(held, 'run.updated', { id, status, completedAt });
-    inList(held, completedAt);
+    inList(held, completedAt, { lastError });
     // T3 says that a second time once it has kept the state of the files, which can be after the next turn began.
     const waiting = held.runs.find((one) => one.status === 'queued');
     if (waiting) void work(held, waiting.id);
@@ -672,7 +677,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
    */
   function respond({ threadId, requestId, answers }: Fields) {
     const held = threads.get(threadId)!;
-    const form = held.forms.find((one) => one.requestId === requestId);
+    const form = held.entries.find((one) => one.requestId === requestId);
     const resolvedAt = next(held);
     if (form) {
       happened(held, 'message.updated', { id: `async-answer:${requestId}`, role: 'user', createdBy: 'user', creationSource: 'server', runId: form.runId,
@@ -713,7 +718,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
    */
   function step({ threadId, itemId }: Fields): Fields {
     const held = threads.get(threadId);
-    const form = held?.forms.find(({ id }) => id === itemId);
+    const form = held?.entries.find(({ id }) => id === itemId);
     if (form) return { item: form };
     const message = held?.messages.find((one) => one.role === 'user' && itemId === `turn-item:message:${encodeURIComponent(one.id)}`);
     const itsRun = held?.runs.find((one) => one.userMessageId === message?.id);
@@ -743,7 +748,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       const { status, responseCapability } = requested(request);
       if (status !== 'pending') return refused(`Runtime request ${requestId} is ${status}.`);
       if (responseCapability.type === 'not_resumable') return refused(responseCapability.reason);
-      const form = held.forms.find((one) => one.requestId === requestId);
+      const form = held.entries.find((one) => one.requestId === requestId);
       const other = form && Object.keys(command.answers).find((id) => !form.questions.some((one: Fields) => one.id === id));
       if (other) return refused(`No question has the id "${other}". Key each answer by a question id.`);
     }
@@ -756,12 +761,16 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
 
   /** The thread that each start made. T3 takes the ID of one once too, and names that thread again. With another thread's ID beside it, it refuses. */
   const started = new Map<string, string>();
-  function launch(command: Fields): object {
+  function launch(command: Fields, losesWords: boolean): object {
     const { commandId, projectId, threadId, title, modelSelection, runtimeMode, interactionMode, workspaceStrategy: place, initialMessage } = command;
     const refused = (message: string) => fail('OrchestrationV2ThreadLaunchError', { commandId, projectId, message });
     const made = (id: string, resumed: boolean) => success({ threadId: id, projection: read(id), resumed });
     const before = started.get(commandId);
-    if (before) return before === threadId ? made(before, true) : refused('Failed to launch thread');
+    if (before && before !== threadId) return refused('Failed to launch thread');
+    if (before) {
+      if (!threads.get(before)!.messages.length) write({ ...initialMessage, threadId });
+      return made(before, true);
+    }
     const project = projects.get(projectId);
     if (!project || threads.has(threadId)) return refused('Failed to launch thread');
     const { instanceId } = modelSelection;
@@ -783,7 +792,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     const id = threadId.slice(0, 8);
     hold({ id: threadId, title, projectId, providerInstanceId: modelSelection.instanceId, modelSelection, runtimeMode, interactionMode, status: 'idle',
       updatedAt: date, branch: own ? place.branch ?? `t3code/${id}` : null, worktreePath: own ? `/work/worktrees/${id}` : null });
-    write({ ...initialMessage, threadId });
+    if (losesWords) tell(SHELL, undefined, complete(SHELL, { kind: 'thread.updated', thread: threads.get(threadId)!.told }));
+    else write({ ...initialMessage, threadId });
     return made(threadId, false);
   }
 
@@ -892,8 +902,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       if (tag === COMMAND || tag === LAUNCH) {
         const { loses } = state;
         state.loses = null;
-        const answer = loses !== 'command' && (tag === LAUNCH ? launch(payload) : take(payload));
-        if (loses === 'reason') return exit(fail('OrchestrationV2ThreadLaunchError', { message: 'Failed to launch thread' }));
+        const answer = loses !== 'command' && (tag === LAUNCH ? launch(payload, loses === 'words') : take(payload));
+        if (loses === 'reason' || loses === 'words') return exit(fail('OrchestrationV2ThreadLaunchError', { message: 'Failed to launch thread' }));
         return answer && !loses ? exit(answer) : client.terminate();
       }
       const { threadId } = payload;

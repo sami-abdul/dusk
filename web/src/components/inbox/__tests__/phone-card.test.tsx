@@ -173,15 +173,19 @@ describe('the way from a card to its thread', () => {
       expect(html(card(), {}, away)).not.toContain('Open in T3');
       expect(context(html(card(), {}, away))).toContain('In T3 on this computer');
       expect(context(html(card({ threadLink: 't3-thread://v2/studio/th-1' }), {}, away))).toContain('In T3 on Studio');
+      const linked = { ...card({ threadLink: 't3-thread://v2/studio/th-1' }), environmentName: 'Studio' };
+      expect(context(html(linked, {}, away))?.match(/Studio/g)).toHaveLength(1);
+      expect(context(html(linked))).toContain('Question · Alpha · Studio');
       expect(context(html(card({ threadLink: null }), {}, away))).not.toContain('In T3');
     }
   });
 });
 
 describe('what the label at the foot says', () => {
-  it('counts the open decisions, names a draft, and stays away when nothing waits', () => {
-    expect(waitsBelow({ decisions: 4, draft: false })).toBe('4 decisions');
-    expect(waitsBelow({ decisions: 1, draft: false })).toBe('1 decision');
+  it('counts the open questions, names a draft, and stays away when nothing waits', () => {
+    expect(waitsBelow({ decisions: 4, draft: false })).toBe('4 questions');
+    expect(waitsBelow({ decisions: 1, draft: false })).toBe('1 question');
+    expect(waitsBelow({ decisions: 4, draft: false, reading: true })).toBe('Reading your answer');
     expect(waitsBelow({ decisions: 0, draft: true })).toBe('Copy and confirm');
     expect(waitsBelow({ decisions: 0, draft: false })).toBeNull();
   });

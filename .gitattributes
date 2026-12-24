@@ -12,8 +12,12 @@ scripts/lib/version.txt export-subst
 /openspec/specs/real-mac-check export-ignore
 /openspec/specs/real-t3-rig export-ignore
 /openspec/specs/tests-on-github export-ignore
+/scripts/answer-try export-ignore
+/scripts/card-words-try export-ignore
+/scripts/maintenance-try export-ignore
 /scripts/ci export-ignore
 /scripts/lib/github.mjs export-ignore
+/scripts/lib/plan-try.mjs export-ignore
 /scripts/mac-check export-ignore
 /scripts/t3-check export-ignore
 /server/src/__tests__/checks-on-github.test.ts export-ignore

@@ -2,7 +2,7 @@
 
 import { z } from 'zod';
 import {
-  MAINTENANCE_ANSWER_STATES, MAINTENANCE_CHANGES_MAX, MAINTENANCE_THINGS, MAINTENANCE_WORDS_MAX, REMEMBERED_MAX, STARTED_AGENT_STATES,
+  MAINTENANCE_ANSWER_STATES, MAINTENANCE_THINGS, MAINTENANCE_WORDS_MAX, REMEMBERED_MAX, STARTED_AGENT_STATES,
   type MaintenanceAbout, type MaintenanceAgent, type MaintenanceAnswer, type MaintenanceChange, type MaintenanceChat, type MaintenanceDoor,
   type MaintenanceEvent, type MaintenanceMessage, type MaintenanceNew, type MaintenancePlan, type MaintenanceQuestion, type MaintenanceSay,
   type MaintenanceStop, type MaintenanceThing, type MaintenanceUndo, type MaintenanceWords, type RememberedAnswer, type RememberedNew,
@@ -126,7 +126,8 @@ export const maintenanceStopSchema = z.object({ answer: givenId }).strict() sati
 
 export const maintenanceUndoSchema = z.object({
   answer: givenId,
-  changes: z.array(givenId).min(1).max(MAINTENANCE_CHANGES_MAX),
+  // All of an answer that the person said yes to can be more than one message makes by itself.
+  changes: z.array(givenId).min(1).max(2_000),
 }).strict() satisfies z.ZodType<MaintenanceUndo>;
 
 export const maintenanceNewSchema = z.object({ chat: givenId }).strict() satisfies z.ZodType<MaintenanceNew>;

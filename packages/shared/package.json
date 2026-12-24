@@ -22,6 +22,10 @@
       "types": "./dist/brand.d.ts",
       "default": "./dist/brand.js"
     },
+    "./card-requests": {
+      "types": "./dist/card-requests.d.ts",
+      "default": "./dist/card-requests.js"
+    },
     "./types": {
       "types": "./dist/types.d.ts",
       "default": "./dist/types.js"
@@ -33,6 +37,14 @@
     "./groups": {
       "types": "./dist/groups.d.ts",
       "default": "./dist/groups.js"
+    },
+    "./hide-target": {
+      "types": "./dist/hide-target.d.ts",
+      "default": "./dist/hide-target.js"
+    },
+    "./maintenance-examples": {
+      "types": "./dist/maintenance-examples.d.ts",
+      "default": "./dist/maintenance-examples.js"
     },
     "./comms-people": {
       "types": "./dist/comms-people.d.ts",
@@ -105,6 +117,14 @@
     "./markdown": {
       "types": "./dist/markdown.d.ts",
       "default": "./dist/markdown.js"
+    },
+    "./moves": {
+      "types": "./dist/moves.d.ts",
+      "default": "./dist/moves.js"
+    },
+    "./when-needed": {
+      "types": "./dist/when-needed.d.ts",
+      "default": "./dist/when-needed.js"
     }
   },
   "scripts": {

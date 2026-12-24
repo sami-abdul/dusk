@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { askTextHash, type DraftLaterActivity } from '@dusk/shared';
 import { newTryId } from './access-api';
 import type { api } from './api';
+import { asksNothing } from './card-request';
 import type { InboxCard } from './types';
 
 /**
@@ -12,12 +13,14 @@ import type { InboxCard } from './types';
  */
 
 /** What the server gets of a message, without what each try adds. */
-type Fixed<Options> = Omit<Options, 'clientRequestId' | 'confirmNotDelivered' | 'sendAnyway' | 'signal'>;
+type Fixed<Options> = Omit<Options, 'clientRequestId' | 'confirmNotDelivered' | 'sendAnyway' | 'waitedMs' | 'signal'>;
 
 export interface Outgoing {
   /** T3 takes each ID once, so a message can go out again until T3 has it. */
   id: string;
   cardId: string;
+  /** The card of the ask it answers, when that ask stands in another card. The server knows the ask by this one. */
+  askCardId?: string;
   /** What a notice calls the card, also while another one is open. */
   title: string;
   /** The name of the machine that has the thread, or null for this computer. */
@@ -44,17 +47,24 @@ export interface Outgoing {
   mayHaveArrived?: boolean;
   /** The person looked in T3 before the next try, and it was not there. That holds until a try may have brought it. */
   sentAnyway?: boolean;
+  /** When the person sent it again. */
+  againAt?: number;
   /** Why the last try did not bring it to T3. */
   reason?: string;
+  /** The same words would be refused again. It goes out no more, and the person can take them back to change them. */
+  needsEdit?: boolean;
   /** What came after the draft that it is about. It stopped, so the card can ask whether it still goes out. */
   later?: DraftLaterActivity;
   /** The newest one of these that the person knows of, as T3 names it. */
   knows?: string;
 }
 
+/** What words for an agent are for, when it asks nothing. They stay in one row, whatever becomes of the tasks on the card. */
+export const NO_ASK = '/';
+
 /** What an open card asks now. The words belong to it, because an agent can change them under one ID. */
-export const askOf = (card: Pick<InboxCard, 'askMessageId' | 'body' | 'metadata'>): string =>
-  `${card.askMessageId ?? ''}/${askTextHash(card)}`;
+export const askOf = (card: InboxCard): string =>
+  asksNothing(card) ? NO_ASK : `${card.askMessageId ?? ''}/${askTextHash(card)}`;
 
 const PREFIX = 'ci.message.';
 /** What the browser had no room for. It lasts as long as the page. */
@@ -185,7 +195,7 @@ export const sendAgain = (id: string) =>
   change(id, (message) => (message.stopped
     ? {
         ...message, stopped: false, reason: undefined, tries: 0, nextAt: 0, mayHaveArrived: false, sentAnyway: message.mayHaveArrived,
-        later: undefined, knows: message.later?.messageId ?? message.knows,
+        againAt: Date.now(), later: undefined, knows: message.later?.messageId ?? message.knows,
       }
     : message));
 

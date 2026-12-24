@@ -4,7 +4,8 @@ export const GROUP_WINDOW_MS = 5 * 60 * 1000;
 
 export type ChatSide = 'in' | 'out';
 export type ChatDelivery = 'pending' | 'queued' | 'sent' | 'read';
-export type ChatVariant = 'message' | 'ask' | 'draft' | 'note';
+/** `card` is what a card shows that no thread waited behind, such as due tasks. It stands above the conversation. */
+export type ChatVariant = 'message' | 'ask' | 'card' | 'draft' | 'note';
 
 export interface ChatMessage {
   id: string;
@@ -15,12 +16,16 @@ export interface ChatMessage {
   signed?: string;
   sentAt: string | null;
   text: string;
+  /** The text was never Markdown, such as an error, and shows as it was written. */
+  asWritten?: boolean;
   /** The server cut the text short; the whole message can be fetched. */
   truncated?: boolean;
   delivery?: ChatDelivery;
   variant?: ChatVariant;
   /** Its bubble, when that is on the page before the message is known. Without it the id names the bubble. */
   bubble?: string;
+  /** What an agent got with these words from a card. `cut`: the server sent only a part of it. */
+  along?: { text: string; cut: boolean };
 }
 
 export type ChatRow =

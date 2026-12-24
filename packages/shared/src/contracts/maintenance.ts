@@ -22,7 +22,7 @@ export interface MaintenanceThing {
   within?: string;
 }
 
-/** What a message is about: what was open, or where the person pressed "Something is wrong here". */
+/** What a message is about: what was open, or where the person pressed "Tell the maintenance agent". */
 export interface MaintenanceAbout extends MaintenanceThing {
   /** What it was called then. It stays in the conversation when the thing is gone. */
   name: string;

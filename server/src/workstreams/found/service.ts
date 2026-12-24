@@ -103,6 +103,9 @@ export class FoundWorkstreams {
   private readonly filer: Filer;
   /** The list as open windows last heard of it, to tell them only of a change. */
   private told = '';
+  /** The questions that waited when something was new the last time. */
+  private asked = '';
+  private isStopped = false;
   private last: Last | null = null;
 
   constructor(private readonly deps: FoundDependencies) {
@@ -143,6 +146,29 @@ export class FoundWorkstreams {
   detail(id: string): FoundWorkstreamDetail {
     const row = this.require(id);
     return { ...row, ...detailOf(this.finder.now.rows.find(({ one }) => one.id === id)!.share, this.now()), modules: [], builds: [], older: null };
+  }
+
+  /** The threads of the workstreams that one of these tasks is in, as `machine:thread`. One that works on two of them is there twice. */
+  threadsFor(taskKeys: ReadonlySet<string>): string[] {
+    return this.finder.now.rows.flatMap(({ share }) => (share?.tasks.some(({ issue }) => taskKeys.has(issue.issueKey)) ? share.threads.map(({ ref }) => ref) : []));
+  }
+
+  /** The threads of one workstream, as `machine:thread`. */
+  threadsOf(id: string): string[] {
+    return this.finder.now.rows.find(({ one }) => one.id === id)?.share?.threads.map(({ ref }) => ref) ?? [];
+  }
+
+  /** The name of the workstream that a thread or a task stands in: threads by `machine:thread`, tasks by their key. */
+  names(): { threads: ReadonlyMap<string, string>; tasks: ReadonlyMap<string, string> } {
+    const names = new Map(this.workstreams().map(({ id, name }) => [id, name]));
+    const rows = this.finder.now.rows.flatMap(({ one, share }) => {
+      const name = names.get(one.id);
+      return name && share ? [{ name, share }] : [];
+    });
+    return {
+      threads: new Map(rows.flatMap(({ name, share }) => share.threads.map(({ ref }) => [ref, name] as const))),
+      tasks: new Map(rows.flatMap(({ name, share }) => share.tasks.map(({ issue }) => [issue.issueKey, name] as const))),
+    };
   }
 
   /** What belongs to a group and to none of its workstreams. */
@@ -274,10 +300,16 @@ export class FoundWorkstreams {
   /** To call on any news from the machines, the Inbox or the tools. Open windows hear of it when it changed the list. */
   noticed(): void {
     this.finder.noticed();
+    // News comes in bursts and waits a moment. An answer of the person's does not: its row and its number change with the card.
+    const asked = this.isStopped ? this.asked : this.deps.source.asks().map(({ card }) => card).join();
+    if (asked === this.asked) return;
+    this.asked = asked;
+    this.tell();
   }
 
   /** To call before the store closes. A read of the tools may still end after it. */
   stop(): void {
+    this.isStopped = true;
     this.finder.stop();
   }
 
@@ -366,6 +398,7 @@ export class FoundWorkstreams {
   }
 
   private tell(always = false): void {
+    if (!this.isStopped) this.asked = this.deps.source.asks().map(({ card }) => card).join();
     const answer = this.answer();
     const said = JSON.stringify(answer);
     if (said === this.told && !always) return;

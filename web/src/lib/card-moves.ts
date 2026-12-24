@@ -1,10 +1,11 @@
+import { plainWords } from '@dusk/shared/markdown';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api, ApiError, type CardStateSnapshot, failureText } from './api';
 import { cardToastRef, type ToastOffer } from './cardToast';
-import { capital, plannedWords } from './comms-words';
+import { capital, excerptOf, plannedWords } from './comms-words';
 import { nextOf } from './outgoing';
-import { fromWhom, hideTarget, isOneOf, ruleThatHides, type HideTarget } from './rules';
-import type { CardStatus, DashboardSnapshot, InboxCard, PreferenceRule, Priority } from './types';
+import { cameFrom, fromWhom, hideTarget, isOneOf, ruleThatHides, type HideTarget } from './rules';
+import type { CardMoved, CardStatus, DashboardSnapshot, InboxCard, PreferenceRule, Priority } from './types';
 
 /**
  * What a person does with cards apart from answering them: Done, Snooze, Hide, Reopen and Priority, for one
@@ -26,6 +27,8 @@ export interface Move {
 interface Step {
   /** Its notice has the same ID, so what becomes of it is said in the same place. */
   id: string;
+  /** When the person made it. */
+  at: number;
   /** The card, when it was only one. Undo opens it. */
   card?: InboxCard;
   /** Where the cards came from. */
@@ -125,6 +128,10 @@ const wayBack = (card: InboxCard, now: Standing): CardStateSnapshot => ({
 /** "Marked done", "2 cards marked done", "200 of 300 cards marked done". */
 const said = (words: string, total: number, some = total) =>
   total === 1 ? capital(words) : `${some === total ? '' : `${some} of `}${total} cards ${words}`;
+
+const movedWords = (to: CardStatus, until?: string | null) =>
+  MOVED[to] + (until ? ` until ${plannedWords(until, Date.now()).replace('today at ', '')}` : '');
+const rankedWords = (priority: Priority) => `Priority is now ${priority}`;
 
 interface Notice {
   card?: InboxCard;
@@ -230,7 +237,7 @@ export function moveCards(chosen: InboxCard[], to: CardStatus, move: Move, id = 
     return Promise.resolve();
   }
   const step: Step = {
-    id, card: cards.length === 1 ? cards[0] : undefined, from: cards[0].status, staying: chosen.length - cards.length, left: [], total: 0, back: 0,
+    id, at: Date.now(), card: cards.length === 1 ? cards[0] : undefined, from: cards[0].status, staying: chosen.length - cards.length, left: [], total: 0, back: 0,
     show: move.show,
   };
   // It counts from now on: Z right after Done means this one, also while the answer is still on its way.
@@ -267,8 +274,7 @@ async function carryOut(step: Step, cards: InboxCard[], to: CardStatus, move: Mo
     sayFailed(id, said(`not ${MOVED[to]}`, cards.length), failed, () => moveCards(cards, to, move, id), card);
     return;
   }
-  const until = snoozedUntil ? ` until ${plannedWords(snoozedUntil, Date.now()).replace('today at ', '')}` : '';
-  say(id, said(MOVED[to] + until, cards.length + staying, step.total), {
+  say(id, said(movedWords(to, snoozedUntil), cards.length + staying, step.total), {
     card,
     type: failed ? 'warning' : undefined,
     line: isConflict(failed) ? 'Some of the others have just changed. You see them as they are now.'
@@ -334,12 +340,53 @@ function hideLater(step: Step, card: InboxCard, page: DashboardSnapshot): ToastO
   return offer;
 }
 
-/** Says which cards tidying closed. They come back like those that a person closed. */
-export function sayTidied(left: CardStateSnapshot[], show: Show, { card, ...rest }: Pick<Notice, 'card' | 'line' | 'type' | 'cancel'>): void {
-  const step: Step = { id: newId(), card, from: left[0].status, staying: 0, left, total: left.length, back: 0, show };
+type Told = Pick<Notice, 'card' | 'line' | 'type' | 'cancel'>;
+/** Says which cards closed without a press here. They come back like those that a person closed. */
+function sayClosed(title: string, left: CardStateSnapshot[], show: Show, { card, ...rest }: Told): void {
+  const step: Step = { id: newId(), at: Date.now(), card, from: left[0].status, staying: 0, left, total: left.length, back: 0, show };
   steps = [...steps, step].slice(-KEPT);
-  say(step.id, `${left.length} card${left.length === 1 ? '' : 's'} closed`, {
-    ...rest, card, action: undo(step),
+  say(step.id, title, { ...rest, card, action: undo(step) });
+}
+
+/** Says which cards tidying closed. */
+export const sayTidied = (left: CardStateSnapshot[], show: Show, told: Told): void =>
+  sayClosed(`${left.length} card${left.length === 1 ? '' : 's'} closed`, left, show, told);
+
+/** A card as it was, as it is now, and what the person wrote that closed it. */
+export interface Answered {
+  card: InboxCard;
+  now: InboxCard;
+  words: string;
+}
+
+/** Says which cards closed because of what the person wrote to them. `unsent`: they had begun to write more there. */
+export function sayAnswered(closed: Answered[], show: Show, unsent = false): void {
+  const [{ card, words }] = closed;
+  const left = closed.map((one) => wayBack(one.card, one.now));
+  const said = excerptOf(plainWords(words), 140);
+  const line = unsent ? 'What you had begun to write is still there.' : undefined;
+  if (closed.length > 1) sayClosed(`Your answers closed ${closed.length} cards`, left, show, { line });
+  else sayClosed('Your answer closed this card', left, show, { card, line: line ?? (said && `You wrote “${said}”.`) });
+}
+
+/**
+ * Says what the app did with a card because the person's words on it asked for that. The card comes back like one that a
+ * press moved. `line` says what became of the rest of the words.
+ */
+export function sayMoved(card: InboxCard, { back, priority }: CardMoved, page: DashboardSnapshot, show: Show, line?: string): void {
+  const id = newId();
+  if (!back) {
+    say(id, priority ? rankedWords(priority) : 'This card stays here', {
+      card, line: priority ? line : 'It has changed since, or the time you named is over.',
+    });
+    return;
+  }
+  const step: Step = { id, at: Date.now(), card, from: back.status, staying: 0, left: [back], total: 1, back: 0, show };
+  steps = [...steps, step].slice(-KEPT);
+  const to = back.expectedStatus ?? card.status;
+  say(id, said(movedWords(to, back.expectedSnoozedUntil), 1), {
+    card, action: undo(step), offer: to === 'hidden' ? hideLater(step, card, page) : undefined,
+    line: [priority && `${rankedWords(priority)}.`, line].filter(Boolean).join(' ') || undefined,
   });
 }
 
@@ -353,7 +400,7 @@ export async function prioritizeCard(card: InboxCard, priority: Priority, show: 
 }
 
 async function rank(card: InboxCard, priority: Priority, show: Show, id: string): Promise<InboxCard> {
-  let whose = card.threadId ? 'thread' : card.sender ? 'sender' : null;
+  let whose = cameFrom(card) ? 'thread' : card.sender ? 'sender' : null;
   let now = card;
   try {
     const { snapshot } = await api.setCardPriority(card.id, priority, true, buildCardStatusGuard(card));
@@ -368,7 +415,7 @@ async function rank(card: InboxCard, priority: Priority, show: Show, id: string)
     // It may have got this priority in another way, and then nothing is remembered.
     whose = null;
   }
-  say(id, `Priority is now ${priority}`, { card, line: whose ? `Remembered for this ${whose}.` : undefined });
+  say(id, rankedWords(priority), { card, line: whose ? `Remembered for this ${whose}.` : undefined });
   return now;
 }
 
@@ -438,10 +485,16 @@ async function restore(step: Step): Promise<void> {
 /** Whether Z takes back what this notice is about. */
 export const takesBackNext = (noticeId: string): boolean => next()?.id === noticeId;
 
-/** Takes back the last move that still can be. Away from the Inbox only while its notice shows. */
-export function takeBackLast(inInbox: boolean): boolean {
+/** When the move was made that Z takes back next, or 0. A page with changes of its own takes back whichever was last. */
+export const lastMoveAt = (withCards = true): number => {
   const step = next();
-  if (!inInbox && !toast.toasts().some((shown) => shown.id === step?.id)) return false;
+  return step && (withCards || toast.toasts().some((shown) => shown.id === step.id)) ? step.at : 0;
+};
+
+/** Takes back the last move that still can be. Where no cards are answered, only while its notice shows. */
+export function takeBackLast(withCards: boolean): boolean {
+  const step = next();
+  if (!withCards && !toast.toasts().some((shown) => shown.id === step?.id)) return false;
   if (step) void takeBack(step);
   else if (steps.length === 0) say(`${OURS}none`, 'Nothing to undo');
   return true;
