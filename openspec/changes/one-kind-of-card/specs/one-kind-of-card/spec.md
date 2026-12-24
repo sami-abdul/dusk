@@ -233,7 +233,7 @@ A question or an approval that T3 waits on SHALL show what is asked in the agent
 - **THEN** the alert names the thread and the question, and it goes out once its words are known
 
 ### Requirement: A Sign-In Is Shown Whole and Kept Nowhere
-When an agent asks for a sign-in, a key or a password through T3's own card, or T3 asks to connect a machine, the card SHALL show all that T3 shows of it, on this computer with and without the history reader and on a linked machine. The title and the alert SHALL name what it is for, without any link or code. Dusk SHALL store none of its other words. The card SHALL close only once T3 is done with the request, and SHALL say how it ended.
+When an agent asks for a sign-in, a key or a password through T3's own card, the card SHALL show all that T3 shows of it, on this computer with and without the history reader and on a linked machine. The same SHALL hold for a machine that T3 asks to connect, wherever a link to that T3 says so. The title and the alert SHALL name what it is for, without any link or code. Dusk SHALL store none of its other words. The card SHALL close only once T3 is done with the request, and SHALL say how it ended.
 
 #### Scenario: Sign-in page with a code
 - **WHEN** an agent asks the person to open a page and enter a code there
@@ -264,8 +264,8 @@ When an agent asks for a sign-in, a key or a password through T3's own card, or 
 - **THEN** the card shows the rest, says that T3 has more, and opens the thread there
 
 #### Scenario: Machine to connect
-- **WHEN** T3 asks whether another machine may be connected
-- **THEN** the card says which one and why, and opens the thread in T3 for the answer
+- **WHEN** T3 on a linked computer asks whether another machine may be connected
+- **THEN** the card says which one and why, that T3 has more where the agent named the access it wants, and opens the thread in T3 for the answer
 
 ### Requirement: A Failed Run Says So
 A run that failed SHALL make one card that says that the run failed and the reason T3 gives, on every machine.

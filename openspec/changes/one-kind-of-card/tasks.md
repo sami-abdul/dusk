@@ -25,12 +25,13 @@
 - [x] 3.1 Questions: show them in the agent's words with T3's own choices, on every machine, with and without the history reader
 - [x] 3.2 Questions: answer them over the link, and through T3's own tool where this computer is not paired with itself
 - [ ] 3.3 Name both as they are, and stop saying that the agent works while it waits
-- [x] 3.4 Sign-ins: show all that T3 shows when an agent asks for a sign-in, a key or a password, or T3 asks to connect a machine, on every machine, with and without the history reader
+- [x] 3.4 Sign-ins: show all that T3 shows when an agent asks for a sign-in, a key or a password, on every machine, with and without the history reader, and the same for a machine that a linked T3 asks to connect
 - [ ] 3.5 Add the T3 command that answers a question or an approval to rule 4 of `CLAUDE.md`
 - [x] 3.6 Questions: say how each one ended, show what was answered, and offer the same answer again when its fate is not known
 - [ ] 3.7 Approvals: show whole what the agent wants, with T3's own choices, and answer them over the link
 - [ ] 3.8 Both on two real T3 servers, one of each version, and on a phone-sized screen
 - [ ] 3.9 Sign-ins: type the answer in Dusk, which hands it to T3 and keeps nothing of it
+- [ ] 3.10 Show a machine that T3 asks to connect also on a computer that is not linked to its own T3
 
 ## 4. Failed runs
 

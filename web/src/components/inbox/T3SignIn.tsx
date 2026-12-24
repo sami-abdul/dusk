@@ -11,7 +11,7 @@ import type { InboxCard } from '@/lib/types';
 
 /** What T3 wants to have typed. The one value of a request that names none is what the title says already. */
 const namedFields = (fields: SignInField[], label: string) =>
-  fields.length > 1 || fields.some((one) => one.label !== label || one.placeholder) ? fields : [];
+  fields.length > 1 || fields.some((one) => one.label !== label || one.placeholder || one.isOptional) ? fields : [];
 
 /**
  * What an agent asks for on T3's own card: a sign-in, a key or a password, or a yes to connect a machine. It shows

@@ -144,8 +144,9 @@ function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
 }
 
 /** What a sign-in asks for, by the rules of the link. What the history reader hides in a link leaves none that leads anywhere. */
-function readSignIn({ type, turn_item_id: id, label, reason, url, placeholder, fields_json: fields }: RuntimeRow): SignIn {
-  return signInItem.parse({ type, id, secretStatus: 'pending', label: label ?? '', reason: reason ?? '', placeholder,
+function readSignIn({ type, label, reason, url, placeholder, fields_json: fields }: RuntimeRow): SignIn {
+  // The card takes its ID from the row. One that the link would not take must not keep all other requests from being read.
+  return signInItem.parse({ type, id: 'item', secretStatus: 'pending', label: label ?? '', reason: reason ?? '', placeholder,
     url: url && (safeRequestUrl(url) ?? '[masked:link]'), fields: parsed(fields) });
 }
 

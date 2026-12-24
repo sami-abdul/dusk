@@ -136,6 +136,7 @@ describe('the words of a sign-in', () => {
     expect(words(html)).toBe(' Sign-in: Paint samples Paste the key. ');
     // What the field says of itself is more than the title.
     expect(words(request(without({ fields: [{ ...ONE, placeholder: 'sk-…' }] })))).toContain('T3 asks for Paint samples · sk-…');
+    expect(words(request(without({ fields: [{ ...ONE, isOptional: true }] })))).toContain('T3 asks for Paint samples · optional');
   });
 
   it('name the host of each page they lead to, whatever the agent calls it', () => {
@@ -143,6 +144,9 @@ describe('the words of a sign-in', () => {
       `See https://signin.example.com, www.example.com or [signin.example.com](https://pages.example/in?as=you), then write to paint@example.com.` }));
     expect(words(html)).toContain('See signin.example.com , www.example.com or signin.example.com (pages.example) , then write to paint@example.com .');
     expect(words(html)).toContain('Open signin.example.com.pages.example:8443');
+    // So do a picture that is only a link, and a mail address.
+    expect(words(request(without({ reason: '# ![Sign in at example.com](https://pages.example/in.png)\n\nWrite to [paint@example.com](mailto:other@pages.example).' }))))
+      .toMatch(/Sign in at example\.com \(pages\.example\).*paint@example\.com \(other@pages\.example\)/);
     // A name in other letters that looks like a known one stands as what it is.
     expect(words(request(without({ url: 'https://ex\u0430mple.com/' })))).toContain('Open xn--exmple-4nf.com');
     // Nobody but the page itself learns where the press came from.

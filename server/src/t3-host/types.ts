@@ -219,7 +219,9 @@ function pageOf(raw: string): string | null {
  */
 export const signInItem = z.discriminatedUnion('type', [
   z.object({ ...askedFor, type: z.literal('secret_request'), secretStatus: z.string(), label: z.string(), placeholder: maybeText, fields: z.unknown() }),
-  z.object({ ...askedFor, type: z.literal('link_request'), linkStatus: z.string(), label: maybeText, hint: maybeText }),
+  z.object({ ...askedFor, type: z.literal('link_request'), linkStatus: z.string(), label: maybeText, hint: maybeText,
+    /** How much the agent wants to be allowed there. T3 has it chosen already in the window that asks for the link. */
+    requestedAccess: maybeText }),
 ]).transform((item): SignIn => {
   const url = item.url ? pageOf(item.url.trim()) : null;
   const reason = hide(readableText(item.reason).trim());
@@ -228,7 +230,8 @@ export const signInItem = z.discriminatedUnion('type', [
   const label = withoutCodes(hide(cutText(((isSecret ? item.label : item.label ?? item.hint) ?? '').trim(), 300)), code, url);
   const one = isSecret ? [{ name: null, label, placeholder: item.placeholder?.trim() || null, isHidden: true, isOptional: false }] : [];
   const fields = isSecret && item.fields != null ? z.array(signInField).min(1).max(50).safeParse(item.fields).data : one;
-  const isWhole = (!item.url || url !== null) && fields !== undefined && !reason.includes('[masked:');
+  const isHidden = [reason, label, ...(fields ?? []).flatMap((field) => [field.label, field.placeholder])].some((text) => text?.includes('[masked:'));
+  const isWhole = (!item.url || url !== null) && fields !== undefined && !isHidden && (item.type === 'secret_request' || !item.requestedAccess);
   return {
     id: item.id, kind: isSecret ? 'secret' : 'machine', label, state: isSecret ? item.secretStatus : item.linkStatus, runId: item.runId ?? null,
     askedAt: item.startedAt ?? item.updatedAt ?? '', endedAt: item.completedAt ?? null, words: { reason, url, code, fields: fields ?? [], isWhole },

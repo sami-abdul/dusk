@@ -1,6 +1,7 @@
 import { signInOf } from '@dusk/shared/t3-sign-ins';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import webpush from 'web-push';
+import { codeIn, withoutCodes } from '../t3-host/sign-ins.js';
 import { anotherMachine, at, cleanUp, database, dusk, later, listed, ownHistory, pair, said, type Machine } from './fixtures/linked-machine.js';
 
 afterEach(cleanUp);
@@ -88,6 +89,7 @@ describe('A sign-in that T3 asks for, over the link', () => {
       [{ url: 'javascript:alert(1)' }, { url: null, isWhole: false }],
       [{ url: 'https://signin.example.com:pass@elsewhere.example/' }, { url: null, isWhole: false }],
       [{ fields: [{ name: 'user', kind: 'something new' }] }, { fields: [], isWhole: false }],
+      [{ fields: [{ name: 'user', label: 'User of [masked:token]' }] }, { isWhole: false }],
       [{ url: undefined }, { url: null, isWhole: true }],
     ] as const) {
       const row = wants(t3, { ...SIGN_IN, ...entry, id: `turn-item:asked:${Math.random()}` });
@@ -194,6 +196,10 @@ describe('A sign-in that T3 asks for, over the link', () => {
     expect(found).toMatchObject({ kind: 'auth_grant', title: 'Build: Connect a machine: build server' });
     expect(signInOf(found)).toEqual({ id, kind: 'machine', label: 'build server', words: {
       reason: 'The tests need the *build server*.', url: 'https://builds.example.com/', code: null, fields: [], isWhole: true } });
+    t3.live('build', 'turn-item.updated', { ...t3.wants(t3.rows.get('build')! as never, { type: 'link_request', reason: 'Tests.', hint: 'build server',
+      requestedAccess: 'full-access' }) });
+    // The access that the agent asks for shows in T3 alone.
+    await vi.waitFor(async () => expect(signInOf(await card(d))?.words).toMatchObject({ reason: 'Tests.', isWhole: false }), { timeout: 5000 });
     t3.wantsNoMore('build', 'failed');
     expect(await closed(d)).toMatchObject({ note: 'not_connected_in_t3' });
   });
@@ -207,6 +213,29 @@ describe('A sign-in that T3 asks for, over the link', () => {
     expect(sent.status).toBe(409);
     expect([t3.state.answers, t3.state.responds]).toEqual([[], []]);
     expect((await card(d)).status).toBe('open');
+  });
+});
+
+describe('The code of a sign-in', () => {
+  it.each([
+    ['Enter the code: ABCD-1234-EFGH', 'ABCD-1234-EFGH'],
+    ['For PROJ-1234, open the page. The code is 482913.', '482913'],
+    ['Then enter the code:\n\nQCFK-NWBX', 'QCFK-NWBX'],
+    ['Enter ABCD-1234-EFGH there', 'ABCD-1234-EFGH'],
+    ['Enter ABCD-1234-EFGHI there', null],
+    ['Open the page of PROJ-1234', null],
+    ['Open the page: QC4K-N7BX', 'QC4K-N7BX'],
+    ['Use a READ-ONLY key', null],
+  ])('is whole, or is none: %s', (text, code) => {
+    expect(codeIn(text)).toBe(code);
+  });
+
+  it('is not in a label, also when the words name another one', () => {
+    expect(withoutCodes('Northwind, code 482913', 'ABCD-1234')).toBe('Northwind, code [code redacted]');
+    expect(withoutCodes('Northwind ABCD-1234-EFGH')).toBe('Northwind [code redacted]');
+    expect(withoutCodes('Northwind, enter abcd-1234-efgh')).toBe('Northwind,[code redacted]');
+    expect(withoutCodes('Northwind ABCD-1234-EFG')).toBe('Northwind [code redacted]');
+    expect(withoutCodes('A READ-ONLY key')).toBe('A READ-ONLY key');
   });
 });
 
@@ -231,6 +260,11 @@ describe('A sign-in on this computer', () => {
     expect(signInOf(found)).toMatchObject({ id: wanted.id, kind: 'secret', label: 'Northwind packages',
       words: { reason: REASON, url: PAGE, code: CODE, isWhole: true, fields: [{ name: 'user' }, { name: 'password' }, { name: 'team' }] } });
     for (const text of PRIVATE) expect(stored(d)).not.toContain(text);
+  });
+
+  it('is read whatever T3 calls it', async () => {
+    const { d } = await here({ ...SIGN_IN, id: 'item one #1' });
+    expect(signInOf(await card(d))).toMatchObject({ id: 'item one #1', words: { url: PAGE } });
   });
 
   it.each([['saved', 'saved_in_t3'], ['declined', 'declined_in_t3'], ['cancelled', 't3_request_withdrawn']] as const)(

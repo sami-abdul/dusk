@@ -239,6 +239,7 @@ function InlineFile({ path, label }: { path: string; label?: string }) {
 /** An image that could not be lifted to a card (inside a heading or a table cell, or after many others): a link to it. */
 function InlineImage({ src, alt }: ComponentProps<'img'> & ExtraProps) {
   const machine = useContext(FilesOn);
+  const saysWhere = useContext(LinksSayWhere);
   const image = resolveImage({ source: String(src ?? ''), alt: alt ?? undefined });
   if (machine !== null && image.source.startsWith('/')) {
     return <InlineFile path={image.source} label={image.alt === image.name ? undefined : image.alt} />;
@@ -247,6 +248,7 @@ function InlineImage({ src, alt }: ComponentProps<'img'> & ExtraProps) {
   return (
     <a href={image.src} target="_blank" rel="noopener noreferrer" data-inline-image>
       {image.alt || image.name}
+      {saysWhere && image.host && ` (${image.host})`}
     </a>
   );
 }
@@ -259,10 +261,11 @@ function InlineLocalFile({ node }: ExtraProps) {
 /** Set around words that ask a person to sign in: each link in them says whose page it opens, whatever its own words are. */
 export const LinksSayWhere = createContext(false);
 
-/** The host that a link leads to, and whether its words are only its address. */
+/** The host that a link leads to, or the mail address, and whether its words are only its address. */
 function whereTo(href: string, words: string): { host: string; isAddress: boolean } {
   try {
-    const { host, href: whole } = new URL(href);
+    const { host, pathname, href: whole } = new URL(href);
+    if (!host) return { host: pathname, isAddress: words.replace(/^mailto:/i, '') === pathname };
     const spelled = /^www\./i.test(words) ? `http://${words}` : words;
     return { host, isAddress: URL.canParse(spelled) && new URL(spelled).href === whole };
   } catch {
