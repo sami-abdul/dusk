@@ -108,6 +108,14 @@ async function main() {
     await js(`(Array.from(document.querySelectorAll('[data-comms-row]')).find((row) => row.innerText.includes(${q(name)}))?.click(), true)`);
     await cdp.waitFor(`document.querySelector('[data-conversation-header] h2')?.innerText === ${q(name)}`, `${name} open in Comms`);
   };
+  /** Puts the only chat that is answered in Comms itself, one of WhatsApp on this Mac, into the list or takes it out. */
+  const showMacChat = async (state) => {
+    const chat = synthetic.store.listComms().find((item) => item.contact === 'Contact A');
+    const messages = Array.from({ length: 40 }, (_, i) => ({ ...chat.messages.at(-1), id: `mac-${i}`, text: `Line ${i + 1}` }));
+    synthetic.store.upsertCommsItem({ ...chat, id: 'comm_e2e_mac', contact: 'Contact Mac', conversationKey: 'whatsapp-mac:900000000001@s.whatsapp.net', messages, state });
+    await browser.navigate(`${synthetic.baseUrl}/?view=comms`);
+    await until(`document.querySelectorAll('[data-comms-row]').length === ${state === 'archived' ? 3 : 4}`, `the list with the chat of this Mac ${state}`);
+  };
   /** Shows other people in Comms. A tab carries its count in the label, and switches on pointer down. */
   const showPeople = async (tab) => {
     await cdp.pointerClick(`[data-comms-title] [data-tab="${tab}"]`, `Comms tab ${tab}`);
@@ -360,14 +368,7 @@ async function main() {
       await until(`Boolean(document.querySelector('[data-about-column]'))`, 'on a wide window the panel is a column again');
 
       // A WhatsApp chat of this Mac: the reply is written here, and WhatsApp sends it.
-      const showChat = async (state) => {
-        const chat = synthetic.store.listComms().find((item) => item.contact === 'Contact A');
-        const messages = Array.from({ length: 40 }, (_, i) => ({ ...chat.messages.at(-1), id: `mac-${i}`, text: `Line ${i + 1}` }));
-        synthetic.store.upsertCommsItem({ ...chat, id: 'comm_e2e_mac', contact: 'Contact Mac', conversationKey: 'whatsapp-mac:900000000001@s.whatsapp.net', messages, state });
-        await browser.navigate(`${synthetic.baseUrl}/?view=comms`);
-        await until(`document.querySelectorAll('[data-comms-row]').length === ${state === 'archived' ? 3 : 4}`, `the list with the chat of this Mac ${state}`);
-      };
-      await showChat('needs_reply');
+      await showMacChat('needs_reply');
       await openPerson('Contact Mac');
       await until(`Boolean(document.querySelector('[data-comms-dock] [data-whatsapp-reply]'))`, 'a WhatsApp chat of this Mac offers a reply in WhatsApp');
       equal(await count('[data-comms-dock] [role="slider"]'), 0, 'nothing on the page itself sends it');
@@ -380,7 +381,7 @@ async function main() {
       await cdp.press('Backspace');
       await until(`document.querySelector('[data-comms-dock] [data-composer-field]').value === ''`, 'the reply is empty again');
       await blurActive();
-      await showChat('archived');
+      await showMacChat('archived');
 
       // Drafts: only the draft that has no card in Needs you. The other one is handled there.
       await showPeople('drafts');
@@ -1221,16 +1222,17 @@ async function main() {
         await waitText(`${BRAND.name} runs `, 'the version that runs');
         equal(await js(`document.querySelector('[data-away-strip]')`), null, 'and no line any more');
       };
-      const name = `document.querySelector('[data-conversation-header] h2')?.innerText`;
-      const field = `document.querySelector('[data-composer-field]')`;
-      await goTo('comms');
-      await cdp.click('[data-comms-row]', 'a person');
-      await until(`Boolean(${field})`, 'a conversation with a reply field');
-      check(await focusOn('[data-composer-field]'), 'the reply field takes the focus');
+      const field = '[data-comms-dock] [data-composer-field]';
+      await showMacChat('needs_reply');
+      await openPerson('Contact Mac');
+      await until(`Boolean(document.querySelector(${q(field)}))`, 'a conversation with a reply field');
+      check(await focusOn(field), 'the reply takes the caret');
       await cdp.type('On Friday');
-      const person = await js(name);
       await update();
-      await reload(`${name} === ${q(person)} && ${field}?.value === 'On Friday'`, 'the new page shows the same conversation, with what was typed');
+      await reload(
+        `document.querySelector('[data-conversation-header] h2')?.innerText === 'Contact Mac' && document.querySelector(${q(field)})?.value === 'On Friday'`,
+        'the new page shows the same conversation, with what was typed'
+      );
       equal(await js('location.search'), '', 'the way back leaves nothing in the address');
 
       await goTo('settings');

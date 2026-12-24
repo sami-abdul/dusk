@@ -28,4 +28,5 @@ An update from a version older than this one still shows the old words once: the
 - `web/src/lib/away.ts`, `web/src/lib/away-words.ts`, `web/src/lib/dusk-about.ts`, `web/src/lib/live-events.ts`, `web/src/lib/reach.ts`, `web/src/lib/newest-page.ts` (new), `web/src/lib/location-links.ts`.
 - `web/src/App.tsx`, `web/src/components/away/AwayStrip.tsx`, `web/src/components/away/away.css`, `web/src/components/AutomationSettingsView.tsx`, `web/src/hooks/useVoiceRecorder.ts`.
 - `web/shell/away.html`, `web/vite/brand-shell.ts`.
-- `scripts/lib/update.mjs`, `DESIGN.md`, `docs/running.md`, and the tests of these parts.
+- `scripts/lib/update.mjs`, `README.md`, `DESIGN.md`, `docs/running.md`.
+- The tests of these parts, with `server/src/__tests__/fixtures/small-product.ts`, and the two checks with the real program, `scripts/e2e-smoke.mjs` and `scripts/ci/try-commands.mjs`.

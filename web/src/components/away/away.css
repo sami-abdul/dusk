@@ -45,7 +45,11 @@
   user-select: all;
 }
 
-/* The page and every layer that fills it start under the line. */
+/* The page and every layer that fills it start under the line, which keeps clear of the notch for all of them. */
+[data-away] {
+  --edge-top: 0px;
+}
+
 [data-away] [data-shell] {
   height: calc(100dvh - var(--away-height));
   margin-top: var(--away-height);
@@ -61,5 +65,6 @@
 }
 
 [data-away] [data-slot='toast-region'] {
-  margin-top: var(--away-height);
+  /* The notices keep clear of the notch by themselves, and the line has that in its height already. */
+  margin-top: calc(var(--away-height) - env(safe-area-inset-top, 0px));
 }
