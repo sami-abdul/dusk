@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { MessageCircleQuestion } from 'lucide-react';
+import { plainWords } from '@dusk/shared/markdown';
 import { useOutboxBadges, type CardOutboxBadge } from '@/components/composer/useOutbox';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { CardDetail, type CardDetailProps } from '@/components/inbox/CardDetail';
@@ -63,7 +64,7 @@ function AskLine({ card, open, index, register, name, outbox, nowMs, onOpen }: {
       type="button"
       data-work-ask={card.id}
       aria-current={open ? 'true' : undefined}
-      title={words}
+      title={plainWords(words)}
       onClick={() => onOpen(card.id)}
       className={cn(
         'relative z-10 grid w-full cursor-pointer grid-cols-[18px_minmax(0,1fr)_auto] items-start gap-x-1.5 rounded-lg py-1.5 pr-2 pl-1.5 text-left outline-none',
