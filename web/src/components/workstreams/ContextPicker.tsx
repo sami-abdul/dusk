@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { ToneBadge } from '@/components/ToneBadge';
-import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
+import { MenuContent } from '@/components/Menu';
+import { DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
 import type { ContextVisibilityEntry } from '@/lib/types';
 import type { TrackerWorkstream } from '@/lib/workstreams-api';
@@ -40,14 +41,14 @@ export function ContextPicker({ row, contexts, onAssign }: {
               data-context-picker
               aria-label={'Workspace: ' + label}
               aria-busy={pending !== undefined || undefined}
-              className="relative inline-flex h-5 min-w-0 cursor-pointer items-center gap-1 rounded-lg border border-hairline-strong bg-surface pr-1.5 pl-2 text-[11px] leading-[14px] font-medium text-ink-secondary transition-colors duration-100 after:absolute after:-inset-x-1 after:-inset-y-2.5 hover:border-brand hover:text-ink data-[state=open]:border-brand data-[state=open]:text-ink"
+              className="relative inline-flex h-5 min-w-0 cursor-pointer items-center gap-1 rounded-lg border border-hairline-strong bg-surface pr-1.5 pl-2 text-[11px] leading-[14px] font-medium text-ink-secondary transition-colors duration-100 after:absolute after:-inset-x-1 after:-inset-y-2.5 pointer-coarse:after:-inset-y-[13px] hover:border-brand hover:text-ink data-[state=open]:border-brand data-[state=open]:text-ink"
             >
               <span className="truncate">{label}</span>
               <ChevronDown className="size-3 shrink-0 opacity-70" aria-hidden />
             </button>
           }
         />
-        <DropdownContent className="w-60" collisionPadding={12} checkedIndex={index < 0 ? undefined : index}>
+        <MenuContent className="w-60" collisionPadding={12} checkedIndex={index < 0 ? undefined : index}>
           <DropdownLabel>Workspace</DropdownLabel>
           {contexts.map((context, i) => (
             <MenuItem
@@ -58,7 +59,7 @@ export function ContextPicker({ row, contexts, onAssign }: {
               onSelect={() => void pick(context.contextId)}
             />
           ))}
-        </DropdownContent>
+        </MenuContent>
       </DropdownMenu>
     </span>
   );

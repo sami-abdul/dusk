@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ChevronDown, Eye } from 'lucide-react';
-import { DropdownContent, DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
+import { MenuContent } from '@/components/Menu';
+import { DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
 import { dropLeftText, leftFromDrafts, leftReply } from '@/lib/comms-begun-replies';
 import { isDraftHeld, openedAt, rememberDraft } from '@/lib/comms-held-drafts';
 import { readReplyLock, subscribeReplyLocks } from '@/lib/comms-reply-lock';
@@ -190,12 +191,12 @@ export function Composer({
           </Button>
         }
       />
-      <DropdownContent align="end" className="w-[400px] max-w-[calc(100vw-24px)]" collisionPadding={12} checkedIndex={choices.indexOf(choice)}>
+      <MenuContent align="end" className="w-[400px] max-w-[calc(100vw-24px)]" collisionPadding={12} checkedIndex={choices.indexOf(choice)}>
         <DropdownLabel>Ways to answer</DropdownLabel>
         {choices.map((entry, i) => (
           <MenuItem key={choiceKey(entry)} index={i} label={labelOf(entry)} checked={entry === choice} onSelect={() => setHeld({ chosen: choiceKey(entry), picked: true, after: null })} />
         ))}
-      </DropdownContent>
+      </MenuContent>
     </Menu>
   ) : null;
 

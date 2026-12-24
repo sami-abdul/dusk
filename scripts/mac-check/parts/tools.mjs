@@ -12,6 +12,7 @@ import { said, takeAway } from '../lib/commands.mjs';
 import { fromLaunchd } from '../lib/launchd.mjs';
 import { installApp, openApp } from '../lib/mac-apps.mjs';
 import { BREW, BREW_PROFILE, installNodeFromItsSite } from '../lib/node.mjs';
+import { installWith } from '../lib/outside.mjs';
 import { check, Skip } from '../lib/report.mjs';
 import { tryToLook } from '../lib/screen.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
@@ -72,16 +73,18 @@ export default async function run(report, { repo, out, home, temp }) {
   await report.point('Tools added with Claude Code and with Codex', async () => {
     const window = await openWindow('agents');
     const lines = [];
+    const show = (command, { output }) => lines.push(`$ ${command}\n${output.split('\n').slice(-2).join('\n')}`);
+    for (const command of ['curl -fsSL https://claude.ai/install.sh | bash', 'npm install -g --prefix ~/.local @openai/codex']) {
+      show(command, await installWith(window, command, { timeoutMs: 300_000 }));
+    }
     for (const command of [
-      'curl -fsSL https://claude.ai/install.sh | bash',
-      `npm install -g --prefix ~/.local @openai/codex`,
       '~/.local/bin/claude mcp add --scope user --transport http linear https://mcp.linear.app/mcp',
       '~/.local/bin/claude mcp add --scope user github -- npx -y @modelcontextprotocol/server-github',
       '~/.local/bin/codex mcp add plane -- npx -y @makeplane/plane-mcp-server',
     ]) {
       const done = await window.run(command, { timeoutMs: 300_000 });
       check(done.status === 0, `$ ${command}\n${said(done)}`);
-      lines.push(`$ ${command}\n${done.output.split('\n').slice(-2).join('\n')}`);
+      show(command, done);
     }
     await window.close();
     return tidy(lines.join('\n'));
