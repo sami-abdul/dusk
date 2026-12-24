@@ -4017,6 +4017,9 @@ export async function createApp(opts?: {
       return reply.code(403).send({ error: 'Thread is excluded by policy' });
     }
     const body = z.object({ lane: z.enum(['min', 'max']) }).parse(req.body);
+    if (!hostAdapters.lanes.isAvailable()) {
+      return reply.code(409).send({ error: 'The agents on this computer know no lanes. Nothing was sent to T3.' });
+    }
     try {
       store.assertWritable();
     } catch (err) {

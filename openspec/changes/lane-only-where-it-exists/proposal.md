@@ -5,7 +5,7 @@ The reply field of every card has a "Lane" button with "min lane" and "max lane"
 ## What Changes
 
 - The "Lane" button shows only on a computer that has the kit. Everywhere else the reply field ends with the plan and the model.
-- Without the kit no answer to an agent carries a lane, also when a page that was open before the update, or a choice kept from then, still sends one.
+- Without the kit no message to an agent carries a lane, also when a page that was open before the update still sends one, or a person chose one before the kit went.
 - Dusk finds the kit the way it finds every tool that only some computers have: through an adapter that looks for one folder. A kit that is installed later shows the button without a restart.
 - `GET /api/health` lists `lanes` with the other optional tools, and `docs/settings.md` names it in their table.
 - The picture in the README shows the reply field as a newcomer sees it.
@@ -24,5 +24,5 @@ On a computer with the kit nothing changes.
 - `server/src/adapters/lanes.ts` (new), `types.ts`, `registry.ts`: the adapter.
 - `packages/shared/src/types.ts`, `schemas.ts`: the name `lanes` among the optional tools, and `lanes` in the state of the page.
 - `server/src/sync.ts`, `server/src/index.ts`: the state says whether there are lanes, and an answer goes without one where there are none.
-- `web/src/components/composer/PromptComposer.tsx`: one condition.
+- `web/src/components/composer/PromptComposer.tsx`: one condition. `useCardReply.ts` and `web/src/components/inbox/CardDetail.tsx`: a lane that was chosen before stays behind.
 - `scripts/readme-picture.mjs`, `docs/inbox.webp`, `docs/settings.md`.
