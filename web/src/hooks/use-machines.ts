@@ -119,12 +119,11 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
   useEffect(() => {
     if (!open || waiting) return;
     const look = () => { if (!hidden()) reload(); };
-    const page = typeof document === 'undefined' ? null : document;
     window.addEventListener('focus', look);
-    page?.addEventListener('visibilitychange', look);
+    globalThis.document?.addEventListener?.('visibilitychange', look);
     return () => {
       window.removeEventListener('focus', look);
-      page?.removeEventListener('visibilitychange', look);
+      globalThis.document?.removeEventListener?.('visibilitychange', look);
     };
   }, [open, reload, waiting]);
 

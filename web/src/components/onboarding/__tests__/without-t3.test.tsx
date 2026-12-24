@@ -1,5 +1,5 @@
 import { act } from 'react';
-import { savedStep, T3_SETUP_GUIDANCE, type SetupMap, type SetupMapMachine, type T3InstallState } from '@dusk/shared';
+import { savedStep, type SetupMap, type SetupMapMachine, type T3InstallState } from '@dusk/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MACHINES_RECHECK_MS } from '@/hooks/use-machines';
 import { ConnectorsStep } from '../ConnectorsStep';
@@ -21,7 +21,7 @@ const LAST = ONBOARDING_STEPS.length;
 /** The places of the screens that are left, among all of them. */
 const LEFT = [1, 2, TOOLS_STEP, WORK_STEP, LAST];
 /** This device before there is a T3 on it. */
-const bare = machine({ paired: false, connection: { state: 'refused', route: null, fix: 'press', reason: T3_SETUP_GUIDANCE.not_installed } });
+const bare = machine({ paired: false, connection: { state: 'absent', route: null, reason: 'No T3 Code here.' } });
 const studio = { ...linkedMachine('Studio', { state: 'connected', route: 'tailscale', fix: null }), paired: true };
 
 const http = vi.fn<typeof fetch>();

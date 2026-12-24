@@ -39,8 +39,12 @@ export function ConnectT3Step({ live, machines, plan, missing, hostName, touch, 
   onBack: () => void;
 }) {
   const [pairing, setPairing] = useState(false);
-  /** The link that opened the form, which takes the focus back as it closes. */
+  /** The link that opened the form, which takes the focus back as it closes. The one that says it in its place does, once T3 came. */
   const toggle = useRef<HTMLButtonElement>(null);
+  const closeForm = () => {
+    setPairing(false);
+    (toggle.current?.isConnected === false ? document.querySelector<HTMLElement>('[data-onb-pair-toggle]') : toggle.current)?.focus();
+  };
   const { main, without } = plan;
   const waiting = main.kind === 'wait';
   const here = machines.machines?.find((machine) => machine.source === 'this_device');
@@ -74,7 +78,7 @@ export function ConnectT3Step({ live, machines, plan, missing, hostName, touch, 
         <>
           {elsewhere && pairLink('My T3 is on another computer', <Monitor className="size-3" aria-hidden="true" />)}
           {!missing && pairLink('Add a machine with a pairing link', <Plus className="size-3" aria-hidden="true" />)}
-          {pairing && <PairMachine elsewhere={elsewhere} onPair={machines.pair} onClose={() => { setPairing(false); toggle.current?.focus(); }} />}
+          {pairing && <PairMachine elsewhere={elsewhere} onPair={machines.pair} onClose={closeForm} />}
           <p className="sr-only" role="status">{words === opened.current ? '' : words}</p>
         </>
       )}
