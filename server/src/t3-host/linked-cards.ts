@@ -12,7 +12,7 @@ import { isPlaceholder, onOneRun, sameFailure, tellsOfFailure, time, BEHIND, LEF
   REWORDED, type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
 import { closedByThread, linkedSource, type LinkedSource } from './linked-source.js';
 import { questionOf, REQUEST_ENDS } from './questions.js';
-import { SIGN_IN_ENDS } from './sign-ins.js';
+import { SIGN_IN_ENDS, withoutCodes } from './sign-ins.js';
 import { textHash, type Environment } from './types.js';
 
 /** Why the open cards of a machine closed when a person took the machine out of Connections. */
@@ -403,6 +403,8 @@ export class LinkedCards {
 
   private words(ask: StoredAsk, threadId: string, card: InboxCard | null): Omit<InboxCard, 'id' | 'updatedAt'> {
     const { content } = ask;
+    // The alert of a sign-in names its thread, whose title can hold the link or the code. The history reader takes them out too.
+    const threadTitle = content.signIn ? withoutCodes(content.threadTitle) : content.threadTitle;
     const machine = this.machine(ask.environmentId);
     const environment: LinkedSource = {
       environmentId: ask.environmentId, environmentName: machine?.name ?? ask.environmentId, environmentKind: machine?.kind ?? 'desktop',
@@ -412,7 +414,7 @@ export class LinkedCards {
     };
     // What a question or an approval says is known from the history reader. The link knows only that T3 waits on it.
     if (ask.kind === 'request' && card?.metadata.t3RuntimeRequest) {
-      return { ...card, threadTitle: content.threadTitle, workspace: classifyWorkspace(this.config, content.threadTitle),
+      return { ...card, threadTitle, workspace: classifyWorkspace(this.config, content.threadTitle),
         priority: card.basePriority, status: 'open',
         metadata: { environment, closingState: 'NEEDS YOU', ...(content.question ? { t3Question: content.question } : {}),
           ...(content.signIn || card.metadata.t3SignIn ? { t3SignIn: content.signIn ?? card.metadata.t3SignIn } : {}) } };
@@ -431,7 +433,7 @@ export class LinkedCards {
         : unread(ask, text === FAILED_RUN ? FAILED_RUN : content.summary);
     return {
       ...closingCard(said, {
-        threadId, threadTitle: content.threadTitle, threadLink: 't3-thread://v2/' + ask.environmentId + '/' + ask.nativeThreadId,
+        threadId, threadTitle, threadLink: 't3-thread://v2/' + ask.environmentId + '/' + ask.nativeThreadId,
         workspace: classifyWorkspace(this.config, content.threadTitle), text, messageId, createdAt: writtenAt,
         buriedTurns: content.buriedTurns ?? 0,
       }),

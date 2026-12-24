@@ -52,6 +52,8 @@ type Thread = {
   signIns: Map<string, SignIn>;
   /** Those of which T3 said what they ask, or was asked it, since it sent its whole list. */
   readSignIns: Set<string>;
+  /** Those with a card that T3's list does not name, until T3 has said how they stand or how they ended. */
+  unnamedSignIns: Set<string>;
   queue: Set<string>;
   evidence: ThreadEvidence;
   /** When each run T3 has listed started, by run ID. */
@@ -269,6 +271,7 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
     row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
     again: existing?.again ?? new Set(), ends: existing?.ends ?? new Map(), questions: existing?.questions ?? new Map(),
     signIns: existing?.signIns ?? new Map(), readSignIns: existing?.readSignIns ?? new Set(),
+    unnamedSignIns: existing?.unnamedSignIns ?? new Set(),
     queue: existing?.queue ?? new Set<string>(), evidence, runStarts: existing?.runStarts ?? new Map(),
     runStates: existing?.runStates ?? new Map(), said, behind, waitsBehind: existing?.waitsBehind ?? null,
     news: existing && sequence < Infinity && sameConversation(existing.row, row) ? existing.news : ++lastNews,
@@ -293,6 +296,18 @@ function hearSignIn(state: Thread, signIn: SignIn) {
     state.signIns.set(id, signIn);
     if (kind === 'secret' && runId && active.has(state.runStates.get(runId) ?? '')) state.requests.set(id, request);
   }
+}
+
+/**
+ * Whether a sign-in with a card can wait although T3 does not name it. T3's list names one request of a thread at most, so
+ * while it names another one only the entry says how this one stands. T3 is asked for it when it has not said so yet.
+ */
+function canWaitUnnamed({ requests, finished, signIns, readSignIns, unnamedSignIns }: Thread, { askId, content }: StoredAsk): boolean {
+  if (content.signIn === undefined || finished.has(askId) || !requests.size) return false;
+  if (!readSignIns.has(askId)) unnamedSignIns.add(askId);
+  const known = signIns.get(askId);
+  // One that an agent at work waits for is among the requests as soon as T3 has said what it asks.
+  return known ? known.kind === 'machine' : unnamedSignIns.has(askId);
 }
 
 /** Takes in that a question, an approval or a sign-in no longer waits, and how it ended. */
@@ -913,7 +928,6 @@ export class EnvironmentAggregator {
         ...withAsides(held.evidence, asides), doneRuleFrom, runStatus: (mark: MessageMark) => runStatus(held, mark) } };
       const window = read && notAnswers(read, asides);
       this.closeRequests(environmentId, threadId, state.ends);
-      this.readSignIns(environmentId, held);
       const stored = this.asks.standing(environmentId, threadId);
       const runs = runList(state);
       const stillFailed = state.row.status === 'failed';
@@ -1100,11 +1114,16 @@ export class EnvironmentAggregator {
       for (const ask of stored) {
         if (current.has(ask.id)) continue;
         if (ask.kind === 'request') {
-          if (state.finished.has(ask.askId) || (state.requestsKnown && !state.requests.has(ask.askId))) {
+          const isGone = state.finished.has(ask.askId) || (state.requestsKnown && !state.requests.has(ask.askId));
+          if (isGone && !canWaitUnnamed(held, ask)) {
             this.forgetTyped(ask);
             if (!this.asks.over(ask.id, NOT_PENDING)) continue;
             if (ask.content.signIn === undefined) this.onUnclear?.(environmentId, threadId, ask.askId, ask.content.question?.itemId ?? null);
-            else void this.onUnread?.(environmentId, threadId, ask.askId).catch(() => undefined);
+            else {
+              // `readSignIns` below asks how it ended, and again with the next news when T3 cannot say so yet.
+              held.readSignIns.delete(ask.askId);
+              held.unnamedSignIns.add(ask.askId);
+            }
           }
           continue;
         }
@@ -1143,6 +1162,7 @@ export class EnvironmentAggregator {
         this.asks.rename(environmentId, threadId, state.row.title);
         this.asks.snooze(environmentId, threadId, state.row.snoozedUntil ?? null);
       }
+      this.readSignIns(environmentId, held);
     }
     if (listed) {
       for (const ask of this.asks.open(environmentId)) {
@@ -1197,12 +1217,16 @@ export class EnvironmentAggregator {
     ends.clear();
   }
 
-  /** Has T3 asked about the sign-ins of a thread that it has said nothing of but their IDs. One that failed is asked about at the next news. */
-  private readSignIns(environmentId: string, { row, requests, readSignIns }: Thread) {
-    for (const { id, userOnly } of requests.values()) {
-      if (!userOnly || readSignIns.has(id)) continue;
+  /**
+   * Has T3 asked about the sign-ins of a thread that it has said nothing of but their IDs, and about those that it does not
+   * name any more. One that failed is asked about at the next news: right after a new list T3 cannot be asked yet.
+   */
+  private readSignIns(environmentId: string, { row, requests, readSignIns, unnamedSignIns }: Thread) {
+    const named = [...requests.values()].flatMap(({ id, userOnly }) => (userOnly ? [id] : []));
+    for (const id of new Set([...named, ...unnamedSignIns])) {
+      if (readSignIns.has(id)) continue;
       readSignIns.add(id);
-      void this.onUnread?.(environmentId, row.id, id).catch(() => readSignIns.delete(id));
+      void this.onUnread?.(environmentId, row.id, id).then(() => unnamedSignIns.delete(id), () => readSignIns.delete(id));
     }
   }
 

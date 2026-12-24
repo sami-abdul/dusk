@@ -172,6 +172,43 @@ describe('A sign-in that T3 asks for, over the link', () => {
     await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'build/turn-item:asked:build': 'saved_in_t3', 'build/approval-1': 'open' }), { timeout: 8000 });
   });
 
+  it('learns it also when the agent is done by the time the connection is back', async () => {
+    const t3 = await anotherMachine();
+    wants(t3);
+    const d = await dusk(t3);
+    await shown(d);
+    t3.wantsNoMore('build', 'saved', { quietly: true });
+    // T3 sends nothing by itself of a thread that is not at work, and a read of it has no entries.
+    t3.hold({ ...t3.rows.get('build')!, status: 'completed', activeRunId: null });
+    t3.drop();
+    await vi.waitFor(async () => expect((await card(d)).resolutionNote).toBe('saved_in_t3'), { timeout: 8000 });
+  }, 20_000);
+
+  it('stays open after a restart while T3 names something else that the thread waits for', async () => {
+    const [t3, dbPath] = [await anotherMachine(), database()];
+    wants(t3, { type: 'link_request', reason: 'The tests need it.', hint: 'build server' });
+    const before = await dusk(t3, dbPath);
+    await shown(before);
+    await before.close();
+    t3.state.leavesOut = true;
+    t3.hold({ ...t3.rows.get('build')!, pendingRuntimeRequest: { id: 'approval-1', kind: 'command', createdAt: at(20) } }, undefined,
+      [{ id: 'approval-1', kind: 'command', status: 'pending', createdAt: at(20) }]);
+    const d = await dusk(null, dbPath);
+    await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'build/approval-1': 'open' }), { timeout: 8000 });
+    await later();
+    expect(d.asks()).toMatchObject({ 'build/turn-item:asked:build': 'open' });
+  }, 20_000);
+
+  it('names its thread without a link or a code', async () => {
+    const t3 = await anotherMachine();
+    t3.wants(listed('build', `Sign in at ${PAGE} with ${CODE}`), SIGN_IN);
+    const d = await dusk(t3);
+    await vi.waitFor(() => expect(alerts()).toHaveLength(1), { timeout: 5000 });
+    expect(alerts()[0]).toContain('Sign in at [sign-in link] with [code redacted]');
+    for (const text of PRIVATE) expect(alerts()[0]).not.toContain(text);
+    expect(d.store.listCards('open')[0].title).toBe('Sign in at [sign-in link] with [code redacted]: Sign-in: Northwind packages');
+  });
+
   it('keeps its line while its machine is away after a restart, and has the words again with it', async () => {
     const [t3, dbPath] = [await anotherMachine(), database()];
     wants(t3);
