@@ -25,6 +25,7 @@ async function underTest(): Promise<T3UnderTest> {
     code: async (scopes) => t3.makeCode([...scopes]),
     script: async (threadId, steps) => t3.script(threadId, steps),
     answer: async (threadId, text) => t3.answer(threadId, text),
+    set: async (change) => { t3.set(change); },
     goBack: async (threadId, turns) => t3.goBack(threadId, turns),
     readRepositories: async () => { t3.readRepositories(); },
     oldWork: async () => {
