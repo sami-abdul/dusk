@@ -24,13 +24,13 @@ describe('the README the Mac check types', () => {
 
   it('has the sections and blocks the check follows', () => {
     const [install] = text.commandsOf('Install');
-    expect(install).toHaveLength(5);
+    expect(install).toHaveLength(4);
     // The check puts the pushed commit there, or the line for those who got a file.
     expect(install[2]).toMatch(/^curl .*refs\/heads\/main/);
-    expect(install.at(-1)).toBe('sh scripts/install.sh');
+    expect(install.at(-1)).toBe('sh ~/dusk/scripts/install.sh');
     expect(readme(path.join(root, 'docs', 'access.md')).commandsOf('An address of your own')).toEqual([['sh ~/dusk/scripts/address.sh https://dusk.example.com']]);
     expect(text.commandsOf('Update')).toEqual([['sh ~/dusk/scripts/update.sh'], ['sh ~/dusk/scripts/update.sh --back']]);
-    expect(text.commandsOf(`Start over, move or remove ${BRAND.name}`)).toEqual([
+    expect(text.commandsOf(`Stop, start over, move or remove ${BRAND.name}`)).toEqual([
       ['sh ~/dusk/scripts/start-over.sh'], ['sh ~/dusk/scripts/move.sh ~/dusk-moved'], ['sh ~/dusk/scripts/remove.sh'],
     ]);
     expect(more.commandsOf('More about updates')[0]).toEqual([
@@ -42,7 +42,7 @@ describe('the README the Mac check types', () => {
     const says = (page: typeof text, title: string) => page.all.find((section: { title: string }) => section.title === title).text;
     // Safari leaves dusk.tar of dusk.tar.gz, and dusk-2.tar while that one is there. With two of them tar stops.
     expect(text.unpackFile()).toBe('tar -xf ~/Downloads/dusk*.tar* -C ~/dusk');
-    expect(says(more, 'More about updates')).toMatch(/`sh scripts\/update\.sh ~[^`]+`/);
+    expect(says(more, 'More about updates')).toMatch(/`sh ~\/dusk\/scripts\/update\.sh ~[^`]+`/);
     expect(says(more, 'More about updates')).toMatch(/`git pull[^`]+`/);
   });
 
@@ -168,6 +168,21 @@ describe('the parts of the Mac check', () => {
     report.finish();
     expect(Report.goOn(folder).finished).toBe(true);
     fs.rmSync(folder, { recursive: true });
+  });
+
+  it('go on when a program they ask goes away at that moment', () => {
+    // Node.js 24 before 24.23 ends with an error then, because on a Mac this throws in the middle of `fetch`.
+    // Later ones take it from there themselves, so the script also calls it by hand.
+    const script = `
+      net.Socket.prototype.setTypeOfService = () => { throw new Error('setTypeOfService EINVAL'); };
+      await import(${JSON.stringify(new URL('../../../scripts/mac-check/lib/steady-fetch.mjs', import.meta.url).href)});
+      const server = http.createServer((_, response) => response.end('It goes on.')).listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      new net.Socket().setTypeOfService(0);
+      process.stdout.write(await (await fetch('http://127.0.0.1:' + server.address().port)).text());
+      server.close();`;
+    const imports = "import { once } from 'node:events'; import http from 'node:http'; import net from 'node:net';";
+    expect(execFileSync(process.execPath, ['--input-type=module', '-e', imports + script], { encoding: 'utf8' })).toBe('It goes on.');
   });
 
   it('leave two of the five Macs free when a change on main starts them', () => {

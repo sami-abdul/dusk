@@ -19,11 +19,14 @@ A plan the person already has can sort that work and give it names a person woul
 
 ### Modified Capabilities
 - `onboarding`: the order of the screens, how a setup from the old order continues, and the Workstreams step in place of the screen of threads.
+- `background-tidying`: an agreement to a plan says whether that plan may also sort the person's work.
 
 ## Impact
 
 - `packages/shared/src/contracts/onboarding.ts`: the order, the saved numbers and the sentence on what is sent
 - `server/src/onboarding`: the saved numbers
+- `server/src/services/automation.ts`, `sorting-plan.ts`: the agreement kept with the picked plan, and which plan may sort
+- `web/src/components/settings/TidyingPlanSection.tsx`: the same sentence, and one press for the plan in use
 - `web/src/components/onboarding`: the flow, the Workstreams step in place of `ImportPreviewStep.tsx`
 - `scripts/check-plan-enter.mjs`, `scripts/capture-screens.mjs`, `README.md`
 - Finding and naming the work on the server is the change `find-workstreams`.

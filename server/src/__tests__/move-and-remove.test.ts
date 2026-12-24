@@ -2,7 +2,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it as test, type TestContext } from 'vitest';
-import { SmallProduct, until } from './fixtures/small-product.js';
+import { line, SmallProduct, until } from './fixtures/small-product.js';
 
 /** These start real programs and wait for them, so they run side by side and each gets a minute. */
 const it = (name: string, run: (context: TestContext) => Promise<void>) => test.concurrent(name, { timeout: 60_000 }, run);
@@ -32,7 +32,7 @@ describe('Starting over', () => {
     const settings = read(product.home, SETTINGS);
 
     const asked = await product.run(folder, 'start-over');
-    expect(asked).toMatchObject({ code: 2, out: expect.stringContaining('Nothing was changed. Run it again with --yes to go on.') });
+    expect(asked).toMatchObject({ code: 2, out: expect.stringContaining(`Nothing was changed. To go on without this question, run:\n  ${line(folder, 'start-over.sh --yes')}\n`) });
     // A word that is no option could be the name of a copy, and must not empty the inbox.
     expect((await product.run(folder, 'start-over', 'my-copy', '--yes')).code).toBe(2);
     expect((await product.run(folder, 'start-over', '--with', '', '--yes')).code).toBe(2);
@@ -43,7 +43,7 @@ describe('Starting over', () => {
     expect(product.used(folder)).toEqual([1]);
     expect(await product.answers()).toBe(true);
     const [old] = copies(folder) as [string];
-    expect(emptied).toContain(`To take it back, run: sh scripts/start-over.sh --with ${old}`);
+    expect(emptied).toContain(`To take it back, run: ${line(folder, `start-over.sh --with ${old}`)}\n`);
 
     expect(await product.run(folder, 'start-over', '--with', 'my-copy', '--yes')).toEqual({
       code: 1, out: `There is no inbox in my-copy. Nothing was changed.\nThese copies are in backups/:\n  ${old}\n`,
@@ -62,7 +62,7 @@ describe('Starting over', () => {
     await product.works(folder, 'update', '--back', '--yes');
     const left = copies(folder).find((name) => name.endsWith('-before-going-back'))!;
     const refused = await product.run(folder, 'start-over', '--with', left, '--yes');
-    expect(refused).toMatchObject({ code: 1, out: expect.stringMatching(/is newer than the version here.*Bring this one up to date first: sh scripts\/update\.sh/) });
+    expect(refused).toMatchObject({ code: 1, out: expect.stringMatching(/is newer than the version here.*Bring this one up to date first: sh ".*\/scripts\/update\.sh"\n$/) });
     expect(copies(folder)).toHaveLength(2);
   });
 
@@ -94,7 +94,9 @@ describe('Starting over', () => {
     expect(await product.works(folder, 'start-over', '--yes')).toContain('Small has an empty inbox now. Open');
     expect(product.used(folder)).toEqual([1]);
     const large = copies(folder)[0]!;
-    expect(await product.run(folder, 'start-over', '--with', large, '--yes')).toMatchObject({ code: 1, out: expect.stringMatching(/^The disk is almost full: .* Make room, then run this again\.\n$/) });
+    const full = await product.run(folder, 'start-over', '--with', large, '--yes');
+    expect(full).toMatchObject({ code: 1, out: expect.stringMatching(/^The disk is almost full: /) });
+    expect(full.out.endsWith(` Make room, then run this again:\n  ${line(folder, `start-over.sh --with ${large} --yes`)}\n`)).toBe(true);
     fs.rmSync(path.join(folder, 'backups', large), { recursive: true });
     const failed = await product.run(folder, 'start-over', '--with', '../broken', '--yes');
     expect(failed).toMatchObject({ code: 1, out: expect.stringMatching(/That did not work, and your inbox is as it was\.[^]*file is not a database/) });
@@ -117,7 +119,7 @@ describe('Starting over', () => {
     const failed = await product.run(folder, 'start-over', '--with', '../broken', '--yes');
     const [old] = copies(folder) as [string];
     expect(failed).toMatchObject({ code: 3, out: expect.stringContaining(`your inbox could not be put back. It is in ${path.join(folder, 'backups', old)}.`) });
-    expect(failed.out).toContain(`Take it back with: sh scripts/start-over.sh --with ${old}\n`);
+    expect(failed.out).toContain(`Take it back with: ${line(folder, `start-over.sh --with ${old}`)}\n`);
     fs.writeFileSync(systemctl, works);
     await product.works(folder, 'start-over', '--with', old, '--yes');
     expect(product.used(folder)).toEqual([1, 1]);
@@ -137,7 +139,13 @@ describe('Moving', () => {
     expect(await refused('../apps')).toContain(`is there already. Name a folder that is not, such as ${product.home}/apps/my clone. Nothing was changed.`);
     expect(await refused('server/inside')).toContain('is in the folder that moves.');
     expect(await refused('../nowhere/small')).toBe(`There is no folder ${product.home}/nowhere. Make it first, or name another one.\n`);
-    expect(await product.run(other, 'move', '../third', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('is not installed here yet') });
+    expect(await product.run(other, 'move', '../third', '--yes')).toEqual({
+      code: 1, out: `${other} is a second work folder of another git checkout. Git moves it:\n  git -C "${other}" worktree move "${other}" ~/third\n`,
+    });
+    const unpacked = product.get('archive');
+    expect(await product.run(unpacked, 'move', '../third', '--yes')).toEqual({
+      code: 1, out: `Small is not installed here yet. Move the folder and install it there:\n  mv "${unpacked}" ~/third && sh ~/third/scripts/install.sh\n`,
+    });
     // While another copy has the port, the login service could not start again, neither there nor here.
     const copy = path.join(product.home, 'copy');
     for (const part of ['server/dist', 'data']) fs.mkdirSync(path.join(copy, part), { recursive: true });
@@ -194,7 +202,7 @@ describe('Moving', () => {
     const to = path.join(product.home, 'bad/small');
     fs.mkdirSync(path.dirname(to));
     const moved = await product.run(folder, 'move', to, '--yes');
-    expect(moved).toMatchObject({ code: 3, out: expect.stringMatching(/Small is in \S+\/bad\/small\. [^]*To start it, run in that folder: sh scripts\/install\.sh/) });
+    expect(moved).toMatchObject({ code: 3, out: expect.stringMatching(/Small is in \S+\/bad\/small\. [^]*Small does not run now\. Start it with: sh ~\/bad\/small\/scripts\/install\.sh\n$/) });
     expect(product.used(to)).toEqual([1]);
     expect(files(folder)).toEqual([]);
   });
@@ -206,7 +214,8 @@ describe('Moving', () => {
     const terminal = product.open(folder, 'start');
     await terminal.says('version 1 is up');
     const failed = await product.run(folder, 'move', `../${'long'.repeat(100)}`, '--yes');
-    expect(failed).toMatchObject({ code: 3, out: expect.stringMatching(/That did not work\. Small is in .*, as before\.[^]*Small does not run now\. To start it, run in that folder: sh scripts\/start\.sh\n$/) });
+    expect(failed).toMatchObject({ code: 3, out: expect.stringMatching(/That did not work\. Small is in .*, as before\.[^]*\nSmall does not run now\. Start it with: .+\n$/) });
+    expect(failed.out).toContain(` Start it with: ${line(folder, 'start.sh')}\n`);
     expect(await terminal.ended).toBe(0);
 
     const again = product.open(folder, 'start');
@@ -235,9 +244,14 @@ describe('Removing', () => {
     const settings = read(product.home, SETTINGS);
     fs.writeFileSync(path.join(product.home, '.config/command-inbox/linear.env'), 'LINEAR_API_KEY=made-up\n');
     const older = copies(folder);
+    const store = path.join(product.dir, 'elsewhere', 'v10');
+    fs.mkdirSync(store, { recursive: true });
+    fs.writeFileSync(path.join(folder, '.versions/current/node_modules/.modules.yaml'), JSON.stringify({ storeDir: store }, null, 2));
 
-    expect(await product.run(folder, 'remove')).toMatchObject({ code: 2, out: expect.stringContaining('Nothing was changed. Run it again with --yes to go on.') });
-    expect(await product.works(folder, 'remove', '--yes')).toContain(`These files did not come with Small and are still in ${folder}:\n  dist\n  ${own.slice(1).join('\n  ')}\n`);
+    expect(await product.run(folder, 'remove')).toMatchObject({ code: 2, out: expect.stringContaining(`Nothing was changed. To go on without this question, run:\n  ${line(folder, 'remove.sh --yes')}\n`) });
+    const said = await product.works(folder, 'remove', '--yes');
+    expect(said).toContain(`These files did not come with Small and are still in ${folder}:\n  dist\n  ${own.slice(1).join('\n  ')}\n`);
+    expect(said).toContain(`\n  The packages it fetched, which your own projects share if you use pnpm: ${store}\n`);
     const copy = fs.readdirSync(product.home).find((name) => name.startsWith('small-copy-'))!;
     expect(files(product.home).filter((name) => !name.startsWith(`${copy}/`))).toEqual(own.map((name) => `my copy/${name}`));
     expect(await product.answers()).toBe(false);
@@ -322,8 +336,9 @@ describe('Removing', () => {
     const product = await begin(t, 'Linux');
     const folder = product.get('archive');
     await product.works(folder, 'install', '--yes');
-    await product.works(folder, 'keep-running', 'uninstall');
-    await product.works(folder, 'start-over', '--yes');
+    await product.works(folder, 'keep-running', 'stop');
+    expect(await product.works(folder, 'start-over', '--yes')).toContain(
+      `Start it with: ${line(folder, 'start.sh')}\nTo start it whenever you log in, run: ${line(folder, 'keep-running.sh start')}\n`);
     const [old] = copies(folder) as [string];
     // Another copy, under a login service with a name of its own.
     const other = product.get('git');
@@ -333,8 +348,9 @@ describe('Removing', () => {
 
     const removed = await product.works(folder, 'remove', '--yes');
     expect(removed).toContain(`Your settings stay, because Small in ${other} uses them.`);
-    const kept = /sh scripts\/start-over\.sh --with "(.*)"/.exec(removed)![1]!;
-    expect(kept.endsWith(`/backups/${old}`)).toBe(true);
+    const [, back, kept] = /in the same folder and run: (sh .* --with (.*))\n/.exec(removed)!.map((words) => words.replace('~', product.home));
+    expect(back).toBe(`${line(folder, 'start-over.sh --with')} ${kept}`);
+    expect(kept!.endsWith(`/backups/${old}`)).toBe(true);
     expect(fs.existsSync(folder)).toBe(false);
     expect(fs.existsSync(path.join(product.home, SETTINGS))).toBe(true);
     expect(await product.answers()).toBe(true);
@@ -342,7 +358,7 @@ describe('Removing', () => {
     expect(await product.works(other, 'start-over', '--with', kept, '--yes')).not.toContain('Those of the copy');
 
     await product.works(other, 'keep-running', 'install');
-    expect(await product.run(other, 'move', '../elsewhere', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('Remove one first: sh scripts/keep-running.sh uninstall --name ') });
+    expect(await product.run(other, 'move', '../elsewhere', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining(`Remove one first: ${line(other, 'keep-running.sh uninstall --name ')}`) });
   });
 
   it('ends it in a terminal, and leaves a login service alone that someone made by hand', async (t) => {
@@ -352,10 +368,11 @@ describe('Removing', () => {
     const byHand = path.join(product.home, '.config/systemd/user/my-own.service');
     fs.mkdirSync(path.dirname(byHand), { recursive: true });
     fs.writeFileSync(byHand, `[Service]\nExecStart=node "${folder}/server/dist/start.js"\n`);
-    for (const command of [['remove'], ['move', '../elsewhere']]) {
-      expect(await product.run(folder, command[0]!, ...command.slice(1), '--yes')).toEqual({
+    // A path that starts from this folder is written whole, because a new terminal is in another one.
+    for (const [words, again] of [[['remove'], 'remove.sh --yes'], [['move', '../elsewhere'], 'move.sh ~/elsewhere --yes']] as const) {
+      expect(await product.run(folder, words[0], ...words.slice(1), '--yes')).toEqual({
         code: 1, out: 'The login service my-own starts Small from this folder, and someone made it by hand. Nothing was changed. ' +
-          `Remove that service first, then run this again. Its file is\n  ${byHand}\n`,
+          `Its file is\n  ${byHand}\nRemove that service, then run this again:\n  ${line(folder, again)}\n`,
       });
     }
     const other = product.get('git');
@@ -429,10 +446,20 @@ describe('The address for other devices', () => {
   });
 
   it('is kept for the next start when nothing runs', async (t) => {
-    const product = await begin(t);
+    const product = await begin(t, 'Linux');
     const folder = product.get('git');
-    await product.works(folder, 'install', '--yes');
-    expect(await product.works(folder, 'address', 'https://laptop.example.ts.net')).toContain('Start it with: sh scripts/start.sh');
+    await product.works(folder, 'install', '--yes', '--no-service');
+    const howToStart = async () => (await product.works(folder, 'address', 'https://laptop.example.ts.net')).split('as soon as it runs. ')[1];
+    const here = `Start it with: ${line(folder, 'start.sh')}\n`;
+    const atLogin = (words: string) => `${here}To start it whenever you log in, run: ${line(folder, words)}\n`;
+    expect(await howToStart()).toBe(atLogin('keep-running.sh start'));
     expect(read(product.home, SETTINGS)).toContain('"tailscaleUrl": "https://laptop.example.ts.net"');
+    // A second login service would want the same inbox, so it names the one that is there.
+    await product.works(folder, 'keep-running', 'start', '--name', 'mine');
+    execFileSync(path.join(product.dir, 'bin/systemctl'), ['--user', 'stop', 'mine.service'], { env: product.env });
+    expect(await howToStart()).toBe(atLogin('keep-running.sh start --name mine'));
+    const unit = path.join(product.home, '.config/systemd/user/mine.service');
+    fs.writeFileSync(unit, read(unit).replace('Written by scripts/keep-running.sh', 'Made by hand'));
+    expect(await howToStart()).toBe(here);
   });
 });

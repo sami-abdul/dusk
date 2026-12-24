@@ -15,7 +15,7 @@ const onReload = vi.fn();
 const listOf = (patch: Partial<TidyingPlans> = {}): TidyingPlans => ({ candidates: [codex, claude], inUse: null, profile: 'env-A', notes: [], ...patch });
 const settingsWith = (patch: Partial<AutomationSettingsState> = {}): AutomationSettingsState => ({
   enabled: true, provider: '', model: '', effort: null, intervalMinutes: 15, tasks: [], recentRuns: [], updatedAt: null,
-  providerNote: null, suggestedPlan: null, profile: 'env-A', ...patch,
+  providerNote: null, suggestedPlan: null, profile: 'env-A', sorting: true, ...patch,
 });
 const onCodex = { provider: 'codex-main', model: 'model-mini', effort: 'low' };
 
@@ -86,13 +86,29 @@ describe('the tidying plan in Settings', () => {
     expect(onSave).not.toHaveBeenCalled();
     expect(byAttr(screen.view(), 'data-save-plan')).toMatchObject({ disabled: false, children: 'Tidy with Claude' });
     await click(byAttr(screen.view(), 'data-save-plan'));
-    expect(onSave).toHaveBeenCalledExactlyOnceWith({ provider: 'claude-side', model: 'small-model', effort: null, profile: 'env-A' });
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({ provider: 'claude-side', model: 'small-model', effort: null, profile: 'env-A', sorting: true });
     // Saved: it is the one in use, and there is nothing left to press.
     await set({ provider: 'claude-side', model: 'small-model', effort: null });
     expect(hasAttr(screen.view(), 'data-save-plan')).toBe(false);
     // A change made in another window shows as such, not as a pick to press here.
     await set(onCodex);
     expect(cards(screen).pick?.providerInstanceId).toBe('codex-main');
+    expect(hasAttr(screen.view(), 'data-save-plan')).toBe(false);
+  });
+
+  it('lets the plan in use sort the work too with one press, where that was never agreed to', async () => {
+    const { screen, set } = await open(listOf(), { ...onCodex, sorting: false });
+    // The plan is in use, so its card stays the picked one, with the sentence beside the button.
+    expect(screen.markup()).toContain('In use now');
+    expect(cards(screen).pick?.providerInstanceId).toBe('codex-main');
+    expect(byAttr(screen.view(), 'data-save-plan')).toMatchObject({ disabled: false, children: 'Let Codex sort your work too' });
+    // Another plan is a pick like any other, and takes both at once.
+    await pickCard(screen, 'claude-side');
+    expect(byAttr(screen.view(), 'data-save-plan')).toMatchObject({ children: 'Tidy with Claude' });
+    await pickCard(screen, 'codex-main');
+    await click(byAttr(screen.view(), 'data-save-plan'));
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({ ...onCodex, profile: 'env-A', sorting: true });
+    await set({ sorting: true });
     expect(hasAttr(screen.view(), 'data-save-plan')).toBe(false);
   });
 
@@ -108,7 +124,7 @@ describe('the tidying plan in Settings', () => {
     const { screen } = await open(listOf(), onCodex);
     await act(async () => cards(screen).onPick({ providerInstanceId: 'codex-main', model: 'model-large', effort: 'medium' }));
     await click(byAttr(screen.view(), 'data-save-plan'));
-    expect(onSave).toHaveBeenCalledExactlyOnceWith({ provider: 'codex-main', model: 'model-large', effort: 'medium', profile: 'env-A' });
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({ provider: 'codex-main', model: 'model-large', effort: 'medium', profile: 'env-A', sorting: true });
   });
 
   it('shows a plan saved without a thinking level as it runs, and does not offer to change it', async () => {

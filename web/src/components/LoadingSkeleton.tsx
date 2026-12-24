@@ -903,7 +903,7 @@ export function ViewSkeleton({
             'fixed inset-0 z-50 flex justify-end bg-black/20 backdrop-blur-[1.5px]',
             className
           )}
-          dialogClassName="flex h-full w-full max-w-md flex-col border-l border-[var(--hairline-strong)] bg-[var(--surface)] shadow-2xl"
+          dialogClassName="flex h-full w-full max-w-md flex-col border-l border-[var(--hairline-strong)] bg-[var(--surface)] pt-[var(--edge-top,env(safe-area-inset-top))] pr-[env(safe-area-inset-right)] shadow-2xl"
         >
           {({ cancel }) => renderDrawerContent(cancel)}
         </PendingModalOverlay>
@@ -922,7 +922,7 @@ export function ViewSkeleton({
         )}
       >
         <span className="sr-only">{srText}</span>
-        <div className="flex h-full w-full max-w-md flex-col border-l border-[var(--hairline-strong)] bg-[var(--surface)] shadow-2xl">
+        <div className="flex h-full w-full max-w-md flex-col border-l border-[var(--hairline-strong)] bg-[var(--surface)] pt-[var(--edge-top,env(safe-area-inset-top))] pr-[env(safe-area-inset-right)] shadow-2xl">
           {renderDrawerContent()}
         </div>
       </div>

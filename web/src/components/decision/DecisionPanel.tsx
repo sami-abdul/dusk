@@ -7,7 +7,7 @@ import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { ChatMessage } from '@/components/ui/chat-message';
 import type { DecisionSelection } from '@/lib/api';
-import { useTouchPrimary } from '@/hooks/use-touch-primary';
+import { useFinger } from '@/hooks/useMediaQuery';
 import { KeyCaps } from '@/lib/key-cap';
 import { claimDecisionDigits, isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
@@ -87,7 +87,7 @@ export function DecisionPanel({
   const [shut, setFolded] = useState(false);
   const folded = shut && !phone;
   // Key hints are noise where there is no keyboard.
-  const touch = useTouchPrimary();
+  const touch = useFinger();
   const rowRefs = useRef(new Map<number, HTMLDivElement>());
   const inputRefs = useRef(new Map<number, HTMLTextAreaElement>());
   const focusInputFor = useRef<number | null>(null);
@@ -303,7 +303,7 @@ export function DecisionPanel({
             aria-expanded={!folded}
             aria-controls={listId}
             onClick={() => setFolded((value) => !value)}
-            className="-ml-1 flex min-h-8 min-w-0 items-center gap-2 rounded-lg px-1 outline-none transition-colors hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)]"
+            className="-ml-1 flex min-h-8 min-w-0 items-center gap-2 rounded-lg px-1 pointer-coarse:min-h-11 outline-none transition-colors hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)]"
           >
             {name}
             <ChevronDown
@@ -317,7 +317,7 @@ export function DecisionPanel({
         {takeAll ? (
           <div className="ml-auto max-w-full shrink-0">
             <GlassActionButton
-              size={phone ? 'lg' : 'sm'}
+              size={phone ? 'lg' : touch ? 'md' : 'sm'}
               disabled={disabled || sending || staleRows.length > 0}
               resetKey={draft.askMessageId ?? 'none'}
               pendingLabel="Sending"
@@ -339,7 +339,7 @@ export function DecisionPanel({
               data-safe-defaults
               className={cn(
                 'ml-auto h-auto max-w-full shrink-0 py-1 whitespace-normal',
-                phone ? 'min-h-11 px-3.5 text-[13px]' : 'min-h-7 sm:h-7 sm:py-0 sm:whitespace-nowrap'
+                phone ? 'min-h-11 px-3.5 text-[13px]' : 'min-h-7 pointer-coarse:min-h-11 sm:h-7 sm:py-0 sm:whitespace-nowrap'
               )}
               onClick={selectSafe}
             >

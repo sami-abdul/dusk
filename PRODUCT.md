@@ -1,29 +1,21 @@
-# Dusk: Product Context
+# What Dusk is for
 
-## Problem
+People who let coding agents work for hours have a new chore: noticing that one of them needs an answer. The question stands in one thread of many, under everything that came after it. The people who wait for a reply are in other apps.
 
-Running multiple long-lived AI coding-agent HQ threads across several subscriptions, issue trackers, and external communication channels produces high notification noise and buried human asks. Routine turn completions drown out genuine decisions, status polls eat hours every day, and silent connector or login failures go unnoticed until work stalls.
+Dusk puts all of it in one list, the most urgent first. You see the question with the conversation around it and answer there. The answer goes back to the thread or, once you confirm it, to the person. T3 Code stays as it is. Dusk reads it and answers through it.
 
-## Product Purpose
+It is made for one person with several agents, at a desk or on a phone.
 
-Dusk is a calm, decision-first control plane over unmodified T3 Code servers. Instead of hunting through dozens of chat threads, one operator works through a single ranked queue of unresolved asks, sees which review each workstream waits on, reviews outbound message drafts before sending, monitors connectors and subscriptions out-of-band, and dispatches replies or account switches directly back into T3 threads.
+## What it promises
 
-## Primary User & Use Scene
+- A card stays until it is dealt with. Nothing newer buries it.
+- Nothing goes to a person without your confirmation.
+- Green means that Dusk looked and all is well. What it could not read, it says.
+- Everything stays on your computer, except [what the README lists](README.md#what-leaves-your-computer).
+- It says in plain words what is wrong and what to press next.
 
-- Solo technical founder / engineering lead supervising multiple concurrent coding-agent workstreams across several model subscriptions (Claude, Codex, Antigravity) from desktop web (v1) and later mobile (v2).
-- Used in focused triage windows throughout the day (morning startup, midday sweeps, evening wrap-up) in both daylight and late-night low-light environments.
+## What it is not
 
-## Core Surfaces (v1)
+It is no place to run agents, no mail program and no tool for a team.
 
-1. **Needs You (Decision Inbox):** Ranked, deduplicated queue of unresolved human asks, auth/grant prompts, PR review gates, connector breakages, and tracker triage batches. Later agent turns update cards in place and never bury an open ask. Keyboard-first (`J`/`K`, `Enter`, `R`, `E`, `P`, `X`, hold `Space` for voice).
-2. **Workstreams (Issues and Reviews):** The operator's Plane and Linear projects, each opening to its issues with live states, assignees and the person every pull request waits on. It shows no T3 threads. Threads that wait on the operator are in Needs You.
-3. **Comms:** One row per person over all channels, with whose turn it is and since when. Beside it the conversation with that person, the agent's draft or a reply (always human-confirmed before send), and a panel with what is open on both sides, calls and linked work. Strictly isolated by workspace (`workspace` boundaries never cross-contaminate).
-4. **Health:** One sentence that is true, or the list of what needs a look, each with what it means and the button to the fix. Green only for what was read and is good. Under it every machine with how it is reached, the connected tools, the plans of T3 with what is left, and the memory of the computer. A strip over the other pages names the worst fault.
-5. **Preference Memory:** Explicit learning loop on priority (`P`) and hide (`X` with optional "why didn't this need you?" rule) that filters future noise and tunes ranking.
-6. **Workspaces:** The operator chooses which areas of work appear and can move a workstream from one to another. A hidden workspace keeps syncing and running in the background.
-
-## Non-Goals (v1)
-
-- Forking T3 Code or rebuilding coding-agent runtimes.
-- Unattended outbound messaging to external contacts.
-- Native mobile app, multi-host mini sync, Cloudflare Tunnel fallback, and multi-user Team Mode (all deferred cleanly to v2, with workspace isolation already modeled in the v1 schema).
+[What Dusk can do](docs/features.md) goes through the screens. [DESIGN.md](DESIGN.md) says how they should look.
