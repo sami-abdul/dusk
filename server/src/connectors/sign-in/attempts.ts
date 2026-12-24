@@ -265,7 +265,7 @@ export class SignInAttempts {
     }
   }
 
-  /** Ends all of them: their links open nothing, and whoever is on a company's page presses again. One that came back already runs to its end. */
+  /** Ends all of them: their links open nothing, one that came back already stores nothing, and whoever wants to go on presses again. */
   endAll(): void {
     this.attempts.clear();
   }
@@ -454,6 +454,7 @@ export class SignInAttempts {
       });
       if (connectorStore.getDisconnectCount(id) !== disconnects) throw new SignInFailed('disconnected');
       if (connectorStore.getGeneration(id) !== generation) throw new SignInFailed('replaced');
+      if (!this.attempts.has(attempt.id)) throw new SignInFailed('signed_out');
       account = this.store(id, grant, signIn, who, first);
     } catch (error) {
       // Nothing was stored, so the session must not live on at the service.

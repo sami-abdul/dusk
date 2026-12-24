@@ -194,22 +194,29 @@ describe('Dusk open from another device', () => {
     expect(dusk.companies.gitlab.count('POST /token')).toBe(0);
   });
 
-  it('leaves no link that works to a phone whose sign-in fails while it is signed out', async () => {
+  it('connects nothing for a phone that is signed out while its sign-in finishes, and leaves it no link that works', async () => {
     await start({ apiToken: TOKEN });
     const { phone, signOut } = await phoneIn();
     const { gitlab } = dusk.companies;
     const back = await phone.press((await phone.panel('gitlab')).openPath);
     let answer!: () => void;
     const answered = new Promise<void>((resolve) => { answer = resolve; });
-    gitlab.odd = { wait: () => answered, status: { token: { status: 500 } } };
+    gitlab.odd = { wait: (part) => (part === 'token' ? answered : undefined) };
     const page = phone.visit(back, 'cross-site');
     await vi.waitFor(() => expect(gitlab.count('POST /token')).toBe(1));
     await signOut();
     answer();
     const { body } = await page;
-    expect(body).toContain('GitLab is not connected');
+    expect(body).toContain('A browser was signed out of Dusk while you signed in, so nothing was connected.');
     const again = /href="([^"]+)"/.exec(body)![1].replaceAll('&amp;', '&');
     expect((await phone.visit(again, 'same-origin')).statusCode).toBe(410);
+    // GitLab hears that the session it made is not used.
+    expect(gitlab.count('POST /revoke')).toBeGreaterThan(0);
+    const { phone: other } = await phoneIn();
+    expect((await other.connector('gitlab')).status).toBe('disconnected');
+    gitlab.odd = {};
+    await other.signIn('gitlab');
+    expect((await other.connector('gitlab')).status).toBe('connected');
   });
 
   it('nor is a key stored for a phone that is signed out while the company checks it', async () => {

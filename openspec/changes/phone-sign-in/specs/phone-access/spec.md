@@ -101,7 +101,7 @@ Settings SHALL list every signed-in phone and browser with a plain name, when it
 
 #### Scenario: The rule is asked again
 
-- **WHEN** a request would make a code, answer an agent, change something in a tracker, or store a file, a key or a machine, and its phone is signed out by then
+- **WHEN** a request would make a code, answer an agent, change something in a tracker, or store a file, a key, a machine or a sign-in to a tool, and its phone is signed out by then
 - **THEN** nothing is made, sent or stored, and the same can still be done from somewhere else
 
 #### Scenario: A sign-in to a tool is under way

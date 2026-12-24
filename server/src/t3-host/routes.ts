@@ -443,6 +443,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       // Reading local history in T3's place is the operator's choice. The check waits for T3 instead.
       if (auto) throw new HostError('Start T3 on this device and try again.', 503);
       if (!(await (reading ?? checkReader()))) throw new HostError('Local history is unavailable.', 404);
+      if (!askerStillIn()) throw new HostError(SIGNED_OUT_UNSAVED, 409);
       if (!current.host.localFallback) current.patch({ localFallback: true });
       return paired(current);
     }

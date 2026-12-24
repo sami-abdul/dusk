@@ -299,7 +299,7 @@ describe('Disconnecting a connector', () => {
     expect(new ConnectorStore(connectorStore.db).getGeneration('linear')).toBe(1);
   });
 
-  it('discards a token exchange that finishes after the disconnect', async () => {
+  it.each(['the disconnect', 'a browser was signed out of Dusk'])('discards a token exchange that finishes after %s', async (after) => {
     const { connectorStore, tokenStore } = stores();
     const script = scriptedTransport(() => ({ status: 200, body: JSON.stringify({ access_token: 'unused' }) }));
     const oauth = new OAuthPkceManager({
@@ -312,12 +312,13 @@ describe('Disconnecting a connector', () => {
     const started = oauth.startAuthorization({ connectorId: 'linear', redirectUri: redirectFor('linear') });
     script.holdNext();
     const exchange = oauth.handleCallback({ connectorId: 'linear', code: 'c', state: started.state });
-    await oauth.revoke('linear');
+    if (after === 'the disconnect') await oauth.revoke('linear');
+    else oauth.endAll();
     script.release({ status: 200, body: JSON.stringify({ access_token: 'lin_LATE_TOKEN', scope: 'read' }) });
 
     await expect(exchange).rejects.toMatchObject({ statusCode: 409, code: 'AUTHORIZATION_SUPERSEDED' });
     expect(tokenStore.hasToken('linear')).toBe(false);
-    expect(connectorStore.getConnector('linear')?.status).toBe('disconnected');
+    expect(connectorStore.getConnector('linear')?.status).not.toBe('connected');
     expect(script.calls.some((c) => /revoke/.test(c.url) && c.form.token === 'lin_LATE_TOKEN')).toBe(true);
   });
 
