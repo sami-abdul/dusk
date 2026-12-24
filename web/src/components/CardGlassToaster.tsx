@@ -10,6 +10,7 @@ import {
   toast,
   type GlassToasterProps,
 } from '@/components/liquid-glass/glass-toast';
+import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { extractCardToastData } from '@/lib/cardToast';
 
 export interface CardGlassToasterProps extends Omit<GlassToasterProps, 'children'> {
@@ -29,9 +30,11 @@ export interface CardGlassToasterProps extends Omit<GlassToasterProps, 'children
  * The page stays as it is while a toast arrives. `gather` would bend a picture of it around the
  * toast, which shows an old list over the new one for a second.
  */
-export function CardGlassToaster({ onJumpToCard, openCardId, frontRef, ...props }: CardGlassToasterProps) {
+export function CardGlassToaster({ onJumpToCard, openCardId, frontRef, offset = 16, ...props }: CardGlassToasterProps) {
+  // An iPhone pushes the page up under its keyboard. Notices at the top stay on what is seen of it.
+  const pushed = useVisualViewport(props.side === 'top')?.top ?? 0;
   return (
-    <GlassToaster gather={false} {...props}>
+    <GlassToaster gather={false} offset={offset + pushed} {...props}>
       {(item, { index, leaving }) => {
         const cardLink = extractCardToastData(item.data);
         return (

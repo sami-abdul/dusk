@@ -54,6 +54,13 @@ On a phone or a tablet every way into T3 SHALL lead to T3's web address of the t
 - **WHEN** a person with a mouse presses "Open in T3" on that card
 - **THEN** T3's app for computers opens, as before
 
+### Requirement: Notices Where They Can Be Seen
+On a phone a notice SHALL stand at the top of the part of the page that is seen, also while an iPhone has pushed the page up for its keyboard.
+
+#### Scenario: A failed answer while typing the next one
+- **WHEN** a person types on an iPhone with the page pushed up, and a notice comes
+- **THEN** it stands below the head of the card, inside what is seen
+
 ### Requirement: Back Closes One Thing At A Time
 The back gesture SHALL close what lies on top and leave what is under it as it was: a picture, a menu, a window, what lies over a card or a conversation, the card or the conversation itself, and then the view. It SHALL leave Dusk only from the inbox. In setup it SHALL go to the screen before, and from the first one to Settings when setup was opened there.
 

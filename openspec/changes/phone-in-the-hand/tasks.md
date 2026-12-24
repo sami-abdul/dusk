@@ -7,6 +7,7 @@
 - [x] 1.5 The tab has the name of its screen, and no "Open card" for the card on the screen
 - [x] 1.6 No pull to load again
 - [x] 1.7 A way into T3 that a phone takes
+- [x] 1.8 Notices on the part of the page that the keyboard leaves
 
 ## 2. Going back
 
