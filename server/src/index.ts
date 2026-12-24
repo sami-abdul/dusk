@@ -160,7 +160,7 @@ import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, WorkstreamSource,
 } from './types.js';
 import { registerAlertRoutes } from './alert-routes.js';
-import { folderOf, quote, readBuildId, readVersion } from './build-info.js';
+import { commandOf, folderOf, readBuildId, readVersion } from './build-info.js';
 import { LinkedWork } from './comms/linked-work.js';
 import { registerCommsPeopleRoutes } from './comms/routes.js';
 import { CommsSummaries } from './comms/summaries.js';
@@ -2218,7 +2218,7 @@ export async function createApp(opts?: {
 
   app.get('/api/about', async (_req, reply): Promise<AboutResponse> => {
     reply.header('Cache-Control', 'private, no-store');
-    return { version, updateCommand: `cd ${quote(folderOf(REPO_ROOT))} && sh scripts/update.sh` };
+    return { version, updateCommand: commandOf(folderOf(REPO_ROOT), 'update.sh') };
   });
 
   registerRestartRoutes(app, createRestarter({ close: () => app.close(), root: REPO_ROOT, ...opts?.restart }));

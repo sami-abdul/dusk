@@ -27,7 +27,7 @@ const RELOAD = 'If its page is open in your browser, reload it.';
 async function fromGit(p) {
   const { version, inTheWay } = await newestOf(p.root);
   return {
-    version, name: nameOf(version), words: describe(version),
+    version, name: nameOf(version), words: describe(version), changes: '',
     put: (into) => filesOfCommit(p.root, version.commit, into),
     changed: await changedInCheckout(p.root), inTheWay, gone: [], unknown: false,
   };
@@ -230,7 +230,8 @@ async function update(p, given) {
   const named = given.rest[0] && whatIsNamed(path.resolve(given.rest[0]));
   const looked = Date.now();
   const next = await step('Looking for the newest version', () => findNext(p, named, given, here && ran));
-  if (now && !build?.changed && now.commit === next.version.commit) {
+  // A build from before the names were kept says only that something was changed.
+  if (now && !build?.changes && !build?.changed && now.commit === next.version.commit) {
     return say(`${named ? `${named} holds the version in use` : `${APP} is already the newest version`}, ${describe(now)}. Nothing was changed.${savedLater(named)}`);
   }
   // One with changes of its own that is brought in twice cannot take over from itself.
@@ -246,9 +247,9 @@ async function update(p, given) {
   }
   const runner = await howItRuns(p);
 
-  const news = isCheckout(p.root) && now ? await newsBetween(p.root, now.commit, next.version.commit) : [];
-  say('', `This updates ${APP} in ${p.root}`, `  from ${now ? describe(now) : 'a version that does not say its date'}`, `  to   ${next.words}`, '');
-  if (news.length) say('What is new:', ...list(news), '');
+  const news = now ? await newsBetween(p.root, now.commit, next.version.commit) : [];
+  say('', `This updates ${APP} in ${p.root}`, `  from ${now ? describe(now) : 'a version that does not say its date'}`, `  to   ${next.words}${next.changes}`, '');
+  if (news.length) say('What is new:', ...news.map((line) => `  ${line}`), '');
   say(
     '  1. fetch and build the new version next to the old one, which takes a few minutes',
     '  2. try it on a copy of your inbox',

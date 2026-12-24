@@ -1,0 +1,27 @@
+## ADDED Requirements
+
+### Requirement: Changes Are Real And Have Names
+The install command, the update command and About SHALL say that a version has changes only when the contents of a file that came with it are not as they came, and SHALL name the first three such files and count the others. A file that was only saved again, moved or copied with the same contents SHALL NOT count. When the original cannot be fetched, the time of the files SHALL decide. Where nothing can tell, the commands SHALL say nothing of changes.
+
+#### Scenario: Nobody touched it
+- **WHEN** a person installs or updates from an archive that nobody changed
+- **THEN** neither the command nor About speaks of changes, and the version has its plain name
+
+#### Scenario: A changed file
+- **WHEN** a person edits a file that came with the archive and installs that copy
+- **THEN** the command and About name that file
+
+#### Scenario: Only saved again
+- **WHEN** a file has another time and the same contents
+- **THEN** it does not count as changed
+
+### Requirement: The Update Says What Is New
+Before it asks, `update.sh` SHALL say what changed since the version in place, in at most four lines, the newest first, for a git checkout and for an unpacked archive. The words SHALL be the titles of the changes, without their numbers. When there are more, it SHALL give the address where all of them are listed. When nobody answers there, it SHALL give that address alone and go on.
+
+#### Scenario: A copy from an archive
+- **WHEN** a person updates a copy that was unpacked from an archive, and six changes came since
+- **THEN** the command shows the four newest and the address of the whole list
+
+#### Scenario: GitHub does not answer
+- **WHEN** the list cannot be fetched
+- **THEN** the command gives its address, and the update goes on

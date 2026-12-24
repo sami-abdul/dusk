@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isChanged, PARTS, sourceFiles, versionOf } from './lib/code.mjs';
+import { PARTS, someOf, sourceFiles, touchedFiles, versionOf } from './lib/code.mjs';
 import { CODE, nodeProblem, packagesProblem, ROOT, stop, systemProblem } from './lib/product.mjs';
 
 const stamp = path.join(CODE, 'server', 'dist', 'build.json');
@@ -15,8 +15,8 @@ const stamp = path.join(CODE, 'server', 'dist', 'build.json');
 async function version() {
   const found = await versionOf(CODE).catch(() => null);
   if (!found) return {};
-  const changed = await isChanged(CODE, sourceFiles(CODE, CODE === ROOT ? PARTS : undefined));
-  return { commit: found.commit, time: found.time, changed: changed === true };
+  const touched = await touchedFiles(CODE, sourceFiles(CODE, CODE === ROOT ? PARTS : undefined));
+  return { commit: found.commit, time: found.time, changes: someOf(touched ?? []) };
 }
 
 if (process.argv[2] === 'begin') {

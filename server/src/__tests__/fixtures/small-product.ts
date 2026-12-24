@@ -129,7 +129,12 @@ export class SmallProduct {
     this.port = await freePort();
     fs.writeFileSync(path.join(this.home, '.config', 'command-inbox', 'workspaces.json'), JSON.stringify({ port: this.port }));
     this.web = http.createServer((request, response) => {
-      const name = /^\/small\/archive\/(?:refs\/heads\/)?(\w+)\.tar\.gz$/.exec(request.url ?? '')?.[1];
+      const { pathname, searchParams } = new URL(request.url!, 'http://small');
+      if (pathname === '/api/v3/repos/small/commits') {
+        const newest = this.git('log', `-${searchParams.get('per_page')}`, '--format=%H %s', searchParams.get('sha')!).toString().trim().split('\n');
+        return response.end(JSON.stringify(newest.map((one) => ({ sha: one.slice(0, 40), commit: { message: `${one.slice(41)}\n\nThe reason.` } }))));
+      }
+      const name = /^\/small\/archive\/(?:refs\/heads\/)?(\w+)\.tar\.gz$/.exec(pathname)?.[1];
       try {
         this.fetched.push(name!);
         response.end(this.git('archive', '--format=tar.gz', `--prefix=small-${name}/`, name!));
@@ -143,6 +148,12 @@ export class SmallProduct {
     this.git('init', '--quiet', '--initial-branch=main');
     fs.cpSync(path.join(REPO, 'scripts'), path.join(this.origin, 'scripts'), { recursive: true });
     this.commit({ ...FILES, 'package.json': JSON.stringify({ type: 'module', repository, engines: { node: '>=24.0.0' } }, null, 2) }, 'The first version');
+  }
+
+  /** From here on nobody answers at the address of the repository. */
+  goOffline(): void {
+    this.web!.close();
+    this.web!.closeAllConnections();
   }
 
   private git(...args: string[]): Buffer {

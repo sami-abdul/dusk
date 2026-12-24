@@ -265,9 +265,14 @@ export default async function run(report, { repo, out, home, temp }) {
       check(seconds !== null, `${said(installed)}\nNo answer. launchd says ${JSON.stringify(job())}\n${logText().slice(-1500)}`);
       const page = await fetch(`${BASE}/`);
       check(page.ok && (await page.text()).includes('<div id="root"'), 'The page is not served from that folder.');
+      // What an open page shows once nobody answers, typed where a new window opens.
+      const { command } = await api('/api/restart');
       const removed = await window.run(UNINSTALL, { timeoutMs: 90_000 });
       check(removed.status === 0 && job() === null, said(removed));
-      return `It answers after ${seconds.toFixed(1)} s, and it can be removed again.`;
+      const again = await window.run(`(cd && ${command})`, { timeoutMs: 90_000 });
+      const back = await waitFor(true, { seconds: 60 });
+      check(again.status === 0 && back !== null && job(), `The page says: ${command}\n${said(again)}`);
+      return `It answers after ${seconds.toFixed(1)} s. Once it is stopped and out of the login, the page's own command brings it back: ${command}`;
     } finally {
       if (job()) await window.run(UNINSTALL, { timeoutMs: 90_000 });
       await window?.close();

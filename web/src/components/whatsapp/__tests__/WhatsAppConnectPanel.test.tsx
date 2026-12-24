@@ -31,6 +31,7 @@ const onStep = (step: string, here = true) => {
 };
 const places = (html: string) => [...html.matchAll(/data-whatsapp-step="(\w+)" data-state="(\w+)"/g)].map(([, id, place]) => `${id} ${place}`);
 
+vi.mock('@/hooks/useAbout', () => ({ useAbout: () => ({ about: { version: null, updateCommand: 'sh ~/dusk/scripts/update.sh' } }) }));
 afterEach(() => vi.unstubAllGlobals());
 
 describe('WhatsAppPanel', () => {
@@ -73,6 +74,11 @@ describe('WhatsAppPanel', () => {
   it('shows the question of macOS with the program it names', () => {
     const html = render({ state: 'asking', connected: true, fullDiskAccess: { ...terminal, name: 'node', kind: 'program' } });
     expect(html).toContain('“node” would like to access data from other apps.');
+  });
+
+  it('gives the command that updates this copy when WhatsApp keeps its chats in a new way, and only then', () => {
+    expect(render({ state: 'schema_mismatch', connected: true })).toContain('>sh ~/dusk/scripts/update.sh</code>');
+    expect(render({ state: 'unreadable', connected: true })).not.toContain('update.sh');
   });
 
   it('lists people, groups and archived chats, and marks a name they gave themselves', () => {

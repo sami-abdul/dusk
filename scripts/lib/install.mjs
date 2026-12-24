@@ -75,7 +75,7 @@ async function install(p, given) {
   const next = await versionIn(p.root, PARTS);
   const service = !given['no-service'] && await canServe();
   say(
-    `This installs ${APP} ${next.words} in ${p.root}`, '',
+    `This installs ${APP} ${next.words} in ${p.root}${next.changes}`, '',
     '  1. fetch its packages and build it, which takes a few minutes and about 400 MB',
     service ? '  2. start it now, and again whenever you log in' : '  2. say how to start it in this terminal', '',
     `Your inbox will be in ${p.data}.`,

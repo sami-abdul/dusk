@@ -2,9 +2,10 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { useAbout } from '@/hooks/useAbout';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { NOTICES, readNotices } from '@/lib/notices';
-import { AboutSection, useAbout } from '../AboutSection';
+import { AboutSection } from '../AboutSection';
 
 describe('the notices', () => {
   it('reads groups and entries, and the name of a licence without its copyright line', () => {
@@ -47,7 +48,7 @@ describe('the version that runs', () => {
     const answers: ((name: string | null) => Promise<void>)[] = [];
     vi.stubGlobal('fetch', () => new Promise<Response>((resolve, reject) => {
       answers.push((name) => act(async () => (name === null ? reject(new TypeError('no answer'))
-        : resolve(Response.json({ version: { name, changed: false }, updateCommand: 'sh scripts/update.sh' })))));
+        : resolve(Response.json({ version: { name, changes: '' }, updateCommand: 'sh scripts/update.sh' })))));
     }));
     let seen: ReturnType<typeof useAbout>;
     const Page = ({ serverStart }: { serverStart: string }) => {
