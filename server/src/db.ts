@@ -2994,26 +2994,33 @@ export class Store {
    * hold, so no item shows on two open cards. When the current card holds every one, that card
    * replaces it and it closes. A card whose items all come from trackers that answered closes as
    * usual, whatever happened to another tracker in the same workspace, and so does one that would wait
-   * only for `changed`, an item the person just changed from here. Last, no card in any state keeps an
-   * item that moved to another workspace.
+   * only for `changed`, an item the person just changed from here. `putOff` names, for each card whose
+   * snooze goes on, the items that still wait on it: it stays as long as there are any. Last, no card in
+   * any state keeps an item that moved to another workspace.
    */
   resolveStaleTrackerCards(
     activeFingerprints: Set<string>,
     failedSources: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
     current: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
-    changed?: string
+    changed?: string,
+    putOff: ReadonlyMap<string, readonly string[]> = new Map()
   ): void {
     const now = new Date().toISOString();
     const close = this.db.prepare(
       `UPDATE cards SET status = 'done', snoozed_until = NULL, resolved_at = ?, resolution_note = 'all_due_items_cleared', updated_at = ? WHERE id = ?`
     );
-    // A snoozed card closes too. Its items may have moved to another workspace, hidden or not, and
-    // waking it later would show them again under the workspace that no longer owns them.
+    // A snoozed card without any of those closes too. Its items may have moved to another workspace, hidden
+    // or not, and waking it later would show them again under the workspace that no longer owns them.
     const rows = this.db
       .prepare(`SELECT id, fingerprint, workspace, metadata_json FROM cards WHERE kind = 'tracker_triage' AND status IN ('open', 'snoozed')`)
       .all() as { id: string; fingerprint: string; workspace: string; metadata_json: string }[];
     for (const row of rows) {
       if (activeFingerprints.has(row.fingerprint)) continue;
+      const later = putOff.get(row.id);
+      if (later?.length) {
+        if (later.length < (this.trackerItemsOfCard(row.metadata_json)?.length ?? 0)) this.keepTrackerItems(row.id, later);
+        continue;
+      }
       const failed = failedSources.get(row.workspace);
       if (failed?.size) {
         const items = this.trackerItemsOfCard(row.metadata_json);

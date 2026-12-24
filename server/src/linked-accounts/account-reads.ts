@@ -253,7 +253,8 @@ export class AccountReads {
    * Until a tracker has answered or failed today, its items join no card of today, as what it stored may
    * be a night old. `changed` is an item the person just changed, so nothing waits to hear about it.
    * An item of a hidden group joins no card that the person closed, or that would come back for something
-   * nobody sees. It joins once its group is shown.
+   * nobody sees. It joins once its group is shown. What the person put off until a time that is still to
+   * come waits on its own card over the days until then, and joins the card of that day.
    */
   alignTriageCards(nowIso: string, today: string, changed?: string): void {
     const { store, config } = this.deps;
@@ -262,17 +263,21 @@ export class AccountReads {
     const heard = (source: Tracker) => this.heardOn.get(source) === today;
     const hidden = this.deps.hiddenGroups();
     const todaysCard = ({ workspace }: TrackerItem) => store.getCardByFingerprint(fingerprint(workspace));
-    const onTodaysCard = (item: TrackerItem) => {
-      const ids = todaysCard(item)?.metadata.trackerItemIds;
-      return Array.isArray(ids) && ids.includes(item.id);
-    };
+    const isOn = (card: InboxCard | null, { id, workspace }: TrackerItem) =>
+      card?.workspace === workspace && Array.isArray(card.metadata.trackerItemIds) && card.metadata.trackerItemIds.includes(id);
+    const onTodaysCard = (item: TrackerItem) => isOn(todaysCard(item), item);
     const isClosed = (card: InboxCard | null) => card?.status === 'done' && card.resolutionNote !== 'all_due_items_cleared';
     const waits = (item: TrackerItem) =>
       (!heard(item.source) && item.id !== changed) || (isHidden(item, hidden) && isClosed(todaysCard(item)));
+    const due = store.listTrackerItems().filter((item) => item.ownerBucket === 'me' && (item.isOverdue || item.isDueToday));
+    const isStillPutOff = (card: InboxCard) => card.kind === 'tracker_triage' && card.fingerprint !== fingerprint(card.workspace) &&
+      Date.parse(card.snoozedUntil ?? '') > Date.parse(nowIso);
+    const putOff = new Map(store.listCards('snoozed').filter(isStillPutOff)
+      .map((card) => [card.id, due.filter((item) => isOn(card, item) && !onTodaysCard(item) && item.id !== changed).map(({ id }) => id)]));
+    const later = new Set([...putOff.values()].flat());
     const byWorkspace = new Map<string, TrackerItem[]>();
-    for (const item of store.listTrackerItems()) {
-      if (item.ownerBucket !== 'me' || !(item.isOverdue || item.isDueToday)) continue;
-      if (waits(item) && !onTodaysCard(item)) continue;
+    for (const item of due) {
+      if (later.has(item.id) || (waits(item) && !onTodaysCard(item))) continue;
       byWorkspace.set(item.workspace, [...(byWorkspace.get(item.workspace) ?? []), item]);
     }
     const cards = [...byWorkspace].map(([workspace, list]) => {
@@ -316,7 +321,8 @@ export class AccountReads {
       new Set(cards.map((card) => card.fingerprint)),
       failed,
       new Map(cards.map((card) => [card.workspace, new Set(card.metadata.trackerItemIds)])),
-      changed
+      changed,
+      putOff
     );
     // Today's cards keep the state the operator gave them and take their content from the store.
     this.fileCards(cards);

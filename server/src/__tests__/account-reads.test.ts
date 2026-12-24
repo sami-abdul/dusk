@@ -476,6 +476,63 @@ describe('what else a round of reads keeps right', () => {
     expect((triage()[0] as string[]).toSorted()).toEqual(['linear:linear-issue-1', 'plane:project-1:plane-issue-2']);
   }, 20_000);
 
+  it('leaves due tasks that the person put off away until then, over the days between', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    bench = await accountsBench();
+    const day = 86_400_000;
+    const { mine } = bench.services.linear;
+    mine.push(make.linearIssue(1), make.linearIssue(2), make.linearIssue(3));
+    await bench.connect('linear');
+    expect(await bench.until(() => triage().length === 1)).toBe(true);
+    const [{ id }] = bench.store.listCards('open').filter((card) => card.kind === 'tracker_triage');
+    const until = new Date(Date.now() + 3 * day).toISOString();
+    const press = await bench.app.inject({ method: 'POST', url: `/api/cards/${id}/status`, payload: { status: 'snoozed', snoozedUntil: until } });
+    expect(press.statusCode).toBe(200);
+    const putOff = () => {
+      const { status, title, metadata } = bench.store.getCardById(id)!;
+      return [status, title, metadata.trackerItemIds];
+    };
+    const next = async () => {
+      vi.setSystemTime(Date.now() + day);
+      await bench.tick();
+    };
+
+    await next();
+    expect([triage(), putOff()]).toEqual([[], ['snoozed', '3 tracker items due (3 overdue)', ['linear:linear-issue-1', 'linear:linear-issue-2', 'linear:linear-issue-3']]]);
+    // One is done meanwhile, and another one has come. Only that one is news.
+    mine.splice(0, 1, make.linearIssue(4));
+    await bench.restart();
+    await next();
+    expect(await bench.until(() => triage().length === 1)).toBe(true);
+    expect([triage(), putOff()]).toEqual([[['linear:linear-issue-4']], ['snoozed', '2 tracker items due (2 overdue)', ['linear:linear-issue-2', 'linear:linear-issue-3']]]);
+
+    // One that the person moves to today is for today.
+    const moved = await bench.app.inject({ method: 'POST', url: '/api/trackers/linear:linear-issue-3/mutate', payload: { dueDate: personToday() } });
+    expect(moved.statusCode).toBe(200);
+    expect([(triage()[0] as string[]).toSorted(), putOff()[2]]).toEqual([['linear:linear-issue-3', 'linear:linear-issue-4'], ['linear:linear-issue-2']]);
+
+    // Once its time has come, the last one is on the card of that day too, and on no other.
+    vi.setSystemTime(Date.now() + day + 60_000);
+    await bench.tick();
+    expect(await bench.until(() => triage().length === 1 && (triage()[0] as string[]).length === 3)).toBe(true);
+    expect(putOff()[0]).toBe('done');
+  }, 20_000);
+
+  it('closes the card of due tasks that were put off once none of them is due any more', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    bench = await accountsBench();
+    bench.services.linear.mine.push(make.linearIssue(1));
+    await bench.connect('linear');
+    expect(await bench.until(() => triage().length === 1)).toBe(true);
+    const [{ id }] = bench.store.listCards('open').filter((card) => card.kind === 'tracker_triage');
+    bench.store.updateCardStatus(id, 'snoozed', { snoozedUntil: new Date(Date.now() + 5 * 86_400_000).toISOString() });
+    vi.setSystemTime(Date.now() + 86_400_000);
+    bench.services.linear.mine = [];
+    await bench.tick();
+    expect(await bench.until(() => bench.store.getCardById(id)?.status === 'done')).toBe(true);
+    expect(triage()).toEqual([]);
+  });
+
   it('says once that saved sign-ins cannot be opened, and leaves every card as it is until they can', async () => {
     bench = await accountsBench();
     bench.services.fill();

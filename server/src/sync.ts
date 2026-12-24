@@ -1477,10 +1477,12 @@ export class SyncEngine {
         this.retireDrafts(t3Res, initialDispatchIds);
       }
 
-      // Wake up snoozed cards whose snooze deadline passed before rule re-evaluation
+      // Wake up snoozed cards whose snooze deadline passed before rule re-evaluation. Due tasks wait for the
+      // full pass, which puts them on the card of today.
       const nowMs = Date.now();
       for (const snoozed of this.store.listCards('snoozed')) {
         if (
+          snoozed.kind !== 'tracker_triage' &&
           snoozed.snoozedUntil &&
           Number.isFinite(Date.parse(snoozed.snoozedUntil)) &&
           Date.parse(snoozed.snoozedUntil) <= nowMs
