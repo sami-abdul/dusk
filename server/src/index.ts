@@ -9,7 +9,7 @@ import type { T3ProviderLimits } from './t3-host/provider-limits.js';
 import { asksTheSame, choicesFor, choseTheSame, howItEnded, maskIn, questionOf, told, type KeptQuestion } from './t3-host/questions.js';
 import { replyIds, startIds, type ReplyIds } from './t3-host/reply-ids.js';
 import { HostError, textHash, threadId as t3Id, UnknownOutcome } from './t3-host/types.js';
-import { AnswerReader, closedByWords, type WordsOnTheirWay } from './answers/reader.js';
+import { AnswerReader, closedByWords, isClosedByWords, type WordsOnTheirWay } from './answers/reader.js';
 import { answerPrompt, answerSchema, answerValidator, type ReadAnswer } from './answers/question.js';
 import { PlanAtOnce } from './services/ask-at-once.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
@@ -726,11 +726,12 @@ export async function createApp(opts?: {
     read: async (question, signal, about) => {
       if (opts?.readAnswer) return opts.readAnswer(question, signal);
       const answer = await planAtOnce?.ask({
-        ...about, prompt: answerPrompt(question), schema: answerSchema, validator: answerValidator(question), first: true, quick: true, signal,
+        ...about, prompt: answerPrompt(question), schema: answerSchema(question), validator: answerValidator(question), first: true, quick: true, signal,
       });
       return answer && 'data' in answer ? answer.data : null;
     },
     isBusy: (cardId) => inFlightCardMutations.has(cardId),
+    asksBack: ({ kind }, words) => (kind === 'auth_grant' ? isAuthFollowUp(words) : isGeneralFollowUp(words)),
     answered: (card) => {
       const source = linkedSource(card);
       if (source) environments.answered(source);
@@ -1650,7 +1651,6 @@ export async function createApp(opts?: {
     store.repliesInOwnWords(card.id, seen)]);
 
   /** Whether a plan read that the person's own words settled the last of this card. They can go on all the same. */
-  const isClosedByWords = (card: InboxCard) => card.status === 'done' && closedByWords(card) !== undefined;
   const takesAnswer = (card: InboxCard) => card.status === 'open' || isClosedByWords(card);
   const closedMeanwhile = (card: InboxCard) => ({
     error: `This card closed with what you wrote: “${closedByWords(card)!.words.slice(0, 80)}”. Look at it again before you send this.`,
@@ -3270,7 +3270,6 @@ export async function createApp(opts?: {
       }
 
       if (!retry?.messageId) recordOutcome(decideRequestKey, 'confirmed');
-      if (messageId) answers.notePress(card, messageId, composed.message, new Date(pressMs).toISOString());
       // Guard post-dispatch state update: only record progress or close if the same ask is still active
       // and the card is not a live native T3 runtime request.
       const freshCard = store.getCardById(card.id);
@@ -3294,6 +3293,7 @@ export async function createApp(opts?: {
       } else if (composed.allResolved) {
         draftAnswered(card, sentAt);
       }
+      answers.notePress(card, messageId, composed.message, new Date(pressMs).toISOString(), body.decisions.map(({ index }) => index));
       if (source && composed.allResolved) environments.answered(source);
 
       store.recordAudit({

@@ -4274,6 +4274,8 @@ export interface ThreadEvalMessage {
   text: string | null;
   /** The run T3 names on it. Words of a person and what the agent answers to them carry the same one. */
   run_id?: string | null;
+  /** When an agent's message was finished. */
+  msg_updated_at?: string | null;
 }
 
 /** A question that was closed on its card, or opened again there by hand. */
@@ -4285,6 +4287,8 @@ export interface CardMark {
   open: boolean;
   /** It closed with its pull request, at the time a sync saw that. The agent can have asked the same again before. */
   thisMessageOnly?: boolean;
+  /** It closed with the person's own words, in this message. */
+  said?: string;
 }
 
 /** How the messages of a thread are read, beside what they say. */
@@ -5537,15 +5541,16 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     .map((mark) => ({ ...mark, atMs: Date.parse(mark.at) }))
     .filter((mark) => Number.isFinite(mark.atMs))
     .sort((a, b) => a.atMs - b.atMs);
+  const isMarkOf = (mark: CardMark, ask: EvaluatedThreadAsk): boolean =>
+    ask.dedupKey === mark.fingerprint &&
+    (!mark.askMessageId ||
+      ask.messageId === mark.askMessageId ||
+      (!mark.thisMessageOnly && ask.kind !== 'outbound_draft' && ask.mergedMessageIds.has(mark.askMessageId)));
   /** Takes in what was done on the cards before this time. */
   const readCardMarks = (beforeMs: number): void => {
     while (cardMarks.length > 0 && cardMarks[0].atMs < beforeMs) {
       const mark = cardMarks.shift()!;
-      const isMarked = (ask: EvaluatedThreadAsk): boolean =>
-        ask.dedupKey === mark.fingerprint &&
-        (!mark.askMessageId ||
-          ask.messageId === mark.askMessageId ||
-          (!mark.thisMessageOnly && ask.kind !== 'outbound_draft' && ask.mergedMessageIds.has(mark.askMessageId)));
+      const isMarked = (ask: EvaluatedThreadAsk): boolean => isMarkOf(mark, ask);
       if (!mark.open) {
         for (const ask of [...leftOpen, ...openAsks].filter(isMarked)) resolveAsk(ask, mark.at);
         if (openAsks.length === 0) resetCycleAsks();
@@ -5576,22 +5581,38 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
 
   // ---- What the person's own words settle, where a plan can read them ----
 
+  const closedBySaid = (args.cardMarks ?? []).filter(({ said }) => said);
+  /** The person's message that closed the card of an ask, while the agent has said nothing since it had it. */
+  const closedWith = (ask: EvaluatedThreadAsk): string | undefined => {
+    const said = closedBySaid.find((mark) => isMarkOf(mark, ask))?.said;
+    if (!said || waiting.some(({ messageId }) => messageId === said)) return said;
+    const at = messages.findIndex((message) => message.message_id === said);
+    return at < 0 || messages.some(({ role }, i) => i > at && role === 'assistant' && hadRead(at, i)) ? undefined : said;
+  };
   /** An ask as its card shows it. */
   const asShown = (ask: EvaluatedThreadAsk): OpenAsk => {
+    const more = { finishedAt: messages[ask.msgIdx]?.msg_updated_at, said: closedWith(ask) };
     const said = saidByIdx.get(ask.msgIdx);
     if (said) {
-      return closingCard(said, {
-        threadId, threadTitle, threadLink: null, workspace, text: ask.bodyText, messageId: ask.messageId, createdAt: ask.createdAt, buriedTurns: 0,
-      });
+      return {
+        ...closingCard(said, {
+          threadId, threadTitle, threadLink: null, workspace, text: ask.bodyText, messageId: ask.messageId, createdAt: ask.createdAt, buriedTurns: 0,
+        }),
+        ...more,
+      };
     }
     const card = storedCards?.find(({ id }) => id === ask.cardId);
     return {
-      threadId, askMessageId: ask.messageId, kind: ask.kind, items: ask.items ?? [], summary: card?.summary ?? ask.askText, body: ask.bodyText,
-      recommendedDefault: card?.recommendedDefault ?? null, workspace: card?.workspace ?? workspace,
+      threadId, askMessageId: ask.messageId, askCreatedAt: ask.createdAt, kind: ask.kind, items: ask.items ?? [], summary: card?.summary ?? ask.askText,
+      body: ask.bodyText, recommendedDefault: card?.recommendedDefault ?? null, workspace: card?.workspace ?? workspace, ...more,
     };
   };
-  const wordsAt = (i: number): PersonsWords =>
-    ({ messageId: messages[i].message_id, text: messages[i].text ?? '', at: messages[i].created_at });
+  /** T3 may date a message by when its run began, and this inbox knows when it sent one. */
+  const wordsAt = (i: number): PersonsWords => {
+    const { message_id: messageId, text, created_at: at } = messages[i];
+    const sentMs = dispatches.get(i)?.createdAtMs ?? NaN;
+    return { messageId, text: text ?? '', at: sentMs < Date.parse(at) ? new Date(sentMs).toISOString() : at };
+  };
   /** Whether a plan has read what the person typed for this ask, or reads it now. The rules on words pass over it then. */
   const isLeftToPlan = (ask: EvaluatedThreadAsk, i: number): boolean => {
     if (!answers || dispatches.has(i) || !messages[i].text?.trim()) return false;
@@ -6188,7 +6209,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   leftToPlan = noAsks;
   readCardMarks(Infinity);
   const stillOpen = [...leftOpen, ...openAsks];
-  for (const ask of answers ? stillOpen : []) {
+  // One that the person's words closed is open again when they think better of it.
+  for (const ask of answers ? [...stillOpen, ...resolvedAsks.filter(closedWith)] : []) {
     yield;
     const words = wordsFor(ask);
     if (words.length > 0) ask.read = answers!.look(asShown(ask), words);
