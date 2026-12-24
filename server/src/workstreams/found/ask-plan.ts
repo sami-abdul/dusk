@@ -1,0 +1,84 @@
+import { isDeepStrictEqual } from 'node:util';
+import type { MaintenanceModelConfig } from '@dusk/shared/types';
+import { t3ProfileProblem } from '../../config.js';
+import { INTERRUPTED, runStructuredLlm, UNREADABLE } from '../../services/automation-llm.js';
+import { planProblem } from '../../services/automation.js';
+import type { MaintenancePlanner } from '../../services/maintenance-plans.js';
+import type { RuntimeConfig } from '../../types.js';
+import type { Ask, WhyNot } from './plan.js';
+
+/** The plan that may sort the person's work, or why none may. It is what `sortingPlan()` says. */
+export type Sorter = { plan: MaintenanceModelConfig; profile: string } | { plan: null; why: 'no_plan' | 'not_agreed' | 'off' };
+
+export interface PlanAsking {
+  config: Pick<RuntimeConfig, 't3DataDir' | 't3BoundEnvironmentId'>;
+  /** Asked again right before each send, since any window can change it. */
+  sorter: () => Sorter;
+  planner: Pick<MaintenancePlanner, 'candidates'>;
+  /** Hears the name of the plan as soon as the question goes out to it. */
+  onAsk?: (plan: string) => void;
+  run?: typeof runStructuredLlm;
+}
+
+/** So often the person can pick another plan while Dusk prepares a question. More is no person. */
+const PICKS = 3;
+/** What a page calls a plan whose name T3 did not tell. */
+const UNNAMED = 'Your plan';
+
+/** Why nobody was asked. */
+function unasked(why: 'no_plan' | 'not_agreed' | 'off', config: PlanAsking['config']): WhyNot {
+  if (why === 'no_plan') return { reason: why, note: 'No plan is picked to sort your work.' };
+  if (why === 'not_agreed') return { reason: why, note: 'Your plan sorts your work as soon as you agree to it in Settings.' };
+  const problem = t3ProfileProblem(config);
+  return { reason: why, note: problem ? `Tidying is paused. ${problem}` : 'Tidying is off, so no plan sorts your work.' };
+}
+
+/**
+ * The picked plan's name on screen, or why it cannot answer now. Its room is that of the picked model. Unlike tidying,
+ * sorting never moves on to another plan: the person agreed that this one gets the names, and no other.
+ */
+async function ready(planner: PlanAsking['planner'], plan: MaintenanceModelConfig): Promise<{ name: string | null } | WhyNot> {
+  const { candidates, live } = await planner.candidates({ inUse: () => plan });
+  const its = candidates.find(({ providerInstanceId }) => providerInstanceId === plan.providerInstanceId);
+  // With no plan in sight T3 is silent, and that says nothing against the picked one. It may still answer.
+  if (!candidates.length || (!its && !live)) return { name: null };
+  if (!its) return { reason: 'no_plan', note: 'The plan you picked is no longer in T3. Pick another one.' };
+  const { displayName: name, quota, models } = its;
+  if (live && !models.some(({ id }) => id === plan.model)) return { reason: 'no_plan', note: `${name} no longer offers the model you picked. Pick another one.` };
+  if (quota.healthy) return { name };
+  return { reason: quota.exhausted && !quota.note ? 'no_room' : 'no_answer', note: `${name} ${planProblem(its, plan.providerInstanceId)}, so it did not sort your work.` };
+}
+
+/** What a run that failed says, with the plan's name in it when T3 told that. */
+const unanswered = (error: string, name: string | null): WhyNot => ({ reason: 'no_answer', note: name === null ? error : error.replace(/\bthe plan\b/i, () => name) });
+
+/**
+ * Puts questions to the plan that the person let sort their work, one at a time. Each goes out once, and once more only
+ * when the answer could not be read.
+ */
+export function askPickedPlan({ config, sorter, planner, onAsk, run = runStructuredLlm }: PlanAsking): Ask {
+  const ask: Ask = async (question, schema, validator, signal) => {
+    for (let pick = 1; ; pick++) {
+      const now = sorter();
+      if (!now.plan) return { ok: false, ...unasked(now.why, config) };
+      const its = await ready(planner, now.plan);
+      if (signal?.aborted) return { ok: false, ...unanswered(INTERRUPTED, null) };
+      if ('reason' in its) return { ok: false, ...its };
+      const { providerInstanceId: provider, model, effort } = now.plan;
+      const isSame = () => isDeepStrictEqual(sorter(), now);
+      const send = () => run(config, { provider, model, effort }, question, schema, validator, signal, () => (isSame() ? null : INTERRUPTED));
+      if (isSame()) onAsk?.(its.name ?? UNNAMED);
+      let said = await send();
+      if (!said.ok && said.error === UNREADABLE) said = await send();
+      if (said.ok) return { ok: true, data: said.data, plan: its.name ?? UNNAMED };
+      // Nothing went out when the person changed the plan in the last moment. Then the new one is asked, or none.
+      if (!said.refused || isSame() || pick === PICKS) return { ok: false, ...unanswered(said.error, its.name) };
+    }
+  };
+  let turn: Promise<unknown> = Promise.resolve();
+  return (question, schema, validator, signal) => {
+    const answer = turn.then(() => ask(question, schema, validator, signal));
+    turn = answer.catch(() => undefined);
+    return answer;
+  };
+}
