@@ -171,6 +171,16 @@ export function needsReplyContext(card: ReplyAsk, otherOpen: boolean, latestAssi
     Date.parse(latestAssistantAt ?? '') > Date.parse(card.askCreatedAt);
 }
 
+const askSummary = (card: ReplyAsk, siblingSummaries?: readonly string[]) =>
+  formatReplyContextSummary(card.summary.trim() || card.title.trim(), siblingSummaries);
+
+/** Whether the words themselves say which ask they answer, by a quote of it or in passing. A quote of another ask does not. */
+export function namesItsAsk(card: ReplyAsk, message: string, siblingSummaries?: readonly string[]): boolean {
+  const concise = askSummary(card, siblingSummaries).toLowerCase();
+  const body = message.replace(/\s+/g, ' ').trim().toLowerCase();
+  return concise !== '' && body.includes(concise) && (concise.length >= 12 || /^(?:>|["“']|(?:(?:min|max) lane )?\[re: )/.test(body));
+}
+
 export function withReplyContext(
   card: ReplyAsk,
   message: string,
@@ -180,13 +190,8 @@ export function withReplyContext(
   if (!needed || !message.trim() || /^(?:(?:min|max) lane\s+)?(?:Confirmed sent\.|(?:\[Re: [^\n]+\]))(?:\s|$)/i.test(message)) {
     return message;
   }
-  const concise = formatReplyContextSummary(card.summary.trim() || card.title.trim(), siblingSummaries);
-  if (!concise) return message;
-  const body = message.replace(/\s+/g, ' ').trim().toLowerCase();
-  if (body.includes(concise.toLowerCase()) && (concise.length >= 12 || /^(?:>|["“'])/.test(body))) {
-    return message;
-  }
-  return `[Re: ${concise}]\n\n${message}`;
+  const concise = askSummary(card, siblingSummaries);
+  return !concise || namesItsAsk(card, message, siblingSummaries) ? message : `[Re: ${concise}]\n\n${message}`;
 }
 
 /**

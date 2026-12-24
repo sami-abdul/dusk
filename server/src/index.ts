@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { T3_ASKS } from './t3-host/adapter.js';
+import { REWORDED } from './t3-host/asks.js';
 import { whyClosed } from './t3-host/linked-cards.js';
 import { closedByThread, linkedSource, type LinkedSource } from './t3-host/linked-source.js';
 import { replyIds, type ReplyIds } from './t3-host/reply-ids.js';
@@ -10,9 +11,9 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BRAND } from '@dusk/shared/brand';
-import { matchesDraftBodyHash, normalizeDraftReceiptBodyHash } from '@dusk/shared/decisions';
+import { matchesDraftBodyHash, normalizeDraftReceiptBodyHash, sha256Hex } from '@dusk/shared/decisions';
 import type { DraftCheckAnswer } from '@dusk/shared/later-activity';
-import { consentFor, type ReplyFailure } from '@dusk/shared/types';
+import { consentFor, KEEP_NOTHING_HEADER, type ReplyFailure } from '@dusk/shared/types';
 import {
   batchCardRestoreRequestSchema,
   batchCardStatusRequestSchema,
@@ -109,8 +110,15 @@ import {
   saveUploadedFile,
   UPLOAD_RETENTION_DAYS,
 } from './services/media.js';
+import { answerFor } from './access/asker.js';
+import { OwnAddress } from './access/own-address.js';
+import { sameText } from './access/phone-code.js';
+import { registerAccessRoutes } from './access/routes.js';
+import { SignIns } from './access/sign-ins.js';
+import { isHere } from './access/where-from.js';
+import { WrongTries } from './access/wrong-tries.js';
 import { OwnDevices, type LetInAs } from './own-devices.js';
-import { draftNote, needsReplyContext, withReplyContext } from './services/reply-context.js';
+import { draftNote, namesItsAsk, needsReplyContext, withReplyContext } from './services/reply-context.js';
 import { ruleMatchesCard, ruleTargets } from './services/preferences.js';
 import {
   ProviderCatalogService,
@@ -358,42 +366,9 @@ function listedRequestState(
   return listed === false && !referenced ? 'absent' : 'unknown';
 }
 
-function buildAllowedOrigins(port: number, tailscaleUrl: string): Set<string> {
-  const allowed = new Set<string>([
-    `http://127.0.0.1:${port}`,
-    `http://localhost:${port}`,
-  ]);
-  if (tailscaleUrl) {
-    try {
-      allowed.add(new URL(tailscaleUrl).origin);
-    } catch {
-      // ignore invalid URL
-    }
-  }
-  // Fail closed: only `pnpm dev` sets this, so any other start trusts its own pages alone.
-  if (process.env.COMMAND_INBOX_DEV_ORIGINS === '1') {
-    allowed.add('http://127.0.0.1:8475');
-    allowed.add('http://localhost:8475');
-  }
-  return allowed;
-}
-
 function isLoopbackHost(host: string): boolean {
   const h = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
   return h === 'localhost' || h === '::1' || /^127(\.\d{1,3}){3}$/.test(h);
-}
-
-function buildAllowedHostnames(tailscaleUrl: string): Set<string> {
-  const hosts = new Set<string>(['127.0.0.1', 'localhost', '::1']);
-  if (tailscaleUrl) {
-    try {
-      // Without the brackets of an IPv6 address, as `extractHostnameFromHostHeader` gives it.
-      hosts.add(new URL(tailscaleUrl).hostname.toLowerCase().replace(/^\[|\]$/g, ''));
-    } catch {
-      // ignore
-    }
-  }
-  return hosts;
 }
 
 function extractHostnameFromHostHeader(hostHeader: string | undefined): string | null {
@@ -408,13 +383,6 @@ function extractHostnameFromHostHeader(hostHeader: string | undefined): string |
   }
   const colonIdx = trimmed.indexOf(':');
   return colonIdx >= 0 ? trimmed.slice(0, colonIdx) : trimmed;
-}
-
-function timingSafeEquals(a: string, b: string): boolean {
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 function parseCookieHeader(cookieHeader: string | undefined): Record<string, string> {
@@ -438,19 +406,25 @@ function parseCookieHeader(cookieHeader: string | undefined): Record<string, str
 const OPEN_ROUTES: ReadonlySet<string> = new Set([
   'GET /api/health',
   'HEAD /api/health',
+  // Takes a phone's one-time code or the access token, and limits wrong ones. Its answer names neither.
   'POST /api/auth/session',
-  // The phone has no session before it pairs. The single-use pairing code it posts is the
-  // credential, the route is rate limited, and a redeem returns no token.
-  'POST /api/onboarding/mobile-pair-redeem',
   // A browser opens these two by itself: from an app on a phone, whose browser holds no session, and
   // on the way back from a company's page, which sends none. Each checks a secret of its own.
   `GET ${SIGN_IN_OPEN_ROUTE}`,
   `GET ${SIGN_IN_RETURN_ROUTE}`,
 ]);
 const OAUTH_CALLBACK_ROUTE = '/api/connectors/:id/oauth/callback';
+declare module 'fastify' {
+  interface FastifyRequest {
+    /** Who the check in front of the API let in. Null on a route that is open to everybody. */
+    letInAs: LetInAs | null;
+  }
+}
 
-function computeSessionCookieValue(apiToken: string): string {
-  return crypto.createHmac('sha256', apiToken).update('command-inbox-session-v1').digest('hex');
+/** Whether a browser brings the cookie that the access token opened before there were sign-ins. It opens nothing now. */
+function bringsOldCookie(cookieHeader: string | undefined, apiToken: string): boolean {
+  const old = crypto.createHmac('sha256', apiToken).update('command-inbox-session-v1').digest('hex');
+  return sameText(parseCookieHeader(cookieHeader).command_inbox_session ?? '', old);
 }
 
 function extractDispatchedMessageId(stdout: string): string | null {
@@ -678,10 +652,12 @@ export async function createApp(opts?: {
   /** What everybody is let in as who brings the access token. It is stored, so the hash is a slow one, no help in guessing. */
   const withToken: LetInAs | null = config.apiToken
     ? { kind: 'token', value: crypto.scryptSync(config.apiToken, 'command-inbox-alerts-v1', 32).toString('hex') } : null;
+  const signIns = new SignIns(store, withToken?.value ?? '');
   /** Whether a browser that `letInAs` let in would still be. Null while Tailscale was not asked yet. */
   const stillLetIn = ({ kind, value }: LetInAs): boolean | null => {
+    if (kind === 'session') return signIns.has(value);
     if (withToken) return kind === withToken.kind && value === withToken.value;
-    return kind === 'computer' || (kind === 'tailscale' && ownDevices.still(value));
+    return kind === 'computer' || (kind === 'tailscale' && !signIns.keepsOut(value) && ownDevices.still(value));
   };
   const push = new OnboardingAwarePushService(store, config, dbPath === ':memory:' ? null : dataDir, {
     still: stillLetIn,
@@ -1210,50 +1186,102 @@ export async function createApp(opts?: {
     return false;
   }
 
+  /** What an answer quotes: the ask, or the first of the questions it answers. `siblings` are the asks it must be told from. */
+  function quotable(card: InboxCard, selectedIndices: number[]) {
+    const answered = extractValidAnsweredDecisions(card);
+    const pending = new Set(selectedIndices);
+    card.items.forEach((_, index) => { if (!answered[index]) pending.add(index); });
+    const others = card.threadId ? store.listOtherOpenAskSummaries(card.threadId, card.id) : [];
+    const first = selectedIndices.length ? Math.min(...selectedIndices) : -1;
+    return {
+      ask: first >= 0 ? { ...card, summary: card.items[first].ask } : card,
+      otherOpen: pending.size > 1 || others.length > 0,
+      siblings: [...others, ...card.items.filter((_, idx) => idx !== first).map((it) => it.ask)],
+    };
+  }
+
+  /**
+   * An answer to the card of a paired link, as it goes out: with a quote of its ask when the agent needs one.
+   * `bare`: it does not say what it is for. `alike`: the same answer with that quote and without.
+   */
+  function linkedAnswer(card: InboxCard, message: string, selectedIndices: number[] = []) {
+    const { ask, otherOpen, siblings } = quotable(card, selectedIndices);
+    const quoted = withReplyContext(ask, message, true, siblings);
+    // The history here is this computer's. The link counts what the agent wrote after the ask.
+    const words = needsReplyContext(card, otherOpen, undefined) ? quoted : message;
+    return { words, bare: !namesItsAsk(ask, words, siblings), alike: [message, quoted] };
+  }
+
   async function contextualReply(card: InboxCard, message: string, selectedIndices: number[] = []): Promise<string> {
     const request = card.metadata.t3RuntimeRequest as Record<string, unknown> | undefined;
     if (!card.threadId || message === 'Confirmed sent.' || (request?.type ?? request?.kind) === 'user_input_request') {
       return message;
     }
-    const answered = extractValidAnsweredDecisions(card);
-    const pending = new Set(selectedIndices);
-    card.items.forEach((_, index) => { if (!answered[index]) pending.add(index); });
-    const otherOpenSummaries = store.listOtherOpenAskSummaries(card.threadId, card.id);
-    const otherOpen = pending.size > 1 || otherOpenSummaries.length > 0;
-    // The history here is this computer's. The link counts what the agent wrote after the ask.
-    const latest = otherOpen || card.buriedTurns > 0 || linkedSource(card) ? undefined : await latestAssistantAt(config, card.threadId);
-    const primaryIdx = selectedIndices.length ? Math.min(...selectedIndices) : -1;
-    const ask = primaryIdx >= 0 ? { ...card, summary: card.items[primaryIdx].ask } : card;
-    const siblingSummaries = [
-      ...otherOpenSummaries,
-      ...card.items.filter((_, idx) => idx !== primaryIdx).map((it) => it.ask),
-    ];
-    return withReplyContext(ask, message, needsReplyContext(card, otherOpen, latest), siblingSummaries);
+    const { ask, otherOpen, siblings } = quotable(card, selectedIndices);
+    const latest = otherOpen || card.buriedTurns > 0 ? undefined : await latestAssistantAt(config, card.threadId);
+    return withReplyContext(ask, message, needsReplyContext(card, otherOpen, latest), siblings);
   }
-  const allowedOrigins = buildAllowedOrigins(config.port, config.tailscaleUrl);
-  const allowedHostnames = buildAllowedHostnames(config.tailscaleUrl);
+  // Fail closed: only `pnpm dev` sets this, so any other start trusts its own pages alone.
+  const devOrigins = process.env.COMMAND_INBOX_DEV_ORIGINS === '1' ? ['http://127.0.0.1:8475', 'http://localhost:8475'] : [];
+  const ownAddress = new OwnAddress(config.port, config.tailscaleUrl, devOrigins);
   const visitor = (req: FastifyRequest) => {
     const asked = extractHostnameFromHostHeader(req.headers.host);
     return ownDevices.visitor(req.headers, asked !== null && isLoopbackHost(asked));
   };
+  /** Whom a request would be let in as without a sign-in, on a copy that has no access token. */
+  const withoutSignIn = async (req: FastifyRequest): Promise<LetInAs | null> => (config.apiToken ? null : (await visitor(req)).as);
+  /** Signing a phone out keeps its Tailscale device out too, so the server has to know which one it is. */
+  const noteDevice = async (req: FastifyRequest, signIn: string): Promise<void> => {
+    const as = await withoutSignIn(req);
+    if (as?.kind === 'tailscale') signIns.usedFrom(signIn, as.value);
+  };
+  const wrongTokens = new WrongTries(false);
   /**
-   * Who a request is let in as, or null. With an access token that is whoever brings it, or the session
-   * it opened. Without one it is this computer and the owner's own devices.
+   * Who a request is let in as, or null. That is a browser that signed in, then with an access token
+   * whoever brings it, and without one this computer and the owner's own devices.
    */
   const letInAs = async (req: FastifyRequest): Promise<LetInAs | null> => {
-    if (!config.apiToken) return (await visitor(req)).as;
+    const signIn = signIns.accepts(req);
+    if (signIn) return { kind: 'session', value: signIn };
+    if (!config.apiToken) {
+      const as = await withoutSignIn(req);
+      return as?.kind === 'tailscale' && signIns.keepsOut(as.value, req) ? null : as;
+    }
     const authHeader = req.headers.authorization ?? '';
     const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-    const session = parseCookieHeader(req.headers.cookie).command_inbox_session ?? '';
-    return timingSafeEquals(bearerToken, config.apiToken) || timingSafeEquals(session, computeSessionCookieValue(config.apiToken))
-      ? withToken : null;
+    if (!bearerToken || wrongTokens.closed(req)) return null;
+    if (sameText(bearerToken, config.apiToken)) return withToken;
+    wrongTokens.add(req, bearerToken);
+    return null;
+  };
+  /**
+   * What a refusal says besides. Most tell the page to drop what it holds. It keeps typed text when
+   * nobody signed it out and it is no stranger: Tailscale does not answer now, the browser was signed
+   * in before there were sign-ins, or it is on this computer and another access token was set.
+   */
+  const refusalHeader = async (req: FastifyRequest): Promise<[name: string, value: string] | null> => {
+    if (!signIns.wasSignedOut(req)) {
+      if (config.apiToken) {
+        if (isHere(req) || bringsOldCookie(req.headers.cookie, config.apiToken)) return null;
+      } else if ((await visitor(req)).unsure) return ['Retry-After', '5'];
+    }
+    return [KEEP_NOTHING_HEADER, '1'];
+  };
+  const refuse = async (req: FastifyRequest, reply: FastifyReply) => {
+    const header = await refusalHeader(req);
+    if (header) reply.header(...header);
+    return reply.code(401).send({ error: 'Not signed in' });
   };
 
-  const app = Fastify({ logger: { level: 'warn' }, routerOptions: { maxParamLength: 1400 } });
+  const app = Fastify({
+    logger: { level: 'warn' }, routerOptions: { maxParamLength: 1400 },
+    // How long a request may take to arrive, also a voice note on a weak line. Node's own limit, which Fastify turns off.
+    requestTimeout: 5 * 60_000,
+  });
   await app.register(cors, {
     origin: (origin, cb) => {
       // Allow same-origin / non-browser requests with no Origin header, or explicit allowlist
-      if (!origin || allowedOrigins.has(origin)) {
+      if (!origin || ownAddress.origins.has(origin)) {
         cb(null, true);
       } else {
         cb(null, false);
@@ -1277,7 +1305,8 @@ export async function createApp(opts?: {
   let oauthCallbackCorrelated: (connectorId: string, state: string | undefined, cookie: string | undefined) => boolean =
     () => false;
 
-  // Strict origin / cross-site fetch guard + optional bearer/cookie token on all /api/* endpoints
+  app.decorateRequest('letInAs', null);
+  // Strict origin / cross-site fetch guard, and who is let in, on all /api/* endpoints
   app.addHook('onRequest', async (req, reply) => {
     const rawPath = req.url.split('?')[0] ?? '';
     let decodedPath: string;
@@ -1294,10 +1323,12 @@ export async function createApp(opts?: {
       Boolean(route?.startsWith('/api/'));
 
     if (!isApiRoute) return;
+    // A browser keeps no answer, so that nothing stays on a phone that is signed out.
+    reply.header('Cache-Control', 'private, no-store');
 
     // Defeat DNS rebinding by validating the Host header hostname on all /api/* routes
     const reqHostname = extractHostnameFromHostHeader(req.headers.host);
-    if (reqHostname && !allowedHostnames.has(reqHostname)) {
+    if (reqHostname && !(await ownAddress.answersTo(reqHostname))) {
       return reply.code(403).send({ error: 'Host not allowed' });
     }
 
@@ -1311,11 +1342,22 @@ export async function createApp(opts?: {
       return reply.code(403).send({ error: 'Cross-site API request rejected' });
     }
     const origin = req.headers.origin;
-    if (origin && !allowedOrigins.has(origin)) {
+    if (origin && !(await ownAddress.isOwnPage(origin))) {
       return reply.code(403).send({ error: 'Origin not allowed' });
     }
     if (OPEN_ROUTES.has(`${req.method} ${route}`)) return;
-    if (await letInAs(req)) return;
+    req.letInAs = await letInAs(req);
+    if (req.letInAs) {
+      const { kind, value } = req.letInAs;
+      if (kind === 'session') void noteDevice(req, value).catch(() => {});
+      // The live stream writes its own headers, so it leaves a cookie to the next request.
+      if (route === '/api/events') return;
+      // Who got in without a sign-in may still bring the cookie of one that has ended. It would make a
+      // refusal later look like a signing out.
+      const cookies = kind !== 'session' ? signIns.drop(req) : signIns.isDue(value) ? signIns.renew(value, req) : [];
+      if (cookies.length) reply.header('Set-Cookie', cookies);
+      return;
+    }
     // The provider's redirect back is a cross-site navigation, so the SameSite=Strict session
     // cookie is not sent. The callback passes only with the HttpOnly correlation cookie that the
     // authenticated start route set for this exact pending state.
@@ -1327,7 +1369,20 @@ export async function createApp(opts?: {
         typeof state === 'string' ? state : undefined,
         parseCookieHeader(req.headers.cookie)[oauthCorrelationCookieName(oauthCallbackId)]
       );
-    if (!correlated) return reply.code(401).send({ error: 'Unauthorized' });
+    if (!correlated) return refuse(req, reply);
+  });
+
+  // The rule is asked again once the whole request is here, and then by whatever sends or hands out
+  // something, right before it does.
+  app.addHook('preHandler', (req, reply, done) => {
+    const mark = req.letInAs;
+    if (!mark) return done();
+    const stillIn = () => stillLetIn(mark) !== false;
+    if (!stillIn()) void refuse(req, reply).catch(done);
+    // The live stream ends by itself, and what it started for everybody goes on.
+    else if (req.method === 'GET' || req.method === 'HEAD') done();
+    // So does what is left running once the answer is out, such as a connection to another machine.
+    else answerFor(() => reply.raw.writableEnded || stillIn(), done);
   });
 
   /** What a fault says that nobody foresaw. */
@@ -1593,11 +1648,15 @@ export async function createApp(opts?: {
   }
 
   /** Why the card of a paired link takes no answer from here, whatever its machine is doing, or null. */
-  function refuseLinked(card: InboxCard, source: LinkedSource, attachments: readonly unknown[] = []) {
+  function refuseLinked(card: InboxCard, source: LinkedSource, { attachments, expectedTextHash }: {
+    attachments?: readonly unknown[]; expectedTextHash?: string;
+  } = {}) {
     const refused = (error: string, more = {}) => ({ error, dispatchFailedBeforeDelivery: true, ...more });
     if (closedByThread(card)) return refused(whyClosed(card.resolutionNote, source.environmentName));
     if (source.request) return refused(T3_ASKS, { requiresT3Action: true, threadLink: card.threadLink });
-    if (attachments.length && source.environmentId !== config.t3EnvironmentId) {
+    // The agent can change its question in place, and a page may not have heard of it.
+    if (expectedTextHash !== undefined && sha256Hex(card.body) !== expectedTextHash) return refused(whyClosed(REWORDED, source.environmentName));
+    if (attachments?.length && source.environmentId !== config.t3EnvironmentId) {
       return refused(`Files stay on this computer. Send your answer to ${source.environmentName} without them.`);
     }
     return null;
@@ -1632,12 +1691,13 @@ export async function createApp(opts?: {
   /**
    * Sends an answer to a card of a paired link, over that link alone and under our own ID, so T3 has it once
    * however often it goes out. `leavesOpen`: its ask still waits after it. `bare`: it approves or takes a default,
-   * or its words do not quote their ask. Returns when it first went out, or null once `reply` says why it did not.
+   * or its words do not say what they answer. `alike`: how another window may have worded it, which has an ID of its own.
+   * Returns when it first went out and what T3 calls it, or null once `reply` says why it did not.
    */
-  async function sendOverLink(req: FastifyRequest, reply: FastifyReply, { card, source, attempt, ids, earlier, words, leavesOpen, bare }: {
+  async function sendOverLink(req: FastifyRequest, reply: FastifyReply, { card, source, attempt, ids, earlier, words, leavesOpen, bare, alike = [] }: {
     card: InboxCard; source: LinkedSource; attempt: Attempt; ids: ReplyIds;
-    earlier: { sent: SentReply | null } | null; words: string; leavesOpen: boolean; bare: boolean;
-  }): Promise<string | null> {
+    earlier: { sent: SentReply | null } | null; words: string; leavesOpen: boolean; bare: boolean; alike?: string[];
+  }): Promise<{ sentAt: string; messageId: string } | null> {
     const fail = (error: HostError) => {
       const dispatchFailedBeforeDelivery = !(error instanceof UnknownOutcome);
       reply.code(error.status).send({ error: error.message, dispatchFailedBeforeDelivery });
@@ -1651,10 +1711,12 @@ export async function createApp(opts?: {
     if (!record) return fail(new HostError(MAY_BE_THERE, 409));
     // Only the person's own look at the thread settles that the earlier try did not arrive.
     if (!earlier) unclearTries.delete(req);
+    let messageId: string;
     try {
-      const messageId = await environments.answer(source, words, ids, bare);
-      // Another window sent the same words, and the record of that message says all there is to say.
-      if (messageId !== ids.messageId) store.deleteDispatchedReply(record.id);
+      messageId = await environments.answer(source, words, ids, { bare, alike });
+      // Another window sent the same words, and the record of that message says all there is to say, unless T3
+      // may still write an earlier try of this one.
+      if (messageId !== ids.messageId && !earlier) store.deleteDispatchedReply(record.id);
     } catch (error) {
       if (!(error instanceof HostError)) throw error;
       // The next try still looks for one that went out.
@@ -1664,7 +1726,7 @@ export async function createApp(opts?: {
       return fail(error);
     }
     recordOutcome(key, 'confirmed');
-    return record.sentAt;
+    return { sentAt: record.sentAt, messageId };
   }
 
   /** Closes a card with what a person answered. Returns whether it still showed that ask. */
@@ -2128,13 +2190,14 @@ export async function createApp(opts?: {
   // Read once, because a new build writes over the file while this one still runs.
   const version = readVersion();
   app.get('/api/health', async (req): Promise<HealthResponse> => {
-    // For the page of somebody who is not let in. It names nobody but the visitor.
-    const login = config.apiToken ? null : (await visitor(req)).login;
+    // For the page of somebody who is not let in. It names nobody but the visitor, and only one whom
+    // Tailscale does not let in: a phone of the owner's that was signed out needs a code.
+    const { as, login } = config.apiToken ? { as: null, login: null } : await visitor(req);
     return {
       ok: true,
       syncedAt: sync.syncedAt,
       authRequired: Boolean(config.apiToken),
-      ...(login ? { tailscaleLogin: login } : {}),
+      ...(login && !as ? { tailscaleLogin: login } : {}),
       capabilities: hostAdapters.capabilities(),
       ...(build ? { build } : {}),
     };
@@ -2146,25 +2209,6 @@ export async function createApp(opts?: {
   });
 
   registerRestartRoutes(app, createRestarter({ close: () => app.close(), root: REPO_ROOT, ...opts?.restart }));
-
-  // Optional token session exchange (sets HttpOnly SameSite=Strict cookie for fetch + EventSource)
-  app.post('/api/auth/session', async (req, reply) => {
-    if (!config.apiToken) {
-      return { ok: true, authRequired: false };
-    }
-    const body = z.object({ token: z.string().min(1) }).parse(req.body);
-    if (!timingSafeEquals(body.token, config.apiToken)) {
-      return reply.code(401).send({ error: 'Invalid access token' });
-    }
-    const cookieVal = computeSessionCookieValue(config.apiToken);
-    const secureFlag =
-      req.protocol === 'https' || req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
-    reply.header(
-      'Set-Cookie',
-      `command_inbox_session=${cookieVal}; HttpOnly; SameSite=Strict; Path=/api${secureFlag}`
-    );
-    return { ok: true, authRequired: true };
-  });
 
   const trackerWorkstreams = registerTrackerWorkstreamsRoutes(app, {
     config, contexts, workspaceForRepo: repo => matchWorkspace(config, repo),
@@ -2340,7 +2384,8 @@ export async function createApp(opts?: {
     reply.hijack();
     // A page from before an update of the server names nothing and gets whole states, as it knows them.
     const { changes, since } = req.query as { changes?: unknown; since?: unknown };
-    pages.open(req.raw, reply.raw, { changes: changes === '1', since });
+    const { letInAs: mark } = req;
+    pages.open(req.raw, reply.raw, { changes: changes === '1', since }, () => mark !== null && stillLetIn(mark) !== false);
     // A browser that connects or reconnects gets T3 read again, not answers kept from earlier.
     // A pass already running refuses the forced read, so what is kept is dropped first and the next
     // tick reads everything.
@@ -2390,7 +2435,7 @@ export async function createApp(opts?: {
         return alreadySent(attempt, earlier.sent, body.message, { closes, itemsChanged });
       }
       const source = card && linkOf(card);
-      const refused = source && refuseLinked(card, source, body.attachments);
+      const refused = source && refuseLinked(card, source, body);
       if (refused) return reply.code(409).send(refused);
 
       // A sync can replace a draft, proposal or prompt in place without changing
@@ -2501,19 +2546,18 @@ export async function createApp(opts?: {
       finalMessage = sentWords();
       if (source) {
         const keptOpen = leavesOpen(card, body);
-        if (!body.confirmSent) finalMessage = await contextualReply(card, finalMessage);
-        const sentAt = await sendOverLink(req, reply, {
-          card, source, attempt, ids, earlier, words: finalMessage, leavesOpen: keptOpen, bare: finalMessage === unquotedMessage,
-        });
-        if (!sentAt) return reply;
-        const shown = keptOpen ? stillShows(store.getCardById(id), card) : finish(card, unquotedMessage, sentAt);
+        const answer = body.confirmSent ? { words: finalMessage, bare: finalMessage === unquotedMessage } : linkedAnswer(card, finalMessage);
+        finalMessage = answer.words;
+        const sent = await sendOverLink(req, reply, { card, source, attempt, ids, earlier, ...answer, leavesOpen: keptOpen });
+        if (!sent) return reply;
+        const shown = keptOpen ? stillShows(store.getCardById(id), card) : finish(card, unquotedMessage, sent.sentAt);
         store.recordAudit({
           action: 't3_reply', targetType: 'card', targetId: id, summary: `Replied to ${card.threadTitle ?? card.threadId}`,
           detail: card.kind === 'auth_grant' ? null : finalMessage.slice(0, 240),
         });
         const snapshot = sync.emitSnapshot();
         sync.emitTimelineUpdated({ threadIds: [card.threadId], dbChanged: true, updatedAt: new Date().toISOString() });
-        return { ok: true, keptOpen, askSuperseded: !shown, dispatchedMessage: finalMessage, messageId: ids.messageId, snapshot };
+        return { ok: true, keptOpen, askSuperseded: !shown, dispatchedMessage: finalMessage, messageId: sent.messageId, snapshot };
       }
 
       const requestKey = clientRequestKey(body.clientRequestId, 'reply', id);
@@ -2977,7 +3021,7 @@ export async function createApp(opts?: {
       const finished = () => alreadySent(attempt, tried, body.note ?? '');
       // An answer that T3 has is still marked on the card below, unless that was done or the card has moved on from its ask.
       if (arrived && (!tried || card.status !== 'open' || tried.askMessageId !== expectedAskMsgId)) return finished();
-      const refused = source && !arrived && refuseLinked(card, source, body.attachments);
+      const refused = source && !arrived && refuseLinked(card, source, body);
       if (refused) return reply.code(409).send(refused);
       if (card.metadata.t3RuntimeRequest) return arrived ? finished() : rejectNativeDecision(card);
       if (card.status !== 'open') {
@@ -3059,15 +3103,14 @@ export async function createApp(opts?: {
         composed.allResolved = progress.allResolved;
       }
       if (source && !arrived) {
-        const plain = composed.message;
-        composed.message = await contextualReply(card, plain, body.decisions.map(({ index }) => index));
-        const wentOutAt = await sendOverLink(req, reply, {
-          card, source, attempt, ids, earlier, words: composed.message, leavesOpen: !composed.allResolved,
-          bare: composed.message === plain || body.decisions.some(({ choice }) => choice === 'approve' || choice === 'default'),
+        const { words, bare, alike } = linkedAnswer(card, composed.message, body.decisions.map(({ index }) => index));
+        composed.message = words;
+        const sent = await sendOverLink(req, reply, {
+          card, source, attempt, ids, earlier, words, alike, leavesOpen: !composed.allResolved,
+          bare: bare || body.decisions.some(({ choice }) => choice === 'approve' || choice === 'default'),
         });
-        if (!wentOutAt) return reply;
-        sentAt = wentOutAt;
-        messageId = ids.messageId;
+        if (!sent) return reply;
+        ({ sentAt, messageId } = sent);
       } else {
         if (earlier?.state !== 'recorded' && !reserveCardRequest(decideRequestKey, body.confirmNotDelivered, retry)) {
           return reply.code(409).send({ error: 'This decision was already dispatched. Check the thread before retrying.' });
@@ -3213,7 +3256,7 @@ export async function createApp(opts?: {
       if (earlier && earlier.state !== 'absent') return arrived(earlier.sent);
       if (changed()) return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
       const source = linkedSource(card);
-      const refused = source && refuseLinked(card, source);
+      const refused = source && refuseLinked(card, source, body);
       if (refused) return reply.code(409).send(refused);
       if (card.status !== 'open') {
         return reply.code(409).send({ error: `Card is already ${card.status}` });
@@ -3343,12 +3386,12 @@ export async function createApp(opts?: {
       }
 
       if (source) {
-        dispatchMsg = await contextualReply(card, dispatchMsg);
-        const wentOutAt = await sendOverLink(req, reply, {
+        dispatchMsg = linkedAnswer(card, dispatchMsg).words;
+        const sent = await sendOverLink(req, reply, {
           card, source, attempt, ids, earlier, words: dispatchMsg, leavesOpen: false, bare: true,
         });
-        if (!wentOutAt) return reply;
-        sentAt = wentOutAt;
+        if (!sent) return reply;
+        sentAt = sent.sentAt;
       } else if (card.threadId) {
         const defaultExclusion = await checkThreadExclusionStatus(config, card.threadId);
         if (defaultExclusion === 'unavailable') {
@@ -5066,7 +5109,6 @@ export async function createApp(opts?: {
     }
     reply.header('Content-Type', resolved.mime);
     reply.header('X-Content-Type-Options', 'nosniff');
-    reply.header('Cache-Control', 'private, max-age=300');
     if (resolved.isSvg) {
       reply.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
     }
@@ -5105,7 +5147,6 @@ export async function createApp(opts?: {
       }
       const content = fs.readFileSync(resolved.fd, 'utf8');
       reply.header('X-Content-Type-Options', 'nosniff');
-      reply.header('Cache-Control', 'private, max-age=60');
       return {
         ok: true,
         path: resolved.realPath,
@@ -5181,7 +5222,7 @@ export async function createApp(opts?: {
         : dbPath === ':memory:'
           ? null
           : path.join(dataDir, 'connectors'),
-    allowedOrigins,
+    allowedOrigins: ownAddress.origins,
     defaultOrigin: connectorDefaultOrigin,
     localOrigin: `http://127.0.0.1:${config.port}`,
     masterKey: opts?.connectors?.masterKey,
@@ -5260,6 +5301,9 @@ export async function createApp(opts?: {
   connectorRuntime.deliverReply = createReplyDelivery(store, connectorRuntime, opts?.linkedAccounts?.http);
   registerConnectorRoutes(app, connectorRuntime);
   registerSignInRoutes(app, connectorRuntime.signIn);
+  registerAccessRoutes(app, {
+    signIns, address: ownAddress, apiToken: config.apiToken, withoutSignIn, refuse, push, store, onboarding, pages, tools: connectorRuntime, sync,
+  });
   sync.toolReads = toolReads;
   // Linked accounts feed Needs You on each sync. Tests pass fake services; nothing else does.
   sync.linkedAccounts = createLinkedAccountsProvider(connectorRuntime, {

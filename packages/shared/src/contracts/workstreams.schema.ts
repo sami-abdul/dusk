@@ -56,6 +56,7 @@ export const trackerSnapshotSchema = z.object({
   syncedAt: z.string().nullable(),
   unavailable: z.array(source),
   signedOut: z.array(z.enum(['plane', 'linear'])).optional(),
+  unreadable: z.object({ plane: z.number().int(), linear: z.number().int() }).partial().optional(),
   workstreams: z.array(trackerWorkstreamSchema),
 }) satisfies z.ZodType<TrackerSnapshot>;
 
