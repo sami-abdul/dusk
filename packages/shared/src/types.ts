@@ -692,8 +692,7 @@ export interface LiveEventMap {
 export type LiveEventName = keyof LiveEventMap;
 
 export const LIVE_EVENT_NAMES = [
-  'snapshot', 'changes', 'timeline_updated', 'workstreams_updated', 'workstreams_found', 'maintenance', 'catalog', 'heartbeat',
-  'snapshot', 'changes', 'timeline_updated', 'workstreams_updated', 'workstreams_found', 'alert', 'catalog', 'heartbeat',
+  'snapshot', 'changes', 'timeline_updated', 'workstreams_updated', 'workstreams_found', 'maintenance', 'alert', 'catalog', 'heartbeat',
 ] as const satisfies readonly LiveEventName[];
 
 // ---- Optional host integrations (GET /api/health) ----
