@@ -141,14 +141,14 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const profile = sessions.profile();
   if (profile) config.t3BoundEnvironmentId = config.t3EnvironmentId = profile;
   const hosts = new Map<string, T3HostAdapter>();
-  const oldUntil = { asks: oldAsksUntil(deps.store), reports: oldAsksUntil(deps.store, 'reports') };
+  const oldUntil = { asks: oldAsksUntil(deps.store), reports: oldAsksUntil(deps.store, 'reports'), plain: oldAsksUntil(deps.store, 'plain') };
   const asks = new EnvironmentAskStore(deps.store.db);
   const aggregate = new EnvironmentAggregator(config, asks, deps.store, () => sync.groupOf());
   aggregate.oldUntil = oldUntil;
   const closing = new AbortController();
   const signal = (ms = 8000) => AbortSignal.any([closing.signal, AbortSignal.timeout(ms)]);
   sync.environmentFeed = (base, hiddenGroups) => aggregate.merge(base, hiddenGroups);
-  sync.environmentShows = (card) => aggregate.shows(card);
+  sync.environmentShows = (card) => aggregate.shows(card) && !aggregate.holds(card);
   sync.environmentAlerts = () => aggregate.refused();
   sync.environmentThreadGroup = (key) => aggregate.groupOfThread(key);
   const planChecks = new PlanChecks(deps.store, config);
@@ -177,6 +177,9 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     openIn: openIn(),
   });
   aggregate.onOpened = (card) => sync.notifyCards([card]);
+  aggregate.onHeld = (card) => sync.bringTogether([card]);
+  aggregate.untold = (id) => sync.untold(id);
+  aggregate.onReturned = (cards) => (cards.length > 1 ? sync.notifyTogether(cards) : sync.notifyCards(cards));
   aggregate.onChanged = () => publish(config.t3EnvironmentId);
   // T3 said no more than that a question is over, as its list does after a reconnect. One look says how.
   aggregate.onUnclear = (id, threadId, requestId, itemId) => {
@@ -811,6 +814,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       localFallback: !to || (prior?.localFallback ?? (kind === 'local' && localHistoryReadable(config))),
       // When the person last connected it. What an agent asked there before then alerts nobody.
       addedAt: prior && !found.operator ? prior.addedAt : now, t3Version: info?.serverVersion ?? prior?.t3Version ?? null,
+      firstAddedAt: prior?.firstAddedAt ?? prior?.addedAt ?? now,
       linkOut: prior?.linkOut ?? 'app', preferredRoute: prior?.preferredRoute ?? null,
       activeRoute: prior?.activeRoute ?? null, switchedAt: prior?.switchedAt ?? 0,
     });

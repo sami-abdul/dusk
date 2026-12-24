@@ -36,7 +36,7 @@ async function patiently(work, pauseMs) {
   }
 }
 
-/** The same for a program that is waited for on the spot, such as npm, which gives up at once when it finds no site. */
+/** The same for a program that is waited for on the spot, such as npm or git, which gives up at once when it finds no site. */
 export function insist(work, { pauseMs = PAUSE_MS } = {}) {
   const from = Date.now();
   for (let tried = 1; ; tried++) {
@@ -76,3 +76,10 @@ export const installWith = (terminal, line, { pauseMs = PAUSE_MS, ...options } =
   check(answer.status === 0 && !lost, `$ ${line}\n${said(answer)}`);
   return answer;
 }, pauseMs);
+
+/** Types the lines of a guide, one after the other, with the `type` of a part. One that downloads is typed again when it fails. */
+export async function typeLines(type, lines, { pauseMs = PAUSE_MS } = {}) {
+  const seen = [];
+  for (const line of lines) seen.push(await (line.startsWith('curl ') ? patiently(() => type(line), pauseMs) : type(line)));
+  return seen;
+}
