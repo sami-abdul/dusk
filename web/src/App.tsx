@@ -78,7 +78,7 @@ import {
   isSnapshotStale,
 } from '@/lib/badges';
 import { HealthStrip } from '@/components/health/HealthStrip';
-import { areAllContextsHidden } from '@/lib/contexts-api';
+import { allWorkspacesLabel, areAllContextsHidden } from '@/lib/contexts-api';
 import { lazyPart, loadAhead } from '@/lib/chunk-recovery';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
@@ -260,7 +260,7 @@ export function App() {
   const lock = useLock(authRequired && !leaving);
   const [authNonce, setAuthNonce] = useState(0);
   const [view, setView] = useState<ViewId>(() => viewFromLocation(window.location.search));
-  // Settings opens on Automation & Rules unless a link, such as a connector suggestion, names a section.
+  // Settings opens on its first tab unless a link, such as a connector suggestion, names a section.
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(() =>
     viewFromLocation(window.location.search) === 'settings' ? sectionFromLocation(window.location.search) ?? 'general' : 'general'
   );
@@ -802,7 +802,7 @@ export function App() {
 
   const workspaceTabs = useMemo(() => {
     const base = [
-      { value: 'all', label: snapshot?.contextVisibility?.hiddenContextIds.length ? 'All visible' : 'All' },
+      { value: 'all', label: allWorkspacesLabel(snapshot) },
     ];
     if (!snapshot) return base;
     return [
@@ -900,8 +900,8 @@ export function App() {
               <History />
             </Button>
           </Tooltip>
-          <Tooltip content="Sync now">
-            <Button type="button" size="icon-compact" variant="ghost" aria-label="Sync now" disabled={syncing} onClick={() => void handleSync()}>
+          <Tooltip content="Check everything now">
+            <Button type="button" size="icon-compact" variant="ghost" aria-label="Check everything now" disabled={syncing} onClick={() => void handleSync()}>
               <RefreshCw className={syncing ? 'motion-safe:animate-spin' : ''} />
             </Button>
           </Tooltip>

@@ -20,7 +20,7 @@ Dusk is a calm, decision-first control plane over unmodified T3 Code servers. In
 3. **Comms:** One row per person over all channels, with whose turn it is and since when. Beside it the conversation with that person, the agent's draft or a reply (always human-confirmed before send), and a panel with what is open on both sides, calls and linked work. Strictly isolated by workspace (`workspace` boundaries never cross-contaminate).
 4. **Health:** One sentence that is true, or the list of what needs a look, each with what it means and the button to the fix. Green only for what was read and is good. Under it every machine with how it is reached, the connected tools, the plans of T3 with what is left, and the memory of the computer. A strip over the other pages names the worst fault.
 5. **Preference Memory:** Explicit learning loop on priority (`P`) and hide (`X` with optional "why didn't this need you?" rule) that filters future noise and tunes ranking.
-6. **Contexts:** The operator chooses which areas of work appear and can move a workstream from one to another. A hidden context keeps syncing and running in the background.
+6. **Workspaces:** The operator chooses which areas of work appear and can move a workstream from one to another. A hidden workspace keeps syncing and running in the background.
 
 ## Non-Goals (v1)
 
