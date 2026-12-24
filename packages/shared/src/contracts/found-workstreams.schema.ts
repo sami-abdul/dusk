@@ -41,6 +41,7 @@ export const workGroupSchema = z.object({
   hidden: z.boolean(),
   context: z.string().nullable(),
   loose: z.object({ tasks: count, pullRequests: count }),
+  askCards: z.array(z.string()),
   nextNeeded: workstreamNeedSchema.nullable(),
   thenNeeded: workstreamNeedSchema.nullable(),
 }) satisfies z.ZodType<WorkGroup>;

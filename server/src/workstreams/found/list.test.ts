@@ -117,12 +117,29 @@ describe('the list', () => {
   it('says of a group when it needs the person for what is in none of its workstreams', async () => {
     const life = busy();
     const board = [...life.board, row('linear:linearProjects', 'Office', 'Northwind', [['NW-90', 'Order the signs', { by: 'Theo Lindqvist', due: '2026-12-01' }]])];
-    const asks = [ask('card-1', 'Studio:new', 'Which size?', { day: '2027-01-05' }), ask('card-2', 'Studio:billing', 'Which tax rate?'), ask('card-3', 'Attic:t1', 'Elsewhere')];
+    const asks = [ask('card-1', 'Studio:new', 'Which size?', { day: '2027-01-05' }), ask('card-2', 'Studio:billing', 'Which tax rate?')];
     const found = start(source({ ...life, board }, { asks: () => asks, threadNow: (_machine, id) => (id === 'new' ? { title: 'Northwind: Posters', place: null } : null) }));
     const { groups } = await look(found);
-    // The question of Billing is in its row, and nobody knows the thread of the last one.
-    expect(groups.map(({ name, nextNeeded }) => [name, nextNeeded?.what ?? null])).toEqual([['Northwind', 'Which size?'], ['Contoso', null], ['Personal', null]]);
+    // The question of Billing is in its row.
+    expect(groups.map(({ name, nextNeeded, askCards }) => [name, nextNeeded?.what ?? null, askCards])).toEqual([['Northwind', 'Which size?', ['card-1']], ['Contoso', null, []], ['Personal', null, []]]);
     expect(workGroupDetailSchema.strict().parse(found.groupDetail(groups[0].id))).toMatchObject({ nextNeeded: { card: 'card-1', day: '2027-01-05' }, thenNeeded: null, tasks: expect.any(Array) });
+  });
+
+  it('counts an ask that the list has in no group in the group of its card, and without one in the first that is shown', async () => {
+    let [asks, putOff]: OpenAsk[][] = [[], []];
+    const found = start(source(busy(), { asks: () => asks, asksPutOff: () => putOff }));
+    const { groups: [northwind, contoso] } = await look(found);
+    const needs = () => Object.fromEntries(found.answer().groups.map(({ name, nextNeeded, askCards }) => [name, [nextNeeded?.what ?? null, askCards]]));
+    // Nobody knows these threads, for example because each run of a schedule begins one.
+    asks = [ask('card-1', 'Attic:t1', 'Which day?', { now: true }, contoso.id), ask('card-2', 'Attic:t2', 'Which town?'), ask('card-3', 'Attic:t3', 'Which door?', { now: true }, 'gone-1')];
+    expect(needs()).toEqual({ Northwind: ['Which town?', ['card-2', 'card-3']], Contoso: ['Which day?', ['card-1']], Personal: [null, []] });
+    // One group alone says the same, and claims none of the others.
+    expect([northwind, contoso].map(({ id }) => found.groupDetail(id).askCards)).toEqual([['card-2', 'card-3'], ['card-1']]);
+    found.changeGroup(northwind.id, { hidden: true });
+    expect(needs()).toEqual({ Northwind: [null, []], Contoso: ['Which day?', ['card-1', 'card-2', 'card-3']], Personal: [null, []] });
+    // The Inbox shows none that was put off, and the group still says when it comes back.
+    [asks, putOff] = [[], [ask('card-2', 'Attic:t2', 'Which town?', { day: '2099-01-02', is: 'from' })]];
+    expect(needs()).toEqual({ Northwind: [null, []], Contoso: ['Which town?', []], Personal: [null, []] });
   });
 
   it('keeps every ID, and the name that the person knows until it is said nowhere any more or they look again', async () => {
@@ -155,7 +172,7 @@ describe('the list', () => {
     const { groups, workstreams, finding } = first.answer();
     first.stop();
     const again = start(source({}, { isRead: () => false }));
-    expect(again.answer()).toMatchObject({ groups, workstreams, finding });
+    expect(again.answer()).toMatchObject({ groups, workstreams, finding: { ...finding, unread: true } });
     const [{ groupId, id }] = workstreams.filter(({ name }) => name === 'Shop');
     expect(again.filing().groupOf('Studio', 'shop')).toEqual({ groupId, workstreamId: id });
     // Nobody can say yet whether a thread that no row names is new.
@@ -337,6 +354,34 @@ describe('the list', () => {
     const all = found.answer().workstreams.map(({ name }) => name);
     expect(new Set(all).size).toBe(all.length);
     expect(all).toEqual(expect.arrayContaining(['Menu', 'Rota', 'Stock', 'Budget']));
+  });
+
+  it('says that nobody has read the tasks and reviews yet, until the first look since the start is through', async () => {
+    const life = busy();
+    let isBroken = false;
+    // It is in none of the workstreams, and late.
+    Object.assign(life.board.flatMap(({ issues }) => issues).find(({ issueKey }) => issueKey === 'NW-37')!, { assigneeName: 'Dana Reyes', dueDate: '2026-12-01' });
+    const from = source(life);
+    const all = { ...from, facts: () => { if (isBroken) throw new Error('Private detail'); return from.facts(); } };
+    const says = (found: FoundWorkstreams) => { const { finding, groups } = found.answer(); return [finding.state, finding.unread, groups[0].nextNeeded?.what ?? null]; };
+    const first = start(all, { warn: () => undefined });
+    expect(says(first).slice(0, 2)).toEqual(['never', true]);
+    await look(first);
+    expect(says(first)).toEqual(['done', false, 'Move the servers']);
+    first.stop();
+    // What is in no workstream is in no row, so nothing of it is known from before.
+    const next = start(all, { warn: () => undefined });
+    expect(says(next)).toEqual(['done', true, null]);
+    isBroken = true;
+    await look(next);
+    expect(says(next)).toEqual(['failed', true, null]);
+    isBroken = false;
+    await look(next);
+    expect(says(next)).toEqual(['done', false, 'Move the servers']);
+    // One that fails later leaves all that is known.
+    isBroken = true;
+    await look(next);
+    expect(says(next)).toEqual(['failed', false, 'Move the servers']);
   });
 
   it('says so in words when something goes wrong, and keeps the list', async () => {
@@ -874,11 +919,12 @@ describe('when it looks', () => {
     asks.shift();
     found.noticed();
     expect([announce.mock.calls.length, called(found, 'Billing').asks]).toEqual([1, 0]);
-    // Nobody hears of news that changes no question, or one that stands in no workstream, before the next look
+    // Nobody hears of news that changes no question. One that stands in no workstream counts in a group
     found.noticed();
+    expect([announce.mock.calls.length, found.answer().groups[0].askCards]).toEqual([1, ['card-2']]);
     asks.length = 0;
     found.noticed();
-    expect(announce).toHaveBeenCalledTimes(1);
+    expect([announce.mock.calls.length, found.answer().groups[0].askCards]).toEqual([2, []]);
     found.stop();
     read.mockClear();
     found.noticed();

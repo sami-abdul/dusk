@@ -12,6 +12,8 @@ import { byUrgency, cut, inReview, TITLE_CHARS, type Now } from './standing.js';
 /** Something that needs the person, with the thread it came from as `<environmentId>:<threadId>`. */
 export interface ThreadNeed {
   ref: string;
+  /** The group that its card has in the Inbox. It counts there when the list has the thread in none. */
+  groupId: string | null;
   need: WorkstreamNeed;
   /** What else the same card asks for, each at a time of its own. */
   more?: readonly WorkstreamNeed[];

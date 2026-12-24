@@ -280,9 +280,9 @@ export const clients = ({ own = false } = {}) => {
   });
 };
 
-/** An open question of a thread such as `Studio:app`. Its agent stands still, unless it is for another time. */
-export const ask = (card: string, ref: string, what: string, when: Partial<WorkstreamNeed> = { now: true }): OpenAsk =>
-  ({ card, ref, need: { what, now: false, day: null, at: null, is: 'by', card, about: null, url: null, ...when } });
+/** An open question of a thread such as `Studio:app`. Its agent stands still, unless it is for another time. `groupId` is the group of its card. */
+export const ask = (card: string, ref: string, what: string, when: Partial<WorkstreamNeed> = { now: true }, groupId: string | null = null): OpenAsk =>
+  ({ card, ref, groupId, need: { what, now: false, day: null, at: null, is: 'by', card, about: null, url: null, ...when } });
 
 /** Nothing is away but this. */
 export const away = (these: Partial<Away> = {}): Away => ({ machines: new Set(), tools: new Set(), accounts: new Map(), isNameless: false, ...these });

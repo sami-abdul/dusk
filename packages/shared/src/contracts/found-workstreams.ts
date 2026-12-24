@@ -19,6 +19,8 @@ export interface WorkGroup {
    * an issue in a repository that several of them share. It stands under the group, never under a guess.
    */
   loose: { tasks: number; pullRequests: number };
+  /** The open asks of its threads that are in none of its workstreams, by the IDs of their cards. One without any group is in the first. */
+  askCards: string[];
   /** When the person is needed next for what is in the group and in none of its workstreams, an ask of a thread too. */
   nextNeeded: WorkstreamNeed | null;
   /** As in `FoundWorkstream`. */
@@ -254,7 +256,7 @@ export interface WorkstreamsFinding {
   /** The same in words for the person, with what they can do about it. */
   note: string | null;
   foundAt: string | null;
-  /** No look has ended since the start. What the list then says of tasks and reviews is from before, or is not there yet. */
+  /** No look has been through since the start, also after one that failed. What the list then says of tasks and reviews is from before, or is not there yet. */
   unread: boolean;
   /** Machines whose threads have not arrived since the start, by name. Their work stands as it was last seen. */
   missing: string[];

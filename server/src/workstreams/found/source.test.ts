@@ -24,7 +24,7 @@ describe('what the server knows of the work', () => {
       machines: {
         threadLists: () => machines as never, workLists: () => [studio], workStamp: () => 'one',
         threadNow: (_id, one) => studio.threads.filter(({ id }) => id === one).map(({ title, projectId }) => ({ title, project: studio.projects.find(({ id }) => id === projectId) ?? null }))[0] ?? null,
-        openAsks: () => [{ environmentId: 'Studio', threadId: 'app', card: { id: 'card-1', title: 'App', summary: 'Which colour?' } as never }],
+        openAsks: () => [{ environmentId: 'Studio', threadId: 'app', card: { id: 'card-1', title: 'App', summary: 'Which colour?', groupId: 'north' } as never }],
         putOffAsks: () => putOff.map((card) => ({ environmentId: 'Studio', threadId: 'app', card: { id: 'card-2', title: 'App', summary: 'Which size?', ...card } as never })),
       },
     });
@@ -70,7 +70,7 @@ describe('what the server knows of the work', () => {
     expect(board({ rows: [], asked: { github: true } })).not.toBe(board({ rows: [], asked: { github: false } }));
     expect(board({ rows: [reviews([pull('northwind/app', 1, 'Photos')])] })).not.toBe(board());
     expect(from({ items: [{ ownerBucket: 'me', assigneeName: null, issueKey: 'NW-1' }] }).stamp()).not.toBe(from().stamp());
-    expect(from().asks()).toEqual([{ ...ask('card-1', 'Studio:app', 'Which colour?'), more: [] }]);
+    expect(from().asks()).toEqual([{ ...ask('card-1', 'Studio:app', 'Which colour?', { now: true }, 'north'), more: [] }]);
     expect(['app', 'notes', 'gone'].map((id) => from().threadNow('Studio', id))).toEqual([
       { title: 'App', place: 'repository:github.com/northwind/app' }, { title: 'Notes', place: 't3_project:Studio:b' }, null,
     ]);
@@ -79,9 +79,9 @@ describe('what the server knows of the work', () => {
   it('has what the person put off at the time that they gave, by the IDs that the work has', () => {
     setPersonTimeZone('Asia/Tokyo');
     const [until, soon] = ['2026-12-27T20:00:00.000Z', '2026-12-25T06:00:00.000Z'];
-    const { ref, need } = ask('card-2', 'Studio:app', 'Which size?', { day: '2026-12-28', at: until, is: 'from' });
+    const { card: _card, ...putOff } = ask('card-2', 'Studio:app', 'Which size?', { day: '2026-12-28', at: until, is: 'from' });
     // One that has no time waits until its agent asks anew.
-    expect(from({ putOff: [{ snoozedUntil: until }, { snoozedUntil: null }] }).asksPutOff()).toEqual([{ ref, need }]);
+    expect(from({ putOff: [{ snoozedUntil: until }, { snoozedUntil: null }] }).asksPutOff()).toEqual([putOff]);
     const triage = [
       { status: 'snoozed', snoozedUntil: until, metadata: { trackerItemIds: ['linear:a1', 'plane:shop:b2'] } }, { status: 'snoozed', snoozedUntil: soon, metadata: { trackerItemIds: ['linear:c3'] } },
       { status: 'open', snoozedUntil: null, metadata: { trackerItemIds: ['linear:d4'] } }, { status: 'snoozed', snoozedUntil: soon, metadata: {} },

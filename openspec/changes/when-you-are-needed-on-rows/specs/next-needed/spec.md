@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: When The Person Is Needed Next
-Every workstream SHALL say when the person is needed there next and for what, or that nothing there waits for them. That SHALL be the first of all these: the open questions of its threads, the questions that the person put off, their own open tasks that have a day, and the pull requests that wait for their review. Which day something belongs to, and what comes first, SHALL follow the rules of the list of Needs you, on the person's clock. A question without a day SHALL wait now while its agent stands still. A review without a day, an offer, and a failed run that goes on by itself SHALL have no date, because they hold nobody up. What the person put off SHALL count from the time that they gave it. A task of theirs that waits for the review of others SHALL NOT count. When only the day is known, no time SHALL be given with it.
+Every workstream SHALL say when the person is needed there next and for what, or that nothing there waits for them. That SHALL be the first of all these: the open questions of its threads, the questions that the person put off, their own open tasks that have a day, and the pull requests that wait for their review. Which day something belongs to SHALL follow the rules of the list of Needs you, on the person's clock. What is overdue SHALL come first, then what waits now, and then the rest by its time, because a row can name only the first: an hour that is still to come SHALL NOT hide an agent that stands still. A workstream SHALL also say the first after that one that is not overdue, so that what is long late does not hide what is ahead. After one that waits now that SHALL be the first with another time, which can come before it on the clock of a page in another time zone. Each question of a card SHALL count at its own time. A question without a day SHALL wait now while its agent stands still. A review without a day, an offer, and a failed run that goes on by itself SHALL have no date, because they hold nobody up. What the person put off SHALL count from the time that they gave it. A task of theirs that waits for the review of others SHALL NOT count. When only the day is known, no time SHALL be given with it.
 
 #### Scenario: The first of several
 - **WHEN** an agent asks for something by Tuesday 08:00, and a task of the person's in the same workstream is due on Friday
@@ -10,6 +10,14 @@ Every workstream SHALL say when the person is needed there next and for what, or
 #### Scenario: An agent stands still
 - **WHEN** an agent has stopped and waits for an answer without a day, and a task there is due tomorrow
 - **THEN** the workstream needs the person now, for that answer
+
+#### Scenario: One waits, and one has until tonight
+- **WHEN** an agent stands still for an answer, and another one there asks for something by 23:00 today
+- **THEN** the workstream needs the person now, for that answer, and then today at 23:00
+
+#### Scenario: Late, and something ahead
+- **WHEN** a task there was due last week, and an agent asks for something by Friday
+- **THEN** the workstream needs the person for the late task first, and then on Friday for the question
 
 #### Scenario: Several questions in one message
 - **WHEN** a card has three questions, and only the second one has a day, which is today
@@ -46,11 +54,22 @@ Within a group, pinned workstreams SHALL come first, then those that need the pe
 - **THEN** the one for Friday stands above the other
 
 ### Requirement: What Is In No Workstream
-A group SHALL say in the same way when the person is needed next for what is in it and in none of its workstreams: its tasks, its pull requests, and the questions of its threads.
+A group SHALL say in the same way when the person is needed next for what is in it and in none of its workstreams: its tasks, its pull requests, and the questions of its threads. Every question that the Inbox shows SHALL count in a workstream or in a group. One whose thread the list has in no group SHALL count in the group that its card has in the Inbox, and without one in the first group that is not hidden. A group SHALL name the cards of its open questions, so that a page shows them where they count.
 
 #### Scenario: A late task that belongs to nothing
 - **WHEN** a late task of the person's is in a group and in none of its workstreams
 - **THEN** the group says that they are needed for that task
+
+#### Scenario: A question from a thread that nobody can place
+- **WHEN** a thread that a schedule began asks something, and neither the list nor its card has a group for it
+- **THEN** the first group that is not hidden says that it needs the person now, for that question
+
+### Requirement: Before The First Look
+Until the first look for work since the start is through, the list SHALL say that nobody has read the tasks and the pull requests yet, also after a look that failed. A page SHALL NOT claim then that nothing needs the person.
+
+#### Scenario: Right after an update
+- **WHEN** the person opens Workstreams a moment after a restart, and a late task of theirs is in none of the workstreams
+- **THEN** the list says that it is not read yet, and after the look the group of that task says that it needs them
 
 ### Requirement: A New Day
 At midnight of the person's clock, and when a question moves to another day, every open page SHALL hear that the list is another one, without waiting for other news.

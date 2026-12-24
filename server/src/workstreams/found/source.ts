@@ -50,6 +50,8 @@ interface Dependencies {
   machines: Pick<EnvironmentAggregator, 'threadLists' | 'workLists' | 'workStamp' | 'threadNow' | 'openAsks' | 'putOffAsks'>;
 }
 
+type ThreadAsk = ReturnType<EnvironmentAggregator['openAsks']>[number];
+
 /** Whether the person wrote the workspaces. Those of a fresh copy say nothing of their work. */
 export const hasOwnWorkspaces = ({ workspaces }: Pick<RuntimeConfig, 'workspaces'>) => workspaces !== STARTING_WORKSPACES && workspaces !== ORIGINAL_WORKSPACES;
 
@@ -69,6 +71,8 @@ export function workSource({ config, store, contexts, tools, machines }: Depende
     return last.says;
   };
   const zone = () => personTimeZone() ?? undefined;
+  const from = ({ environmentId, threadId, card }: ThreadAsk): ThreadNeed =>
+    ({ ref: `${environmentId}:${threadId}`, groupId: card.groupId ?? null, need: needOfCard(card, Date.now(), zone()) });
   /** The machines that went away after they sent their threads. */
   const lost = () => new Set(machines.threadLists().filter(({ state, arrived }) => arrived && (state === 'offline' || state === 'signed_out')).map(({ environmentId }) => environmentId));
   return {
@@ -111,10 +115,11 @@ export function workSource({ config, store, contexts, tools, machines }: Depende
       return machines.threadLists().every(({ state, arrived }) => arrived || state !== 'sending') && tools.held().configured.every((tool) => asked.has(tool));
     },
     isThere: () => machines.threadLists().some(({ state }) => state !== 'off') || tools.held().configured.length > 0,
-    asks: () => machines.openAsks().map(({ environmentId, threadId, card }) => ({ card: card.id, ref: `${environmentId}:${threadId}`, need: needOfCard(card, Date.now(), zone()), more: moreOfCard(card, Date.now(), zone()) })),
-    asksPutOff: () => machines.putOffAsks().flatMap(({ environmentId, threadId, card }) => {
-      const until = Date.parse(card.snoozedUntil ?? '');
-      return until ? [{ ref: `${environmentId}:${threadId}`, need: notBefore(needOfCard(card, Date.now(), zone()), until, zone()) }] : [];
+    asks: () => machines.openAsks().map((one) => ({ card: one.card.id, ...from(one), more: moreOfCard(one.card, Date.now(), zone()) })),
+    asksPutOff: () => machines.putOffAsks().flatMap((one) => {
+      const until = Date.parse(one.card.snoozedUntil ?? '');
+      const { need, ...ask } = from(one);
+      return until ? [{ ...ask, need: notBefore(need, until, zone()) }] : [];
     }),
     tasksPutOff: () => new Map(store.listTriageCards(personToday()).filter(({ status, snoozedUntil }) => status === 'snoozed' && snoozedUntil).flatMap(({ metadata, snoozedUntil }) =>
       (Array.isArray(metadata.trackerItemIds) ? metadata.trackerItemIds : []).map((id) => [taskId(String(id)), Date.parse(snoozedUntil!)] as const))),
