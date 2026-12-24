@@ -2,10 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatThread } from '@/components/chat/ChatThread';
-import {
-  formatWorkingElapsed,
-  OptimisticChatRows,
-} from '@/components/chat/OptimisticChatRows';
+import { AgentWorkingRow, formatWorkingElapsed } from '@/components/chat/AgentWorkingRow';
 import { buildCardChat } from '@/components/inbox/CardDetail';
 import {
   clearThreadTimelineCache,
@@ -420,50 +417,21 @@ describe('Slice 2 — Dashed queued bubbles vs solid sent bubbles & live working
     expect(queuedRow).toContain('Queued');
   });
 
-  it('renders live working indicator with elapsed timer for active running/starting runs and post-dispatch wait', () => {
+  it('says that the agent starts or works, and since when once that is known', () => {
     const startIso = '2026-12-19T12:00:00.000Z';
     expect(formatWorkingElapsed(startIso, Date.parse('2026-12-19T12:00:14.000Z'))).toBe('14s');
     expect(formatWorkingElapsed(startIso, Date.parse('2026-12-19T12:02:05.000Z'))).toBe('2m 5s');
     expect(formatWorkingElapsed(null)).toBeNull();
 
-    const runningHtml = renderToStaticMarkup(
-      createElement(
-        FluidProvider,
-        null,
-        createElement(OptimisticChatRows, {
-          items: [],
-          agentWorking: true,
-          activeRun: { runId: 'run-live', status: 'running', startedAt: startIso },
-          nowMs: Date.parse('2026-12-19T12:00:14.000Z'),
-          onRetry: () => undefined,
-          onEdit: () => undefined,
-          onCancelQueued: () => undefined,
-        })
-      )
-    );
-    expect(runningHtml).toContain('data-agent-working');
-    expect(runningHtml).toContain('data-run-status="running"');
-    expect(runningHtml).toContain('Agent is working');
-    expect(runningHtml).toContain('14s');
-    expect(runningHtml).toContain('ci-breathe');
-
-    const startingHtml = renderToStaticMarkup(
-      createElement(
-        FluidProvider,
-        null,
-        createElement(OptimisticChatRows, {
-          items: [],
-          agentWorking: true,
-          activeRun: { runId: 'run-start', status: 'starting', startedAt: startIso },
-          nowMs: Date.parse('2026-12-19T12:00:03.000Z'),
-          onRetry: () => undefined,
-          onEdit: () => undefined,
-          onCancelQueued: () => undefined,
-        })
-      )
-    );
-    expect(startingHtml).toContain('data-run-status="starting"');
-    expect(startingHtml).toContain('Agent is starting');
-    expect(startingHtml).toContain('3s');
+    const row = (run: ActiveRunInfo | null) =>
+      renderToStaticMarkup(createElement(AgentWorkingRow, { run, nowMs: Date.parse('2026-12-19T12:00:14.000Z') }));
+    const running = row({ runId: 'run-live', status: 'running', startedAt: startIso });
+    for (const part of ['data-agent-working', 'data-run-status="running"', 'Agent is working<', '14s', 'ci-breathe']) expect(running).toContain(part);
+    const starting = row({ runId: 'run-start', status: 'starting', startedAt: startIso });
+    for (const part of ['data-run-status="starting"', 'Agent is starting', '14s']) expect(starting).toContain(part);
+    const unknown = row({ runId: 'run-new', status: 'starting', startedAt: '' });
+    expect(unknown).toContain('Agent is working...');
+    expect(unknown).not.toContain('data-working-elapsed');
+    expect(row(null)).toBe('');
   });
 });
