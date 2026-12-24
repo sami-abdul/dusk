@@ -22,7 +22,8 @@ export interface WorkFacts {
   workspaces: WorkspaceDefinition[];
   /** The person wrote those. The ones of a fresh copy say nothing of their work. */
   ownWorkspaces: boolean;
-  me: { names: readonly string[]; logins: readonly string[] };
+  /** `isUnsure` while GitHub was never asked for the login. The owner of any repository can be the person then. */
+  me: { names: readonly string[]; logins: readonly string[]; isUnsure?: boolean };
   machines: readonly MachineWork[];
   board: readonly BoardRow[];
   /** The keys of the tasks that are the person's own in the Inbox. */

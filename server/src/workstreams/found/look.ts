@@ -131,13 +131,18 @@ export function listOf(sight: Sight, { kept, groups: stored, rows: were, away, a
   const { ids, overlay, things, groups, homes, heads } = placing(sight, { kept, groups: stored });
   const { listed, hidden } = overlay;
 
+  const callOf = (laid: Laid) => laid.one?.given?.name && `${groups.get(laid)} ${nameKey(laid.one.given.name)}`;
+  const calls = new Set(listed.filter(({ one }) => one?.shown).map(callOf));
+  // The person can have called another one like it before one comes back.
+  const given = new Map(listed.map((laid) => [laid, givenOf(laid, overlay, !laid.one?.shown && calls.has(callOf(laid)))]));
+
   const nameOf = (key: string) => sorted.groups.find((group) => group.key === key)!.name;
   const naming = new Map(listed.map((laid): [Laid, Naming] => {
     const { one, row } = laid;
     // As long as anything still calls it so, a workstream keeps the name that the person knows.
     const isKnown = one && (!row || (!asked && (one.given?.own || [row.name, ...row.others].some((name) => nameKey(name) === nameKey(one.name)))));
     return [laid, {
-      group: groups.get(laid)!, isFirst: one?.given?.own !== undefined, given: one?.given?.name, known: isKnown ? one.name : undefined, names: row ? [row.name, ...row.others] : [one!.name],
+      group: groups.get(laid)!, isFirst: one?.given?.own !== undefined, given: given.get(laid)?.name, known: isKnown ? one.name : undefined, names: row ? [row.name, ...row.others] : [one!.name],
       prefix: row ? nameOf(row.group) : stored.map(({ id, givenName, foundName }) => (id === groups.get(laid) ? givenName ?? foundName : null)).find(Boolean) ?? 'Other',
     }];
   }));
@@ -155,11 +160,11 @@ export function listOf(sight: Sight, { kept, groups: stored, rows: were, away, a
   const today = dayOf(facts.now);
   const rows = listed.map((laid) => {
     const { one, row } = laid;
-    const [name, given, all] = [names.get(naming.get(laid)!)!, givenOf(laid, overlay), things.get(laid)!];
+    const [name, said, all] = [names.get(naming.get(laid)!)!, given.get(laid), things.get(laid)!];
     const [found, had]: Things[] = [row ? { threads: row.threads.filter(isOwn), places: row.places } : { threads: one!.threads, places: one!.places }, { ...all, threads: all.threads.filter(isOwn) }];
     const now: KeptWorkstream = {
       id: one?.id ?? newId(), name, namedBy: one && (!row || (name === one.name && name !== row.name)) ? one.namedBy : row!.namedBy, group: row ? ids.of.get(row.group)! : one!.group,
-      ...found, seenAt: today, shown: one?.shown ?? null, ...(isDeepStrictEqual(found, had) ? {} : { had }), ...(given ? { given } : {}),
+      ...found, seenAt: today, shown: one?.shown ?? null, ...(isDeepStrictEqual(found, had) ? {} : { had }), ...(said ? { given: said } : {}),
     };
     return { now, listed: { one: listedOf(now, { ...had, group: groups.get(laid)! }), share: shareOf(laid) } };
   });
@@ -186,12 +191,13 @@ export function listOf(sight: Sight, { kept, groups: stored, rows: were, away, a
   };
 }
 
-/** What the person said of one, without what is over: they wrote again in one that they had dismissed as out of date. */
-function givenOf({ one, row }: Laid, { back }: Overlay): KeptWorkstream['given'] {
-  const at = one && back.get(one);
-  if (!at) return one?.given;
-  const { dismissed: _over, ...given } = one.given!;
-  return { ...given, backSince: new Date(at).toISOString(), ...(row ? {} : { stays: true }) };
+/** What the person said of one, without what is over: a name that another one has by now, and that it is out of date when they wrote in it again. */
+function givenOf({ one, row }: Laid, { back }: Overlay, isTaken: boolean): KeptWorkstream['given'] {
+  if (!one?.given) return undefined;
+  const { dismissed: _over, ...given } = one.given;
+  if (isTaken) delete given.name;
+  const at = back.get(one);
+  return at ? { ...given, backSince: new Date(at).toISOString(), ...(row ? {} : { stays: true }) } : given;
 }
 
 /** One of the list, with the person's words over what was found. */
@@ -208,6 +214,6 @@ export function dismissedOf(kept: readonly KeptWorkstream[]): Map<string, string
   }));
 }
 
-/** The list as it was kept, until the first look after a start. */
-export const rowsOf = (kept: readonly KeptWorkstream[]): Listed[] => kept.filter(({ shown, given }) => shown && !given?.dismissed)
+/** The list as it was kept, until the first look after a start. One that the person makes or brings back before that look was never on the screen. */
+export const rowsOf = (kept: readonly KeptWorkstream[]): Listed[] => kept.filter(({ shown, given }) => (shown || given?.stays) && !given?.dismissed)
   .map((one) => ({ one: listedOf(one, { ...(one.had ?? { threads: one.threads, places: one.places }), group: one.given?.group ?? one.group }), share: null }));

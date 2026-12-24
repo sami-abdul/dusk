@@ -46,6 +46,14 @@ describe('how a workstream stands', () => {
     expect(said.waits.map(({ kind, on, text }) => [kind, on, text])).toEqual([['late', 'you', 'Pay the printer'], ['review', 'you', 'Correct the footer'], ['due', 'you', 'Send the contract']]);
   });
 
+  it('names a next step by its words, without the marks around them, and cuts only the words', () => {
+    const next = (text: string) => stand([], { asks: [{ ...ask, text }] }).next!.text;
+    const link = `[#12](https://github.com/northwind/app/pull/12/files/${'a'.repeat(120)})`;
+    expect(next(`**Approve ${link}** and run \`pnpm release\`, *not* 2 * 3 * 4\n${link}`)).toBe('Answer: Approve #12 and run pnpm release, not 2 * 3 * 4');
+    expect(next(`## ${'Is this right? '.repeat(9)}`)).toBe(`Answer: ${'Is this right? '.repeat(7)}Is this right?…`);
+    expect(stand([['NW-1', 'Rename `cart` to **basket**', { by: 'Dana Reyes' }]]).next!.text).toBe('Rename cart to basket');
+  });
+
   it('waits on the others by their first names', () => {
     const said = stand([['NW-1', 'Design the icons', { by: 'Omar Haddad', due: '2026-12-22' }], ['NW-2', 'Nobody has this one', { due: '2026-12-01' }]], { pulls: [blockedOn('tlindqvist', 'danareyes')] });
     expect(said).toMatchObject({ standing: 'waiting', status: "Theo still has one review to do, and one task of Omar's is late.", waitsOn: ['Omar', 'Theo'], next: null });

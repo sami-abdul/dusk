@@ -33,6 +33,7 @@ describe('what a text of the person names word for word', () => {
     ['a plain word', 'Platform work for the shop, and the site too.'],
     ['part of a longer name', 'northwind/patient-app-ios, my-patient-app and NW-311'],
     ['a pull request', 'https://github.com/northwind/patient-app/pull/12'],
+    ['one of another owner that has the same name', 'The repository fabrikam/patient-app, or https://github.com/fabrikam/patient-app'],
     ['the name of a group, or of a team', 'The project Contoso, by the Data team.'],
     ['what the person rules out', 'All but not northwind/patient-app. It doesn’t have NW-31.'],
     ['a list of what is not in it', 'Not part of it:\n- Platform\n- northwind/patient-app'],

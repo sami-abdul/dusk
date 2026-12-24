@@ -73,7 +73,8 @@ interface Undo {
   token: string;
   stand: Stand;
   groups: readonly StoredGroup[];
-  hidden: ReadonlySet<string>;
+  /** The groups that the change hid or showed, and whether each was hidden before. Settings can hide others since. */
+  hidden: ReadonlyMap<string, boolean>;
   /** The workstream that the change made. */
   made?: string;
 }
@@ -159,7 +160,7 @@ export class FoundWorkstreams {
     const row = this.workstreams().find((one) => one.id === id);
     if (!row) return this.answer();
     const { why } = dismissal;
-    const of = why === 'duplicate' ? this.require(dismissal.of).id : null;
+    const of = why === 'duplicate' ? this.target(dismissal.of, [row.groupId]).id : null;
     if (of === id) throw new RefusedError('A workstream cannot go into itself. Pick another one.', 400);
     return this.apply(() => ({ kept: dismissed(this.finder.now.kept, this.finder.now.rows, id, { why, of, group: row.groupId }) }));
   }
@@ -177,13 +178,13 @@ export class FoundWorkstreams {
   }
 
   move(placeId: string, to: WorkPlaceMove): WorkstreamsChanged {
-    const holders = this.finder.now.rows.flatMap(({ one }) => one.places.filter((share) => placeIdOf(share, one) === placeId).map((place) => ({ place, id: one.id })));
+    const holders = this.finder.now.rows.flatMap(({ one }) => one.places.filter((share) => placeIdOf(share, one) === placeId).map((place) => ({ place, id: one.id, group: one.group })));
     if (!holders.length) throw gonePlace();
     // Several can share a repository. It leaves all of them.
     const [{ place }, from] = [holders[0], holders.map(({ id }) => id)];
     return this.apply(() => {
       const { kept } = this.finder.now;
-      if ('workstreamId' in to) return { kept: brought(kept, this.require(to.workstreamId).id, place, from) };
+      if ('workstreamId' in to) return { kept: brought(kept, this.target(to.workstreamId, holders.map(({ group }) => group)).id, place, from) };
       const group = this.groupOf(to)!.id;
       this.checkName(to.newName, group);
       const made: KeptWorkstream = {
@@ -209,7 +210,7 @@ export class FoundWorkstreams {
 
   makeGroup(name: string): WorkstreamsChanged {
     if (this.groups().some((one) => isSame(one.name, name))) throw new RefusedError('There is a group with this name already.');
-    return this.apply(() => ({ madeGroup: this.saved.makeGroup(name) }));
+    return this.apply(() => ({ madeGroup: this.newGroup(name) }));
   }
 
   changeGroup(id: string, change: WorkGroupChange): WorkstreamsChanged {
@@ -255,7 +256,9 @@ export class FoundWorkstreams {
       this.finder.change(kept);
       return made;
     });
-    this.last = { token: randomUUID(), ...before, made };
+    const hidden = this.saved.hiddenGroups();
+    const flipped = [...new Set([...before.hidden, ...hidden])].filter((one) => before.hidden.has(one) !== hidden.has(one));
+    this.last = { token: randomUUID(), ...before, hidden: new Map(flipped.map((one) => [one, before.hidden.has(one)])), made };
     this.follow(before.hidden);
     const id = made ?? madeGroup;
     return { ...this.changed(), ...(id ? { made: id } : {}), undo: this.last.token };
@@ -294,9 +297,20 @@ export class FoundWorkstreams {
     const there = same.find(({ hidden }) => !hidden);
     if (there) return { id: there.id };
     if (same.length) throw new RefusedError('A hidden group has this name. Show it again first.');
-    // "Work" of a fresh copy that gave way to the found groups comes back.
-    const configured = this.configured().find(({ label }) => isSame(label, newGroup));
-    return { id: configured?.id ?? this.saved.makeGroup(newGroup), isNew: true };
+    return { id: this.newGroup(newGroup), isNew: true };
+  }
+
+  /** Adds a group with a name that none in the list has. One that left the list comes back, or there would be two of it once work is found there again. */
+  private newGroup(name: string): string {
+    const there = new Set(this.groups().map(({ id }) => id));
+    // "Work" of a fresh copy that gave way to the found groups, or a found one that nothing was in any more.
+    const left = [
+      ...this.configured().map(({ id, label }) => ({ id, label, isConfigured: true })),
+      ...this.saved.groups().filter(({ configured }) => !configured).map(({ id, foundName }) => ({ id, label: foundName ?? '', isConfigured: false })),
+    ].find(({ id, label }) => !there.has(id) && isSame(label, name));
+    if (!left) return this.saved.makeGroup(name);
+    this.saved.nameGroup(left.id, left.label, left.isConfigured);
+    return left.id;
   }
 
   private checkName(name: string, groupId: string, besides?: string): void {
@@ -383,6 +397,15 @@ export class FoundWorkstreams {
     const row = this.workstreams().find((one) => one.id === id);
     if (!row) throw goneWorkstream();
     return row;
+  }
+
+  /** The one that something goes into. Nothing moves into a hidden group, but what is there already can be put together. */
+  private target(id: string, from: readonly string[]): FoundWorkstream {
+    const into = this.require(id);
+    if (from.some((group) => group !== into.groupId) && this.groups().some((group) => group.id === into.groupId && group.hidden)) {
+      throw new RefusedError('That workstream is in a hidden group. Show the group again first.');
+    }
+    return into;
   }
 
   private changed(): WorkstreamsChanged {

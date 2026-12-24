@@ -9,6 +9,7 @@ import { standingOf, waitsIn, type Now, type OpenAsk } from './standing.js';
 
 type Detail = Pick<FoundWorkstreamDetail, 'waits' | 'tasks' | 'pullRequests'>;
 const HOUR = 3_600_000;
+const NOTHING: Share = { threads: [], tasks: [], pulls: [] };
 
 /** The asks of a workstream's threads, the most urgent first. */
 function asksOf({ one, share }: Listed, asks: readonly OpenAsk[]): OpenAsk[] {
@@ -35,6 +36,12 @@ function placesOf({ one }: Listed, list: FoundList | null, rows: readonly Listed
   }).sort((a, b) => WORK_PLACE_KINDS.indexOf(a.kind) - WORK_PLACE_KINDS.indexOf(b.kind) || a.name.localeCompare(b.name));
 }
 
+/** One that was never on the screen, until a look says what is in it. */
+function unread(asks: readonly OpenAsk[], now: Now): Omit<FoundWorkstream, 'id' | 'groupId' | 'name' | 'namedBy' | 'context' | 'pinned' | 'backSince'> {
+  const { status, ...standing } = standingOf(NOTHING, asks, now);
+  return { about: null, places: [], ...standing, status: asks.length ? status : null };
+}
+
 /** Every news of a machine asks for the whole list, and a row only changes with a look, with its asks or with the hour. */
 const known = new WeakMap<Listed, { at: string; shown: FoundWorkstream }>();
 
@@ -42,7 +49,7 @@ function showRow(row: Listed, list: FoundList | null, rows: readonly Listed[], a
   const { one, share } = row;
   const said = { id: one.id, groupId: one.group, name: one.name, namedBy: one.namedBy, context: one.context, pinned: one.pinned, backSince: one.backSince };
   // Until the first look after a start it is as it was last on the screen.
-  if (!share) return { ...one.shown!, ...said };
+  if (!share) return { ...(one.shown ?? unread(asks, now)), ...said };
   const at = JSON.stringify([now.today, Math.floor(now.now / HOUR), asks]);
   const before = known.get(row);
   if (before?.at === at) return before.shown;
@@ -59,7 +66,7 @@ export const showRows = (rows: readonly Listed[], list: FoundList | null, asks: 
 
 const isOpen = ({ tasks, pulls }: Share): Share => ({ threads: [], tasks: tasks.filter(({ open }) => open), pulls });
 /** What stands under a group and in none of its workstreams, as far as it is open. */
-export const looseOf = (list: FoundList | null, group: string): Share => isOpen(list?.loose.get(group) ?? { threads: [], tasks: [], pulls: [] });
+export const looseOf = (list: FoundList | null, group: string): Share => isOpen(list?.loose.get(group) ?? NOTHING);
 
 /** What is in one, the newest first. */
 export function detailOf(share: Share | null, now: Now): Detail {

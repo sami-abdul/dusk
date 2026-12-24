@@ -2,6 +2,7 @@ import Fastify from 'fastify';
 import { workGroupDetailSchema, workstreamsAnswerSchema, workstreamsChangedSchema } from '@dusk/shared/schemas';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { away, busy, neighbours, NOW, row, source, thread } from '../../__tests__/made-up-work.js';
+import { ContextStore } from '../../contexts/store.js';
 import { Store } from '../../db.js';
 import type { WorkThread } from '../../t3-host/work-list.js';
 import type { WorkspaceDefinition, WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsFoundEvent } from '../../types.js';
@@ -205,6 +206,13 @@ describe('every change of the person', () => {
     expect(await refused('POST', '/undo', { undo: first.undo })).toBe(404);
     expect(shown(await send('POST', '/undo', { undo: second.undo }))).toEqual(shown(first));
   });
+
+  it('is taken back without showing a group again that was hidden in Settings since', async () => {
+    const { undo } = await send('PATCH', `/${called(await list(), 'Billing').id}`, { name: 'Money in' });
+    new ContextStore(store).write(new Map([['personal', true]]));
+    const back = await send('POST', '/undo', { undo });
+    expect([called(back, 'Billing').namedBy, back.groups.find(({ id }) => id === 'personal')?.hidden]).toEqual(['rule', true]);
+  });
 });
 
 describe('a name', () => {
@@ -289,6 +297,17 @@ describe('a group', () => {
       expect(await refused('PATCH', `/${called(now, 'Data cleanup').id}`, to)).toBe(409);
       expect(await refused('PATCH', at(PLATFORM), { newName: 'Servers', ...to })).toBe(409);
     }
+    const [cleanup, shop, relaunch] = ['Data cleanup', 'Shop', 'Website relaunch'].map((name) => called(now, name).id);
+    expect(await refused('POST', `/${cleanup}/merge`, { into: shop })).toBe(409);
+    expect(await refused('PATCH', at(PLATFORM), { workstreamId: shop })).toBe(409);
+    // What is in there already can still be put together.
+    await send('POST', `/${relaunch}/merge`, { into: shop });
+  });
+
+  it('is a new one for the name that one of the settings file had before the person gave it another', async () => {
+    await send('PATCH', '/groups/personal', { name: 'Home' });
+    const { made, ...moved } = await send('PATCH', `/${called(await list(), 'Data cleanup').id}`, { newGroup: 'Personal' });
+    expect([made === 'personal', group(moved, 'Personal').id, called(moved, 'Data cleanup').groupId]).toEqual([false, made, made]);
   });
 });
 
@@ -551,6 +570,35 @@ describe('bringing one back', () => {
     await send('POST', `/${trip}/restore`);
     const back = await look();
     expect([called(back, 'Billing').id, called(back, 'Lisbon trip').id, back.dismissed]).toEqual([billing, trip, []]);
+  });
+
+  it.each([
+    ['the person brings it back', (id: string) => send('POST', `/${id}/restore`)],
+    ['they write in it again', () => { goOn('Lisbon trip', { saidAt: later(), wrote: true }); return look(); }],
+  ])('goes by the name that was found when %s and another one has the one that it had', async (_name, bring) => {
+    const now = await list();
+    const [trip, training] = ['Lisbon trip', 'Marathon training'].map((name) => called(now, name).id);
+    await send('PATCH', `/${trip}`, { name: 'Holidays', context: 'Flights.', contextWas: null });
+    await send('POST', `/${trip}/dismiss`, { why: 'out_of_date' });
+    await send('PATCH', `/${training}`, { name: 'Holidays' });
+    for (const answer of [await bring(trip), await look()]) {
+      expect(called(answer, 'Holidays').id).toBe(training);
+      expect(called(answer, 'Lisbon trip')).toMatchObject({ id: trip, namedBy: 'rule', context: 'Flights.' });
+    }
+  });
+
+  it('shows it at once, also before the first look after a start, like one that is made then', async () => {
+    const now = await list();
+    const { id } = called(now, 'Billing');
+    await send('POST', `/${id}/dismiss`, { why: 'out_of_date' });
+    await restart();
+    const back = await send('POST', `/${id}/restore`);
+    expect([ids(back), called(back, 'Billing')]).toEqual([ids(now), expect.objectContaining({ id, status: null, places: [] })]);
+    const { made, ...moved } = await send('PATCH', at(RETURNS), { newName: 'Returns', groupId: group(now, 'Contoso').id });
+    expect(called(moved, 'Returns').id).toBe(made);
+    const after = await look();
+    expect([ids(after), called(after, 'Returns').counts.tasks]).toEqual([[...ids(now), made].sort(), 1]);
+    expect(called(after, 'Billing')).toEqual(called(now, 'Billing'));
   });
 
   it('is taken back like every other change', async () => {

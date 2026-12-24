@@ -160,8 +160,8 @@ export class FoundStore {
     this.flags.write(new Map([[id, hidden]]));
   }
 
-  /** Puts back what the person had said of the groups, and forgets the ones that they made since. */
-  putBack(groups: readonly StoredGroup[], hidden: ReadonlySet<string>): void {
+  /** Puts back what the person had said of the groups, and forgets the ones that they made since. `hidden` has only the groups to hide or show again. */
+  putBack(groups: readonly StoredGroup[], hidden: ReadonlyMap<string, boolean>): void {
     const before = new Map(groups.map((group) => [group.id, group]));
     const say = this.store.db.prepare('UPDATE work_groups SET given_name = ?, context = ? WHERE id = ?');
     const forget = this.store.db.prepare('DELETE FROM work_groups WHERE id = ?');
@@ -171,7 +171,7 @@ export class FoundStore {
         if (was || key !== null || configured) say.run(was?.givenName ?? null, was?.context ?? null, id);
         else forget.run(id);
       }
-      this.flags.write(new Map([...this.hiddenGroups(), ...hidden].map((id) => [id, hidden.has(id)])));
+      this.flags.write(hidden);
     });
   }
 }

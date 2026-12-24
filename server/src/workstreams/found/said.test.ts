@@ -147,6 +147,14 @@ describe('the list that a plan gets', () => {
     expect(sorted.groups.flatMap(({ threads }) => threads).map(titleOf)).not.toContain('Northwind: Billing');
   });
 
+  it('goes by no words about a group that the settings file lacks by now', () => {
+    const gone: StoredGroup = { id: 'gone', configured: true, key: null, foundName: null, givenName: null, context: 'The project Data cleanup, and northwind/platform.' };
+    const now = first.then(undefined, sight, [gone, ...first.groups]);
+    expect(seen(now)).toEqual(seen(first.then()));
+    const { sorted, groupContext } = now.said;
+    expect(sorted.groups.filter(({ key }) => groupContext(key) !== null)).toEqual([]);
+  });
+
   it('has one that the person described also when nothing is in it yet', () => {
     const made: KeptWorkstream = { id: 'made', name: 'Winter sale', namedBy: 'rule', group: first.group('Contoso'), threads: [], places: [], seenAt: '2026-12-24', shown: null, given: { name: 'Winter sale', group: first.group('Contoso'), stays: true } };
     const bare = first.then(({ kept }) => [...kept, made]);

@@ -158,7 +158,10 @@ class Sorter {
   private knowGroups() {
     for (const { group } of this.own) if (group) this.groups.add(group, { firm: true, made: true });
     const hold = (key: string | null, name: string) => key && this.holding.set(key, (this.holding.get(key) ?? new Set()).add(name));
-    for (const place of this.repositories) if (!place.setting && this.isUsed(place)) hold(this.groupOfOwner(place, true), nameKey(place.name.split('/').at(-1)!));
+    const takeOwners = () => {
+      for (const place of this.repositories) if (!place.setting && this.isUsed(place)) hold(this.groupOfOwner(place, true), nameKey(place.name.split('/').at(-1)!));
+    };
+    if (!this.facts.me.isUnsure) takeOwners();
     const over = new Map<string, Set<string>>();
     // "Acme - Website" beside "Globex - Website" says two clients. "Shop - Checkout" and "Shop - Returns" say one shop.
     const starts = new Map<string, Set<string>>();
@@ -182,6 +185,8 @@ class Sorter {
       if (area && !isKind(area) && isName(area) && !this.known.has(nameKey(area))) shared.set(area, (shared.get(area) ?? new Set()).add(nameKey(name)));
     }
     for (const [area, names] of shared) if (names.size > 1) for (const name of names) hold(this.groups.add(area, { firm: true, said: true }), name);
+    // One that can be the person only counts for a group that something else speaks of.
+    if (this.facts.me.isUnsure) takeOwners();
     this.aboutPlace.clear();
     this.groupAt.clear();
     for (const { area } of this.work.tasks.values()) if (area) this.known.add(area);
@@ -189,8 +194,9 @@ class Sorter {
 
   /** The group of a repository's owner. One that is called like a project is no group: its repositories are that project's. */
   private groupOfOwner(place: Place, firm = false): string | null {
-    const owner = ownerOf(place, this.facts.me);
-    return !owner || (this.called.has(nameKey(owner)) && !this.groups.named(owner)) ? null : this.groups.add(owner, { firm });
+    const { me } = this.facts;
+    const owner = ownerOf(place, me);
+    return !owner || ((me.isUnsure || this.called.has(nameKey(owner))) && !this.groups.named(owner)) ? null : this.groups.add(owner, { firm });
   }
 
   /** Whether the name over a project says an area of work. "Engineering" says none, and neither does its own name. */

@@ -34,12 +34,16 @@ interface Name {
   isSure: boolean;
 }
 
-/** Where a name stands in a line as words of its own. `northwind/web` is none in `northwind/web-app`, nor in the link to a pull request. */
+/**
+ * Where a name stands in a line as words of its own. `northwind/web` is none in `northwind/web-app`, nor in the link to a pull request,
+ * and `web` is none in `contoso/web`, which is somebody else's.
+ */
 function* placesIn(line: string, { text, kind }: Name): Generator<number> {
+  const begins = kind === 'repository' && !text.includes('/') ? /[\p{L}\p{N}_/-]/u : /[\p{L}\p{N}_-]/u;
   for (let at = line.indexOf(text); at >= 0; at = line.indexOf(text, at + 1)) {
     const [before, after] = [line[at - 1] ?? ' ', line.slice(at + text.length)];
     const ends = kind === 'repository' ? /^(?:\.git)?(?![\p{L}\p{N}_-]|[/.][\p{L}\p{N}])/u : /^(?![\p{L}\p{N}])/u;
-    if (!/[\p{L}\p{N}_-]/u.test(before) && ends.test(after)) yield at;
+    if (!begins.test(before) && ends.test(after)) yield at;
   }
 }
 

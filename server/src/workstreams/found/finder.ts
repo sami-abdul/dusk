@@ -96,7 +96,8 @@ export class Finder {
     const stored = deps.saved.list();
     const kept = stored?.workstreams ?? [];
     this.now = { sight: null, list: null, kept, rows: rowsOf(kept), dismissed: dismissedOf(kept), went: stored?.went ?? {}, loose: new Map(Object.entries(stored?.groups ?? {})) };
-    if (stored) this.finding = { state: 'done', ...stored.finding };
+    // A change of the person's is written down before the first look too.
+    if (stored) this.finding = { state: stored.finding.foundAt === null ? 'never' : 'done', ...stored.finding };
   }
 
   /** Looks by itself from now on. Until then it only does when the person asks. */
@@ -149,7 +150,8 @@ export class Finder {
   wrote(): void {
     clearTimeout(this.wroteTimer);
     this.wroteTimer = setTimeout(() => {
-      if (this.isStopped) return;
+      // The very first look waits until there is something to look at, and has these words then.
+      if (this.isStopped || (this.finding.foundAt === null && !this.isLooking)) return;
       this.isBehind = true;
       this.tell({ state: 'reading', note: null });
       void this.work();

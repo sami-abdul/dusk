@@ -83,11 +83,11 @@ class GroupIds {
 }
 
 /** What the person wrote, as far as it names a repository, a project or a task that the settings file or their own choice gives nobody else. */
-function readWords({ facts, work, sorted }: Sight, { kept, groups: stored }: Known, ids: ReadonlyMap<string, string>) {
+function readWords({ facts, work, sorted }: Sight, { kept, groups: stored }: Known, ids: GroupIds) {
   const calls = new Set([...sorted.groups.map(({ name }) => name), ...stored.flatMap(({ givenName, foundName }) => [givenName ?? '', foundName ?? ''])].filter(Boolean).map(nameKey));
   const read = mentions(work, (name) => calls.has(nameKey(name)));
   const isFree = (place: string, group: string) => (groupNamed(facts, work.places.get(place)!) ?? group) === group;
-  const isNear = (group: string) => (place: string) => ids.get(sorted.homes.get(place) ?? '') === group;
+  const isNear = (group: string) => (place: string) => ids.of.get(sorted.homes.get(place) ?? '') === group;
   const of = new Map<KeptWorkstream, Mentions>();
   for (const one of kept) {
     if (!one.given?.context || one.given.dismissed) continue;
@@ -98,7 +98,8 @@ function readWords({ facts, work, sorted }: Sight, { kept, groups: stored }: Kno
   /** The group of each place that the words about one name. */
   const groups = new Map<string, string | null>();
   for (const { id, context } of stored) {
-    if (!context) continue;
+    // The settings file can lack a group by now that the person wrote about.
+    if (!context || !ids.isThere(id)) continue;
     for (const place of read(context, isNear(id)).places) if (isFree(place, id)) groups.set(place, groups.has(place) ? null : id);
   }
   return { of, groups };
@@ -122,7 +123,7 @@ export interface Placed {
 export function placing(sight: Sight, known: Known): Placed {
   const { facts, work, sorted } = sight;
   const ids = new GroupIds(facts, sorted, known.groups);
-  const words = readWords(sight, known, ids.of);
+  const words = readWords(sight, known, ids);
   const overlay = lay(work, { sorted, kept: known.kept, groupOf: ({ group }) => ids.of.get(group), mentioned: words.of });
   const all = [...overlay.hidden, ...overlay.listed];
   ids.fill(new Map(all.flatMap(({ one, row }) => (one && row ? [[row, one] as const] : []))));
@@ -216,7 +217,7 @@ export function asSaid(sight: Sight, known: Known): Said {
       return all && isChanged(all) ? all : undefined;
     },
     context: (row) => rows.get(row)?.given?.context ?? null,
-    groupContext: (key) => known.groups.find(({ id }) => keyOf(id) === key)?.context ?? null,
+    groupContext: (key) => known.groups.find(({ id }) => sayings.get(id)?.key === key)?.context ?? null,
     dismissed: known.kept.flatMap((one) => {
       const { why, group, at } = one.given?.dismissed ?? {};
       if (!why || why === 'duplicate' || back.has(one)) return [];
