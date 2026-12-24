@@ -218,6 +218,26 @@ describe('an answer that takes things out of a row', () => {
     }
   });
 
+  it('keeps the person repository apart when an entry joins the client project with another row under the old name', async () => {
+    const got = await askPlan(life(), (ids) => but(ids, [
+      { name: 'Door agents', group: groupOf(ids, 'Security'), has: [ids.row('Security'), ids.place(PROJECT)] },
+    ], [], ['Door agents']));
+    expect(withThis(got, 'plane: Door agents')).toEqual([expect.arrayContaining(['Fabrikam: Security HQ'])]);
+    expect(withThis(got, OWN)).toEqual([[OWN]]);
+    expect(mixed(got)).toEqual([]);
+  });
+
+  it('keeps the person repository apart when an entry joins the client project with a loose thread', async () => {
+    const { machines: [one], ...rest } = life();
+    const given = { ...rest, machines: [{ ...one, threads: [...one.threads, thread('f-platform', 'Fabrikam: Quick question?', { id: 'quick', made: 2 })] }] };
+    const got = await askPlan(given, (ids) => but(ids, [
+      { name: 'Doors', group: groupOf(ids, 'Security'), has: [ids.place(PROJECT), ids.thread('Fabrikam: Quick question?')] },
+    ], [], ['Door agents']));
+    expect(withThis(got, 'plane: Door agents')).toEqual([['Fabrikam: Quick question?', 'fabrikam-labs/platform', 'plane: Door agents']]);
+    expect(withThis(got, OWN)).toEqual([[OWN]]);
+    expect(mixed(got)).toEqual([]);
+  });
+
   it('decides for each place whether it goes along', async () => {
     for (const one of await twice(life({ repositories: [OWN, THEIRS] }), giving((ids) => [ids.place(PROJECT)], (ids) => [ids.row('Door agents')]))) {
       expect(withThis(one, THEIRS)).toEqual([expect.arrayContaining(['Fabrikam: Security HQ', 'plane: Door agents'])]);
@@ -338,6 +358,43 @@ describe('where a thread works for two owners', () => {
     for (const got of await twice(life, (ids) => but(ids, [
       { name: 'Boiler Shop', group: groupOf(ids, 'Boiler Shop'), has: [ids.row('Boiler Shop'), ids.place('boiler-shop/agents')] }, { name: 'Security', group: groupOf(ids, 'Security'), has: [ids.row('Security'), ids.place('API (Plane, fabrikam-labs)')] },
     ], [], ['Door locks']), last)) expect(withThis(got, 'fabrikam-labs/api')).toEqual([expect.arrayContaining(['Fabrikam: Security HQ', 'plane: API'])]);
+  });
+
+  it('does not pull a client repository into another client row through a pull request when the plan takes them apart', async () => {
+    const { machines: [one], ...rest } = tying(clients());
+    const given = {
+      ...rest,
+      machines: [{
+        ...one,
+        projects: [...one.projects, project('f-web', 'website', 'fabrikam-labs/website')],
+        threads: [...one.threads, thread('f-web', 'Check the web', { id: 'f-web-a', by: 'agent', made: 40, moved: 30 })],
+      }],
+    };
+    const { work, result: { last: base } } = await askPlan(given, (ids) => ids.same());
+    const picked = new Set(['fabrikam-labs/api', 'fabrikam-labs/website', 'boiler-shop/agents']);
+    const isPicked = (id: string) => picked.has(work.places.get(id)?.name ?? '');
+    const places = base!.workstreams.flatMap((row) => row.places.filter(({ id }) => isPicked(id)));
+    const threads = base!.workstreams.flatMap((row) => row.threads.filter((ref) => isPicked(work.threads.get(ref)?.place ?? '')));
+    const left = base!.workstreams.map((row) => ({
+      ...row,
+      threads: row.threads.filter((ref) => !threads.includes(ref)),
+      places: row.places.filter(({ id }) => !isPicked(id)),
+    }));
+    const fabrikam = left.find(({ name }) => name === 'Security')!.group;
+    const last: LastList = {
+      ...base!,
+      workstreams: [...left, { name: 'Door locks', namedBy: 'plan', others: [], group: fabrikam, threads, places, isOver: true }],
+    };
+    const [first, again] = await twice(given, (ids) => but(ids, [
+      { name: 'Boiler Shop', group: groupOf(ids, 'Boiler Shop'), has: [ids.row('Boiler Shop'), ids.place('boiler-shop/agents')] },
+      { name: 'Door locks', group: groupOf(ids, 'Door locks'), has: [ids.row('Door locks')] },
+    ]), last);
+    expect(withThis(first, 'fabrikam-labs/api')).toEqual([['fabrikam-labs/api', 'fabrikam-labs/website']]);
+    expect(withThis(again, 'fabrikam-labs/api')).toEqual([['fabrikam-labs/api', 'plane: API']]);
+    for (const got of [first, again]) {
+      expect(withThis(got, 'boiler-shop/agents')).toEqual([expect.arrayContaining(['Boiler Shop HQ'])]);
+      expect(mixed(got)).toEqual([]);
+    }
   });
 
   it('an entry that names a thread beside its row has both, and what that works for', async () => {

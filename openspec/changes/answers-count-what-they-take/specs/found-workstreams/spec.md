@@ -3,7 +3,7 @@
 ### Requirement: What An Answer Takes Out Counts Where It Goes
 What an entry of an answer takes out of a workstream by its own ID SHALL NOT count for the rest of that workstream, neither for whose it is nor for the group that it belongs to, as long as the entry gets it. When it does not get it, that SHALL count where it stays.
 
-While something in the rest is open, all of the rest SHALL stay with the entry that names the workstream, or stand where it was when none does. Where nothing in it is open, each place of the rest SHALL go along for itself with a part that left: with one of its own owner before all others, or with one whose threads work in it. A place SHALL NOT go along with another owner's things that do not work in it, and a repository of the person's own SHALL NOT go along with a client's project or repository only because both stood in one workstream. When no entry names the workstream, what is known to be nobody else's SHALL go along with a thread of the person's that leaves.
+While something in the rest is open, all of the rest SHALL stay with the entry that names the workstream, or stand where it was when none does. Where nothing in it is open, each place of the rest SHALL go along for itself with a part that left, unless anything in that entry is known to be another owner's: with one of its own owner before all others, or with one whose threads work in it. A place SHALL NOT go along with an entry that holds things of another owner, even when a thread of the part that left works in it, and a repository of the person's own SHALL NOT go along with a client's project or repository only because both stood in one workstream. When no entry names the workstream, what is known to be nobody else's SHALL go along with a thread of the person's that leaves.
 
 An entry that names the open work of one workstream and nothing else only calls it otherwise, and SHALL have all of it.
 
@@ -23,6 +23,14 @@ An entry that names the open work of one workstream and nothing else only calls 
 #### Scenario: Another name for a workstream
 - **WHEN** an entry "Doors" names the one open project of "Door agents" and nothing else
 - **THEN** there is one workstream "Doors" with the project and the repository
+
+#### Scenario: A client's project joined with other work under the old name
+- **WHEN** an entry "Door agents" names both "Security" and the open project of "Door agents", or names the project and a loose thread, without naming `danareyes/door-agents`
+- **THEN** `danareyes/door-agents` stays apart in its own workstream
+
+#### Scenario: A pull request into a client's repository when the plan takes them apart
+- **WHEN** "Door locks" holds two quiet repositories of one client and `boiler-shop/agents` whose agent has an open pull request into one of them, and the plan puts `boiler-shop/agents` into "Boiler Shop" and leaves "Door locks" with the first client
+- **THEN** both repositories of the first client stay in "Door locks", and none goes into "Boiler Shop"
 
 #### Scenario: More of one client once the other one's part is out
 - **WHEN** "Door locks" holds the `api` of one client and `boiler-shop/agents`, and the plan puts "Door locks" and "Security" of the first client into one entry and `boiler-shop/agents` into "Boiler Shop"
