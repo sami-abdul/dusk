@@ -818,6 +818,18 @@ describe('An ask that the person moves to another day', () => {
     expect(d.list().sort()).toEqual(both);
   });
 
+  it.each([
+    ['has only a line above it', replyIds('reply', 'older').messageId],
+    ['names an ask that is not known here', answerTo('ask-gone', 'there')],
+  ])('leaves a newer draft of a message as it is when the answer from there %s', async (_, id) => {
+    const { d, sends } = await beside(['Send the email to the client', 'Pick a colour'], { withPlan: false });
+    // No plan reads what is written for a draft, and any later message would close it.
+    expect(d.card('ask-3')?.kind).toBe('outbound_draft');
+    await sends(id, `[Re: ${POINTS[0]}]\n\n1. Done.`, 35);
+    expect(d.list().sort()).toEqual([['ask-1', [1, 2, 3]], ['ask-3', [1, 2]]]);
+    expect(d.ask('ask-3')).toBe('open');
+  });
+
   it.each(['a while later', 'after a start'])('leaves a newer ask as it is when somebody answers it there that had closed it here, %s', async (when) => {
     const store = new Store(':memory:');
     const { t3, d, sends } = await beside([POINTS[0], 'Pick a colour', 'Pick a day'], { store, withPlan: false });
