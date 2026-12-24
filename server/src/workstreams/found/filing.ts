@@ -60,7 +60,7 @@ function wordsOf(text: string): readonly string[] {
   return number && words.at(-1) !== number ? [...words, number] : words;
 }
 
-/** What each group is called, in words, with the longest name first. `key` is what the look calls it. */
+/** What each group is called, in words, with the longest name first. `key` is what the look calls it, and one of the settings file is its own. */
 type Names = readonly { id: string; key: string; words: readonly string[] }[];
 
 /** The names on the page, and those that titles and the settings file have for the same groups, since the person can have changed them. */
@@ -70,7 +70,7 @@ function namesOf(groups: Filing['groups'], list: FoundList | null): Names {
   const keys = new Map(Array.from(list.ids, ([key, id]) => [id, key]));
   const labels = listContexts(list.facts.workspaces).map(({ id, label }) => ({ id, name: label }));
   return [...groups, ...list.groups, ...labels].filter(({ id }) => there.has(id))
-    .map(({ id, name }) => ({ id, key: keys.get(id) ?? id, words: wordsOf(name) }))
+    .map(({ id, name }) => ({ id, key: labels.some((one) => one.id === id) ? id : keys.get(id) ?? id, words: wordsOf(name) }))
     .filter(({ words }) => words.length > 0).sort((a, b) => b.words.length - a.words.length);
 }
 
