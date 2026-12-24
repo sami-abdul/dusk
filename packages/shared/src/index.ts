@@ -18,5 +18,6 @@ export * from './reply-context.js';
 export * from './restart.js';
 export * from './sorting.js';
 export * from './state-changes.js';
+export * from './t3-asks.js';
 export * from './types.js';
 export * from './whatsapp.js';

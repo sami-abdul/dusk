@@ -31,7 +31,6 @@ import {
   type QueueDispatchPayload,
 } from '@/components/composer/useMessageQueue';
 import {
-  formatUserInputReply,
   parseT3RuntimeRequest,
   SecretRequestBanner,
 } from '@/components/inbox/SecretRequestBanner';
@@ -649,7 +648,7 @@ describe('Edge banners, T3 runtime request banner, and Automation settings norma
     })).toEqual({ accountName: 'Slot', status: 'limited', resetsAt: 'later' });
   });
 
-  it('parses secret_request and user_input_request safely and rejects unsafe URLs', () => {
+  it('parses secret_request safely and rejects unsafe URLs', () => {
     const secretReq = parseT3RuntimeRequest({
       t3RuntimeRequest: {
         kind: 'secret_request',
@@ -675,17 +674,8 @@ describe('Edge banners, T3 runtime request banner, and Automation settings norma
     expect(secretHtml).toContain('ABCD-1234');
     expect(secretHtml).toContain('Open in T3 to save securely');
 
-    const inputReq = parseT3RuntimeRequest({
-      t3RuntimeRequest: {
-        kind: 'user_input_request',
-        question: 'Which environment should we deploy?',
-        options: ['Staging', 'Production'],
-      },
-    });
-    expect(inputReq?.kind).toBe('user_input_request');
-    if (inputReq?.kind === 'user_input_request') {
-      expect(formatUserInputReply(inputReq.questions, { 'q-1': ['Staging'] }, {})).toBe('Staging');
-    }
+    // A question has its form in T3Question.tsx, which takes nothing from this record.
+    expect(parseT3RuntimeRequest({ t3RuntimeRequest: { kind: 'user_input_request', question: 'Which environment?' } })).toBeNull();
   });
 
   it('normalizes extensible automation tasks including future backend task ids', () => {
