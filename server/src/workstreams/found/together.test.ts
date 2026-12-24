@@ -657,7 +657,7 @@ describe('two clients who call their things alike', () => {
   it('come apart with the update where an earlier answer made one of them, and a plan is asked once more', async () => {
     const kept = new FoundStore(store).planning()!;
     const { byOwner: _since, ...last } = kept.last!;
-    const [agents, checks, boiler] = ['Agents', 'Personal security', 'Boiler Shop'].map((name) => last.workstreams.find((one) => one.name === name)!);
+    const [agents, checks, boiler] = ['Agents', ' security', 'Boiler Shop'].map((end) => last.workstreams.find(({ name }) => name.endsWith(end))!);
     const isTheirs = ({ id: its }: { id: string }) => its.endsWith('boiler-shop/agents');
     const workstreams = [
       ...last.workstreams.filter((one) => ![agents, checks, boiler].includes(one)), { ...boiler, places: boiler.places.filter((one) => !isTheirs(one)) },

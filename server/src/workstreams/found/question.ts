@@ -266,8 +266,15 @@ class Asking {
 
   /** For each entry the others that a thread, a branch or a pull request works for too, although the places of both have two owners. */
   private *tying(rows: Iterable<AskedRow>): Slices<ReadonlyMap<AskedRow, readonly AskedRow[]>> {
+    const { threads, tasks, pulls } = this.work;
     const isOwn = owning(this.asked.sorted.workstreams);
-    const all = [...rows].map((row) => ({ row, threads: row.stream.threads, places: row.stream.places.filter(isOwn) }));
+    const at = ({ place, pulls: its, tasks: named }: Thread) => [place, ...[...its].map((id) => pulls.get(id)?.place), ...[...named].map((id) => tasks.get(id)?.place)];
+    const all = [...rows].map((row) => {
+      const places = row.stream.places.filter(isOwn);
+      const here = new Set<string | null | undefined>(places.map(({ id }) => id));
+      // Nearly all threads work in their own entry only, and those tie it to none.
+      return { row, places, threads: row.stream.threads.filter((ref) => { const thread = threads.get(ref); return thread && at(thread).some((id) => !here.has(id)); }) };
+    });
     const tied = new Map<AskedRow, AskedRow[]>();
     const tie = (row: AskedRow, other: AskedRow) => tied.set(row, [...(tied.get(row) ?? []), other]);
     for (const [i, one] of all.entries()) {
