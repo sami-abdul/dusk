@@ -15,7 +15,7 @@ import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
 import { closingCard, readClosingAsk } from './closing-card.js';
 import {
-  asksNothing, asksNothingNew, behindNothing, closingRow, codeInRows, FENCED_CODE, inlineNumbered, isBareNothing, readClosingPairs, type ClosingPair, type ClosingPoint,
+  asksNothing, asksNothingNew, behindNothing, closingRow, codeInRows, FENCED_CODE, inlineNumbered, isBareNothing, isPlace, needsNothing, readClosingPairs, type ClosingPair, type ClosingPoint,
 } from './closing-lines.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import {
@@ -53,8 +53,8 @@ export interface ParsedClosingBlock {
   state: 'NEEDS YOU' | 'DONE' | 'RUNNING' | 'FAILED';
   items: NeedsOperatorItem[];
   hadExplicitAskLine: boolean;
-  /** In a block that asks for nothing: by its default the agent does something next by itself. */
-  goesOn?: boolean;
+  /** In a block that asks for nothing: it says more than that, such as what the agent does next. So nobody knows whether all is over. */
+  saysMore?: boolean;
 }
 
 export function classifyDefaultAction(
@@ -271,7 +271,7 @@ function extractBodyNumberedDecisions(
         ctxParts.push(trimmedSub);
       }
 
-      if (!askRaw || isNoOpAsk(askRaw)) continue;
+      if (!askRaw || isBareNothing(askRaw)) continue;
       const defInfo = classifyDefaultAction(rawDefault, `${askRaw} ${ctxParts.join(' ')}`);
       // Never turn an explicitly informational numbered update (e.g. "In-progress live updates
       // (no decision needed yet)") into an actionable decision item when it has no proposed default.
@@ -316,13 +316,13 @@ const PARENTHETICAL_NON_DECISION_RE =
   /\(\s*(?:no\s+(?:operator\s+)?(?:decision|action|approval|input|response|reply)\s+(?:is\s+)?(?:needed|required)(?:\s+(?:yet|now|for\s+now))?|fyi(?:\s+only)?|for\s+your\s+info(?:rmation)?|info\s+only|status\s+only|update\s+only|already\s+(?:resolved|done|completed))\s*\)\s*[.!]?$/i;
 
 const STANDALONE_INFO_SENTENCE_RE =
-  /^(?:for\s+(?:your\s+)?info(?:rmation)?\s+only|fyi|info(?:rmation)?\s+only|(?:status|progress|live)\s+updates?\s+only|update\s+only|nothing\s+(?:else\s+)?(?:for\s+you\s+)?(?:to\s+do|needed|required)(?:\s+(?:yet|now|for\s+now|here))?|no\s+(?:operator\s+)?(?:decision|action|approval|input|response|reply)\s+(?:is\s+)?(?:needed|required)(?:\s+(?:yet|now|for\s+now|here|(?:on|for|about)\s+[^.!?]+))?)\s*[.!]?$/i;
+  /^(?:for\s+(?:your\s+)?info(?:rmation)?\s+only|fyi|info(?:rmation)?\s+only|(?:status|progress|live)\s+updates?\s+only|update\s+only)\s*[.!]?$/i;
 
 function isInformationalSentence(sentence: string): boolean {
   const s = sentence.trim();
   if (!s) return true;
   if (/[?？]/.test(s)) return false;
-  if (isNoOpAsk(s)) return true;
+  if (isBareNothing(s)) return true;
   if (STANDALONE_INFO_SENTENCE_RE.test(s)) return true;
   if (PARENTHETICAL_NON_DECISION_RE.test(s)) {
     const beforeParen = s.replace(PARENTHETICAL_NON_DECISION_RE, '').trim();
@@ -345,32 +345,6 @@ export function isInformationalOnlyAsk(ask: string): boolean {
     .map((s) => s.trim())
     .filter(Boolean);
   return sentences.length > 0 && sentences.every(isInformationalSentence);
-}
-
-export function isNoOpAsk(ask: string): boolean {
-  const trimmed = ask.trim();
-  if (!trimmed) return true;
-  // Require a clause boundary (end of string or punctuation) right after the no-op phrase
-  // so real asks like "None of the migrations applied; pick rollback" or "Nothing builds..." are never dropped.
-  const noOpLeadRe =
-    /^(?:none(?:\s+(?:right\s+now|for\s+now|yet|pending|needed|required|on\s+your\s+side|from\s+you))?|nothing(?:\s+(?:right\s+now|now|for\s+now|yet|pending|needed|required|to\s+do|on\s+your\s+side|from\s+you))?|no\s+(?:operator\s+)?action(?:\s+(?:needed|required))?(?:\s+(?:right\s+now|for\s+now|yet))?|n\/a)(?:$|\s*[.,;:—–\-(/])/i;
-  const leadMatch = trimmed.match(noOpLeadRe);
-  if (!leadMatch) return false;
-
-  const remainder = trimmed.slice(leadMatch[0].length).trim();
-  if (!remainder) return true;
-
-  // Never treat a trailing question, contrast, command, URL, or concrete operator action as a no-op
-  if (/[?\uff1f\u061f]|`[^`]+`|https?:\/\//i.test(remainder)) return false;
-  if (/\b(?:but|except|however|unless|if|until|only)\b/i.test(remainder)) return false;
-  if (
-    /\b(?:confirm|approve|override|reply|decide|choose|pick|select|press\s+\w+|run|login|log\s+in|sign\s+in|grant|auth(?:orize|enticate)?|reauth|oauth|sso|token|credential|send|review|merge|deploy|restart|fix|share|provide|upload|click|accept|enable|disable|rotate|revoke)\b|(?:^|[.!;:,]\s*|\b(?:you|please)\s+)(?:tell(?!\s+you\b)|say|want|prefer)\b/i.test(
-      remainder
-    )
-  ) {
-    return false;
-  }
-  return true;
 }
 
 const NEGATIVE_OR_UNRESOLVED_AUTH_RE =
@@ -2341,11 +2315,6 @@ export function resolveDeicticAskText(
   return out;
 }
 
-/** A link or "#12" with a few words before it, or a path alone behind a colon: "PR: https://…, checks green", "Branch: feat/new-price". */
-const NAMES_PLACE = /^[^\p{L}\p{N}]*(?:[\p{L}\p{N}]+[^\p{L}\p{N}]+){0,6}?(?:https?:\/\/|#\d)|^[^:]{1,40}:\s*`?[\w.-]+\/[\w./-]+`?\.?$/iu;
-const NAMES_STEP = /\b(?:I|we|will|then|next|once|after|when|until|tonight|tomorrow|later|soon|at \d+)\b|^\W*\w+ing (?:(?:the|this|that|it|both|all|on|for|until|pull|pr)\b|#\d)/i;
-/** Whether a line says where something is, and nothing that the agent does with it. */
-const isPlace = (line: string) => NAMES_PLACE.test(line) && !NAMES_STEP.test(line.replace(/https?:\/\/\S+/g, '#1'));
 /** The words of a default where nothing is asked. Right under "Default: none" can stand where the work is, which is no part of it. */
 const withoutPlaces = ([first, ...below]: readonly string[]) => below.reduce(
   (said, line) => (/^(?:none|nothing|wait)?\W*$/i.test(plainDefault(said)) && isPlace(line) ? said : `${said} ${line}`.trim()), first);
@@ -2371,10 +2340,12 @@ export function parseClosingBlock(
   const state = closingRow(lines[stateIdx]).text as ParsedClosingBlock['state'];
   // Under these two "none" is the usual word, in many shapes.
   const inPassing = state === 'RUNNING' || state === 'DONE';
-  const isNothing = (ask: string, said = ask) => asksNothingNew(said) || (inPassing ? asksNothing(said) : isNoOpAsk(ask));
+  // An agent that waits for somebody has to say so in as many words: whatever else stands there is its question.
+  const isNothing = (ask: string, said = ask) => (inPassing ? asksNothingNew(said) || asksNothing(said) : isBareNothing(ask));
 
   const shown = codeInRows(text).split(/\r?\n/);
-  const pairs = readClosingPairs(shown.slice(shown.findLastIndex(isClosingWord) + 1).map(closingRow), inPassing);
+  const rows = shown.slice(shown.findLastIndex(isClosingWord) + 1).map(closingRow);
+  const pairs = readClosingPairs(rows, inPassing);
   const numbers = pairs.flatMap((pair) => pair.points.map((point) => point.number));
   const hadExplicitAskLine = numbers.length > 0;
   const keepsNumbers = pairs.filter((pair) => pair.points.length).length === 1 && !numbers.includes(null) && new Set(numbers).size === numbers.length;
@@ -2394,7 +2365,7 @@ export function parseClosingBlock(
     const ask = resolveDeicticAskText(behindNothing(point.ask), text, fallbackGrantContext);
     const defInfo = classifyDefaultAction(point.rawDefault, [ask, ...point.more].join(' '));
     if (!defInfo.hasDefault && isInformationalOnlyAsk([ask, ...point.more].join('\n').replace(/^- /gm, ''))) return addWords(items.at(-1), point.lines);
-    const context = [intro, ...point.more, defaultIntro && `Default: ${defaultIntro}`].filter(Boolean).join('\n');
+    const context = [intro, ...point.more].filter(Boolean).join('\n');
     // A question without a time of its own has the one that stands around it. What one can choose has times of its own.
     const own = itemDeadline(ask, point.rawDefault, anchorIso);
     const around = own.deadlinePkt || !context
@@ -2409,11 +2380,14 @@ export function parseClosingBlock(
       reversible: defInfo.reversible,
       ...(around.deadlinePkt ? around : own),
     });
-    addWords(items.at(-1), point.beside);
+    addWords(items.at(-1), [defaultIntro && `Default: ${defaultIntro}`, ...point.beside]);
   };
   for (const pair of pairs) {
+    const before = items.length;
     for (const point of pair.points) addPoint(point, pair);
-    addWords(items.at(-1), pair.rest);
+    // What stands above a list and its defaults goes with its questions, and stays here when it has none.
+    const around = items.length > before ? [] : [pair.intro, pair.defaultIntro && `Default: ${pair.defaultIntro}`];
+    addWords(items.at(-1), [...around, ...pair.rest]);
   }
   if (items.length && above.some(Boolean)) items[0].beside = [...above, items[0].beside].filter(Boolean).join('\n\n');
   // That far up the word can also be a heading, so it counts only with several questions below it.
@@ -2487,9 +2461,9 @@ export function parseClosingBlock(
     }
   }
 
-  // Where nothing is asked, the default can still say what the agent does next.
-  const goesOn = !items.length && pairs.some((pair) => pair.defaults.some((said) => namesStep(withoutPlaces(said))));
-  return { state, items, hadExplicitAskLine, ...(goesOn ? { goesOn } : {}) };
+  // The default can say what the agent does next, and what stands behind "none" can be anything.
+  const saysMore = !items.length && (!needsNothing(rows) || pairs.some((pair) => pair.defaults.some((said) => namesStep(withoutPlaces(said)))));
+  return { state, items, hadExplicitAskLine, ...(saysMore ? { saysMore } : {}) };
 }
 
 const STATE_LINE = /^\s*(\*\*)?(?:NEEDS YOU|DONE|RUNNING|FAILED)\1\s*$/;
@@ -2636,7 +2610,7 @@ export function inferCardKindAndPriority(
   hasDraft: boolean
 ): { kind: CardKind; priority: Priority } {
   const low = askText.toLowerCase();
-  const isUrgent = /\b(urgent|asap|overdue|blocked|outage|incident|revoke|expir(?:es|ing|ed))\b/.test(low);
+  const isUrgent = /\b(urgent|asap|overdue|blocked|outage|incident|revoke|expir(?:es|ing|ed))\b/.test(low.replace(/\b(?:nothing|not|no)\s+(?:is\s+)?(?:urgent|blocked)\b/g, ' '));
   if (state === 'FAILED') {
     return { kind: 'failed_run', priority: isUrgent ? 'urgent' : 'high' };
   }

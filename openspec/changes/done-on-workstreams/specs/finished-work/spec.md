@@ -12,7 +12,7 @@ Finished work SHALL be a piece of work that the person ordered in one of their o
 - **THEN** nothing is finished for the person
 
 ### Requirement: Facts Before The Plan
-When a plan has read the newest message of an agent, its word SHALL decide whether something is finished, what it is and how to look at it. Until then, and without a plan, a piece SHALL count as finished when all of these hold: the newest message ends with the state `DONE`, names nothing that the agent needs from the person and nothing that the agent does next by itself, the person has written in that thread at least once and nothing since the report, and there is something to look at. Something to look at SHALL be a file that T3 saw change, a pull request that the agent opened or linked, or a page, a pull request or a file that the report itself links or shows as a whole, and not a line of it. Who began the last run SHALL make no difference, and neither SHALL a look at the files that T3 could not take. A report SHALL count with all that changed from the run on that took the last words of the person, and since the report before it. A run that was at work when they wrote, and that did not take these words, SHALL NOT count. When there is nothing to look at in the newest report, the one before it SHALL count. What the agent does next SHALL be read from the default in its closing block, where "none", "wait" and no default at all name nothing, and any other line counts as a step. A line right under such a default that only says where the work is SHALL be none. A message that asks the person for something SHALL be an ask and no finished work, also when it asks in the text above or below its closing block. An offer of more work SHALL be no such ask, and neither SHALL the wish for a look at the work, since finished work is there for that. A wish that comes with something to do, such as a merge or a price to name, SHALL be an ask. No other rule SHALL guess from words.
+When a plan has read the newest message of an agent, its word SHALL decide whether something is finished, what it is and how to look at it. Until then, and without a plan, a piece SHALL count as finished when all of these hold: the newest message ends with the state `DONE`, names nothing that the agent needs from the person and nothing that the agent does next by itself, the person has written in that thread at least once and nothing since the report, and there is something to look at. Something to look at SHALL be a file that T3 saw change, a pull request that the agent opened or linked, or a page, a pull request or a file that the report itself links or shows as a whole, and not a line of it. Who began the last run SHALL make no difference, and neither SHALL a look at the files that T3 could not take. A report SHALL count with all that changed from the run on that took the last words of the person, and since the report before it. A run that was at work when they wrote, and that did not take these words, SHALL NOT count. When there is nothing to look at in the newest report, the one before it SHALL count. Nothing is needed when every line from `Needs operator:` to its default says "none" and no more, or only says where the work is. Any other word there can be something that is still open, so it SHALL be left to the plan. What the agent does next SHALL be read from the default in its closing block, where "none", "wait" and no default at all name nothing, and any other line counts as a step. A line right under such a default that only says where the work is SHALL be none. A message that asks the person for something SHALL be an ask and no finished work, also when it asks in the text above or below its closing block. An offer of more work SHALL be no such ask, and neither SHALL the wish for a look at the work, since finished work is there for that. A wish that comes with something to do, such as a merge, a letter to send or a price to name, SHALL be an ask. No other rule SHALL guess from words.
 
 #### Scenario: Without a plan
 - **WHEN** no plan is picked, and an agent answers a question of the person with `DONE` at the end, changes nothing and links nothing
@@ -25,6 +25,10 @@ When a plan has read the newest message of an agent, its word SHALL decide wheth
 #### Scenario: The agent goes on
 - **WHEN** a report ends with `DONE`, needs nothing, and has the default "I look at the live page at 12:00 tomorrow and open the next part"
 - **THEN** nothing is finished yet
+
+#### Scenario: More than "none"
+- **WHEN** a report ends with `DONE` and says "None for the code. The price is still yours to approve." behind `Needs operator:`
+- **THEN** nothing is finished until a plan says so
 
 #### Scenario: A question above the closing block
 - **WHEN** a report says "The new page is ready. Should I delete the old one, or keep it?" and ends with `DONE`, needs nothing and has no default
@@ -44,7 +48,7 @@ When a plan has read the newest message of an agent, its word SHALL decide wheth
 - **THEN** the piece leaves the list
 
 ### Requirement: Words Below The Closing Lines
-When nothing stands behind `Needs operator:` in a closing block, its asks SHALL be read from the lines below it. A list there SHALL give one ask for each of its points, also with blank lines between them or with words above it, and a question with a list of answers SHALL be one ask. "None" there SHALL mean that nothing is needed, and a question or a request behind "none" SHALL be an ask. The same SHALL hold for `Default:`. A default right below a point SHALL be for that point alone. In a list of defaults each SHALL go to the point with its number, or else to the one in its place, and a single default SHALL be for all points. It SHALL make no difference whether these words are in bold, in a list, in a heading or in a code block. As soon as a message has an ask, no word from its closing block on SHALL be lost: what belongs to none of the asks SHALL stand with the one above it, and SHALL change neither the kind of the card nor how urgent it is. This SHALL hold for the cards of the Inbox as well, on this computer and on a linked machine.
+When nothing stands behind `Needs operator:` in a closing block, its asks SHALL be read from the lines below it. A list there SHALL give one ask for each of its points, also with blank lines between them or with words above it, and a question with a list of answers SHALL be one ask. A list below words on the line itself SHALL be read in the same way, and so SHALL one that begins on that line. Words above a list that ask nothing SHALL stand with each of its asks, and a question or an order there SHALL keep the points as its details, unless they ask something themselves. What stands first in a line, a dash or a number, SHALL say whether it is a point. Under `NEEDS YOU` and `FAILED` only a bare "none" SHALL mean that nothing is needed, and any other words SHALL be an ask. Under `RUNNING` and `DONE` words such as "none until Monday" and "nothing new" SHALL be no ask, and a question or a request behind them SHALL be one. The list below an empty `Default:` SHALL be read like the one of the asks. A default right below a point SHALL be for that point alone, and words with a default right below them SHALL be an ask of their own, so that no ask ends up in the default of another one. In a list of defaults each SHALL go to the point with its number, or else to the one in its place, and a single default SHALL be for all points. A default for several asks SHALL change neither the kind of the card nor how urgent it is. It SHALL make no difference whether these words are in bold, in a list, in a heading or in a code block. As soon as a message has an ask, no word from its closing block on SHALL be lost: what belongs to none of the asks SHALL stand with the one above it, and SHALL change neither the kind of the card nor how urgent it is. This SHALL hold for the cards of the Inbox as well, on this computer and on a linked machine.
 
 #### Scenario: The ask stands in a list
 - **WHEN** a message ends with `DONE` and has "- Approve the new price" on the line below `Needs operator:`
@@ -57,6 +61,18 @@ When nothing stands behind `Needs operator:` in a closing block, its asks SHALL 
 #### Scenario: A default below each point
 - **WHEN** a message ends with `NEEDS YOU` and has two points below `Needs operator:`, each with a line `Default:` of its own and a blank line between them
 - **THEN** its card asks both, each with its own default
+
+#### Scenario: A list that begins on the line
+- **WHEN** a message ends with `NEEDS YOU` and has "1. Approve the new price" behind `Needs operator:`, with "2." and "3." on the lines below
+- **THEN** its card asks all three
+
+#### Scenario: One default for several asks
+- **WHEN** a message asks to pick a colour and to pick a font, and one default below them says "sign in to the shop on Friday"
+- **THEN** its card is no card for a sign-in, and it is not urgent
+
+#### Scenario: More than "none" while the agent waits
+- **WHEN** a message ends with `NEEDS YOU` and says "None. I still need your VAT number." behind `Needs operator:`
+- **THEN** its card asks for the number
 
 #### Scenario: Words that belong to no ask
 - **WHEN** "What I did:" and a list of it follow below the only ask of a message
