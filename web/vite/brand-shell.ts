@@ -51,7 +51,7 @@ const inShell = (file: string) => readFileSync(new URL(`../shell/${file}`, impor
 /** What a browser shows when it opens the product and gets no answer. `{name}` stands for the computer. */
 export function awayPage(): string {
   const words = (computer: string | null) =>
-    Object.fromEntries((['stopped', 'silent', 'offline'] satisfies Away[]).map((away) => [away, awayWords(away, computer)]));
+    Object.fromEntries((['updating', 'stopped', 'silent', 'offline'] satisfies Away[]).map((away) => [away, awayWords(away, computer)]));
   const all = JSON.stringify({
     here: words(null), named: words('{name}'), nameless: words(''), opening: OPENING, startWith: START_WITH,
   });
