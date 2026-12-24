@@ -1,4 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { ArrowLeft, Check, CheckCheck, Clock, ExternalLink, EyeOff, Globe, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { ChatThread } from '@/components/chat/ChatThread';
@@ -1524,7 +1525,8 @@ export function CardDetail({
             onEdit={
               open && !answeredElsewhere(card, true)
                 ? (id) => {
-                    outbox.edit(id, reply.addFiles);
+                    // The box of a machine that may only be read is there once it holds words, and the caret goes into it.
+                    flushSync(() => outbox.edit(id, reply.addFiles));
                     composerRef.current?.focus();
                   }
                 : undefined
