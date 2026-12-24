@@ -102,7 +102,7 @@ A confirmation or a reply SHALL name the exact text the operator saw. A reply SH
 
 #### Scenario: A draft closes after it was copied
 - **WHEN** the operator copied a draft, and the agent writes a newer one or finishes before the operator slid
-- **THEN** the copied draft stays in the composer and asks whether it was sent, and the newer one opens after the answer
+- **THEN** the copied draft stays in the composer and asks whether it was sent, and the newer one opens after the answer, also when a card, a link or the panel leads to it
 
 #### Scenario: A draft closes while its confirmation is on the way
 - **WHEN** a sync closes the draft that was just slid, and the server asks about something that came after it

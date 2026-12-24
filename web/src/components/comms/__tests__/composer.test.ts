@@ -286,8 +286,8 @@ describe('a draft that closes while the operator is in the middle of it', () => 
   beforeEach(() => void installBrowser());
   afterEach(() => vi.unstubAllGlobals());
 
-  const composing = (items: CommsItem[], status: ComposerProps['status'] = 'open') => {
-    const props = propsFor(items, status);
+  const composing = (items: CommsItem[], status: ComposerProps['status'] = 'open', wanted: ComposerProps['wanted'] = null) => {
+    const props = { ...propsFor(items, status), wanted };
     return () => Composer(props);
   };
   /** The draft in the composer, and whether it says that it closed. */
@@ -312,6 +312,23 @@ describe('a draft that closes while the operator is in the middle of it', () => 
 
     await letGo(view, mine.id);
     expect(shown(view)).toEqual(['newer', false]);
+  });
+
+  it('comes before a newer one that a card, a link or the panel leads to, which opens after the answer', async () => {
+    const asked = message('asked-by-link', 30);
+    const [mine, wanted, newest] = ['copied-2', 'wanted', 'newest'].map((id, n) =>
+      draft({ id, contact: 'Mira Holt', channel: 'Slack', minutesAgo: 9 - n, text: `Version ${n}` })) as [CommsItem, CommsItem, CommsItem];
+    const view = await mount(composing([asked, mine]));
+    beginDraft(mine.id);
+    await view.again(composing([asked, wanted, newest], 'open', { itemId: 'wanted', nonce: 1 }));
+    expect(shown(view)).toEqual(['copied-2', true]);
+    const back = await mount(composing([asked, wanted, newest], 'open', { itemId: 'wanted', nonce: 1 }));
+    expect(shown(back)).toEqual(['copied-2', true]);
+    // From the menu it can be picked all the same
+    await press(find(view.now(), ({ label }) => String(label).includes('Version 2')), 'onSelect');
+    expect(shown(view)).toEqual(['newest', false]);
+    await letGo(back, mine.id);
+    expect(shown(back)).toEqual(['wanted', false]);
   });
 
   it('stays also when it was all there was', async () => {

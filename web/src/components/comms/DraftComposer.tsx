@@ -4,6 +4,7 @@ import { CloudOff, Copy, ExternalLink, MessageSquareReply, PencilLine } from 'lu
 import { LaterActivityNotice } from '@/components/composer/LaterActivityNotice';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-confirm';
+import { toast } from '@/components/liquid-glass/glass-toast';
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { InputMessage } from '@/components/ui/input-message';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
@@ -13,7 +14,7 @@ import type { CommsItem, DashboardSnapshot } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { ComposerField, ComposerFrame, SLIDER_BOX } from './ComposerFrame';
 import { Button, useFingers } from './controls';
-import { draftConfirmKey, useDraftActions, type LaterAsk } from './useDraftActions';
+import { draftConfirmKey, sentNote, useDraftActions, type LaterAsk } from './useDraftActions';
 import { useFieldMax } from './useFieldMax';
 
 export interface DraftComposerProps {
@@ -89,21 +90,24 @@ export function DraftComposer({
 
   // The operator is asked only while the agent can still be told: nobody confirmed it, and T3 holds it
   const [asks, setAsks] = useState(false);
-  const { look, laterAsk } = draft;
+  const { look, laterAsk, unheard } = draft;
+  const pending = busy || draft.copying;
   useEffect(() => {
-    if (!closed || busy) return;
-    // It was only to be changed, and that request is over
+    if (!closed || pending) return;
+    // It was not copied after all, or only to be changed, and that is over
     if (!isDraftBegun(item.id)) return onLetGo(item.id);
     let alive = true;
     void look().then(({ state }) => {
       if (!alive) return;
-      if (state === 'sent' || state === 'gone') onLetGo(item.id);
-      else setAsks(true);
+      if (state !== 'sent' && state !== 'gone') return setAsks(true);
+      // The answer a slide from here never got. Without it the next draft would invite to slide again
+      if (state === 'sent' && unheard.current) toast.success(`Marked sent for ${item.contact}`, { description: sentNote(item, null) });
+      onLetGo(item.id);
     });
     return () => {
       alive = false;
     };
-  }, [closed, busy, laterAsk, stamp, look, item.id, onLetGo]);
+  }, [closed, pending, laterAsk, stamp, look, unheard, item, onLetGo]);
   const over = closed && asks;
 
   const openNote = () => {

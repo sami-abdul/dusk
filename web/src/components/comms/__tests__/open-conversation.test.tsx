@@ -7,7 +7,9 @@ import { useOpenConversation } from '@/components/comms/useOpenConversation';
 import type { AskedAnswer } from '@/components/comms/useWholePeople';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api } from '@/lib/api';
+import { beginDraft, endDraft } from '@/lib/comms-begun-replies';
 import { listPeople, type ChannelFilter, type PeopleTab } from '@/lib/comms-people';
+import { rememberTyped, typedForDraft } from '@/lib/comms-typed';
 import { sha256Hex } from '@/lib/draft-store';
 import type { CommsItem } from '@/lib/types';
 import { ago, chat, directoryOf, draft, HOUR, snapshotOf } from '@/lib/__tests__/comms-builders';
@@ -292,6 +294,18 @@ describe('Archive', () => {
     expect(confirm.mock.calls.map(([id]) => id)).toEqual(['answer']);
     expect((await archiving([answer])).now()!.onDrafts).toBeNull();
     expect((await archiving([mira])).now()!.onDrafts).toBeNull();
+  });
+
+  it('leaves the words of a copied draft alone that closed and waits for its answer', async () => {
+    vi.spyOn(api, 'confirmComms').mockResolvedValue({ ok: true, snapshot: snapshotOf([]) });
+    const [copied, older] = ['copied', 'older'].map((id) => draft({ id, contact: 'Dana Reyes', threadId: answer.threadId }));
+    rememberTyped(copied!, { text: 'Thursday, gladly.' });
+    rememberTyped(older!, { text: 'Wednesday.' });
+    beginDraft(copied!.id);
+    const view = await archiving([dana, answer]);
+    await act(async () => view.now()!.onDrafts!());
+    expect([typedForDraft(copied!)?.text, typedForDraft(older!)]).toEqual(['Thursday, gladly.', null]);
+    endDraft(copied!.id);
   });
 
   it('says so when the first went away and the next was refused', async () => {

@@ -96,3 +96,5 @@ const begunDrafts = new Set<string>();
 export const beginDraft = (itemId: string): void => void begunDrafts.add(itemId);
 export const endDraft = (itemId: string): void => void begunDrafts.delete(itemId);
 export const isDraftBegun = (itemId: string): boolean => begunDrafts.has(itemId);
+/** The drafts that keep what was typed for them when another one is done: those that wait, and those from above. */
+export const keptDrafts = (waiting: ReadonlySet<string>): ReadonlySet<string> => new Set([...waiting, ...begunDrafts]);

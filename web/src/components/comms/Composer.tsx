@@ -37,12 +37,11 @@ export function firstChoice(choices: readonly ComposerChoice[]): ComposerChoice 
  * takes the place of an empty field only, never of a draft, of typed text or of what was picked.
  */
 export function heldChoice(
-  choices: readonly ComposerChoice[], chosen: string | null, held: { picked: boolean; focused: boolean }
+  choices: readonly ComposerChoice[], chosen: string | null, held: { picked: boolean; focused: boolean }, first = firstChoice(choices)
 ): ComposerChoice | null {
   const current = choices.find((entry) => choiceKey(entry) === chosen);
-  if (!current) return firstChoice(choices);
-  if (current.kind === 'draft' || held.picked || held.focused || isStarted(current)) return current;
-  return firstChoice(choices);
+  if (current && (current.kind === 'draft' || held.picked || held.focused || isStarted(current))) return current;
+  return first;
 }
 
 /** The drafts that were open in each conversation, the last one at the end, for as long as this page stays. */
@@ -92,21 +91,20 @@ export function Composer({
   // A draft the operator is in the middle of can close at any moment. It stays until they say how that ended
   const closed = [...openedHere, ...openedAlone].filter(({ id }) => isDraftBegun(id) && !waiting.has(id));
   const choices = closed.length === 0 ? ways : [...closed.map((item) => ({ kind: 'draft' as const, item })), ...ways];
-  const [{ chosen, picked }, setHeld] = useState<{ chosen: string | null; picked: boolean }>(() => {
-    const asked = choices.find(({ item }) => item.id === wanted?.itemId);
-    const first = asked ?? firstChoice(choices);
-    return { chosen: first ? choiceKey(first) : null, picked: Boolean(asked) };
-  });
+  const asked = choices.find(({ item }) => item.id === wanted?.itemId) ?? null;
+  // A closed draft comes before the one the operator came for, or that one could count as sent in its place
+  const first = asked && (closed.length === 0 || closed.includes(asked.item)) ? asked : firstChoice(choices);
+  const [opens, cameFor] = [first && choiceKey(first), asked !== null && first === asked];
+  const [{ chosen, picked }, setHeld] = useState<{ chosen: string | null; picked: boolean }>({ chosen: opens, picked: cameFor });
   const seenNonce = useRef(wanted?.nonce ?? null);
   useEffect(() => {
     if (!wanted || seenNonce.current === wanted.nonce) return;
     seenNonce.current = wanted.nonce;
-    const asked = choices.find(({ item }) => item.id === wanted.itemId);
-    if (asked) setHeld({ chosen: choiceKey(asked), picked: true });
-  }, [wanted, choices]);
+    if (asked) setHeld({ chosen: opens, picked: cameFor });
+  }, [wanted, asked, opens, cameFor]);
   const rootRef = useRef<HTMLDivElement>(null);
   const focused = typeof document !== 'undefined' && Boolean(rootRef.current?.contains(document.activeElement));
-  const choice = heldChoice(choices, chosen, { picked, focused });
+  const choice = heldChoice(choices, chosen, { picked, focused }, first);
   const key = choice ? choiceKey(choice) : null;
   useEffect(() => {
     if (key !== chosen) setHeld({ chosen: key, picked: false });
