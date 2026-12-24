@@ -5,7 +5,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it as test, type TestContext } from 'vitest';
-import { isBeingUpdated } from '../build-info.js';
 import { line, SmallProduct, until } from './fixtures/small-product.js';
 
 /** These start real programs and wait for them, so they run side by side and each gets a minute. */
@@ -212,9 +211,6 @@ describe('Updating under a login service', () => {
     const written = read(service);
     const oldest = git(folder, 'rev-parse', 'HEAD');
     const newest = product.release(2);
-    /** Whether each one that stopped could tell its pages that an update stops it. */
-    const stops: boolean[] = [];
-    product.onStop = () => stops.push(isBeingUpdated(folder));
 
     const updated = await product.run(folder, 'update', '--yes');
     expect(updated.out).toContain('What is new:\n  Version 2\n');
@@ -243,7 +239,7 @@ describe('Updating under a login service', () => {
 
     await product.works(folder, 'keep-running', 'stop');
     // By the update, by the way back, and by a person.
-    expect(stops).toEqual([true, true, false]);
+    expect(product.stops()).toEqual([true, true, false]);
   });
 
   it('goes back by itself when the new version falls over, and shows why', async (t) => {

@@ -109,9 +109,9 @@ async function main() {
     await cdp.waitFor(`document.querySelector('[data-conversation-header] h2')?.innerText === ${q(name)}`, `${name} open in Comms`);
   };
   /** Puts the only chat that is answered in Comms itself, one of WhatsApp on this Mac, into the list or takes it out. */
-  const showMacChat = async (state) => {
+  const showMacChat = async (state, words = 'Line') => {
     const chat = synthetic.store.listComms().find((item) => item.contact === 'Contact A');
-    const messages = Array.from({ length: 40 }, (_, i) => ({ ...chat.messages.at(-1), id: `mac-${i}`, text: `Line ${i + 1}` }));
+    const messages = Array.from({ length: 40 }, (_, i) => ({ ...chat.messages.at(-1), id: `mac-${i}`, text: `${words} ${i + 1}` }));
     synthetic.store.upsertCommsItem({ ...chat, id: 'comm_e2e_mac', contact: 'Contact Mac', conversationKey: 'whatsapp-mac:900000000001@s.whatsapp.net', messages, state });
     await browser.navigate(`${synthetic.baseUrl}/?view=comms`);
     const rows = `Array.from(document.querySelectorAll('[data-comms-row]'))`;
@@ -1221,7 +1221,8 @@ async function main() {
         equal(await js(`document.querySelector('[data-away-strip]')`), null, 'and no line any more');
       };
       const field = '[data-comms-dock] [data-composer-field]';
-      await showMacChat('needs_reply');
+      // It was archived above, and only other messages open it again.
+      await showMacChat('needs_reply', 'Later line');
       await openPerson('Contact Mac');
       await until(`Boolean(document.querySelector(${q(field)}))`, 'a conversation with a reply field');
       check(await focusOn(field), 'the reply takes the caret');
