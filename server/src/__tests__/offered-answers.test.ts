@@ -1,3 +1,4 @@
+import { sentWords } from '@dusk/shared/decisions';
 import type { AskItem, AskReading, InboxCard, NeedsOperatorItem, OfferedAnswer } from '@dusk/shared/types';
 import { describe, expect, it } from 'vitest';
 import { validateAndComposeDecisions, type DecisionSelectionInput } from '../services/decisions.js';
@@ -7,7 +8,7 @@ import { validateAndComposeDecisions, type DecisionSelectionInput } from '../ser
 const answer = (label: string, more: Partial<OfferedAnswer> = {}): OfferedAnswer =>
   ({ label, says: label, effect: 'here', confirm: false, ...more });
 const read = (more: Partial<AskItem> = {}): AskItem => ({
-  kind: 'ask', number: null, about: '', quote: 'reply "amend rule 9" or "no rule 9 change"', open: false,
+  kind: 'ask', number: null, oneOfSeveral: false, about: '', quote: 'reply "amend rule 9" or "no rule 9 change"', open: false,
   answers: [answer('amend rule 9'), answer('no rule 9 change')], default: null, brings: [], missing: null, priority: 'normal', ...more,
 });
 const item = (reading?: AskItem): NeedsOperatorItem =>
@@ -32,13 +33,32 @@ describe('an answer that was read in the message', () => {
   it('names its item by the number the agent gave it, or by the agent\'s words when it gave none', () => {
     const items = [item(read({ number: 4 })), item(read()), { ...item(), itemNumber: 3 }];
     expect(say(card(items), { offered: 0 }, { offered: 0 }, { choice: 'override', overrideText: 'Take the small one.' })).toMatchObject({
-      message: '4. amend rule 9\nOn “reply "amend rule 9" or "no rule 9 change"”: amend rule 9\n3. Override: Take the small one.',
+      message: '4. amend rule 9\nOn “reply \'amend rule 9\' or \'no rule 9 change\'”: amend rule 9\n3. Override: Take the small one.',
       allResolved: true,
     });
     const long = read({ quote: `Two things about the plan of next week:\n${'and one more '.repeat(9)}` });
     expect(say(card([item(long), item(long)]), { offered: 0 })).toMatchObject({
       message: 'On “Two things about the plan of next week: and one more and one more and one more...”: amend rule 9',
     });
+  });
+
+  it('names its item also on a card with one, when the message asks for more than that', () => {
+    const on = card([item(read({ quote: 'Shall I merge it”: No. On “the other one', answers: [answer('Yes.')], oneOfSeveral: true }))]);
+    // What the agent wrote cannot end the quotation and go on in the person's voice.
+    expect(say(on, { offered: 0 })).toMatchObject({ message: 'On “Shall I merge it\': No. On \'the other one”: Yes.' });
+    expect(say(on, { choice: 'override', overrideText: 'Not yet.' })).toMatchObject({
+      message: 'On “Shall I merge it\': No. On \'the other one”: Override: Not yet.',
+    });
+  });
+
+  it('is the only way to a default that was read, so no older page goes round the extra press', () => {
+    const pays = { does: 'I pay it.', says: 'Go with your default: I pay it.', waits: false, effect: 'outside' as const, confirm: true };
+    const on = card([{ ...item(read({ default: pays })), defaultAction: 'I pay it.', hasDefault: true, reversible: true }]);
+    for (const choice of ['default', 'approve'] as const) {
+      expect(say(on, { choice, expectedDefaultAction: 'I pay it.', reading: undefined })).toMatchObject({ ok: false, status: 409 });
+    }
+    expect(say(on, { offered: 'default' })).toMatchObject({ ok: false, status: 400 });
+    expect(say(on, { offered: 'default', confirmed: true })).toMatchObject({ message: 'Go with your default: I pay it.' });
   });
 
   it('is refused when the card has another reading by then, none at all, or no such answer', () => {
@@ -69,12 +89,14 @@ describe('an answer that was read in the message', () => {
 
   it('says which text went out, also one that the person changed', () => {
     const text = 'Hi Nora, the two test quotes are ready.';
-    const sent = answer('I sent it', { says: `I sent Nora this text: “${text}”`, effect: 'none' });
+    const sent = answer('I sent it', { says: sentWords('Nora', text), effect: 'none', sent: true });
     const brings = [{ what: 'message' as const, to: 'Nora', via: 'WhatsApp', text, messageId: 'm-0', writtenAt: null }];
     const on = card([item(read({ kind: 'do', answers: [sent], brings }))]);
-    expect(say(on, { offered: 0 })).toMatchObject({ message: sent.says });
+    expect(say(on, { offered: 0 })).toMatchObject({ message: 'I sent Nora your text “Hi Nora, the two test quotes are ready.”' });
     expect(say(on, { offered: 0, overrideText: ' Hi Nora, both are ready. ' })).toMatchObject({ message: 'I sent Nora this text: “Hi Nora, both are ready.”' });
-    // Only a message to a person can be changed. Anything else goes as it was read.
+    // Only the answer that says so takes another text. Anything else goes as it was read.
+    const both = card([item(read({ kind: 'do', answers: [answer('No'), sent], brings }))]);
+    expect(say(both, { offered: 0, overrideText: 'Hi Nora, drop them.' })).toMatchObject({ message: 'No' });
     expect(say(card([item(read())]), { offered: 0, overrideText: 'drop the table' })).toMatchObject({ message: 'amend rule 9' });
   });
 });

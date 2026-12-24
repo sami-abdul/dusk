@@ -3053,7 +3053,7 @@ export async function createApp(opts?: {
         composed.message = words;
         const sent = await sendOverLink(req, reply, {
           card, source, attempt, ids, earlier, words, alike, leavesOpen: !composed.allResolved,
-          bare: bare || body.decisions.some(({ choice }) => choice === 'approve' || choice === 'default'),
+          bare: bare || body.decisions.some(({ choice }) => choice === 'approve' || choice === 'default' || choice === 'offered'),
         });
         if (!sent) return reply;
         ({ sentAt, messageId } = sent);

@@ -25,14 +25,17 @@ export interface OfferedAnswer {
   says: string;
   effect: AnswerEffect;
   /**
-   * The press asks once more, because the plan or the rules say that this goes outside or cannot be taken back. The
-   * server refuses it without `confirmed`.
+   * The press asks once more, because the plan or the rules say that this goes outside or cannot be taken back. It shows
+   * the agent's own words (`quote`) and what goes out (`says`), never the plan's sentence, which a text in the message can
+   * bend. The server refuses it without `confirmed`.
    */
   confirm: boolean;
+  /** It says that the person sent the message in `brings`. Only with this one can the text be changed first. */
+  sent?: true;
 }
 
 /** What the agent does when nobody answers. Its button is "Approve default". */
-export interface OfferedDefault extends Omit<OfferedAnswer, 'label'> {
+export interface OfferedDefault extends Omit<OfferedAnswer, 'label' | 'sent'> {
   /** The agent's own words for it, as they stand in the message. */
   does: string;
   /** It only waits. Approving that leaves things as they are, and the item is answered all the same. */
@@ -56,6 +59,10 @@ export interface Brought {
   /** The message of T3 it stands in, and when that was written. */
   messageId: string;
   writtenAt: string | null;
+  /** The draft in Comms that holds this very text, once somebody made one. Found by code. */
+  draftId?: string | null;
+  /** The conversation in Comms with the one who gets it, for "Open the chat". Found by code, and null when Comms knows none. */
+  commsId?: string | null;
 }
 
 /** What an item points at and the thread does not hold. The item stays open when the person asks for it. */
@@ -79,6 +86,8 @@ export interface AskItem {
   kind: AskItemKind;
   /** The number the message gives it. Null when it gives none: the agent knows no other, so the card shows none. */
   number: number | null;
+  /** The message asks for more than this, as the plan or the rules see it, so an answer says which item it is for. */
+  oneOfSeveral: boolean;
   /** What it is about, in one or two sentences that stand alone, or ''. */
   about: string;
   /** The words of the message it was read from. */
@@ -88,6 +97,7 @@ export interface AskItem {
   /** Up to four, in the order of the message. */
   answers: OfferedAnswer[];
   default: OfferedDefault | null;
+  /** Up to three, each of up to 8,000 characters. At most one is a `message`: texts for two people are two items. */
   brings: Brought[];
   missing: MissingThing | null;
   priority: Priority;

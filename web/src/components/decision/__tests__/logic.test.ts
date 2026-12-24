@@ -376,15 +376,17 @@ describe('selections sent to the server', () => {
 describe('reply preview', () => {
   it('shows an answer that was read in the message as the server sends it, and leaves an item open whose text is asked for', () => {
     const reading = {
-      kind: 'ask', number: null, about: '', quote: 'reply "amend rule 9" or "no rule 9 change"', open: false,
+      kind: 'ask', number: null, oneOfSeveral: false, about: '', quote: 'reply "amend rule 9" or "no rule 9 change"', open: false,
       answers: [{ label: 'Amend rule 9', says: 'amend rule 9', effect: 'here', confirm: false }], default: null, brings: [],
       missing: { what: 'text', to: null, says: 'Give me the exact text, ready to copy.' }, priority: 'normal',
     } satisfies NonNullable<NeedsOperatorItem['reading']>;
     const rows = buildRowModels(card([item('Shall rule 9 change?', { reading }), item('Send it?', { reading: { ...reading, number: 7 } })]));
     const answered = [{ index: 0, choice: 'offered' as const, offered: 0 }, { index: 1, choice: 'offered' as const, offered: 'missing' as const }];
     expect(previewReply(rows, answered)).toBe(
-      'On “reply "amend rule 9" or "no rule 9 change"”: amend rule 9\n7. Give me the exact text, ready to copy.'
+      "On “reply 'amend rule 9' or 'no rule 9 change'”: amend rule 9\n7. Give me the exact text, ready to copy."
     );
+    const [one] = buildRowModels(card([item('Shall rule 9 change?', { reading: { ...reading, number: 2, oneOfSeveral: true } })]));
+    expect(previewReply([one], answered.slice(0, 1))).toBe('2. amend rule 9');
     expect([willResolve(rows, answered), remainingAfter(rows, answered)]).toEqual([false, 1]);
   });
 

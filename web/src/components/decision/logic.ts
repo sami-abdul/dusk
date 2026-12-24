@@ -837,7 +837,8 @@ export function decisionContextCard<
 }
 
 /** Whether an item stays open after this answer: it is deferred, waits for the person, or asks for what is missing. */
-const leavesItOpen = (s: DecisionSelection): boolean => s.choice === 'hold' || Boolean(s.awaitOperator) || s.offered === 'missing';
+const leavesItOpen = (s: DecisionSelection): boolean =>
+  s.choice === 'hold' || Boolean(s.awaitOperator) || (s.choice === 'offered' && s.offered === 'missing');
 
 /** Whether sending these selections answers every item and so closes the card. */
 export function willResolve(rows: RowModel[], selections: DecisionSelection[]): boolean {
@@ -854,16 +855,16 @@ export function remainingAfter(rows: RowModel[], selections: DecisionSelection[]
   return rows.filter((row) => holding.has(row.index) || (!closing.has(row.index) && row.answered === null)).length;
 }
 
-function decisionLine(row: RowModel, selection: DecisionSelection, multi: boolean): string {
-  const prefix = multi ? itemPrefix({ itemNumber: row.number, reading: row.reading }, row.index) : '';
+function decisionLine(row: RowModel, selection: DecisionSelection, several: boolean): string {
+  const prefix = itemPrefix({ itemNumber: row.number, reading: row.reading }, row.index, several);
   if (selection.awaitOperator) return `${prefix}I approve the plan. Wait for me to complete this step.`;
   switch (selection.choice) {
     case 'default':
-      return multi ? `${prefix}Default: ${row.defaultAction}` : `Go with your default: ${row.defaultAction}`;
+      return prefix ? `${prefix}Default: ${row.defaultAction}` : `Go with your default: ${row.defaultAction}`;
     case 'approve':
       return row.hasDefault ? `${prefix}Approved: ${row.defaultAction}` : `${prefix}Approved. Please proceed.`;
     case 'override':
-      return multi ? `${prefix}Override: ${(selection.overrideText ?? '').trim()}` : (selection.overrideText ?? '').trim();
+      return prefix ? `${prefix}Override: ${(selection.overrideText ?? '').trim()}` : (selection.overrideText ?? '').trim();
     case 'done':
       return `${prefix}Completed.`;
     case 'hold':
@@ -883,14 +884,13 @@ export function previewReply(
   selections: DecisionSelection[],
   opts: { note?: string; lane?: 'min' | 'max' | null; attachments?: string[] } = {}
 ): string {
-  const multi = rows.length > 1;
   const byIndex = new Map(rows.map((row) => [row.index, row]));
   const lines = selections
     .slice()
     .sort((a, b) => a.index - b.index)
     .map((selection) => {
       const row = byIndex.get(selection.index);
-      return row ? decisionLine(row, selection, multi) : '';
+      return row ? decisionLine(row, selection, rows.length > 1) : '';
     })
     .filter(Boolean);
 

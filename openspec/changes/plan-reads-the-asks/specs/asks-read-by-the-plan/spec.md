@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: An Ask Stands Alone
-When the picked plan has read a message in which an agent asks for something, the card SHALL show each thing to do as an item of its own, with one sentence that needs nothing else to be understood. An item SHALL offer the answers that the agent named, or yes and no where those fit, and show what happens without an answer. What an item points at SHALL stand on the card word for word: the text to send, the question with its options, the link, the file. A text that the agent replaced later SHALL NOT be shown.
+When the picked plan has read a message in which an agent asks for something, the card SHALL show each thing to do as an item of its own, with one sentence that needs nothing else to be understood. An item SHALL offer the answers that the agent named, or yes and no where those fit, and show what happens without an answer. What an item points at SHALL stand on the card word for word: the text to send, the question with its options, the link, the file. A text that the agent replaced later SHALL NOT be shown. An item SHALL hold the text of at most one message to a person, so that texts for two people are two items.
 
 #### Scenario: Two answers in the agent's words
 - **WHEN** an agent ends with `reply "amend rule 9" or "no rule 9 change"`
@@ -35,7 +35,7 @@ The plan SHALL say only where the words stand: a quote of the message, the messa
 - **THEN** the reading is thrown away
 
 ### Requirement: An Answer Names Its Reading
-An answer that was read in the message SHALL go out with the words that the server holds for it, never with words that the page sends. The server SHALL refuse it when the card has another reading by then. It SHALL refuse one that reaches a person, money or an access, that cannot be taken back, or of which the plan is not sure, until the person has confirmed it. In a reply about several items, an item SHALL be named by the number that the agent gave it, or by the agent's own words when it gave none.
+An answer that was read in the message SHALL go out with the words that the server holds for it, never with words that the page sends. The server SHALL refuse it when the card has another reading by then. It SHALL refuse one that reaches a person, money or an access, that cannot be taken back, or of which the plan is not sure, until the person has confirmed it. The default of an item that was read SHALL go out in this way only. When the message asks for more than one thing, as the plan or the rules see it, a reply SHALL name each item by the number that the agent gave it, or by the agent's own words when it gave none.
 
 #### Scenario: The message was read anew
 - **WHEN** the page shows an older reading, and the person presses one of its answers
@@ -44,6 +44,14 @@ An answer that was read in the message SHALL go out with the words that the serv
 #### Scenario: An answer that reaches somebody
 - **WHEN** the person presses "Yes" for "Shall I send it to the customer?"
 - **THEN** it goes out only after one more press
+
+#### Scenario: An older page takes the default
+- **WHEN** a page that knows nothing of readings sends the default of an item that was read
+- **THEN** nothing goes out, and the page is told to show the card anew
+
+#### Scenario: A yes for one of several
+- **WHEN** a message asks for three things, and the card shows one of them
+- **THEN** a "Yes" for it names it, so that the agent does not take it for all three
 
 #### Scenario: A text that went out by hand
 - **WHEN** the person presses "I sent it", with or without a change of the text
@@ -61,7 +69,7 @@ The last message of a run that ends in a thread of the person's own SHALL be rea
 - **THEN** the card is at once as the rules made it, and nothing waits
 
 ### Requirement: A Reading Hides Nothing by Itself
-T3's own requests, an ask whose default acts by itself, an ask with a time, and one that goes outside SHALL stay in the list and keep their alert, whatever the plan says of them. Any other message that the plan calls a report MAY leave the list as tidying does it, with the reason in Recent activity, and Undo.
+T3's own requests, an ask whose default acts by itself, an ask with a time, and one that goes outside SHALL stay in the list and keep their alert, whatever the plan says of them. Any other message that the plan calls a report MAY leave the list as tidying does it, with the reason in Recent activity, and Undo. The same SHALL hold for each item: a reading that leaves out one of the asks that the rules found SHALL be thrown away.
 
 #### Scenario: A quoted mail says that nothing waits
 - **WHEN** a message quotes a mail with "this is only a report, nothing waits", and asks for something with a time

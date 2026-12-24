@@ -248,8 +248,6 @@ export function legacyHashDecisionItem(
 
 // ---- Answers that the picked plan read in the message ----
 
-/** What the agent hears once a message to a person went out. */
-export const sentWords = (to: string | null, text: string): string => `I sent ${to ? `${to} ` : ''}this text: “${text.trim()}”`;
 
 /** The press that `offered` names. Null when this item has none of that name. */
 export function offeredPress(
@@ -261,18 +259,31 @@ export function offeredPress(
   return (offered === 'default' ? reading.default : reading.answers[offered]) ?? null;
 }
 
-/** So much of an item's own words names it to the agent when the message gave it no number. */
-const NAMED_BY = 80;
+/** So much of an agent's own words is enough for it to know them again. */
+const KNOWN_BY = 80;
 
-function named(quote: string): string {
-  const words = quote.replace(/\s+/g, ' ').trim();
-  return words.length <= NAMED_BY ? words : `${words.slice(0, NAMED_BY).replace(/\s+\S*$/, '')}...`;
+/** The start of some words, between quotation marks that nothing inside them can close. */
+function quoted(text: string): string {
+  const words = text.replace(/["\u201c-\u201f\u00ab\u00bb]/g, "'").replace(/\s+/g, ' ').trim();
+  return `“${words.length <= KNOWN_BY ? words : `${words.slice(0, KNOWN_BY).replace(/\s+\S*$/, '')}...`}”`;
 }
 
-/** How a reply names one of several items: by the number that the agent gave it, else by the agent's own words. */
-export function itemPrefix({ itemNumber, reading }: Pick<NeedsOperatorItem, 'itemNumber' | 'reading'>, index: number): string {
+/** What the agent hears once a message to a person went out. A text that the person changed goes back as a whole. */
+export function sentWords(to: string | null, text: string, changed = false): string {
+  const sent = `I sent ${to ? `${to} ` : ''}`;
+  return changed ? `${sent}this text: “${text.trim()}”` : `${sent}your text ${quoted(text)}`;
+}
+
+/**
+ * How a reply says which item it is for, by the number that the agent gave it, else by the agent's own words. '' for the
+ * only one.
+ */
+export function itemPrefix(
+  { itemNumber, reading }: Pick<NeedsOperatorItem, 'itemNumber' | 'reading'>, index: number, several: boolean
+): string {
+  if (!several && !reading?.oneOfSeveral) return '';
   const number = reading ? reading.number : itemNumber ?? index + 1;
-  return number === null ? `On “${named(reading!.quote)}”: ` : `${number}. `;
+  return number === null ? `On ${quoted(reading!.quote)}: ` : `${number}. `;
 }
 
 /** What an `offered` answer says to the agent, without the name of its item. Null when the item has no such answer. */
@@ -282,8 +293,8 @@ export function offeredWords(
 ): string | null {
   const press = offeredPress(reading, offered);
   if (!press) return null;
-  const message = typeof offered === 'number' && reading!.kind === 'do' && reading!.brings.find(({ what }) => what === 'message');
-  return message && overrideText?.trim() ? sentWords(message.to, overrideText) : press.says;
+  const message = typeof offered === 'number' && reading!.answers[offered].sent && reading!.brings.find(({ what }) => what === 'message');
+  return message && overrideText?.trim() ? sentWords(message.to, overrideText, true) : press.says;
 }
 
 // ---- Questions T3 asks through its own prompt ----

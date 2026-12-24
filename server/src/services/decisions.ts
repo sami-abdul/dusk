@@ -266,6 +266,15 @@ export function validateAndComposeDecisions(
       const previousMs = Date.parse(revision);
       if (previousMs >= answeredAtMs) answeredAtMs = previousMs + 1;
     }
+    const press = d.choice === 'offered' ? offeredPress(item.reading, d.offered) : null;
+    // A page that knows nothing of readings would take a default without the extra press that this one may ask for.
+    const olderPage = item.reading && !d.awaitOperator && (d.choice === 'default' || d.choice === 'approve');
+    if (olderPage || (d.choice === 'offered' && (!press || !card.askReading || d.reading !== card.askReading.id))) {
+      return { ok: false, status: 409, error: `Item ${itemNum} offers other answers by now. Refresh and pick one again.` };
+    }
+    if (press?.confirm && !d.confirmed) {
+      return { ok: false, status: 400, error: `Item ${itemNum} reaches somebody else or cannot be taken back, so confirm it once more.` };
+    }
     const defaultInfo = classifyDefaultAction(item.defaultAction, item.ask + ' ' + (item.context ?? ''));
     const hasRealDefault = Boolean(item.hasDefault && defaultInfo.hasDefault);
     if (
@@ -382,16 +391,6 @@ export function validateAndComposeDecisions(
       };
     }
 
-    if (d.choice === 'offered') {
-      const press = offeredPress(item.reading, d.offered);
-      if (!press || !card.askReading || d.reading !== card.askReading.id) {
-        return { ok: false, status: 409, error: `Item ${itemNum} offers other answers by now. Refresh and pick one again.` };
-      }
-      if (press.confirm && !d.confirmed) {
-        return { ok: false, status: 400, error: `Item ${itemNum} reaches somebody else or cannot be taken back, so confirm it once more.` };
-      }
-    }
-
     if (d.choice === 'override' && !(d.overrideText ?? '').trim()) {
       return {
         ok: false,
@@ -414,12 +413,11 @@ export function validateAndComposeDecisions(
   const selected: Pick<DecisionProgress, 'items' | 'revisions'> = { items: {}, revisions: {} };
 
   const summaryLines: string[] = [];
-  const multi = card.items.length > 1;
 
   for (const d of sortedDecisions) {
     const item = card.items[d.index];
     const itemNum = item.itemNumber ?? d.index + 1;
-    const numPrefix = multi ? itemPrefix(item, d.index) : '';
+    const numPrefix = itemPrefix(item, d.index, card.items.length > 1);
     let line = '';
     let storedText = '';
 
@@ -427,7 +425,7 @@ export function validateAndComposeDecisions(
       line = `${numPrefix}I approve the plan. Wait for me to complete this step.`;
     } else if (d.choice === 'default') {
       storedText = item.defaultAction.trim();
-      line = multi
+      line = numPrefix
         ? `${numPrefix}Default: ${storedText}`
         : `Go with your default: ${storedText}`;
     } else if (d.choice === 'approve') {
@@ -435,7 +433,7 @@ export function validateAndComposeDecisions(
       line = d.expectedDefaultAction ? `${numPrefix}Approved: ${storedText}` : `${numPrefix}${storedText}`;
     } else if (d.choice === 'override') {
       storedText = (d.overrideText ?? '').trim();
-      line = multi ? `${numPrefix}Override: ${storedText}` : storedText;
+      line = numPrefix ? `${numPrefix}Override: ${storedText}` : storedText;
     } else if (d.choice === 'done') {
       storedText = 'Completed.';
       line = `${numPrefix}${storedText}`;
@@ -450,7 +448,7 @@ export function validateAndComposeDecisions(
     if (line) summaryLines.push(line);
 
     selected.revisions[d.index] = nowIso;
-    if (d.choice !== 'hold' && !d.awaitOperator && d.offered !== 'missing') {
+    if (d.choice !== 'hold' && !d.awaitOperator && !(d.choice === 'offered' && d.offered === 'missing')) {
       selected.items[d.index] = {
         choice: d.choice,
         text: storedText,

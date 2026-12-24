@@ -9,7 +9,7 @@ import {
 const what = z.enum(Object.keys(BROUGHT_NAMES) as [BroughtKind, ...BroughtKind[]]);
 const press = z.object({ says: z.string(), effect: z.enum(ANSWER_EFFECTS), confirm: z.boolean() });
 
-export const offeredAnswerSchema = press.extend({ label: z.string() }) satisfies z.ZodType<OfferedAnswer>;
+export const offeredAnswerSchema = press.extend({ label: z.string(), sent: z.literal(true).optional() }) satisfies z.ZodType<OfferedAnswer>;
 export const offeredDefaultSchema = press.extend({ does: z.string(), waits: z.boolean() }) satisfies z.ZodType<OfferedDefault>;
 export const broughtSchema = z.object({
   what,
@@ -18,12 +18,15 @@ export const broughtSchema = z.object({
   text: z.string(),
   messageId: z.string(),
   writtenAt: z.string().nullable(),
+  draftId: z.string().nullish(),
+  commsId: z.string().nullish(),
 }) satisfies z.ZodType<Brought>;
 export const missingThingSchema = z.object({ what, to: z.string().nullable(), says: z.string() }) satisfies z.ZodType<MissingThing>;
 
 export const askItemSchema = z.object({
   kind: z.enum(ASK_ITEM_KINDS),
   number: z.number().nullable(),
+  oneOfSeveral: z.boolean(),
   about: z.string(),
   quote: z.string(),
   open: z.boolean(),
