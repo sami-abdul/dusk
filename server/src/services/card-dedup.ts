@@ -553,6 +553,16 @@ function goesOn(card: Candidate, newer: Candidate): boolean {
   return open.length > 0 && open.every((ask) => asked.has(ask));
 }
 
+/**
+ * Whether a card is over because the agent asks for the same on a newer one. One that the person opened again gives way only
+ * to what the agent asked after that, and only when nothing of it is lost.
+ */
+function givesWay(card: Candidate, newer: Candidate): boolean {
+  const asked = Date.parse(newer.askCreatedAt);
+  if (!(asked > Date.parse(card.askCreatedAt)) || (card.reopenedAt && !(asked > Date.parse(card.reopenedAt)))) return false;
+  return card.metadata.answeredDecisions ? goesOn(card, newer) : !card.reopenedAt && subsumes(card, newer);
+}
+
 export function eligibleCard(card: Candidate): boolean {
   return card.status === 'open' && Boolean(card.threadId) && !card.metadata.t3RuntimeRequest &&
     card.kind !== 'outbound_draft' && card.kind !== 'connector_alert' && card.kind !== 'tracker_triage';
@@ -582,11 +592,8 @@ export function cardResolutions<T extends Candidate>(
     for (const card of group) {
       const reason = resolvedPullRequest(card, prs);
       if (reason) result.set(card, reason);
-      else if (retained.some((newer) =>
-        Date.parse(newer.askCreatedAt) > Date.parse(card.askCreatedAt) &&
-        (card.metadata.answeredDecisions ? goesOn(card, newer) : subsumes(card, newer)))) {
-        result.set(card, 'superseded_duplicate');
-      } else retained.push(card);
+      else if (retained.some((newer) => givesWay(card, newer))) result.set(card, 'superseded_duplicate');
+      else retained.push(card);
     }
   }
   return result;
@@ -605,7 +612,8 @@ export function putAway(store: Store, card: InboxCard, resolutionNote: string): 
 export function reconcileCards(store: Store, snapshots?: ReadonlyMap<string, PullRequestState[]>): CardStateSnapshot[] {
   const decisions = groupedCards(store.listCards('open')).flatMap((cards) => {
     try {
-      return [...cardResolutions(cards, snapshots)].filter(([card]) => !card.reopenedAt);
+      // Its pull request was over by then, and the person opened it all the same.
+      return [...cardResolutions(cards, snapshots)].filter(([card, reason]) => !card.reopenedAt || reason === 'superseded_duplicate');
     } catch (error) {
       // A rule failed on a card of this thread. Its cards stay, and those of the other threads are compared as always.
       tellUnread(`a card of thread ${cards[0].threadId}`, error);

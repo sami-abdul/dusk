@@ -38,16 +38,18 @@ While a plan can read the words, a rule SHALL NOT close a card with several open
 - **WHEN** the plan has not answered after ten seconds
 - **THEN** the card no longer says that it is being read, and what the plan says later still closes what the words settled
 
-#### Scenario: The rules close it after the wait
-- **WHEN** the plan has not answered after ten seconds, and the rules say that the words settle the whole card
-- **THEN** the card leaves the list with those words and with Undo
+#### Scenario: The rules after the wait
+- **WHEN** the plan has not answered after ten seconds, and the card asks several things
+- **THEN** all of it stays open, as it does without a plan, and what the plan says later still counts
 
 #### Scenario: Alerts
 - **WHEN** an agent asks again while the person's answer to the same items is being read
 - **THEN** no alert goes out until that is known, and none for an item that the words settled
 
 ### Requirement: Going On After an Answer
-The person SHALL be able to write more on a card that their words closed. It SHALL go to the same agent, and the card SHALL stay closed unless the person asks something back about an item. An answer to an item that the person presses SHALL count more than words that they wrote before it.
+The person SHALL be able to write more on a card that their words closed, and in T3. It SHALL go to the same agent, and the card SHALL stay closed unless the person asks something about an item, takes it back or puts it off. Then that item SHALL be open again, and all others SHALL stay as they were. When no plan can read it and the rules take it for a question, all that words had settled SHALL be open again. What the person writes in T3 once the agent has gone on with the answer SHALL open nothing.
+
+What the person wrote to one ask SHALL count in the order in which they wrote it, however long each message takes to read. What they press on an item, Hold as well as an answer, SHALL count more than words that they wrote before it.
 
 An answer that waited for a connection SHALL NOT reach the agent after something the person wrote later about the same ask. It SHALL stay with the person, together with the newer words.
 
@@ -56,8 +58,20 @@ An answer that waited for a connection SHALL NOT reach the agent after something
 - **THEN** the message goes to the agent and the card stays closed
 
 #### Scenario: A question after it
-- **WHEN** the words closed the card, and the person writes "wait, what does B cost?" on it
-- **THEN** the message goes to the agent and that item is open again
+- **WHEN** the words closed the card, and the person writes "wait, what does B cost?" on it or in T3
+- **THEN** the message goes to the agent and the card is back with that item open, and the others still settled
+
+#### Scenario: Two messages right after each other
+- **WHEN** the person writes "yes to 1 and 2" and then "wait, what does 2 cost?"
+- **THEN** item 1 is settled and item 2 is open, whichever message is read first
+
+#### Scenario: Hold on a card that has just closed
+- **WHEN** the words close the card while the person has chosen Hold for one of its items, and they press Send
+- **THEN** the card is back with that item open, and the others still settled
+
+#### Scenario: The agent has gone on
+- **WHEN** the agent has read the answer and says what it does next, and the person asks something in T3 after that
+- **THEN** the card stays closed
 
 #### Scenario: An older answer comes through
 - **WHEN** a phone without a connection keeps "yes, send it" for twenty minutes, and the person has written "wait until tomorrow" on their computer since
@@ -89,11 +103,21 @@ A card that the words closed SHALL stay in the window where the person is still 
 - **THEN** the card stays, says that the answer is being read, and the item that they ask about opens again on it
 
 ### Requirement: A Repeated Ask Stays Closed
-When the agent repeats a settled item in a message that it wrote before it had read the person's answer, that item SHALL stay closed. It SHALL come back when the agent asks for it again after it had read the answer, and when the answer never reaches the agent, because it was taken out of T3's queue or failed there.
+When the agent repeats a settled item in a message that it wrote before it had read the person's answer, that item SHALL stay closed. What it asks for the first time in that message SHALL be open, whatever the person had written before: words settle nothing that is newer than they are. Words that the person changes while they wait in T3's queue are from when they changed them.
+
+A settled item SHALL come back when the agent asks for it again after it had read the answer, and when the answer never reaches the agent, because it was taken out of T3's queue or failed there.
 
 #### Scenario: The agent was at work
 - **WHEN** the person's words wait in T3's queue, and the agent ends its run with the same five items
 - **THEN** the card shows the one that was settled as answered, and four open ones
+
+#### Scenario: One thing more
+- **WHEN** the person's "yes to everything" waits in T3's queue, and the agent ends its run with the same items and a new one
+- **THEN** the card shows the new one open and the others as answered
+
+#### Scenario: Asked again after a second thought
+- **WHEN** a question of the person has opened an item again, and the agent then asks for that item once more
+- **THEN** the list shows it once
 
 #### Scenario: The agent asks again
 - **WHEN** the agent has read the answer and ends its next run with an item that was settled before

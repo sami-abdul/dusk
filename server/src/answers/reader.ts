@@ -140,7 +140,7 @@ interface Remembered {
   text: string;
   /** When they did. T3 has a later time for what waited for a connection. */
   at: number;
-  /** They changed it while it waited in T3's queue, at that time. T3 has an earlier one for it. */
+  /** They changed it while it waited in T3's queue, at that time. T3 has a time from before that for it, or one from later. */
   isEdited: boolean;
   /** The asks it counts for, by their message. */
   asks: Set<string | null>;
@@ -236,9 +236,13 @@ export class AnswerReader {
     return this.asked.can;
   }
 
-  /** Since when a plan reads words for this card, or is about to, while the word rules wait for it. */
-  readingOf({ status, threadId, askMessageId }: Pick<InboxCard, 'status' | 'threadId' | 'askMessageId'>): { since: string } | undefined {
-    if (status !== 'open' || !threadId || !askMessageId) return undefined;
+  /**
+   * Since when a plan reads words for this card, or is about to, while the word rules wait for it. Words can have closed it, and
+   * more that they wrote right after them can open it again.
+   */
+  readingOf(card: Pick<InboxCard, 'status' | 'threadId' | 'askMessageId' | 'metadata'>): { since: string } | undefined {
+    const { threadId, askMessageId } = card;
+    if (!(card.status === 'open' || isClosedByWords(card)) || !threadId || !askMessageId) return undefined;
     const since = [...this.going].filter((one) => !one.isLate && !one.isUndone && one.threadId === threadId && one.asks.has(askMessageId))
       .map((one) => one.since).sort()[0];
     if (since) return { since };
@@ -409,16 +413,17 @@ export class AnswerReader {
   // ---- What is known ----
 
   /** What was read of a message for any ask, now that a reader of T3 has it with this text, and the agent gets it. */
-  private readOf(ask: OpenAsk, { messageId, text }: PersonsWords): Reading[] {
+  private readOf(ask: OpenAsk, { messageId, text, at }: PersonsWords): Reading[] {
     const threadId = ask.threadId!;
     const wordsHash = hashOf(text);
     const read = this.readings.ofMessage(threadId, messageId);
     if (read.some((reading) => reading.wordsHash !== wordsHash)) {
-      // The person edited it while it waited in the queue, so it is another message, and they wrote it now.
+      // The person edited it while it waited in the queue, so it is another message. They wrote it when T3 says, or now.
+      const editedAt = Date.parse(at) > Date.parse(read[0].writtenAt) ? at : new Date().toISOString();
       this.gone(threadId, messageId);
       this.readings.forget(threadId, messageId);
       this.lastWords.set(threadId, this.lastWords.get(threadId)?.filter(({ id }) => id !== messageId) ?? []);
-      this.remember(ask, { messageId, text, at: new Date().toISOString() }, { isEdited: true });
+      this.remember(ask, { messageId, text, at: editedAt }, { isEdited: true });
       return [];
     }
     if (!read.some((reading) => reading.state === 'gone')) return read;
@@ -463,7 +468,7 @@ export class AnswerReader {
   }
 
   /** What a message says of the items of all asks it was read for, or was pressed on. */
-  private saidOf(threadId: string, messageId: string, read = this.readings.ofMessage(threadId, messageId)): Reading['items'] {
+  private saidOf(threadId: string, messageId: string, read: readonly Reading[]): Reading['items'] {
     // Words that the person took back settle nothing in an ask that repeats those items either.
     return Object.assign({}, this.pressed(threadId, messageId), ...read.map(({ state, items }) => (state === 'read' ? items
       : Object.fromEntries(Object.keys(items).map((mark) => [mark, NOTHING]))))) as Reading['items'];
@@ -669,7 +674,6 @@ export class AnswerReader {
     const { threadId, messageId, text, writtenAt, ask, byRule } = one;
     const card = this.cardsOf(one).at(-1);
     if (!card) return null;
-    if (marksOf(ask).every(this.overruled(card, writtenAt))) return 'nothing';
     const written = Date.parse(writtenAt);
     const isBefore = (at: string | null) => Date.parse(at ?? '') <= written;
     const closedWith = isClosedByWords(card) && isBefore(card.resolvedAt) ? closedByWords(card)!.words : null;
@@ -680,6 +684,8 @@ export class AnswerReader {
       if (!by || !isBefore(by.answeredAt)) return [{ ...item, settledBy: closedWith }];
       return by.by === 'words' ? [{ ...item, settledBy: by.text }] : [];
     });
+    const isOver = this.overruled(card, writtenAt);
+    if (items.every(({ mark }) => isOver(mark))) return 'nothing';
     const before = (this.lastWords.get(threadId) ?? []).filter((one) => one.id !== messageId && !one.isPress && one.at <= written).map((one) => one.text);
     // Words that Dusk sends were written on this very card. In T3 they can be for what the agent asked last.
     const question = answerQuestion(items, ask.body, before, ownWords(text), byRule ? [] : this.deps.store.asksAfter(card, writtenAt));
