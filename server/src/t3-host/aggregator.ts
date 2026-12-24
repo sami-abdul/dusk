@@ -362,18 +362,18 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   const said = sequence < Infinity && existing ? existing.said : { run: -Infinity, requests: -Infinity };
   const late = existing && sequence < said.run;
   const row = late ? { ...listed, ...runOf(existing.row) } : listed;
-  // A request T3 said is no longer pending does not come back with a row from before that.
+  // A request T3 said is no longer pending, or an older asking under the ID of a pending one, does not overwrite newer news.
   const named = row.pendingRuntimeRequest;
-  const pending = named && !(existing && isOver(existing, named)) ? named : null;
+  const pending = named && !(existing && (isOver(existing, named) || isEarlierRequest(existing.requests.get(named.id), named))) ? named : null;
   // The thread list names one pending request at most. Without one, T3 says none is pending, unless the
-  // thread itself has spoken of its requests since. A row that still names a finished one is older
+  // thread itself has spoken of its requests since. A row that still names a finished or older one is older
   // news too, also from a T3 that sends no numbers.
   const older = sequence < said.requests || Boolean(named && !pending);
   const requests = pending || older ? new Map(existing?.requests) : new Map<string, Pending>();
   const requestsKnown = pending || older ? Boolean(existing?.requestsKnown && (!pending || requests.has(pending.id))) : true;
   // The words of a form are not those of a later one under its ID. The thread itself brings them.
   const before = pending && existing?.requests.get(pending.id);
-  if (pending && before && !pending.userOnly && time(pending.createdAt) > time(before.createdAt)) existing?.questions.delete(pending.id);
+  if (pending && before && !before.userOnly && !pending.userOnly && time(pending.createdAt) > time(before.createdAt)) existing?.questions.delete(pending.id);
   if (pending) requests.set(pending.id, pending);
   if (pending && existing?.finished.delete(pending.id)) existing.again.add(pending.id);
   const evidence = existing?.evidence ?? emptyEvidence(row.id);
@@ -410,15 +410,33 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
 const isOver = ({ finished }: Pick<Thread, 'finished'>, { id, createdAt }: Pick<Pending, 'id' | 'createdAt'>): boolean =>
   finished.has(id) && !(time(createdAt) > finished.get(id)!);
 
+/** Whether a request is an older asking under the ID of a pending one. Each sign-in has an ID of its own. */
+const isEarlierRequest = (existing: Pending | undefined, request: Pick<Pending, 'createdAt' | 'userOnly'>): boolean =>
+  existing !== undefined && !existing.userOnly && !request.userOnly && time(existing.createdAt) > time(request.createdAt);
+
 /** Takes in that T3 waits for a request, which can have the ID of one that was over. */
 function waitFor(state: Thread, request: Pending) {
+  const before = state.requests.get(request.id);
+  if (isEarlierRequest(before, request)) return;
+  if (before && !before.userOnly && !request.userOnly && time(request.createdAt) > time(before.createdAt)) state.questions.delete(request.id);
   if (state.finished.delete(request.id)) state.again.add(request.id);
   state.requests.set(request.id, request);
 }
 
+/** Question entry statuses that say the form is already over. */
+const OVER_QUESTION = new Set(['completed', 'cancelled', 'failed', 'expired', 'resolved', 'dismissed', 'denied']);
+/** Whether a question entry says the form is already over. */
+const isEndedQuestion = ({ status, answers }: Pick<QuestionItem, 'status' | 'answers'>): boolean =>
+  Boolean(answers) || (status !== null && status !== undefined && OVER_QUESTION.has(status));
+
 /** Takes in the words of a question. Once it is over, nobody needs them any more. */
-function hear(state: Thread, { id, requestId, questions }: QuestionItem) {
-  if (state.finished.has(requestId)) state.questions.delete(requestId);
+function hear(state: Thread, item: QuestionItem, isLive = false) {
+  const { id, requestId, questions } = item;
+  if (isEndedQuestion(item)) {
+    if (state.finished.has(requestId) || isLive) state.questions.delete(requestId);
+    return;
+  }
+  if (!isLive && state.finished.has(requestId)) state.questions.delete(requestId);
   else state.questions.set(requestId, questions && keep(requestId, id, questions));
 }
 
@@ -451,11 +469,14 @@ function canWaitUnnamed({ requests, finished, signIns, readSignIns, unnamedSignI
 
 /** Takes in that a question, an approval or a sign-in no longer waits, and how it ended. */
 function close(state: Thread, request: RuntimeRequest) {
+  const isSignIn = Boolean(request.userOnly || state.requests.get(request.id)?.userOnly || state.signIns.has(request.id));
+  // A sign-in never comes again under its ID, and T3's list can give it another time than its entry does.
+  const at = isSignIn ? Infinity : time(request.createdAt);
+  if (isEarlierRequest(state.requests.get(request.id), request) || at < (state.finished.get(request.id) ?? -Infinity)) return;
   state.requests.delete(request.id);
   state.questions.delete(request.id);
   state.signIns.delete(request.id);
-  // A sign-in never comes again under its ID, and T3's list can give it another time than its entry does.
-  state.finished.set(request.id, request.userOnly ? Infinity : time(request.createdAt));
+  state.finished.set(request.id, at);
   state.again.delete(request.id);
   state.ends.set(request.id, request);
   if (request.kind === 'user_input' && request.status === 'resolved') {
@@ -522,8 +543,8 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     // A read T3 answered before later news reached this inbox only adds to what is known: it never
     // drops a request, a queued run or a message that arrived since.
     const late = end < Math.max(newestOf(state.evidence.marks), time(row.latestVisibleMessage?.updatedAt));
-    // Nor does what it says of an approval tell anything of a later one under the same ID.
-    const isBefore = (r: RuntimeRequest) => time(state.requests.get(r.id)?.createdAt) > time(r.createdAt);
+    // Nor does what it says of an approval tell anything of a later one under the same ID. Each sign-in has its own ID.
+    const isBefore = (r: RuntimeRequest) => isEarlierRequest(state.requests.get(r.id), r);
     if (!late) {
       const listed = new Set(projection.runtimeRequests.filter((r) => !isBefore(r)).map((r) => r.id));
       // A request raised after the newest message the read holds is newer than the read. A sign-in is not among them.
@@ -579,7 +600,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
       waitFor(state, event.request);
     } else close(state, event.request);
   } else if (event.type === 'question.updated') {
-    hear(state, event.item);
+    hear(state, event.item, true);
   } else if (event.type === 'sign-in.updated') {
     said.requests = event.sequence ?? said.requests;
     hearSignIn(state, event.item);
@@ -1357,7 +1378,8 @@ export class EnvironmentAggregator {
       for (const ask of stored) {
         if (current.has(ask.id)) continue;
         if (ask.kind === 'request') {
-          const isGone = state.finished.has(ask.askId) || (state.requestsKnown && !state.requests.has(ask.askId));
+          const isGone = (ask.content.signIn !== undefined ? state.finished.has(ask.askId) : isOver(state, { id: ask.askId, createdAt: ask.askAt }))
+            || (state.requestsKnown && !state.requests.has(ask.askId));
           if (isGone && !canWaitUnnamed(held, ask)) this.noLongerWaits(ask, held);
           continue;
         }
@@ -1462,7 +1484,7 @@ export class EnvironmentAggregator {
     if (!ends.size) return;
     for (const ask of this.asks.unclear(environmentId, threadId)) {
       const end = ends.get(ask.askId);
-      if (!end) continue;
+      if (!end || (!end.userOnly && ask.content.signIn === undefined && time(ask.askAt) > time(end.createdAt))) continue;
       const tried = this.store.answers.get(this.keyOf(environmentId, threadId), ask.askId);
       const note = end.userOnly ? signInEnd(end.status ?? '') : howItEnded(end, tried);
       this.asks.over(ask.id, note, told(ask.content.question?.questions ?? [], end.answers ?? {}));

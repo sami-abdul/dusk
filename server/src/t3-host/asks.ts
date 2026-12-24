@@ -333,8 +333,8 @@ export class EnvironmentAskStore {
       if (!isAnew && !UNTIL_NAMED.has(existing.resolutionNote ?? '') && !(reopen && reopenable(existing, listedFirst))) return 'resolved';
       this.db.prepare(
         `UPDATE environment_asks SET status = 'open', kind = ?, resolved_at = NULL, resolution_note = NULL, closure_json = NULL,
-           ask_at = ?, content_json = ?, created_at = ?, updated_at = ? WHERE id = ? AND status = 'done'`
-      ).run(ask.kind, isAnew || existing.resolutionNote === RECOVERED ? ask.askAt : existing.askAt, content,
+           reopened_at = ?, ask_at = ?, content_json = ?, created_at = ?, updated_at = ? WHERE id = ? AND status = 'done'`
+      ).run(ask.kind, isAnew ? null : existing.reopenedAt, isAnew || existing.resolutionNote === RECOVERED ? ask.askAt : existing.askAt, content,
         isAnew ? now : existing.createdAt, now, ask.id);
       return 'reopened';
     }
@@ -343,7 +343,7 @@ export class EnvironmentAskStore {
     this.db.prepare('UPDATE environment_asks SET kind = ?, content_json = ?, updated_at = ? WHERE id = ? AND status = ?')
       .run(ask.kind, content, now, ask.id, 'open');
     // Nothing said here that the one before was over, for example because the connection was gone.
-    if (isAnew) this.db.prepare('UPDATE environment_asks SET ask_at = ?, created_at = ?, card_due = 1 WHERE id = ?').run(ask.askAt, now, ask.id);
+    if (isAnew) this.db.prepare('UPDATE environment_asks SET ask_at = ?, created_at = ?, reopened_at = NULL, card_due = 1 WHERE id = ?').run(ask.askAt, now, ask.id);
     return 'updated';
   }
 

@@ -615,6 +615,70 @@ describe('A question an agent asks in plain words', () => {
         expect([isOff, said()]).toEqual([isOff, [expect.stringContaining('Which font?')]]);
       }
     });
+
+    it('without keeping the first form\'s words over a live update, or dropping new words heard just before it', () => {
+      const words = (question: string, status = 'waiting') => ({
+        ...WORDS, status, answers: status === 'completed' ? { colour: 'Blue' } : null,
+        questions: readQuestions([{ id: 'colour', header: 'Header', question, options: [{ label: 'Blue', description: '' }] }]),
+      });
+      const d = byHand();
+      const said = () => d.store.listCards('open').filter((card) => linkedSource(card)!.askId === FORM.id).map(({ body }) => body);
+      d.list({ ...shop[0], pendingRuntimeRequest: FORM, updatedAt: at(4) });
+      d.read(shop, [FORM], [words('Which colour?')]);
+      expect(said()).toEqual([expect.stringContaining('Which colour?')]);
+      // Dusk never heard that the first one ended; T3 sends the next form live under the same ID.
+      const second = { ...FORM, createdAt: at(7) };
+      d.machines.update('studio', { type: 'runtime-request.updated', threadId: 'shop', request: second });
+      expect(said().filter((body) => body.includes('Which colour?'))).toEqual([]);
+      d.machines.update('studio', { type: 'question.updated', threadId: 'shop', item: words('Which font?') as never });
+      expect(said()).toEqual([expect.stringContaining('Which font?')]);
+      // Once that one ends, trailing words of it stay dropped, while new words heard just before the third one stay.
+      d.machines.update('studio', { type: 'runtime-request.updated', threadId: 'shop', request: { ...second, status: 'resolved', resolvedAt: at(8) } });
+      d.machines.update('studio', { type: 'question.updated', threadId: 'shop', item: words('Which font?', 'completed') as never });
+      d.machines.update('studio', { type: 'question.updated', threadId: 'shop', item: words('Which size?') as never });
+      const third = { ...FORM, createdAt: at(9) };
+      d.machines.update('studio', { type: 'runtime-request.updated', threadId: 'shop', request: third });
+      expect(said()).toEqual([expect.stringContaining('Which size?')]);
+    });
+
+    it('and stays over or open despite late rows and late reads of the earlier one', () => {
+      // 1. Both approvals are over; a late read of the first must not let a stale row reopen the second.
+      const a = byHand();
+      arrives(a, first, 4);
+      a.machines.update('studio', { type: 'runtime-request.updated', threadId: 'shop', request: { ...first, status: 'resolved', resolvedAt: at(5) } });
+      a.machines.update('studio', { type: 'runtime-request.updated', threadId: 'shop', request: again });
+      a.machines.update('studio', { type: 'runtime-request.updated', threadId: 'shop', request: { ...again, status: 'resolved', resolvedAt: at(8) } });
+      const { length } = a.told;
+      a.read(shop, [{ ...first, status: 'resolved', resolvedAt: at(5) }]);
+      a.row({ ...shop[0], pendingRuntimeRequest: again, updatedAt: at(7) });
+      expect([a.asks(), a.told.length - length]).toEqual([{ 'shop/approval': 't3_request_completed', 'shop/shop-1-1': 'open' }, 0]);
+
+      // 2. A stale row naming the earlier approval must not overwrite the pending later one so a late read closes it.
+      const b = byHand();
+      arrives(b, again, 7);
+      b.row({ ...shop[0], pendingRuntimeRequest: first, updatedAt: at(4) });
+      b.read(shop, [{ ...first, status: 'resolved', resolvedAt: at(5) }]);
+      expect(b.asks()).toEqual({ 'shop/approval': 'open', 'shop/shop-1-1': 'behind_another_ask' });
+
+      // 3. After a restart with another request on the list row, a late read of the earlier approval must not close the stored later one.
+      const c = byHand(b.store);
+      const other = { id: 'other', kind: 'command', status: 'pending', createdAt: at(9) };
+      c.list({ ...shop[0], latestVisibleMessage: shop[1][1], pendingRuntimeRequest: other, updatedAt: at(9) });
+      c.machines.update('studio', { type: 'projection', threadId: 'shop', projection: {
+        messages: shop[1].slice(0, 1), runs: shop[2], runtimeRequests: [{ ...first, status: 'resolved', resolvedAt: at(5) }], turnItems: { questions: [], wrong: [] },
+      } as unknown as Projection });
+      expect(c.asks()).toMatchObject({ 'shop/approval': 'open', 'shop/other': 'open' });
+    });
+
+    it('and stands in front again even when the earlier ask had been marked reopened', () => {
+      const d = byHand();
+      arrives(d, first, 4);
+      d.store.db.prepare('UPDATE environment_asks SET reopened_at = ? WHERE ask_id = ?').run(at(5), first.id);
+      arrives(d, null, 5);
+      arrives(d, again, 8);
+      expect(d.asks()).toEqual({ 'shop/approval': 'open', 'shop/shop-1-1': 'behind_another_ask' });
+      expect(d.store.listCards('open').map((card) => linkedSource(card)!.askId)).toEqual(['approval']);
+    });
   });
 
   it('comes up when a sign-in in front of it is put away or over, whatever time T3 gives that one afterwards', () => {
@@ -648,6 +712,14 @@ describe('A question an agent asks in plain words', () => {
       signIn('pending', null, back.machines);
       back.machines.check();
       expect(store.listCards('open').map((card) => linkedSource(card)!.askId)).toEqual(['page-1-1']);
+    }
+    // A read that ends the sign-in with an earlier time than the list row still closes it.
+    for (const status of ['cancelled', 'resolved'] as const) {
+      const ended = byHand();
+      ended.list(names(6));
+      ended.read(page, [{ id: 'key', kind: 'user_input', userOnly: true, createdAt: at(4), status, resolvedAt: at(5) }]);
+      expect(ended.asks()['page/key']).toBe(status === 'cancelled' ? 't3_request_withdrawn' : 't3_request_completed');
+      expect(ended.store.listCards('open').map((card) => linkedSource(card)!.askId)).toEqual(status === 'cancelled' ? ['page-1-1'] : []);
     }
   });
 
