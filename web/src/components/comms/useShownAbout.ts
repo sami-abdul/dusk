@@ -1,6 +1,6 @@
 import type { CommsAbout } from '@dusk/shared';
 import { useEffect, useMemo, useState } from 'react';
-import { aboutFromPage } from '@/lib/comms-about';
+import { aboutFromPage, withClosedDraft } from '@/lib/comms-about';
 import { useCommsAbout, type AboutRead } from './useCommsAbout';
 import type { OpenView } from './useOpenConversation';
 
@@ -26,5 +26,7 @@ export function useShownAbout(view: OpenView | null, synced: string): Omit<About
     return () => clearTimeout(timer);
   }, [waits, personId]);
   const own = useMemo(() => (view ? aboutFromPage(view.person, view.threads, view.status) : null), [view]);
-  return { about: about ?? (waits && late !== personId ? null : own), state, retry };
+  const known = about ?? (waits && late !== personId ? null : own);
+  const shown = useMemo(() => (known && view?.status === 'open' ? withClosedDraft(known, view.person) : known), [known, view]);
+  return { about: shown, state, retry };
 }

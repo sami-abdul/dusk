@@ -4,17 +4,16 @@ import { CloudOff, Copy, ExternalLink, MessageSquareReply, PencilLine } from 'lu
 import { LaterActivityNotice } from '@/components/composer/LaterActivityNotice';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-confirm';
-import { toast } from '@/components/liquid-glass/glass-toast';
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { InputMessage } from '@/components/ui/input-message';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
-import { isDraftBegun } from '@/lib/comms-begun-replies';
+import { endDraft } from '@/lib/comms-held-drafts';
 import { onChannel } from '@/lib/comms-words';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { ComposerField, ComposerFrame, SLIDER_BOX } from './ComposerFrame';
 import { Button, useFingers } from './controls';
-import { draftConfirmKey, sentNote, useDraftActions, type LaterAsk } from './useDraftActions';
+import { draftConfirmKey, useDraftActions, type LaterAsk } from './useDraftActions';
 import { useFieldMax } from './useFieldMax';
 
 export interface DraftComposerProps {
@@ -34,8 +33,6 @@ export interface DraftComposerProps {
   stamp: string;
   onSnapshot: (snapshot: DashboardSnapshot) => void;
   onConfirmed: () => void;
-  /** Nothing is left to say about a draft that closed. */
-  onLetGo: (itemId: string) => void;
   onUnsaved: (unsaved: boolean) => void;
 }
 
@@ -72,7 +69,7 @@ const CARE = 'flex flex-wrap items-center justify-between gap-2 rounded-xl borde
  * it yourself and confirm. Nothing here sends anything to the person.
  */
 export function DraftComposer({
-  item, closed, waiting, to, account, menu, then, offline, stamp, onSnapshot, onConfirmed, onLetGo, onUnsaved,
+  item, closed, waiting, to, account, menu, then, offline, stamp, onSnapshot, onConfirmed, onUnsaved,
 }: DraftComposerProps) {
   const activeDraftConfirmKey = draftConfirmKey(item);
   const fingers = useFingers();
@@ -90,24 +87,20 @@ export function DraftComposer({
 
   // The operator is asked only while the agent can still be told: nobody confirmed it, and T3 holds it
   const [asks, setAsks] = useState(false);
-  const { look, laterAsk, unheard } = draft;
+  const { look, settle } = draft;
   const pending = busy || draft.copying;
   useEffect(() => {
     if (!closed || pending) return;
-    // It was not copied after all, or only to be changed, and that is over
-    if (!isDraftBegun(item.id)) return onLetGo(item.id);
     let alive = true;
     void look().then(({ state }) => {
       if (!alive) return;
-      if (state !== 'sent' && state !== 'gone') return setAsks(true);
-      // The answer a slide from here never got. Without it the next draft would invite to slide again
-      if (state === 'sent' && unheard.current) toast.success(`Marked sent for ${item.contact}`, { description: sentNote(item, null) });
-      onLetGo(item.id);
+      if (state === 'sent' || state === 'gone') settle(state);
+      else setAsks(true);
     });
     return () => {
       alive = false;
     };
-  }, [closed, pending, laterAsk, stamp, look, unheard, item, onLetGo]);
+  }, [closed, pending, stamp, look, settle]);
   const over = closed && asks;
 
   const openNote = () => {
@@ -174,7 +167,7 @@ export function DraftComposer({
             </Button>
             {/* Two keys: a press that began on one of them never ends on the other */}
             {over ? (
-              <Button key="not-sent" type="button" variant="ghost" data-not-sent disabled={busy} onClick={() => onLetGo(item.id)}>
+              <Button key="not-sent" type="button" variant="ghost" data-not-sent disabled={busy} onClick={() => endDraft(item.id)}>
                 I did not send it
               </Button>
             ) : item.threadId && (
@@ -244,6 +237,10 @@ export function DraftComposer({
           ref={fieldRef}
           value={draft.text}
           onChange={(event) => draft.setText(event.target.value)}
+          // Most of it is the message. A number or a name out of it is not
+          onCopy={({ currentTarget: { selectionStart, selectionEnd, value } }) => {
+            if (selectionEnd - selectionStart > value.length / 2) draft.copiedByHand();
+          }}
           aria-label={`Draft for ${to}`}
           data-draft-editor
           rows={3}
