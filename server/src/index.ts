@@ -2484,7 +2484,8 @@ export async function createApp(opts?: {
       if (inComms) {
         const { clientRequestId, confirmNotDelivered, sendAnyway } = body;
         const sent = await actOnComms(inComms.id, { action: 'approved_sent', clientRequestId, confirmNotDelivered, sendAnyway }, reply);
-        return 'ok' in sent ? confirmedInComms(sent.dispatchedMessage ?? '') : reply;
+        // What it refused, it has answered itself.
+        return reply.sent ? reply : confirmedInComms('ok' in sent && sent.dispatchedMessage || '');
       }
       if (!card.threadId) return reply.code(400).send({ error: 'No T3 thread is linked to this card' });
       const { id: draftId, contact: cardDraftContact, channel: cardDraftChannel, body: cardDraftBody } = cardDraft(card);

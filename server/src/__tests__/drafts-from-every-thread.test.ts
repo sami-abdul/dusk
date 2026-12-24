@@ -1,0 +1,264 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { READER_BOUNDS } from '../adapters/t3-history.js';
+import type { CommsItem, RuntimeConfig } from '../types.js';
+import {
+  anotherMachine, at, cleanUp, database, DONE, dusk, listed, ownHistory, pair, said,
+  type Listed, type Machine, type Said,
+} from './fixtures/linked-machine.js';
+
+afterEach(cleanUp);
+
+type Dusk = Awaited<ReturnType<typeof dusk>>;
+type Says = [role: Said['role'], text: string];
+
+const draft = (who: string, words: string, channel = 'WhatsApp') => `**Draft for ${who}, ${channel}**\n\n${words}`;
+const ASKS = (ask: string) => `NEEDS YOU\nNeeds operator: ${ask}\nDefault: wait`;
+/** A thread as T3 holds it. A person begins it, and then everybody says something, a minute apart. */
+const thread = (id: string, title: string, ...says: Says[]): [Listed, Said[]] => {
+  const all: Says[] = [['user', 'Please begin.'], ...says];
+  const person = at(all.findLastIndex(([role]) => role === 'user'));
+  return [
+    listed(id, title, { updatedAt: at(says.length), latestUserMessageAt: person, latestUserAuthoredMessageAt: person }),
+    all.map(([role, text], minute) => said(`${id}-${minute}`, role, text, minute)),
+  ];
+};
+const HELLO = draft('Dana Reyes', 'Hi Dana, the new header is live.');
+/** Two contexts: the threads whose title has this in it, and all others. */
+const contexts = (pattern: string) => ({ workspaces: [
+  { id: 'northwind', label: 'Northwind', threadTitlePatterns: [pattern], commsFilePatterns: [], trackerSources: [] },
+  { id: 'other', label: 'Other', threadTitlePatterns: ['.*'], commsFilePatterns: [], trackerSources: [] },
+] });
+
+/** The drafts that wait in Comms, as the page has them, the oldest first. */
+const waiting = async (d: Dusk) => ((await d.call('GET', '/snapshot')).body.comms as CommsItem[])
+  .filter((item) => item.direction === 'outbound_draft' && item.state === 'pending_review')
+  .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+const words = async (d: Dusk) => (await waiting(d)).map((item) => `${item.contact}: ${item.fullText}`);
+/** Waits until those are the drafts that wait. */
+const shows = (d: Dusk, ...drafts: string[]) =>
+  vi.waitFor(async () => expect(await words(d)).toEqual(drafts), { timeout: 5000 });
+const cards = (d: Dusk) => d.store.listCards('open').filter((card) => card.threadId);
+/** Has Dusk check its history reader now, as it does every 15 seconds, and read the history when it can. */
+const check = async (d: Dusk) => {
+  await d.environments.checkLocal();
+  await d.sync.syncNow();
+};
+/** This computer, whose T3 Dusk is paired with. Nothing here reads its history, unless `config` says what does. */
+const here = async (t3: Machine, config: Partial<RuntimeConfig> = {}, dbPath = database()) => {
+  const d = await dusk(t3, dbPath, { t3EnvironmentId: t3.id, ...config });
+  await check(d);
+  return d;
+};
+
+describe('A draft in a thread', () => {
+  const threads = [
+    thread('says-nothing', 'Header', ['assistant', HELLO]),
+    thread('asks', 'Footer', ['assistant', `The footer is ready.\n\n${draft('Omar Lindt', 'Hi Omar, the footer is ready.', 'email')}\n\n${ASKS('Send it')}`]),
+    thread('two-people', 'Two people', ['assistant', `${HELLO}\n\n${draft('Omar Lindt', 'Hi Omar, the same for you.')}`]),
+    thread('answered', 'Answered', ['assistant', draft('Dana Reyes', 'Hi Dana, an old one.')], ['user', 'I wrote to them myself.']),
+    thread('finished', 'Finished', ['assistant', draft('Dana Reyes', 'Hi Dana, one more old one.')], ['assistant', DONE]),
+    thread('better', 'Better', ['assistant', draft('Dana Reyes', 'Hi Dana, a first try.')],
+      ['assistant', `Use this one instead.\n\n${draft('Dana Reyes', 'Hi Dana, a better try.')}`]),
+    thread('two-things', 'Two things', ['assistant', `${draft('Dana Reyes', 'Hi Dana, about the photo.')}\n\n${ASKS('Send the photo')}`],
+      ['assistant', `${draft('Dana Reyes', 'Hi Dana, about the price.')}\n\n${ASKS('Send the price')}`]),
+    (([row, messages]) => [{ ...row, updatedAt: new Date(Date.now() - 30 * 86_400_000).toISOString() }, messages] as [Listed, Said[]])(
+      thread('old', 'Old', ['assistant', draft('Dana Reyes', 'Hi Dana, from last month.')])),
+  ];
+  const WAIT = ['better', 'says-nothing', 'asks', 'two-people', 'two-people', 'two-things', 'two-things'].sort();
+
+  it('waits in Comms alike, whether the history reader read the thread or T3\'s own connection', async () => {
+    const history = ownHistory();
+    const studio = await anotherMachine();
+    for (const one of threads) { history.hold(...one); studio.hold(...one); }
+    const read = await dusk(null, database(), { ...history.config, ...contexts('er$') });
+    await read.sync.syncNow();
+    const linked = await here(studio, contexts('er$'));
+    await vi.waitFor(async () => expect(await waiting(linked)).toHaveLength(WAIT.length), { timeout: 5000 });
+
+    const byTheReader = await waiting(read);
+    expect(byTheReader.map((item) => item.threadId).sort()).toEqual(WAIT);
+    expect(byTheReader.find((item) => item.threadId === 'asks')).toMatchObject({
+      contact: 'Omar Lindt', channel: 'Email', fullText: 'Hi Omar, the footer is ready.', sourceMessageId: 'asks-1', workspace: 'northwind' });
+    expect(await waiting(linked)).toEqual(byTheReader);
+
+    // A card comes only with a question, and knows the draft in its message.
+    const facts = (d: Dusk) => Object.fromEntries(cards(d).map(({ threadId, kind, metadata: m }) =>
+      [threadId, [kind, m.draftId, m.draftContact, m.draftChannel, m.draftBody]]));
+    expect(Object.keys(facts(read)).sort()).toEqual(['asks', 'two-things']);
+    const asks = byTheReader.find((item) => item.threadId === 'asks')!;
+    expect(facts(read).asks).toEqual(['outbound_draft', asks.id, 'Omar Lindt', 'Email', 'Hi Omar, the footer is ready.']);
+    expect(facts(linked)).toEqual(facts(read));
+  });
+
+  it('waits the same on another machine, under its own name for the thread', async () => {
+    const studio = await anotherMachine();
+    for (const one of threads) studio.hold(...one);
+    const d = await dusk(studio);
+    await vi.waitFor(async () => expect((await waiting(d)).map((item) => item.threadId).sort()).toEqual(WAIT.map((id) => `@studio/${id}`)), { timeout: 5000 });
+    const [asks] = (await waiting(d)).filter((item) => item.threadId === '@studio/asks');
+    expect(asks).toMatchObject({ contact: 'Omar Lindt', channel: 'Email', threadLink: 't3-thread://v2/studio/asks' });
+    expect(cards(d).map((card) => card.threadId).sort()).toEqual(['@studio/asks', '@studio/two-things']);
+    expect(cards(d).find((card) => card.threadId === '@studio/asks')?.metadata).toMatchObject({ draftId: asks.id });
+  });
+
+  it('is one of its own on every machine, also when two threads and their words are the same', async () => {
+    const [studio, laptop] = [await anotherMachine(), await anotherMachine('laptop', 'Laptop')];
+    for (const machine of [studio, laptop]) machine.hold(...thread('header', 'Header', ['assistant', HELLO]));
+    const dbPath = database();
+    pair(dbPath, { local: laptop });
+    const d = await dusk(studio, dbPath);
+    await vi.waitFor(async () => expect((await waiting(d)).map((item) => item.threadId).sort()).toEqual(['@laptop/header', '@studio/header']), { timeout: 5000 });
+    expect(new Set((await waiting(d)).map((item) => item.id)).size).toBe(2);
+  });
+
+  it('shows once its message is finished, and not when its run waits in the queue or was taken back', async () => {
+    const studio = await anotherMachine();
+    const [row, messages] = thread('header', 'Header');
+    const running = { ...row, status: 'running', activeRunId: 'run-1' };
+    studio.hold(running, messages);
+    const d = await dusk(studio);
+    await vi.waitFor(() => expect(studio.state.subscribed).toEqual(['header']), { timeout: 5000 });
+    const says = (id: string, text: string, minute: number, more: object = {}) =>
+      studio.live('header', 'message.updated', { ...said(id, 'assistant', text, minute), runId: 'run-1', ...more });
+    /** Everything sent before it is through once this shows. */
+    const through = async (title: string) => {
+      studio.hold({ ...running, title }, messages);
+      studio.send(studio.updated(studio.rows.get('header')!));
+      await d.shows(title);
+    };
+
+    says('m1', HELLO, 1, { streaming: true });
+    await through('Half a message');
+    expect(await words(d)).toEqual([]);
+    says('m1', `${HELLO}\n\nMore on that later.`, 1);
+    await shows(d, 'Dana Reyes: Hi Dana, the new header is live.\n\nMore on that later.');
+
+    says('m2', draft('Omar Lindt', 'Hi Omar, the header is live.'), 2, { runId: 'run-2' });
+    await shows(d, 'Dana Reyes: Hi Dana, the new header is live.\n\nMore on that later.', 'Omar Lindt: Hi Omar, the header is live.');
+    studio.live('header', 'run.updated', { id: 'run-3', status: 'rolled_back', userMessageId: 'u3', startedAt: at(3) });
+    says('m3', draft('Lee Park', 'Hi Lee, the header is live.'), 3, { runId: 'run-3' });
+    await through('Taken back');
+    expect(await words(d)).toHaveLength(2);
+  });
+
+  it('moves to the context its thread belongs to when the contexts change', async () => {
+    const studio = await anotherMachine();
+    studio.hold(...thread('header', 'Northwind header', ['assistant', HELLO]));
+    const d = await dusk(studio, database(), contexts('Southwind'));
+    await shows(d, 'Dana Reyes: Hi Dana, the new header is live.');
+    const [before] = await waiting(d);
+    expect(before.workspace).toBe('other');
+    await d.close();
+    const next = await dusk(studio, d.dbPath, contexts('Northwind'));
+    await vi.waitFor(async () => expect(await waiting(next)).toMatchObject([{ id: before.id, workspace: 'northwind' }]), { timeout: 5000 });
+  });
+});
+
+describe('One draft', () => {
+  const usual = { ...READER_BOUNDS };
+  // The threads change hands at every check that finds the reader another way than before.
+  beforeEach(() => { Object.assign(READER_BOUNDS, { handOverMs: 0 }); });
+  afterEach(() => { Object.assign(READER_BOUNDS, usual); });
+  const link = (address: string) => draft('Dana Reyes', `Hi Dana, here it is: ${address}\n\nShall we talk on Monday?`);
+  const LINK = 'https://files.example.com/share/header-photo?key=8f3a1c5e7b9d2046';
+
+  for (const first of ['works', 'breaks'] as const) {
+    it(`stays one row with its whole link while the reader, which masks it, stops and comes back, when it ${first} at first`, async () => {
+      const history = ownHistory();
+      const studio = await anotherMachine();
+      const [row, masked] = thread('photo', 'Photo', ['assistant', `${link('[masked:url]')}\n\n${ASKS('Send it')}`]);
+      const [, whole] = thread('photo', 'Photo', ['assistant', `${link(LINK)}\n\n${ASKS('Send it')}`]);
+      history.hold(row, masked);
+      studio.hold(row, whole);
+      history[first]();
+      const d = await here(studio, history.config);
+      await shows(d, `Dana Reyes: Hi Dana, here it is: ${first === 'works' ? '[masked:url]' : LINK}\n\nShall we talk on Monday?`);
+      const [before] = await waiting(d);
+      for (const turn of first === 'works' ? ['breaks', 'works', 'breaks'] as const : ['works', 'breaks', 'works'] as const) {
+        history[turn]();
+        await check(d);
+        await shows(d, `Dana Reyes: Hi Dana, here it is: ${LINK}\n\nShall we talk on Monday?`);
+        expect((await waiting(d)).map((item) => item.id)).toEqual([before.id]);
+        // Its card finds it by its ID, whichever way that was read.
+        expect(cards(d).map((card) => card.metadata.draftId)).toEqual([before.id]);
+      }
+    });
+  }
+
+  it('keeps its row when the machine turns out to be this computer', async () => {
+    const studio = await anotherMachine();
+    studio.hold(...thread('header', 'Header', ['assistant', HELLO]));
+    const first = await dusk(studio);
+    await shows(first, 'Dana Reyes: Hi Dana, the new header is live.');
+    const [before] = await waiting(first);
+    expect(before.threadId).toBe('@studio/header');
+    await first.close();
+    const next = await dusk(null, first.dbPath, { t3EnvironmentId: 'studio' });
+    await check(next);
+    await next.shows('Header');
+    await check(next);
+    expect(await waiting(next)).toMatchObject([{ id: before.id, threadId: 'header', fullText: 'Hi Dana, the new header is live.' }]);
+  });
+});
+
+describe('The drafts of a machine', () => {
+  const two = [
+    thread('header', 'Header', ['assistant', HELLO]),
+    thread('footer', 'Footer', ['assistant', `${draft('Omar Lindt', 'Hi Omar, the footer is ready.')}\n\n${ASKS('Send it')}`]),
+  ];
+  const BOTH = ['Dana Reyes: Hi Dana, the new header is live.', 'Omar Lindt: Hi Omar, the footer is ready.'];
+  const both = async (d: Dusk) => vi.waitFor(async () => expect((await words(d)).sort()).toEqual(BOTH), { timeout: 5000 });
+  const turn = (d: Dusk, enabled: boolean) => d.call('PATCH', '/environments/studio', { enabled });
+
+  it('leave Comms when it is turned off, and come back with it, except those a person put away', async () => {
+    const studio = await anotherMachine();
+    for (const one of two) studio.hold(...one);
+    const d = await dusk(studio);
+    await both(d);
+    const before = await waiting(d);
+    await turn(d, false);
+    expect(await words(d)).toEqual([]);
+    await turn(d, true);
+    await both(d);
+    expect(await waiting(d)).toEqual(before);
+
+    const dana = before.find((item) => item.contact === 'Dana Reyes')!;
+    expect((await d.call('POST', `/comms/${dana.id}/action`, { action: 'archive' })).status).toBe(200);
+    await turn(d, false);
+    await turn(d, true);
+    await shows(d, 'Omar Lindt: Hi Omar, the footer is ready.');
+    expect(d.store.getCommsById(dana.id)).toMatchObject({ state: 'archived' });
+  });
+
+  it('stay while it sleeps', async () => {
+    const studio = await anotherMachine();
+    for (const one of two) studio.hold(...one);
+    const d = await dusk(studio);
+    await both(d);
+    studio.state.away = true;
+    studio.drop();
+    await vi.waitFor(async () => expect((await d.feed()).environments[0].status).not.toBe('online'), { timeout: 5000 });
+    await check(d);
+    expect((await words(d)).sort()).toEqual(BOTH);
+  });
+
+  it('leave Comms when it is taken out of Connections', async () => {
+    const studio = await anotherMachine();
+    for (const one of two) studio.hold(...one);
+    const d = await dusk(studio);
+    await both(d);
+    expect((await d.call('DELETE', '/environments/studio')).status).toBe(200);
+    expect(await words(d)).toEqual([]);
+  });
+
+  it('stay when this computer is taken out and its history reader reads them', async () => {
+    const history = ownHistory();
+    const studio = await anotherMachine();
+    for (const one of two) { studio.hold(...one); history.hold(...one); }
+    const d = await here(studio, history.config);
+    await both(d);
+    expect((await d.call('DELETE', '/environments/studio')).status).toBe(200);
+    await check(d);
+    expect((await words(d)).sort()).toEqual(BOTH);
+  });
+});

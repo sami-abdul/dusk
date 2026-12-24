@@ -19,7 +19,8 @@ export async function cleanUp() {
   for (const f of cleanup.splice(0).reverse()) await f();
 }
 
-export const start = Date.parse('2026-12-01T09:00:00.000Z');
+/** Two hours ago, to the minute: the drafts of the last two weeks are read. */
+export const start = Math.floor(Date.now() / 60_000) * 60_000 - 7_200_000;
 export const at = (minute: number) => new Date(start + minute * 60_000).toISOString();
 export const NEEDS = (ask: string) => `Ready for you.\n\nNEEDS YOU\nNeeds operator: ${ask}\nDefault: wait`;
 
