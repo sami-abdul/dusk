@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-/** Thrown by a point that cannot be tried on this machine. It is not a fault. */
+/** Thrown by a point that cannot be tried on this machine, or not yet. It is not a fault. */
 export class Skip extends Error {}
 
 export function check(truth, message) {

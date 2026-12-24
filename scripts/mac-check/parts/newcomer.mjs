@@ -23,6 +23,8 @@ export const title = 'A newcomer installs, sets up, updates, goes back and leave
 
 const RUNS = /runs at http:\/\/127\.0\.0\.1:8470/;
 const ASKING = ['one-ask', 'approval', 'failed-run'];
+/** The last version on main without the update command. */
+const LAST_WITHOUT_UPDATE = '5288088f93afdb703149ad0cdc8d5fd5f2e829f8';
 
 export default async function run(report, { repo, out, home, temp }) {
   const text = readme(path.join(repo, 'README.md'));
@@ -78,7 +80,7 @@ export default async function run(report, { repo, out, home, temp }) {
     head = at('rev-parse', 'HEAD');
     if (at('rev-parse', '--is-shallow-repository') === 'true') at('fetch', '--quiet', '--unshallow', '--no-tags', 'origin', head);
     execFileSync('git', ['clone', '--quiet', repo, source], { stdio: 'pipe' });
-    before = git('rev-parse', `${git('log', '--diff-filter=A', '--format=%H', '--', 'scripts/update.sh').split('\n').at(-1)}^`);
+    before = git('rev-parse', LAST_WITHOUT_UPDATE);
     const pack = (name, commit = 'HEAD') => git('archive', '--format=tar.gz', '-o', (files[name] = path.join(temp, `${name}.tar.gz`)), commit);
     const change = (name, file, how) => {
       const now = fs.readFileSync(path.join(source, file), 'utf8');
