@@ -972,6 +972,7 @@ async function main() {
       await waitText('Beta · One task is open.', 'a workstream with its group beside it');
       await cdp.press('Enter');
       await until(`${CHOSEN_WORK} === 'Accessibility'`, 'and opens the page with that one chosen');
+      await until(`!document.querySelector('[aria-label="Command palette"]')`, 'the search window is gone, or it takes the next press');
     });
 
     await section('workstreams: context, Dismiss, a drag, and Undo', async () => {
@@ -1357,13 +1358,13 @@ async function main() {
       await update();
       await comes(`document.querySelector('[data-settings-tab][aria-selected="true"]')?.dataset.settingsTab === 'connectors'`, 'and with the same section of Settings');
 
-      await goTo('workstreams');
-      const menu = 'select[aria-label="Focus"]';
-      await until(`Boolean(document.querySelector(${q(menu)}))`, 'a menu in Workstreams');
-      check(await focusOn(menu), 'the menu takes the focus');
-      await js(`document.querySelector(${q(menu)}).dispatchEvent(new Event('input', { bubbles: true }))`);
+      await cdp.pointerClick('[data-settings-tab="general"]', 'Automation');
+      const time = '[data-alert-time="start"]';
+      await until(`Boolean(document.querySelector(${q(time)}))`, 'the time when the quiet hours start');
+      check(await focusOn(time), 'the time takes the focus');
+      await js(`document.querySelector(${q(time)}).dispatchEvent(new Event('input', { bubbles: true }))`);
       await update();
-      await comes(`Boolean(document.querySelector(${q(menu)}))`, 'what a person picked in a menu does not hold the new page back');
+      await comes(`Boolean(document.querySelector(${q(time)}))`, 'a time that a person picked does not hold the new page back');
     });
 
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');
