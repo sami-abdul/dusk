@@ -1,4 +1,4 @@
-import type { CommsOpenPoint } from '@dusk/shared';
+import type { CommsAbout, CommsOpenPoint } from '@dusk/shared';
 import { act, type ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -9,6 +9,7 @@ import { ConversationColumn, type ConversationColumnProps } from '@/components/c
 import { PeopleColumn, type PeopleColumnProps } from '@/components/comms/PeopleColumn';
 import { LostConversationPane, Nobody, NoRows } from '@/components/comms/states';
 import { computeRailBadges } from '@/lib/badges';
+import { aboutFromPage } from '@/lib/comms-about';
 import { endDraft, holdDraft, rememberDraft } from '@/lib/comms-held-drafts';
 import { closedDrafts } from '@/lib/comms-people';
 import { lockReply, readReplyLock } from '@/lib/comms-reply-lock';
@@ -148,6 +149,23 @@ describe('the Comms screen', () => {
       await act(async () => endDraft(copied.id));
       expect([names(), open().person.name, open().status]).toEqual([['Tom Becker'], 'Jonas Weber', 'gone']);
       await screen.unmount();
+    });
+
+    it('asks in the panel too, over what the server says of them', async () => {
+      vi.useFakeTimers();
+      installBrowser();
+      const person = directoryOf([copied]).people[0]!;
+      const server: CommsAbout = {
+        ...aboutFromPage(person, []), status: { line: 'You wrote last. They have not answered yet.', since: null, tone: 'calm' }, facts: [{ label: 'Email', value: 'jonas@northwind.example' }],
+      };
+      vi.stubGlobal('fetch', async (url: string) => (url.endsWith('/about') ? Response.json(server) : Response.error()));
+      copy();
+      const screen = await mount(() => CommsView({ snapshot: snapshotOf(after), workspaceFilter: 'all', initialTab: 'drafts', selectedId: copied.id, onSnapshot: () => {}, nowMs: NOW }));
+      await act(async () => vi.advanceTimersByTimeAsync(100));
+      const { about } = find(screen.now(), (_, kind) => kind === AboutPanel) as unknown as { about: CommsAbout };
+      expect([about.status.line, about.facts]).toEqual(['A draft closed. Say in the conversation whether you sent it.', server.facts]);
+      await screen.unmount();
+      vi.useRealTimers();
     });
   });
 

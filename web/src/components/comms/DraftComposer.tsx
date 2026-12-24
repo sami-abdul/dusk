@@ -88,9 +88,8 @@ export function DraftComposer({
   // The operator is asked only while the agent can still be told: nobody confirmed it, and T3 holds it
   const [asks, setAsks] = useState(false);
   const { look, settle } = draft;
-  const pending = busy || draft.copying;
   useEffect(() => {
-    if (!closed || pending) return;
+    if (!closed || busy) return;
     let alive = true;
     void look().then(({ state }) => {
       if (!alive) return;
@@ -100,7 +99,7 @@ export function DraftComposer({
     return () => {
       alive = false;
     };
-  }, [closed, pending, stamp, look, settle]);
+  }, [closed, busy, stamp, look, settle]);
   const over = closed && asks;
 
   const openNote = () => {

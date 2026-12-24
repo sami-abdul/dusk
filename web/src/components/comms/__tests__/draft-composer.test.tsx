@@ -9,6 +9,7 @@ import { commsApi } from '@/lib/comms-api';
 import { holdDraft, isDraftHeld } from '@/lib/comms-held-drafts';
 import { typedForDraft, writeDraftText } from '@/lib/comms-typed';
 import { draft, snapshotOf } from '@/lib/__tests__/comms-builders';
+import type { CommsItem } from '@/lib/types';
 import { find, installBrowser, mount, press, withData, wordsOf } from './harness';
 
 describe('a draft that closed while the operator was in the middle of it', () => {
@@ -26,13 +27,14 @@ describe('a draft that closed while the operator was in the middle of it', () =>
   });
 
   /** The composer of a draft that was copied, or only read, first open and then closed by a sync. */
-  const open = async (copied = true) => {
+  const open = async (copied = true, before: (item: CommsItem) => void = () => {}) => {
     const item = draft({ id: `closing-${(count += 1)}`, contact: 'Dana Reyes', threadId: `thread-${count}`, text: 'Thursday works for us.' });
     const props: DraftComposerProps = {
       item, closed: false, waiting: new Set([item.id]), to: 'Dana Reyes', account: null, offline: false, stamp: '1',
       onSnapshot: vi.fn(), onConfirmed: vi.fn(), onUnsaved: vi.fn(),
     };
     if (copied) holdDraft(item.id, { mayBeOut: true });
+    before(item);
     const view = await mount(() => DraftComposer(props));
     const after = () => DraftComposer({ ...props, closed: true, waiting: new Set() });
     return { ...view, item, props, isHeld: () => isDraftHeld(item.id), close: () => view.again(after), comeBack: () => mount(after) };
@@ -52,6 +54,21 @@ describe('a draft that closed while the operator was in the middle of it', () =>
     expect(isHeld()).toBe(true);
     await press(withData(now(), 'data-not-sent'));
     expect(isHeld()).toBe(false);
+  });
+
+  it('asks no more when it waits to be checked again', async () => {
+    const { now, again, close, props } = await open();
+    await close();
+    expect(said(now())[0]).toBe('Draft, closed');
+    await again(() => DraftComposer(props));
+    expect(said(now())[0]).toBe('Draft, not sent');
+  });
+
+  it('offers the changes to the draft before it only while it waits', async () => {
+    const { now, close } = await open(true, (item) => writeDraftText({ ...item, id: 'the-one-before' }, 'Friday works for us.'));
+    expect(withData(now(), 'data-take-older')).not.toBeNull();
+    await close();
+    expect(withData(now(), 'data-take-older')).toBeNull();
   });
 
   it('asks nothing when it was confirmed elsewhere or is gone from T3, also when T3 said something else before', async () => {

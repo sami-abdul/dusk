@@ -114,8 +114,7 @@ export function Composer({
   const choice = heldChoice(choices, chosen, { picked, focused }, first);
   const key = choice ? choiceKey(choice) : null;
   useEffect(() => {
-    if (key === chosen) return;
-    setHeld((held) => (key !== null && key === held.after ? { chosen: key, picked: true, after: null } : { ...held, chosen: key, picked: false }));
+    if (key !== chosen) setHeld((held) => ({ ...held, chosen: key, picked: false }));
   }, [key, chosen]);
 
   // Words whose field went away: a reply that nobody waits for now, or a draft that closed elsewhere.

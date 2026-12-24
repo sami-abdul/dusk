@@ -341,6 +341,51 @@ describe('a draft that closes while the operator is in the middle of it', () => 
     expect(shown(back)).toEqual(['wanted', false]);
   });
 
+  it('is asked about one after the other, and only then opens what was come for', async () => {
+    const [first, second, wanted] = drafts('first', 'second', 'wanted');
+    for (const { id } of [first, second]) {
+      await mount(composing([asked, first, second], { itemId: id, nonce: 1 }));
+      holdDraft(id);
+    }
+    const after = (itemId: string) => composing([asked, wanted], { itemId, nonce: 1 });
+    // Whoever comes for one of the closed ones gets that one
+    for (const { id } of [first, second]) expect(shown(await mount(after(id)))).toEqual([id, true]);
+    const view = await mount(after('wanted'));
+    for (const [id, closed] of [['second', true], ['first', true], ['wanted', false]] as const) {
+      expect(shown(view)).toEqual([id, closed]);
+      endDraft(id);
+      await view.again(after('wanted'));
+    }
+  });
+
+  it('opens the message that was come for after the answer, and stays with it', async () => {
+    const [mine] = drafts('copied');
+    const messages = [message('came-for', 30), message('beside', 20)];
+    await mount(composing([...messages, mine]));
+    holdDraft(mine.id);
+    const after = (...more: CommsItem[]) => composing([...messages, ...more], { itemId: 'came-for', nonce: 1 });
+    const view = await mount(after());
+    expect(shown(view)).toEqual(['copied', true]);
+    endDraft(mine.id);
+    const answering = () => (find(view.now(), (_, kind) => kind === ReplyComposer) as unknown as { item: CommsItem } | null)?.item.id;
+    for (const more of [[], [message('newest-of-all', 1)]]) {
+      await view.again(after(...more));
+      expect(answering()).toBe('came-for');
+    }
+  });
+
+  it('is no field for a reply that was begun beside it', async () => {
+    const [mine] = drafts('copied');
+    const begun = { ...message('begun-beside', 30), state: 'waiting' as const, direction: 'waiting_external' as const };
+    await mount(composing([begun, mine]));
+    holdDraft(mine.id);
+    writeReply(begun, 'I look at it tonight');
+    const view = await mount(composing([begun]));
+    expect(shown(view)).toEqual(['copied', true]);
+    expect(find(view.now(), (_, kind) => kind === LeftTextNotice)).toMatchObject({ status: 'open', onUse: null });
+    writeReply(begun, '');
+  });
+
   it('leaves the draft alone that is open when another one closes', async () => {
     const [mine, open] = drafts('copied', 'open');
     await mount(composing([asked, mine]));
