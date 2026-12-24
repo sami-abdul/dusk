@@ -169,6 +169,8 @@ export class SyncEngine {
   environmentHealth?: () => T3Health;
   /** The plan picked for tidying while it cannot run. */
   tidyingFault?: (subscriptions: readonly SubscriptionStatus[]) => TidyingFault | null;
+  /** Whether tidying runs now. */
+  tidies?: () => boolean;
   /** WhatsApp on the Mac: the chats the user chose, as Comms conversations. */
   whatsapp?: Pick<WhatsAppIntake, 'collect' | 'keepChosen'> & Partial<Pick<WhatsAppIntake, 'health'>>;
   /** Accounts linked in Settings, Connectors. Their items and sign-in alerts reach Needs You. */
@@ -2481,6 +2483,7 @@ export class SyncEngine {
       health,
       ...(t3 ? { t3 } : {}),
       ...(tidyingFault ? { tidyingFault } : {}),
+      ...(this.tidies?.() ? { tidying: true as const } : {}),
       subscriptions,
       trackers,
       rules,
