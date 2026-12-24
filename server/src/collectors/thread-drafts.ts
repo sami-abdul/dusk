@@ -125,7 +125,6 @@ export function waitingDrafts(
     for (const dr of drafts) {
       const channel = normalizeCommsChannel(dr.channel);
       const { id, words } = name(msg.message_id, dr);
-      if (said.finishedDraftIds.has(id)) continue;
       const recipientChannelPrefix = `${dr.contact.trim().toLowerCase()}::${channel.toLowerCase()}::`;
       for (const [key, older] of [...latestDraftByKey]) {
         if (key.startsWith(recipientChannelPrefix) && (explicitReplace || (noted.has(older.id) && older.sourceMessageId !== msg.message_id))) {
@@ -151,7 +150,8 @@ export function waitingDrafts(
       });
     }
   }
-  return [...latestDraftByKey.values()];
+  // A finished draft leaves only now, so that no older version of it counts as the newest.
+  return [...latestDraftByKey.values()].filter((draft) => !said.finishedDraftIds.has(draft.id));
 }
 
 /** A draft that is about to be confirmed or changed. */

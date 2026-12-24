@@ -40,7 +40,7 @@ vi.mock('../services/push.js', () => ({
  * landing, `named` does so after it gave the message an ID, and `down` finds no T3. With `waits` it can
  * also be held up: `slow` waits for the file `go` between landing and answering, and with the file `hold`
  * a sync waits before it reads the messages, and leaves the file `held`. Such a reader needs a process
- * for each read, so only two tests take it.
+ * for each read, so only a few tests take it.
  */
 const fixtureCli = (waits = false) => `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -126,10 +126,21 @@ function say(id: string, role: 'user' | 'assistant', text: string, opts: { at?: 
   touch();
 }
 
+/** The agent says this now: after all that was sent before it, and before all that is sent after it. */
+async function sayNow(id: string, text: string) {
+  const at = Date.now() + 1;
+  say(id, 'assistant', text, { at: new Date(at).toISOString() });
+  await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(at));
+}
+
 const draftText = (contact: string, channel: string, body: string, ask = `Send the ${channel} draft to ${contact}`) =>
   `**Draft for ${contact}, ${channel}**\n\n${body}\n\nNEEDS YOU\nNeeds operator: ${ask}\nDefault: Hold it`;
 const DANA = draftText('Dana Reyes', 'WhatsApp', 'Hi Dana, the venue is booked for Friday.');
+const NEWER = draftText('Dana Reyes', 'WhatsApp', 'Hi Dana, the venue is booked for Friday and Saturday.');
 const MAIL = draftText('Dana Reyes', 'Email', 'Hello Dana, here is the full plan for Friday.');
+/** A message whose card asks for a second thing besides the draft. */
+const MAIL_AND_MENU = draftText('Dana Reyes', 'Email', 'Hello Dana, here is the full plan for Friday.',
+  '1. Send the Email draft to Dana Reyes 2. Pick the menu for the evening');
 const DONE = 'All set.\n\nDONE\nNeeds operator: none\nDefault: none';
 const WHICH = 'This is about your WhatsApp draft that reads "Hi Dana, the venue is booked for Friday.".';
 
@@ -788,8 +799,7 @@ describe('a person always gets to answer', { timeout: 60_000 }, () => {
 describe('a draft and its Inbox card stay together', { timeout: 60_000 }, () => {
   it('closes the card with the draft, and keeps one that asks for more', async () => {
     say('m-wa', 'assistant', DANA);
-    say('m-em', 'assistant', draftText('Dana Reyes', 'Email', 'Hello Dana, here is the full plan for Friday.',
-      '1. Send the Email draft to Dana Reyes 2. Pick the menu for the evening'));
+    say('m-em', 'assistant', MAIL_AND_MENU);
     await start();
     const [wa, em] = [draftBy('WhatsApp').id, draftBy('Email').id];
     expect(cardOf(em).items).toHaveLength(2);
@@ -844,7 +854,6 @@ describe('a draft and its Inbox card stay together', { timeout: 60_000 }, () => 
   });
 
   describe('and a newer draft with the same ask gets a card of its own', () => {
-    const NEWER = draftText('Dana Reyes', 'WhatsApp', 'Hi Dana, the venue is booked for Friday and Saturday.');
     const waits = async () => {
       await sync();
       await sync();
@@ -881,11 +890,27 @@ describe('a draft and its Inbox card stay together', { timeout: 60_000 }, () => 
       expect(Date.parse(server.store.getCardById(card)!.resolvedAt!)).toBeLessThan(at);
       expect(await waits()).toEqual([[shaped('m-2'), 'open']]);
     });
+
+    it.each<[string, (id: string) => ReturnType<typeof act>]>([
+      ['confirmed', (id) => confirm(id)],
+      ['archived', (id) => act(id, { action: 'archive' })],
+    ])('but not once it was %s in Comms, when the snoozed card of the older one is marked done after that', async (_how, close) => {
+      say('m-1', 'assistant', DANA);
+      const [first] = await start();
+      const { id } = cardOf(first.id);
+      const mark = (payload: Record<string, unknown>) => post(`/api/cards/${encodeURIComponent(id)}/status`, payload);
+      expect((await mark({ status: 'snoozed', snoozedUntil: new Date(Date.now() + 3_600_000).toISOString() })).statusCode).toBe(200);
+      say('m-2', 'assistant', NEWER);
+      await sync();
+      expect((await close(drafts()[0].id)).statusCode).toBe(200);
+      expect((await mark({ status: 'done' })).statusCode).toBe(200);
+      expect(await waits()).toEqual([]);
+      expect(server.store.getCardById(id)!.status).toBe('done');
+    });
   });
 
   it('leaves an archived draft archived when only the snooze of its open card is undone', async () => {
-    say('m-em', 'assistant', draftText('Dana Reyes', 'Email', 'Hello Dana, here is the full plan for Friday.',
-      '1. Send the Email draft to Dana Reyes 2. Pick the menu for the evening'));
+    say('m-em', 'assistant', MAIL_AND_MENU);
     const [draft] = await start();
     expect((await act(draft.id, { action: 'archive' })).statusCode).toBe(200);
     const snoozed = await post('/api/cards/batch-status', {
@@ -1035,6 +1060,154 @@ describe('a DONE that answers a note', { timeout: 60_000 }, () => {
     await sync();
     expect(drafts()).toEqual([]);
     expect(server.store.listCards('open')).toEqual([]);
+  });
+
+  it.each([
+    ['with the same ask', NEWER],
+    ['that tells to discard it', `Discard the previous draft.\n\n${draftText('Dana Reyes', 'WhatsApp', 'Hi Dana, Friday is on.', 'Send the new version')}`],
+  ])('does not bring back the older version of the draft it finishes, when a newer one %s came before a sync', async (_how, newer) => {
+    say('m-1', 'assistant', DANA);
+    say('m-2', 'assistant', newer);
+    const [draft] = await start();
+    expect((await confirm(draft.id)).statusCode).toBe(200);
+    await sayNow('m-done', DONE);
+    await sync();
+    expect(drafts()).toEqual([]);
+  });
+
+  it.each([[''], [' and a message in T3 asked for the newer one']])(
+    'closes an older version once the time to answer about it is over%s', async (typed) => {
+      say('m-1', 'assistant', DANA);
+      const [older] = await start();
+      if (typed) say('m-typed', 'user', 'Make it Friday and Saturday.');
+      say('m-2', 'assistant', NEWER);
+      expect((await confirm(older.id)).statusCode).toBe(409);
+      await sync();
+      const newer = drafts().find((d) => d.id !== older.id)!;
+      expect((await confirm(newer.id)).statusCode).toBe(200);
+      await sayNow('m-done', DONE);
+      await sync();
+      expect([state(older.id), state(newer.id)]).toEqual(['pending_review', 'approved']);
+      const now = Date.now();
+      vi.spyOn(Date, 'now').mockImplementation(() => now + 31 * 60_000);
+      await sync();
+      expect([state(older.id), state(newer.id)]).toEqual(['archived', 'approved']);
+    });
+
+  it('leaves an older draft with another ask that waits, also when its message is not read any more', async () => {
+    say('m-1', 'assistant', DANA);
+    say('m-2', 'assistant', draftText('Dana Reyes', 'WhatsApp', 'Hi Dana, can you bring the keys?', 'Send the second message'));
+    await start();
+    const [keys, venue] = ['m-2', 'm-1'].map((id) => drafts().find((d) => d.sourceMessageId === shaped(id))!.id);
+    expect((await confirm(keys)).statusCode).toBe(200);
+    await sayNow('m-done', DONE);
+    await sync();
+    projection.prepare('DELETE FROM orchestration_v2_projection_messages WHERE message_id = ?').run(shaped('m-1'));
+    touch();
+    await sync();
+    expect([state(venue), state(keys)]).toEqual(['pending_review', 'approved']);
+  });
+
+  it('finishes a draft that was answered in other words on its card, once a version with another ask is confirmed', async () => {
+    say('m-1', 'assistant', DANA);
+    const [first] = await start();
+    expect((await onCard(first.id, { message: 'Make it shorter.' })).statusCode).toBe(200);
+    await sayNow('m-2', draftText('Dana Reyes', 'WhatsApp', 'Hi Dana, Friday is on.', 'Send the shorter version'));
+    await sync();
+    // Both can be sent until the agent is done.
+    expect(drafts()).toHaveLength(2);
+    expect((await confirm(drafts().find((d) => d.id !== first.id)!.id)).statusCode).toBe(200);
+    await sayNow('m-done', DONE);
+    await sync();
+    expect(drafts()).toEqual([]);
+  });
+
+  it.each<[string, (card: string) => void]>([
+    ['its card shows a draft for someone else', (card) => expect(cardOf(draftBy('Slack').id).id).toBe(card)],
+    ['that was weeks ago and its card is gone', (card) => {
+      server.store.db.prepare('UPDATE dispatched_replies SET created_at = ?').run(new Date(Date.now() - 40 * 86_400_000).toISOString());
+      server.store.db.prepare('DELETE FROM cards WHERE id = ?').run(card);
+    }],
+  ])('finishes it too when %s by then', async (_what, later) => {
+    const ask = 'Send the draft';
+    say('m-1', 'assistant', draftText('Dana Reyes', 'WhatsApp', 'Hi Dana, the venue is booked for Friday.', ask));
+    const [first] = await start();
+    const card = cardOf(first.id).id;
+    expect((await onCard(first.id, { message: 'No need, we spoke on the phone.' })).statusCode).toBe(200);
+    await sayNow('m-2', draftText('Lee Park', 'Slack', 'Hi Lee, can you bring the keys?', ask));
+    await sync();
+    later(card);
+    const second = draftBy('Slack').id;
+    expect((await confirm(second)).statusCode).toBe(200);
+    await sayNow('m-done', DONE);
+    await sync();
+    expect([state(first.id), state(second)]).toEqual(['archived', 'approved']);
+  });
+
+  it.each([[''], [', also while a sync that knew the answer reads the DONE']])('keeps a draft whose card was opened again by hand%s', async (during) => {
+    say('m-wa', 'assistant', DANA);
+    say('m-em', 'assistant', MAIL);
+    await start();
+    const [wa, em] = [draftBy('WhatsApp').id, draftBy('Email').id];
+    expect((await onCard(wa, { message: 'Leave this one, I will call.' })).statusCode).toBe(200);
+    expect((await confirm(em)).statusCode).toBe(200);
+    if (during) {
+      fs.writeFileSync(file('t3.cjs'), fixtureCli(true), { mode: 0o700 });
+      fs.writeFileSync(file('hold'), '');
+    }
+    await sayNow('m-done', DONE);
+    const reading = during ? sync() : null;
+    if (reading) await vi.waitFor(() => expect(fs.existsSync(file('held'))).toBe(true), { timeout: 20_000 });
+    expect((await post(`/api/cards/${encodeURIComponent(cardOf(wa).id)}/status`, { status: 'open' })).statusCode).toBe(200);
+    fs.rmSync(file('hold'), { force: true });
+    await reading;
+    expect([state(wa), cardOf(wa).status]).toEqual(['pending_review', 'open']);
+    await sync();
+    expect([state(wa), cardOf(wa).status]).toEqual(['pending_review', 'open']);
+  });
+
+  it('finishes the drafts that were answered in other words on their cards while another waits', async () => {
+    say('m-wa', 'assistant', DANA);
+    say('m-em', 'assistant', MAIL);
+    say('m-lee', 'assistant', draftText('Lee Park', 'Slack', 'Hi Lee, can you bring the keys?'));
+    await start();
+    const [wa, em, lee] = ['WhatsApp', 'Email', 'Slack'].map((channel) => draftBy(channel).id);
+    for (const id of [wa, em]) expect((await onCard(id, { message: 'Leave this one, I will call.' })).statusCode).toBe(200);
+    // Each of these names its ask, so a DONE after them says nothing about the thread.
+    for (const text of inT3()) expect(text).toContain('[Re: ');
+    await sayNow('m-done', DONE);
+    await sync();
+    expect([state(wa), state(em), state(lee), cardOf(lee).status]).toEqual(['archived', 'archived', 'pending_review', 'open']);
+  });
+
+  it.each<[string, (card: { id: string; askMessageId?: string | null }) => ReturnType<typeof post>]>([
+    ['a question back', (card) => post(`/api/cards/${encodeURIComponent(card.id)}/reply`, { message: 'Which Friday do you mean?' })],
+    ['a choice for its other item', (card) => post(`/api/cards/${encodeURIComponent(card.id)}/decide`, {
+      decisions: [{ index: 1, choice: 'override', overrideText: 'Menu B' }], expectedAskMessageId: card.askMessageId,
+    })],
+  ])('leaves a draft whose card stayed open after %s', async (_what, answer) => {
+    say('m-em', 'assistant', MAIL_AND_MENU);
+    say('m-wa', 'assistant', DANA);
+    await start();
+    const [wa, em] = [draftBy('WhatsApp').id, draftBy('Email').id];
+    expect((await answer(cardOf(em))).statusCode).toBe(200);
+    expect((await confirm(wa)).statusCode).toBe(200);
+    await sayNow('m-done', DONE);
+    await sync();
+    expect([state(wa), state(em), cardOf(em).status]).toEqual(['approved', 'pending_review', 'open']);
+  });
+
+  it('leaves a draft whose card was about a failure that the same message reports', async () => {
+    say('m-wa', 'assistant', `${DANA.split('\n\nNEEDS YOU')[0]}\n\nFAILED\nNeeds operator: Start the import again\nDefault: Leave it`);
+    say('m-em', 'assistant', MAIL);
+    await start();
+    const [wa, em] = [draftBy('WhatsApp').id, draftBy('Email').id];
+    expect(cardOf(wa).kind).toBe('failed_run');
+    expect((await onCard(wa, { message: 'Start it now.' })).statusCode).toBe(200);
+    expect((await confirm(em)).statusCode).toBe(200);
+    await sayNow('m-done', DONE);
+    await sync();
+    expect([state(wa), state(em)]).toEqual(['pending_review', 'approved']);
   });
 
   it('still closes everything when it answers any other message', async () => {
