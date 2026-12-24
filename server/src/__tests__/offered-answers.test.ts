@@ -1,4 +1,5 @@
-import { sentWords } from '@dusk/shared/decisions';
+import { askedWords, sentWords } from '@dusk/shared/decisions';
+import { withReplyContext } from '@dusk/shared/reply-context';
 import type { AskItem, AskReading, InboxCard, NeedsOperatorItem, OfferedAnswer } from '@dusk/shared/types';
 import { describe, expect, it } from 'vitest';
 import { validateAndComposeDecisions, type DecisionSelectionInput } from '../services/decisions.js';
@@ -51,6 +52,14 @@ describe('an answer that was read in the message', () => {
     });
   });
 
+  it('names its item once, also in a thread with another open ask', () => {
+    const one = item(read({ quote: `Shall I merge "the big one" now?\n${'It holds the new pages. '.repeat(6)}`, oneOfSeveral: true }));
+    const { message } = say(card([one]), { offered: 0 }) as { message: string };
+    const ask = { title: 'Rule 9', summary: askedWords(one), askCreatedAt: READING.at, buriedTurns: 0 };
+    expect(withReplyContext(ask, message, true)).toBe(message);
+    expect(withReplyContext(ask, 'amend rule 9', true)).toBe(`[Re: ${askedWords(one)}]\n\namend rule 9`);
+  });
+
   it('is the only way to a default that was read, so no older page goes round the extra press', () => {
     const pays = { does: 'I pay it.', says: 'Go with your default: I pay it.', waits: false, effect: 'outside' as const, confirm: true };
     const on = card([{ ...item(read({ default: pays })), defaultAction: 'I pay it.', hasDefault: true, reversible: true }]);
@@ -82,9 +91,31 @@ describe('an answer that was read in the message', () => {
     const mail = { ...item(read({ quote, answers: [answer('Yes', { says: 'Yes.', effect: 'none' }), answer('No', { says: 'No.', effect: 'none' })] })), ask: 'Go on?' };
     expect(say(card([mail]), { offered: 0 })).toMatchObject({ ok: false, status: 400 });
     expect(say(card([mail]), { offered: 1 })).toMatchObject({ ok: true, message: 'No.' });
-    const deletes = { does: 'I delete the backups.', says: 'Go with your default: I delete the backups.', waits: false, effect: 'here' as const, confirm: false };
-    expect(say(card([item(read({ default: deletes }))]), { offered: 'default' })).toMatchObject({ ok: false, status: 400 });
-    expect(say(card([item(read({ default: { ...deletes, waits: true } }))]), { offered: 'default' })).toMatchObject({ ok: true });
+  });
+
+  it.each([
+    ['Shall I delete the backups?', 'Yes.', false],
+    ['Shall I delete the backups?', 'No.', true],
+    ['Shall I hold back the email to the customer?', 'No.', false],
+    ['Which of the two texts is better?', 'the first one', true],
+    ['Shall I merge it?', 'Yes.', true],
+    ['Shall I merge it and delete the backups?', 'Yes.', false],
+    ['Shall I merge it to production?', 'Yes.', false],
+  ])('goes by the agent\'s own words, whatever the plan says of them: %s %s', (quote, says, once) => {
+    const on = card([item(read({ quote, answers: [answer(says, { effect: 'none' })] }))]);
+    expect(say(on, { offered: 0 }).ok).toBe(once);
+    expect(say(on, { offered: 0, confirmed: true }).ok).toBe(true);
+  });
+
+  it.each([
+    ['I delete the backups.', false, false],
+    ['I delete the backups.', true, false],
+    ['I wait for you.', true, true],
+    ['I use the small plan.', false, true],
+  ])('holds a default back that cannot be taken back, also when it is said to wait: %s', (does, waits, once) => {
+    const on = (quote: string) => card([{ ...item(read({ quote, default: { does, says: does, waits, effect: 'here', confirm: false } })), ask: 'Shall the new pages show?' }]);
+    expect(say(on('Which plan shall I take?'), { offered: 'default' }).ok).toBe(once);
+    expect(say(on('Publish the site?'), { offered: 'default' }).ok).toBe(waits && once);
   });
 
   it('can be the default, also one that only waits', () => {
