@@ -1,9 +1,11 @@
+import { issueGroups, unsortable, type SignedInTracker } from '../collectors/signed-in-trackers.js';
 import { TrackerAccessChangedError } from '../collectors/tracker-credentials.js';
 import {
   claimedGroups, planeModuleClaimed, planeModuleIssueId, planeModuleRefs, planeProjectWanted, resolveTrackerOwners,
   selectorsUse, type TrackerEntity, type TrackerGroup, type TrackerScope, type TrackerSelectors,
 } from '../collectors/tracker-ownership.js';
 import { nextPlanePage, type PlaneNextPage, type PlanePageInfo } from '../collectors/plane-pages.js';
+import { ServiceError } from '../connectors/sign-in/index.js';
 import type {
   RuntimeConfig, StateGroup, Tracker, TrackerIssue, TrackerWorkstream, WorkspaceDefinition,
 } from '../types.js';
@@ -227,6 +229,31 @@ export async function readLinear(config: TrackerConfig, key: string, request: ty
   return groups.list();
 }
 
+/**
+ * The issues of a browser sign-in, sorted as those read with a key. They come from the read that the
+ * Inbox uses too, so a board and the Inbox never ask twice.
+ */
+export async function readSignedIn(config: TrackerConfig, tracker: Tracker, signedIn: SignedInTracker): Promise<SourceWorkstream[]> {
+  if (unsortable(config, tracker)) throw new TrackerReadError('This sign-in cannot sort the issues', 'sign_in_cannot_sort');
+  const groups = new Groups(tracker, config.workspaces);
+  try {
+    for (const issue of (await signedIn.issues()).issues) {
+      const { id, key, title, url, stateName, stateType, stateColor, priority, assigneeName, labels, updatedAt, project } = issue;
+      groups.add({
+        id, title, stateName, stateColor, assigneeName, labels, updatedAt, issueKey: key, pullRequests: [],
+        // Plane's links are always there. An issue whose link is not Linear's own leads to Linear itself.
+        url: url ?? 'https://linear.app/',
+        priority: tracker === 'linear' ? priority[0].toUpperCase() + priority.slice(1) : priority,
+        stateGroup: category(stateType),
+      }, issueGroups(tracker, issue), tracker === 'plane' ? 'planeProjects' : project ? 'linearProjects' : 'linearTeams');
+    }
+  } catch (error) {
+    if (!(error instanceof ServiceError)) throw error;
+    throw new TrackerReadError('The signed-in tracker could not be read', error.problem, undefined, error.retryAfterMs);
+  }
+  return groups.list();
+}
+
 interface PlaneState extends Named { group: string; color?: string }
 interface PlaneMember { id: string; display_name?: string; first_name?: string; last_name?: string }
 interface PlaneIssue extends Named {
@@ -308,6 +335,8 @@ export async function readPlane(config: TrackerConfig, key: string | Record<stri
   const warn = options.warn ?? ((message, details) => console.warn('[workstreams] ' + message, details));
   const groups = new Groups('plane', config.workspaces);
   const root = config.planeBaseUrl.replace(/\/+$/, '');
+  // Plane's cloud shows its pages at another address than the one a key is sent to.
+  const shownAt = root.replace('//api.plane.so', '//app.plane.so');
   const slug = encodeURIComponent(config.planeWorkspaceSlug);
   const base = root + '/api/v1/workspaces/' + slug + '/';
   const byId = (row: { id?: unknown }) => (typeof row.id === 'string' ? row.id : null);
@@ -468,7 +497,7 @@ export async function readPlane(config: TrackerConfig, key: string | Record<stri
       }
       groups.add({
         id: row.id, issueKey: project.identifier + '-' + row.sequence_id, title: row.name,
-        url: root + '/' + slug + '/' + prefix + '/issues/' + encodeURIComponent(row.id),
+        url: shownAt + '/' + slug + '/' + prefix + '/issues/' + encodeURIComponent(row.id),
         stateName: state.name, stateGroup: category(state.group), stateColor: state.color ?? null,
         priority: row.priority || 'none', assigneeName: names?.join(', ') || null,
         labels: (row.labels ?? []).flatMap(l => typeof l === 'string' ? labels.get(l)?.name ?? [] : l.name),

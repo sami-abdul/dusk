@@ -122,7 +122,7 @@ Every listed tool SHALL be in exactly one state, with its own words and one main
 
 #### Scenario: Only an agent uses it
 - **WHEN** Linear is in the settings of Claude Code and Dusk has no way in
-- **THEN** Linear's row says that Claude Code uses it and that Dusk needs a key of its own
+- **THEN** Linear's row says that Claude Code uses it and that Dusk needs a sign-in or a key of its own
 
 #### Scenario: Connected in place
 - **WHEN** the person connects a tool in the middle of the list
@@ -172,7 +172,7 @@ Settings, Connectors SHALL show the list of the tools step: the same scan, rows,
 
 #### Scenario: Opened from a suggestion
 - **WHEN** a card mentions Jira, Jira is not connected, and the person presses the suggestion
-- **THEN** the page opens at Jira's row with its key form open
+- **THEN** the page opens at Jira's row with the way to connect it open
 
 #### Scenario: Where messages go
 - **WHEN** Slack is connected, no workspace was chosen for it, and there are two workspaces
@@ -243,7 +243,7 @@ Settings, Connectors SHALL show the list of the tools step: the same scan, rows,
 - **THEN** the page names it, says that Dusk does not read it, and removes it on a press
 
 ### Requirement: No Connection Without an Account
-A tool SHALL show as connected only with an account, a key or a sign-in that Dusk can read with. When this install has no OAuth client ID for a tool, a sign-in to it SHALL be refused with the name of the setting that is missing. The refusal SHALL store nothing, and an account connected before SHALL stay connected. An account that an older version made up for such a tool SHALL be removed when Dusk starts, and the tool SHALL show as not connected.
+A tool SHALL show as connected only with an account, a key or a sign-in that Dusk can read with. A sign-in that needs an OAuth client ID of this install SHALL be refused when there is none, with the name of the setting that is missing. The refusal SHALL store nothing, and an account connected before SHALL stay connected. An account that an older version made up for such a tool SHALL be removed when Dusk starts, and the tool SHALL show as not connected.
 
 #### Scenario: Sign-in without a client ID
 - **WHEN** a sign-in to Slack starts on an install without its client ID, and Slack is connected with a key

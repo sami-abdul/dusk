@@ -20,5 +20,5 @@
 
 ## 4. Check
 
-- [ ] 4.1 The whole path for a second machine on two real T3 servers: list, card, answer, card closed, offline and back, restarts
+- [x] 4.1 The whole path for a second machine on two real T3 servers: list, card, answer, card closed, offline and back, restarts
 - [x] 4.2 A machine with 5,000 threads, and one on a slow line

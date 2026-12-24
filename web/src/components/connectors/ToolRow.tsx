@@ -4,7 +4,7 @@ import type { ConnectorSetupService } from '@dusk/shared';
 import '../onboarding/onboarding.css';
 import { ConnectPanel } from './ConnectPanel';
 import { ToolLogo } from '../logos/Logo';
-import { disconnectWords, panelMethods, toolWords, type ToolWords } from './tool-words';
+import { disconnectWords, panelMethods, signsInAtOnce, toolWords, type ToolWords } from './tool-words';
 import './tool-rows.css';
 import type { ToolRowState, Tools } from './useTools';
 
@@ -56,17 +56,18 @@ export function ServiceRow({
   row: ToolRowState;
   /** Where Dusk runs, from `computerWords`. */
   place: string;
-  tools: Pick<Tools, 'connect' | 'signIn' | 'disconnect' | 'check' | 'toggle' | 'ask' | 'type'>;
+  tools: Pick<Tools, 'connect' | 'signIn' | 'signedIn' | 'disconnect' | 'check' | 'toggle' | 'ask' | 'type' | 'replay'>;
   /** What a page adds under the lines of a connected tool. */
   children?: ReactNode;
 }) {
-  const { id, name, intake } = service;
+  const { id, name, intake, leftover } = service;
   const words = toolWords(service, place);
   const connected = words.state === 'connected';
   // An account whose sign-in stopped working can be dropped too.
   const canLeave = connected || words.state === 'sign_in_again';
   const asking = row.asking && canLeave;
-  const panelOpen = row.open && !connected && !asking;
+  const atOnce = signsInAtOnce(service) && !tools.replay;
+  const panelOpen = (row.open || atOnce) && !connected && !asking;
   const panelId = `tool-panel-${id}`;
   const questionId = `tool-question-${id}`;
 
@@ -76,11 +77,20 @@ export function ServiceRow({
   const leaveRef = useRef<HTMLButtonElement>(null);
   const keepRef = useRef<HTMLButtonElement>(null);
   const asked = useRef(false);
-  useEffect(() => {
+  const hadPanel = useRef(false);
+  /** When the button that was pressed is gone, and the keyboard with it, the row itself takes it. */
+  const takeKeyboard = () => {
     const li = rowRef.current;
-    // The button that was pressed is gone, and the keyboard with it, so the row itself takes it.
-    if (row.landed && li && li.ownerDocument.activeElement === li.ownerDocument.body) li.focus({ preventScroll: true });
+    if (li && li.ownerDocument.activeElement === li.ownerDocument.body) li.focus({ preventScroll: true });
+  };
+  useEffect(() => {
+    if (row.landed) takeKeyboard();
   }, [row.landed]);
+  useEffect(() => {
+    // The list can say that the tool is connected before the panel does, and the panel goes with its button.
+    if (hadPanel.current && connected) takeKeyboard();
+    hadPanel.current = panelOpen;
+  }, [connected, panelOpen]);
   useEffect(() => {
     if (asking) keepRef.current?.focus();
     else if (asked.current && canLeave) leaveRef.current?.focus();
@@ -96,7 +106,7 @@ export function ServiceRow({
   };
   // Escape closes what is open in this row, and nothing behind it.
   const onKeyDown = (event: KeyboardEvent<HTMLLIElement>) => {
-    if (event.key !== 'Escape' || (!panelOpen && !asking)) return;
+    if (event.key !== 'Escape' || ((atOnce || !panelOpen) && !asking)) return;
     event.preventDefault();
     event.stopPropagation();
     if (asking) return row.busy ? undefined : tools.ask(null);
@@ -105,6 +115,7 @@ export function ServiceRow({
   };
 
   const opensPanel = words.main?.press.kind === 'open';
+  const left = leftover ?? (connected ? null : row.note);
   const waiting = row.signInUrl !== null && !connected;
   const working = row.busy && !panelOpen;
   // An answer that says it is disconnected can come before the Disconnect pressed here is done.
@@ -116,7 +127,7 @@ export function ServiceRow({
           {row.busy ? 'Checking…' : 'Check again'}
         </button>
       )}
-      {words.main && (
+      {words.main && !atOnce && (
         <button
           ref={opensPanel ? openerRef : undefined}
           type="button"
@@ -197,7 +208,13 @@ export function ServiceRow({
               error={row.error}
               onConnect={(request) => void tools.connect(service, request)}
               onSignIn={() => void tools.signIn(service)}
+              onSignedIn={() => void tools.signedIn()}
             />
+          )}
+          {left && (
+            <p className="onb-status tool-left" role="status" data-onb-left={id}>
+              {left}
+            </p>
           )}
           {row.error && !panelOpen && (
             <p className="onb-status tool-error" data-tone="warn" role="alert" data-onb-connect-error>
