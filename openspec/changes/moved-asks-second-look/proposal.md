@@ -30,4 +30,5 @@ A person can move an item of a card to another day in their own words. A second 
 - `server/src/answers/`: the reading of such words, the day that they name, and Undo.
 - `server/src/services/decisions.ts`, `server/src/index.ts`, `server/src/sync.ts`: the buttons that go out with them.
 - `web/src/components/decision/`, `web/src/components/inbox/`: the line on the card, and what stands beside Send.
+- `web/src/lib/api.ts`, `card-moves.ts`, `cardToast.ts`: Undo for such words, and the notices about a card that moved or closed.
 - `web/src/hooks/useSteadyPlaces.ts`: the places in the two lists.
