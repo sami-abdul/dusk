@@ -150,6 +150,7 @@ describe('which cards alert', () => {
     const sent = vi.spyOn(webpush, 'sendNotification').mockResolvedValue(took);
     return {
       push, alerted: () => sent.mock.calls.map(([, body]) => JSON.parse(String(body)).cardId),
+      sizes: () => sent.mock.calls.map(([, body]) => Buffer.byteLength(String(body))),
       browsers: () => sent.mock.calls.map(([sub]) => sub.endpoint),
     };
   }
@@ -181,6 +182,15 @@ describe('which cards alert', () => {
     await push.notifyForCard(linked('here', 'ask-1'));
     await push.notifyForCard(linked('studio', 'ask-2'));
     expect(alerted()).toEqual(['card-1', '@studio/ask-2']);
+  });
+
+  it('a question of any length does, and no browser gets more than its service delivers', async () => {
+    const { push, sizes } = copy();
+    const long = '\u{1F4C5} \u0002 "ни дня" '.repeat(10_000);
+    await push.notifyForCard(card({ title: long, summary: long, askCreatedAt: new Date().toISOString() }));
+    expect(sizes()).toHaveLength(1);
+    // Apple, Google and Mozilla take 4,096 bytes with the encryption around them.
+    expect(sizes()[0]).toBeLessThan(3_900);
   });
 
   it('those that a computer brings at once make one alert, for the most urgent or the newest of them', async () => {

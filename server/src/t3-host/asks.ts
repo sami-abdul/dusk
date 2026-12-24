@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { readPlainAsk, type PlainAsk } from '../collectors/plain-ask.js';
 import { isOver, isScheduledPrompt, parseClosingBlock } from '../collectors/t3.js';
 import type { Store } from '../db.js';
+import { readableText } from '../long-texts.js';
 import type { NeedsOperatorItem } from '../types.js';
 import type { Message } from './types.js';
 
@@ -690,9 +691,10 @@ export function markOf(message: Message, threadId?: string, held?: MessageMark):
   const writtenAt = message.createdAt ?? message.updatedAt;
   const { length } = message.text.trim();
   const same = held && held.updatedAt === message.updatedAt && held.streaming === streaming && held.length === length;
-  const closing = same ? held.closing : finished ? parseClosingBlock(message.text, writtenAt) : null;
+  const text = finished && !same ? readableText(message.text) : '';
+  const closing = same ? held.closing : finished ? parseClosingBlock(text, writtenAt) : null;
   // The closing lines decide alone where a message has them.
-  const plain = same ? held.plain : finished && !closing ? readPlainAsk(message.text) : null;
+  const plain = same ? held.plain : finished && !closing ? readPlainAsk(text) : null;
   // A person's message counts from when it was written; an ask from when it was finished.
   return {
     id: message.id, updatedAt: message.updatedAt, writtenAt, finishedAt: message.updatedAt,

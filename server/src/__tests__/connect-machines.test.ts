@@ -5,13 +5,15 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BRAND } from '@dusk/shared/brand';
-import type { EnvironmentView, MachineConnection, SetupMap, SetupMapMachine } from '@dusk/shared/types';
+import type { EnvironmentView, MachineConnection, QuietHoursConfig, SetupMap, SetupMapMachine } from '@dusk/shared/types';
 import { SIGNED_OUT_UNSAVED } from '../access/asker.js';
 import { SignIns } from '../access/sign-ins.js';
 import type { Asked } from '../access/where-from.js';
 import * as t3Links from '../adapters/t3-links.js';
 import * as tailscale from '../adapters/tailscale.js';
+import type { Store } from '../db.js';
 import { createApp } from '../index.js';
+import { isTier1PushWorthy } from '../services/push.js';
 import { PRESS_BOUNDS } from '../t3-host/connector.js';
 import { LinkAsker } from '../t3-host/pair-client.js';
 import { ROUTE_BOUNDS, RouteManager, standby } from '../t3-host/route-manager.js';
@@ -52,8 +54,9 @@ const PATIENT = { timeout: 8000, interval: 40 };
 /** What a disconnect says when only the person can end this app's access in T3. */
 const revokeOn = (where: string) =>
   `To end ${BRAND.name}'s access there too, open Settings, Sharing & access in T3 on ${where} and revoke ${BRAND.name}, or Inbox from an earlier version.`;
-/** What the row of a sleeping machine says when only Tailscale leads there. */
-const ASLEEP = 'Asleep, offline, or Tailscale is off there. Check it, then try again.';
+/** What the row of a machine says that does not answer, and when only Tailscale leads there. */
+const NO_ANSWER = 'Asleep, offline, or T3 is closed there. Check it, then try again.';
+const ASLEEP = 'Asleep, offline, or T3 or Tailscale is off there. Check it, then try again.';
 /** What a T3 that does not do what it is asked for says. */
 const refusal = () => new HostError('T3 refused the request.', 502);
 /** A promise that a test settles. */
@@ -612,6 +615,99 @@ describe('Where a code goes', () => {
     expect((await pair()).status).toBe(200);
   });
 
+  describe('in a link that works only on the machine it was made on', () => {
+    const CLOSED = 1024;
+    const elsewhere = `Link that machine in T3 here, under Settings, Environments, and ${BRAND.name} lists it. ` +
+      'Or turn on Tailscale HTTPS there, under Settings, Sharing & access, and make a new link.';
+    const says = `This link only works on the machine it was made on. ${elsewhere}`;
+    /** What the server answers to such a link, for a machine's row or for none. */
+    const answer = async (dusk: Awaited<ReturnType<Awaited<ReturnType<typeof desk>>['open']>>, link: string, environmentId?: string) => {
+      const { status, body } = await dusk.call('POST', '/pair', { mode: 'direct', link, environmentId });
+      return [status, body.error];
+    };
+
+    it('goes nowhere: the answer says so and what helps, and T3 on this device never sees the code', async () => {
+      const d = await desk();
+      const studio = await d.link('studio', [TAILSCALE]);
+      const dusk = await d.open();
+      dusk.secrets.push(studio.secrets);
+      await dusk.until('laptop', 'ready');
+      const link = `${d.laptop.origin}/pair#token=${studio.code}`;
+      expect(await answer(dusk, link)).toEqual([400, `${says} If it is this device's own, press Connect instead.`]);
+      expect(await answer(dusk, link, 'studio')).toEqual([400, says]);
+
+      const trade = held();
+      d.laptop.state.tradeGate = trade.until;
+      await dusk.press('laptop');
+      expect(await answer(dusk, link)).toEqual([400, `${says} If it is this device's own: this device is connecting already, so wait a moment.`]);
+      trade.settle();
+      await dusk.until('laptop', 'connected');
+      expect(await answer(dusk, link)).toEqual([400, says]);
+      expect(await answer(dusk, link.replace('127.0.0.1', 'localhost'))).toEqual([400, says]);
+      expect((await dusk.call('POST', '/pair', { mode: 'direct', url: d.laptop.origin, code: studio.code })).body)
+        .toEqual({ error: `That address only works on the machine itself. ${elsewhere}` });
+      // This device used the one code its own command made.
+      expect([d.laptop.state.codesTried.length, d.laptop.state.codesTried.includes(link.split('=')[1])]).toEqual([1, false]);
+      expect((await dusk.stands('laptop'))?.state).toBe('connected');
+      await dusk.call('PATCH', '/laptop', { enabled: false });
+      expect(await answer(dusk, link)).toEqual([400, `${says} If it is this device's own: Turned off in Connections.`]);
+    });
+
+    it('goes nowhere while one press gives this device what it lacks', async () => {
+      const d = await desk();
+      stored(d.dbPath, d.laptop, ['orchestration:read'], { local: d.laptop.origin });
+      const dusk = await d.open();
+      await dusk.until('laptop', 'read_only');
+      expect(await answer(dusk, `${d.laptop.origin}/pair#token=WRNG2345CDEF`))
+        .toEqual([400, `${says} If it is this device's own, press the button in its row instead.`]);
+      expect(d.laptop.state.codesTried).toEqual([]);
+    });
+
+    it('goes to T3 on this device while only a link connects it, and a refusal then names both causes', async () => {
+      const d = await desk();
+      rmSync(d.cli);
+      const dusk = await d.open();
+      const link = (code: string) => `${d.laptop.origin}/pair#token=${code}`;
+      const both = 'That pairing code is wrong, already used or too old, or it was made on another machine. ' +
+        'Make a new one in T3 on this device, then try again.';
+      expect(await answer(dusk, link('WRNG2345CDEF'))).toEqual([403, both]);
+      expect(await answer(dusk, link('WRNG2345CDEF'), 'laptop')).toEqual([403, both]);
+      // Another port is not this device's T3.
+      expect(await answer(dusk, link('WRNG2345CDEF').replace(/:\d+/, ':3999'))).toEqual([400, says]);
+      expect(await answer(dusk, link(d.laptop.code))).toEqual([200, undefined]);
+      await dusk.until('laptop', 'connected');
+    });
+
+    it('goes to T3 on this device once a press there was refused, because nothing else is left then', async () => {
+      const d = await desk();
+      writeFileSync(d.cli, readFileSync(d.cli, 'utf8').replace("'auth pairing create')", '$& exit 1;'), { mode: 0o755 });
+      const dusk = await d.open();
+      await dusk.until('laptop', 'ready');
+      const link = `${d.laptop.origin}/pair#token=${d.laptop.code}`;
+      expect(await answer(dusk, link)).toEqual([400, `${says} If it is this device's own, press Connect instead.`]);
+      await dusk.press('laptop');
+      await dusk.until('laptop', 'refused');
+      expect(await answer(dusk, link)).toEqual([200, undefined]);
+      await dusk.until('laptop', 'connected');
+    });
+
+    it('goes nowhere either while T3 on this device is closed, or when there is none', async () => {
+      const d = await desk();
+      d.runs(CLOSED);
+      const dusk = await d.open();
+      const link = 'http://127.0.0.1:3773/pair#token=WRNG2345CDEF';
+      expect(await answer(dusk, link)).toEqual([400,
+        `${says} If it is this device's own: T3 Code is not running on this machine. Open T3 Code, then try again.`]);
+      expect(await answer(dusk, link, 'laptop')).toEqual([404, 'T3 Code is not running on this machine. Open T3 Code, then try again.']);
+      await dusk.close();
+
+      rmSync(d.dir, { recursive: true });
+      rmSync(d.cli);
+      expect(await answer(await d.open(), link)).toEqual([400, 'This link only works on the machine it was made on. ' +
+        'In T3 there, turn on Tailscale HTTPS under Settings, Sharing & access, and make a new link.']);
+    });
+  });
+
   it('has no T3 Connect sign-in of its own', async () => {
     const d = await desk();
     const dusk = await d.open();
@@ -935,7 +1031,7 @@ describe('A machine that cannot be connected says why', () => {
     d.onTailscale.mockReturnValue(new Set());
     const dusk = await d.open();
     await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
-    expect(await dusk.stands('studio')).toMatchObject({ state: 'asleep', reason: 'Asleep or offline. Wake it, then try again.' });
+    expect(await dusk.stands('studio')).toMatchObject({ state: 'asleep', reason: NO_ANSWER });
   });
 
   it('one on the home network alone, whatever Tailscale does here, and a press asks T3 for it once', async () => {
@@ -945,7 +1041,7 @@ describe('A machine that cannot be connected says why', () => {
     const asked = vi.spyOn(t3Links, 'listT3Links');
     const dusk = await d.open();
     await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
-    const asleep = { state: 'asleep', route: null, reason: 'Asleep or offline. Wake it, then try again.', fix: 'press' };
+    const asleep = { state: 'asleep', route: null, reason: NO_ANSWER, fix: 'press' };
     expect(await dusk.stands('studio')).toEqual(asleep);
     d.onTailscale.mockReturnValue(new Set(['100.64.0.1']));
     expect(await dusk.stands('studio')).toEqual(asleep);
@@ -1092,6 +1188,22 @@ describe('This device, while only its history can be read', () => {
     await d.laptop.close();
     await dusk.until('laptop', 'history');
     expect(await dusk.stands('laptop')).toEqual(history);
+  });
+
+  it('goes by the name its person gave it on every screen, without the end that macOS adds', async () => {
+    const d = await desk();
+    d.readable();
+    d.runs(1024);
+    vi.spyOn(os, 'hostname').mockReturnValue('Danas-MacBook-Pro.local');
+    const dusk = await d.open();
+    const ask = async (method: 'GET' | 'POST', url: string) =>
+      (await dusk.app.inject({ method, url, ...(method === 'POST' && { payload: { refresh: true } }) })).json();
+    expect({
+      list: (await dusk.machine('laptop'))?.label,
+      threads: (await ask('POST', '/api/onboarding/scan-preview')).preview.machines[0].name,
+      setup: (await ask('GET', '/api/onboarding/state')).state.environment.hostLabel,
+      inbox: (await ask('GET', '/api/snapshot')).hostName,
+    }).toEqual({ list: 'Danas-MacBook-Pro', threads: 'Danas-MacBook-Pro', setup: 'Danas-MacBook-Pro', inbox: 'Danas-MacBook-Pro' });
   });
 
   it('says what else keeps it from T3, such as a command that is gone', async () => {
@@ -1779,5 +1891,188 @@ describe('Watching the route in use', () => {
     const manager = new RouteManager(host, (route) => new Promise((resolve) => { setTimeout(resolve, route.kind === 'tailscale' ? 120 : 5); }), () => undefined);
     await manager.refresh();
     expect(host.activeRoute).toBe('tailscale');
+  });
+});
+
+describe('A machine that T3 links to and that was left out', () => {
+  /** This device is connected and setup is over, with these links in T3. */
+  const settled = async (status: string, connected = ['laptop']) => {
+    const d = await desk();
+    const studio = await d.link('studio', [TAILSCALE], { status });
+    const dusk = await d.open();
+    await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
+    await dusk.press(...connected);
+    for (const id of connected) await dusk.until(id, 'connected');
+    const finish = async (how: { skipped?: true } = {}) => {
+      const { state } = (await dusk.app.inject({ method: 'GET', url: '/api/onboarding/state' })).json();
+      const res = await dusk.app.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { expectedVersion: state.version, ...how } });
+      expect(res.statusCode).toBe(200);
+    };
+    return { d, studio, dusk, finish };
+  };
+  /** The next look at T3's links, once T3 says this of the machine. */
+  const look = async (d: Awaited<ReturnType<typeof desk>>, dusk: Awaited<ReturnType<typeof d.open>>, status?: string) => {
+    if (status) d.laptop.state.links = d.laptop.state.links.map((link) => ({ ...link, status }));
+    const asked = vi.spyOn(RpcClient.prototype, 'peerLinks');
+    await dusk.call('POST', '/probe-all');
+    await answered(asked);
+    asked.mockRestore();
+    await dusk.environments.checkLocal();
+  };
+  const offers = ({ store }: { store: Store }) => store.listCards().filter((card) => card.metadata.checkId === 'connect-machine')
+    .map(({ status, resolutionNote }) => [status, resolutionNote]);
+  /** What a person does with the open card. */
+  const put = async (dusk: Awaited<ReturnType<Awaited<ReturnType<typeof desk>>['open']>>, payload: object) => {
+    const { id } = dusk.store.listCards('open').find((card) => card.metadata.checkId === 'connect-machine')!;
+    expect((await dusk.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(id)}/status`, payload })).statusCode).toBe(200);
+  };
+  const done = { status: 'done', note: 'marked_done_in_inbox' };
+
+  it('is named in the inbox once it can be reached, quietly and with the press that connects it, and the card then closes', async () => {
+    const { d, studio, dusk, finish } = await settled('unreachable');
+    await finish();
+    await look(d, dusk);
+    expect(offers(dusk)).toEqual([]);
+    // Tailscale came on a moment ago, so nobody knows yet whether it answers.
+    for (const addresses of [[], ['100.64.0.1']]) {
+      d.onTailscale.mockReturnValue(new Set(addresses));
+      expect((await dusk.stands('studio'))?.state).toBe(addresses.length ? 'ready' : 'asleep');
+    }
+    await dusk.environments.checkLocal();
+    expect(offers(dusk)).toEqual([]);
+
+    await look(d, dusk, 'reachable');
+    const [card, ...more] = dusk.store.listCards('open').filter((one) => one.source === 'health');
+    expect(more).toEqual([]);
+    expect(card).toMatchObject({ title: 'Studio can be connected', sender: 'Studio', priority: 'low',
+      metadata: { alert: { fix: { text: 'Connect', to: 'connect', machine: 'studio' } } } });
+    expect(card.body).toBe('Your T3 links to it, but its threads are not in this inbox yet. Connect it to see what waits for you there.' +
+      `\n\nIf you do not want it here, press Done. ${BRAND.name} does not ask again.`);
+    expect(isTier1PushWorthy(card, new Date(), { enabled: false } as QuietHoursConfig).shouldSend).toBe(false);
+    // It sleeps again, and the card stays with its press.
+    await look(d, dusk, 'unreachable');
+    expect(offers(dusk)).toEqual([['open', null]]);
+
+    // The press gave reading alone, so the card stays and holds what helps.
+    await look(d, dusk, 'reachable');
+    studio.state.codesAllow = ['orchestration:read'];
+    await dusk.press('studio');
+    await dusk.until('studio', 'read_only');
+    await dusk.environments.pressesEnded();
+    expect(offers(dusk)).toEqual([['open', null]]);
+    studio.state.codesAllow = null;
+
+    // Connected from Connections instead, while the card was put off.
+    await put(dusk, { status: 'snoozed', snoozedUntil: new Date(Date.now() + 3_600_000).toISOString() });
+    await dusk.press('studio');
+    await vi.waitFor(() => expect(offers(dusk)).toEqual([['done', 'machine_connected']]), PATIENT);
+    expect((await dusk.stands('studio'))?.state).toBe('connected');
+  });
+
+  it('is named also when the person left setup with Skip', async () => {
+    const { d, dusk, finish } = await settled('reachable');
+    await look(d, dusk);
+    expect(offers(dusk)).toEqual([]);
+    await finish({ skipped: true });
+    await look(d, dusk);
+    expect(offers(dusk)).toEqual([['open', null]]);
+  });
+
+  it('is not named again once the person is done with it, also after a restart and when the card is long deleted', async () => {
+    const { d, dusk, finish } = await settled('reachable');
+    await finish();
+    await look(d, dusk);
+    await put(dusk, done);
+    await look(d, dusk, 'unreachable');
+    await look(d, dusk, 'reachable');
+    expect(offers(dusk)).toEqual([['done', 'marked_done_in_inbox']]);
+    dusk.store.db.prepare('DELETE FROM cards').run();
+    await dusk.close();
+
+    const again = await d.open();
+    await again.until('laptop', 'connected');
+    await look(d, again);
+    expect(offers(again)).toEqual([]);
+  });
+
+  it('is named by its card alone after setup, and not at all when the person took it out or only a link connects it', async () => {
+    const { d, dusk, finish } = await settled('reachable', ['laptop', 'studio']);
+    await d.link('mini', ['https://mini.example.ts.net'], { access: 'approval-required' });
+    expect((await dusk.call('DELETE', '/studio')).status).toBe(200);
+    await d.link('attic', ['https://attic.example.ts.net']);
+    await look(d, dusk);
+    expect((await dusk.map()).machines.map((m) => [m.environmentId, m.connection.state])).toEqual(
+      [['laptop', 'connected'], ['studio', 'ready'], ['mini', 'refused'], ['attic', 'ready']]);
+    expect(offers(dusk)).toEqual([]);
+
+    await finish();
+    await vi.waitFor(() => expect(offers(dusk)).toEqual([['open', null]]), PATIENT);
+    expect(dusk.store.listCards('open').find((card) => card.metadata.checkId === 'connect-machine')?.sender).toBe('Attic');
+    // Connected all the same after a no: the card keeps what the person did.
+    await put(dusk, done);
+    await dusk.press('attic');
+    await dusk.until('attic', 'connected');
+    await dusk.environments.checkLocal();
+    expect(offers(dusk)).toEqual([['done', 'marked_done_in_inbox']]);
+  });
+
+  it('is named no more once the person takes it out, although T3 still links to it', async () => {
+    const { d, studio, dusk, finish } = await settled('reachable');
+    await finish();
+    await look(d, dusk);
+    studio.state.codesAllow = ['orchestration:read'];
+    await dusk.press('studio');
+    await dusk.until('studio', 'read_only');
+    await dusk.environments.pressesEnded();
+    expect(offers(dusk)).toEqual([['open', null]]);
+    expect((await dusk.call('DELETE', '/studio')).status).toBe(200);
+    expect(offers(dusk)).toEqual([['done', 'machine_removed']]);
+    await look(d, dusk);
+    expect((await dusk.stands('studio'))?.state).toBe('ready');
+    expect(offers(dusk)).toEqual([['done', 'machine_removed']]);
+  });
+
+  it('keeps its card while this device is connected anew, when only a list from before it was linked is there', async () => {
+    const { d, dusk, finish } = await settled('reachable', ['laptop', 'studio']);
+    await finish();
+    await d.link('attic', ['https://attic.example.ts.net']);
+    await look(d, dusk);
+    expect(offers(dusk)).toEqual([['open', null]]);
+    // T3 ended this device's session, so the server pairs it once more, and T3's interface takes its time to list the machines.
+    const listed = held();
+    d.laptop.state.linksGate = listed.until;
+    d.laptop.endSessions();
+    await dusk.until('laptop', 'refused');
+    await dusk.environments.registerLocal();
+    await dusk.until('laptop', 'connected');
+    await dusk.environments.checkLocal();
+    expect(offers(dusk)).toEqual([['open', null]]);
+    listed.settle();
+    await look(d, dusk);
+    expect(offers(dusk)).toEqual([['open', null]]);
+  });
+
+  it('is named no more once T3 links to it no longer, and not before T3 said so', async () => {
+    const { d, dusk, finish } = await settled('reachable');
+    await finish();
+    await look(d, dusk);
+    expect(offers(dusk)).toEqual([['open', null]]);
+    await dusk.close();
+    d.laptop.state.links = [];
+    // T3 is closed when Dusk starts, and names no machine.
+    d.runs(1024);
+    const again = await d.open();
+    const pressed = async () => { const { status, body } = await again.press('studio'); return [status, body.error]; };
+    expect(await pressed()).toEqual([404, 'T3 has not listed its machines yet. Open it if it is closed, then try again.']);
+    await again.call('PATCH', '/laptop', { enabled: false });
+    expect(await pressed()).toEqual([404, 'This device is turned off in Connections. Turn it on there, then try again.']);
+    await again.call('PATCH', '/laptop', { enabled: true });
+    await again.environments.checkLocal();
+    expect(offers(again)).toEqual([['open', null]]);
+
+    d.runs();
+    await again.call('POST', '/probe-all');
+    await again.until('laptop', 'connected');
+    await vi.waitFor(() => expect(offers(again)).toEqual([['done', 'no_longer_linked']]), PATIENT);
   });
 });

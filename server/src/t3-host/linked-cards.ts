@@ -1,9 +1,9 @@
-import { asCollectedText } from '@dusk/shared/long-text';
 import { READER_BOUNDS, localHistoryState, type LocalHistoryState } from '../adapters/t3-history.js';
 import { closingCard, draftLines, readClosingAsk, readPlainQuestion, type ClosingAsk } from '../collectors/closing-card.js';
 import { parseClosingBlock } from '../collectors/t3.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
+import { readableText } from '../long-texts.js';
 import { personTimeZone } from '../person-time.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { askPushAlias, pushKey, runKey } from '../services/push.js';
@@ -383,7 +383,7 @@ export class LinkedCards {
     const report = this.untiedReport(ask);
     // Words that turned out to be another run's report are not this run's, which only failed.
     const all = content.untiedReport && !report ? FAILED_RUN : content.body;
-    const text = asCollectedText(all);
+    const text = readableText(all);
     if (text !== all) environment.textHash = textHash(all);
     const messageId = ask.kind === 'request' ? null : isPlaceholder(ask) ? report : ask.askId;
     const writtenAt = content.writtenAt ?? ask.askAt;

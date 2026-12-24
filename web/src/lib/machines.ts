@@ -8,7 +8,7 @@ import { ROUTE_KINDS, ROUTE_LABELS, type MachineState, type RouteKind, type Setu
 const STATE_TEXT: Record<MachineState, string> = {
   ready: 'Not connected yet', connecting: 'Connecting…', connected: 'Connected',
   read_only: 'It can be read, but not answered.', history: 'Its threads show, but cannot be answered yet.',
-  asleep: 'Asleep or offline.', refused: 'Not connected.', off: 'Turned off.',
+  asleep: 'Asleep, offline, or T3 is closed there.', refused: 'Not connected.', off: 'Turned off.',
 };
 
 const routeNames = (kinds: readonly RouteKind[]) => kinds.map((kind) => ROUTE_LABELS[kind]).join(' or ');

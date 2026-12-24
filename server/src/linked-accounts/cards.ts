@@ -1,12 +1,18 @@
+import { createHash } from 'node:crypto';
 import { CARDS_STAY } from '@dusk/shared/alerts';
 import type { HealthCheck, InboxCard } from '@dusk/shared/types';
 import { getConnectorCatalogEntry } from '../connectors/catalog.js';
 import type { WorkspaceRoute } from '../connectors/types.js';
 import { classifyWorkspace, fallbackWorkspaceId } from '../config.js';
+import { cutText } from '../long-texts.js';
 import type { RuntimeConfig } from '../types.js';
-import type { LinkedItem } from './types.js';
+import type { LinkedCredential, LinkedItem } from './types.js';
 
-export type NewCard = Omit<InboxCard, 'id' | 'updatedAt'>;
+/** `linkedAccount` is the mark of the account that listed the item. */
+export type NewCard = Omit<InboxCard, 'id' | 'updatedAt'> & { linkedAccount?: string };
+
+/** GitLab names some to-dos by a whole comment. */
+const TITLE_CHARS = 300;
 
 export function linkedItemFingerprint(item: Pick<LinkedItem, 'connectorId' | 'externalId'>): string {
   return `linked:${item.connectorId}:${item.externalId}`;
@@ -49,11 +55,18 @@ export function messageWorkspace(config: Pick<RuntimeConfig, 'workspaces'>, rout
   return routedWorkspaces(config, route)[0] ?? fallbackWorkspaceId(config);
 }
 
+/**
+ * Stands for an account on the cards whose item it no longer lists, without saying whose it is. One the
+ * service gave no name goes by its connection, as nothing else tells it from the next one.
+ */
+export const linkedAccountMark = ({ connectorId, account, generation }: Pick<LinkedCredential, 'connectorId' | 'account' | 'generation'>): string =>
+  createHash('sha256').update(JSON.stringify([connectorId, account ?? generation ?? null])).digest('hex').slice(0, 16);
+
 /** One Needs You card for one linked-account item. */
-export function linkedItemCard(item: LinkedItem, workspace: string, nowIso: string): NewCard {
+export function linkedItemCard(item: LinkedItem, workspace: string, nowIso: string, linkedAccount?: string): NewCard {
   const name = connectorName(item.connectorId);
   const fingerprint = linkedItemFingerprint(item);
-  const headline = `${item.reason}: ${item.title}`;
+  const headline = `${item.reason}: ${cutText(item.title, TITLE_CHARS)}`;
   const lines = [
     headline,
     item.where ? `${name}, ${item.where}` : name,
@@ -64,6 +77,7 @@ export function linkedItemCard(item: LinkedItem, workspace: string, nowIso: stri
   const dueAt = item.dueAt && Number.isFinite(Date.parse(item.dueAt)) ? item.dueAt : null;
   const priority = item.urgent ? 'high' : 'normal';
   return {
+    linkedAccount,
     fingerprint,
     kind: 'linked_item',
     workspace,
