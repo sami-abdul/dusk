@@ -1,6 +1,11 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { answeredSince, letGo, watchCard, withOpenOnes } from '@/lib/still-open';
+import { act, createElement, useRef } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sayAnswered } from '@/lib/card-moves';
+import { answeredSince, letGo, useReading, useStaysFor, useStillOpen, watchCard, withOpenOnes } from '@/lib/still-open';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
+
+vi.mock('@/lib/card-moves', async (original) => ({ ...(await original<typeof import('@/lib/card-moves')>()), sayAnswered: vi.fn() }));
 
 const AT = '2026-12-24T10:00:05.000Z';
 const open = { id: 'card-1', status: 'open', resolvedAt: null, resolutionNote: null, metadata: {} } as unknown as InboxCard;
@@ -57,5 +62,48 @@ describe('the news of it', () => {
     const later = state(closed, '2026-12-24T10:20:00.000Z');
     expect(answeredSince(state(open), later, none)).toEqual([]);
     expect(answeredSince(state(open), later, new Set(['card-1']))).toEqual([{ card: open, now: closed, words: 'accept on all' }]);
+  });
+});
+
+describe('a page with that card open', () => {
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { HTMLIFrameElement: class {} }));
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.mocked(sayAnswered).mockReset();
+  });
+
+  const show = () => undefined;
+  const reading = { reading: { since: AT } };
+  let now: InboxCard | undefined;
+  function OpenCard({ card }: { card: InboxCard }) {
+    useStaysFor(card.id, useReading(card), useRef(null));
+    return null;
+  }
+  function Page({ card }: { card: InboxCard }) {
+    now = useStillOpen(state(card), show)!.cards[0];
+    return now.status === 'open' ? createElement(OpenCard, { card: now }) : null;
+  }
+
+  it('lets it go with the state that says the last words are read', async () => {
+    const root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
+    const receive = (card: InboxCard) => act(async () => root.render(createElement(Page, { card })));
+    await receive({ ...open, ...reading });
+    // Earlier words closed it, and what the person wrote after them is still read.
+    await receive({ ...closed, ...reading });
+    expect(now!.status).toBe('open');
+    expect(sayAnswered).not.toHaveBeenCalled();
+    await receive(closed);
+    expect(now!.status).toBe('done');
+    expect(sayAnswered).toHaveBeenCalledTimes(1);
+
+    // The same when nothing was written after the words that close it.
+    await receive({ ...open, ...reading });
+    await receive(closed);
+    expect(now!.status).toBe('done');
+    expect(sayAnswered).toHaveBeenCalledTimes(2);
+    await act(async () => root.unmount());
   });
 });
