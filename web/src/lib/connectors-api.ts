@@ -2,20 +2,9 @@ import { ApiError, notifyUnauthorized } from './api';
 import { reach } from './reach';
 
 import type {
-  ConnectorHealthResponse, ConnectorProbeResponse, ConnectorsOverviewResponse, ConnectorSetupResponse,
-  ConnectRequest, ConnectResponse, DismissNudgeResponse,
-  McpImportPreviewResponse, OAuthStartResponse, RemoteMcpServer, RemoteMcpTransport, T3McpReuseEntry,
-  WorkspaceRoute, WorkspaceRouteMode,
+  ConnectorProbeResponse, ConnectorsOverviewResponse, ConnectorSetupResponse, ConnectRequest, ConnectResponse,
+  DismissNudgeResponse, OAuthStartResponse, WorkspaceRoute, WorkspaceRouteMode,
 } from '@dusk/shared';
-
-// The records are shared contracts. These names stay so the connector views keep reading as before.
-export type {
-  ConnectorCategory, ConnectorConnectionStatus, ConnectorHealthResponse, ConnectorNudgeRule, ConnectorPrivacyPolicy,
-  ConnectorProbeResponse, ConnectorPublicItem, ConnectorRecoveryAlertCard, ConnectorScopeDetail, ConnectorSendPolicy,
-  ConnectorsOverviewResponse, McpImportPreviewResponse, McpImportPreviewServer, OAuthStartResponse,
-  RemoteMcpTransport, T3McpReuseEntry, WorkspaceRoute, WorkspaceRouteMode,
-} from '@dusk/shared';
-export type RemoteMcpServerItem = RemoteMcpServer;
 
 async function connectorFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await reach(url, {
@@ -90,15 +79,6 @@ export const connectorsApi = {
       }
     ),
 
-  completeCallbackJson: (callbackUrl: string) => {
-    const url = new URL(callbackUrl, typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:8470');
-    url.searchParams.set('format', 'json');
-    return connectorFetch<{ ok: true; connectorId: string; status: 'connected' }>(
-      `${url.pathname}${url.search}`,
-      { method: 'GET' }
-    );
-  },
-
   revoke: (connectorId: string) =>
     connectorFetch<{ ok: true; connectorId: string; revoked: boolean }>(
       `/api/connectors/${encodeURIComponent(connectorId)}/revoke`,
@@ -120,66 +100,11 @@ export const connectorsApi = {
       { method: 'PATCH', body: JSON.stringify(routing) }
     ),
 
-  toggleT3Mcp: (
-    name: string,
-    enabled: boolean,
-    routing?: { mode: WorkspaceRouteMode; workspaceIds: string[] }
-  ) =>
-    connectorFetch<{ ok: true; server: T3McpReuseEntry }>(
-      `/api/connectors/t3-mcp/${encodeURIComponent(name)}/toggle`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ enabled, ...(routing ? { routing } : {}) }),
-      }
-    ),
-
-  addRemoteMcp: (payload: {
-    name: string;
-    endpoint: string;
-    transport?: 'http' | 'sse';
-    allowLocalhostDev?: boolean;
-    workspaceMode?: WorkspaceRouteMode;
-    workspaceIds?: string[];
-    oauthIssuer?: string | null;
-  }) =>
-    connectorFetch<{ ok: true; server: RemoteMcpServer }>('/api/connectors/mcp/remote', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-
   deleteRemoteMcp: (id: string) =>
     connectorFetch<{ ok: true; deleted: boolean; id: string }>(
       `/api/connectors/mcp/remote/${encodeURIComponent(id)}`,
       { method: 'DELETE' }
     ),
-
-  previewMcpImport: (content: string) =>
-    connectorFetch<McpImportPreviewResponse>('/api/connectors/mcp/import-preview', {
-      method: 'POST',
-      body: JSON.stringify({ content }),
-    }),
-
-  confirmMcpImport: (payload: {
-    consentConfirmed: boolean;
-    allowLocalhostDev?: boolean;
-    workspaceMode?: WorkspaceRouteMode;
-    workspaceIds?: string[];
-    servers: Array<{
-      name: string;
-      transport: RemoteMcpTransport;
-      endpoint: string;
-      redactedSecretsCount?: number;
-    }>;
-  }) =>
-    connectorFetch<{ ok: true; imported: RemoteMcpServer[] }>(
-      '/api/connectors/mcp/import-confirm',
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }
-    ),
-
-  getHealth: () => connectorFetch<ConnectorHealthResponse>('/api/connectors/health'),
 
   dismissNudge: (connectorId: string, reason?: string) =>
     connectorFetch<DismissNudgeResponse>(

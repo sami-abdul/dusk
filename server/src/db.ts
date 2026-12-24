@@ -724,17 +724,23 @@ export class Store {
         }
       }
 
-      const comms = this.db.prepare(`SELECT id, thread_id, source_file, channel, contact, subject FROM comms_items
-        WHERE ${retired}`).all(...ids);
+      const comms = this.db.prepare(`SELECT * FROM comms_items WHERE ${retired}`).all(...ids);
       const linked = this.db.prepare(`SELECT workspace FROM workstreams WHERE thread_id = ?
         UNION ALL SELECT workspace FROM cards WHERE thread_id = ? AND status IN ('open', 'snoozed') LIMIT 1`);
-      const moveComms = this.db.prepare('UPDATE comms_items SET workspace = ? WHERE id = ?');
       for (const row of comms) {
         const thread = row.thread_id && linked.get(row.thread_id, row.thread_id);
         const hint = row.source_file || [row.channel, row.contact, row.subject].join(' ');
-        moveComms.run(thread ? thread.workspace : classifyWorkspace(config, String(hint), 'comms'), row.id);
+        this.moveCommsRow(row, thread ? String(thread.workspace) : classifyWorkspace(config, String(hint), 'comms'));
       }
     });
+  }
+
+  /** Files one stored conversation under another workspace. One that was settled does not come up again there. */
+  private moveCommsRow(row: Record<string, unknown>, workspace: string): void {
+    const item = this.rowToComms(row);
+    const settled = this.getMeta(suppressionKey(item));
+    if (settled !== null) this.setMeta(suppressionKey({ ...item, workspace }), settled);
+    this.db.prepare('UPDATE comms_items SET workspace = ? WHERE id = ?').run(workspace, item.id);
   }
 
   // ---- Cards ----
@@ -3516,6 +3522,22 @@ export class Store {
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
+  /**
+   * Files everything stored of an account's conversations, and the cards that stand for them, under
+   * another workspace. Returns whether there was anything to move.
+   */
+  moveLinkedComms(connectorId: string, workspace: string): boolean {
+    const elsewhere = [...linkedIdRange(connectorId), workspace];
+    const rows = this.db.prepare('SELECT * FROM comms_items WHERE id >= ? AND id < ? AND workspace <> ?').all(...elsewhere);
+    return this.transaction(() => {
+      for (const row of rows) this.moveCommsRow(row, workspace);
+      // A card can stand elsewhere than its message, as after the workspace of both was removed.
+      const cards = this.db.prepare('UPDATE cards SET workspace = ? WHERE fingerprint >= ? AND fingerprint < ? AND workspace <> ?')
+        .run(workspace, ...elsewhere).changes;
+      return rows.length > 0 || cards > 0;
+    });
+  }
+
   /** One linked account's conversations that wait on the operator. */
   listWaitingLinkedComms(connectorId: string): CommsItem[] {
     const rows = this.db
@@ -3533,7 +3555,7 @@ export class Store {
     const ids = [`linked:${connectorId}`, `connector:${connectorId}`, 'linked:collection'];
     const tracker = connectorId === 'linear' || connectorId === 'plane';
     return JSON.stringify([
-      this.db.prepare('SELECT id, status, updated_at FROM cards WHERE fingerprint >= ? AND fingerprint < ? ORDER BY id').all(...range),
+      this.db.prepare('SELECT id, status, workspace, updated_at FROM cards WHERE fingerprint >= ? AND fingerprint < ? ORDER BY id').all(...range),
       this.db.prepare('SELECT id, status, updated_at FROM cards WHERE id IN (?, ?) ORDER BY id').all(...ids.slice(0, 2).map((id) => `auto-health:${id}`)),
       this.db.prepare('SELECT id, state, workspace, event_key, updated_at FROM comms_items WHERE id >= ? AND id < ? ORDER BY id').all(...range),
       this.db.prepare('SELECT id, state, summary FROM health_checks WHERE id IN (?, ?, ?) ORDER BY id').all(...ids),

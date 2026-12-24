@@ -24,8 +24,8 @@ export interface WhatsAppSetupRowProps {
 export type Saver = () => Promise<boolean>;
 
 /**
- * WhatsApp in setup's tools list. It has no sign-in: Connect asks for the Mac's permission and then
- * for the chats to read, in the same panel as Settings. Closing the row loses neither the step nor the
+ * WhatsApp in the list of tools, in setup and in Settings. It has no sign-in: Connect asks for the
+ * Mac's permission and then for the chats to read. Closing the row loses neither the step nor the
  * picks, and a page that was loaded again in the middle of the steps opens it by itself.
  */
 export function WhatsAppSetupRow({

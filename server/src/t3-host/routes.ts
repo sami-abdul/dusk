@@ -113,6 +113,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const signal = (ms = 8000) => AbortSignal.any([closing.signal, AbortSignal.timeout(ms)]);
   sync.environmentFeed = (base, hiddenWorkspaceIds) => aggregate.merge(base, hiddenWorkspaceIds);
   sync.environmentShows = (card) => aggregate.shows(card);
+  sync.environmentAlerts = () => aggregate.refused();
   sync.environmentThreadWorkspace = (key) => aggregate.workspaceOf(key);
   aggregate.onOpened = (card) => sync.notifyCards([card]);
   aggregate.onChanged = () => publish(config.t3EnvironmentId);
@@ -536,7 +537,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       // keeps the operator's choice.
       enabled: prior?.enabled ?? true,
       localFallback: !to || (prior?.localFallback ?? (kind === 'local' && localHistoryReadable(config))),
-      addedAt: prior?.addedAt ?? now, t3Version: info?.serverVersion ?? prior?.t3Version ?? null,
+      // When the person last connected it. What an agent asked there before then alerts nobody.
+      addedAt: prior && !found.operator ? prior.addedAt : now, t3Version: info?.serverVersion ?? prior?.t3Version ?? null,
       linkOut: prior?.linkOut ?? 'app', preferredRoute: prior?.preferredRoute ?? null,
       activeRoute: prior?.activeRoute ?? null, switchedAt: prior?.switchedAt ?? 0,
     });

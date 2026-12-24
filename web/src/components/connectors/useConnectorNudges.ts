@@ -8,10 +8,12 @@ import { detectConnectorNudge, type ConnectorNudgeDefinition, type ConnectorNudg
 
 /**
  * The server's catalog rules for in-card suggestions, so the browser offers the same connectors
- * with the same words. A pattern that does not compile is skipped rather than breaking the card.
+ * with the same words. A tool that cannot be connected on Dusk's computer is not suggested. A
+ * pattern that does not compile is skipped rather than breaking the card.
  */
 export function nudgeRules(connectors: readonly ConnectorPublicItem[]): ConnectorNudgeDefinition[] {
   return connectors.flatMap((item) => {
+    if (!item.connectable) return [];
     const patterns = item.nudge.regexSources.flatMap((source) => {
       try {
         return [new RegExp(source, 'i')];
@@ -32,16 +34,14 @@ export function nudgeRules(connectors: readonly ConnectorPublicItem[]): Connecto
 
 /**
  * Connectors the operator has already dealt with, which are never suggested: any account that is
- * not plainly disconnected, a T3 server reused under the same name, and a tracker set up through
- * its settings file, which shows as a Health row.
+ * not plainly disconnected, and a tracker set up through its settings file, which shows as a Health row.
  */
 export function settledConnectorIds(
-  overview: Pick<ConnectorsOverviewResponse, 'connectors' | 't3Bridge'>,
+  overview: Pick<ConnectorsOverviewResponse, 'connectors'>,
   health: readonly Pick<HealthCheck, 'id'>[]
 ): Set<string> {
   const ids = new Set<string>();
   for (const item of overview.connectors) if (item.status !== 'disconnected') ids.add(item.id);
-  for (const server of overview.t3Bridge.servers) if (server.enabled) ids.add(server.name.toLowerCase());
   // Health rows for a connector come as `connector:<id>`, or as `vault-connector:<id>` when the
   // connector is set up through the vault's settings.
   for (const check of health) {

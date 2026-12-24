@@ -84,7 +84,7 @@ import {
 } from './collectors/t3-runtime-requests.js';
 import { restoreTimelineLinks } from './collectors/t3-sign-in-links.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
-import { applyStartingWorkspaces, STARTING_WORKSPACES_KEY, isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileOnDisk, t3ProfileProblem } from './config.js';
+import { applyStartingWorkspaces, fallbackWorkspaceId, STARTING_WORKSPACES_KEY, isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileOnDisk, t3ProfileProblem } from './config.js';
 import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from './db.js';
@@ -634,7 +634,7 @@ export async function createApp(opts?: {
   connectors?: Partial<
     Pick<
       CreateConnectorRuntimeOptions,
-      'vaultDir' | 'masterKey' | 't3McpProvider' | 't3ApiBaseUrl' | 'oauthTransport' | 'probeTransport' | 'env' | 'now'
+      'vaultDir' | 'masterKey' | 'oauthTransport' | 'probeTransport' | 'env' | 'now'
     >
   > & {
     /** Stand-ins for the scan's GitHub CLI and agent app files, and for this computer's name, for tests. */
@@ -4936,6 +4936,8 @@ export async function createApp(opts?: {
   const refreshWorkstreams = (disconnected?: WorkstreamSource) => {
     trackerWorkstreams.refreshNow(disconnected).catch((err) => app.log.warn({ err }, 'Workstreams read after an account change failed'));
   };
+  // What the person does with an account is followed by a read of it at once, not at the next timed one.
+  const readsAtOnce = opts?.connectors?.syncOnConnect ?? !opts?.disableTimer;
   const toolReads = new ToolReads({
     generation: (id) => connectorRuntime.connectorStore.getGeneration(id),
     openFingerprints: (prefix) => store.listOpenFingerprints(prefix),
@@ -4952,23 +4954,35 @@ export async function createApp(opts?: {
     allowedOrigins,
     defaultOrigin: connectorDefaultOrigin,
     masterKey: opts?.connectors?.masterKey,
-    t3McpProvider: opts?.connectors?.t3McpProvider,
-    t3ApiBaseUrl: opts?.connectors?.t3ApiBaseUrl,
     oauthTransport: opts?.connectors?.oauthTransport,
     probeTransport: opts?.connectors?.probeTransport,
     env: opts?.connectors?.env,
     now: opts?.connectors?.now,
+    defaultWorkspaceId: () => fallbackWorkspaceId(config),
     // What a disconnected account brought in leaves the inbox and Workstreams now, not at the next read.
     onDisconnected: (connectorId) => {
       void sync.accountChanged(connectorId);
       if (inWorkstreams(connectorId)) refreshWorkstreams(connectorId);
     },
-    // What waits in a tool comes in when it is connected, not at the next timed read.
     onConnected: (connectorId) => {
-      if (!(opts?.connectors?.syncOnConnect ?? !opts?.disableTimer)) return;
+      if (!readsAtOnce) return;
       void sync.accountChanged(connectorId);
       // The account may take over from another one, whose rows must not stay in open windows.
       if (inWorkstreams(connectorId)) refreshWorkstreams();
+    },
+    // Messages move by themselves. Its other items move with the read, which files each where it fits.
+    onRouted: (connectorId) => {
+      try {
+        sync.accountRouted(connectorId);
+      } catch (err) {
+        app.log.warn({ err }, 'The messages of an account could not move to the workspace chosen for it. Its next read moves them');
+      }
+      if (readsAtOnce) void sync.accountChanged(connectorId);
+    },
+    onChecked: (connectorId) => {
+      if (!readsAtOnce) return;
+      toolReads.again(connectorId);
+      void sync.accountChanged(connectorId);
     },
     setup: {
       read: (id) => toolReads.of(id),
