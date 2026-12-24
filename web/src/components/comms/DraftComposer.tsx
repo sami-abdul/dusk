@@ -1,6 +1,6 @@
-import { BRAND } from '@dusk/shared';
+import { beforeCut, BRAND } from '@dusk/shared';
 import { useEffect, useRef, useState, type ClipboardEvent, type ReactNode } from 'react';
-import { CloudOff, Copy, ExternalLink, MessageSquareReply, PencilLine } from 'lucide-react';
+import { CloudOff, Copy, ExternalLink, MessageSquareReply, PencilLine, Scissors } from 'lucide-react';
 import { LaterActivityNotice } from '@/components/composer/LaterActivityNotice';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-confirm';
@@ -12,7 +12,7 @@ import { endDraft } from '@/lib/comms-held-drafts';
 import { onChannel } from '@/lib/comms-words';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { ComposerField, ComposerFrame, SLIDER_BOX } from './ComposerFrame';
+import { ComposerField, ComposerFrame, ComposerWords, QUIET_FRAME, SLIDER_BOX } from './ComposerFrame';
 import { Button, useFingers } from './controls';
 import { draftConfirmKey, useDraftActions, type LaterAsk } from './useDraftActions';
 import { useFieldMax } from './useFieldMax';
@@ -37,10 +37,10 @@ export interface DraftComposerProps {
   onUnsaved: (unsaved: boolean) => void;
 }
 
-function ThreadLink({ href, children = 'Open thread' }: { href: string | null; children?: ReactNode }) {
+function ThreadLink({ href, variant = 'ghost', children = 'Open thread' }: { href: string | null; variant?: 'ghost' | 'primary'; children?: ReactNode }) {
   if (!href) return null;
   return (
-    <Button asChild variant="ghost" trailingIcon={ExternalLink}>
+    <Button asChild variant={variant} trailingIcon={ExternalLink}>
       <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
     </Button>
   );
@@ -65,11 +65,36 @@ function OutdatedNotice({ sent, busy, onYes, onNo }: { sent: boolean; busy: bool
 
 const CARE = 'flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-3 py-2 text-[12px] leading-[17px] text-[var(--u-high-ink)]';
 
+/** An agent's draft in the composer. One of which a part is missing can only be read. */
+export function DraftComposer(props: DraftComposerProps) {
+  const start = beforeCut(props.item.fullText);
+  return start === null ? <WholeDraft {...props} /> : <CutDraft {...props} start={start} />;
+}
+
+/** Its end is not known here, so it is neither copied nor marked as sent. */
+function CutDraft({ item, to, menu, start }: DraftComposerProps & { start: string }) {
+  const threadUrl = safeT3Link(item.threadLink);
+  return (
+    <ComposerFrame
+      data-draft-cut
+      data-read-only
+      chip={{ tone: 'high', icon: Scissors, label: 'Draft, cut off' }}
+      to={`For ${to} · ${item.channel}`}
+      menu={menu}
+      hint="Only the start of this draft is here, because its message is very long. Open the thread in T3 to read and copy all of it."
+      className={QUIET_FRAME}
+      left={threadUrl && <ThreadLink href={threadUrl} variant="primary" />}
+    >
+      {start && <ComposerWords>{start}</ComposerWords>}
+    </ComposerFrame>
+  );
+}
+
 /**
- * An agent's draft in the composer: read it, change it, send it back for changes, or copy it, send
- * it yourself and confirm. Nothing here sends anything to the person.
+ * Read it, change it, send it back for changes, or copy it, send it yourself and confirm. Nothing here
+ * sends anything to the person.
  */
-export function DraftComposer({
+export function WholeDraft({
   item, closed, waiting, to, account, menu, then, offline, stamp, onSnapshot, onConfirmed, onUnsaved,
 }: DraftComposerProps) {
   const activeDraftConfirmKey = draftConfirmKey(item);

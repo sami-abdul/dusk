@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { ArrowLeft, Check, CheckCheck, Clock, ExternalLink, EyeOff, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { ChatThread } from '@/components/chat/ChatThread';
 import { DraftEditor } from '@/components/chat/DraftEditor';
-import { draftIdsOf, needsReplyContext, type DraftLaterActivity } from '@dusk/shared';
+import { draftIdsOf, isCut, needsReplyContext, type DraftLaterActivity } from '@dusk/shared';
 import { CardDrafts } from '@/components/comms/CardDrafts';
 import { isOperatorTurn } from '@/components/composer/reply-matching';
 import type { ChatMessage } from '@/components/chat/grouping';
@@ -569,11 +569,13 @@ export function CardDetail({
   const isDraftCard = card.kind === 'outbound_draft';
   /**
    * The drafts that stand one by one below the ask, each copied and confirmed by itself, as in Comms: those of a paired
-   * machine's card and of a message with several. Null for the one draft of any other card, which has a bubble and a bar.
+   * machine's card, those of a message with several, and one that is cut off. Null for the one draft of any other card,
+   * which has a bubble and a bar.
    */
   const listed = useMemo(
-    () => (isDraftCard && (source !== null || draftIdsOf(card.metadata).length > 1) ? (open ? draftsOfCard(card, snapshot.comms) : []) : null),
-    [isDraftCard, source, open, card, snapshot.comms]
+    () => (isDraftCard && (source !== null || draftIdsOf(card.metadata).length > 1 || isCut(originalDraft))
+      ? (open ? draftsOfCard(card, snapshot.comms) : []) : null),
+    [isDraftCard, source, open, card, originalDraft, snapshot.comms]
   );
   const [draftState, setDraftState] = useState<{ text: string; sourceChanged: boolean }>(() => {
     const saved = readScopedDraft(draftStorageKey, originalDraftHash);

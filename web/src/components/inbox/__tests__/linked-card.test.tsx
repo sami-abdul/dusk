@@ -1,3 +1,4 @@
+import { asCut, CUT_MARK } from '@dusk/shared';
 import { act, useState, type ComponentProps, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -220,6 +221,26 @@ describe('the card of a paired machine', () => {
         expect(fields(last)).toEqual([second.fullText]);
         expect(last).not.toContain('aria-label="Draft 1 of');
       }
+    });
+
+    it('only shows what is known of a draft that is cut off, and leads to the rest, as the card of this computer does', () => {
+      const cut = { ...first, fullText: asCut(first.fullText) };
+      const card = drafted(cut);
+      for (const shown of [card, { ...card, metadata: { ...card.metadata, environment: undefined } }]) {
+        const html = page(shown, [cut]);
+        const draft = html.slice(html.indexOf('data-draft-cut'));
+        expect(draft).toMatch(/Draft, cut off.*Open the thread in T3 to read and copy all of it\./s);
+        expect(draft).toMatch(new RegExp(`<p[^>]*>${first.fullText}</p>`));
+        expect(draft).toMatch(/href="t3-thread:\/\/v2\/env-test\/thread-dana-draft"[^>]*>.*Open thread/s);
+        expect(html).not.toContain(CUT_MARK);
+        expect(html).not.toMatch(/data-draft-editor|data-copy-draft|data-ask-changes|data-confirm-slider|data-draft-confirm/);
+        expect(html).toContain('<textarea');
+      }
+      // Beside a whole one, which can be sent.
+      const both = page(drafted(cut, second), [cut, second]);
+      expect([fields(both), both.match(/data-draft-cut/g), both.match(/data-confirm-slider/g)]).toMatchObject([[second.fullText], { length: 1 }, { length: 1 }]);
+      // None of its words are known: it is still there.
+      expect(page(drafted({ ...cut, fullText: CUT_MARK }), [{ ...cut, fullText: CUT_MARK }])).toContain('Draft, cut off');
     });
 
     it('leaves a draft that was copied here to Comms, which asks whether it was sent once the card closed', async () => {
