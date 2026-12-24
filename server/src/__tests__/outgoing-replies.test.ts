@@ -184,6 +184,28 @@ describe('a reply that goes out with one press', () => {
     expect(posts.map(({ body }) => JSON.parse(body!).text)).toEqual(['Thursday.', 'At the station.']);
   });
 
+  it('goes out also when an earlier reply in that thread has goesAt on a sent state without an answer record', async () => {
+    const { submit, slackHas, posts, store, commsId } = await asked(A_MOMENT * 10);
+    const [first, second] = [
+      { user: 'U2', text, ts: ASKED, thread_ts: ASKED, reply_count: 1 },
+      { user: 'U2', text: 'And where do we meet?', ts: '1793536300.000001', thread_ts: ASKED },
+    ];
+    await slackHas([first], [first, second]);
+    const other = store.listComms().find(({ fullText }) => fullText === second.text)!;
+    // Earlier row closed as waiting with outgoing.state === 'sent' and no answer record
+    const leftAt = new Date().toISOString();
+    store.replaceOutgoingReply(commsId, null, { id: 'reply-0001', text: '', at: leftAt, goesAt: leftAt, state: 'sent' });
+    store.updateCommsState(commsId, 'waiting');
+    const { recipient, subject } = store.getCommsById(other.id)!.linkedReply!;
+    const payload = { commsId: other.id, recipient, subject, body: 'At the station.' };
+    const { confirmationToken } = (await submit('slack', 'send/confirm-token', payload)).json();
+    expect((await submit('slack', 'send', { ...payload, confirmationToken, humanConfirmed: true, initiator: 'human', replyId: 'reply-0002' })).json()).toMatchObject({ taken: true });
+    await slackHas([first], [first, second, { user: 'U1', text: 'Thursday.', ts: '1793536400.000001', thread_ts: ASKED }]);
+    expect(store.getCommsById(other.id)?.state).toBe('waiting');
+    await vi.waitFor(() => expect(store.getCommsById(other.id)?.linkedReply?.outgoing?.state).toBe('sent'));
+    expect(posts.map(({ body }) => JSON.parse(body!).text)).toEqual(['At the station.']);
+  });
+
   it('keeps its conversation from being put away while it is on its way', async () => {
     const { press, undo, outgoing, store, sync, commsId } = await asked(LONG);
     await press('reply-0001');
@@ -557,24 +579,34 @@ describe('a stop while a reply waits', () => {
     expect(handed).toEqual(['Thursday.']);
   });
 
-  it('forgets one that is not sure to have arrived once the account shows an answer', async () => {
+  it('keeps an unsure reply and its text when the row closes, whether before or after it turns unsure', async () => {
     answer = unknown;
     const { store, replies, state } = start();
     press(replies);
     await pass(5_000);
-    expect(state()?.state).toBe('unsure');
+    expect(state()).toMatchObject({ id: 'reply-0001', state: 'unsure', text: 'Thursday.' });
+    // Closing the row via updateCommsState or upsertCommsItem never rewrites unsure to sent or erases its text
+    store.updateCommsState(asks.id, 'waiting');
+    expect(state()).toMatchObject({ id: 'reply-0001', state: 'unsure', text: 'Thursday.' });
     store.upsertCommsItem({ ...asks, state: 'waiting', waitReason: 'operator_replied' });
-    expect(state()).toMatchObject({ state: 'sent', text: '' });
-    expect(replies.undo({ ...first, didNotArrive: true })).toEqual({ fate: 'sent' });
+    expect(state()).toMatchObject({ id: 'reply-0001', state: 'unsure', text: 'Thursday.' });
+    // The person can still drop it explicitly with didNotArrive
+    expect(replies.undo({ ...first, didNotArrive: true })).toEqual({ fate: 'undone', text: 'Thursday.' });
+    expect(state()).toBeUndefined();
 
-    // Also when a linked sync closes the row via updateCommsState(..., 'waiting') without upsertCommsItem
+    // Also when the row closes while the reply is going, and the service then gives no clear answer
     store.updateCommsState(asks.id, 'needs_reply');
-    store.replaceOutgoingReply(asks.id, { id: 'reply-0001', state: 'sent' }, null);
+    let finish = (_: Refusal | null) => {};
+    answer = new Promise((resolve) => (finish = resolve));
     press(replies, { replyId: 'reply-0002' });
     await pass(5_000);
-    expect(state()?.state).toBe('unsure');
+    expect(state()?.state).toBe('going');
     store.updateCommsState(asks.id, 'waiting');
-    expect(state()).toMatchObject({ id: 'reply-0002', state: 'sent', text: '' });
-    expect(replies.undo({ commsId: asks.id, replyId: 'reply-0002', didNotArrive: true })).toEqual({ fate: 'sent' });
+    finish(unknown);
+    await pass(0);
+    expect(store.getCommsById(asks.id)?.state).toBe('waiting');
+    expect(state()).toMatchObject({ id: 'reply-0002', state: 'unsure', text: 'Thursday.' });
+    expect(replies.undo({ commsId: asks.id, replyId: 'reply-0002', didNotArrive: true })).toEqual({ fate: 'undone', text: 'Thursday.' });
+    expect(state()).toBeUndefined();
   });
 });

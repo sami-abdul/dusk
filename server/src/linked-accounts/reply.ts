@@ -67,7 +67,7 @@ export function createReplyDelivery(
     return !store.commsInLinkedConversation(item.linkedReply.connectorId, item.conversationKey).some((other) => {
       if (other.id === item.id || talkOf(other) !== talkOf(item)) return false;
       const { outgoing, answer } = other.linkedReply ?? {};
-      const left = outgoing?.state === 'unsure' ? outgoing.goesAt : answer?.at;
+      const left = answer?.at ?? (outgoing?.state === 'unsure' || outgoing?.state === 'sent' ? outgoing.goesAt : undefined);
       return other.state === 'needs_reply' || (left !== undefined && Date.parse(left) >= since);
     });
   };

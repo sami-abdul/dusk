@@ -3914,11 +3914,8 @@ export class Store {
         : item.updatedAt;
     const messagesJson = JSON.stringify(item.messages ?? []);
     let outgoing = existing?.linkedReply?.outgoing;
-    // Once it is answered in the account itself, nobody has to say what became of a reply from here.
-    if (state !== 'needs_reply') {
-      if (outgoing?.state === 'back') outgoing = undefined;
-      else if (outgoing?.state === 'unsure') outgoing = { ...outgoing, text: '', state: 'sent' };
-    }
+    // Once it is answered in the account itself, a reply that came back is no longer needed; an unsure one keeps its text until dropped.
+    if (state !== 'needs_reply' && outgoing?.state === 'back') outgoing = undefined;
     this.db
       .prepare(UPSERT_COMMS)
       .run(
@@ -4110,11 +4107,6 @@ export class Store {
         .run(state, now, id);
     }
     if (updated?.linkedReply && state !== 'needs_reply') this.closeLinkedCommsCard(id);
-    if (state === 'waiting' && updated?.linkedReply?.outgoing?.state === 'unsure') {
-      const { outgoing } = updated.linkedReply;
-      this.replaceOutgoingReply(id, outgoing, { ...outgoing, text: '', state: 'sent' });
-      return this.getCommsById(id);
-    }
     return updated;
   }
 

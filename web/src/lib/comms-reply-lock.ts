@@ -56,9 +56,8 @@ export function readReplyLock(itemId: string): ReplyLock | null {
   try {
     const raw = window.localStorage.getItem(PREFIX + itemId);
     if (!raw) {
-      memory.delete(itemId);
       known.delete(itemId);
-      return null;
+      return memory.get(itemId) ?? null;
     }
     const before = known.get(itemId);
     if (before?.raw === raw) return before.lock;

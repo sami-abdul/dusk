@@ -53,7 +53,7 @@ export interface LeftText {
   text: string;
   /** For a reply: when it went out without an answer about its delivery. */
   lockedAt: string | null;
-  /** A reply that the server kept and did not send, on a message that has no field any more. */
+  /** A reply that the server kept and did not send, or nobody is sure of, on a message that has no field any more. */
   back?: OutgoingReply;
 }
 
@@ -63,8 +63,8 @@ export function leftReply(thread: CommsThread, choices: readonly ComposerChoice[
   for (const { item } of [...thread.entries].reverse()) {
     if (!item || open.has(item.id)) continue;
     const back = item.linkedReply?.outgoing;
-    if (back?.state === 'back' && !isTakenBack(back.id) && back.text.trim()) {
-      return { kind: 'reply', item, text: back.text, lockedAt: null, back };
+    if ((back?.state === 'back' || back?.state === 'unsure') && !isTakenBack(back.id) && back.text.trim()) {
+      return { kind: 'reply', item, text: back.text, lockedAt: back.state === 'unsure' ? back.at : null, back };
     }
     const text = readReply(item);
     const lock = readReplyLock(item.id);

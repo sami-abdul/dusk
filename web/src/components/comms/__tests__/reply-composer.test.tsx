@@ -6,7 +6,7 @@ import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-co
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api } from '@/lib/api';
 import { settleReplies } from '@/lib/comms-begun-replies';
-import { keepSentWords, lockReply, pruneReplyLocks, readReplyLock, readSentWords } from '@/lib/comms-reply-lock';
+import { isTakenBack, keepSentWords, lockReply, pruneReplyLocks, readReplyLock, readSentWords, unlockReply } from '@/lib/comms-reply-lock';
 import { followReplies, openConversationsWith, takeBack } from '@/lib/comms-sending';
 import { isReplyByAgent, markReplyByAgent, readReply, writeReply } from '@/lib/comms-typed';
 import { sha256Hex } from '@/lib/draft-store';
@@ -468,6 +468,66 @@ describe('a reply in a linked account', () => {
     await act(async () => {
       window.dispatchEvent(Object.assign(new Event('storage'), { key: `ci.commsReplyLock.${view.item.id}` }));
     });
+    expect(readReplyLock(view.item.id)).toBeNull();
+    expect(withData(view.now(), 'data-reply-locked')).toBeNull();
+  });
+
+  it('keeps words for the sending window when a second window undoes before the server receives the send', async () => {
+    // Window 2 sees the lock without having Window 1's sentWords, presses Undo, and Dusk returns undone with no text
+    const item = asked();
+    const replyId = `second-window-${item.id}`;
+    fate = async () => json({ fate: 'undone' });
+    const win2 = await open(item);
+    await act(async () => void lockReply(item.id, undefined, { replyId }));
+    await press(button(win2, 'data-undo-reply'));
+    expect(toast.warning).toHaveBeenLastCalledWith('Nothing was sent to Mira Holt', expect.objectContaining({
+      description: 'You wrote it in another window. When that is closed, write it again.',
+    }));
+    // Because Window 2 had no words, it must not mark the reply taken back for Window 1
+    expect(isTakenBack(replyId)).toBe(false);
+    await win2.unmount();
+
+    // Window 1 still holds its sentWords and settles when its state check runs, putting the words back
+    keepSentWords(item.id, { id: replyId, text: WORDS, at: new Date(Date.now() - 15_000).toISOString() });
+    vi.mocked(api.getSnapshot).mockResolvedValueOnce(snapshotOf([item]));
+    const win1 = await open(item);
+    await win1.follow(item);
+    expect(field(win1)!.value).toBe(WORDS);
+    expect(isTakenBack(replyId)).toBe(true);
+    expect(readSentWords(item.id)).toBeNull();
+    await win1.unmount();
+
+    // Same when Window 1's in-flight confirmReply returns 409 after Window 2 got an empty undone
+    let arrive = (_: Response) => {};
+    answer = () => new Promise((resolve) => (arrive = resolve));
+    const view = await open();
+    await type(view);
+    const onKeyDown = field(view)!.onKeyDown as (event: unknown) => void;
+    await act(async () => {
+      onKeyDown({ key: 'Enter', nativeEvent: { isComposing: false }, preventDefault: vi.fn() });
+    });
+    const inFlightId = readReplyLock(view.item.id)!.replyId!;
+    // Window 2 had no words, so it did not mark inFlightId as taken back; server returns 409 to Window 1
+    window.localStorage.removeItem(`ci.commsReplyLock.${view.item.id}`);
+    await act(async () => {
+      arrive(json({ error: 'This reply was taken back.' }, 409));
+    });
+    expect(field(view)!.value).toBe(WORDS);
+    expect(isTakenBack(inFlightId)).toBe(true);
+    expect(readSentWords(view.item.id)).toBeNull();
+  });
+
+  it('keeps an in-memory lock when localStorage is full', async () => {
+    const view = await open(asked('outlook-zoho'));
+    writeReply(view.item, WORDS);
+    const setItem = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    });
+    await act(async () => void lockReply(view.item.id));
+    setItem.mockRestore();
+    expect(readReplyLock(view.item.id)).not.toBeNull();
+    expect(withData(view.now(), 'data-reply-locked')).not.toBeNull();
+    await act(async () => void unlockReply(view.item.id));
     expect(readReplyLock(view.item.id)).toBeNull();
     expect(withData(view.now(), 'data-reply-locked')).toBeNull();
   });
