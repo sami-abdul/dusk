@@ -51,6 +51,8 @@ const PAYMENTS = '[data-work-row][aria-label="Payments"]';
 const WORK_NAMES = `Array.from(document.querySelectorAll('[data-work-row]')).map((row) => row.getAttribute('aria-label')).join()`;
 const CHOSEN_WORK = `document.querySelector('[data-work-row][data-work-chosen]')?.getAttribute('aria-label')`;
 const FOCUSED_WORK = `document.activeElement?.closest('[data-work-row]')?.getAttribute('aria-label')`;
+/** What the panel shows of the chosen one: `needs`, `pulls` or `about`. */
+const WORK_PART = `document.querySelector('[data-work-panel]')?.dataset.workPart`;
 /** The group that Payments stands under. */
 const PAYMENTS_GROUP = `document.querySelector('${PAYMENTS}')?.closest('[data-work-group]')?.dataset.workGroup`;
 
@@ -1009,25 +1011,41 @@ async function main() {
         'the tabs count them by how they stand'
       );
       const row = (await text(PAYMENTS)).replace(/\s+/g, ' ');
-      for (const words of ['Needs you', 'One review waits for you.', 'Review: PAY-42 Show invoice total']) check(row.includes(words), `a row says "${words}"`);
+      for (const words of ['Needs you', 'One review waits for you.']) check(row.includes(words), `a row says "${words}"`);
       check(!row.includes('Waits on'), 'a row whose work goes on names nobody that it waits on');
       check(!row.includes('PAY-44'), 'its tasks stay folded until a press');
       equal(await navBadge('workstreams'), 0, 'no count on Workstreams');
 
+      // A press shows what needs the person there, beside a list that stays as it is
+      const places = `[...document.querySelectorAll('[data-work-row]')].map((one) => Math.round(one.getBoundingClientRect().top))`;
+      const still = await js(places);
       await cdp.pointerClick(`${PAYMENTS} > .work-row`, 'the middle of the Payments row');
-      await until(`Boolean(document.querySelector('${PAYMENTS}[data-work-open] [data-work-items="ready"]'))`, 'a press opens its tasks');
+      await until(`${CHOSEN_WORK} === 'Payments' && ${WORK_PART} === 'needs'`, 'a press shows what needs the person there');
+      await until(`document.querySelector('[data-work-panel] [data-work-wait="you"]')?.innerText.includes('PAY-42 Show invoice total')`, 'the review that waits for them stands in the panel');
+      equal([await count('[data-work-open]'), await js(places)], [0, still], 'nothing unfolds, and no line moves');
+
+      await cdp.click(`${PAYMENTS} .work-arrow`, 'the arrow of Payments');
+      await until(`Boolean(document.querySelector('${PAYMENTS}[data-work-open] [data-work-items="ready"]'))`, 'the arrow unfolds its tasks');
       const inside = await text(`${PAYMENTS} [data-work-items]`);
-      for (const words of ['PAY-42', 'PAY-43', 'PAY-44', 'Review by you', 'Waits on Morgan', 'Pull requests without a task', 'Approved']) {
-        check(inside.includes(words), `an open workstream shows "${words}"`);
-      }
-      check(!inside.includes('PAY-45'), 'a finished task stays folded');
+      for (const words of ['PAY-42', 'PAY-43', 'PAY-44']) check(inside.includes(words), `an unfolded workstream shows "${words}"`);
+      for (const words of ['PAY-45', 'Clean up checkout fixtures']) check(!inside.includes(words), `and leaves out "${words}", which is done or no task`);
       await cdp.click(`${PAYMENTS} [data-work-done]`, 'the finished tasks');
       await waitText('PAY-45');
-      equal(await count('[data-work-page] :is(a[href^="t3code:"], a[href*="/threads/"])'), 0, 'no thread links');
       equal(await count(`${PAYMENTS} a[href$="PAY-42"][rel="noopener noreferrer"]`), 1, 'a task has a safe link to its tool');
-      equal(await count(`${PAYMENTS} a[href$="pull/87"][rel="noopener noreferrer"]`), 1, 'a review leads to its pull request');
-      const panel = await text('[data-work-panel]');
-      for (const words of ['Waits on you', 'You wait for', 'Where it lives', 'studio/core']) check(panel.includes(words), `the panel shows "${words}"`);
+      await cdp.click(`${PAYMENTS} .work-arrow`, 'the arrow of Payments again');
+      await until(`!document.querySelector('[data-work-open]')`, 'and folds them again');
+
+      await cdp.click(`${PAYMENTS} [data-work-pulls="3"]`, 'the button with the number of its pull requests');
+      await until(`${WORK_PART} === 'pulls' && document.querySelectorAll('[data-work-panel] [data-work-pull]').length === 3`, 'it lists all of them in the panel');
+      const pulls = await text('[data-work-panel]');
+      for (const words of ['Waiting on your review', "Waiting on Morgan's review", 'Approved', 'Clean up checkout fixtures']) check(pulls.includes(words), `the pull requests say "${words}"`);
+      equal(await js(`[...document.querySelectorAll('[data-work-pull]')].map((one) => one.dataset.workPull)[0]`), '87', 'what waits on the person comes first');
+      equal(await count('[data-work-panel] a[href$="pull/87"][rel="noopener noreferrer"]'), 1, 'a review leads to its pull request');
+      await cdp.pointerClick('[data-work-part-tab="about"]', 'About in the panel');
+      await until(`${WORK_PART} === 'about'`, 'the switch of the panel shows About');
+      const about = await text('[data-work-panel]');
+      for (const words of ['You wait for', 'Review: PAY-42 Show invoice total', 'Where it lives', 'studio/core']) check(about.includes(words), `About shows "${words}"`);
+      equal(await count('[data-work-page] :is(a[href^="t3code:"], a[href*="/threads/"])'), 0, 'no thread links');
 
       const showWork = (tab) => cdp.pointerClick(`[data-work-title] [data-tab="${tab}"]`, `Workstreams tab ${tab}`);
       await showWork('needs_you');
@@ -1047,7 +1065,8 @@ async function main() {
       await untilWork('Accessibility', 'the filter by group leaves out the others');
       await cdp.click('[data-workspace="all"]');
 
-      // The search of the app finds one from any screen
+      // The search of the app finds one from any screen, and shows it where the panel has no place beside the list, too
+      await cdp.setViewport({ width: 1100, height: 760, scale: 1 });
       await goTo('inbox');
       await blurActive();
       await cdp.press('k', { meta: true });
@@ -1055,8 +1074,11 @@ async function main() {
       await cdp.type('accessib');
       await waitText('Beta · One task is open.', 'a workstream with its group beside it');
       await cdp.press('Enter');
-      await until(`${CHOSEN_WORK} === 'Accessibility'`, 'and opens the page with that one chosen');
+      await until(`${CHOSEN_WORK} === 'Accessibility' && Boolean(document.querySelector('[data-work-side="over"] [data-work-panel]'))`, 'and opens the page with that one chosen and in sight');
       await until(`!document.querySelector('[aria-label="Command palette"]')`, 'the search window is gone, or it takes the next press');
+      await cdp.press('Escape');
+      await until(`!document.querySelector('[data-work-side="over"]') && ${FOCUSED_WORK} === 'Accessibility'`, 'Escape closes the panel and goes back to its line');
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
     });
 
     await section('workstreams: context, Dismiss, a drag, and Undo', async () => {
@@ -1068,20 +1090,44 @@ async function main() {
       await cdp.press('Escape');
       await until(`document.querySelector('[data-work-context="written"]')?.innerText.includes('Saved')`, 'what was typed saves once the field is left');
 
-      // Whoever dismisses one goes on to the next, without the mouse
-      await cdp.pointerClick(`${PAYMENTS} [data-work-dots]`, 'the menu of Payments');
-      await cdp.waitFor(`Boolean(document.querySelector('[data-work-menu="all"]'))`, 'its menu');
-      await cdp.clickText('Dismiss', '[data-work-menu]');
-      await cdp.waitFor(`Boolean(document.querySelector('[data-work-menu="dismiss"]'))`, 'the three reasons');
-      await cdp.clickText('Out of date', '[data-work-menu]');
-      await untilWork('Accessibility', 'a dismissed one leaves the list');
-      await until(`!document.querySelector('[data-work-menu]')`, 'the menu closes');
-      await until(`${CHOSEN_WORK} === 'Accessibility' && ${FOCUSED_WORK} === 'Accessibility'`, 'the next one has the mark and the focus');
+      await js(`(() => {
+        const real = window.fetch;
+        window.fetch = (to, init) => (init?.method === 'PATCH' ? Promise.reject(new TypeError('Failed to fetch')) : real(to, init));
+        window.online = () => { window.fetch = real; return true; };
+        return true;
+      })()`);
+      await cdp.press('c');
+      await until(`Boolean(document.activeElement?.matches('[data-work-context-field]'))`, 'C opens it again');
+      await cdp.type(' Taxes too.');
+      await cdp.pointerClick('[data-work-row][aria-label="Accessibility"] .work-name', 'Accessibility');
+      await until(`${CHOSEN_WORK} === 'Accessibility'`, 'another one is open while the text cannot be saved');
+      await cdp.pointerClick(`${PAYMENTS} .work-name`, 'Payments again');
+      const UNSAVED = `Boolean(document.querySelector('[data-work-panel] [data-work-context-field]')?.value.endsWith(' Taxes too.'))`;
+      await until(UNSAVED, 'what could not be saved is the first thing to see once it is opened again');
+      const dismissPayments = async () => {
+        await cdp.pointerClick(`${PAYMENTS} [data-work-dots]`, 'the menu of Payments');
+        await cdp.waitFor(`Boolean(document.querySelector('[data-work-menu="all"]'))`, 'its menu');
+        await cdp.clickText('Dismiss', '[data-work-menu]');
+        await cdp.waitFor(`Boolean(document.querySelector('[data-work-menu="dismiss"]'))`, 'the three reasons');
+        await cdp.clickText('Out of date', '[data-work-menu]');
+        await untilWork('Accessibility', 'a dismissed one leaves the list');
+        await until(`!document.querySelector('[data-work-menu]')`, 'the menu closes');
+        await until(`${CHOSEN_WORK} === 'Accessibility' && ${FOCUSED_WORK} === 'Accessibility'`, 'whoever dismisses one goes on to the next, without the mouse');
+      };
+      await dismissPayments();
+      await cdp.press('z', { ctrl: true });
+      await until(`${CHOSEN_WORK} === 'Payments' && ${UNSAVED}`, 'and so it is once Undo brings it back');
+      await js('window.online()');
+      await cdp.clickText('Save it', '[data-work-panel]');
+      await until(`document.querySelector('[data-work-context="written"]')?.innerText.includes('Taxes too.')`, 'and it saves from there');
+
+      await dismissPayments();
       await cdp.click('[data-work-away="dismissed"] .work-fold', 'the dismissed ones');
       await cdp.click('[data-work-gone] [data-work-back]', 'Bring back');
       await untilWork('Payments,Accessibility', 'the foot of the page brings it back');
       await browser.navigate(`${synthetic.baseUrl}/?view=workstreams`);
       await untilWork('Payments,Accessibility', 'both stand after a reload');
+      await cdp.pointerClick('[data-work-part-tab="about"]', 'About in the panel');
       await until(`document.querySelector('[data-work-panel] [data-work-context]')?.innerText.includes('everything about invoices')`, 'and so does what was written');
 
       equal(await js(PAYMENTS_GROUP), 'ws-alpha', 'a workstream starts in the group of its tracker');
@@ -1150,10 +1196,14 @@ async function main() {
           await untilWork('Payments,Accessibility', 'the workstreams on a phone');
           check(await js(ONE_LINE_WORK_NAMES), 'the names of workstreams fit on a phone');
           await cdp.click(`${PAYMENTS} .work-name`);
-          await until(`Boolean(document.querySelector('[data-work-side="page"] [data-work-task="PAY-42"]'))`, 'a press opens a page with its tasks');
-          await sleep(350);
-          await noOverflow('the page of a workstream');
-          check(await js(`[...document.querySelectorAll('[data-work-side="page"] *')].every((n) => n.scrollWidth <= n.clientWidth || !['auto', 'scroll'].includes(getComputedStyle(n).overflowX))`), 'and nothing in it scrolls sideways');
+          await until(`Boolean(document.querySelector('[data-work-side="page"] [data-work-part="needs"] [data-work-wait="you"]'))`, 'a press opens a page that begins with what needs the person');
+          for (const [part, shows] of [['needs', '[data-work-wait="you"]'], ['pulls', '[data-work-pull="87"]'], ['about', '[data-work-task="PAY-42"]']]) {
+            await cdp.pointerClick(`[data-work-part-tab="${part}"]`, `${part} on the page`);
+            await until(`Boolean(document.querySelector('[data-work-side="page"] [data-work-part="${part}"] ${shows}'))`, `its part ${part}`);
+            await sleep(350);
+            await noOverflow(`the page of a workstream, ${part}`);
+            check(await js(`[...document.querySelectorAll('[data-work-side="page"] *')].every((n) => n.scrollWidth <= n.clientWidth || !['auto', 'scroll'].includes(getComputedStyle(n).overflowX))`), `and nothing in ${part} scrolls sideways`);
+          }
           await cdp.click('[aria-label="Back to all workstreams"]');
           await until(`!document.querySelector('[data-work-side="page"]')`, 'and closes again');
           await cdp.setViewport({ width: 320, height: 400, scale: 2, mobile: true });
@@ -1601,15 +1651,18 @@ async function main() {
       const row = (number) => `[data-decision-row][data-index="${number - 1}"]`;
       const reads = [];
       readAnswer = ({ items }) => new Promise((resolve) => {
-        reads.push((settled, words) => resolve({
-          items: items.map(({ number }) => ({ number, settled: settled.includes(number) ? 'yes' : 'no', words: settled.includes(number) ? words : '' })), asksBack: false,
+        reads.push((settled, words, again) => resolve({
+          items: items.map(({ number }) => ({
+            number, settled: settled.includes(number) ? 'yes' : again.includes(number) ? 'open_again' : 'no', words: settled.includes(number) ? words : '',
+          })),
+          asksBack: again.length > 0,
         }));
       });
-      /** The plan's answer to the words that were sent last: the items that they settle. */
-      const settle = async (settled, words) => {
+      /** The plan's answer to the words that were sent last: the items that they settle, and those that they open again. */
+      const settle = async (settled, words, again = []) => {
         for (let i = 0; i < 160 && reads.length === 0; i += 1) await sleep(50);
         check(reads.length === 1, `the plan reads "${words}" once`);
-        reads.pop()(settled, words);
+        reads.pop()(settled, words, again);
       };
       const item = (itemNumber, ask, defaultAction = '') => ({
         itemNumber, ask, defaultAction, hasDefault: defaultAction !== '', reversible: defaultAction !== '', deadlinePkt: null, deadlineAt: null,
@@ -1629,6 +1682,14 @@ async function main() {
       const stateOf = (number) => js(`(({ state, settled }) => [state, settled ?? null])(document.querySelector(${q(row(number))}).dataset)`);
       const middleOf = (selector) => js(`(() => { const box = document.querySelector(${q(selector)}).getBoundingClientRect(); return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) }; })()`);
       const pointAt = async (selector) => cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...(await middleOf(selector)) });
+      /** Sends words from the reply field, and waits until the card says that they are read. */
+      const write = async (words) => {
+        await cdp.pointerClick(FIELD, 'the reply field');
+        await cdp.type(words);
+        await cdp.press('Enter');
+        await until(`Boolean(document.querySelector('[data-card-detail] ${READING}'))`, `the card says that "${words}" is read`);
+      };
+      const hasLeft = `!(${inList}) && !(${isOpen}) && Boolean(document.querySelector('[data-card-detail]'))`;
 
       await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
       await browser.navigate(synthetic.baseUrl);
@@ -1665,25 +1726,29 @@ async function main() {
       await pointAt('[data-card-detail] header');
       await until(`[2, 3].every((number) => document.querySelector('[data-decision-row][data-index="' + (number - 1) + '"]').dataset.state === 'answered')`, 'they fold once it is elsewhere');
 
-      // The last of it, while the person writes on.
+      // The last of it.
       const before = await navBadge('inbox');
-      await cdp.pointerClick(FIELD, 'the reply field');
-      await cdp.type('yes to both');
-      await cdp.press('Enter');
-      await until(`Boolean(document.querySelector('[data-card-detail] ${READING}'))`, 'the last words are read');
-      await cdp.type('One more');
+      await write('yes to both');
       await settle([4, 5], 'yes to both');
-      await openItems(0, 'nothing is open any more');
-      equal(await text('[data-decision-count]'), 'All answered', 'the card says so');
-      equal([await field(), await navBadge('inbox')], [[true, 'One more'], before], 'and stays while something is typed');
-      await cdp.press('a', { ctrl: true });
-      await cdp.press('Backspace');
-      await until(`!(${inList}) && !(${isOpen}) && Boolean(document.querySelector('[data-card-detail]'))`, 'then it leaves the list, and the next one opens');
+      await until(hasLeft, 'with nothing left open it leaves the list, and the next one opens');
       await waitText('Your answer closed this card', 'the notice');
       await waitBadge('inbox', before - 1);
       await cdp.clickText('Undo');
       await until(isOpen, 'Undo brings it back');
       await openItems(2, 'with the items that the last words had closed');
+
+      // The same while the person writes on.
+      await write('yes, both of them');
+      await cdp.type('One more');
+      await settle([4, 5], 'yes, both of them');
+      await openItems(0, 'nothing is open any more');
+      equal(await text('[data-decision-count]'), 'All answered', 'the card says so');
+      equal([await field(), await navBadge('inbox')], [[true, 'One more'], before], 'and stays while something is typed');
+      await cdp.press('a', { ctrl: true });
+      await cdp.press('Backspace');
+      await until(hasLeft, 'it leaves once that is taken back');
+      await cdp.clickText('Undo');
+      await until(isOpen, 'and Undo brings it back again');
 
       // A finger rests on the panel when the plan answers.
       await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
@@ -1708,8 +1773,55 @@ async function main() {
       await until(`!(${inList}) && !(${isOpen})`, 'the card leaves once the finger has lifted');
       await waitText('Your answer closed this card', 'the notice on a phone');
       await noOverflow('a phone after the card has left');
+
+      // Words close the card while "Defer" is chosen for the items that they settle. Once that is sent it counts more, and these are open again.
+      await cdp.clickText('Undo');
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+      await browser.navigate(synthetic.baseUrl);
+      if (!(await js(isOpen))) await openCard(card.id);
+      await openItems(2, 'the same card on a wide window');
+      await write('the last two as you said');
+      for (const number of [4, 5]) await cdp.click(`${row(number)} [data-choice-button="hold"]`, `Defer for item ${number}`);
+      await settle([4, 5], 'the last two as you said');
+      await openItems(2, 'the items with a choice in them stay open');
+      /** How the card is filed, and the numbers of the items that have an answer. */
+      const filedAs = async (status) => {
+        const now = () => synthetic.store.getCardById(card.id);
+        for (let i = 0; i < 160 && now().status !== status; i += 1) await sleep(50);
+        return [now().status, Object.keys(now().metadata.answeredDecisions?.items ?? {}).map((index) => Number(index) + 1)];
+      };
+      equal(await filedAs('done'), ['done', [1, 2, 3, 4, 5]], 'although the words closed the card');
+      await cdp.click('[data-send-decisions]', 'Send answers');
+      equal(await filedAs('open'), ['open', [1, 2, 3]], 'Defer opens it again, with these two');
+      await until(`${isOpen} && ${inList} && !document.querySelector('[data-decision-row][data-state="on-its-way"]')`, 'and it never left the list');
+      await openItems(2, 'where both are open');
+
+      // Words close the card while the person writes on, and what they write asks something back.
+      await write('now yes to both');
+      await cdp.type('Wait, who prints it?');
+      await settle([4, 5], 'now yes to both');
+      await openItems(0, 'they close the card');
+      await cdp.press('Enter');
+      const isSent = (words) => synthetic.sentMessages().some((one) => one.text.endsWith(words));
+      for (let i = 0; i < 160 && !isSent('Wait, who prints it?'); i += 1) await sleep(50);
+      check(isSent('Wait, who prints it?'), 'the question goes to the agent');
+      await until(`Boolean(document.querySelector('[data-card-detail] ${READING}'))`, 'and is read as well');
+      equal([(await filedAs('done'))[0], await js(`${isOpen} && ${inList}`)], ['done', true], 'the card is closed, and stays here for as long as that is read');
+      await pointAt(row(5));
+      const below = await places();
+      await settle([], 'Wait, who prints it?', [4]);
+      await openItems(1, 'the item that they ask about is open again');
+      equal([await stateOf(4), await places()], [['open-again', null], below], 'it says so, and stands folded, so nothing moves below the pointer');
+      await pointAt('[data-card-detail] header');
+      await until(`document.querySelector(${q(row(4))}).dataset.state === 'pending'`, 'it opens once the pointer is elsewhere');
+      equal([await filedAs('open'), await field()], [['open', [1, 2, 3, 5]], [true, '']], 'the card is open, and the caret is still in its field');
+      await cdp.type('The shop on the corner');
+      await cdp.press('Enter');
+      await until(`!(${inList}) && !(${isOpen})`, 'an answer to the only open item takes the card away at once');
+      await settle([4], 'The shop on the corner');
       equal(synthetic.sentMessages().filter((one) => one.threadId === 'thread-e2e-banner').map((one) => one.text.split('\n').at(-1)),
-        ['accept on all', 'And the defaults for 2 and 3', 'yes to both', 'both are fine'], 'the agent got each message once, and nothing else');
+        ['accept on all', 'And the defaults for 2 and 3', 'yes to both', 'yes, both of them', 'both are fine', 'the last two as you said', '5. Defer for now. Do not act on this yet.',
+          'now yes to both', 'Wait, who prints it?', 'The shop on the corner'], 'the agent got each message once, and nothing else');
     });
 
     // ── 20. A sign-in that an agent asks for in T3 is shown whole, however long its words are ──

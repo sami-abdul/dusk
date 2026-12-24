@@ -44,7 +44,9 @@ Slack can miss a mention in a reply when the first message of that thread is not
 
 What you are working on, as Dusk finds it in your T3 threads, your repositories and your projects in Linear and Plane. One line for each piece of work says where it stands, what comes next, who it waits on and when it last moved. In each group the work that needs you stands first, and what has been quiet for a while is folded into one line.
 
-Press a line, and its tasks and pull requests open under it. A label says what each review waits on, such as `Review by you`. The panel at the side lists what waits on you and on others, and the repositories and projects the work lives in. With GitHub connected, the pull requests that wait on you are here too, also without Linear or Plane. [Settings](settings.md#workstreams) says how to connect them.
+Press a line, and the panel at the side shows what needs you there: how many questions wait, the reviews, and the tasks that are late or due. The button at the end of a line has the number of its open pull requests and lists all of them in the panel, those that wait on you first, each with who reviews it and when it last moved. The arrow at the start of a line unfolds its tasks. **About** in the panel says what the work waits on, what comes next, and in which repositories and projects it lives. Pull the edge of the panel to make it wider.
+
+With GitHub connected, the pull requests that wait on you are here too, also without Linear or Plane. [Settings](settings.md#workstreams) says how to connect them.
 
 You put the list in order with the menu behind the three dots, with a key or by dragging. Rename a workstream, pin it, move it to another group, merge it into another one, or give a repository or project to the workstream it belongs to. Every change has Undo.
 

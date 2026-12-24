@@ -111,8 +111,11 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 
 ## Workstreams
 
-- One wide list, with the panel about one workstream (300 to 344px) beside it from 1280px. Below that a button in the title bar opens the panel over the page. On a phone a press on a row opens one page with all of it.
-- A row says four things: how it stands, where it stands with what comes next, who it waits on, and when it last moved. In a list under 600px of width the sentences stand under the name. A press folds it open for its tasks and pull requests, one row at a time.
+- One wide list, with the panel about one workstream beside it from 1280px. The panel takes 420 to 560px by the window, and its edge can be pulled from 380 to 720px. Below 1280px it opens over the page, and on a phone it is a page of its own.
+- A row says four things: how it stands, where it stands with what comes next, who it waits on, and when it last moved. In a list under 600px of width the sentences stand under the name.
+- A press on a row never moves the list. It shows in the panel what needs the person there. The button at the end of a row lists its pull requests in the panel, and only the arrow at its start unfolds something, its tasks, one row at a time. A row has neither where there is nothing to show.
+- The panel has parts with a switch at its top. A part is in it only while something is in the part, and the panel opens on the first one: what needs the person, the pull requests, or what the work is about.
+- A bubble comes up over a text only while some of it is cut off (`web/src/lib/cut-text.ts`).
 - `web/src/lib/workstreams-words.ts` holds the sentences of the list and the panel, and `web/src/lib/workstreams-list.ts` what is listed and in which order.
 - Each standing has a mark and a word. "Needs you" is the only one in the brand colour.
 - What would push the rest of the list away is one line: the quiet ones of a group, what belongs to none of its workstreams, the dismissed ones and the hidden groups. Hundreds of tasks open in the panel, 40 at a time and with a search.
