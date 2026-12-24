@@ -63,10 +63,10 @@ describe('where a thread can start', () => {
     expect(startPlaces({ projects, t3: t3(machine('env-studio', more)) })[0].closed).toEqual({ state, line });
   });
 
-  it('does not say that a machine has no project while a workspace is hidden', () => {
-    const state = { projects: [], t3: t3(machine('env-studio')), contextVisibility: { contexts: [], hiddenContextIds: ['home'], hiddenWorkspaceIds: ['home'] } };
+  it('does not say that a machine has no project while a group is hidden', () => {
+    const state = { projects: [], t3: t3(machine('env-studio')), contextVisibility: { contexts: [], hiddenContextIds: ['group_h'], hiddenWorkspaceIds: [] } };
     expect(startPlaces(state)[0].closed).toEqual({
-      state: 'No project to show', line: 'T3 on Studio has no project in the workspaces you show. Show a hidden one in Settings, or add a project there.',
+      state: 'No project to show', line: 'T3 on Studio has no project in the groups you show. Show a hidden one in Settings, or add a project there.',
     });
   });
 
@@ -83,6 +83,9 @@ describe('where a thread can start', () => {
     const away = machine('env-studio', { state: 'asleep', silent: true });
     expect(startPlaces({ projects: [], t3: t3(away) }, before)[0].projects).toEqual([app]);
     expect(startPlaces({ projects: [], t3: t3(machine('env-studio')) }, before)[0].projects).toEqual([]);
+    const inHarbor = [{ ...before[0], projects: [{ ...app, groupId: 'group_h' }] }];
+    const contextVisibility = { contexts: [], hiddenContextIds: ['group_h'], hiddenWorkspaceIds: [] };
+    expect(startPlaces({ projects: [], t3: t3(away), contextVisibility }, inHarbor)[0].projects).toEqual([]);
     const own = startPlaces({ projects: [project('p-own', 'Orchard')] });
     expect(startPlaces({ projects: [] }, own)).toEqual(own);
   });
@@ -110,10 +113,10 @@ describe('the project the window shows', () => {
     expect(firstTarget([], 'all', null)).toEqual({ machineId: '', projectId: '' });
   });
 
-  it('is never one of another workspace, nor on a machine where nothing can start', () => {
-    const home = place('env-studio', [project('p-home', 'Garden', 'env-studio', { workspace: 'home' })]);
-    expect(firstTarget([places[0], home], 'home', { machineId: 'env-laptop', projectId: 'p-site' })).toEqual({ machineId: 'env-studio', projectId: 'p-home' });
-    expect(firstTarget([places[0], home], 'garden', null)).toEqual({ machineId: 'env-laptop', projectId: '' });
+  it('is never one of another group, nor on a machine where nothing can start', () => {
+    const home = place('env-studio', [project('p-home', 'Garden', 'env-studio', { groupId: 'group_h' })]);
+    expect(firstTarget([places[0], home], 'group_h', { machineId: 'env-laptop', projectId: 'p-site' })).toEqual({ machineId: 'env-studio', projectId: 'p-home' });
+    expect(firstTarget([places[0], home], 'group_g', null)).toEqual({ machineId: 'env-laptop', projectId: '' });
     const closed = { ...places[0], closed: { state: 'Offline', line: '' } };
     expect(firstTarget([closed, home], 'all', { machineId: 'env-laptop', projectId: 'p-site' })).toEqual({ machineId: 'env-studio', projectId: 'p-home' });
   });

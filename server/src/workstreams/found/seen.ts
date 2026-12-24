@@ -57,9 +57,11 @@ function withSeen(facts: WorkFacts, { machines, tools, accounts, isNameless }: A
   const before = new Map(seen.machines.map((one) => [one.environmentId, one]));
   // The rows of another account go as soon as the new one was asked. Until then nobody knows: the person may have signed in to the same one again.
   const same = new Set([...tools].filter((tool) => !accounts.has(tool) || accounts.get(tool) === seen.accounts.get(tool)));
+  const logins = tools.has('github') || isNameless ? [...new Set([...facts.me.logins, ...seen.logins])] : facts.me.logins;
+  const isUnsure = !logins.length && tools.has('github') && !accounts.has('github') && !seen.accounts.has('github');
   return {
     ...facts,
-    me: tools.has('github') || isNameless ? { ...facts.me, logins: [...new Set([...facts.me.logins, ...seen.logins])] } : facts.me,
+    me: { names: facts.me.names, logins, ...(isUnsure ? { isUnsure } : {}) },
     machines: facts.machines.map((one) => {
       const last = machines.has(one.environmentId) ? before.get(one.environmentId) : undefined;
       return last ? { ...unasked(last), label: one.label } : one;
