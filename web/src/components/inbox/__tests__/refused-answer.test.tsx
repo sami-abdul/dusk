@@ -368,15 +368,17 @@ describe('the default of the only question, taken at one press', () => {
     expect([press.says, queue(), ids()]).toEqual(['Not sent', [['sending', 'reply']], []]);
   });
 
-  it('is not offered for all questions while an answer of the person stands in one of them', async () => {
+  it('goes out for all questions at one press only while no answer of the person stands in one of them', async () => {
     const panel = () => renderToStaticMarkup(<FluidProvider><DecisionPanel {...questions()} /></FluidProvider>);
     await open(asked('ask-a'));
-    expect(panel()).toContain('Take all defaults');
+    expect(panel()).toContain('data-approve-defaults');
     await type(1, 'Keep the old logo.');
     // Another press closes the field and keeps what stands in it.
     await act(async () => questions().state.setChoice(1, 'override'));
     expect(questions().state.draft.rows['1']).toMatchObject({ choice: null, text: 'Keep the old logo.' });
-    expect(panel()).not.toContain('Take all defaults');
+    expect(panel()).not.toContain('data-approve-defaults');
+    // The button is still there, and only chooses them.
+    expect(panel()).toMatch(/data-safe-defaults[^>]*>.*Approve all defaults/);
   });
 
   it('is the same message as the default that was chosen first and sent with Send', async () => {

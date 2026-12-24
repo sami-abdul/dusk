@@ -107,12 +107,12 @@ export function TidyingStep({
       copy={<span id={ASK_ID} data-onb-tidy-ask>{TIDYING_ASK}</span>}
       extra={
         missing ? undefined : (
-          <>
+          <div className="onb-check">
             <button type="button" className="onb-link" data-onb-check-again aria-disabled={busy || undefined} onClick={checkAgain}>
               <RefreshCw className="size-3" aria-hidden="true" /> Check again
             </button>
             <CheckLine checking={checks.checking} at={checks.at} />
-          </>
+          </div>
         )
       }
       foot={

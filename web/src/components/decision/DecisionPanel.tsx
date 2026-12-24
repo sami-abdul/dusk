@@ -20,6 +20,7 @@ import { DecisionRow } from './DecisionRow';
 import { PhoneSendRow } from './PhoneSendRow';
 import {
   canTakeAllDefaults,
+  choicesFor,
   EMPTY_ROW,
   isPending,
   outcomeWords,
@@ -67,8 +68,8 @@ export interface DecisionPanelProps {
 /**
  * The agent's open questions, one row each, docked above the composer. Each row shows the exact
  * ask and the exact default, and takes one choice. Nothing is sent until the operator presses
- * Send, except by "Take default" on the only open question and "Take all defaults" over several.
- * Both are offered only when every open row is a reversible default.
+ * Send, except by "Approve default" on the only open question and "Approve all defaults" over several.
+ * Both are offered only when every open row has a default that can be undone, or by which nothing happens.
  */
 export function DecisionPanel({
   state,
@@ -192,9 +193,10 @@ export function DecisionPanel({
       }
       // A folded list takes no blind choices: its letter keys wait until it is open again.
       if (event.shiftKey || !activeRow || folded) return;
-      if (letter === 'd' && activeRow.accept) {
+      const [first] = choicesFor(activeRow);
+      if (letter === 'd' && first !== 'override') {
         event.preventDefault();
-        choose(activeRow, activeRow.accept);
+        choose(activeRow, first);
       } else if (letter === 'o') {
         event.preventDefault();
         choose(activeRow, 'override');
@@ -326,7 +328,7 @@ export function DecisionPanel({
           </button>
         )}
         {allSafe && !hasChoices && !written && pending.length > 1 ? (
-          <div className="ml-auto max-w-full shrink-0">
+          <div data-approve-defaults className="ml-auto max-w-full shrink-0">
             <GlassActionButton
               size={phone ? 'lg' : touch ? 'md' : 'sm'}
               disabled={!atOnce && (disabled || sending || staleRows.length > 0)}
@@ -336,7 +338,7 @@ export function DecisionPanel({
               errorLabel={notSent}
               onAction={takeDefaults}
             >
-              Take all defaults
+              Approve all defaults
             </GlassActionButton>
           </div>
         ) : (
@@ -355,7 +357,7 @@ export function DecisionPanel({
               onClick={selectSafe}
             >
               <span className="inline-flex flex-wrap items-center justify-center gap-1">
-                <span>{`Use ${safeUnset.length} safe defaults`}</span>
+                <span>Approve all defaults</span>
                 {!touch && <KeyCaps aria-hidden keys="⇧D" className="hidden sm:inline-flex" />}
               </span>
             </Button>

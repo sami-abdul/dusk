@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { REPLY_MAX_CHARS, withReplyContext } from '@dusk/shared';
+import { askedWords, REPLY_MAX_CHARS, withReplyContext } from '@dusk/shared';
 import { FILES_ONLY_MESSAGE, matchesDelivery, replyNeedle } from './reply-matching';
 import {
   decisionContextCard,
@@ -835,7 +835,7 @@ export function useCardReply({
         selections.length > 0 ? Math.min(...selections.map((s) => s.index)) : -1;
       const ownOtherItems = (card.items ?? [])
         .filter((_, idx) => idx !== primaryIdx)
-        .map((it) => it.ask);
+        .map(askedWords);
       return [...siblingAskSummaries, ...ownOtherItems];
     },
     [card.items, siblingAskSummaries]
@@ -1293,7 +1293,7 @@ export function useCardReply({
                       : !sel.awaitOperator && sel.expectedDefaultAction !== undefined
                         ? sel.expectedDefaultAction
                         : row
-                          ? rowDefaultAction(row)
+                          ? rowDefaultAction(row, sel.choice)
                           : '';
                   return [String(sel.index), baseDefault] as const;
                 })

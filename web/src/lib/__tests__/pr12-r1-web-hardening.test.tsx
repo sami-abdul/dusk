@@ -1762,8 +1762,8 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       </FluidProvider>
     );
 
-    // 3a. Decision header wraps cleanly; "Use 2 safe defaults" allows wrapping at narrow widths and hides ⇧D below sm
-    expect(html).toContain('Use 2 safe defaults');
+    // 3a. Decision header wraps cleanly; "Approve all defaults" allows wrapping at narrow widths and hides ⇧D below sm
+    expect(html).toContain('Approve all defaults');
     expect(html).toMatch(
       /data-decision-panel[^>]*>[\s\S]*?<header[^>]*flex-wrap[^>]*items-center[^>]*gap-x-2[^>]*gap-y-1\.5/
     );
@@ -2880,7 +2880,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
     expect(onlyUnansweredSelected.previewText).toBe('2. Default: alerts');
     expect(onlyUnansweredSelected.outgoingText).toBe('2. Default: alerts');
 
-    // Take all defaults on reopened item 0 (stamped baseAnsweredAt: t1) + unanswered item 1 -> outgoingText includes [Re: Pick deployment region]
+    // Approve all defaults on reopened item 0 (stamped baseAnsweredAt: t1) + unanswered item 1 -> outgoingText includes [Re: Pick deployment region]
     const takeAllBoth = await runWithDraft(
       { rows: { '0': { choice: null, text: '', baseAnsweredAt: t1, baseAsk: 'Pick deployment region' } }, reopened: [0] },
       [
@@ -5991,7 +5991,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     expect(src).toContain('expectedDraftChannel: string | null = draftMetaChannel');
   });
 
-  it('15. implicit-approve.mjs: hides Approve/Take default for unshown earlier-message defaults while keeping concrete proposals approvable', () => {
+  it('15. implicit-approve.mjs: hides Approve for unshown earlier-message defaults, and offers the default that the text gives', () => {
     const blockedAsks = [
       { ask: 'Confirm the four defaults from the earlier message.', def: 'Use the defaults above.' },
       { ask: 'Approve the defaults we discussed yesterday.', def: '' },
@@ -6018,7 +6018,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
       const [row] = buildRowModels(card);
       expect(row.hasDefault, ask).toBe(false);
       expect(row.requiresAnswer, ask).toBe(true);
-      expect(choicesFor(row), ask).toEqual(['override', 'hold']);
+      expect(choicesFor(row), ask).toEqual(def ? ['default', 'override', 'hold'] : ['override', 'hold']);
     }
 
     const explicitCard = makeCard({

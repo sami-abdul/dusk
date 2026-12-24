@@ -1,5 +1,5 @@
 import type { ProviderCatalogEntry } from './services/provider-catalog.js';
-import type { AuditEntry, CardStatus, InboxCard } from './types.js';
+import type { AuditEntry, CardStatus, InboxCard, PreferenceRule } from './types.js';
 
 type Named = Pick<InboxCard, 'title' | 'threadTitle'> | null;
 
@@ -8,11 +8,15 @@ const PRESSED: Record<CardStatus, string> = { done: 'Done', hidden: 'Hidden', sn
 /** What Recent activity says of a press that moved cards. The press comes first, because a long title gets cut. */
 export const pressed = (status: CardStatus, what: string) => `${PRESSED[status]}: ${what}`;
 
+/** What it says of a rule that hides cards, by the thread, the sender or the words that it goes by. */
+export const alwaysHides = ({ matchField, matchValue, matchName }: PreferenceRule) =>
+  `Always hide: ${matchField === 'keyword' ? `“${matchValue}”` : matchField === 'thread_id' ? matchName ?? 'a thread' : matchValue}`;
+
 /** What it says of words sent to a thread from a card, by the way they were sent. A card can be gone by then. */
 export const sentFrom = {
   reply: (card: Named) => `Replied to ${card?.threadTitle ?? card?.title ?? 'a thread'}`,
   decide: (card: Named) => (card ? `Answered: ${card.title}` : 'Answered a question'),
-  default: (card: Named) => (card ? `Took the default: ${card.title}` : 'Took a default'),
+  default: (card: Named) => (card ? `Approved the default: ${card.title}` : 'Approved a default'),
 };
 
 export const cardCount = (n: number) => `${n} card${n === 1 ? '' : 's'}`;

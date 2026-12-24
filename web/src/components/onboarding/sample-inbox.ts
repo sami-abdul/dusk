@@ -69,7 +69,6 @@ export const SAMPLE_ASKS = [
 export const SAMPLE_THREAD_COUNT = 12;
 
 export const SAMPLE_TRANSCRIPT = 'Yes, send it, and tell the testers what is new.';
-export const SAMPLE_RULE = 'Only tell me when a check fails.';
 
 export interface SampleInboxState {
   view: SampleView;
@@ -78,7 +77,8 @@ export interface SampleInboxState {
   voicePhase: VoicePhase;
   /** How the current take started: a held key or pointer stops on release, a tap stops itself. */
   voiceSource: 'hold' | 'tap' | null;
-  rule: string;
+  /** Later cards like the noisy one stay hidden too, which is offered once it is hidden itself. */
+  always: boolean;
   /** Bumped on each approval so the celebration replays. */
   celebrate: number;
 }
@@ -91,8 +91,8 @@ export type SampleInboxAction =
   | { type: 'voice-start'; source: 'hold' | 'tap' }
   | { type: 'voice-stop' }
   | { type: 'voice-transcribed' }
-  | { type: 'rule'; text: string }
-  | { type: 'teach' }
+  | { type: 'hide' }
+  | { type: 'always' }
   | { type: 'reset' };
 
 export const initialSampleInbox: SampleInboxState = {
@@ -101,7 +101,7 @@ export const initialSampleInbox: SampleInboxState = {
   done: { approve: false, voice: false, teach: false },
   voicePhase: 'idle',
   voiceSource: null,
-  rule: SAMPLE_RULE,
+  always: false,
   celebrate: 0,
 };
 
@@ -134,11 +134,10 @@ export function sampleInboxReducer(state: SampleInboxState, action: SampleInboxA
       return state.voicePhase === 'transcribing'
         ? { ...state, voicePhase: 'queued', done: { ...state.done, voice: true } }
         : state;
-    case 'rule':
-      return { ...state, rule: action.text.slice(0, 160) };
-    case 'teach':
-      if (!state.rule.trim()) return state;
-      return { ...state, done: { ...state.done, teach: true } };
+    case 'hide':
+      return state.done.teach ? state : { ...state, done: { ...state.done, teach: true } };
+    case 'always':
+      return state.done.teach && !state.always ? { ...state, always: true } : state;
     case 'reset':
       return initialSampleInbox;
     default:
@@ -161,7 +160,7 @@ export interface DemoKey {
 /**
  * Maps a key to demo actions. Returns null when the demo leaves the key alone, so the shell can
  * use it (Escape on the queue, for one). Hold Space to talk; Enter acts on the current card; X
- * opens the noise card; arrows move through the queue; Escape steps back to the queue.
+ * opens the noise card and hides it there; arrows move through the queue; Escape steps back to the queue.
  */
 export function demoKeyActions(state: SampleInboxState, key: DemoKey): SampleInboxAction[] | null {
   if (key.modifier) return null;
@@ -173,16 +172,18 @@ export function demoKeyActions(state: SampleInboxState, key: DemoKey): SampleInb
   }
   if (key.type === 'up') return null;
   if (key.key === 'Escape') return state.view === 'list' ? null : [{ type: 'back' }];
-  if (key.typing) {
-    if (key.key === 'Enter' && state.view === 'teach') return [{ type: 'teach' }];
-    return null;
+  if (key.typing) return null;
+  if (key.key === 'x' || key.key === 'X') {
+    // Held down it acts once, so the card that it opens is not hidden before anybody saw it.
+    if (key.repeat) return [];
+    return [state.view === 'teach' ? { type: 'hide' } : { type: 'open', view: 'teach' }];
   }
-  if (key.key === 'x' || key.key === 'X') return [{ type: 'open', view: 'teach' }];
+  if (key.key === 'Enter' && key.repeat) return [];
   if (key.key === 'Enter' && !key.onControl) {
     if (state.view === 'list') return [{ type: 'open', view: SAMPLE_CARDS[state.selected]?.id ?? nextTask(state) }];
     if (state.view === 'approve') return state.done.approve ? [{ type: 'open', view: 'voice' }] : [{ type: 'approve' }];
     if (state.view === 'voice') return state.voicePhase === 'queued' ? [{ type: 'open', view: 'teach' }] : [{ type: 'voice-start', source: 'tap' }];
-    if (state.view === 'teach') return state.done.teach ? null : [{ type: 'teach' }];
+    if (state.view === 'teach') return state.always ? null : [{ type: state.done.teach ? 'always' : 'hide' }];
   }
   if (state.view === 'list' && (key.key === 'ArrowDown' || key.key === 'j')) return [{ type: 'select', index: state.selected + 1 }];
   if (state.view === 'list' && (key.key === 'ArrowUp' || key.key === 'k')) return [{ type: 'select', index: state.selected - 1 }];
@@ -205,6 +206,6 @@ export const SAMPLE_COPY: Record<SampleView, { title: string; copy: string }> = 
   },
   teach: {
     title: `Teach ${BRAND.name} what to skip`,
-    copy: `Hide a noisy update once and say why. ${BRAND.name} keeps similar ones quiet.`,
+    copy: `Hide a noisy update with one press. ${BRAND.name} then offers to hide later ones from its thread too.`,
   },
 };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { proposedDefaultAction, readDefaultNote, stepAsksForWords } from '../index.js';
+import { agreesToWait, ownDefault, proposedDefaultAction, readDefaultNote, stepAsksForWords } from '../index.js';
 
 describe('what a default says when it proposes no action', () => {
   it.each([
@@ -37,6 +37,8 @@ describe('what a default says when it proposes no action', () => {
   it.each([
     'Wait until 18:00, then use the small plan',
     'wait until Friday',
+    'wait an hour',
+    'wait until merged',
     'Wait. Then I use the small plan.',
     'wait for the next window',
     'use the recommended option above',
@@ -83,5 +85,57 @@ describe('a step that only the person can do', () => {
     'Enter the one-time code here', 'Paste the code from the login page in this thread', 'Open the link, sign in, then paste the code below.',
   ])('ends with words for the agent: "%s"', (ask) => {
     expect(stepAsksForWords(ask)).toBe(true);
+  });
+});
+
+describe('a default that names no step, which a person can agree with', () => {
+  const read = (line: string) => ownDefault({ hasDefault: false, defaultAction: '', defaultNote: line });
+
+  it.each([
+    'wait', 'None.', 'hold it', 'do nothing', 'no change', 'Make no changes.', 'take no action, the old rule stays', 'leave it open',
+    'wait, because a sent message cannot be taken back', 'none, I wait for you', 'none, I will wait for your answer', 'none, main is red',
+    'none. I will not send anything without you.', 'none, I hold the merge until you answer', 'wait, because only you can sign in',
+    'None (nothing is published until you say so).', 'none, merge is blocked by a red test', 'wait, I send nothing without your word',
+    'wait, because the prices and the deletion are final', 'wait because the bank needs two people',
+    'No action needed.', 'I will take no action.', 'No further action required, main is red', "I'll hold", 'wait for your yes or no',
+    'none, I asked Dana and she said no', 'wait, because once I send it, it cannot be taken back', 'none, I keep the old price until you decide',
+    'wait, because the job sends the mail to 40 people', "none, I'm waiting for the bank", 'wait, when I merge it, it deploys at once',
+    'wait until approved', 'wait, please sign in yourself', 'leave the question open', 'do not make any changes', 'wait for the login',
+    'no change to the price', 'wait for your decision on the price', 'none, to be safe', 'none, as agreed', 'none, up to you',
+    'none, approval needed', 'none for now', 'none, blocked by a red test', 'none, already merged', "none, Dana's answer is missing",
+    'none, PR #12 is open', 'none, tests fail on main', 'none, since Monday main is red', 'none, leave it as it is', 'none (see above)',
+  ])('rests with "%s"', (line) => expect(read(line)).toEqual({ text: line, rests: true }));
+
+  it.each([
+    'wait until 18:00, then I use the small plan', 'wait until Friday', 'no change until Monday', 'use the defaults above',
+    'wait because the build is running, then I send the email to Dana', 'none. Delete the old branch on Friday',
+    'wait for your reply and delete the old backups', 'none, I merge it tonight', 'none, the agent deletes the old branch',
+    'none, the old branch goes on Friday', 'wait for you to sign in, then read the numbers', 'none, we deploy it with the next release',
+    'wait, because main is red. Otherwise I merge it.', 'none - send the reply to Dana on Monday', 'none, I wait until 18:00 and use the small plan',
+    'wait because main is red, and I run the migration at 18:00', 'wait for your reply and give Dana access', 'wait for your reply and hand it to Dana',
+    'none, the job deletes the backups in an hour', "none, we're merging it", 'none, I keep sending the reminders', 'none, I stop the old server',
+    'wait an hour', 'wait until morning', 'wait until merged', 'no action until Monday', 'wait for the build',
+    // Without "I", and with a verb that no list has.
+    'none, will send the reply to Dana once main is green', 'none, going with the small plan', 'none; will monitor', 'none. Decline the invitation',
+    'wait, discard the old branch', 'wait because main is red, and decline the invitation', 'none, decline the text Dana has sent',
+    'none, let Dana do it', 'none, leave a note for Dana', 'none, or the small plan', 'none, proceed with the small plan',
+    'none, nothing is published until main is green', 'none, the reply goes out once main is green', 'none, the reply will be sent',
+    // A line that was cut can go on with a step.
+    'wait, because the old prices stay in search results for…',
+  ])('does more than rest with "%s"', (line) => expect(read(line)).toEqual({ text: line, rests: false }));
+
+  it.each([
+    'n/a', 'N/A.', 'tbd', 'no default', 'undecided', 'to be decided', '', '  ',
+    'no default, because a sent message cannot be taken back', 'No default: I use the small plan at 18:00',
+  ])('is not there with "%s"', (line) => expect(read(line)).toBeNull());
+
+  it('is not one when the default is a step', () => {
+    expect(ownDefault({ hasDefault: true, defaultAction: 'use the small plan', defaultNote: null })).toBeNull();
+    expect(ownDefault({ hasDefault: true, defaultAction: 'wait', defaultNote: null })).toEqual({ text: 'wait', rests: true });
+  });
+
+  it('reads as one sentence for the agent', () => {
+    expect(agreesToWait('wait.', 2)).toBe('Item 2: your default is fine: wait. Leave it so and ask again only when something changes.');
+    expect(agreesToWait('none, main is red', null)).toBe('Your default is fine: none, main is red. Leave it so and ask again only when something changes.');
   });
 });

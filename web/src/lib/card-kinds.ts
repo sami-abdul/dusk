@@ -3,12 +3,11 @@ import type { InboxCard } from '@/lib/types';
 import type { Tone } from '@/components/ToneBadge';
 import { getRemainingDecisionItems, type UrgencyLevel } from '@/lib/urgency';
 
-const KIND_WORDS: Record<InboxCard['kind'], string> = {
+export const KIND_WORDS: Record<InboxCard['kind'], string> = {
   decision: 'Question',
   outbound_draft: 'Draft to send',
   auth_grant: 'Sign-in or access',
-  // The kind also covers merges and deploys that name no pull request.
-  pr_review: 'Question',
+  pr_review: 'Pull request',
   connector_alert: 'Alert',
   tracker_triage: 'Due items',
   failed_run: 'Failed run',
@@ -40,7 +39,8 @@ export function cardFace(
   return {
     kind: isHostAlert(card) ? KIND_WORDS.connector_alert
       : request?.type === 'approval_request' ? 'Approval'
-        : card.kind === 'pr_review' && PULL_REQUEST.test(asked) ? 'Pull request'
+        // Its kind also covers merges and deploys that name no pull request.
+        : card.kind === 'pr_review' && !PULL_REQUEST.test(asked) ? KIND_WORDS.decision
           : service ?? KIND_WORDS[card.kind],
     agent: card.threadId !== null,
     place: service && `${ON_IT.has(service) ? 'on' : 'in'} ${service}`,

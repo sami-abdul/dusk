@@ -15,6 +15,7 @@ const one = vi.mocked(api.readFoundWorkstream);
 
 const shop = row('shop', 'north');
 const work = (...ids: string[]) => answer([group('north')], ids.map((id) => row(id, 'north')));
+const works = (ids: string[]) => ids.map((id) => ({ kind: 'work' as const, id }));
 const settle = () => act(async () => void (await new Promise((done) => setTimeout(done, 0))));
 let page: EventTarget & { hidden: boolean };
 
@@ -117,13 +118,13 @@ it('reads four at a time for a search, and says which one is gone', async () => 
   }));
   const ids = ['a', 'b', 'gone', 'c', 'd', 'e'];
   const view = await use(() => useWorkDetails(1, commit));
-  await act(async () => { view.now().askAll(ids); view.now().askAll(ids); });
-  expect([one.mock.calls.length, view.now().missing(ids)]).toEqual([4, 6]);
+  await act(async () => { view.now().askAll(works(ids)); view.now().askAll(works(ids)); });
+  expect([one.mock.calls.length, view.now().missing(works(ids))]).toEqual([4, 6]);
   while (waiting.length > 0) await act(async () => waiting.shift()!());
   await settle();
   while (waiting.length > 0) await act(async () => waiting.shift()!());
   await settle();
-  expect([one.mock.calls.length, view.now().missing(ids)]).toEqual([6, 0]);
+  expect([one.mock.calls.length, view.now().missing(works(ids))]).toEqual([6, 0]);
   expect(view.now().failed({ kind: 'work', id: 'gone' })).toBe(true);
 });
 
@@ -132,15 +133,15 @@ it('reads again what failed while the server was away, also for a search', async
   try {
     one.mockRejectedValue(new TypeError('Failed to fetch'));
     const view = await use(() => useWorkDetails(1, commit));
-    await act(async () => view.now().askAll(['a', 'b']));
+    await act(async () => view.now().askAll(works(['a', 'b'])));
     await settle();
-    expect([view.now().failed({ kind: 'work', id: 'a' }), view.now().missing(['a', 'b'])]).toEqual([true, 0]);
+    expect([view.now().failed({ kind: 'work', id: 'a' }), view.now().missing(works(['a', 'b']))]).toEqual([true, 0]);
 
     one.mockImplementation(async (id) => detailOf({ ...shop, id }));
     page.hidden = true;
     await act(async () => { dusk.broken(); dusk.alive(); });
     await settle();
-    expect([view.now().work('a')?.id, view.now().work('b')?.id, view.now().missing(['a', 'b'])]).toEqual(['a', 'b', 0]);
+    expect([view.now().work('a')?.id, view.now().work('b')?.id, view.now().missing(works(['a', 'b']))]).toEqual(['a', 'b', 0]);
 
     // One that fails for good after that says so, and is not read without an end
     one.mockClear();
@@ -174,10 +175,10 @@ it('says that it reads again also while others are read first, and for a search'
   await act(async () => view.now().ask({ kind: 'work', id: 'shop' }));
   await settle();
   one.mockReturnValue(new Promise(() => {}));
-  await act(async () => view.now().askAll(['a', 'b', 'c', 'd']));
-  expect([view.now().failed({ kind: 'work', id: 'shop' }), view.now().missing(['shop'])]).toEqual([true, 0]);
-  await act(async () => view.now().askAll(['shop']));
-  expect([view.now().failed({ kind: 'work', id: 'shop' }), view.now().missing(['shop'])]).toEqual([false, 1]);
+  await act(async () => view.now().askAll(works(['a', 'b', 'c', 'd'])));
+  expect([view.now().failed({ kind: 'work', id: 'shop' }), view.now().missing(works(['shop']))]).toEqual([true, 0]);
+  await act(async () => view.now().askAll(works(['shop'])));
+  expect([view.now().failed({ kind: 'work', id: 'shop' }), view.now().missing(works(['shop']))]).toEqual([false, 1]);
   expect(one).toHaveBeenCalledTimes(5);
 });
 
@@ -185,8 +186,8 @@ it('keeps all that a search over many workstreams reads', async () => {
   one.mockImplementation(async (id) => detailOf({ ...shop, id }));
   const ids = Array.from({ length: 230 }, (_, at) => `w${at}`);
   const view = await use(() => useWorkDetails(1, commit));
-  await act(async () => view.now().askAll(ids));
+  await act(async () => view.now().askAll(works(ids)));
   await vi.waitFor(() => expect(one).toHaveBeenCalledTimes(230));
   await settle();
-  expect(view.now().missing(ids)).toBe(0);
+  expect(view.now().missing(works(ids))).toBe(0);
 });

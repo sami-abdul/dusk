@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { placeKeeper } from '../place-keeper';
+import { fieldKeeper, placeKeeper } from '../place-keeper';
 
 /** A conversation of 3000px on a phone, read somewhere in the middle. */
 function phone() {
@@ -54,6 +54,14 @@ describe('the place in a conversation on a phone', () => {
     expect(view.scrollTop).toBe(1000);
   });
 
+  it('leaves a field where it is when only the dock grows, as long as that does not cover it', () => {
+    const { resize, element } = phone();
+    const field = element('textarea');
+    focus(field);
+    resize({ view: 598 });
+    expect(field.scrollIntoView.mock.calls).toEqual([[{ block: 'nearest' }]]);
+  });
+
   it('stays at the end when the dock grows there', () => {
     const { view, keeper, resize } = phone();
     view.scrollTop = 2324;
@@ -87,5 +95,68 @@ describe('the place in a conversation on a phone', () => {
     view.scrollTop = 400;
     keeper.resized(false);
     expect(view.scrollTop).toBe(400);
+  });
+});
+
+describe('the field that a person types in', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** A field 1500px down a conversation, 300px below the top of what is seen of it. */
+  function typing() {
+    const page = { field: 1500 };
+    const field = {
+      clientHeight: 80, matches: () => true, getBoundingClientRect: () => ({ top: 50 + page.field - view.scrollTop }),
+    };
+    const view = { scrollTop: 1200, clientHeight: 400, contains: (node: unknown) => node === field, getBoundingClientRect: () => ({ top: 50 }) };
+    const keeper = fieldKeeper(view as unknown as HTMLElement);
+    focus(field);
+    keeper.used();
+    return { page, field, view, keeper };
+  }
+
+  it('stays where it is when something above it grows or goes', () => {
+    const { page, view, keeper } = typing();
+    page.field += 700;
+    expect(keeper.joined()).toBe(true);
+    expect(view.scrollTop).toBe(1900);
+    page.field -= 40;
+    keeper.resized();
+    expect(view.scrollTop).toBe(1860);
+  });
+
+  it('is let go once it is out of sight, or out of use', () => {
+    const { page, view, keeper } = typing();
+    view.scrollTop = 200;
+    keeper.note();
+    page.field += 700;
+    expect(keeper.joined()).toBe(false);
+
+    const other = typing();
+    focus(null);
+    other.page.field += 700;
+    expect(other.keeper.joined()).toBe(false);
+    expect([view.scrollTop, other.view.scrollTop]).toEqual([200, 1200]);
+  });
+
+  it('gives way to what a press beside it opens, and to nothing else', () => {
+    const { page, field, view, keeper } = typing();
+    const grow = (by: number) => { page.field += by; keeper.resized(); keeper.note(); return view.scrollTop; };
+    const press = (what: 'button' | null) => keeper.pressed({ closest: () => what } as unknown as EventTarget);
+    keeper.pressed(field as unknown as EventTarget);
+    expect(grow(100)).toBe(1300);
+    // A finger that only moves the conversation opens nothing.
+    press(null);
+    expect(grow(100)).toBe(1400);
+    // First its place is made, and then the words come.
+    press('button');
+    expect(grow(20)).toBe(1400);
+    expect(grow(60)).toBe(1400);
+    keeper.used();
+    expect(grow(10)).toBe(1410);
+    // Earlier messages join in their place, and a picture in them comes later.
+    press('button');
+    page.field += 700;
+    expect(keeper.joined()).toBe(true);
+    expect(grow(200)).toBe(2310);
   });
 });

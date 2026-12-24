@@ -86,7 +86,7 @@ export interface DecisionRowProps {
   disabled: boolean;
   sending?: boolean;
   /**
-   * Sends the default, for the only question that is still open. "Take default" then does it at one press, until
+   * Sends the default, for the only question that is still open. "Approve default" then does it at one press, until
    * something is chosen or typed for the question. Elsewhere it makes a choice, as every other button does.
    */
   onTake?: () => Promise<void>;
@@ -105,7 +105,7 @@ export interface DecisionRowProps {
   registerInput: (el: HTMLTextAreaElement | null) => void;
 }
 
-/** The place of a "Take default" that sends. Both of its forms fit in it, so nothing beside it moves when they change. */
+/** The place of an "Approve default" that sends. Both of its forms fit in it, so nothing beside it moves when they change. */
 const TAKE_PLACE = { sm: 'h-8 min-w-38', md: 'h-10 min-w-44', lg: 'h-12 min-w-50' };
 
 /**
@@ -336,6 +336,11 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                 Review latest
               </Button>
             </div>
+          )}
+          {row.sensitive && choices.includes('approve') && (
+            <p className="mt-1.5 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
+              “{choiceLabel('approve', row)}” only says that the plan is fine. The question stays open until you did your step.
+            </p>
           )}
         </div>
       </div>
