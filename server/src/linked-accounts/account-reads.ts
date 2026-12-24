@@ -13,10 +13,11 @@ import { classifyWorkspace } from '../config.js';
 import { CLOSED_WHY, SignInsClosedError } from '../connectors/closed.js';
 import { MAX_WAIT_MS } from '../connectors/sign-in/http.js';
 import { CUT_SHORT_WORDS } from '../connectors/sign-in/words.js';
+import { isHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
 import { alertCard, immediateHealthCards, resolveRecoveredHealth } from '../services/alert-cards.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
-import type { RuntimeConfig, TrackerItem } from '../types.js';
+import type { InboxCard, RuntimeConfig, TrackerItem } from '../types.js';
 import { connectorName, linkedCheckId, linkedHealthCheck, unreadHealthCheck, type NewCard } from './cards.js';
 import { refusedSummary, type LinkedFeedResult, type ReadOutcome } from './feed.js';
 import type { LinkedAccountsProvider } from './index.js';
@@ -145,6 +146,7 @@ export interface AccountReadsDeps {
   provider: () => LinkedAccountsProvider | undefined;
   /** Whether Health problems become cards. */
   healthAlertsOn: () => boolean;
+  hiddenGroups: () => ReadonlySet<string>;
   /** Called once an account's answer is stored. */
   onFiled: (filed: FiledAccount) => void;
 }
@@ -250,20 +252,27 @@ export class AccountReads {
    * read keeps the items stored from its last read, and the cards holding them wait for its answer.
    * Until a tracker has answered or failed today, its items join no card of today, as what it stored may
    * be a night old. `changed` is an item the person just changed, so nothing waits to hear about it.
+   * An item of a hidden group joins no card that the person closed, or that would come back for something
+   * nobody sees. It joins once its group is shown.
    */
   alignTriageCards(nowIso: string, today: string, changed?: string): void {
     const { store, config } = this.deps;
     store.redateTrackerItems(today);
     const fingerprint = (workspace: string) => fingerprintAsk(`tracker:${workspace}`, 'tracker_triage', today);
     const heard = (source: Tracker) => this.heardOn.get(source) === today;
-    const onTodaysCard = ({ id, workspace }: TrackerItem) => {
-      const ids = store.getCardByFingerprint(fingerprint(workspace))?.metadata.trackerItemIds;
-      return Array.isArray(ids) && ids.includes(id);
+    const hidden = this.deps.hiddenGroups();
+    const todaysCard = ({ workspace }: TrackerItem) => store.getCardByFingerprint(fingerprint(workspace));
+    const onTodaysCard = (item: TrackerItem) => {
+      const ids = todaysCard(item)?.metadata.trackerItemIds;
+      return Array.isArray(ids) && ids.includes(item.id);
     };
+    const isClosed = (card: InboxCard | null) => card?.status === 'done' && card.resolutionNote !== 'all_due_items_cleared';
+    const waits = (item: TrackerItem) =>
+      (!heard(item.source) && item.id !== changed) || (isHidden(item, hidden) && isClosed(todaysCard(item)));
     const byWorkspace = new Map<string, TrackerItem[]>();
     for (const item of store.listTrackerItems()) {
       if (item.ownerBucket !== 'me' || !(item.isOverdue || item.isDueToday)) continue;
-      if (!heard(item.source) && item.id !== changed && !onTodaysCard(item)) continue;
+      if (waits(item) && !onTodaysCard(item)) continue;
       byWorkspace.set(item.workspace, [...(byWorkspace.get(item.workspace) ?? []), item]);
     }
     const cards = [...byWorkspace].map(([workspace, list]) => {

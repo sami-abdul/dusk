@@ -70,7 +70,7 @@ describe('what a change does to the list before the server has answered', () => 
 
   it('pins, hides and describes', () => {
     expect(after(pinWork(shop, 'Northwind')).workstreams[0].pinned).toBe(false);
-    expect(after(hideGroup(lumen, true, false)).groups.map(({ hidden }) => hidden)).toEqual([false, true]);
+    expect(after(hideGroup(lumen, true)).groups.map(({ hidden }) => hidden)).toEqual([false, true]);
     expect(after(describeWork('group', 'north', 'The roasters', null)).groups[0].context).toBe('The roasters');
     expect(after(describeWork('work', 'shop', null, 'Old')).workstreams[0].context).toBeNull();
   });
@@ -153,10 +153,9 @@ describe('what goes out, and what the page says', () => {
 
   const said = (change: WorkChange) => [change.said?.title, change.said?.description];
 
-  it('says what else goes with a group that is a workspace of the settings', () => {
-    expect(said(hideGroup(lumen, true, false))).toEqual(['Lumen is hidden', 'The work in it goes on.']);
-    expect(said(hideGroup(lumen, true, true))).toEqual(['Lumen is hidden', 'So are its cards and conversations. The work in it goes on.']);
-    expect(said(hideGroup(lumen, false, true))).toEqual(['Lumen shows again', undefined]);
+  it('says what else goes with a hidden group', () => {
+    expect(said(hideGroup(lumen, true))).toEqual(['Lumen is hidden', 'So are its cards and conversations. The work in it goes on.']);
+    expect(said(hideGroup(lumen, false))).toEqual(['Lumen shows again', undefined]);
   });
 
   it('says that nothing of a dismissed one is lost, and where a duplicate went', () => {

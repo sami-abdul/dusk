@@ -301,18 +301,19 @@ async function main() {
       check(!(await text('[data-comms-list]')).includes('Contact E'), 'someone whose conversation is archived stays out of All');
       equal(await navBadge('comms'), 3, 'the badge is unchanged on the All tab');
 
-      // Workspace filter: the badge and the default tab move together.
+      // The filter by group: the badge and the default tab move together.
       await showPeople('waiting_on_you');
-      await cdp.click('[data-workspace="ws-alpha"]', 'Alpha workspace');
+      equal(await js(`document.querySelector('[data-sidebar] [role="radiogroup"]').getAttribute('aria-label')`), 'Groups', 'the menu calls them groups');
+      await cdp.click('[data-workspace="ws-alpha"]', 'the group Alpha');
       await waitBadge('comms', 2);
       await cdp.waitFor(`document.querySelectorAll('[data-comms-row]').length === 2`, 'two Alpha rows');
       equal(await navBadge('inbox'), 4, 'Alpha has four open cards');
-      await cdp.click('[data-workspace="ws-beta"]', 'Beta workspace');
+      await cdp.click('[data-workspace="ws-beta"]', 'the group Beta');
       await waitBadge('comms', 1);
       await cdp.waitFor(`document.querySelectorAll('[data-comms-row]').length === 1`, 'one Beta row');
       check((await text('[data-comms-row]')).includes('Client Tech'), 'the teammate thread sits in Beta');
       equal(await navBadge('inbox'), 1, 'Beta has one open card');
-      await cdp.click('[data-workspace="all"]', 'All workspaces');
+      await cdp.click('[data-workspace="all"]', 'all groups');
       await waitBadge('comms', 3);
     });
 
@@ -939,7 +940,7 @@ async function main() {
       await waitText('No workstreams yet', 'the page before anything was looked for');
       await cdp.clickText('Look now', '[data-work-page]');
       await waitRequest('/api/workstreams/find');
-      await untilWork('Payments,Accessibility', 'the work of both workspaces is found');
+      await untilWork('Payments,Accessibility', 'the work of both groups is found');
       check(await js(ONE_LINE_WORK_NAMES), 'each name sits on one line');
       equal(
         await js(`Array.from(document.querySelectorAll('[data-work-title] [data-tab]')).map((tab) => tab.dataset.tab + ' ' + tab.dataset.count)`),
@@ -983,7 +984,7 @@ async function main() {
       await cdp.click('[data-work-check]', 'Check now');
       await waitRequest('/api/workstreams/tracker/refresh');
       await cdp.click('[data-workspace="ws-beta"]');
-      await untilWork('Accessibility', 'the workspace filter picks a group');
+      await untilWork('Accessibility', 'the filter by group leaves out the others');
       await cdp.click('[data-workspace="all"]');
 
       // The search of the app finds one from any screen
@@ -1023,7 +1024,7 @@ async function main() {
       await untilWork('Payments,Accessibility', 'both stand after a reload');
       await until(`document.querySelector('[data-work-panel] [data-work-context]')?.innerText.includes('everything about invoices')`, 'and so does what was written');
 
-      equal(await js(PAYMENTS_GROUP), 'ws-alpha', 'a workstream starts in the workspace of its tracker');
+      equal(await js(PAYMENTS_GROUP), 'ws-alpha', 'a workstream starts in the group of its tracker');
       await cdp.drag(`${PAYMENTS} .work-status`, '[data-work-group-line="ws-beta"]');
       await until(`${PAYMENTS_GROUP} === 'ws-beta'`, 'a drag takes it to another group');
       await cdp.press('z', { ctrl: true });
@@ -1233,15 +1234,14 @@ async function main() {
       check(sent[0].text.includes('Save it to the shared folder at 17:00 PKT'), 'the message carries the accepted default');
     });
 
-    // ── 15. A hidden workspace leaves the app while its work keeps arriving, and takes its workstreams along ──
-    await section('workspaces: hide, keep collecting, move a workstream, show again', async () => {
+    // ── 15. A hidden group leaves the app while its work keeps arriving, and takes its workstreams along ──
+    await section('groups: hide, keep collecting, move a workstream, show again', async () => {
       const openCards = synthetic.store.listCards('open');
       const alpha = openCards.filter((c) => c.workspace === 'ws-alpha').length;
       const beta = openCards.filter((c) => c.workspace === 'ws-beta').length;
       check(beta > 0, 'Beta has an open card to hide');
       const waiting = await navBadge('comms');
       const toggle = (id) => cdp.click(`[data-context-toggle="${id}"]`, `${id} switch`);
-      const allLabel = `document.querySelector('[data-workspace="all"]')?.innerText.trim()`;
       const movePayments = async (group, id) => {
         await cdp.pointerClick(`${PAYMENTS} .work-name`, 'Payments');
         await cdp.press('g');
@@ -1255,21 +1255,16 @@ async function main() {
       await goTo('workstreams');
       await movePayments('Beta', 'ws-beta');
       await goTo('settings');
-      await until(`document.querySelectorAll('[data-context]').length === 2`, 'Settings lists both workspaces');
+      await until(`document.querySelectorAll('[data-context]').length === 2`, 'Settings lists both groups');
       check(
-        (await text('[data-context-visibility]')).replace(/\s+/g, ' ').startsWith('Workspaces Choose which ones you see. A hidden one sends no alerts, and is up to date when you show it again.'),
-        'the section is called Workspaces and says what hiding does'
+        (await text('[data-context-visibility]')).replace(/\s+/g, ' ').startsWith('Groups Choose which ones you see. A hidden one sends no alerts, and is up to date when you show it again.'),
+        'the section is called Groups and says what hiding does'
       );
-      equal(await js(allLabel), 'All', 'nothing is hidden yet');
-      await cdp.click('[data-workspace="ws-beta"]', 'Beta workspace');
+      equal(await js(`document.querySelector('[data-workspace="all"]').innerText.trim()`), 'All', 'nothing is hidden yet');
+      await cdp.click('[data-workspace="ws-beta"]', 'the group Beta');
       await toggle('ws-beta');
-      await until(`document.querySelector('[data-context="ws-beta"]').innerText.includes('Hidden')`, 'the hidden workspace says so');
-      await until(`!document.querySelector('[data-workspace="ws-beta"]')`, 'Beta leaves the sidebar');
-      equal(
-        await js(`[${allLabel}, document.querySelector('[data-workspace="all"]').getAttribute('aria-checked')]`),
-        ['All visible', 'true'],
-        'the filter falls back from the hidden workspace to All visible'
-      );
+      await until(`document.querySelector('[data-context="ws-beta"]').innerText.includes('Hidden')`, 'the hidden group says so');
+      await until(`!document.querySelector('[data-workspace]')`, 'with one group left there is nothing to choose, and the filter leaves the sidebar');
       await waitBadge('inbox', alpha);
       await waitBadge('comms', waiting - 1);
       await goTo('workstreams');
@@ -1277,7 +1272,7 @@ async function main() {
       await untilWork('', 'its own workstream leaves with it, and so does the one that was moved there');
       check(await bodyHas('All of your work is hidden'), 'and the page says why nothing is listed');
 
-      // What a collector stores when the hidden workspace gets a new ask
+      // What a collector stores when the hidden group gets a new ask
       synthetic.store.upsertCard({
         ...openCards[0], id: undefined, fingerprint: 'e2e_while_hidden', kind: 'decision', workspace: 'ws-beta',
         title: 'Region', summary: 'Asked while Beta was hidden', body: 'Asked while Beta was hidden',
@@ -1288,7 +1283,8 @@ async function main() {
       await toggle('ws-beta');
       await waitBadge('inbox', alpha + beta + 1);
       await waitBadge('comms', waiting);
-      await until(`Boolean(document.querySelector('[data-workspace="ws-beta"]'))`, 'Beta is back in the sidebar');
+      await until(`document.querySelectorAll('[data-workspace]').length === 3`, 'the filter is back in the sidebar, with Beta');
+      equal(await js(`document.querySelector('[data-workspace="all"]').getAttribute('aria-checked')`), 'true', 'it fell back to All while Beta was hidden');
       await goTo('inbox');
       await waitText('Asked while Beta was hidden', 'the ask that came in while it was hidden');
       await browser.navigate(synthetic.baseUrl);
@@ -1301,22 +1297,21 @@ async function main() {
       await toggle('ws-alpha');
       await toggle('ws-beta');
       await waitBadge('inbox', 0);
-      equal(await js(allLabel), 'None visible', 'the sidebar does not call hidden workspaces visible');
       await goTo('workstreams');
       await until(`Boolean(document.querySelector('[data-work-empty="hidden"]')) && document.querySelector('[data-work-away="hidden"]')?.dataset.count === '2'`, 'Workstreams says so too, and lists both at its foot');
       for (const view of ['inbox', 'comms']) {
         await goTo(view);
-        await until(`Boolean(document.querySelector('[data-all-contexts-hidden]'))`, `${view} says every workspace is hidden`);
+        await until(`Boolean(document.querySelector('[data-all-contexts-hidden]'))`, `${view} says that all groups are hidden`);
       }
       await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
       await sleep(300);
-      await noOverflow('phone with every workspace hidden');
+      await noOverflow('phone with every group hidden');
       await cdp.click('[data-all-contexts-hidden] button', 'Choose what to show');
-      await until(`document.querySelectorAll('[data-context-hidden]').length === 2`, 'one tap opens the workspace list');
-      await noOverflow('phone workspace list');
-      equal((await text('[data-show-all-contexts]')).split('\n')[0], 'Show all workspaces', 'the button names what it shows');
-      await cdp.click('[data-show-all-contexts]', 'Show all workspaces');
-      await until(`document.querySelectorAll('[data-context-hidden], [data-show-all-contexts]').length === 0`, 'Show all workspaces brings every one back');
+      await until(`document.querySelectorAll('[data-context-hidden]').length === 2`, 'one tap opens the list of groups');
+      await noOverflow('phone list of groups');
+      equal((await text('[data-show-all-contexts]')).split('\n')[0], 'Show all groups', 'the button names what it shows');
+      await cdp.click('[data-show-all-contexts]', 'Show all groups');
+      await until(`document.querySelectorAll('[data-context-hidden], [data-show-all-contexts]').length === 0`, 'Show all groups brings every one back');
       await waitBadge('inbox', alpha + beta + 1);
       // A wide window shows the list next to the card. A phone would show the card that the reload above brought back.
       await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
@@ -1324,7 +1319,7 @@ async function main() {
       await until(QUEUE_ON_SCREEN, 'the queue is back');
     });
 
-    // ── 15. After an update an open page takes the version that runs ──
+    // ── 16. After an update an open page takes the version that runs ──
     await section('update: an open page takes the new version by itself, and waits for a press while a reply is half typed', async () => {
       // Only once, because the page that comes then asks too.
       cdp.on('Fetch.requestPaused', async ({ requestId }) => {
@@ -1390,7 +1385,7 @@ async function main() {
       await comes(`Boolean(document.querySelector(${q(time)}))`, 'a time that a person picked does not hold the new page back');
     });
 
-    // ── 16. What an agent asks with T3's own form stands in the card, and one press sends all of it ──
+    // ── 17. What an agent asks with T3's own form stands in the card, and one press sends all of it ──
     await section('a question of T3: its form in the card, by mouse and on a phone', async () => {
       const questions = readQuestions([
         { id: 'size', header: 'Size', question: 'Which size should the banner have?',

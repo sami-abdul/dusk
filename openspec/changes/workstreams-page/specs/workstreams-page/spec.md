@@ -174,15 +174,15 @@ The person SHALL be able to dismiss a workstream for one of three reasons. "Out 
 - **THEN** it stands in the list again, and the page says once that it is back and why
 
 ### Requirement: Hidden Work Goes On
-The workstreams of a hidden group SHALL NOT show in the list, the counts or the search. The foot of the page SHALL list the hidden groups, each with a way to show it again. Hiding SHALL NOT stop the work or its reading. A group that is a workspace of the settings SHALL be hidden on the other screens too, and the page SHALL say so when the person hides it.
+The workstreams of a hidden group SHALL NOT show in the list, the counts or the search. The foot of the page SHALL list the hidden groups, each with a way to show it again. Hiding SHALL NOT stop the work or its reading. A hidden group SHALL leave the other screens too, and the page SHALL say so when the person hides it.
 
 #### Scenario: A group is hidden in Settings
 - **WHEN** the person hides a group in Settings
 - **THEN** its workstreams leave the page at once, and the foot of the page has the way back
 
-#### Scenario: Every workspace is hidden
-- **WHEN** every workspace of the settings is hidden
-- **THEN** the page still opens, shows the groups that Dusk found beside them, and lists the hidden ones at its foot
+#### Scenario: Every group is hidden
+- **WHEN** the person hides the last group
+- **THEN** the page still opens, says that every group is hidden, and lists them at its foot
 
 ### Requirement: Where The List Comes From
 The page SHALL say above the list, and only then, that no plan sorted it and why, that the last sort failed, that the threads of a machine have not arrived, or that a tool waits for a new sign-in. Each line SHALL offer the step that helps, where there is one. While the list is being sorted, the bar above it SHALL say so where nothing moves by it. With a tool connected, the page SHALL say when the tools were last read, and offer to read them now. Things that came since the last sort SHALL be counted at the foot with a way to sort them.

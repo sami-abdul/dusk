@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  contentsOf, countWork, firstToShow, groupsNamed, listWork, otherPlaces, otherWork, partWith, pickedGroup, pillsInOrder, placesInOrder, rowsInOrder, shownWork,
+  contentsOf, countWork, firstToShow, groupsNamed, listWork, otherPlaces, otherWork, partWith, pillsInOrder, placesInOrder, rowsInOrder, shownWork,
   type ListedWork, type WorkSection,
 } from '@/lib/workstreams-list';
 import { group, pill, place, pull, row, task, waitsOn } from './work-builders';
@@ -28,11 +28,7 @@ describe('which workstreams stand on the page', () => {
     expect(countWork(shown.rows)).toEqual({ all: 5, needs_you: 1, moving: 1, waiting: 1 });
   });
 
-  it('keeps to one group when the app is set to it, by the ID of the context or by one of its workspaces', () => {
-    const contexts = [{ contextId: 'north', label: 'Northwind', workspaceIds: ['north-shop'], visibility: 'visible' }] as never;
-    expect(pickedGroup('all', contexts)).toBeNull();
-    expect(pickedGroup('north-shop', contexts)).toBe('north');
-    expect(pickedGroup('made-1', contexts)).toBe('made-1');
+  it('keeps to one group when the app is set to it', () => {
     expect(names(list({}, shownWork({ groups, workstreams: rows }, 'harbor')))).toEqual(['harbor archive (letter)']);
   });
 

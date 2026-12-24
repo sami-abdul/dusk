@@ -12,5 +12,5 @@ The system SHALL group open cards under Due, Urgent and Waiting, without buried-
 - **THEN** Workstreams folds it into the line of the quiet ones at the end of its group
 
 #### Scenario: Workspace filtering isolates domains
-- **WHEN** the operator switches the workspace tab to a single workspace
-- **THEN** only the cards and conversations of that workspace, and the workstreams of its group, are shown
+- **WHEN** the operator switches the filter to a single group
+- **THEN** only the cards, conversations and workstreams of that group are shown

@@ -64,6 +64,8 @@ uv run --project voice voice/transcribe.py --prepare
 
 It fetches a few packages and a speech model of 145 MB, and says when dictation is ready. The microphone then appears in the reply field without a restart.
 
-## Workspaces
+## Groups
 
-A workspace is an area of work, such as one client or one product. You choose in Settings which ones you see. A hidden one sends no alerts, and is up to date when you show it again. [Settings](settings.md#workspaces) says how to make your own.
+A group is an area of work, such as one client or one product. **Workstreams** lists your work in its groups, and your cards and drafts stand in the group of their thread. Choose a group on the left, and every screen keeps to it.
+
+You choose in Settings which groups you see. A hidden one sends no alerts, and is up to date when you show it again. [Settings](settings.md#groups) says how to make your own.

@@ -586,7 +586,7 @@ describe('a screen that opens while Dusk is stopped', () => {
   it.each([
     ['Workstreams', '/api/workstreams', () => WorkstreamsView({} as never)],
     ['the plans in Settings', '/api/automation/plans', () => TidyingPlanSection({ settings: { profile: 'a' }, saving: false, onSave() {}, onReload() {} } as never)],
-    ['the connectors in Settings', '/api/connectors', () => ConnectorsView({ workspaces: [] })],
+    ['the connectors in Settings', '/api/connectors', () => ConnectorsView({ groups: { contexts: [] } })],
     ['the version that runs', '/api/about', () => AboutSection({})],
     ['whether setup opens', '/api/onboarding/state', () => void useOnboardingController({ enabled: true })],
     ['which tools a card can suggest', '/api/connectors', () => void useConnectorNudges(true, [])],
