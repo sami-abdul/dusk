@@ -6,7 +6,7 @@ import type {
   EnvironmentDisconnected, EnvironmentPaired, EnvironmentView, LinkedEnvironment, MachineKind, ReplyFailure, SetupMap,
 } from '@dusk/shared/types';
 import { dispatchToT3Thread, type T3Dispatch } from '../actions/t3-dispatch.js';
-import { historyReadWithin, localHistoryReadable, t3HistoryAvailable } from '../adapters/t3-history.js';
+import { historyReadWithin, localHistoryReadable, localHistoryState } from '../adapters/t3-history.js';
 import { t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
 import { endT3Session, listT3Links, t3SessionId } from '../adapters/t3-links.js';
 import { checkLocalHistory } from '../collectors/t3.js';
@@ -122,7 +122,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   sync.environmentHealth = () => t3Health({
     machines: [...hosts.values()].map((adapter) => (
       { view: { ...adapter.publicView(), connection: connector.paired(adapter) }, downMs: adapter.downMs })),
-    looking: looking > 0, readsHistory: t3HistoryAvailable(config), otherProfile: t3ProfileState(config) === 'mismatch',
+    looking: looking > 0, history: localHistoryState(config), otherProfile: t3ProfileState(config) === 'mismatch',
   });
   aggregate.onOpened = (card) => sync.notifyCards([card]);
   aggregate.onChanged = () => publish(config.t3EnvironmentId);

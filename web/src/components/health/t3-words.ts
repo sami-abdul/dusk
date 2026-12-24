@@ -53,8 +53,11 @@ export interface NothingComesIn extends T3Words {
 export function nothingComesIn(t3: T3Health | undefined): NothingComesIn | null {
   if (!t3 || t3.state === 'connected') return null;
   const [fault] = t3Faults(t3);
+  // What still connects may be all that is missing. Another T3 on this computer stays in the way.
+  if (t3.state === 'connecting' && fault?.kind !== 'other_profile') {
+    return { kind: 'connecting', title: 'Connecting to T3', line: 'This can take up to a minute.' };
+  }
   if (fault) return { kind: 'fault', ...t3Words(fault) };
-  if (t3.state === 'connecting') return { kind: 'connecting', title: 'Connecting to T3', line: 'This can take up to a minute.' };
   if (t3.machines.some((machine) => machine.state !== 'off')) {
     return { kind: 'offline', title: 'No machine is connected', line: 'Nothing new comes in from T3 until one of them is back.' };
   }
@@ -64,14 +67,24 @@ export function nothingComesIn(t3: T3Health | undefined): NothingComesIn | null 
   };
 }
 
-/** The same while another machine still answers. One that must be connected again has a card that says so. */
-export function offlineLine(t3: T3Health | undefined): string | null {
-  const silent = t3?.machines.filter((machine) => machine.state === 'asleep' && machine.silent) ?? [];
+const them = (machines: readonly MachineHealth[]) => (machines.length === 1 ? 'it' : 'them');
+const nothingFrom = (machines: readonly MachineHealth[], why: string) => machines.length > 0 && `${why}, so nothing new comes in from ${them(machines)}.`;
+
+/** What does not come in while another machine still answers, and the button when the person has to do something. */
+export function partlyMissing(t3: T3Health | undefined): Pick<T3Words, 'line' | 'fix'> | null {
+  if (!t3) return null;
+  // While another T3 is open on this computer, its own machine cannot answer.
+  const silent = t3.machines.filter((machine) => machine.silent && !(machine.thisDevice && t3.otherProfile));
+  const refused = silent.filter((machine) => machine.state === 'refused');
+  const asleep = silent.filter((machine) => machine.state === 'asleep' && !machine.thisDevice);
   // This computer is on, so it is its T3 that is away.
-  const [here, others] = [silent.filter((machine) => machine.thisDevice), silent.filter((machine) => !machine.thisDevice)];
-  const [be, it] = others.length === 1 ? ['is', 'it'] : ['are', 'them'];
-  return [
-    ...here.map((machine) => `T3 on ${machine.name} does not answer, so nothing new comes in from it.`),
-    ...(others.length > 0 ? [`${some(others)} ${be} offline, so nothing new comes in from ${it}.`] : []),
-  ].join(' ') || null;
+  const closed = silent.filter((machine) => machine.state === 'asleep' && machine.thisDevice);
+  const lines = [
+    t3.otherProfile && `${name} was set up with another T3, so nothing comes in from the one on this computer.`,
+    nothingFrom(closed, `T3 on ${some(closed)} does not answer`),
+    nothingFrom(asleep, `${some(asleep)} ${asleep.length === 1 ? 'is' : 'are'} offline`),
+    nothingFrom(refused, `${some(refused)} must be connected again`),
+  ].filter(Boolean);
+  if (lines.length === 0) return null;
+  return { line: lines.join(' '), ...(refused.length > 0 && { fix: { text: `Connect ${them(refused)} again`, to: 'connections' } }) };
 }

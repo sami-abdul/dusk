@@ -8,6 +8,7 @@
 - [x] 2.1 Say why nothing comes in while no T3 is connected, with a button to the fix, on a phone in the list
 - [x] 2.2 Name a machine that does not answer next to "You're caught up"
 - [x] 2.3 Plain words for threads that were left out
+- [x] 2.4 The same words on every width, and the number of cards that a picked workspace hides
 
 ## 3. Checks
 

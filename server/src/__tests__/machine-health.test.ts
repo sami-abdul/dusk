@@ -23,7 +23,7 @@ function machine(id: string, status: HostStatus, { downMs = status === 'online' 
   } };
 }
 const health = (machines: MachineInput[], patch: Partial<T3HealthInput> = {}) =>
-  t3Health({ machines, looking: false, readsHistory: false, otherProfile: false, ...patch });
+  t3Health({ machines, looking: false, history: 'unreadable', otherProfile: false, ...patch });
 
 describe('how T3 stands', () => {
   it('is connected while one machine answers, and names this computer first and the others by name', () => {
@@ -46,9 +46,21 @@ describe('how T3 stands', () => {
   it('is missing only when no machine is there and nothing still looks for one', () => {
     expect(health([]).state).toBe('missing');
     expect(health([], { looking: true }).state).toBe('connecting');
-    // A T3 whose history this computer reads is there, whether or not it is in Connections.
-    expect(health([], { readsHistory: true }).state).toBe('connected');
+  });
+
+  it('is connected while T3 on this computer is read through its history, in Connections or not', () => {
     expect(health([machine('Zebra', 'compatibility', { thisDevice: true })]).state).toBe('connected');
+    // Another machine that sleeps takes nothing away from that.
+    for (const [others, without] of [[[], 'missing'], [[machine('Studio', 'degraded')], 'offline']] as const) {
+      const state = (patch: Partial<T3HealthInput>) => health([...others], patch).state;
+      expect(state({ history: 'readable', looking: true })).toBe('connected');
+      expect(state({ history: 'unreadable' })).toBe(without);
+      // A reader that has not answered yet may still fail. Later, one that nothing checks is read through all the same.
+      expect(state({ history: 'unknown', looking: true })).toBe('connecting');
+      expect(state({ history: 'unknown' })).toBe('connected');
+    }
+    // One that the person turned off is not read, whatever the reader can do.
+    expect(health([machine('Zebra', 'disabled', { thisDevice: true })], { history: 'readable' }).state).toBe('offline');
   });
 
   it('keeps the reason Connections gives, unless it only says that the machine sleeps', () => {

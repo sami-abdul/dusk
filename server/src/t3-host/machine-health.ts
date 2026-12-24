@@ -1,4 +1,5 @@
 import type { EnvironmentView, MachineHealth, T3Health, T3LinkState } from '@dusk/shared/types';
+import type { LocalHistoryState } from '../adapters/t3-history.js';
 import { SAY } from './connector.js';
 
 /** A machine without a connection for this long is silent. A T3 that starts again is back sooner. */
@@ -14,8 +15,8 @@ export interface T3HealthInput {
   machines: readonly MachineInput[];
   /** The server still looks for the T3 on this computer, after a start or after setup. */
   looking: boolean;
-  /** This computer's T3 is read through its history, also when it is not in Connections. */
-  readsHistory: boolean;
+  /** What is known about reading this computer's T3 through its history. */
+  history: LocalHistoryState;
   /** The T3 on this computer is another profile than this inbox's. */
   otherProfile: boolean;
 }
@@ -42,10 +43,14 @@ const isRead = ({ state }: MachineHealth) => state === 'connected' || state === 
 const isComing = ({ state, silent, thisDevice }: MachineHealth) =>
   state === 'connecting' || (!silent && (state === 'asleep' || (state === 'refused' && thisDevice)));
 
-function linkState(machines: readonly MachineHealth[], input: T3HealthInput): T3LinkState {
-  if (machines.some(isRead)) return 'connected';
-  if (machines.length === 0) return input.readsHistory ? 'connected' : input.looking ? 'connecting' : 'missing';
-  return machines.some(isComing) ? 'connecting' : 'offline';
+function linkState(machines: readonly MachineHealth[], { looking, history }: T3HealthInput): T3LinkState {
+  // Read through its history, this computer needs no place in Connections. One that is turned off there is not read.
+  const unlisted = !machines.some((machine) => machine.thisDevice);
+  if (machines.some(isRead) || (unlisted && history === 'readable')) return 'connected';
+  if (machines.some(isComing) || (unlisted && looking)) return 'connecting';
+  // The reader of a computer that the person took out of Connections is not checked, and still read through.
+  if (unlisted && history === 'unknown') return 'connected';
+  return machines.length > 0 ? 'offline' : 'missing';
 }
 
 /** How T3 stands now, for Health and its badge: every machine in Connections, and T3 as a whole. */

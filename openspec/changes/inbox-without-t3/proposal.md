@@ -5,9 +5,10 @@ Somebody who skips setup, or whose T3 is closed, opens the Inbox and reads "You'
 ## What Changes
 
 - The server says with every state how T3 stands: connected, still connecting, not connected or offline, and the same for each machine in Connections.
-- While no T3 is connected, the empty Inbox says why, with the button that leads to the fix: "T3 is not connected" and "Connect T3". On a phone the same words stand in the list.
+- While no T3 is connected, the empty Inbox says why, with the button that leads to the fix: "T3 is not connected" and "Connect T3". On a phone the list says what a wide screen says next to it, in this case and in every other.
 - While Dusk connects after a start it says "Connecting to T3". "You're caught up" waits until T3 answers.
-- "You're caught up" names a machine that does not answer while another one does, because nothing new comes in from it.
+- "You're caught up" names a machine that does not answer while another one does, because nothing new comes in from it. One that must be connected again gets its button.
+- With a workspace picked, the empty Inbox says how many cards wait in the others, where it said "You're caught up".
 - When Dusk left older threads out, the empty Inbox says so in plain words.
 
 ## Capabilities

@@ -3064,6 +3064,16 @@ describe('How T3 stands', () => {
     await vi.waitFor(() => expect(sync.buildSnapshot().t3).toEqual({ state: 'missing', otherProfile: false, machines: [] }));
   });
 
+  it('is missing where T3 is closed and the installed history reader cannot read', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    await host.close();
+    t3.readable();
+    writeFileSync(t3.reader, '#!/bin/sh\nexit 2\n', { mode: 0o755 });
+    const { sync } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
+    await vi.waitFor(() => expect(sync.buildSnapshot().t3).toEqual({ state: 'missing', otherProfile: false, machines: [] }), { timeout: 5000 });
+  });
+
   it('names a machine with its state, and calls it silent once it was gone for a minute', async () => {
     const f = await fixture();
     await f.pair();

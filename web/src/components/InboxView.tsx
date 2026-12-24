@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { AlertCircle } from 'lucide-react';
 import { BRAND } from '@dusk/shared';
 import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
-import { nothingComesIn, offlineLine } from '@/components/health/t3-words';
+import { nothingComesIn, partlyMissing } from '@/components/health/t3-words';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import { EmptyInbox, type EmptyInboxWords } from '@/components/inbox/EmptyInbox';
 import { InboxQueue, type QueueStatusTab } from '@/components/inbox/InboxQueue';
@@ -840,20 +840,24 @@ export function InboxView({
         snapshot.t3Coverage.threadsOmitted > 0 ||
         snapshot.t3Coverage.messageWindowsTruncated > 0)
   );
-  // An empty open list means "caught up" only as far as the server can read T3.
-  const nothingIn = statusTab === 'open' && !queueQuery.trim() ? nothingComesIn(snapshot.t3) : null;
   const emptyWords = (): EmptyInboxWords => {
     if (queueQuery.trim()) return { kind: 'clear', title: 'No matching cards', line: 'Try clearing or widening your queue filter.' };
     if (statusTab !== 'open') return EMPTY_COPY[statusTab];
+    // An empty open list means "caught up" only as far as the server can read T3.
+    const nothingIn = nothingComesIn(snapshot.t3);
     if (nothingIn) return nothingIn;
-    if (coverageIncomplete) {
-      return {
-        kind: 'partial', title: `Nothing waits in what ${BRAND.name} read`,
-        line: 'An older question may still wait in T3. The line above says what was left out.',
-      };
-    }
-    const { line, ...open } = EMPTY_COPY.open;
-    return { ...open, line: [line, offlineLine(snapshot.t3)].filter(Boolean).join(' ') };
+    // A filter hides cards that wait all the same.
+    const others = threadFilter ? statusScopedCards
+      : snapshot.cards.filter((c) => c.status === 'open' && workspaceFilter !== 'all' && c.workspace !== workspaceFilter);
+    const { line, ...words }: EmptyInboxWords = others.length > 0 ? {
+      kind: 'clear', title: 'Nothing waits here',
+      line: `${others.length === 1 ? 'One card waits' : `${others.length} cards wait`} in other ${threadFilter ? 'threads' : 'workspaces'}.`,
+    } : coverageIncomplete ? {
+      kind: 'partial', title: `Nothing waits in what ${BRAND.name} read`,
+      line: 'An older question may still wait in T3. The line above says what was left out.',
+    } : EMPTY_COPY.open;
+    const missing = partlyMissing(snapshot.t3);
+    return { ...words, ...missing, line: missing ? `${line} ${missing.line}` : line };
   };
 
   return (
@@ -888,7 +892,7 @@ export function InboxView({
         selectedCount={selectedVisibleIds.length}
         batchBusy={batchBusy}
         // Below this width the list is all there is to see.
-        nothingIn={nothingIn && !isLargeViewport ? <EmptyInbox words={nothingIn} onFix={onOpenSettings} /> : null}
+        empty={isLargeViewport ? null : <EmptyInbox words={emptyWords()} onFix={onOpenSettings} />}
         onToggleSelectMode={() => {
           setSelectMode((on) => !on);
           setSelectedIds(new Set());

@@ -1,9 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: An Empty Inbox Says Only What Dusk Can Know
-While no T3 is connected, an Inbox without open cards SHALL NOT say that the person is caught up. It SHALL say why nothing comes in, and offer a button to the place where that is fixed, when there is one. While Dusk still connects to T3 it SHALL say that. Where only the list shows, such as on a phone, these words and the button SHALL stand in the list. When T3 answers, the words SHALL change without a reload.
+While no T3 is connected, an Inbox without open cards SHALL NOT say that the person is caught up. It SHALL say why nothing comes in, and offer a button to the place where that is fixed, when there is one. While Dusk still connects to T3 it SHALL say that. When T3 answers, the words SHALL change without a reload. T3 on this computer counts as connected while Dusk reads its history.
 
-While one machine answers and another one, or T3 on this computer, has not for a minute, the empty Inbox SHALL name it and say that nothing new comes in from it. When older threads or questions were left out, it SHALL say that something may still wait in T3.
+While one machine answers and another one, or T3 on this computer, has not for a minute, the empty Inbox SHALL name it and say that nothing new comes in from it, with a button when that machine must be connected again. When older threads or questions were left out, it SHALL say that something may still wait in T3. While a workspace or a thread is picked and cards wait outside it, it SHALL say how many.
+
+Where only the list shows, such as on a phone, an empty list SHALL say the same as the Inbox says next to the list on a wide screen, with the same button.
 
 #### Scenario: Setup skipped
 - **WHEN** a person skips setup and no T3 is connected
@@ -18,13 +20,25 @@ While one machine answers and another one, or T3 on this computer, has not for a
 - **WHEN** T3 on this computer has not answered for a minute and no other machine is connected
 - **THEN** the empty Inbox says that T3 there does not answer and that Dusk connects by itself once it runs
 
-#### Scenario: A phone without T3
-- **WHEN** the same person opens the Inbox on a phone
-- **THEN** the list shows the same words and the button
+#### Scenario: A phone
+- **WHEN** a person opens an Inbox without open cards on a phone, with or without T3
+- **THEN** the list shows the same words as a wide screen, and the same button
 
 #### Scenario: A laptop that sleeps
 - **WHEN** T3 is connected, nothing is open and another machine is offline
 - **THEN** the empty Inbox says that they are caught up and that nothing new comes in from this machine
+
+#### Scenario: A machine that must be connected again
+- **WHEN** T3 is connected, nothing is open and another machine has refused for a minute
+- **THEN** the empty Inbox says that this machine must be connected again, with a button to the connections
+
+#### Scenario: Another T3 is open on this computer
+- **WHEN** Dusk was set up with another T3 than the one that is open on this computer, and another machine is connected
+- **THEN** the empty Inbox says that, and not that T3 on this computer does not answer
+
+#### Scenario: Cards in another workspace
+- **WHEN** a workspace without open cards is picked and cards wait in another one
+- **THEN** the empty Inbox does not say that the person is caught up, but how many cards wait in other workspaces
 
 #### Scenario: T3 is closed here while another machine answers
 - **WHEN** T3 on this computer has not answered for a minute, its history cannot be read, and another machine is connected
