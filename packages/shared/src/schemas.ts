@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { askItemSchema, askReadingSchema } from './contracts/asks.schema.js';
 import { commsPersonSchema } from './contracts/comms.schema.js';
 import { contextVisibilityStateSchema } from './contracts/contexts.schema.js';
-import { t3HealthSchema } from './contracts/environments.schema.js';
+import { environmentIdSchema, t3HealthSchema } from './contracts/environments.schema.js';
 import { workstreamsFoundEventSchema } from './contracts/found-workstreams.schema.js';
 import { neededSchema } from './contracts/needed.schema.js';
 import { alertRefusalSchema, alertSettingsSchema, tidyingFaultSchema } from './contracts/onboarding.schema.js';
@@ -20,9 +20,9 @@ import type { StateChanges } from './state-changes.js';
 import {
   HOST_CAPABILITY_NAMES, LONGEST_BROUGHT, REPLY_MAX_CHARS,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState,
-  type AutomationTaskConfig, type CardStateSnapshot, type CommsItem, type CommsMessage, type DashboardSnapshot, type HealthCheck,
+  type AutomationTaskConfig, type CardRequest, type CardStateSnapshot, type CommsItem, type CommsMessage, type DashboardSnapshot, type HealthCheck,
   type HealthResponse, type HostCapabilities, type InboxCard, type LiveEventMap, type LiveEventName,
-  type NeedsOperatorItem, type OpenPullRequest, type PreferenceRule, type SubscriptionStatus,
+  type NeedsOperatorItem, type OpenPullRequest, type PlanChoice, type PreferenceRule, type SubscriptionStatus,
   type T3Coverage, type T3Project, type ThreadMessageItem, type TimelineUpdatedEvent, type TrackerItem,
   type WorkspaceDefinition, type WorkspaceSummary, type Workstream,
 } from './types.js';
@@ -88,6 +88,21 @@ export const needsOperatorItemSchema = z.object({
   reading: askItemSchema.optional(),
 }) satisfies z.ZodType<NeedsOperatorItem>;
 
+const planChoiceSchema = z.object({
+  provider: z.string(), model: z.string(), options: z.record(z.string()).optional(),
+}) satisfies z.ZodType<PlanChoice>;
+
+const cardRequestSchema: z.ZodType<CardRequest> = z.object({
+  words: z.string(),
+  askedAt: z.string(),
+  press: z.string(),
+  messageId: z.string(),
+  machine: z.string(),
+  project: z.string(),
+  state: z.enum(['starting', 'working', 'asks', 'answered', 'failed', 'away']),
+  ask: z.lazy(() => inboxCardSchema).optional(),
+});
+
 export const inboxCardSchema = z.object({
   id: z.string(),
   fingerprint: z.string(),
@@ -129,6 +144,8 @@ export const inboxCardSchema = z.object({
   metadata: z.record(z.unknown()),
   updatedAt: z.string(),
   reopenedAt: z.string().optional(),
+  request: cardRequestSchema.optional(),
+  start: z.object({ environmentId: z.string(), projectId: nullableText }).nullable().optional(),
   reading: z.object({ since: z.string() }).optional(),
   askReading: askReadingSchema.optional(),
   askReadSince: z.string().optional(),
@@ -193,11 +210,14 @@ export const threadMessageItemSchema = z.object({
   runId: nullableText.optional(),
   role: z.enum(['user', 'assistant', 'system']),
   createdBy: nullableText,
+  byProgram: z.literal(true).optional(),
   sentByOperator: z.boolean().optional(),
   dispatchedCardId: nullableText.optional(),
   dispatchedAskMessageId: nullableText.optional(),
   dispatchedRequestId: nullableText.optional(),
   createdAt: z.string(),
+  writtenAt: z.string().optional(),
+  finishedAt: z.string().optional(),
   text: z.string(),
   truncated: z.boolean().optional(),
   textHash: z.string().optional(),
@@ -470,6 +490,7 @@ export const dashboardSnapshotSchema = z.object({
   tidyingUpdatedAt: nullableText.optional(),
   tidying: z.literal(true).optional(),
   workDone: count.optional(),
+  cardPlans: z.record(planChoiceSchema).optional(),
   subscriptions: z.array(subscriptionStatusSchema),
   trackers: z.array(trackerItemSchema),
   rules: z.array(preferenceRuleSchema),
@@ -606,6 +627,17 @@ export const cardReplyRequestSchema = z.object({
     .max(10)
     .optional()
     .default([]),
+  /**
+   * On a card that no thread waits behind: where these words start an agent, as the box said. Without a plan T3 picks the
+   * one it takes for new threads.
+   */
+  start: z.object({
+    environmentId: environmentIdSchema,
+    projectId: t3Id.min(1),
+    plan: z.object({ provider: t3Id.min(1), model: t3Id.min(1), options: z.record(z.string().max(200), z.string().max(200)).optional() }).optional(),
+  }).optional(),
+  /** The tasks that the person saw on a card of tasks when they pressed Send, by ID. */
+  tasks: z.array(z.string().max(4096)).max(1000).optional(),
 });
 
 /** `POST /api/workstreams/finished/:id/reply`: what a reply to a card takes, without what is about its ask. */
@@ -622,6 +654,20 @@ export const cardAnswerRequestSchema = z.object({
     picks: z.array(z.number().int().min(0)).max(500),
     own: z.string().max(REPLY_MAX_CHARS).nullable(),
   }).strict()),
+}).strict();
+
+/**
+ * `POST /api/cards/:id/sign-in`: what a person gives for the sign-in that their page showed. It holds what they typed, so it
+ * is read without a word of it in an error.
+ */
+export const cardSignInRequestSchema = z.object({
+  signInId: z.string().min(1).max(512),
+  mark: z.string().regex(/^[a-f0-9]{64}$/),
+  answer: z.union([
+    z.object({ type: z.literal('save'), secret: z.string() }).strict(),
+    z.object({ type: z.literal('save'), values: z.record(z.string()) }).strict(),
+    z.object({ type: z.literal('decline') }).strict(),
+  ]),
 }).strict();
 
 /** `POST /api/cards/:id/decide`. */
@@ -759,6 +805,7 @@ export { LATER_ACTIVITY_CODE } from './later-activity.js';
 
 export type CardReplyRequest = z.output<typeof cardReplyRequestSchema>;
 export type CardAnswerRequest = z.output<typeof cardAnswerRequestSchema>;
+export type CardSignInRequest = z.output<typeof cardSignInRequestSchema>;
 export type CardDecideRequest = z.output<typeof cardDecideRequestSchema>;
 export type TakeDefaultRequest = z.output<typeof takeDefaultRequestSchema>;
 export type CardStatusRequest = z.output<typeof cardStatusRequestSchema>;

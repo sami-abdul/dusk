@@ -1,6 +1,9 @@
 import { api, ApiError, replyFailure, type CardDecideResult, type CardReplyResult } from './api';
+import { askedOn } from './card-request';
 import { cardToast } from './cardToast';
 import type { Source } from './environments-api';
+import { isFinishedCard, quoted } from './finished-card';
+import { replyToFinished } from './found-workstreams-api';
 import { takeOverOldOutbox } from './old-outbox';
 import { change, LIMIT_MS, nextOf, noteArrival, outgoing, subscribeOutgoing, TURN_MS, underWay, unheard, type Outgoing } from './outgoing';
 import { canReach, subscribeReach } from './reach';
@@ -21,52 +24,64 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 /** The cards that this window is at, or waits in line for. */
 const busy = new Set<string>();
 
-const linkTo = ({ cardId, title }: Outgoing) => ({ cardId, cardTitle: title });
+/** What an agent finished has no card to open, so its name stands in the words. */
+const about = ({ cardId, title }: Outgoing, words?: string) => (isFinishedCard(cardId)
+  ? { cardId: '', description: [quoted(title), words].filter(Boolean).join(': ') }
+  : { cardId, cardTitle: title, description: words });
 
 /** What stays to do on a card after an answer. Without anything it closes, and the next one opens. */
-function leftOn(cardId: string, { cards }: DashboardSnapshot): string | undefined {
-  const card = cards.find(({ id }) => id === cardId);
+function leftOn(card: InboxCard | undefined): string | undefined {
+  if (card?.status !== 'open') return undefined;
+  const asked = askedOn(card);
   // While the plan reads the answer nobody knows how many it leaves.
-  if (card?.status !== 'open' || card.reading) return undefined;
-  const left = getRemainingDecisionItems(card).length;
-  return left === 0 ? 'This card stays open.' : `${left} ${left === 1 ? 'question is' : 'questions are'} still open on this card.`;
+  if (asked.reading) return undefined;
+  const left = getRemainingDecisionItems(asked).length;
+  if (left > 0) return `${left} ${left === 1 ? 'question is' : 'questions are'} still open on this card.`;
+  // With an agent on it, a card stays until its tasks are done, and shows how that one stands.
+  return card.request ? undefined : 'This card stays open.';
 }
 
 function sayArrived(message: Outgoing, result: CardReplyResult | CardDecideResult): void {
+  const { cards } = result.snapshot;
+  // After midnight the tasks and their agent are on the card of the next day too, and the one that has closed still names them.
+  const its = cards.filter(({ request }) => request?.press === message.id);
+  const started = its.find(({ status }) => status === 'open') ?? its[0];
+  if (started) {
+    const { machine, project } = started.request!;
+    cardToast.success('An agent works on it', { ...about(message, `On ${machine}, in ${project}.`), cardId: started.id });
+    return;
+  }
+  const card = cards.find(({ id }) => id === message.cardId);
   const answers = message.request.to === 'decide' ? message.request.options.decisions.length : 0;
   const what = answers === 0 ? 'Reply sent' : answers === 1 ? 'Answer sent' : `${answers} answers sent`;
-  cardToast.success(message.machine ? `${what} to ${message.machine}` : what, {
-    ...linkTo(message), description: leftOn(message.cardId, result.snapshot),
-  });
-  if (result.askSuperseded) {
-    cardToast.warning('The agent asked again meanwhile', {
-      ...linkTo(message), description: 'Your reply went through. The card stays open with the newer ask.',
-    });
+  cardToast.success(message.machine ? `${what} to ${message.machine}` : what, about(message, leftOn(card)));
+  if (result.askSuperseded && message.request.to !== 'finished') {
+    cardToast.warning('The agent asked again meanwhile', about(message, 'Your reply went through. The card stays open with the newer ask.'));
   }
 }
 
 function sayStopped(message: Outgoing, status: number): void {
-  cardToast.error(message.mayHaveArrived ? 'Your reply may have arrived' : 'Your reply was not sent', {
-    ...linkTo(message), description: message.reason,
-  });
+  // The first words on a card reply to nobody.
+  const what = message.request.to === 'reply' && message.request.options.start ? 'Your words' : 'Your reply';
+  const became = message.mayHaveArrived ? 'may have arrived' : what === 'Your words' ? 'were not sent' : 'was not sent';
+  cardToast.error(`${what} ${became}`, about(message, message.reason));
   // The card is no longer what the person answered, so the page shows what it says now.
   if (status === 409) void api.getSnapshot().then((snapshot) => onSnapshot?.(snapshot), () => undefined);
 }
 
 /** One try. The card closes with the last message that waits for its ask, because a closed card takes no more. */
 async function bring(message: Outgoing): Promise<CardReplyResult | CardDecideResult> {
-  const { id, cardId, ask, at, againAt = at, request, sentAnyway, knows } = message;
+  const { id, cardId, askCardId = cardId, ask, at, againAt = at, request, sentAnyway, knows } = message;
+  const any = { clientRequestId: id, signal: AbortSignal.timeout(LIMIT_MS), ...(sentAnyway && { confirmNotDelivered: true }) };
+  if (request.to === 'finished') {
+    const { lane, attachments } = request.options;
+    return replyToFinished(request.piece, request.message, { ...any, lane, attachments });
+  }
   const more = outgoing().some((other) => other.cardId === cardId && other.ask === ask && other.at > at);
-  const each = {
-    clientRequestId: id,
-    waitedMs: Math.max(0, Date.now() - againAt),
-    markDone: request.options.markDone !== false && !more,
-    signal: AbortSignal.timeout(LIMIT_MS),
-    ...(sentAnyway && { confirmNotDelivered: true }),
-  };
+  const each = { ...any, waitedMs: Math.max(0, Date.now() - againAt), markDone: request.options.markDone !== false && !more };
   return request.to === 'reply'
-    ? api.replyCard(cardId, request.message, { ...request.options, ...each, ...(knows && { sendAnyway: knows }) })
-    : api.decideCard(cardId, { ...request.options, ...each });
+    ? api.replyCard(askCardId, request.message, { ...request.options, ...each, ...(knows && { sendAnyway: knows }) })
+    : api.decideCard(askCardId, { ...request.options, ...each });
 }
 
 /** What another window wrote last can be here a moment after its lock. */
@@ -87,16 +102,16 @@ async function tryNext(cardId: string, alone: boolean): Promise<void> {
     result = await bring(message);
   } catch (err) {
     const status = err instanceof ApiError ? err.status : 0;
-    const { error, repeat, mayHaveArrived } = replyFailure(err);
+    const { error, repeat, mayHaveArrived, needsEdit } = replyFailure(err);
     const failed = change(id, (one) => ({
       ...one,
       since: undefined,
       tries: one.tries + 1,
       nextAt: Date.now() + WAITS_MS[Math.min(one.tries, WAITS_MS.length - 1)],
-      mayHaveArrived: one.mayHaveArrived || mayHaveArrived,
+      mayHaveArrived: mayHaveArrived ?? one.mayHaveArrived ?? false,
       sentAnyway: one.sentAnyway && !mayHaveArrived,
       // Whoever is not let in is asked to sign in, and that says nothing of the message.
-      ...(status !== 401 && { reason: error, stopped: !repeat, later: err instanceof ApiError ? err.laterActivity : undefined }),
+      ...(status !== 401 && { reason: error, stopped: !repeat, needsEdit, later: err instanceof ApiError ? err.laterActivity : undefined }),
     }));
     if (failed?.stopped) sayStopped(failed, status);
     return;
@@ -174,6 +189,15 @@ export function noteMachines(cards: readonly InboxCard[]): void {
   if (now === machinesAway) return;
   machinesAway = now;
   hurry();
+}
+
+/** The words that started an agent are there once the server says how that one stands, also when the answer to them got lost. */
+export function noteStarted(cards: readonly InboxCard[]): void {
+  for (const { request } of cards) {
+    if (!request || request.state === 'starting' || request.state === 'away') continue;
+    const message = outgoing().find(({ id }) => id === request.press);
+    if (message && !underWay(message)) noteArrival(message, request.messageId);
+  }
 }
 
 /** Sends as long as the page is let in, whichever of its views is open. Returns how to stop. */

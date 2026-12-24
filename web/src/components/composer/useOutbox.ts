@@ -12,10 +12,11 @@ import {
   type StoredAnswer,
 } from '@/components/decision/logic';
 import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
-import type { DecisionSelection, ExpectedReplyItem, ReplyAttachment } from '@/lib/api';
+import type { AgentStart, DecisionSelection, ExpectedReplyItem, ReplyAttachment } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { fileKey } from '@/lib/draft-store';
 import type { Source } from '@/lib/environments-api';
+import { isFinishedCard } from '@/lib/finished-card';
 import { askOf, filesOf, isHeld, putBack, send as keepMessage, take, useOutgoing, type Outgoing } from '@/lib/outgoing';
 import { useCanReach } from '@/lib/reach';
 import type { InboxCard } from '@/lib/types';
@@ -33,6 +34,17 @@ export interface Composed {
   lane: 'min' | 'max' | null;
   attachments: ReplyAttachment[];
   files: File[];
+}
+
+/** What else a message from a card takes along, when the card itself went to an agent or can go to one. */
+export interface OnCard {
+  /** The card on the page. What its agent asks stands in it. */
+  card: InboxCard;
+  /** Where words on it start an agent, and the name of that machine, unless it is this computer. */
+  start?: AgentStart;
+  machine?: string | null;
+  /** The tasks that it shows, for an agent. */
+  tasks?: string[];
 }
 
 /** What the list says of the messages of a card. */
@@ -149,22 +161,27 @@ export function useOutboxBadges(): Map<string, CardOutboxBadge> {
 
 /**
  * Lets the reply box of a card send through `outgoing.ts`, and brings a message back into it. It gets the card as
- * the server has it, and `decision` knows of the answers on their way.
+ * the server has it, and `decision` knows of the answers on their way. `on` is the card on the page, when `card` stands
+ * for what the agent of that one asks.
  */
-export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'draft' | 'replaceDraft'>) {
+export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'draft' | 'replaceDraft'>, on: OnCard = { card }) {
   const source = card.metadata?.environment as Source | undefined;
 
   const send = ({ text, outgoingText, decisions, lane, attachments, files }: Composed) => {
     const about = { expectedAskMessageId: card.askMessageId ?? null, expectedTextHash: askTextHash(card), lane, attachments };
+    const { start, tasks } = on;
+    const askCardId = on.card.request?.ask?.id;
     keepMessage({
       cardId: card.id,
-      title: cardToastRef(card).cardTitle ?? '',
-      machine: source?.environmentName ?? null,
+      ...(askCardId && { askCardId }),
+      title: cardToastRef(on.card).cardTitle ?? '',
+      machine: start ? on.machine ?? null : source?.environmentName ?? null,
       ask: askOf(card),
       text: outgoingText,
       draft: storedDraft(decision.draft, card.items),
-      request: decisions.length > 0
-        ? { to: 'decide', options: { ...about, decisions, note: text || undefined } }
+      request: isFinishedCard(card.id) && card.askMessageId
+        ? { to: 'finished', piece: card.askMessageId, message: text || FILES_ONLY_MESSAGE, options: about }
+        : decisions.length > 0 ? { to: 'decide', options: { ...about, decisions, note: text || undefined } }
         : {
             to: 'reply',
             message: text || FILES_ONLY_MESSAGE,
@@ -173,6 +190,8 @@ export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'd
               expectedItems: buildExpectedReplyItems(card),
               // The server leaves the card open for a question back, and while several questions wait.
               markDone: card.kind !== 'outbound_draft',
+              ...(start && { start }),
+              ...(tasks && { tasks }),
             },
           },
     }, files);

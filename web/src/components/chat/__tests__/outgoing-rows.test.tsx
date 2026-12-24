@@ -5,7 +5,7 @@ import { byAttr, call, click, findAll, hasAttr, mount, settle, stubWindow, unmou
 import { cardToast } from '@/lib/cardToast';
 import { arrived, askOf, change, noteArrival, noteShown, outgoing, send, take, TURN_MS, type Outgoing } from '@/lib/outgoing';
 import type { InboxCard } from '@/lib/types';
-import { deliveryOf, OutgoingRows, type OutgoingRowsProps } from '../OutgoingRows';
+import { deliveryOf, OutgoingRows, removeMessage, type OutgoingRowsProps } from '../OutgoingRows';
 
 const { scrollToEnd } = vi.hoisted(() => ({ scrollToEnd: vi.fn() }));
 vi.mock('@/components/ui/message-scroller', () => ({ useMessageScroller: () => ({ atEnd: false, scrollToEnd }) }));
@@ -208,6 +208,15 @@ describe('the messages under a conversation', () => {
     expect([said, description]).toEqual(['Message removed', 'It may already have reached the agent.']);
     await call(() => (action as unknown as { onAction: () => void }).onAction());
     expect(outgoing()).toEqual([message]);
+  });
+
+  it('go together with what was written after them, where only the first one shows', async () => {
+    for (const words of ['Red', 'And bold']) write(words);
+    removeMessage(outgoing()[0].id, shown, true);
+    const [title, { action }] = vi.mocked(cardToast.info).mock.calls.at(-1)! as unknown as [string, { action: { onAction: () => void } }];
+    expect([title, outgoing()]).toEqual(['2 messages removed', []]);
+    action.onAction();
+    expect(outgoing().map(({ text }) => text)).toEqual(['Red', 'And bold']);
   });
 
   it('say to keep the page open while the browser has no room for them', async () => {

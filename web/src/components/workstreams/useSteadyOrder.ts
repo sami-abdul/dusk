@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { WorkOrder } from '@/lib/workstreams-list';
 
 /** So long after the last touch nobody is at work in the list any more. */
@@ -32,20 +32,26 @@ function useReturns(nowMs: number): number {
   return returns;
 }
 
+const without = (order: WorkOrder, id: string): WorkOrder => ({ ...order, rows: new Map([...order.rows].filter(([one]) => one !== id)) });
+
 /**
  * The places that rows and groups keep while the panel is open. An answer there is often the last thing that its
  * workstream waited for, and that must not run away from the person who gave it. The list is put in order again once
- * the panel closes, when `of` changes, such as with another tab, and when the person comes back to the page.
+ * the panel closes, when `of` changes, such as with another tab, and when the person comes back to the page. `letGo`
+ * lets a single row go where it belongs before that.
  */
-export function useSteadyOrder(order: () => WorkOrder, { of, open, nowMs }: { of: string; open: boolean; nowMs: number }): WorkOrder | null {
+export function useSteadyOrder(
+  order: () => WorkOrder, { of, open, nowMs }: { of: string; open: boolean; nowMs: number },
+): { order: WorkOrder | null; letGo: (id: string) => void } {
   const mark = `${of} ${useReturns(nowMs)}`;
   const [kept, setKept] = useState<{ mark: string; order: WorkOrder } | null>(null);
+  const letGo = useCallback((id: string) => setKept((now) => now && { ...now, order: without(now.order, id) }), []);
   if (!open) {
     if (kept) setKept(null);
-    return null;
+    return { order: null, letGo };
   }
-  if (kept?.mark === mark) return kept.order;
+  if (kept?.mark === mark) return { order: kept.order, letGo };
   const next = { mark, order: order() };
   setKept(next);
-  return next.order;
+  return { order: next.order, letGo };
 }

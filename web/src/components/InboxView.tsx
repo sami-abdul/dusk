@@ -25,6 +25,7 @@ import { useFinger } from '@/hooks/useMediaQuery';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { moveCards } from '@/lib/card-moves';
+import { linkedCard } from '@/lib/card-request';
 import { cardText } from '@/lib/card-search';
 import {
   peekChunkReloadCardId,
@@ -273,17 +274,6 @@ export function findReplacementCard(
   });
 
   return matches.length === 1 ? matches[0] : null;
-}
-
-/**
- * The card a link names. A failed run alerts once, maybe before the agent's own report on it arrives.
- * That report then has a card of its own in place of the one the alert names, so the link opens it.
- */
-export function linkedCard(cards: readonly InboxCard[], id: string): InboxCard | undefined {
-  return cards.find((c) => c.id === id) ?? cards.find((c) => {
-    const run = (c.metadata?.environment as Source | undefined)?.runId;
-    return run !== undefined && id === `${c.threadId}/failed:${run}`;
-  });
 }
 
 /** On a narrow screen the open card covers the list, and what stands in its place still leads back to it. */

@@ -61,6 +61,7 @@ import { useT3Arrival } from '@/hooks/useT3Arrival';
 import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api';
 import { useAgainWhenBack, useAway } from '@/lib/away';
 import { noticesWithRoom, openAgain, openCardsWith, takeBackLast } from '@/lib/card-moves';
+import { linkedCard } from '@/lib/card-request';
 import { cardOfThread } from '@/lib/card-search';
 import { followGroups, forgetEndedAnswers, preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { useRememberDusk } from '@/lib/dusk-about';
@@ -99,7 +100,7 @@ import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/li
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { NoAnswerError } from '@/lib/reach';
 import { followReplies, openConversationsWith } from '@/lib/comms-sending';
-import { noteMachines, startSending } from '@/lib/sending';
+import { noteMachines, noteStarted, startSending } from '@/lib/sending';
 import { laterSnapshot } from '@/lib/snapshot-order';
 import { spring } from '@/lib/springs';
 import { useStillOpen } from '@/lib/still-open';
@@ -180,6 +181,7 @@ function NavItem({
   shortLabel,
   badge,
   tone,
+  dot,
   stale,
   icon: Icon,
   registerItem,
@@ -193,6 +195,8 @@ function NavItem({
   shortLabel: string;
   badge: number;
   tone: BadgeTone;
+  /** What a green dot stands for there. Left out while there is none. */
+  dot?: string;
   stale: boolean;
   icon: typeof Inbox;
   registerItem: (index: number, el: HTMLElement | null) => void;
@@ -219,6 +223,19 @@ function NavItem({
         >
           <GlassCounter value={badge} follow />
         </motion.span>
+      )}
+      {dot && (
+        <motion.span
+          key="dot"
+          initial={{ opacity: 0, scale: 0.4 }}
+          animate={{ opacity: stale ? 0.5 : 1, scale: 1 }}
+          exit={{ opacity: 0, scale: 0.4 }}
+          transition={spring.fast}
+          role="img"
+          aria-label={dot}
+          data-nav-dot
+          className={`z-10 size-2 shrink-0 rounded-full bg-[var(--done)] ring-1 ring-[var(--ok)] ${row ? 'relative mr-[5px]' : 'absolute top-1.5 left-1/2 ml-2'}`}
+        />
       )}
     </AnimatePresence>
   );
@@ -405,7 +422,10 @@ export function App() {
   const letIn = Boolean(snapshot) && !authRequired;
   // An answered card closes in the same moment as its message leaves the browser, so it never looks open again.
   useEffect(() => (letIn ? startSending((next) => flushSync(() => setSnapshot(next))) : undefined), [letIn, setSnapshot]);
-  useEffect(() => noteMachines(snapshot?.cards ?? []), [snapshot?.cards]);
+  useEffect(() => {
+    noteMachines(snapshot?.cards ?? []);
+    noteStarted(snapshot?.cards ?? []);
+  }, [snapshot?.cards]);
   // Here and not in Comms, because a reply goes out also while the person looks at something else.
   useEffect(() => (letIn && snapshot ? followReplies(snapshot.comms, setSnapshot) : undefined), [letIn, snapshot, setSnapshot]);
   // The Inbox and the panel of a workstream keep a card that the person's own words closed for as long as they are at it.
@@ -822,7 +842,7 @@ export function App() {
   const handleJumpToCard = useCallback(
     (cardId: string) => {
       if (snapshot) {
-        const card = snapshot.cards.find((c) => c.id === cardId);
+        const card = linkedCard(snapshot.cards, cardId);
         if (card && !inGroup(card, workspaceFilter)) setWorkspaceFilter('all');
       }
       setView('inbox');
@@ -967,6 +987,7 @@ export function App() {
         shortLabel={item.shortLabel}
         badge={item.badge ? railBadges[item.badge].count : 0}
         tone={item.badge ? railBadges[item.badge].tone : 'cobalt'}
+        dot={item.id === 'workstreams' && snapshot?.workDone ? 'Something is done' : undefined}
         stale={badgesStale}
         icon={item.icon}
         registerItem={navHover.registerItem}

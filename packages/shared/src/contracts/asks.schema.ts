@@ -26,9 +26,12 @@ export const missingThingSchema = z.object({ what, to: z.string().nullable(), sa
 export const askItemSchema = z.object({
   kind: z.enum(ASK_ITEM_KINDS),
   number: z.number().nullable(),
+  sharesNumber: z.literal(true).optional(),
   oneOfSeveral: z.boolean(),
   about: z.string(),
   quote: z.string(),
+  reworded: z.literal(true).optional(),
+  nth: z.number().int().positive().optional(),
   open: z.boolean(),
   answers: z.array(offeredAnswerSchema),
   default: offeredDefaultSchema.nullable(),

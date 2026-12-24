@@ -20,9 +20,10 @@
 
 ## 4. The page
 
-- [ ] 4.1 The tab, the sign and the row, in light and in dark, on a phone too
-- [ ] 4.2 The part in the panel, with the report of the agent
-- [ ] 4.3 The dot in the sidebar
+- [x] 4.1 The tab, the sign and the row, in light and in dark, on a phone too
+- [x] 4.2 The part in the panel, with the report of the agent and the two ways on
+- [x] 4.3 The dot in the sidebar
+- [x] 4.4 `docs/features.md`, `docs/shortcuts.md`, `DESIGN.md`, the browser check and the capture script
 
 ## 5. Before it is done
 

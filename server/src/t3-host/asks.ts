@@ -442,11 +442,11 @@ export class EnvironmentAskStore {
    * meanwhile by inference, or by an answer of its own moment, is answered all the same: the reply
    * reached T3, so no later read opens it again. An answer already recorded keeps its note.
    */
-  answer(id: string, closure: Closure): void {
+  answer(id: string, closure: Closure, by = 'answered_in_dusk'): void {
     const ask = this.get(id);
     if (!ask) return;
     const now = new Date().toISOString();
-    const note = ask.status === 'done' && ANSWERED.includes(ask.resolutionNote ?? '') ? ask.resolutionNote : 'answered_in_dusk';
+    const note = ask.status === 'done' && ANSWERED.includes(ask.resolutionNote ?? '') ? ask.resolutionNote : by;
     const report = closure.report ?? ask.closure?.report ?? null;
     // The report keeps when it was finished, as recorded for it.
     const kept = { by: closure.by ?? ask.closure?.by ?? null, report,

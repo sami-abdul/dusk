@@ -1,10 +1,11 @@
 import type { ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { NOW, ago, answer, detailOf, fromApp, group, pill, place, pull, question, row, task, waitsOn } from '@/lib/__tests__/work-builders';
+import { NOW, ago, answer, detailOf, fromApp, group, piece, pill, place, pull, question, row, task, waitsOn } from '@/lib/__tests__/work-builders';
 import type { WorkstreamsAnswer } from '@/lib/types';
 import { GroupPanel } from '../GroupPanel';
 import { WorkItems } from '../WorkItems';
+import { isGreen } from '../WorkMarks';
 import { WorkPanel } from '../WorkPanel';
 import { WorkRow } from '../WorkRow';
 import { WorkstreamsPage, forgetWorkPageForTest } from '../WorkstreamsPage';
@@ -335,6 +336,52 @@ describe('the panel', () => {
     expect(text(html)).toContain('|Go|');
     expect(html).not.toMatch(/href="(javascript|file)/);
   });
+});
+
+describe('what an agent finished', () => {
+  const flow = piece('flow', 'The booking flow', { thread: 'Calendar', at: ago(5), look: 'Open it on a phone.', url: 'https://github.com/northwind/shop-web/pull/209' });
+  const booked = row('booked', 'north', { name: 'Booking', standing: 'done', status: 'It is ready.', next: { text: 'Ship it', url: null }, finished: [flow] });
+  const read = detailOf(booked, { finished: [{ ...flow, report: 'The flow has **three** steps.' }] });
+
+  it('stands in the row with how to look at it, right after what needs the person, and has a tab with its number', () => {
+    const html = page(answer(groups, [row('gifts', 'north'), booked, shop]));
+    expect(rowOf(html, 'booked')).toContain('|Booking|Done|The booking flow|Next|Open it on a phone.|');
+    expect(html).toMatch(/<time[^>]*title="Done [^"]*">5h<\/time>/);
+    expect([...html.matchAll(/data-work-row="(\w+)"/g)].map(([, id]) => id)).toEqual(['shop', 'booked', 'gifts']);
+    const tabs = [...html.matchAll(/<button[^>]*data-tab="[^>]*>/g)].map(([tab]) => [/data-tab="(\w+)"/.exec(tab)![1], /data-done="(\d+)"/.exec(tab)?.[1] ?? null]);
+    expect(tabs).toEqual([['all', null], ['needs_you', null], ['done', '1'], ['moving', null], ['waiting', null]]);
+    // Nothing is bright green while nothing is done
+    expect(page(some)).not.toContain('data-done=');
+  });
+
+  it('begins the panel with what it is, how to look at it and what the agent wrote, over the two ways on', () => {
+    const html = panelOf({ row: booked, detail: read, asks: fromApp([]) });
+    expect(text(html)).toContain('|The booking flow|Done 5 hours ago in “Calendar”|Open it on a phone.|Open pull request #209|');
+    expect(text(html)).toContain('|What the agent wrote|The flow has|three|steps.|');
+    expect(text(html)).toContain('|Looks good|Takes it off the list. Nothing is sent.|');
+    expect(html).toContain('aria-label="Say what to change"');
+    expect(html).toContain('href="https://github.com/northwind/shop-web/pull/209"');
+    // Until it is read, what the row knows is there
+    expect(text(panelOf({ row: booked, detail: undefined, asks: fromApp([]) }))).toContain('|The booking flow|');
+  });
+
+  it('names the other finished pieces under the newest one', () => {
+    const list = piece('list', 'The price list', { at: ago(30) });
+    expect(text(panelOf({ row: { ...booked, finished: [flow, list] }, detail: undefined }))).toMatch(/\|The booking flow\|.*\|Also done\|The price list\|1d\|/);
+  });
+
+  it('is still said under About once it is over', () => {
+    const over = [flow, ...['a', 'b', 'c', 'd'].map((id) => piece(id, `Piece ${id}`, { at: ago(50), url: null }))];
+    const about = text(panelOf({ row: { ...booked, standing: 'quiet', finished: [] }, detail: detailOf(booked, { finishedBefore: over }), part: 'about' }));
+    expect(about).toContain('|Finished before|5|The booking flow|5 hours ago|Piece a|');
+    expect(about).toContain('|Show all 5|');
+  });
+});
+
+it('gives no state of a task the green of finished work, in the colours of either tracker', () => {
+  const green = ['#0f783c', '#4cb782', '#22c55e', '#16A34A', '#46A758', '#84cc16'];
+  const other = ['#5e6ad2', '#f2c94c', '#f59e0b', '#26b5ce', '#95a2b3', '#eb5757', '#60646C', '#3b82f6', '#bec2c8', 'var(--ok)', ''];
+  expect([green.filter((one) => !isGreen(one)), other.filter(isGreen)]).toEqual([[], []]);
 });
 
 describe('the tasks of an open row', () => {

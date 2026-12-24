@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '@/lib/found-workstreams-api';
 import {
-  NEW_GROUP, describeWork, dismissWork, hideGroup, mergeWork, movePlaceInto, moveWork, moveWorkToNewGroup, pinWork, placeAlone, renameWork, restoreWork, type WorkChange,
+  NEW_GROUP, answered, describeWork, dismissWork, hideGroup, looksGood, mergeWork, movePlaceInto, moveWork, moveWorkToNewGroup, pinWork, placeAlone, renameWork, restoreWork, type WorkChange,
 } from '@/lib/workstreams-changes';
-import { GOES_ON } from '@/lib/workstreams-words';
-import { ago, answer, group, place, row } from './work-builders';
+import { AGENT_HAS_IT, GOES_ON } from '@/lib/workstreams-words';
+import { ago, answer, group, piece, place, row } from './work-builders';
 
 vi.mock('@/lib/found-workstreams-api');
 beforeEach(() => void vi.clearAllMocks());
@@ -168,5 +168,40 @@ describe('what goes out, and what the page says', () => {
     const gone = { id: 'old', name: 'Old theme', groupId: 'past', why: 'wrong' as const, of: null, at };
     expect(said(restoreWork(gone))).toEqual(['“Old theme” is back', undefined]);
     expect(said(restoreWork(gone, 'Old projects'))).toEqual(['“Old theme” is back', 'Its group Old projects is hidden.']);
+  });
+});
+
+describe('what an agent finished', () => {
+  const [flow, prices] = [piece('flow', 'The booking flow'), piece('prices', 'The price list', { at: ago(5) })];
+  const booked = row('booked', 'north', { standing: 'done', status: 'The booking flow is ready.', next: { text: 'Look at it', url: null }, finished: [flow, prices] });
+  const done = answer([north, lumen], [booked, billing]);
+
+  it('leaves the list once it looks good, and its workstream rests when nothing else is finished there', () => {
+    const once = after(looksGood(flow), done);
+    expect(once.workstreams).toEqual([{ ...booked, finished: [prices] }, billing]);
+    expect(after(looksGood(prices), once).workstreams[0]).toEqual({ ...booked, finished: [], standing: 'quiet' });
+    // The server's own list can be there already
+    expect(after(looksGood(flow), once)).toBe(once);
+    // A question of the same work still waits
+    const asks = answer([north], [{ ...booked, standing: 'needs_you', finished: [flow] }]);
+    expect(after(looksGood(flow), asks).workstreams).toMatchObject([{ standing: 'needs_you', finished: [] }]);
+  });
+
+  it('is with its agent again once that has what to change', () => {
+    expect(answered(new Set(['flow', 'prices']))(done).workstreams[0]).toEqual({ ...booked, finished: [], standing: 'moving', status: AGENT_HAS_IT, next: null });
+    expect(answered(new Set(['flow']))(done).workstreams[0]).toEqual({ ...booked, finished: [prices] });
+    expect(answered(new Set())(done)).toBe(done);
+  });
+
+  it('is said to look good to nobody but the server', () => {
+    const { send, said } = looksGood(flow);
+    void send();
+    expect(vi.mocked(api.seenFinished).mock.calls).toEqual([['flow']]);
+    expect(said).toEqual({ title: 'Looks good', description: '“The booking flow” is off the list. Nothing was sent.' });
+  });
+
+  it('goes along into the workstream that its own one becomes a part of, the newest first', () => {
+    const [older, newer] = [row('older', 'north', { standing: 'done', finished: [prices] }), row('newer', 'north', { standing: 'done', finished: [flow] })];
+    expect(after(mergeWork(newer, older), answer([north], [older, newer])).workstreams).toMatchObject([{ id: 'older', standing: 'done', finished: [flow, prices] }]);
   });
 });
