@@ -6,8 +6,8 @@ export interface ContextFlag {
 }
 
 /**
- * Which contexts are hidden, and which workstreams were given another context. Rows outlive their
- * context, so one that leaves workspaces.json and comes back keeps both.
+ * Which groups are hidden, and which workstreams were given another context. Rows outlive their
+ * group, so one that leaves the list and comes back keeps both.
  */
 export class ContextStore {
   constructor(private readonly store: Store) {
@@ -70,16 +70,23 @@ export class ContextStore {
       .run(workstreamKey, contextId, new Date().toISOString());
   }
 
-  /** Open cards and conversations waiting on a reply, by workspace. Host alerts belong to no context. */
+  /**
+   * Open cards and conversations waiting on a reply, by group. Host alerts belong to none. A card that counts due
+   * tasks of several groups stands in none of them, and waits in each.
+   */
   countActiveItems(): Map<string, number> {
-    const counts = new Map(Object.entries(this.store.countActionableCommsByWorkspace()));
-    const cards = this.store.db
+    const rows = this.store.db
       .prepare(
-        `SELECT workspace, COUNT(*) AS n FROM cards
-         WHERE status = 'open' AND COALESCE(source_ref, '') NOT LIKE 'health:%' GROUP BY workspace`
+        `SELECT group_id, COUNT(*) AS n FROM (
+           SELECT group_id FROM cards WHERE status = 'open' AND COALESCE(source_ref, '') NOT LIKE 'health:%'
+           UNION ALL SELECT group_id FROM comms_items WHERE direction = 'inbound' AND state = 'needs_reply'
+           UNION ALL SELECT group_id FROM (
+             SELECT DISTINCT cards.id, task.value AS group_id FROM cards, json_each(cards.task_groups_json) AS task
+             WHERE cards.status = 'open' AND cards.group_id IS NULL
+           )
+         ) WHERE group_id IS NOT NULL GROUP BY group_id`
       )
-      .all() as { workspace: string; n: number }[];
-    for (const { workspace, n } of cards) counts.set(workspace, (counts.get(workspace) ?? 0) + n);
-    return counts;
+      .all() as { group_id: string; n: number }[];
+    return new Map(rows.map(({ group_id, n }) => [group_id, n]));
   }
 }

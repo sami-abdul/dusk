@@ -18,11 +18,11 @@ export interface Asked {
 export interface CommsJump {
   commsId: string;
   nonce: number;
-  /** The list it was next to, when a page that was loaded anew comes back to what it showed. */
+  /** The list to show it next to. With one it opens to be read, also when it is closed: after a reload, or from Recent activity. */
   tab?: PeopleTab;
 }
 
-/** What a point stands for can be over, and so can what the page showed before. Both are read where they were. */
+/** What a point stands for can be over, and so can what the page showed before or an entry of Recent activity tells of. All are read where they were. */
 const isReadClosed = ({ from, tab }: { from: Asked['from']; tab?: PeopleTab }) => from === 'panel' || tab !== undefined;
 
 export interface AskedOptions {

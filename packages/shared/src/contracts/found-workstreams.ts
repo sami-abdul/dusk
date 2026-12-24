@@ -181,7 +181,7 @@ export interface WorkstreamsFoundEvent {
 export interface WorkstreamsChanged extends WorkstreamsAnswer {
   /** The ID of the group or workstream that this call made. */
   made?: string;
-  /** Takes this change back, sent to `POST /api/workstreams/undo`, until the next one. */
+  /** Takes this change back, sent to `POST /api/workstreams/undo`, until the next one. Not there when the call changed nothing. */
   undo?: string;
 }
 
