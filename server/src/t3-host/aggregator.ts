@@ -111,9 +111,9 @@ export interface MachineThreadList {
   thisDevice?: boolean;
   threads: { id: string; title: string }[];
   /** How many cards of this machine are on the list now: what waits for the person there, by the rules of the Inbox. */
-  waiting: number;
+  waiting?: number;
   /** How many of its threads have yet to be read. Until then more can wait than `waiting` says. */
-  unread: number;
+  unread?: number;
 }
 const LIST_STATE: Record<HostStatus, ScanMachineState> = {
   online: 'read', connecting: 'sending', degraded: 'offline', compatibility: 'offline', sign_in: 'signed_out', disabled: 'off',

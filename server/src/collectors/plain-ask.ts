@@ -313,6 +313,10 @@ export function readPlainAsk(text: string): PlainAsk | null {
     return part < end ? 3 : act === 'asks' ? 6 : 5;
   };
 
+  /** Items of a list are seldom sentences, so a comma keeps them apart. */
+  const inOneLine = (said: readonly string[]) => plain(said.map(plain).filter(Boolean)
+    .map((words, i, all) => (i === all.length - 1 || /[.,;:!?…。！？]$/.test(words) ? words : `${words},`)).join(' '));
+
   const title = (sentence: Sentence): string => {
     // Questions that stand together, or in one list, are asked together.
     const isQuestion = (other: Sentence | undefined) => Boolean(other?.question && (other.act === 'asks' || other.act === 'leave'));
@@ -320,17 +324,20 @@ export function readPlainAsk(text: string): PlainAsk | null {
     let from = sentences.indexOf(sentence);
     let said = [sentence];
     if (sentence.question && inItem(sentence)) {
-      said = sentences.filter((other) => isQuestion(other) && inItem(other) && blocks[other.part] === blocks[sentence.part]);
+      const list = sentences.filter((other) => inItem(other) && blocks[other.part] === blocks[sentence.part]);
+      // "Questions for you:" makes one of every item.
+      const all = sentences[sentences.indexOf(list[0]) - 1]?.act === 'needs';
+      said = list.filter((other, i) => (all ? other.part !== list[i - 1]?.part : isQuestion(other)));
     } else if (sentence.question) {
       while (isQuestion(sentences[from - 1]) && sentences[from - 1].part === sentence.part) said.unshift(sentences[--from]);
     }
-    const ask = plain(said.map(({ raw }) => raw).join(' '));
+    const ask = inOneLine(said.map(({ raw }) => raw));
     // "I need two things from you:" says little without them.
     if (leadsList(sentence) && (sentence.act === 'needs' || /[:：]$/.test(ask))) {
       const items = parts.slice(sentence.part + 1);
       const length = items.findIndex(({ kind }) => kind !== 'item');
       const heads = items.slice(0, length < 0 ? undefined : length).map((item) => sentencesOf(item, 0)[0]?.raw ?? '');
-      return plain(`${ask.replace(/[.:：]?$/, ':')} ${heads.join(' ')}`);
+      return plain(`${ask.replace(/[.:：]?$/, ':')} ${inOneLine(heads)}`);
     }
     // So does "Please confirm.", unless the sentence before it is long.
     const before = ask.length < 30 && said.length === 1 && sentences[from - 1] ? plain(`${sentences[from - 1].raw} ${ask}`) : ask;

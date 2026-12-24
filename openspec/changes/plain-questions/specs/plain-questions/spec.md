@@ -1,13 +1,27 @@
 ## ADDED Requirements
 
 ### Requirement: A Question in Plain Words Is a Card
-When an agent has ended its run with a message that has no closing lines and asks the person for something at its end, the Inbox SHALL show a card for it. Such a message is one whose last paragraph asks a question, whose last list has a question right above it, or whose last list has questions in it. The question marks "?", "？" and "؟" count. A request without a question mark, such as "Let me know which one you prefer", "Tell me whether I should go on", "Please confirm" or "I wait for your go-ahead", SHALL count too. A question mark in code, a quote, a link or a heading SHALL NOT count, and neither SHALL a closing courtesy such as "Let me know if you want pictures too" or "Feel free to ask". The card SHALL show the question as its title and the whole message below it, and take an answer like every other card.
+When an agent has ended its run with a message that has no closing lines and asks the person for something, the Inbox SHALL show a card for it. A message asks when it puts a question to the person, asks for an answer without a question mark, names what the agent needs from the person before it can go on, or says that it goes on once the person has said or done something. It SHALL count wherever it stands in the message, also above a list of choices or above reasons. The question marks "?", "？" and "؟" count.
 
-A message that has closing lines SHALL be judged by them alone.
+Words in code, quotes, links and tables SHALL NOT count. Neither SHALL a question that the message answers itself, a sentence about what an app asks or needs, nor a closing courtesy such as "Let me know if you want pictures too" or "Feel free to ask".
+
+The card SHALL show what is asked as its title and the whole message below it, and take an answer like every other card. A message that has closing lines SHALL be judged by them alone.
 
 #### Scenario: A choice at the end
 - **WHEN** an agent ends its run with "Which one do you want?" and a list of two choices
 - **THEN** the Inbox shows a card with that question, and the browser alerts like for any other question
+
+#### Scenario: A request without a question mark
+- **WHEN** an agent ends its run with "I haven't sent the mail yet. Tell me which date is right and I'll send it."
+- **THEN** the Inbox shows a card for it, and the browser alerts
+
+#### Scenario: Something the agent lacks
+- **WHEN** an agent ends its run with "To finish the invoice I need:" and a list of two things
+- **THEN** the card names both
+
+#### Scenario: A report about a form
+- **WHEN** a message says "The form needs your name. Nothing is sent until you press the button." and asks nothing itself
+- **THEN** there is no card
 
 #### Scenario: An answer
 - **WHEN** the person answers that card in the Inbox
@@ -22,7 +36,7 @@ A message that has closing lines SHALL be judged by them alone.
 - **THEN** there is no card
 
 ### Requirement: An Offer Is Quiet
-When the agent has finished and its question only offers more work, the card SHALL have the low priority and SHALL NOT send an alert.
+When the message says that the asked work is done and only offers more, a card for it SHALL have the low priority and SHALL NOT send an alert. An offer that asks nothing, such as "I can add tests if you like", SHALL NOT make a card.
 
 #### Scenario: More work on offer
 - **WHEN** an agent writes "Everything is done. Want me to add tests as well?"

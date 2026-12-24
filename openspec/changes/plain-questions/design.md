@@ -10,9 +10,15 @@ A paired machine's threads come in over T3's own connection. `asks.ts` keeps wha
 
 ## Decisions
 
-**The rule reads one message and nothing else.** `readPlainAsk(text)` returns the question and whether it is an offer, or null. Everything about the thread, such as whether the agent stopped, is decided where the other asks are decided. So the rule can be held against a list of real endings.
+**The rule reads one message and nothing else.** `readPlainAsk(text)` returns what is asked and whether it is an offer, or null. Everything about the thread, such as whether the agent stopped, is decided where the other asks are decided. So the rule can be held against a list of real endings.
 
-**Only the end of the message counts.** An agent that waits says so last. A question further up is part of the report, or was answered below. The end is the last paragraph, or what stands right above a list of choices at the end. Code, quotes, links, tables and headings are left out, because a question mark in them is not the agent's.
+**What a sentence wants decides, not its question mark or its place.** The first version looked for a question mark in the last paragraph. Held against 184 last messages that Claude and Codex wrote on made-up tasks, it found 35 of the 68 that ask: three in four ask without a question mark, and one in five asks in the middle, with a list or reasons after it. So each sentence is read for what it wants: an answer, a yes, something the agent lacks, or a go-ahead it waits for. Code, quotes, links and tables are left out, because their words are not the agent's to the person. The agent itself has to need, wait or go on, so "the form needs your name" is a report about a form.
+
+**Whether the work is done separates an ask from an offer.** "Tell me and I'll add it" is both. A message says at its start whether the asked work is done: "I haven't changed anything yet", or "Fixed." The rule reads that and takes the same words for an ask or for an offer.
+
+**The numbers.** The rule was tuned on one half of the 184 and then counted once on the other, unread half: 22 of 23 asks, 2 of 16 offers taken for asks, none of 29 reports, among the messages whose reading is not in doubt. A part of the list is in the tests.
+
+**No model reads the messages.** The rule reaches what was aimed for, and a model would need a plan before the first card could come. What the rule misses is mostly a sentence that never asks.
 
 **An offer is a card, and a quiet one.** "Want me to add tests as well?" is the most common end of a finished run. It is a question to the person, so it is on the list. The agent is done without the answer, so it gets the low priority, which never alerts.
 
@@ -27,4 +33,5 @@ A paired machine's threads come in over T3's own connection. `asks.ts` keeps wha
 ## Risks
 
 - An agent that wakes up by itself after its question, such as when a task in the background ends, writes something newer and closes its own card. The closing lines have no such limit.
-- Languages other than English: the question mark counts in all of them. The clear asks without one, and offers, are known in English only. An offer in another language alerts.
+- Languages: the question mark counts in all of them. Asks without one are known in English, German, Spanish, French, Japanese, Arabic and Hindi, with fewer ways of asking than in English.
+- An offer whose message does not say that the work is done looks like an ask, so it alerts.
