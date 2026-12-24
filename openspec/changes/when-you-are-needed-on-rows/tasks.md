@@ -20,4 +20,4 @@
 
 ## 4. Before it is done
 
-- [ ] 4.1 A phone, light and dark, and midnight on a page that is open
+- [x] 4.1 A phone, light and dark, and midnight on a page that is open
