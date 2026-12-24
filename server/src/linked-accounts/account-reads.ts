@@ -495,6 +495,7 @@ export class AccountReads {
       const account = res.account ?? null;
       const read = new Set(res.items.map((item) => item.id));
       const keep = new Set(res.keepIds ?? []);
+      for (const row of stored) if (res.keeps?.(row)) keep.add(row.id);
       if (!res.incomplete) delete clocks.incomplete;
       else {
         // An incomplete read cannot say which stored rows its odd items are, so it drops none of

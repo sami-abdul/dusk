@@ -44,35 +44,38 @@ export interface SignedInIssue {
 
 export interface SignedInIssues {
   issues: SignedInIssue[];
-  /** Issues that came without something Dusk needs. They are still open. */
-  oddIds: string[];
-  /** One came with no ID, or the list moved while it was read, so an issue that is missing may still be open. */
+  /** Issues that came without something Dusk needs, each by its ID, or by its key when that is what it lacks. They are still open. */
+  odd: string[];
+  /** One came with neither, or the list moved while it was read, so an issue that is missing may still be open. */
   incomplete: boolean;
   /** How many came that could not be read. */
   missing: number;
 }
 
-/** Collects issues by ID, the first copy winning, and what was wrong with the others. */
+/**
+ * Collects issues, the first copy winning, and what was wrong with the others. An issue goes by its
+ * ID, or by its key when it came without one.
+ */
 export class IssueCollector {
   private readonly issues = new Map<string, SignedInIssue>();
   private readonly odd = new Set<string>();
-  /** Rows without an ID, in this list and in the list that had the most of them. The same one may be on both. */
+  /** Rows with neither, in this list and in the list that had the most of them. The same one may be on both. */
   private unnamed = 0;
   private mostUnnamed = 0;
   incomplete = false;
 
   /** `issue` is null for one that came without something Dusk needs. */
-  add(id: string | null, issue: SignedInIssue | null): void {
-    if (!id) {
+  add(name: string | null, issue: SignedInIssue | null): void {
+    if (!name) {
       this.unnamed++;
       this.incomplete = true;
-    } else if (this.has(id)) return;
-    else if (issue) this.issues.set(id, issue);
-    else this.odd.add(id);
+    } else if (this.has(name)) return;
+    else if (issue) this.issues.set(name, issue);
+    else this.odd.add(name);
   }
 
-  has(id: string | null): boolean {
-    return id !== null && (this.issues.has(id) || this.odd.has(id));
+  has(name: string | null): boolean {
+    return name !== null && (this.issues.has(name) || this.odd.has(name));
   }
 
   /** One list was read to its end. Issues came and none could be read: that must never look like an empty list. */
@@ -87,7 +90,7 @@ export class IssueCollector {
   }
 
   done(): SignedInIssues {
-    return { issues: [...this.issues.values()], oddIds: [...this.odd], incomplete: this.incomplete, missing: this.missing };
+    return { issues: [...this.issues.values()], odd: [...this.odd], incomplete: this.incomplete, missing: this.missing };
   }
 }
 
@@ -103,6 +106,12 @@ export function needList(value: unknown): unknown[] {
   if (!Array.isArray(value)) throw new ServiceError('unexpected');
   return value;
 }
+
+/**
+ * Whether more follows on a page, by the service's own word. When it says nothing about that, a full
+ * page counts as one with more behind it: what is missing from a list that ends looks finished.
+ */
+export const goesOn = (said: unknown, rows: number, fullPage: number): boolean => (typeof said === 'boolean' ? said : rows >= fullPage);
 
 export function names(value: unknown): string[] {
   return (Array.isArray(value) ? value : []).slice(0, 20)

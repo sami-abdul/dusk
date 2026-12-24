@@ -97,6 +97,8 @@ export interface TrackerReadResult {
   disconnected?: boolean;
   /** Items the service listed but sent malformed this time. Their stored rows stay as they were. */
   keepIds?: string[];
+  /** The same where a whole stored ID is not known: whether a stored row is one of those items. */
+  keeps?: (row: { id: string; issueKey: string; account: string | null }) => boolean;
   /**
    * Set when an item came back with no usable id, so which stored row it is cannot be told. Every
    * stored row this read does not replace then stays until a complete read.

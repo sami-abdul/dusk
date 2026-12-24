@@ -230,14 +230,17 @@ export async function readLinear(config: TrackerConfig, key: string, request: ty
 }
 
 /**
- * The issues of a browser sign-in, sorted as those read with a key. They come from the read that the
- * Inbox uses too, so a board and the Inbox never ask twice.
+ * The issues of a browser sign-in, sorted as those read with a key, and how many could not be read.
+ * They come from the read that the Inbox uses too, so a board and the Inbox never ask twice.
  */
-export async function readSignedIn(config: TrackerConfig, tracker: Tracker, signedIn: SignedInTracker): Promise<SourceWorkstream[]> {
+export async function readSignedIn(
+  config: TrackerConfig, tracker: Tracker, signedIn: SignedInTracker
+): Promise<{ rows: SourceWorkstream[]; unreadable: number }> {
   if (unsortable(config, tracker)) throw new TrackerReadError('This sign-in cannot sort the issues', 'sign_in_cannot_sort');
   const groups = new Groups(tracker, config.workspaces);
   try {
-    for (const issue of (await signedIn.issues()).issues) {
+    const { issues, missing } = await signedIn.issues();
+    for (const issue of issues) {
       const { id, key, title, url, stateName, stateType, stateColor, priority, assigneeName, labels, updatedAt, project } = issue;
       groups.add({
         id, title, stateName, stateColor, assigneeName, labels, updatedAt, issueKey: key, pullRequests: [],
@@ -247,11 +250,11 @@ export async function readSignedIn(config: TrackerConfig, tracker: Tracker, sign
         stateGroup: category(stateType),
       }, issueGroups(tracker, issue), tracker === 'plane' ? 'planeProjects' : project ? 'linearProjects' : 'linearTeams');
     }
+    return { rows: groups.list(), unreadable: missing };
   } catch (error) {
     if (!(error instanceof ServiceError)) throw error;
     throw new TrackerReadError('The signed-in tracker could not be read', error.problem, undefined, error.retryAfterMs);
   }
-  return groups.list();
 }
 
 interface PlaneState extends Named { group: string; color?: string }

@@ -81,15 +81,17 @@ export function signedInTracker(signIn: SignIn, tracker: Tracker, generation: nu
         };
       }
       const today = getTodayPkt();
+      const account = trackerAccountStamp(config, tracker, null, { generation, signedIn });
+      const odd = new Set(found.odd);
       return {
         items: found.issues.map((issue) => trackerItem(config, tracker, issue, today)).filter((item): item is OwnedTrackerItem => item !== null),
         error: null,
-        // A Plane row is named by its project too, which an odd one may not say.
-        keepIds: tracker === 'linear' ? found.oddIds.map((id) => `linear:${id}`) : [],
-        incomplete: found.incomplete || (tracker === 'plane' && found.oddIds.length > 0),
+        // A stored ID ends in the issue's own. A key names an issue only within its account.
+        keeps: (row) => odd.has(row.id.slice(row.id.lastIndexOf(':') + 1)) || (row.account === account && odd.has(row.issueKey)),
+        incomplete: found.incomplete,
         note: missingWords(found.missing, 'open issue') ?? undefined,
         repair,
-        account: trackerAccountStamp(config, tracker, null, { generation, signedIn }),
+        account,
       };
     },
   };

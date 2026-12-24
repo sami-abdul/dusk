@@ -1,6 +1,6 @@
 import { asRecord, ServiceError } from './http.js';
 import {
-  IssueCollector, isNoSuchTool, names, needList, needRecord,
+  goesOn, IssueCollector, isNoSuchTool, names, needList, needRecord,
   type AskTool, type IssueGroup, type SignedInIssue, type SignedInIssues, type SignedInPerson,
 } from './reading.js';
 import { itemLink, type SignInService } from './services.js';
@@ -64,10 +64,12 @@ function group(raw: unknown, id: unknown, key?: string): IssueGroup | null {
   return { id: cleanId(record?.id ?? id) ?? name, name, ...(groupKey ? { key: groupKey } : {}) };
 }
 
-/**
- * One issue from either set of tools. The older one keeps the issue's ID in `uuid` and its key in
- * `id`. `asked` is the kind of state that list was asked for, when it was asked for one.
- */
+/** An issue's ID. The older tools keep it in `uuid`, and the key in `id`. */
+const issueId = (row: Record<string, unknown> | null) => cleanId(row?.uuid ?? row?.id);
+/** What an issue goes by: its ID, or its key when it came without one. */
+const issueName = (row: Record<string, unknown> | null) => issueId(row) ?? cleanId(row?.identifier ?? row?.id);
+
+/** One issue from either set of tools. `asked` is the kind of state that list was asked for, when it was asked for one. */
 function readIssue(row: Record<string, unknown>, id: string, service: SignInService, me: string, mine: boolean, asked: string | null): SignedInIssue | null {
   const key = cleanText(row.identifier ?? (row.uuid ? row.id : null), 40);
   const title = cleanText(row.title);
@@ -96,8 +98,8 @@ export async function linearIssues(ask: AskTool, service: SignInService, me: str
   const found = new IssueCollector();
   const add = (raw: unknown, mine: boolean, asked: string | null = null) => {
     const row = asRecord(raw);
-    const id = cleanId(row?.uuid ?? row?.id);
-    found.add(id, row && id ? readIssue(row, id, service, me, mine, asked) : null);
+    const id = issueId(row);
+    found.add(issueName(row), row && id ? readIssue(row, id, service, me, mine, asked) : null);
   };
 
   const newer = async (mine: boolean, most: number) => {
@@ -110,9 +112,9 @@ export async function linearIssues(ask: AskTool, service: SignInService, me: str
         view: { type: 'All' }, filter, orderBy: 'updatedAt', orderDirection: 'DESC', limit: NEW_PAGE, skip, select: SELECT,
       }));
       const rows = needList(answer.issues);
-      const again = skip > 0 ? cleanId(asRecord(rows[0])?.id) : null;
+      const again = skip > 0 ? issueName(asRecord(rows[0])) : null;
       if (mine && skip > 0 && !found.has(again)) found.incomplete = true;
-      // Without an ID that row is still the last one of the page before, so it is not counted twice.
+      // Without a name that row is still the last one of the page before, so it is not counted twice.
       rows.slice(skip > 0 && !again ? 1 : 0).forEach((row) => add(row, mine));
       const before = read;
       read = skip + rows.length;
@@ -139,10 +141,15 @@ export async function linearIssues(ask: AskTool, service: SignInService, me: str
         const rows = needList(answer.issues);
         rows.forEach((row) => add(row, mine, state));
         read += rows.length;
-        const next: string | null = answer.hasNextPage === true && typeof answer.cursor === 'string' ? answer.cursor : null;
-        if (!mine) break;
-        if (answer.hasNextPage === true && (!next || next === cursor || rows.length === 0)) throw new ServiceError('unexpected');
-        if (next && read >= most) throw new ServiceError('too_many');
+        if (!mine || !goesOn(answer.hasNextPage, rows.length, OLD_PAGE)) break;
+        const next: string | null = typeof answer.cursor === 'string' ? answer.cursor : null;
+        if (!next || next === cursor || rows.length === 0) {
+          if (answer.hasNextPage === true) throw new ServiceError('unexpected');
+          // It may have been the last page after all, so what came is good.
+          found.incomplete = true;
+          break;
+        }
+        if (read >= most) throw new ServiceError('too_many');
         cursor = next;
       } while (cursor);
     }

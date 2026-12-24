@@ -44,6 +44,12 @@
 - [x] 7.8 Several Jira sites share the places an account has, and an item that is only read says where to change it
 - [x] 7.9 A panel gets a new link by itself when Dusk is back, as after a restart, and says in the words of the rest of the page why none came
 
+## 8. After the merge
+
+- [x] 8.1 A full page that does not say whether more follow is never taken for the last one, so no card closes for an item on a later page
+- [x] 8.2 An item that keeps coming without something Dusk needs keeps its row and its card, known by its ID or its key
+- [x] 8.3 Workstreams says how many open issues of a tool it had to leave out
+
 ## Left for later
 
 None of these loses anything for good:

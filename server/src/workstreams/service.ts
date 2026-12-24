@@ -65,7 +65,7 @@ function retryAfterOf(err: unknown): number {
 export type SourceSnapshot = Omit<TrackerSnapshot, 'workstreams'> & { workstreams: SourceWorkstream[] };
 
 /** One source's answer: rows of its own from a tracker, or pull requests still to be placed from GitHub. */
-interface SourceRead { rows: SourceWorkstream[]; prs?: GitHubPr[] }
+interface SourceRead { rows: SourceWorkstream[]; prs?: GitHubPr[]; unreadable?: number }
 
 export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
   const { config, request = fetch, readKey = readEnvValue, now = Date.now } = deps;
@@ -164,7 +164,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     if (account) {
       sources.set('github', async () => ({ rows: [], prs: await readWaiting(account.ask, config, previous.get('github')?.prs) }));
     }
-    for (const [tracker, read] of signedIn) sources.set(tracker, async () => ({ rows: await readSignedIn(config, tracker, read) }));
+    for (const [tracker, read] of signedIn) sources.set(tracker, () => readSignedIn(config, tracker, read));
     for (const tracker of signedOut) {
       sources.set(tracker, () => Promise.reject(new TrackerReadError('The tracker waits for a new sign-in', 'signed_out')));
     }
@@ -192,6 +192,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     }
     const workstreams: SourceWorkstream[] = [];
     const waiting: GitHubPr[] = [];
+    const unreadable: Partial<Record<WorkstreamSource, number>> = {};
     const times: number[] = [];
     let cold = false;
     let asked = 0;
@@ -213,6 +214,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
         times.push(cached.at);
         workstreams.push(...structuredClone(cached.rows));
         waiting.push(...cached.prs ?? []);
+        if (cached.unreadable) unreadable[tracker] = cached.unreadable;
       }
     });
     if (github.partial && !unavailable.includes('github')) unavailable.push('github');
@@ -229,6 +231,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     return {
       result: {
         configured, unavailable, workstreams, ...(signedOut.size ? { signedOut: [...signedOut] } : {}),
+        ...(Object.keys(unreadable).length ? { unreadable } : {}),
         syncedAt: times.length ? new Date(Math.min(...times)).toISOString() : null,
       },
       cold,

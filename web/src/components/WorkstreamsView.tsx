@@ -192,6 +192,15 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
             {rows.some(row => row.tracker === source) && ' Its issues here may be out of date.'}
           </p>
         ))}
+        {(['plane', 'linear'] as const).map(source => {
+          const count = data?.unreadable?.[source] ?? 0;
+          const [issues, them] = count === 1 ? ['1 open issue', 'it'] : [`${count} open issues`, 'them'];
+          return count > 0 && (
+            <p key={source} role="status" className={notice}>
+              {issues} from {sourceNames[source]} could not be read and {count === 1 ? 'is' : 'are'} missing here. Open {sourceNames[source]} to see {them}.
+            </p>
+          );
+        })}
         {error && (
           <p role="status" className={notice}>
             Could not refresh {failed ? 'workstreams' : unavailable}. {rows.length > 0 && 'Some results may be out of date. '}Try refreshing again.

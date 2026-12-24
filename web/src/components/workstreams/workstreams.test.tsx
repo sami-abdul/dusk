@@ -213,6 +213,22 @@ describe('tracker tab', () => {
     expect(waits(withoutSources({ ...data, unavailable: ['linear'], signedOut: ['linear'] }, ['linear']))).not.toMatch(/can no longer read|Payments/);
   });
 
+  it('says how many issues of a tracker could not be read', () => {
+    const lacks = (unreadable: TrackerSnapshot['unreadable']) => render(<WorkstreamsBoard {...board} data={{ ...data, unreadable }} />);
+    expect(lacks(undefined)).not.toContain('could not be read');
+    const one = lacks({ linear: 1 });
+    expect(one).toContain('1 open issue from Linear could not be read and is missing here. Open Linear to see it.');
+    expect(one).toContain('Payments');
+    expect(one).not.toMatch(/Could not refresh|from Plane/);
+    const both = lacks({ linear: 2, plane: 3 });
+    expect(both).toContain('2 open issues from Linear could not be read and are missing here. Open Linear to see them.');
+    expect(both).toContain('3 open issues from Plane could not be read and are missing here. Open Plane to see them.');
+    // Disconnecting one takes its line off at once, before the next read.
+    const without = render(<WorkstreamsBoard {...board} data={withoutSources({ ...data, unreadable: { linear: 2, plane: 3 } }, ['linear'])} />);
+    expect(without).toContain('3 open issues from Plane');
+    expect(without).not.toContain('from Linear');
+  });
+
   it('expands a single row and toggles all from the board controls', async () => {
     const { html, press, toggle } = await open();
     expect(html()).toContain('Blocked on Morgan');

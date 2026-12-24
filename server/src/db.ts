@@ -3721,11 +3721,12 @@ export class Store {
   }
 
   /** Each stored row of a tracker with the account it was read with, null for a row an older build stored. */
-  listTrackerRowAccounts(source: 'linear' | 'plane'): { id: string; account: string | null }[] {
-    return (this.db.prepare('SELECT id, read_account FROM tracker_items WHERE source = ?').all(source) as {
+  listTrackerRowAccounts(source: 'linear' | 'plane'): { id: string; issueKey: string; account: string | null }[] {
+    return (this.db.prepare('SELECT id, issue_key, read_account FROM tracker_items WHERE source = ?').all(source) as {
       id: string;
+      issue_key: string;
       read_account?: string | null;
-    }[]).map((r) => ({ id: r.id, account: r.read_account ?? null }));
+    }[]).map((r) => ({ id: r.id, issueKey: r.issue_key, account: r.read_account ?? null }));
   }
 
   replaceTrackerItems(

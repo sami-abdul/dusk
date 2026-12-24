@@ -45,6 +45,8 @@ export interface FakeOdd {
   toolStatus?: (tool: string, args: Json) => { status: number; headers?: Record<string, string> } | undefined;
   /** Tools answer with this instead of data. */
   toolAnswer?: (tool: string, args: Json) => Json | undefined;
+  /** Fields that are missing from everything the tools answer. */
+  without?: string[];
 }
 
 interface App { name: string; secret: string | null; method: string; redirects: string[] }
@@ -260,8 +262,8 @@ export class FakeCompany {
     if (!Object.hasOwn(known, name)) return { error: { code: -32602, message: `Tool ${name} not found` } };
     const extra = Object.keys(args).filter((key) => !known[name].includes(key));
     if (extra.length) return { result: { isError: true, content: [{ type: 'text', text: `Unknown field ${extra[0]}` }] } };
-    const data = this.toolData(name, args);
-    const text = JSON.stringify(data);
+    const text = JSON.stringify(this.toolData(name, args), (field, value: unknown) => (this.odd.without?.includes(field) ? undefined : value));
+    const data = JSON.parse(text) as Json | Json[];
     if (this.id === 'plane') return { result: { content: [{ type: 'text', text }], structuredContent: Array.isArray(data) || !('results' in data || 'first_name' in data) ? { result: data } : data } };
     return { result: { content: [{ type: 'text', text }], ...(this.linearStyle === 'new' && this.id === 'linear' ? { structuredContent: data } : {}) } };
   }
@@ -334,7 +336,7 @@ export class FakeCompany {
         const person = (id: string, first: string) => (expand.has('assignees') ? { id, first_name: first, last_name: '', display_name: first.toLowerCase() } : id);
         const results = list.map((i) => Object.fromEntries(Object.entries({
           id: i.id, name: i.title, sequence_id: Number(i.key.split('-')[1]), priority: PLANE_PRIORITIES[i.priority], target_date: i.due, updated_at: i.updated,
-          state: { id: fakeUuid(700), name: i.state, group: i.stateType, color: '#f59e0b' }, project: { id: PROJECT_ID, name: 'Website', identifier: 'WEB' },
+          state: { id: fakeUuid(700), name: i.state, group: i.stateType, color: '#f59e0b' }, project: i.project === '' ? null : { id: PROJECT_ID, name: 'Website', identifier: 'WEB' },
           assignees: i.mine ? [person(this.me.id, 'Dana')] : i.assignee ? [person(fakeUuid(900), i.assignee)] : [],
           labels: (i.labels ?? []).map((name, at) => (expand.has('labels') ? { id: fakeUuid(800 + at), name } : fakeUuid(800 + at))), module_ids: [],
         }).filter(([key]) => fields.has(key))));

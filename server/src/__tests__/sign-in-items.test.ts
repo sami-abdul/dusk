@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectorProbeResponse, ConnectorSetupResponse, DashboardSnapshot, TrackerSnapshot } from '@dusk/shared/types';
 import type { SignInServiceId } from '../connectors/sign-in/services.js';
 import type { WorkspaceDefinition } from '../types.js';
-import { FAKE_SITE, fakeIssue, fakeTodo, type FakeIssue } from './fake-company.js';
+import { FAKE_SITE, fakeIssue, fakeTodo, fakeUuid, type FakeIssue } from './fake-company.js';
 import { Browser, dayFromNow, HERE, startSignInApp, words, type SignInApp } from './sign-in-app.js';
 
 vi.mock('../collectors/t3.js', async (real) => ({ ...(await real<object>()), ...(await import('./quiet-collectors.js')).quietT3 }));
@@ -13,12 +13,23 @@ vi.mock('../collectors/comms.js', async (real) => ({ ...(await real<object>()), 
 
 let dusk: SignInApp;
 const start = async (options?: Parameters<typeof startSignInApp>[0]) => (dusk = await startSignInApp(options));
-afterEach(() => dusk.close());
+afterEach(async () => {
+  vi.useRealTimers();
+  await dusk.close();
+});
 
 /** One sync, late enough for a new read. */
 const sync = async () => {
   dusk.pass(2 * 60_000);
   await dusk.read();
+};
+/** Syncs for 20 minutes. After 15 Dusk no longer waits for an answer that says which item is which. */
+const syncForLong = async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  for (let round = 0; round < 5; round++) {
+    vi.setSystemTime(Date.now() + 4 * 60_000);
+    await sync();
+  }
 };
 const items = (id: string) => dusk.store.listTrackerItems().filter((item) => item.source === id).sort((a, b) => a.issueKey.localeCompare(b.issueKey, 'en', { numeric: true }));
 const keys = (id: string) => items(id).map((item) => item.issueKey);
@@ -224,6 +235,46 @@ describe('odd answers', () => {
     dusk.companies[id].issues.splice(1, 1);
     await sync();
     expect(keys(id)).toEqual(['WEB-1', 'WEB-3']);
+  });
+
+  it.each([
+    ['linear', 'old', 'hasNextPage', 'cursor', 300],
+    ['plane', 'new', 'next_page_results', 'next_cursor', 230],
+  ] as const)('%s with its %s tools: a full page that does not say whether more follow is not the last one', async (id, style, flag, cursor, count) => {
+    await start();
+    dusk.companies.linear.linearStyle = style;
+    dusk.companies[id].issues = Array.from({ length: count }, (_, at) => fakeIssue(at + 1));
+    await new Browser(dusk).signIn(id);
+    dusk.companies[id].odd = { without: [flag] };
+    await sync();
+    expect(items(id)).toHaveLength(count);
+    expect(health(`connector:${id}`)).toMatchObject({ state: 'ok' });
+    // Nor does it say how to go on. Issues that are not on it may still be open.
+    dusk.companies[id].odd = { without: [flag, cursor] };
+    await sync();
+    expect(items(id)).toHaveLength(count);
+    expect(health(`connector:${id}`)).toMatchObject({ state: 'degraded' });
+  });
+
+  it('gitlab: a full page that does not say whether more follow is not the last one', async () => {
+    await start();
+    const { gitlab } = dusk.companies;
+    await new Browser(dusk).signIn('gitlab');
+    await sync();
+    const [first] = cards();
+    expect(first).toMatchObject({ title: 'Assigned: Merge request 1' });
+    // Newer ones push the first to the second page.
+    gitlab.todos.unshift(...Array.from({ length: 100 }, (_, at) => fakeTodo(at + 2)));
+    const isOpen = () => cards().some((card) => card.fingerprint === first.fingerprint);
+    for (const without of [['hasNextPage'], ['hasNextPage', 'endCursor']]) {
+      gitlab.odd = { without };
+      await sync();
+      expect(isOpen()).toBe(true);
+    }
+    gitlab.odd = {};
+    gitlab.todos.pop();
+    await sync();
+    expect(isOpen()).toBe(false);
   });
 
   it.each([
@@ -513,6 +564,65 @@ describe('items that come without what Dusk needs', () => {
     const { line } = await signIn(id, style);
     await sync();
     expect(await line()).toMatchObject({ line: '1 open issue is assigned to you. 1 open issue could not be read.' });
+  });
+
+  it.each([
+    ['linear', 'new', 'title'], ['linear', 'new', 'id'], ['linear', 'old', 'title'], ['linear', 'old', 'id'],
+    ['plane', 'new', 'title'], ['plane', 'new', 'id'], ['plane', 'new', 'project'],
+  ] as const)('%s with its %s tools: one that keeps coming without its %s is still open, so its row and its place in Needs You stay', async (id, style, missing) => {
+    await start();
+    const company = dusk.companies[id];
+    company.issues = [fakeIssue(1, { due: dayFromNow(-1) }), fakeIssue(2), fakeIssue(3)];
+    const { line } = await signIn(id, style);
+    await sync();
+    const before = cards();
+    expect(before).toHaveLength(1);
+    const whole = company.issues[0];
+    company.issues = [{ ...whole, [missing]: '' }, company.issues[1]];
+    await sync();
+    // It is known which one is odd, so the finished one goes at once.
+    expect(keys(id)).toEqual(['WEB-1', 'WEB-2']);
+    await syncForLong();
+    expect(keys(id)).toEqual(['WEB-1', 'WEB-2']);
+    expect(cards()).toEqual(before);
+    expect(await line()).toMatchObject({ line: '2 open issues are assigned to you, 1 is due. 1 open issue could not be read.' });
+    expect(check(id)).toMatchObject({ state: 'degraded', summary: expect.stringContaining('keep their last good rows') });
+    company.issues = [company.issues[1]];
+    await sync();
+    expect(keys(id)).toEqual(['WEB-2']);
+    expect(cards()).toEqual([]);
+    expect(check(id)).toMatchObject({ state: 'ok' });
+  });
+
+  it.each([['linear', 'new'], ['linear', 'old'], ['plane', 'new']] as const)('%s with its %s tools: Workstreams says how many it had to leave out', async (id, style) => {
+    await start();
+    fill(id, 2, 3);
+    const { browser } = await signIn(id, style);
+    const board = async () => {
+      dusk.pass(5 * 60_000);
+      const { workstreams, unreadable } = (await browser.ask<TrackerSnapshot>('POST', '/api/workstreams/tracker/refresh')).body;
+      return { unreadable, issues: workstreams.flatMap(({ issues }) => issues.map(({ issueKey }) => issueKey)).sort() };
+    };
+    expect(await board()).toEqual({ unreadable: { [id]: 3 }, issues: ['WEB-1', 'WEB-2'] });
+    // A read that fails leaves the issues of the one before, and what is missing among them.
+    dusk.companies[id].odd = { status: { tools: { status: 503 } } };
+    expect(await board()).toEqual({ unreadable: { [id]: 3 }, issues: ['WEB-1', 'WEB-2'] });
+    dusk.companies[id].odd = {};
+    fill(id, 2, 0);
+    expect(await board()).toEqual({ unreadable: undefined, issues: ['WEB-1', 'WEB-2'] });
+  });
+
+  it('one that is known by its key alone keeps no row of the account before, which may hold another issue with that key', async () => {
+    await start();
+    const { linear } = dusk.companies;
+    const { browser } = await signIn('linear', 'new');
+    await sync();
+    expect(keys('linear')).toEqual(['WEB-1', 'WEB-2']);
+    linear.me = { ...linear.me, id: fakeUuid(901), name: 'Robin Okafor' };
+    linear.issues = [fakeIssue(1, { id: '' }), fakeIssue(5)];
+    await browser.signIn('linear');
+    await sync();
+    expect(keys('linear')).toEqual(['WEB-5']);
   });
 
   it('one without an ID between two pages counts once too', async () => {
