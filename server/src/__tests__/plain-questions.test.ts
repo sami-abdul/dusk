@@ -586,14 +586,13 @@ describe('A machine that was away for a week', () => {
     await vi.waitFor(async () => expect(await d.cards()).toHaveLength(3), { timeout: 5000 });
     await d.sync.syncNow();
     await later();
-    const missing = [0, 1, 2, 3].find((n) => !Object.keys(d.asks()).includes(`page-${n}/page-${n}-1-1`))!;
     await d.close();
     expect(d.alerts).toEqual([]);
     t3.state.readPieces = 0;
-    hold(t3, ran(`page-${missing}`, `Page ${missing}`, { says: ['All links work.'] }));
+    // The one that is new after the start does not alert by itself, and the others wait for it.
     const next = await dusk(t3, d.dbPath);
     await next.sync.syncNow();
-    await vi.waitFor(() => expect(alertWords().map(({ title }) => title)).toEqual(['Studio: 3 cards need you']));
+    await vi.waitFor(() => expect(alertWords().map(({ title }) => title)).toEqual(['Studio: 4 cards need you']));
     await later();
     await next.sync.syncNow();
     await later();
@@ -648,6 +647,18 @@ describe('A machine that was away for a week', () => {
     vi.advanceTimersByTime(60_000);
     expect(told).toEqual([]);
     machines.stop();
+    // After a start its cards wait for a machine that is not here yet as long, and then for nothing.
+    const next = new EnvironmentAggregator({ t3EnvironmentId: 'this-device', workspaces: [], wattsonDir: none } as unknown as RuntimeConfig,
+      new EnvironmentAskStore(store.db), store);
+    next.onReturned = machines.onReturned;
+    const noted = store.listCards('open').filter((card) => ['page-3', 'page-4'].includes(thread(card)));
+    next.untold = (id) => (id === 'studio' ? noted : []);
+    next.attach({ host: { id: 'studio', name: 'Studio', kind: 'desktop', enabled: true, addedAt: at(0) }, status: 'connecting' } as unknown as T3HostAdapter);
+    vi.advanceTimersByTime(29_000);
+    expect([told, noted.map((card) => next.holds(card))]).toEqual([[], [true, true]]);
+    vi.advanceTimersByTime(1_000);
+    expect([told, noted.map((card) => next.holds(card))]).toEqual([[['Studio', ['page-3', 'page-4']]], [false, false]]);
+    next.stop();
     vi.useRealTimers();
   });
 

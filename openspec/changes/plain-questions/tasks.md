@@ -3,6 +3,7 @@
 - [x] 1.1 Read a question, or a clear request without a question mark, out of the end of a message, in a file of its own
 - [x] 1.2 Tell an offer from a question the agent waits on
 - [x] 1.3 Hold it against a list of real endings: asks found, asks missed, false cards
+- [x] 1.4 Read a "no" for what it denies, and hold that in whole families of sentences
 
 ## 2. The card
 
@@ -16,6 +17,7 @@
 - [x] 2.8 A question that the person asks back leaves the card on the list, also once the agent has replied
 - [x] 2.9 A run that T3 no longer names counts as over
 - [x] 2.10 A run that fails later has its card next to the question, the same after a restart and at the first connection
+- [x] 2.11 One alert also when Dusk starts again before a machine has brought everything
 
 ## 3. Around it
 

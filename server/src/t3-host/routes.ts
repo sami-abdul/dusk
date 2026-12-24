@@ -143,7 +143,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   });
   aggregate.onOpened = (card) => sync.notifyCards([card]);
   aggregate.onHeld = (card) => sync.bringTogether([card]);
-  aggregate.onReturned = (cards) => sync.notifyTogether(cards);
+  aggregate.untold = (id) => sync.untold(id);
+  aggregate.onReturned = (cards) => (cards.length > 1 ? sync.notifyTogether(cards) : sync.notifyCards(cards));
   aggregate.onChanged = () => publish(config.t3EnvironmentId);
 
   let flush: NodeJS.Timeout | undefined;

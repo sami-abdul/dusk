@@ -493,6 +493,8 @@ export class EnvironmentAggregator {
   onReturned?: (cards: InboxCard[]) => void;
   /** Called at once with each of them, before `onReturned` tells of them. */
   onHeld?: (card: InboxCard) => void;
+  /** Those of a machine that nothing told of yet, such as from before this start. */
+  untold?: (environmentId: string) => readonly InboxCard[];
   /** Called when cards changed with no news from a machine, so the inbox is sent again. */
   onChanged?: () => void;
   /** Files again the asks that wait for the history reader. */
@@ -541,6 +543,16 @@ export class EnvironmentAggregator {
     const prior = this.hosts.get(adapter.host.id);
     this.hosts.set(adapter.host.id, { adapter, threads: prior?.threads ?? new Map(), providers: prior?.providers ?? [],
       plansAt: prior?.plansAt ?? 0, heardAt: prior?.heardAt ?? -Infinity, listed: prior?.listed ?? false, back: prior?.back });
+    if (!prior) this.waitForList(adapter.host.id);
+  }
+
+  /** After a start, what a machine brought before it waits for the rest too, which its list has yet to name. */
+  private waitForList(id: string) {
+    const cards = new Set(this.untold?.(id).map((card) => card.id));
+    if (!cards.size) return;
+    // No thread has this name, so it stays until the list is here.
+    this.hosts.get(id)!.back = { left: new Set(['']), until: -Infinity, cards };
+    this.tellTogether(id);
   }
 
   /** A machine taken out of Connections takes its cards off the list. Closed says why. */
@@ -564,7 +576,8 @@ export class EnvironmentAggregator {
       // T3 sends each thread by itself after its list, but for those whose last message the list has.
       const left = event.threads.filter((row) => !row.latestVisibleMessage).map((row) => row.id);
       const until = event.threads.reduce((newest, row) => Math.max(newest, time(row.updatedAt), time(row.latestRunCompletedAt)), -Infinity);
-      host.back = { left: new Set(left), until, cards: host.back?.cards ?? new Set(), ends: host.back?.ends };
+      const cards = new Set([...(host.back?.cards ?? []), ...(this.untold?.(id) ?? []).map((card) => card.id)]);
+      host.back = { left: new Set(left), until, cards, ends: host.back?.ends };
     } else if (event.type === 'projection' || event.type === 'thread.removed') host.back?.left.delete(event.threadId);
     this.settle(host, ids, listed, fresh, window ?? null);
     this.file();

@@ -3,7 +3,7 @@
 ### Requirement: A Question in Plain Words Is a Card
 When an agent has ended its run with a message that has no closing lines and asks the person for something, the Inbox SHALL show a card for it. A message asks when it puts a question to the person, asks for an answer without a question mark, names what the agent needs from the person before it can go on, or says that it goes on once the person has said or done something. It SHALL count wherever it stands in the message, also above a list of choices or above reasons. The question marks "?", "？" and "؟" count.
 
-Words in code, quotes, links and tables SHALL NOT count. Neither SHALL what somebody else asked, such as the paragraph or the list right below "The customer wrote:", a question that the message answers itself, a sentence about what an app asks or needs, one that says that nothing is needed, nor a closing courtesy such as "Let me know if you want pictures too" or "Feel free to ask".
+Words in code, quotes, links and tables SHALL NOT count. Neither SHALL what somebody else asked, such as the paragraph or the list right below "The customer wrote:" or "You asked:", a question that the message answers itself, a sentence about what an app asks or needs, one that says that nothing is needed, nor a closing courtesy such as "Let me know if you want pictures too" or "Feel free to ask".
 
 The card SHALL show what is asked as its title and the whole message below it, and take an answer like every other card. A message that has closing lines SHALL be judged by them alone.
 
@@ -26,6 +26,10 @@ The card SHALL show what is asked as its title and the whole message below it, a
 #### Scenario: Nothing is needed
 - **WHEN** a message ends with "No action needed from you." or "This does not need your approval."
 - **THEN** there is no card
+
+#### Scenario: Nothing is needed but one thing
+- **WHEN** a message ends with "I don't need anything else from you except the API key." or "There is no decision from you yet."
+- **THEN** there is a card, because the agent waits for that
 
 #### Scenario: A word about the question
 - **WHEN** a message ends with "Should I delete the old table? It is still used by the nightly job."
@@ -117,7 +121,7 @@ A message SHALL count whole only when it ended a run that got through. When the 
 ### Requirement: One Card for One Stop
 A question in plain words SHALL have no card while T3 itself asks something in that thread, while closing lines have one, or when the run that asked it failed, whose card says both. When nothing else waits there any more, its card SHALL come back as it was, without a second alert. An answer to one of T3's own forms SHALL close what the agent asked in its text before that form.
 
-A run that fails after the question is a stop of its own. Its card SHALL stand next to that of the question and alert as always. An offer SHALL wait until that is over. Which cards a thread has SHALL NOT depend on whether Dusk was running at the time, started since, or has just been connected.
+A run that fails after the question is a stop of its own. Its card SHALL stand next to that of the question and alert as always. An offer SHALL wait until a later run got through, also when the person puts the card of the failed run away. Which cards a thread has SHALL NOT depend on whether Dusk was running at the time, started since, or has just been connected.
 
 #### Scenario: T3 asks for an approval
 - **WHEN** T3 waits for an approval in a thread with such a question
@@ -148,6 +152,10 @@ All cards that a machine brings as it connects SHALL make one alert, which says 
 #### Scenario: A week away
 - **WHEN** a machine comes back whose agents asked sixty questions meanwhile
 - **THEN** all sixty are on the list, and one alert says "60 cards need you" with the name of the machine
+
+#### Scenario: Dusk starts again in between
+- **WHEN** a machine brings four questions, and Dusk starts again when three of them are here
+- **THEN** one alert goes out, and says "4 cards need you"
 
 #### Scenario: Back in the quiet hours
 - **WHEN** a machine brings three questions in the quiet hours, and the person answers one of them before those end

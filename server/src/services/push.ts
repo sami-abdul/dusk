@@ -6,6 +6,7 @@ import type { AlertRefusal, AlertSettings, QuietHoursConfig, TestAlertResult } f
 import type { Store } from '../db.js';
 import { isQuietAt } from '../onboarding/quiet-hours.js';
 import type { LetInAs } from '../own-devices.js';
+import { stands } from '../t3-host/asks.js';
 import { linkedSource } from '../t3-host/linked-source.js';
 import type { EnvironmentSource, InboxCard, RuntimeConfig } from '../types.js';
 
@@ -327,12 +328,27 @@ export class PushService {
 
   /**
    * Notes that these cards belong to what the agents of a machine asked while it was away, so that all of that
-   * makes one alert. It is kept as long as they are open, because the alert can wait for the last of them, for the
-   * end of the quiet hours or for a browser that can be reached, also over a restart.
+   * makes one alert. It is kept until somebody dealt with them, because the alert can wait for the last of them, for
+   * the end of the quiet hours or for a browser that can be reached, also over a restart. One that is snoozed, or put
+   * away while its thread waits for something else, comes back.
    */
   bringTogether(cards: readonly InboxCard[]): void {
-    const waiting = this.grouped().filter((id) => this.store.getCardById(id)?.status === 'open');
+    const waiting = this.grouped().filter((id) => {
+      const card = this.store.getCardById(id);
+      return card && (card.status === 'snoozed' || stands(card));
+    });
     this.store.setMeta(TOGETHER_KEY, JSON.stringify([...new Set([...waiting, ...cards.map(({ id }) => id)])]));
+  }
+
+  /** Those cards of a machine that no alert has told of yet. */
+  untold(environmentId: string, nowDate = new Date()): InboxCard[] {
+    return this.grouped().flatMap((id) => this.store.getCardById(id) ?? [])
+      .filter((card) => card.status === 'open' && linkedSource(card)?.environmentId === environmentId && this.isDue(card, nowDate));
+  }
+
+  /** Whether a card is still to alert, now or once the quiet hours are over. */
+  private isDue(card: InboxCard, nowDate: Date): boolean {
+    return this.wouldNotify(card, nowDate, { ...this.quietHours(), enabled: false });
   }
 
   /** Splits cards into those that alert by themselves and those of each machine that alert together. */
@@ -346,14 +362,14 @@ export class PushService {
       if (!machine) alone.push(card);
       else machines.set(machine, [...(machines.get(machine) ?? []), card]);
     }
-    return { alone, together: [...machines.values()] };
+    const together = [...machines.values()];
+    return { alone: [...alone, ...together.filter(({ length }) => length === 1).flat()], together: together.filter(({ length }) => length > 1) };
   }
 
   /** One alert for cards that a machine brought at once. The most urgent of them alerts, or else the newest, and says how many there are. */
   async notifyTogether(cards: readonly InboxCard[], nowDate = new Date()): Promise<boolean> {
     // In the quiet hours they wait as one alert too.
-    const atAnyHour = { ...this.quietHours(), enabled: false };
-    const due = cards.filter((card) => this.wouldNotify(card, nowDate, atAnyHour)).sort((a, b) =>
+    const due = cards.filter((card) => this.isDue(card, nowDate)).sort((a, b) =>
       Number(b.priority === 'urgent') - Number(a.priority === 'urgent') || Date.parse(b.askCreatedAt) - Date.parse(a.askCreatedAt));
     return due.length > 0 && this.send(due, nowDate);
   }

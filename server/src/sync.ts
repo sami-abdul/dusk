@@ -337,6 +337,11 @@ export class SyncEngine {
     this.push.bringTogether(cards);
   }
 
+  /** The cards of a machine that this one alert is still to tell of. */
+  untold(environmentId: string): InboxCard[] {
+    return this.push.untold(environmentId);
+  }
+
   /** Sends one alert for all the cards that a machine brought as it came back. */
   notifyTogether(cards: readonly InboxCard[]): void {
     const ids = new Set(cards.map((card) => card.id));

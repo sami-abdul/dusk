@@ -60,6 +60,26 @@ describe('What an agent asks in plain words', () => {
     expect(not('none', REPORTS)).toEqual([]);
   });
 
+  // What is right for one sentence has to be right for its neighbours too.
+  it('is told apart in whole families of sentences', () => {
+    const all = (...parts: string[][]) => parts.reduce((said, words) => said.flatMap((one) => words.map((word) => one + word)), ['I renamed the table. ']);
+    expect(not('none', [
+      ...all(['No action', 'No further input', 'No change to the API'], [' is needed', ' needed', ' required'], ['', ' from you'],
+        ['.', ', the job runs by itself.', ' but keep an eye on the logs.', ' because the job runs by itself.']),
+      ...all(['Nothing', 'None of this', 'None of the two changes', 'Neither change'], [' needs your approval', ' needs a decision from you'], ['.', ', so I went ahead.']),
+      ...all(["I don't", 'I no longer', "I don't think I"], [' need anything', ' need anything else', ' need your approval'], ['', ' for this'],
+        ['.', ' any more.', ' but keep an eye on the logs.']),
+    ])).toEqual([]);
+    expect(not('ask', [
+      ...all(["I don't need anything", "I don't need anything else", 'I need nothing else'], [' from you'],
+        [' except the API key.', ' other than the VAT number.', ' apart from your OK.', ', just the VAT number.', ' but the API key.']),
+      ...all(['Nothing is merged', "I couldn't finish it", 'None of the pages is live', 'I did not touch the data'],
+        [' and I need your OK first.', ', but I need the password from you.', ' because I need your decision on the price.', ', so I need your approval.', ': I need the address from you.']),
+      ...all(['It is not deleted. '], ['Should I delete it?', 'Do you want me to go ahead?', 'Which of the two do you want?', 'What should I do with it?', 'Can I drop it?'],
+        [' It is still used by the nightly job.', ' There are two of them.', ' No rush.', ' No one uses it.', ' Yes or no is enough.', ' It was added last week.']),
+    ])).toEqual([]);
+  });
+
   // How Claude and Codex ended made-up tasks when nothing told them how to end a message. Kept as they came.
   it('is told apart in the real last messages of agents', () => {
     const endings = JSON.parse(readFileSync(new URL('./fixtures/plain-endings.json', import.meta.url), 'utf8')) as

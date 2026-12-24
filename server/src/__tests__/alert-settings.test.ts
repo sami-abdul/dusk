@@ -75,9 +75,11 @@ const pushStatus = async () => (await send('GET', '/api/snapshot')).json().pushS
 const signUp = (endpoint: string) => send('POST', '/api/push/subscribe', { endpoint, keys: { p256dh: 'key', auth: 'auth' } });
 const took = { statusCode: 201, body: '', headers: {} };
 /** A card in the inbox of the running copy, asked for now unless it says when. */
-const add = (id: string, kind: CardKind, askCreatedAt = new Date().toISOString()) => server!.store.upsertCard({
-  ...card({ id, kind, fingerprint: id, threadId: null, askMessageId: null, askCreatedAt }),
-  workspace: 'work', basePriority: 'normal', score: 50, body: id, recommendedDefault: null, defaultDeadlinePkt: null,
+const add = (id: string, kind: CardKind, askCreatedAt = new Date().toISOString()) =>
+  file(server!.store, card({ id, kind, fingerprint: id, threadId: null, askMessageId: null, askCreatedAt }));
+const file = (store: Store, one: InboxCard) => store.upsertCard({
+  ...one,
+  workspace: 'work', basePriority: 'normal', score: 50, body: one.id, recommendedDefault: null, defaultDeadlinePkt: null,
   reversibleDefault: false, items: [], threadTitle: null, threadLink: null, sourceRef: null, sender: null, channel: null,
   buriedTurns: 0, snoozedUntil: null, resolvedAt: null, resolutionNote: null, appliedRuleIds: [],
 });
@@ -218,6 +220,29 @@ describe('which cards alert', () => {
     // What was there before it signed up is no news to it.
     await push.notifyTogether([from('studio', 'ask-6', { askCreatedAt: urgent.askCreatedAt }), from('studio', 'ask-7', { askCreatedAt: urgent.askCreatedAt })]);
     expect(browsers().slice(2)).toEqual([LAPTOP]);
+  });
+
+  it('also when one of them is put away for a while, but not once somebody dealt with it', async () => {
+    const store = new Store(':memory:');
+    const { push } = copy(store);
+    const cards = [1, 2, 3, 4, 5].map((n) => from('studio', `ask-${n}`, { threadId: `@studio/thread-${n}` }));
+    for (const one of cards) file(store, one);
+    push.bringTogether(cards.slice(0, 4));
+    // T3 asks for an approval in the thread of the second, the third is snoozed and the fourth is done.
+    store.updateCardStatus('ask-2', 'done', { resolutionNote: 'behind_another_ask' });
+    store.updateCardStatus('ask-3', 'snoozed', { snoozedUntil: new Date(Date.now() + HOUR).toISOString() });
+    store.updateCardStatus('ask-4', 'done');
+    push.bringTogether(cards.slice(4));
+    for (const { id } of cards.slice(1, 4)) store.updateCardStatus(id, 'open');
+    const ids = (some: InboxCard[]) => some.map(({ id }) => id);
+    expect(ids(push.untold('studio'))).toEqual(['ask-1', 'ask-2', 'ask-3', 'ask-5']);
+    expect(push.untold('studio-2')).toEqual([]);
+    const { alone, together } = push.sortOut(cards);
+    expect([ids(alone), together.map(ids)]).toEqual([['ask-4'], [['ask-1', 'ask-2', 'ask-3', 'ask-5']]]);
+    // One that is left alerts with its own words.
+    expect(push.sortOut(cards.slice(0, 1))).toEqual({ alone: cards.slice(0, 1), together: [] });
+    await push.notifyTogether(cards.slice(0, 2));
+    expect(ids(push.untold('studio'))).toEqual(['ask-3', 'ask-5']);
   });
 
   it('the ones that never alerted in an earlier version stay quiet after the update', async () => {

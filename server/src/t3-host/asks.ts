@@ -160,7 +160,7 @@ function rowToAsk(row: Row): StoredAsk {
 }
 
 /** Whether nothing shows that an ask was dealt with: it is open, or only put away. */
-export const stands = (ask: Pick<StoredAsk, 'status' | 'resolutionNote'>) =>
+export const stands = (ask: { status: string; resolutionNote?: string | null }) =>
   ask.status === 'open' || PUT_AWAY.some((note) => note === ask.resolutionNote);
 
 /** A failed-run ask's own placeholder for a run, as opposed to the agent's FAILED report on it. */
