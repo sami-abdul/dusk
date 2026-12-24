@@ -139,12 +139,50 @@ it('tells the plan what the agent asked after it, for words that were typed in T
   answers.look(newer, [wrote('yes')]);
   expect(asked[1].question.later).toEqual([]);
   // Words that go out from a card are for that card.
-  answers.begin(older, 'yes', { closes: false, close: () => {} });
+  answers.begin(older, 'yes', new Date().toISOString(), { closes: false, close: () => {} });
   expect(asked[2].question.later).toEqual([]);
   // What is closed by the time they write does not count.
   store.updateCardStatus(newer.id, 'done', { resolutionNote: 'ok', resolvedAt: '2026-12-01T09:06:00.000Z' });
   answers.look(older, [wrote('yes please')]);
   expect(asked[3].question.later).toEqual([]);
+});
+
+it('knows what the person wrote since for an ask, from T3 or from here, also after a start', () => {
+  const { answers, file, store } = reader();
+  const [card, other] = [file('ask-1'), file('ask-2', { askCreatedAt: '2026-12-01T09:05:00.000Z', summary: 'Order the banner?' })];
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const since = (minutes: number, presses = false, one = card) => answers.writtenSince(one, Date.parse(minutesAgo(minutes)), presses);
+  expect(since(60)).toBeNull();
+  answers.look(card, [wrote('no, keep them', { at: minutesAgo(30) })]);
+  expect([since(40), since(20)]).toEqual(['no, keep them', null]);
+  // Words that waited here count from when they were written, though T3 dates them by when it got them.
+  const rule = { closes: false, close: () => {} };
+  answers.begin(card, 'wait until tomorrow', minutesAgo(25), rule).sent('words-waited', minutesAgo(1));
+  answers.look(card, [{ messageId: 'words-waited', text: 'wait until tomorrow', at: minutesAgo(1) }]);
+  expect([since(28), since(20)]).toEqual(['wait until tomorrow', null]);
+  answers.notePress(card, 'press-1', '1. Approve', minutesAgo(10));
+  expect([since(20), since(20, true)]).toEqual([null, '1. Approve']);
+  // Nothing of this was for the other ask of the thread.
+  expect(since(60, true, other)).toBeNull();
+
+  const later = new AnswerReader({ store, canRead: () => true, read: async () => null, isBusy: () => false, answered: () => {}, changed: () => {} });
+  open.push(later);
+  const closed = store.getCardById(other.id)!;
+  expect(later.writtenSince({ ...closed, status: 'done', resolvedAt: minutesAgo(5), metadata: { closedByWords: { at: minutesAgo(4), words: 'yes', said: 'words-0' } } },
+    Date.parse(minutesAgo(9)), false)).toBe('yes');
+});
+
+it('still knows after a start when words were written that a plan has read', async () => {
+  const { answers, says, file, store, folded, now } = reader();
+  const card = file('ask-1');
+  const at = new Date(Date.now() - 1_800_000).toISOString();
+  answers.begin(card, 'accept all of them', at, { closes: false, close: () => {} }).sent('words-1', new Date().toISOString());
+  says({ 1: 'accept all of them' });
+  await soon(() => expect(folded(card)).toEqual(['accept all of them']));
+  const later = new AnswerReader({ store, canRead: () => true, read: async () => null, isBusy: () => false, answered: () => {}, changed: () => {} });
+  open.push(later);
+  expect(later.writtenSince(now(card), Date.parse(at) - 1, false)).toBe('accept all of them');
+  expect(later.writtenSince(now(card), Date.parse(at), false)).toBeNull();
 });
 
 it('sends nothing any more once the card is in another group, or closed by a press', () => {

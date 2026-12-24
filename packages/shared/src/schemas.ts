@@ -530,9 +530,16 @@ export type CardExpectations = z.output<typeof cardExpectations>;
  */
 const expectedTextHash = z.string().length(64).optional();
 
+/**
+ * How long ago the person pressed, since an answer can wait for a connection. No time of day, because the page's clock may
+ * stand wrong. What they pressed wins over what they wrote before it, and over nothing they wrote later.
+ */
+const waitedMs = z.number().int().min(0).optional();
+
 /** `POST /api/cards/:id/reply`. */
 export const cardReplyRequestSchema = z.object({
   message: z.string().max(REPLY_MAX_CHARS).trim().min(1),
+  waitedMs,
   clientRequestId: z.string().trim().min(1).max(200).optional(),
   markDone: z.boolean().optional().default(true),
   confirmSent: z.boolean().optional().default(false),
@@ -605,11 +612,7 @@ export const cardDecideRequestSchema = z.object({
     .optional()
     .default([]),
   markDone: z.boolean().optional(),
-  /**
-   * How long ago the person pressed, since an answer can wait for a connection. No time of day, because the page's clock may
-   * stand wrong. A press wins over what the person wrote before it, and over nothing they wrote later.
-   */
-  waitedMs: z.number().int().min(0).optional(),
+  waitedMs,
   clientRequestId: z.string().min(1).max(128).optional(),
   confirmNotDelivered: z.boolean().optional().default(false),
 });

@@ -163,7 +163,7 @@ describe('The person goes on while their words are read, or after they closed th
     // The agent may have gone on with the words in the meantime.
     const revision = (now().metadata.answeredDecisions as StoredAnsweredDecisionsState).revisions![1];
     expect(await press(1, 'override', 90_000, { expectedPriorAnsweredAt: revision }))
-      .toMatchObject({ status: 409, error: expect.stringContaining('closed with what you wrote: “all of it, I am signed in too”') });
+      .toMatchObject({ status: 409, error: expect.stringContaining('You wrote “all of it, I am signed in too” meanwhile') });
     expect(t3.answers()).toHaveLength(1);
 
     // Pressed right after them, on a page that had not heard of it yet.
@@ -171,6 +171,33 @@ describe('The person goes on while their words are read, or after they closed th
     expect(answered()).toEqual([[1, 'words', 'all of it'], [2, 'override', 'no'], [3, 'words', 'I am signed in too']]);
     expect(now().status).toBe('done');
     expect(closedBy()).toBeUndefined();
+  });
+
+  it('sends no older answer after newer words, whatever a plan made of those', async () => {
+    const { inbox, t3, reads, reply, press, now } = await laptop();
+    await reply('wait with everything until tomorrow', { markDone: false });
+    reads.says({});
+    const waited = { waitedMs: 20 * 60_000, markDone: false };
+    const refused = (words: string) => ({ status: 409, dispatchFailedBeforeDelivery: true, error: expect.stringContaining(`You wrote “${words}” meanwhile`) });
+    expect(await reply('yes, send it', waited)).toMatchObject(refused('wait with everything until tomorrow'));
+    expect(await press(1, 'approve', waited.waitedMs)).toMatchObject(refused('wait with everything until tomorrow'));
+    // The same for words that were typed in T3.
+    inbox.answers.look(now(), [{ messageId: 'typed', text: 'no, keep it', at: new Date().toISOString() }]);
+    expect(await reply('yes, send it', waited)).toMatchObject(refused('no, keep it'));
+    expect(t3.answers()).toHaveLength(1);
+    expect(await reply('yes, send it now', { markDone: false, waitedMs: 0 })).toMatchObject({ status: 200 });
+  });
+
+  it('sends what waited together in its order, and older words not after a newer press', async () => {
+    const { t3, reply, press } = await laptop();
+    const ago = (seconds: number) => 20 * 60_000 - seconds * 1000;
+    expect(await reply('accept on all', { waitedMs: ago(0), markDone: false })).toMatchObject({ status: 200 });
+    expect(await reply('and take Friday', { waitedMs: ago(2), markDone: false })).toMatchObject({ status: 200 });
+    expect(await press(1, 'override', ago(4))).toMatchObject({ status: 200 });
+    expect(await press(2, 'override', 0)).toMatchObject({ status: 200 });
+    // One press says nothing of the item of another. Written words may.
+    expect(await reply('do not sign in there', { waitedMs: ago(6), markDone: false })).toMatchObject({ status: 409 });
+    expect(t3.answers()).toHaveLength(4);
   });
 
   it('takes a second message on a card that the first one closed, and opens it for a question back', async () => {

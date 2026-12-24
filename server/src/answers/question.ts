@@ -44,15 +44,25 @@ export function beginning(text: string, most: number): string {
   return text.slice(0, to);
 }
 
-/** A text without what it only quotes, which is where the words of others stand: lines after `>`, and blocks of code. */
+/**
+ * A text without what it only quotes, which is where the words of others stand: lines after `>`, and blocks of code. As in
+ * Markdown, a block ends at a line with nothing but its own marks, as many as it began with or more. So nobody who is quoted
+ * ends one early.
+ */
 function withoutQuotes(text: string, instead: string | null = null): string {
   const kept: string[] = [];
-  let block = '';
+  let block: { mark: string; indent: number } | null = null;
   for (const line of text.split(/\r?\n/)) {
-    const fence = /^\s*(```|~~~)/.exec(line)?.[1] ?? '';
-    const isQuoted = block !== '' || fence !== '' || /^\s*>/.test(line);
-    if (fence && (block === '' || block === fence)) block = block ? '' : fence;
-    if (!isQuoted) kept.push(line);
+    const [, blanks = '', mark = '', rest = ''] = /^(\s*)(`{3,}|~{3,})(.*)$/.exec(line) ?? [];
+    const isQuoted = block !== null || /^\s*>/.test(line);
+    let isFence = false;
+    if (block) {
+      if (mark.startsWith(block.mark) && !rest.trim() && blanks.length <= block.indent + 3) block = null;
+    } else if (mark && !(mark[0] === '`' && rest.includes('`'))) {
+      block = { mark, indent: blanks.length };
+      isFence = true;
+    }
+    if (!isQuoted && !isFence) kept.push(line);
     else if (instead !== null && kept.at(-1) !== instead) kept.push(instead);
   }
   return kept.join('\n');
@@ -167,10 +177,14 @@ const even = (text: string) => text.normalize('NFKC').replace(/[\u2018\u2019\u20
   .replace(/[\u2010-\u2015\u2212]/g, '-').replace(/\s+/g, ' ').trim();
 const isLetter = (one: string | undefined) => one !== undefined && /[\p{L}\p{N}]/u.test(one);
 
+/** The number of an item before what the person says of it: on the same line, or alone on the one above. */
+const NUMBERED = /^\W{0,3}(\d{1,3})[*_]{0,3} ?[.):][*_]{0,3}(?=\s|$)/;
+const NUMBER_ALONE = /^\W{0,3}(\d{1,3})[*_]{0,3} ?[.):]?[*_]{0,3}$/;
+
 /**
  * The person's own words that settle an item, as they wrote them, or null when these settle nothing: they have to stand in
- * the message, from the start of a word to the end of one, and not in a question or in what the person quotes. A line that
- * begins with the number of another open item is about that one.
+ * the message, from the start of a word to the end of one, and not in a question or in what the person quotes. A line under
+ * the number of another open item is about that one.
  */
 function settledBy(quote: string, words: string, number: number, numbers: ReadonlySet<number>): string | null {
   const part = even(quote).toLowerCase();
@@ -179,16 +193,16 @@ function settledBy(quote: string, words: string, number: number, numbers: Readon
   const all = text.toLowerCase().replace(/\n/g, ' ');
   // Few letters have a small form of another length, and then the places in the two texts differ.
   if (all.length !== text.length) return null;
+  const lines = text.split('\n');
   const mark = /[.!;,\n?\u061f]/g;
   for (let at = all.indexOf(part); at >= 0; at = all.indexOf(part, at + 1)) {
     const to = at + part.length;
     if ((isLetter(part[0]) && isLetter(all[at - 1])) || (isLetter(part.at(-1)) && isLetter(all[to]))) continue;
     mark.lastIndex = to - 1;
     if (/[?\u061f]/.test(mark.exec(text)?.[0] ?? '')) continue;
-    const from = text.lastIndexOf('\n', at) + 1;
-    const line = text.slice(from, text.indexOf('\n', from) < 0 ? undefined : text.indexOf('\n', from));
-    const other = Number(/^\W{0,3}(\d{1,3}) ?[.):](?=\s|$)/.exec(line)?.[1] ?? number);
-    if (other !== number && numbers.has(other) && !new RegExp(`(?<!\\d)${number}(?!\\d)`).test(line)) continue;
+    const line = text.slice(0, at).split('\n').length - 1;
+    const other = Number((NUMBERED.exec(lines[line]) ?? NUMBER_ALONE.exec(lines[line - 1] ?? ''))?.[1] ?? number);
+    if (other !== number && numbers.has(other) && !new RegExp(`(?<!\\d)${number}(?!\\d)`).test(lines[line])) continue;
     return text.slice(at, to).replace(/\n/g, ' ');
   }
   return null;

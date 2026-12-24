@@ -20,7 +20,7 @@ export const THREE = [item('Accept A, B and C'), item('Send it to Dana Reyes?', 
 const NEEDS = 'Ready.\n\nNEEDS YOU\n1. Accept A, B and C\n2. Send it to Dana Reyes?\n3. Sign in to the shop once';
 
 /** The card that a reader of T3 files for an ask with three items. */
-export const askCard = (over: Partial<InboxCard> & { askMessageId: string }): never => ({
+export const askCard = (over: Partial<InboxCard>): never => ({
   fingerprint: 'ask-' + over.askMessageId, kind: 'auth_grant', workspace: 'general', priority: 'normal', basePriority: 'normal', score: 50,
   status: 'open', title: 'The contract', summary: 'Accept A, B and C', body: NEEDS, recommendedDefault: null, defaultDeadlinePkt: null,
   reversibleDefault: false, items: THREE, threadId: 'thread-1', threadTitle: 'The contract', threadLink: null, sourceRef: 't3:thread-1', sender: null,

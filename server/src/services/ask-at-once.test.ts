@@ -16,9 +16,10 @@ function atOnce(plan: (about: { workspace: string; groupId?: string | null }) =>
   const meta = new Map<string, string>();
   const runs: { prompt: string; allow: () => string | null; signal: AbortSignal; ends: (outcome: Partial<Outcome>) => Promise<void> }[] = [];
   const clock = { now: 100 * HOUR };
+  const quicks: boolean[] = [];
   const make = () => new PlanAtOnce({
     config: {} as RuntimeConfig, store: { getMeta: (key) => meta.get(key) ?? null, setMeta: (key, value) => { meta.set(key, value); } }, now: () => clock.now,
-    automation: { planAtOnce: async (about) => plan(about) },
+    automation: { planAtOnce: async (about, _signal, quick) => { quicks.push(quick === true); return plan(about); } },
     run: ((_config: unknown, _plan: unknown, prompt: string, _schema: unknown, _validator: unknown, signal: AbortSignal, allow: () => string | null) => new Promise((resolve) => {
       runs.push({ prompt, allow, signal, ends: async (outcome) => { resolve({ ok: true, data: 'yes', error: '', ...outcome }); await later(); await later(); } });
     })) as unknown as typeof runStructuredLlm,
@@ -29,20 +30,21 @@ function atOnce(plan: (about: { workspace: string; groupId?: string | null }) =>
     void asks.ask({ key: prompt, workspace: 'general', prompt, schema: {}, validator: z.string(), ...more }).then((answer) => { box.answer = answer; });
     return box;
   };
-  return { runs, clock, ask, prompts: () => runs.map((run) => run.prompt), restart: () => { asks = make(); } };
+  return { runs, clock, ask, quicks, prompts: () => runs.map((run) => run.prompt), restart: () => { asks = make(); } };
 }
 const chosen = (more: object = {}): Chosen => ({ plan: { provider: 'p', model: 'm', effort: null }, name: 'Plan', signal: new AbortController().signal, allow: () => null, ...more }) as Chosen;
 
 it('asks the plan that tidying would take now, and gives one answer to all who ask the same', async () => {
-  const { runs, ask } = atOnce();
+  const { runs, ask, quicks } = atOnce();
   const [first, second] = [ask('one'), ask('one')];
   await later();
   expect(runs).toHaveLength(1);
   await runs[0].ends({ data: 'blue' } as Partial<Outcome>);
   expect([first.answer, second.answer]).toEqual([{ data: 'blue', by: 'Plan' }, { data: 'blue', by: 'Plan' }]);
-  ask('one');
+  ask('one', { quick: true });
   await later();
   expect(runs).toHaveLength(2);
+  expect(quicks).toEqual([false, true]);
 });
 
 it('says why no plan answered', async () => {
