@@ -73,7 +73,7 @@ import {
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { CardDetail } from '@/components/inbox/CardDetail';
-import { parseT3RuntimeRequest, safeT3Link, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
+import { parseT3RuntimeRequest, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
 import {
   clearThreadTimelineCache,
   createThreadTimelineController,
@@ -3050,8 +3050,6 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
     await expect(api.settleThread('th-full-1')).rejects.toMatchObject({ status: 403, message: 'Settle directly in T3' });
     await expect(api.settleThread('th-full-1')).resolves.toMatchObject({ ok: true, snapshot: next });
     await expect(api.settleThread('th-full-1')).rejects.toMatchObject({ status: 502, message: 'T3 RPC unavailable' });
-    expect(safeT3Link('javascript:alert(1)')).toBeNull();
-    expect(safeT3Link('https://t3.example.test/threads/th-full-1')).toBe('https://t3.example.test/threads/th-full-1');
   });
 
   it('8. qualifies empty open Inbox state when T3 coverage is partial instead of claiming "You\'re caught up"', () => {

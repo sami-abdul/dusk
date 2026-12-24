@@ -530,10 +530,7 @@ export const pr11Api = {
       }
     ).then(assertMutationResult),
 
-  /**
-   * Starts a thread, on a machine or without one through this computer's `t3` command. `linkOut` says
-   * how its link opens, when it started over a connection.
-   */
+  /** Starts a thread, on a machine or without one through this computer's `t3` command. */
   startThreadWithEffort: (payload: {
     environmentId?: string;
     projectId: string;
@@ -552,7 +549,6 @@ export const pr11Api = {
       ok: boolean;
       threadId: string | null;
       threadLink: string | null;
-      linkOut?: 'app' | 'web';
       snapshot: DashboardSnapshot;
     }>('/api/threads/start', {
       method: 'POST',

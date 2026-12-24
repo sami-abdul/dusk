@@ -1,8 +1,7 @@
-import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { ApiError, failureText, isValidDashboardSnapshot } from '@/lib/api';
 import { clearScopedDraft, readScopedDraft, scopedDraftKey, writeScopedDraft } from '@/lib/draft-store';
-import { openThread } from '@/lib/environments-api';
+import { follow, openThread } from '@/lib/open-in-t3';
 import { pr11Api } from '@/lib/pr11-api';
 import type { ModelEffortSelection } from '@/lib/pr11-types';
 import type { DashboardSnapshot } from '@/lib/types';
@@ -232,11 +231,11 @@ export async function send(start: PendingStart, onSnapshot: (state: DashboardSna
     finishStart(start);
     keepLastStart(start.form);
     if (isValidDashboardSnapshot(answer.snapshot)) onSnapshot(answer.snapshot);
-    const link = safeT3Link(openThread(answer.threadLink ?? '', { linkOut: answer.linkOut }));
+    const { link } = openThread(answer.threadLink, answer.snapshot?.t3);
     toast.success('Thread started', {
       description: start.machine ? `${start.project} on ${start.machine}` : start.project,
       duration: 10_000,
-      ...(link ? { action: { label: 'Open in T3', onAction: () => void window.open(link, '_blank', 'noopener,noreferrer') } } : {}),
+      ...(link ? { action: { label: 'Open in T3', onAction: () => follow(link) } } : {}),
     });
     tell({ kind: 'started' });
     return;

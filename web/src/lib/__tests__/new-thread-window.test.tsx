@@ -355,7 +355,7 @@ const words = () => renderToStaticMarkup(<FluidProvider>{tree}</FluidProvider>)
   .replace(/<[^>]+>/g, ' ').replaceAll('&#x27;', "'").replace(/\s+/g, ' ');
 
 type Answer = Awaited<ReturnType<typeof pr11Api.startThreadWithEffort>>;
-const started: Answer = { ok: true, threadId: 'th-1', threadLink: 't3-thread://v2/env-studio/th-1', linkOut: 'web', snapshot };
+const started: Answer = { ok: true, threadId: 'th-1', threadLink: 't3-thread://v2/env-studio/th-1', snapshot };
 /** Dusk's own answer to a start that went wrong. */
 function failed(status: number, message: string, more: { mayHaveArrived?: boolean; before?: boolean } = {}) {
   const error = new ApiError(message, status, true, more.before);

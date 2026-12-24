@@ -357,16 +357,15 @@ describe('A start on another machine', () => {
     const inbox = await dusk([laptop, studio]);
     const { snapshot, ...sent } = await inbox.start({ title: 'Winter sale' });
     const [made] = studio.state.started;
-    expect(sent).toEqual({ status: 200, ok: true, threadId: made.threadId, threadLink: `t3-thread://v2/studio/${made.threadId}`, linkOut: 'app' });
+    expect(sent).toEqual({ status: 200, ok: true, threadId: made.threadId, threadLink: `t3-thread://v2/studio/${made.threadId}` });
     expect(snapshot.projects).toHaveLength(2);
+    // The page opens the new thread by this.
+    expect(Object.keys(snapshot.t3.openIn.machines)).toEqual(['laptop', 'studio']);
     expect(made).toMatchObject({ projectId: 'project-1', title: 'Winter sale', runtimeMode: 'approval-required', workspaceStrategy: { type: 'root' },
       modelSelection: { instanceId: 'provider', model: 'model-1' }, initialMessage: { text: 'Build the winter sale page.' } });
     expect([launches(laptop), launches(studio)]).toEqual([0, 1]);
     expect(inbox.audits()).toEqual([{ summary: 'Started a thread in website on Studio: Winter sale', targetId: `@studio/${made.threadId}`, detail: 'Build the winter sale page.' }]);
     await vi.waitFor(() => expect(inbox.sync.buildSnapshot().workstreams.map((one) => one.title)).toContain('Winter sale'), PATIENT);
-    // The person may have picked T3 on the web for this machine.
-    await inbox.ask('PATCH', '/api/environments/studio', { linkOut: 'web' });
-    expect((await inbox.start({})).linkOut).toBe('web');
   });
 
   it('takes the plan the person picked, and says so when that machine no longer has it', async () => {

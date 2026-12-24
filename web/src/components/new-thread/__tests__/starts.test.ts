@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import type { OpenInT3 } from '@dusk/shared';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { ApiError } from '@/lib/api';
 import { writeScopedDraft } from '@/lib/draft-store';
 import { pr11Api } from '@/lib/pr11-api';
 import { NoAnswerError } from '@/lib/reach';
+import { t3State } from '@/lib/__tests__/t3-state';
 import { lastStart } from '../places';
 import {
   EMPTY_FORM, finishStart, forgetRunningForTest, joined, pendingStart, PENDING_START_KEY, readDraft, readFailure, readOutcomes, send, startRequest,
@@ -20,7 +22,7 @@ const answer = { ok: true as const, threadId: 'th-1', threadLink: 't3-thread://v
 const refusal = (status: number, message: string, before = false) => new ApiError(message, status, true, before);
 
 let request: MockInstance<typeof pr11Api.startThreadWithEffort>;
-const open = vi.fn();
+const [open, assign] = [vi.fn(), vi.fn()];
 const kept = new Map<string, string>();
 
 beforeEach(() => {
@@ -32,7 +34,7 @@ beforeEach(() => {
     setItem: (key: string, value: string) => void kept.set(key, value),
     removeItem: (key: string) => void kept.delete(key),
   };
-  vi.stubGlobal('window', { sessionStorage: storage, localStorage: storage, open: open.mockReset(), location: { hostname: 'localhost' } });
+  vi.stubGlobal('window', { sessionStorage: storage, localStorage: storage, open: open.mockReset(), location: { hostname: 'localhost', assign: assign.mockReset() } });
   for (const kind of ['success', 'warning', 'error'] as const) vi.spyOn(toast, kind).mockReturnValue('shown');
   request = vi.spyOn(pr11Api, 'startThreadWithEffort').mockResolvedValue(answer);
   forgetRunningForTest();
@@ -159,16 +161,20 @@ describe('a start whose window is closed', () => {
     expect(lastStart()).toEqual({ machineId: 'env-studio', projectId: 'p-app' });
   });
 
-  it.each([
-    ['web', 'https://app.t3.codes/threads/env-studio/th-1'],
-    ['app', 't3-thread://v2/env-studio/th-1'],
-  ] as const)('says in a notice that it runs, with a link that opens in T3 (%s)', async (linkOut, url) => {
-    request.mockResolvedValue({ ...answer, linkOut });
-    await send(start(), () => {});
-    const [title, options] = vi.mocked(toast.success).mock.calls[0] as unknown as [string, { description: string; action: { label: string; onAction: () => void } }];
-    expect([title, options.description, options.action.label]).toEqual(['Thread started', 'Northwind app on Studio', 'Open in T3']);
-    options.action.onAction();
-    expect(open).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer');
+  it('says in a notice that it runs, and opens it in T3 as every other button does, where that is possible from here', async () => {
+    const notice = async (threadLink: string, change: Partial<OpenInT3> = {}) => {
+      request.mockResolvedValue({ ...answer, threadLink, snapshot: { t3: t3State(change) } as never });
+      await send(start(), () => {});
+      const [title, options] = vi.mocked(toast.success).mock.lastCall as unknown as [string, { description: string; action?: { label: string; onAction: () => void } }];
+      expect([title, options.description]).toEqual(['Thread started', 'Northwind app on Studio']);
+      options.action?.onAction();
+      return options.action?.label;
+    };
+    expect(await notice('t3-thread://v2/studio/th-1')).toBe('Open in T3');
+    expect(open).toHaveBeenCalledWith('http://127.0.0.1:3773/linked/laptop/studio/th-1', '_blank', 'noopener,noreferrer');
+    expect(await notice('t3-thread://v2/laptop/th-1', { app: true })).toBe('Open in T3');
+    expect(assign).toHaveBeenCalledWith('t3code://threads/laptop/th-1');
+    expect(await notice('t3-thread://v2/studio/th-1', { machines: {} })).toBeUndefined();
   });
 
   it('says why T3 refused it, and keeps the text', async () => {
