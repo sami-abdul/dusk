@@ -205,6 +205,10 @@ describe('tidying plan at run time', () => {
     await next.choosePlan();
     expect(store.getCardById(PLAN_CARD_ID)).toMatchObject({ status: 'done', body: closed.body });
     expect(next.settings.providerNote).toBe(NONE_NOTE);
+    // The same card from a day when T3 had no plan at all.
+    store.rewordCard(PLAN_CARD_ID, () => 'No T3 subscription on this machine can run background tidying. The fixed rules still run.');
+    setup(plans, store);
+    expect(store.getCardById(PLAN_CARD_ID)?.summary).toBe('None of your plans can tidy right now.');
   });
 
   it('says in today\'s words why an earlier version\'s run failed, and passes over what is no run', () => {
@@ -220,12 +224,15 @@ describe('tidying plan at run time', () => {
     const saved = JSON.parse(store.getMeta('automation_settings')!);
     store.setMeta('automation_settings', JSON.stringify({
       ...saved, tasks: saved.tasks.map((task: object, i: number) => ({ ...task, lastSummary: 7, lastError: said[i][0] })),
-      recentRuns: [null, 'a run', ...said.map(([error], i) => ({ id: String(i), summary: 7, error }))],
+      recentRuns: [null, 'a run', ...said.map(([error], i) => ({ id: String(i), summary: 7, error })),
+        { id: 'stopped', summary: 'No tidying needed. Tidying was interrupted.' }],
+      providerNote: 'Tidying waits for you to pick a plan. Until then only the fixed rules run, and nothing is sent to a model.',
     }));
 
-    const { tasks, recentRuns } = setup(() => null, store).automation.settings;
+    const { tasks, recentRuns, providerNote } = setup(() => null, store).automation.settings;
+    expect(providerNote).toBe(WAITING_NOTE);
     const now = said.map(([, words]) => [null, words]);
-    expect(recentRuns.map((run) => [run.summary, run.error])).toEqual(now);
+    expect(recentRuns.map((run) => [run.summary, run.error])).toEqual([...now, ['No tidying needed. Tidying was stopped before it was done.', null]]);
     expect(tasks.map((task) => [task.lastSummary, task.lastError])).toEqual(now.slice(0, tasks.length));
   });
 
