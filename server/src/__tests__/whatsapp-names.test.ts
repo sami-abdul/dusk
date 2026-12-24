@@ -146,6 +146,7 @@ describe('Whom a message in a group speaks to', () => {
     `Can you print these ${riley}?`, `Ok ${riley} did you print them?`, `Please let me know, ${riley}`, `Please let me know ${riley}`, `Can you give me a call, ${riley}?`,
     `Thanks for that ${riley}, can you print it?`, `${riley} and ${lee} can you print them?`, `${riley} and Sam, can you print them?`, `${riley} is the deck ready?`,
     `${riley} I need the file, can you send it?`, `${riley} need the file, can you send it?`, `${riley} fixed it, thanks`, `${riley} the van is broken, can you call them?`,
+    `Assalam o alaikum ${riley}`, `Can you check ${riley}?`, `Done ${riley}?`, `Will do ${riley}`, `${riley} thanks for the file, can you send the other one?`, `${riley} who has the keys?`,
     `Kindly ${riley} share the file`, `Any update ${riley}?`, `Is it ready ${riley}?`, `Good to know ${riley}`, `${riley} or ${lee} can you print it?`,
   ])('to somebody else: %s', (text) => expect(to(text)).toBe('others'));
 
@@ -163,6 +164,9 @@ describe('Whom a message in a group speaks to', () => {
     `${riley} is the one with the keys, can you open the door?`, `${riley} did it, can you check?`, `I gave the keys to ${riley}, can you open the door?`,
     `Can you ask ${riley}, ${lee}?`, `Can you ask ${riley}, ${lee} and Sam?`, `Can you ask Sam & ${riley}?`, `Puoi chiedere a ${riley}?`, `${riley} ko bata do, will you?`,
     `Thanks ${riley}! Can somebody send me the file?`, `Thanks ${riley}. Anyone up for lunch?`, `Can you bring ${riley}?`, `Can you pick up ${riley}?`, `Is it ${riley}?`,
+    `Can you train ${riley}?`, `Are you inviting ${riley}?`, `Peux-tu appeler ${riley} ?`, `${riley} cannot come, can you drive?`, `${riley}'ll be late, can you start?`,
+    `${riley} arrives at five, can you pick them up?`, `${riley} off today, can you cover?`, `${riley} is the one with the keys - can you open the door?`,
+    `${riley} is our driver today so can you open the door?`, `Thanks ${riley}! Who can send me the file?`, `Thanks ${riley}! Can one of you send me the file?`,
     `Where's ${riley}?`, `Can your team call ${riley}?`, `Who brings it, ${riley} or ${lee}?`, `${riley} brings the van. Can you bring the food?`,
   ])('to everybody: %s', (text) => expect(to(text)).toBeUndefined());
 
@@ -442,18 +446,33 @@ describe('Stored conversations of a group', () => {
     expect(reads.mock.calls.map(([chatIds]) => chatIds)).toEqual([null, [GROUP], null]);
   });
 
+  const contacts: MadeUp['contacts'] = [{ ZLID: linked(2) + LID, ZFULLNAME: 'Lee Okafor' }];
+  const madeUp: MadeUp = { ...riley, members: [[linked(1) + LID, CODE], [linked(2) + LID, CODE]] };
+  /** Reads while WhatsApp has the contacts locked, as the third time in a row. They have nobody in them here. */
+  function whileLocked() {
+    const reader = adapter();
+    const { readConversations } = reader;
+    const locked = vi.spyOn(reader, 'readConversations').mockImplementation(async (...asked) => ({ ...await readConversations(...asked), namesLocked: true }) as never);
+    return { locked, intake: new WhatsAppIntake(store, makeConfig(), reader) };
+  }
+
+  it('keeps the names of one that gets a message while WhatsApp has the contacts locked', async () => {
+    const first: Said[] = [[2, 'Who brings the posters?', 9], [1, `@${linked(2)} can you?`, 8]];
+    build({ ...madeUp, said: first, contacts });
+    await collect();
+    build({ ...madeUp, said: [...first, [2, 'I do', 5]], contacts: [{ ZLID: linked(8) + LID }] });
+    await collect({ intake: whileLocked().intake });
+    expect(stored().fullText).toBe('Lee Okafor: Who brings the posters?\n~Riley: @Lee Okafor can you?\nLee Okafor: I do');
+    expect(stored().messages![1].keyText).toBe(first[1][1]);
+  });
+
   it('leaves the names of an older one alone while WhatsApp has the contacts locked', async () => {
-    const contacts: MadeUp['contacts'] = [{ ZLID: linked(2) + LID, ZFULLNAME: 'Lee Okafor' }];
-    const madeUp: MadeUp = { ...riley, members: [[linked(1) + LID, CODE], [linked(2) + LID, CODE]] };
     const old = said.map(([member, text, minutes]): Said => [member, text, minutes + 30 * DAY_MS / 60_000]);
     build({ ...madeUp, said, contacts });
     await collect();
     storeAsBefore(said, 'needs_reply');
     build({ ...madeUp, said: old, contacts: [{ ZLID: linked(8) + LID }] });
-    const reader = adapter();
-    const { readConversations } = reader;
-    const locked = vi.spyOn(reader, 'readConversations').mockImplementation(async (...asked) => ({ ...await readConversations(...asked), namesLocked: true }) as never);
-    const intake = new WhatsAppIntake(store, makeConfig(), reader);
+    const { locked, intake } = whileLocked();
     const senders = () => stored().messages!.map(({ sender }) => sender);
     await collect({ intake });
     expect([locked.mock.calls.length, senders()]).toEqual([2, ['Lee Okafor', CODE]]);
@@ -461,6 +480,19 @@ describe('Stored conversations of a group', () => {
     build({ ...madeUp, said: old, contacts });
     await collect({ intake });
     expect(senders()).toEqual(['Lee Okafor', '~Riley']);
+  });
+
+  it('makes no new event of a name where only the user wrote', async () => {
+    const only: Said[] = [[null, `@${linked(1)} can you print them?`, 5]];
+    build({ ...riley, ownNames: [], said: only });
+    await collect();
+    const [before, asEarlier] = [stored(), storeAsBefore(only, 'needs_reply')];
+    build({ ...riley, said: only });
+    await collect();
+    expect([before, asEarlier, stored()].map(({ fullText }) => fullText)).toEqual([
+      'You: @Group member 0001 can you print them?', `You: ${only[0][1]}`, 'You: @~Riley can you print them?',
+    ]);
+    expect(new Set([before, asEarlier, stored()].map((item) => commsEventKey(item))).size).toBe(1);
   });
 
   it('calls nobody by a code whose messages are gone from WhatsApp', async () => {
@@ -491,13 +523,22 @@ describe('The logs of the WhatsApp bridge', () => {
   const read = (...lines: string[]) => extractLastMessages(log(...lines), 'WhatsApp', ['Alex Example'])!;
 
   it('never shows an ID, and keeps the text and the ID that a message has in keys', () => {
-    const parsed = read(`Dana Reyes: @${linked(1)} can you print them?`, `${linked(2)}: Yes`, `${CODE}: Me too`);
-    expect(parsed.messages.map(({ sender, text }) => `${sender}: ${text}`)).toEqual([
-      'Dana Reyes: @Group member 0001 can you print them?', 'Group member 0002: Yes', 'Group member: Me too',
-    ]);
+    const parsed = read(`Dana Reyes: @${linked(1)} can you print them?`, `${linked(2)}: Yes`);
+    expect(parsed.messages.map(({ sender, text }) => `${sender}: ${text}`)).toEqual(['Dana Reyes: @Group member 0001 can you print them?', 'Group member 0002: Yes']);
     expect(parsed.tailBlock).not.toMatch(/\d{14}/);
     expect(parsed.messages[0].keyText).toBe(`@${linked(1)} can you print them?`);
     expect(parsed.messages[0].id).not.toBe(read(`Dana Reyes: @${linked(3)} can you print them?`).messages[0].id);
+  });
+
+  it('keeps people apart who have a code for a name', () => {
+    const { messages } = read(`${CODE}: Can you send me the file?`, `${LONG_CODE}: Never mind, found it`, `${CODE}: Thanks`);
+    const senders = messages.map(({ sender }) => sender);
+    for (const sender of senders) expect(sender).toMatch(/^Group member \d{4}$/);
+    expect([senders[0] === senders[2], senders[0] === senders[1]]).toEqual([true, false]);
+  });
+
+  it('takes no number that the user wrote for a person', () => {
+    expect(read('Alex Example: We can do @250000 per ton', 'Dana Reyes: @250000 per ton, can you confirm today?').messages[1].speaksTo).toBeUndefined();
   });
 
   it('knows that somebody whom the user mentions is not the user', () => {

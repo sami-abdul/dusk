@@ -181,9 +181,27 @@ export class WhatsAppIntake {
     }
     this.lastFailure = null;
     this.lastReadAt = new Date(nowMs).toISOString();
-    const items = result.value.map((conversation) => this.toItem(conversation));
+    const items = result.value.map((conversation) => this.toItem(result.namesLocked ? this.withStoredNames(conversation) : conversation));
     if (this.olderReads > 0) this.olderReads = (await this.nameOlder(new Set(items.map(({ id }) => id)))) ? 0 : this.olderReads - 1;
     return { items, ok: true };
+  }
+
+  /** Without the contacts somebody can have a lesser name than before. Then everybody keeps the one that is stored. */
+  private withStoredNames({ chat, messages }: WhatsAppConversation): WhatsAppConversation {
+    const stored = new Map((this.store.getCommsById(itemId(chat.id))?.messages ?? []).map((message) => [message.id, message]));
+    const names = new Map(messages.flatMap(({ id, sender }) => {
+      const before = stored.get(id)?.sender;
+      return before && !isNoName(before) ? [[sender, before] as const] : [];
+    }));
+    return {
+      chat: { ...chat, name: names.get(chat.name) ?? chat.name },
+      messages: messages.map((message) => {
+        const before = stored.get(message.id);
+        const written = message.keyText ?? message.text;
+        const hadNames = before && !before.truncated && before.keyText === written;
+        return { ...message, sender: names.get(message.sender) ?? message.sender, ...(hadNames ? { text: before.text, keyText: written } : {}) };
+      }),
+    };
   }
 
   /**

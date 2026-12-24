@@ -117,12 +117,14 @@ export function commsEventKey(item: CommsItem, keepMediaNotes = false): string {
       });
     }
   }
-  const contentFingerprint = inboundTexts ?? [normalizeCommsEventText(item.fullText)];
+  // Where only the user wrote, the words of the whole conversation count, without the names behind mentions.
+  const allTexts = msgs.some(({ keyText }) => keyText !== undefined) ? msgs.map((m) => `${m.sender}: ${m.keyText ?? m.text}`).join('\n') : item.fullText;
+  const contentFingerprint = inboundTexts ?? [normalizeCommsEventText(allTexts)];
   // Legacy rows have no source clock. Keep their source body and attention state independent
   // of the display preview and archive flag.
   const identity = id || at
     ? [id, latestId, at, contentFingerprint]
-    : [item.contact, normalizeCommsEventText(item.fullText), item.state === 'waiting'];
+    : [item.contact, normalizeCommsEventText(allTexts), item.state === 'waiting'];
   return crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex');
 }
 

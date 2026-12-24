@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Mentions In The Logs Of The WhatsApp Bridge
-A log of the WhatsApp bridge has WhatsApp's own numbers for the people in a mention, and does not say whose they are. In what is read from it, a linked ID in a mention or in the place of a sender SHALL show as "Group member" with its last four digits. The ID and the key of a message SHALL stay those of the text in the log. A message that speaks to somebody whom the user mentions in that log SHALL count as one to somebody else.
+A log of the WhatsApp bridge has WhatsApp's own numbers for the people in a mention, and does not say whose they are. In what is read from it, a linked ID in a mention or in the place of a sender SHALL show as "Group member" with its last four digits. A note of WhatsApp's own in the place of a sender SHALL show as "Group member" with four digits that tell it from another note. The ID and the key of a message SHALL stay those of the text in the log. A message that speaks to somebody whom the user mentions in that log SHALL count as one to somebody else.
 
 #### Scenario: A mention in a log
 - **WHEN** a log has the line "Dana Reyes: @123450000000001 can you print them?"

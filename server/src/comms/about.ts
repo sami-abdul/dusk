@@ -266,10 +266,10 @@ function askedOfThem(
     const item = kind === 'chat' ? items.get(itemId) : undefined;
     if (!item) continue;
     const key = `${channelGroup}:${item.conversationKey ?? itemId}`;
-    // Newest first, so the first one says whether the thread is over. "Thanks" and a sticker answer nothing.
+    // Newest first, so the first one says whether the thread is over. "Thanks", a sticker and a word to somebody else answer nothing.
     // An answer in a Slack channel may not have reached Dusk.
     const open = !isSlackChannel(item) &&
-      (next === 'you' || next === 'them' || item.waitReason === 'acknowledged' || item.waitReason === 'bridge_stub');
+      (next === 'you' || next === 'them' || ['acknowledged', 'bridge_stub', 'for_someone_else'].includes(item.waitReason ?? ''));
     const thread = threads.get(key) ?? { messages: [], key: item.conversationKey ?? null, channelGroup, open };
     threads.set(key, thread);
     const answer = item.linkedReply?.answer;

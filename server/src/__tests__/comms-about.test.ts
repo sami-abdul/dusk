@@ -280,6 +280,13 @@ describe('what you asked that they did not answer', () => {
       .toEqual(['Can you send me the logo?']);
   });
 
+  it('keeps your question in a group open while somebody speaks to another one there', () => {
+    const group = about(chat('Launch crew', ['> Can you send me the logo?', '@Dana Reyes: @Lee Park can you print the posters?'], {
+      conversationKey: 'whatsapp-mac:1203630002@g.us', subject: 'Launch crew (group)', state: 'waiting', waitReason: 'for_someone_else',
+    }));
+    expect(texts(group.waitingOnThem)).toEqual(['Can you send me the logo?']);
+  });
+
   it('claims nothing about a Slack channel, where only mentions are read', () => {
     const item = linkedSlack('Dana Reyes', 'Operator, which size do you need?', 1, { id: 'linked:9', conversationKey: 'C1', subject: '#launch' });
     store.markReplySent(item.id, 'The large one. When can you send it?', at(5));

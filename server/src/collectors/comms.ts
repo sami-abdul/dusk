@@ -6,7 +6,7 @@ import { classifyWorkspace } from '../config.js';
 import { cutText, keeping, readableText, withoutLongBlanks } from '../long-texts.js';
 import { isoTime, momentOf, personClock } from '../person-time.js';
 import type { CommsItem, CommsMessage, CommsWaitReason, RuntimeConfig } from '../types.js';
-import { LINKED_ID_DIGITS, mentionsIn, speaksTo, unnamedMember, whatsappName, withNames } from '../whatsapp/names.js';
+import { LINKED_ID_DIGITS, mentionsIn, PHONE_DIGITS, speaksTo, unnamedMember, whatsappName, withNames } from '../whatsapp/names.js';
 
 export type VaultCommsChannel = 'WhatsApp' | 'Missive' | 'Email' | 'Calls';
 
@@ -1774,6 +1774,9 @@ function makeStableCommsMsgId(prefix: string, sender: string, sentAt: string | n
     .slice(0, 12)}`;
 }
 
+/** Digits that tell somebody whose name is one of WhatsApp's own notes from the next one. */
+const digitsFor = (note: string): string => String(parseInt(crypto.createHash('sha1').update(note).digest('hex').slice(0, 8), 16)).padStart(4, '0');
+
 export function decodeHtmlEntities(input: string): string {
   const named: Record<string, string> = {
     '&nbsp;': ' ',
@@ -2403,11 +2406,12 @@ export function extractLastMessages(
   const isOperator = (sender: string) => isOperatorSender(sender, operatorNames, operatorEmail);
   const written = messages.map(({ sender, text }) => ({ sender, text }));
   // In a mention WhatsApp writes its own number for a person, and the log says nowhere whose it is. Only whom the
-  // operator mentions is surely somebody else.
-  const others = new Set(messages.filter(({ sender }) => isOperator(sender)).flatMap(({ text }) => mentionsIn(text).map(({ digits }) => digits)));
+  // operator mentions is surely somebody else. "@250000 per ton" is no number for a person.
+  const isId = (digits: string) => digits.length >= PHONE_DIGITS;
+  const others = new Set(messages.filter(({ sender }) => isOperator(sender)).flatMap(({ text }) => mentionsIn(text).map(({ digits }) => digits)).filter(isId));
   if (channel === 'WhatsApp') {
     for (const message of messages) {
-      message.sender = whatsappName(message.sender) || unnamedMember(/\d{5,}/.exec(message.sender)?.[0] ?? '');
+      message.sender = whatsappName(message.sender) || unnamedMember(/\d{5,}/.exec(message.sender)?.[0] ?? digitsFor(message.sender));
       message.text = withNames(message.text, (digits) => (digits.length >= LINKED_ID_DIGITS ? unnamedMember(digits) : null));
     }
   }
@@ -2422,7 +2426,7 @@ export function extractLastMessages(
     const { sender, text } = written[index];
     const truncated = text.length > MAX_COMMS_MSG_CHARS;
     const boundedText = truncated ? text.slice(0, MAX_COMMS_MSG_CHARS) : text;
-    const to = channel === 'WhatsApp' && !isOperator(sender) ? speaksTo(text, (digits) => (others.has(digits) ? false : null)) : undefined;
+    const to = channel === 'WhatsApp' && !isOperator(sender) ? speaksTo(text, (digits) => (others.has(digits) ? false : isId(digits) ? null : undefined)) : undefined;
     return {
       id: m.hasExplicitId ? m.id : makeStableCommsMsgId('wa', sender, m.keyAt ?? m.sentAt, boundedText),
       sender: m.sender,
