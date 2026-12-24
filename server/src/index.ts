@@ -1053,6 +1053,7 @@ export async function createApp(opts?: {
     const rules = {
       doneRuleFrom: store.doneRuleFrom(),
       cardMarks: store.cardMarks(store.listClosedT3Asks(card.threadId)).get(card.threadId),
+      answers,
     };
     let live: Awaited<ReturnType<typeof checkLiveT3ThreadAskState>>;
     try {

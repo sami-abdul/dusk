@@ -12,8 +12,8 @@
 
 - [ ] 3.1 What is settled closes at once, and the card with the last of it, with Undo
 - [ ] 3.2 The rules close no card with several open items while a plan can read the words
-- [ ] 3.3 A repeated ask that the agent wrote before it had the answer stays closed
-- [ ] 3.4 It comes back when the agent asks again after it had read it, and when the message never reaches the agent
+- [x] 3.3 A repeated ask that the agent wrote before it had the answer stays closed
+- [x] 3.4 It comes back when the agent asks again after it had read it, and when the message never reaches the agent
 - [ ] 3.5 The same for words written in T3 itself, on this computer and on a linked one, and for several messages in a row
 - [ ] 3.6 "Reading your answer" for about ten seconds at most, and the rules when no plan can read
 

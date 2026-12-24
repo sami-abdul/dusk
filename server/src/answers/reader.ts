@@ -193,11 +193,17 @@ export class AnswerReader {
   }
 
   /**
-   * Whether an answer to this ask is one that a plan may read. A question of T3 itself has a form of its own, and a draft
-   * of a message to somebody has the button that says it went out.
+   * Whether an answer to this ask can be read at all. A question of T3 itself has a form of its own, a draft of a message to
+   * somebody has the button that says it went out, and a run that failed without a word to the person asks nothing.
    */
-  private isReadable(ask: OpenAsk & { metadata?: InboxCard['metadata'] }): boolean {
-    if (!ask.threadId || !ask.askMessageId || ask.kind === 'outbound_draft' || ask.metadata?.t3RuntimeRequest) return false;
+  private isAnswerable(ask: OpenAsk & { metadata?: InboxCard['metadata'] }): boolean {
+    return Boolean(ask.threadId && ask.askMessageId) && ask.kind !== 'outbound_draft' && !ask.metadata?.t3RuntimeRequest &&
+      (ask.kind !== 'failed_run' || ask.items.length > 0);
+  }
+
+  /** Whether a plan may read an answer to this ask now. */
+  isReadable(ask: OpenAsk & { metadata?: InboxCard['metadata'] }): boolean {
+    if (!this.isAnswerable(ask)) return false;
     // A reader of T3 asks for every open ask, one after the other.
     if (performance.now() >= this.asked.until) this.asked = { can: this.deps.canRead(), until: performance.now() + 500 };
     return this.asked.can;
@@ -291,7 +297,9 @@ export class AnswerReader {
     const [only, ...others] = itemsOf(ask);
     for (const one of words) {
       this.remember(ask, one);
-      if (!this.isReadable(ask)) {
+      // What was read counts, also while no plan can be asked, such as right after a start.
+      const mayAsk = Date.parse(one.at) >= this.from && this.isReadable(ask);
+      if (!this.isAnswerable(ask) || !(mayAsk || this.readings.has(ask.threadId!, one.messageId))) {
         how.set(one.messageId, 'rules');
         continue;
       }
@@ -300,7 +308,7 @@ export class AnswerReader {
       // With one item the word rules had their say already, and an unsure plan does not take it back.
       const isUnsure = !others.length && reading?.state === 'read' && reading.items[only.mark]?.settled === 'unsure';
       if (reading) read.push(reading);
-      how.set(one.messageId, isUnsure ? 'rules' : 'state' in known ? 'read' : this.follow(ask, one, known.said));
+      how.set(one.messageId, isUnsure ? 'rules' : 'state' in known ? 'read' : mayAsk ? this.follow(ask, one, known.said) : 'rules');
     }
     return { words: how, ...this.sum(ask, read) };
   }
@@ -358,7 +366,9 @@ export class AnswerReader {
     }
     const same = before.find((reading) => reading.askMessageId === askMessageId);
     if (same) return same;
-    const said = Object.assign({}, this.pressed(threadId, messageId), ...before.map((reading) => (reading.state === 'read' ? reading.items : {}))) as Reading['items'];
+    // Words that the person took back settle nothing in an ask that repeats those items either.
+    const said = Object.assign({}, this.pressed(threadId, messageId), ...before.map(({ state, items }) => (state === 'read' ? items
+      : Object.fromEntries(Object.keys(items).map((mark) => [mark, { settled: 'no', words: '' }]))))) as Reading['items'];
     const marks = itemsOf(ask).map((item) => item.mark);
     if (!marks.every((mark) => said[mark])) return { said };
     const items = Object.fromEntries(marks.map((mark) => [mark, said[mark]]));
@@ -464,8 +474,7 @@ export class AnswerReader {
     }
     const name = nameOf(threadId, words.messageId, askMessageId) + wordsHash;
     if (this.leftToRules.has(name)) return 'rules';
-    const at = Date.parse(words.at);
-    if (!(at >= this.from) || Date.now() - at > OLDEST_MS) return 'rules';
+    if (Date.now() - Date.parse(words.at) > OLDEST_MS) return 'rules';
     const card = this.cardOf(threadId, askMessageId);
     if (!card) return itemsOf(ask).length > 1 && this.waitsForCard(threadId, askMessageId) ? 'wait' : 'rules';
     this.unfiled.delete(nameOf(threadId, askMessageId));

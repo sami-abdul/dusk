@@ -2,6 +2,7 @@ import type { Store } from '../db.js';
 import type { CardStateSnapshot, InboxCard } from '../types.js';
 import { classifyDefaultAction, tellUnread } from '../collectors/t3.js';
 import { keeping, withoutLongBlanks } from '../long-texts.js';
+import { extractDecisionProgress } from './decisions.js';
 
 type Candidate = Omit<InboxCard, 'id' | 'updatedAt'>;
 type Reason = NonNullable<InboxCard['resolutionReason']>;
@@ -541,6 +542,17 @@ function subsumes(older: Candidate, newer: Candidate): boolean {
   });
 }
 
+/**
+ * Whether a newer ask holds, word for word, all that is still open on a card with answers. The agent goes on from those
+ * answers there. Words that are only alike are no proof of that.
+ */
+function goesOn(card: Candidate, newer: Candidate): boolean {
+  const { items: answered } = extractDecisionProgress(card);
+  const open = asks(card).filter((_, index) => !answered[String(index)]);
+  const asked = new Set(asks(newer));
+  return open.length > 0 && open.every((ask) => asked.has(ask));
+}
+
 export function eligibleCard(card: Candidate): boolean {
   return card.status === 'open' && Boolean(card.threadId) && !card.metadata.t3RuntimeRequest &&
     card.kind !== 'outbound_draft' && card.kind !== 'connector_alert' && card.kind !== 'tracker_triage';
@@ -570,8 +582,9 @@ export function cardResolutions<T extends Candidate>(
     for (const card of group) {
       const reason = resolvedPullRequest(card, prs);
       if (reason) result.set(card, reason);
-      else if (!card.metadata.answeredDecisions && retained.some((newer) =>
-        Date.parse(newer.askCreatedAt) > Date.parse(card.askCreatedAt) && subsumes(card, newer))) {
+      else if (retained.some((newer) =>
+        Date.parse(newer.askCreatedAt) > Date.parse(card.askCreatedAt) &&
+        (card.metadata.answeredDecisions ? goesOn(card, newer) : subsumes(card, newer)))) {
         result.set(card, 'superseded_duplicate');
       } else retained.push(card);
     }
