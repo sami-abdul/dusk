@@ -128,7 +128,9 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   const { shown, away } = arrangeWork(answer ?? NO_WORK);
   const total = counted(shown.reduce((sum, { rows }) => sum + rows.length, 0), 'workstream');
   const awayWords = awayText(away);
-  const state = answer?.finding.state;
+  const finding = answer?.finding;
+  // With a reason, the look worked and only the plan did not sort. What it sorted before stands.
+  const state = finding?.state === 'failed' && finding.reason !== null ? 'done' : finding?.state;
   // Where nothing was looked for yet, the first answer of this visit starts a look
   const looking = Boolean(starting) || state === 'reading' || state === 'asking' || (state === 'never' && starting === null && !work.failed);
   const view: WorkView = !answer ? (work.failed ? 'unread' : 'loading')
@@ -136,14 +138,14 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
       : awayWords ? 'cleared'
         : looking ? 'finding'
           : state === 'failed' || state === 'never' ? 'unfound' : 'empty';
-  const sorting = state === 'asking' ? answer?.finding.plan ?? 'Your plan' : null;
-  const sorted = view === 'list' && state === 'done' && answer?.finding.by === 'plan' ? answer.finding.plan : null;
+  const sorting = state === 'asking' ? finding?.plan ?? 'Your plan' : null;
+  const sorted = view === 'list' && state === 'done' && finding?.by === 'plan' ? finding.plan : null;
   const { title, copy } = wordsFor(view, live, sorting);
   // The next look drops the note and keeps the reason, so both are read as the last look of this visit left them.
   const ended = useRef<WorkstreamsAnswer['finding'] | null>(null);
-  if (answer && state === 'done' && work.round !== began.current) ended.current = answer.finding;
-  const why = answer ? whyNoPlan(answer.finding, ended.current, live && !planName) : null;
-  const reason = answer ? reasonText(why, ended.current ?? answer.finding, planName) : null;
+  if (finding && state === 'done' && work.round !== began.current) ended.current = finding;
+  const why = finding ? whyNoPlan(finding, ended.current, live && !planName) : null;
+  const reason = finding ? reasonText(why, ended.current ?? finding, planName) : null;
   const notes = answer ? [
     ...(work.failed ? ['The newest list could not be read, so this one may be old.'] : []),
     ...(state === 'failed' && view === 'list' ? [answer.finding.note ?? 'The last look did not work, so this list may be old.'] : []),
@@ -430,7 +432,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
             <p className="onb-status onb-work-none" data-tone="warn" role="alert"><CircleAlert aria-hidden="true" /> {BRAND.name} did not send the list.</p>
           )}
           {view === 'unfound' && (
-            <p className="onb-status onb-work-none" data-tone="warn" role="alert"><CircleAlert aria-hidden="true" /> {answer?.finding.note ?? 'The look did not work.'}</p>
+            <p className="onb-status onb-work-none" data-tone="warn" role="alert"><CircleAlert aria-hidden="true" /> {finding?.note ?? 'The look did not work.'}</p>
           )}
           {view === 'empty' && (
             <p className="onb-work-none">Start a thread in T3, or connect GitHub, Linear or Plane, and your work comes up here.</p>

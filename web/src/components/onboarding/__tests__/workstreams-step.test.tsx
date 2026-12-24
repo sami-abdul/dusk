@@ -259,7 +259,7 @@ describe('what the workstreams step shows', () => {
     ['no_plan', { plan: null, note: 'The plan you picked is no longer in T3. Pick another one.' }, 'The plan you picked is no longer in T3. Pick another one. For now the list goes by T3 project.', 'Pick a plan'],
     ['not_agreed', { plan: null }, 'Studio Max sorts your work as soon as you agree to it. Until then the list goes by T3 project.', 'Go to the plan'],
     ['off', { note: 'Tidying is off, so no plan sorts.' }, 'Tidying is off, so no plan sorts.', null],
-    ['no_room', { note: null }, 'No plan could sort your work this time, so the list goes by T3 project.', null],
+    ['no_room', { note: null }, 'No plan could sort your work this time.', null],
   ] as const)('says why no plan sorted the list, once: %s', async (reason, more, text, button) => {
     const screen = await openStep(foundWork({ finding: { by: 'rules', reason, ...more } }));
     expect(why(screen)).toBe(text);
@@ -296,6 +296,28 @@ describe('what the workstreams step shows', () => {
     server.list = foundWork();
     await news();
     expect([head(next), why(next)]).toEqual(['4 workstreams Sorted by Studio Max', '']);
+  });
+
+  it('keeps the list of a plan that cannot sort it again and says why, and does not blame the look', async () => {
+    const answers = (reason: 'no_room' | 'no_plan', note: string, more = {}) => {
+      server.look = (list) => ({ ...list, ...more, finding: { ...list.finding, state: 'failed', reason, note } });
+    };
+    const screen = await openStep();
+    const FULL = 'Studio Max is out of room until 18:00, so it did not sort your work.';
+    answers('no_room', FULL);
+    await click(at(screen, 'look'));
+    await come();
+    expect([view(screen), head(screen), why(screen), notes(screen)]).toEqual(['list', '4 workstreams Sorted by Studio Max', `${FULL} This is the list from before.`, [COUNTED]]);
+    expect(hasAttr(screen.view(), 'data-onb-pick-plan')).toBe(false);
+    answers('no_plan', 'The plan you picked is no longer in T3. Pick another one.');
+    await click(at(screen, 'look'));
+    await come();
+    expect(why(screen)).toBe('The plan you picked is no longer in T3. Pick another one. This is the list from before.');
+    expect(hasAttr(screen.view(), 'data-onb-pick-plan')).toBe(true);
+    answers('no_room', FULL, { workstreams: [] });
+    await click(at(screen, 'look'));
+    await come();
+    expect(view(screen)).toBe('empty');
   });
 
   it('leads back to the plan when nobody picked one, also while the server does not say so', async () => {

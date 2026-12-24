@@ -75,18 +75,20 @@ export function whyNoPlan({ state, by }: WorkstreamsAnswer['finding'], ended: Wo
 }
 
 /** The same in words. `planName` is the plan the person agreed to in setup. */
-export function reasonText(why: WorkstreamsAnswer['finding']['reason'], { note, plan }: WorkstreamsAnswer['finding'], planName: string | null): string | null {
+export function reasonText(why: WorkstreamsAnswer['finding']['reason'], { state, note, plan }: WorkstreamsAnswer['finding'], planName: string | null): string | null {
+  // A plan sorted the list before, and it stands until one sorts again
+  const before = state === 'failed' ? 'This is the list from before.' : null;
   switch (why) {
     case null:
       return null;
     case 'no_plan':
       // One was picked, and the note says what is wrong with it.
-      if (planName && note) return `${note} For now the list goes by T3 project.`;
+      if (note && (planName || before)) return `${note} ${before ?? 'For now the list goes by T3 project.'}`;
       return `Without a plan, ${BRAND.name} can only sort by T3 project. You can add one later in Settings.`;
     case 'not_agreed':
-      return `${plan ?? planName ?? 'Your plan'} sorts your work as soon as you agree to it. Until then the list goes by T3 project.`;
+      return `${plan ?? planName ?? 'Your plan'} sorts your work as soon as you agree to it. ${before ?? 'Until then the list goes by T3 project.'}`;
     default:
-      return note ?? 'No plan could sort your work this time, so the list goes by T3 project.';
+      return [note ?? 'No plan could sort your work this time.', before].filter(Boolean).join(' ');
   }
 }
 
