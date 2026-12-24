@@ -35,7 +35,7 @@ If somebody gave you Dusk as a file, use `tar -xf ~/Downloads/dusk*.tar* -C ~/du
 
 The command fetches the packages Dusk needs, builds it and starts it. That takes a few minutes. It ends with the address of your Dusk, <http://127.0.0.1:8470>. Open it in your browser. From now on Dusk starts by itself whenever you log in. A Mac tells you that `node` was added as a background item. That is Dusk.
 
-Dusk begins with a sample inbox to try. Then choose **Set up mine**. Dusk connects to T3 Code, shows what comes in, asks which plan may tidy up, offers to connect your tools, and asks when it may alert you. **Skip** leaves all of that for later. You find it again in **Settings** under **Run setup again**.
+Dusk begins with a sample inbox to try. Then choose **Set up mine**. Dusk connects to T3 Code, asks which plan may tidy up, offers to connect your tools, shows what comes in, and asks when it may alert you. **Skip** leaves all of that for later. You find it again in **Settings** under **Run setup again**.
 
 [What Dusk can do](docs/features.md) goes through the screens.
 
