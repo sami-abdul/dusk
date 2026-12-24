@@ -31,9 +31,9 @@ import {
   type QueueDispatchPayload,
 } from '@/components/composer/useMessageQueue';
 import {
-  parseT3RuntimeRequest,
-  SecretRequestBanner,
-} from '@/components/inbox/SecretRequestBanner';
+  ApprovalRequestBanner,
+  parseT3Approval,
+} from '@/components/inbox/ApprovalRequestBanner';
 import { ApiError } from '@/lib/api';
 import {
   computeRailBadges,
@@ -587,7 +587,7 @@ describe('cardToast jump metadata builder and extractor', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 5. ComposerEdgeBanners, SecretRequestBanner & AutomationSettings helpers
+// 5. ComposerEdgeBanners, ApprovalRequestBanner & AutomationSettings helpers
 // ---------------------------------------------------------------------------
 
 describe('Edge banners, T3 runtime request banner, and Automation settings normalizer', () => {
@@ -648,36 +648,6 @@ describe('Edge banners, T3 runtime request banner, and Automation settings norma
     })).toEqual({ accountName: 'Slot', status: 'limited', resetsAt: 'later' });
   });
 
-  it('parses secret_request safely and rejects unsafe URLs', () => {
-    const secretReq = parseT3RuntimeRequest({
-      t3RuntimeRequest: {
-        kind: 'secret_request',
-        title: 'Cloud SSO sign-in',
-        reason: 'Refresh staging session token',
-        url: 'https://sso.example/device',
-        deviceCode: 'ABCD-1234',
-      },
-    });
-    expect(secretReq?.kind).toBe('secret_request');
-
-    const secretHtml = renderToStaticMarkup(
-      createElement(
-        FluidProvider,
-        null,
-        createElement(SecretRequestBanner, {
-          request: secretReq!,
-          threadLink: 'https://t3.example/thread/9',
-        })
-      )
-    );
-    expect(secretHtml).toContain('Cloud SSO sign-in');
-    expect(secretHtml).toContain('ABCD-1234');
-    expect(secretHtml).toContain('Open in T3 to save securely');
-
-    // A question has its form in T3Question.tsx, which takes nothing from this record.
-    expect(parseT3RuntimeRequest({ t3RuntimeRequest: { kind: 'user_input_request', question: 'Which environment?' } })).toBeNull();
-  });
-
   it('normalizes extensible automation tasks including future backend task ids', () => {
     const state = normalizeAutomationSettings({
       settings: {
@@ -704,7 +674,9 @@ describe('Edge banners, T3 runtime request banner, and Automation settings norma
   });
 
   it('keeps native T3 approval requests distinct from chat sends', () => {
-    const approvalReq = parseT3RuntimeRequest({
+    // A question has its form in T3Question.tsx, and a sign-in its words in T3SignIn.tsx. Neither takes anything from this record.
+    for (const type of ['user_input_request', 'secret_request']) expect(parseT3Approval({ t3RuntimeRequest: { type, label: 'Which one?' } })).toBeNull();
+    const approvalReq = parseT3Approval({
       t3RuntimeRequest: {
         kind: 'approval_request',
         title: 'Run database migration',
@@ -716,7 +688,7 @@ describe('Edge banners, T3 runtime request banner, and Automation settings norma
       createElement(
         FluidProvider,
         null,
-        createElement(SecretRequestBanner, {
+        createElement(ApprovalRequestBanner, {
           request: approvalReq!,
           threadLink: 'https://t3.example/thread/42',
         })

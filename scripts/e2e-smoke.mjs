@@ -1623,6 +1623,60 @@ async function main() {
         ['accept on all', 'And the defaults for 2 and 3', 'yes to both', 'both are fine'], 'the agent got each message once, and nothing else');
     });
 
+    // ── 19. A sign-in that an agent asks for in T3 is shown whole, however long its words are ──
+    await section('a sign-in that T3 asks for: all of it in the card, by mouse and on a phone', async () => {
+      const host = 'signin.a-long-name-for-one-company.region-north-2.example.com';
+      const page = `https://${host}/device?state=${'9f8e7d6c'.repeat(40)}`;
+      const words = {
+        reason: `The build needs the **private packages**.\nOpen ${page} and enter the code.\n\nThe [help page](https://help.example.org/sign-in) says more.`,
+        url: page, code: 'KLMN-4821', isWhole: true,
+        fields: [
+          { name: 'user', label: 'Email', placeholder: 'you@example.com', isHidden: false, isOptional: false },
+          { name: 'password', label: 'Password', placeholder: null, isHidden: true, isOptional: false },
+          { name: 'team', label: 'Team', placeholder: null, isHidden: false, isOptional: true },
+        ],
+      };
+      const line = 'Sign-in: Private packages';
+      const { card } = synthetic.store.upsertCard({
+        ...synthetic.store.listCards('open')[0], id: undefined, fingerprint: 'e2e_sign_in', kind: 'auth_grant', workspace: 'ws-alpha', priority: 'urgent',
+        title: `Nightly build: ${line}`, summary: line, body: line, items: [], recommendedDefault: null, threadId: 'thread-e2e-build', threadTitle: 'Nightly build',
+        sourceRef: null, askMessageId: null, threadLink: 't3-thread://v2/env-e2e/thread-e2e-build', askCreatedAt: new Date().toISOString(),
+        metadata: { t3SignIn: { id: 'item-sign-in', kind: 'secret', label: 'Private packages', words },
+          t3RuntimeRequest: { type: 'secret_request', turnItemId: 'item-sign-in', label: 'Private packages', status: 'waiting' } },
+      });
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+      await browser.navigate(synthetic.baseUrl);
+      await goTo('inbox');
+      await openCard(card.id);
+      const ASK = '[data-chat-variant="ask"] [data-sign-in="secret"]';
+      const whole = async () => (await text(ASK)).replace(/\s+/g, ' ');
+      const read = await whole();
+      for (const part of [line, 'The build needs the private packages. Open', 'help page (help.example.org) says more.', 'Code KLMN-4821', `Open ${host}`,
+        'Email · you@example.com', 'Password', 'Team · optional']) check(read.includes(part), `the card says "${part}"`);
+      check(!read.includes('9f8e7d6c'), 'and leaves out what follows the host in the address of a page');
+      equal(await count(`${ASK} strong, ${ASK} br`), 2, 'the formatting and the line break of the agent are there');
+      equal(await count('[data-prompt-composer], [data-decision-panel], [data-detail-dock] textarea'), 0, 'nothing here takes an answer');
+      check((await text('[data-answer-in-t3]')).includes('Answer this one in'), 'and the card says where it is given');
+      equal(await js(`document.querySelector(${q(`${ASK} [data-sign-in-link]`)}).href`), page, 'the button opens the page of the sign-in');
+      await noOverflow('a sign-in on a wide window');
+
+      // The host of a page must be readable to its end, since the end says whose page it is.
+      await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+      await browser.navigate(synthetic.baseUrl);
+      if (!(await count(ASK))) await openCard(card.id);
+      await until(`Boolean(document.querySelector(${q(`${ASK} [data-sign-in-link]`)}))`, 'the sign-in on a phone');
+      const button = await js(`(() => {
+        const link = document.querySelector(${q(`${ASK} [data-sign-in-link]`)});
+        link.scrollIntoView({ block: 'center' });
+        const [box, name] = [link, link.querySelector('span span span')].map((one) => one.getBoundingClientRect());
+        return { height: box.height, inside: name.left >= box.left && name.right <= box.right && name.top >= box.top && name.bottom <= box.bottom,
+          words: link.innerText.trim(), free: link.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)) };
+      })()`);
+      check(button.free && button.inside && button.height >= 44 && button.words === `Open ${host}`, `a finger reaches the button, which shows the whole host (${q(button)})`);
+      await noOverflow('a sign-in on a phone');
+      synthetic.store.updateCardStatus(card.id, 'done', { resolutionNote: 'saved_in_t3' });
+    });
+
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');
     equal(browser.pageErrors, [], 'no uncaught page errors');
     equal(browser.consoleErrors, [], 'no console errors');
