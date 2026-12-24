@@ -116,7 +116,7 @@ function show({ rules, right }: Ask, reading: Reading | { none: string }): strin
     lines.push(`    ${index + 1}. ${item.ask}\n      ${kind}, ${priority}${number === null ? '' : `, the agent calls it ${number}`}${nth ? `, number ${nth} with these words` : ''}${open ? ', open question' : ''}\n`);
     if (about) lines.push(`      about: ${about}\n`);
     lines.push(`      from: "${short(quote, 200)}"\n`);
-    if (answers.length) lines.push(`      buttons: ${answers.map((one) => `[${one.label}${press(one)}]`).join(' ')}\n`);
+    if (answers.length) lines.push(`      buttons: ${answers.map((one) => `[${one.label}${one.says.replace(/\.$/, '') === one.label ? '' : ` sends "${short(one.says, 120)}"`}${press(one)}]`).join(' ')}\n`);
     if (agent) lines.push(`      default${agent.waits ? ', only waits' : ''}: ${agent.does}${press(agent)}\n`);
     lines.push(when(item));
     for (const { what, to, via, text, writtenAt } of brings) {

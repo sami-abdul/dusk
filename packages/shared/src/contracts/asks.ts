@@ -26,7 +26,7 @@ export const PLAIN_ANSWERS = { yes: 'Yes.', no: 'No.', yesToAll: 'Yes to all.', 
 export interface OfferedAnswer {
   /**
    * On the button: the agent's own words for this answer, up to 40 characters and cut at the end of a word, or "Yes",
-   * "No", "Yes to all", "No to all", "Done" or "I sent it".
+   * "No", "Yes to all", "No to all". Something that the person does themselves has "Done", whatever it sends.
    */
   label: string;
   /** What the agent gets, word for word. It stands beside the button when the label does not say all of it. */
@@ -107,7 +107,7 @@ export interface AskItem {
   quote: string;
   /** Which one it is of those with the same words, from 1 on, so that no two items of a card have the same `itemPrefix`. */
   nth?: number;
-  /** It wants words or a value, which no button can give. */
+  /** It wants words or a value, which no button can give, also beside something to do: "Press it and tell me if it is any good." */
   open: boolean;
   /** Up to four, in the order of the message. */
   answers: OfferedAnswer[];

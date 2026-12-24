@@ -29,7 +29,7 @@ type At = (words: string, last?: string) => number[];
 interface Asked { rules?: NeedsOperatorItem[]; card?: number }
 
 const item = (lines: number[], more: Partial<Item> = {}): Item => ({
-  kind: 'ask', ask: 'Shall it go on?', about: '', lines, part: '', guesses: [], answers: [], default: [], brings: [], due: '', urgency: 'normal', ...more,
+  kind: 'ask', ask: 'Shall it go on?', about: '', lines, part: '', guesses: [], answers: [], words: false, default: [], brings: [], due: '', urgency: 'normal', ...more,
 });
 const words = (...says: string[]): Item['answers'] => says.map((one) => ({ says: one, effect: 'here' }));
 const YES_NO: Item['answers'] = [{ says: 'yes', effect: 'here' }, { says: 'no', effect: 'none' }];
@@ -85,7 +85,7 @@ describe('the evening that began it: two matters in one line, and the text in an
     expect(needsYou).toBe(true);
     expect(items.map(({ reading }) => presses(reading!))).toEqual([
       [['browser', 'browser'], ['email', 'email']],
-      [['I sent it', `I sent Nora your text “${'Hi Nora, the two test quotes are ready. The small one is 4 pages, the big one'}...”`]],
+      [['Done', `I sent Nora your text “${'Hi Nora, the two test quotes are ready. The small one is 4 pages, the big one'}...”`]],
     ]);
   });
 
@@ -297,21 +297,35 @@ describe('what stands on a button', () => {
 describe('something that only the person can do', () => {
   const done = (text: string, more: Partial<Item>) => presses(readOne(conversation(text), (at) => [item(at('Needs operator'), { kind: 'do', ...more })]));
 
-  it('carries the words that the agent wants to hear, and "Done" where it names none', () => {
-    expect(done('Needs operator: file the form and reply "filed" here.', { answers: words('filed') })).toEqual([['filed', 'filed']]);
+  it('has the button "Done", which says the word that the agent wants to hear, where it names one', () => {
+    expect(done('Needs operator: file the form and reply "filed" here.', { answers: words('filed') })).toEqual([['Done', 'filed']]);
     expect(done('Needs operator: sign in to the shop.', {})).toEqual([['Done', 'Done.']]);
     // The plan made these up.
     expect(done('Needs operator: sign in to the shop.', { answers: words('signed in') })).toEqual([['Done', 'Done.']]);
-    expect(done('Needs operator: sign in to the shop.', { answers: YES_NO })).toEqual([['Done', 'Done.']]);
+    // Nobody can say which of two words means that it is done.
+    expect(done('Needs operator: file the form and reply "filed" or "later".', { answers: words('filed', 'later') })).toEqual([['Done', 'Done.']]);
+  });
+
+  it('asks once more when the agent then does something outside', () => {
+    const [press] = readOne(conversation('Needs operator: sign in and reply "go", then the mail goes to all customers.'),
+      (at) => [item(at('Needs operator'), { kind: 'do', answers: [{ says: 'go', effect: 'outside' }] })]).answers;
+    expect(press).toMatchObject({ label: 'Done', says: 'go', confirm: true });
+  });
+
+  it('takes words beside the button when the agent wants to hear what the person thinks', () => {
+    const text = 'Needs operator: press the new button and tell me if it is any good.';
+    for (const wanted of [true, false]) {
+      expect(readOne(conversation(text), (at) => [item(at('Needs operator'), { kind: 'do', words: wanted })])).toMatchObject({ open: wanted, answers: [{ label: 'Done' }] });
+    }
   });
 
   it('says beside such a word which text went out', () => {
     const text = 'Needs operator: send Nora this and reply "sent" or "later".\n\n> Hi Nora, all is ready.';
     const thread = conversation(text);
     const one = (answers: Item['answers']) => readOne(thread, (at) => [item(at('Needs operator'), { kind: 'do', answers, brings: brings(at('Hi Nora')) })]).answers;
-    expect(one(words('sent'))).toMatchObject([{ label: 'sent', says: 'sent. I sent Nora your text “Hi Nora, all is ready.”', sent: true }]);
+    expect(one(words('sent'))).toMatchObject([{ label: 'Done', says: 'sent. I sent Nora your text “Hi Nora, all is ready.”', sent: true }]);
     // Nobody can say which of two words means that it went out.
-    expect(one(words('sent', 'later'))).toMatchObject([{ label: 'I sent it', says: 'I sent Nora your text “Hi Nora, all is ready.”', sent: true }]);
+    expect(one(words('sent', 'later'))).toMatchObject([{ label: 'Done', says: 'I sent Nora your text “Hi Nora, all is ready.”', sent: true }]);
   });
 });
 
@@ -381,7 +395,7 @@ describe('what a thing to do points at', () => {
   ])('is cut out as it stands, %s', (_how, text, first, last, cut) => {
     const { brings: brought, answers } = sends(conversation(text, please), (at) => brings(at(first, last)));
     expect(brought).toMatchObject([{ what: 'message', to: 'Nora', text: cut, messageId: 'message-0' }]);
-    expect(answers).toMatchObject([{ label: 'I sent it', sent: true }]);
+    expect(answers).toMatchObject([{ label: 'Done', sent: true }]);
   });
 
   it.each(['She wrote back:\n\n> ', 'Harbor Foods answered:\n\n> ', 'The mail says:\n\n> ', 'Harbor Foods wrote: "'])('is never what somebody else wrote: %j', (by) => {

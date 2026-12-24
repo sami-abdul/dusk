@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: An Ask Stands Alone
-When the picked plan has read a conversation in which an agent asks for something, the card SHALL show each thing to do as an item of its own, with one sentence that needs nothing else to be understood. What the person can answer or do one without the other SHALL be two items, also in one sentence or under one number. An aside, a condition, a report and the agent's own next step SHALL be none. An item SHALL offer the answers that the agent named, or yes and no where those fit, and show what happens without an answer. Something that only the person can do SHALL offer the words that the agent wants to hear when it is done, and "Done" when it names none. What an item points at SHALL stand on the card word for word: the text to send, the question with its options, the link, the file. A text that the agent replaced later SHALL NOT be shown. An item SHALL hold the text of at most one message to a person, so that texts for two people are two items.
+When the picked plan has read a conversation in which an agent asks for something, the card SHALL show each thing to do as an item of its own, with one sentence that needs nothing else to be understood. What the person can answer or do one without the other SHALL be two items, also in one sentence or under one number. An aside, a condition, a report and the agent's own next step SHALL be none. An item SHALL offer the answers that the agent named, or yes and no where those fit, and show what happens without an answer. Something that only the person can do SHALL have the button "Done", which sends the word that the agent wants to hear when it is done, or "Done." when it names none. It SHALL take words of the person beside it when the agent also wants to hear what they think. What an item points at SHALL stand on the card word for word: the text to send, the question with its options, the link, the file. A text that the agent replaced later SHALL NOT be shown. An item SHALL hold the text of at most one message to a person, so that texts for two people are two items.
 
 #### Scenario: Two answers in the agent's words
 - **WHEN** an agent ends with `reply "amend rule 9" or "no rule 9 change"`
@@ -16,8 +16,12 @@ When the picked plan has read a conversation in which an agent asks for somethin
 - **THEN** the card has two items with the number 3, and an answer to one of them names it by its own words too
 
 #### Scenario: A word that the agent wants to hear
-- **WHEN** an agent writes `Reply "ready" when you are at your desk, then I open a new card.`
-- **THEN** the item has the button "ready", which sends that word
+- **WHEN** an agent writes `File the form and reply "filed" here.`
+- **THEN** the item has the button "Done", which sends "filed"
+
+#### Scenario: Something to do and an opinion
+- **WHEN** an agent writes "Press the new button and tell me if it is any good."
+- **THEN** the item has the button "Done", and room for words of the person
 
 #### Scenario: An aside
 - **WHEN** an agent writes "If you also approve the other change, that one goes first."

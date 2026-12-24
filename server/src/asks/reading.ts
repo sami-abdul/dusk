@@ -152,9 +152,9 @@ class Reader {
     const message = brings.find(({ what }) => what === 'message');
     const [without] = item.default;
     const does = without && this.own(without.lines).map(({ words }) => words).join(' ... ');
-    const answers = item.kind === 'do' ? this.whenDone(item.answers, place.message, message) : this.answers(item.answers, place.message, several);
+    const answers = item.kind === 'do' ? [this.whenDone(item.answers, place.message, message)] : this.answers(item.answers, place.message, several);
     const reading: AskItem = {
-      kind: item.kind, number: place.number, oneOfSeveral: several, about, quote: short(place.words, MOST.quote), open: !answers.length,
+      kind: item.kind, number: place.number, oneOfSeveral: several, about, quote: short(place.words, MOST.quote), open: item.words || !answers.length,
       answers, default: does ? byItself(does, without.effect) : null, brings, missing, priority: item.kind === 'offer' ? 'low' : PRIORITY[item.urgency],
     };
     return { ask, ...(about && { context: about }), ...withDefault(reading), ...this.due(item.due, place), reading };
@@ -171,14 +171,14 @@ class Reader {
     }));
   }
 
-  /** For something that the person does themselves: the words that the agent wants to hear then, where it names them. */
-  private whenDone(given: PlanAnswer['items'][number]['answers'], message: SentMessage, text: Brought | undefined): OfferedAnswer[] {
-    const words = given.map(({ says, effect }) => ({ says: this.offered(says, message), effect }));
-    const named = words.every(({ says }) => says) ? eachOnce(words.map(({ says, effect }) => answer(short(says!, MOST.label), says!, effect))) : [];
+  /** For something that the person does themselves: "Done", which says the word that the agent wants to hear then, where it names one. */
+  private whenDone(given: PlanAnswer['items'][number]['answers'], message: SentMessage, text: Brought | undefined): OfferedAnswer {
+    // Of several words nobody can say which one tells that it is done.
+    const [named] = given.length === 1 ? given : [];
+    const word = named && this.offered(named.says, message);
+    const effect = word ? named.effect : 'none';
     const sent = text && sentWords(text.to, text.text);
-    // Of several words nobody can say which one tells that the text went out.
-    if (sent) return named.length === 1 ? [{ ...named[0], says: `${ended(named[0].says)} ${sent}`, sent: true }] : [answer('I sent it', sent, 'none', { sent: true })];
-    return named.length ? named : [answer('Done', PLAIN_ANSWERS.done, 'none')];
+    return sent ? answer('Done', word ? `${ended(word)} ${sent}` : sent, effect, { sent: true }) : answer('Done', word || PLAIN_ANSWERS.done, effect);
   }
 
   /** Words of the agent that somebody can answer with. Null when it does not say them itself in this message. */
