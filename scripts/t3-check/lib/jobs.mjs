@@ -5,7 +5,7 @@ import { APP } from '../../lib/product.mjs';
 export const STATUS = `${APP.toLowerCase()}/t3`;
 
 /**
- * Every part runs twice: with the T3 its maker tries out next to Dusk and the one everybody has on the
+ * Everything runs twice: with the T3 its maker tries out next to Dusk and the one everybody has on the
  * linked machine, and the other way round. One of the two computers has a history reader too.
  */
 const SETUPS = {
@@ -13,10 +13,13 @@ const SETUPS = {
   'next T3 there': ['--laptop', 'latest', '--studio', 'nightly'],
 };
 export const setups = Object.keys(SETUPS);
-/** Each part has a rig of its own, so the answer comes when the longest part is done. */
-const PARTS = ['connect', 'drafts', 'restarts', 'stay', 'update'];
+/** Each of these has a rig of its own, so the answer comes when the longest one is done. */
+const WORK = ['connect,contract', 'drafts', 'restarts', 'stay', 'update'];
 
-export const JOBS = setups.flatMap((setup) => PARTS.map((part) => ({ name: `${setup}, ${part}`, setup, args: [part, ...SETUPS[setup]].join(' ') })));
+export const JOBS = setups.flatMap((setup) => WORK.map((parts) => (
+  { name: `${setup}, ${parts.replace(',', ' and ')}`, args: [parts, ...SETUPS[setup]].join(' ') })));
+/** The setup of a job, by its name. The other jobs of a run have none. */
+export const setupOf = (job) => /^(.+?), /.exec(job)?.[1];
 
 /**
  * Every point once, with its state in each setup. One that several jobs tried counts as failed when one
@@ -28,10 +31,9 @@ export function lines(results) {
     if (!points.has(title)) points.set(title, {});
     if (points.get(title)[setup] !== 'failed') points.get(title)[setup] = state;
   };
-  for (const { name, setup } of JOBS) {
-    const { points: tried = [], finished } = results.get(name) ?? {};
-    for (const { title, state } of tried) add(title, setup, state);
-    if (!finished) add(`"${name}" ran to its end`, setup, 'failed');
+  for (const [name, { points: tried, finished }] of results) {
+    for (const { title, state } of tried) add(title, setupOf(name), state);
+    if (!finished) add(`"${name}" ran to its end`, setupOf(name), 'failed');
   }
   return points;
 }

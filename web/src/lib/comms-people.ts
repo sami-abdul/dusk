@@ -3,6 +3,7 @@ import {
   findCommsPerson,
   groupCommsPeople,
   isPendingDraft,
+  isPutAway,
   isWaitingOnOperator,
   normalizeChannelGroup,
   type CommsChannelGroup,
@@ -79,7 +80,8 @@ export function draftsInNeedsYou(snapshot: Pick<DashboardSnapshot, 'cards' | 'co
  * snapshot's own item counts too.
  */
 export function isArchived(conversation: CommsPersonConversation, items: ReadonlyMap<string, CommsItem>): boolean {
-  return conversation.archived ?? items.get(conversation.itemId)?.state === 'archived';
+  const item = items.get(conversation.itemId);
+  return conversation.archived ?? (item ? isPutAway(item) : false);
 }
 
 /** Everyone the open workspace lists. Someone whose conversations are all put away is not listed. */
@@ -447,7 +449,7 @@ export function buildCommsChat(item: CommsItem): ChatMessage[] {
     });
   }
   const answer = item.linkedReply?.answer;
-  if (answer && !out.some((message) => isOwn(message) && timeOf(message.sentAt) >= timeOf(answer.at) - CLOCK_SLACK_MS)) {
+  if (answer?.text.trim() && !out.some((message) => isOwn(message) && timeOf(message.sentAt) >= timeOf(answer.at) - CLOCK_SLACK_MS)) {
     placeByTime(out, { id: answerId(item.id), side: 'out', sender: 'You', sentAt: answer.at, text: answer.text, delivery: 'sent' });
   }
   return out;
@@ -462,7 +464,7 @@ function placeByTime(messages: ChatMessage[], message: ChatMessage): void {
 /** The message a point leads to when it names only the conversation: what was answered there, or else its first one. */
 export function firstShown(item: CommsItem): string | null {
   const said = buildCommsChat(item);
-  return (item.linkedReply?.answer ? said.findLast(isOwn) : said[0])?.id ?? null;
+  return ((item.linkedReply?.answer && said.findLast(isOwn)) || said[0])?.id ?? null;
 }
 
 /**
@@ -550,11 +552,20 @@ export function answeredFromHereAt(thread: CommsThread, replies: readonly SentRe
   return last && timeOf(last) >= lastInbound ? last : null;
 }
 
-/** What Archive puts away: the open messages of a conversation, and the drafts that wait in it. */
+/**
+ * What Archive puts away: the open messages of a conversation, and the drafts that wait in it. What
+ * was answered from here goes with the last one of its chat, so it is not named by itself.
+ */
 export function itemsToArchive(thread: CommsThread): { messages: CommsItem[]; drafts: CommsItem[] } {
   const open = (entries: readonly ThreadEntry[]) =>
-    entries.flatMap(({ item }) => (item && item.state !== 'archived' ? [item] : []));
-  return { messages: open([...thread.entries, ...(thread.sent ? [thread.sent] : [])]), drafts: open(thread.drafts) };
+    entries.flatMap(({ conversation, item }) => (item && !conversation.archived && !isPutAway(item) ? [item] : []));
+  const messages = open([...thread.entries, ...(thread.sent ? [thread.sent] : [])]);
+  const chatOf = (item: CommsItem) => item.conversationKey ?? item.id;
+  const lastOf = new Map(messages.map((item) => [chatOf(item), item]));
+  return {
+    messages: messages.filter((item) => item.state !== 'archived' || lastOf.get(chatOf(item)) === item),
+    drafts: open(thread.drafts),
+  };
 }
 
 /** When the oldest message without an answer came. */
