@@ -58,18 +58,22 @@ As long as the list has found nothing, everything SHALL stand as before, on a ne
 - **THEN** Work leaves the menu, the card stands in the group of its thread, and the chat is still under All
 
 ### Requirement: The Same Groups On Every Screen
-The menu, the phone, Settings, Command-K, Comms, the connectors and the form for a new thread SHALL call them groups and SHALL show the names and the order of the Workstreams page. All SHALL come first in the filter. With fewer than two groups to show there SHALL be no filter, and everything SHALL be shown. The form for a new thread SHALL name the group of each project of every machine, and SHALL leave out those of a hidden group. No screen SHALL say workspace or context for a group.
+The menu, the phone, Settings, Command-K, Comms, the connectors and the form for a new thread SHALL call them groups and SHALL show the names and the order of the Workstreams page. All SHALL come first in the filter. The chosen group SHALL be in sight on a phone, also with more groups than fit beside each other and after a reload. With fewer than two groups to show there SHALL be no filter, and everything SHALL be shown. The form for a new thread SHALL name the group of each project of every machine, and SHALL leave out those of a hidden group. No screen SHALL say workspace or context for a group.
 
 #### Scenario: A renamed group
 - **WHEN** the person renames the group "Acme" to "Acme Health"
 - **THEN** every screen says "Acme Health", and a chosen filter on it stays
+
+#### Scenario: More groups than a phone is wide
+- **WHEN** the person taps a group that stands half outside the screen, and later opens Dusk again
+- **THEN** both times the row stands so that the chosen group can be read in full
 
 #### Scenario: One group
 - **WHEN** one group is left to show
 - **THEN** the menu and the phone show no filter, and the Inbox shows every card
 
 ### Requirement: A Filter Never Leads To An Empty Inbox
-A chosen filter whose group went into another group SHALL follow it there. When the group is gone without that, or is hidden, the filter SHALL go back to All. This SHALL also hold after a reload. The card that is open SHALL stay open when it goes to another group, SHALL then name that group, and SHALL give way once the person goes on. Text typed for a card, a conversation or a new thread SHALL stay.
+A chosen filter whose group went into another group SHALL follow it there. When the group is gone without that, or is hidden, the filter SHALL go back to All. This SHALL also hold after a reload. When the person takes back that they hid the chosen group, the filter SHALL be on it again, unless they picked another one since. The card that is open SHALL stay open when it goes to another group, SHALL then name that group, and SHALL give way once the person goes on. Text typed for a card, a conversation or a new thread SHALL stay.
 
 #### Scenario: The chosen group is merged
 - **WHEN** the filter is on "Acme site" and all that is in it goes to "Acme"
@@ -82,6 +86,10 @@ A chosen filter whose group went into another group SHALL follow it there. When 
 #### Scenario: The chosen group is hidden
 - **WHEN** another window hides the group that the filter is on
 - **THEN** the filter is on All, and the text typed under that filter is still there
+
+#### Scenario: Hiding the chosen group is taken back
+- **WHEN** the filter is on "Acme", and the person hides "Acme" on the Workstreams page and presses Undo
+- **THEN** the filter is on "Acme" again
 
 ### Requirement: Hidden By Group
 The switches in Settings SHALL list the groups of the page. A hidden group SHALL leave the lists, the counts, the activity, the live events and Comms, SHALL send no alert, and SHALL be read by no tidying plan, while its work goes on. Something without a group SHALL always be shown. A context that was hidden before the update SHALL stay hidden. An alert about the host, such as a broken connector, SHALL stay in the Inbox whatever is hidden.

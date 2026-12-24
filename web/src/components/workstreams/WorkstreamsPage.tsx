@@ -31,6 +31,7 @@ import { WorkNotes } from './WorkNotes';
 import { PanelTitle, WorkPanel } from './WorkPanel';
 import { FOLD_MS, FOUND_NAME } from './WorkRow';
 import { WORK_TAB_PREFIX, WorkTitleBar } from './WorkTitleBar';
+import { useFilterAgain } from './useFilterAgain';
 import type { Commit, FoundWork } from './useFoundWork';
 import { useWorkBack } from './useWorkBack';
 import { useWorkChanges } from './useWorkChanges';
@@ -139,6 +140,7 @@ export function WorkstreamsPage({
 
   // ---- What the page shows ----
   const groupId = workspaceFilter === 'all' ? null : workspaceFilter;
+  const filterAgain = useFilterAgain(workspaceFilter, contexts, onWorkspaceFilter);
   const shown = useMemo(() => shownWork(answer, groupId), [answer, groupId]);
   const counts = useMemo(() => countWork(shown.rows), [shown]);
   const searched = words.trim() !== '';
@@ -441,7 +443,7 @@ export function WorkstreamsPage({
       ...going,
       undone: () => {
         going.undone?.();
-        if (only) onWorkspaceFilter?.(workspaceFilter);
+        if (only) filterAgain(workspaceFilter);
       },
     });
     if (only) onWorkspaceFilter?.('all');
