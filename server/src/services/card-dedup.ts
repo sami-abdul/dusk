@@ -43,7 +43,7 @@ function normalizeGithubPrLinks(text: string): string | null {
   // Normalize Markdown PR links [label](https://github.com/owner/repo/pull/123) only when any
   // repo or #num named in the label agrees with the target URL.
   const afterMd = text.replace(
-    /\[([^\]]{1,500})\]\((https?:\/\/(?:[^\s)\]]|\](?!\())+)\)/gi,
+    /\[([^[\]]{1,500})\]\((https?:\/\/(?:[^\s)\]]|\](?!\())+)\)/gi,
     (full, label: string, url: string) => {
       const gh = url.match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:\/(?:files|commits)?)?(?:[?#][^\s)]*)?$/i);
       if (!gh) {
@@ -52,7 +52,7 @@ function normalizeGithubPrLinks(text: string): string | null {
       }
       const repo = gh[1].toLowerCase();
       const num = gh[2];
-      const trimmedLabel = label.trim();
+      const trimmedLabel = label.trim().replace(/\s+/g, ' ');
       const labelGhUrl = trimmedLabel.match(
         /^https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:\/(?:files|commits)?)?(?:[?#][^\s)]*)?$/i
       );

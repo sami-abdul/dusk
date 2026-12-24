@@ -5,10 +5,14 @@ import { emailAddressIn, groupCommsPeople } from '@dusk/shared/comms-people';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { WhatsAppMacAdapter } from '../adapters/whatsapp-mac.js';
 import {
-  collectVaultComms, extractLastMessages, isAutomatedSender, isOperatorSender, looksLikeHtml, openMessages, openQuestions, stripHtmlToText,
+  classifyStoredCommsItem, collectVaultComms, extractLastMessages, isAutomatedSender, isOperatorSender, looksLikeHtml, openMessages,
+  openQuestions, stripHtmlToText,
 } from '../collectors/comms.js';
 import { itemDeadline } from '../collectors/deadlines.js';
-import { checkLiveT3ThreadAskState, hashReplyText, inferCardKindAndPriority } from '../collectors/t3.js';
+import {
+  checkLiveT3ThreadAskState, evaluateT3ThreadAsks, extractGrantSpecBlocks, hashReplyText, inferCardKindAndPriority, isExplicitAuthCompletion,
+  parseClosingBlock,
+} from '../collectors/t3.js';
 import { restoreThreadLinks } from '../collectors/t3-sign-in-links.js';
 import { Store } from '../db.js';
 import { linkedItemCard } from '../linked-accounts/index.js';
@@ -49,6 +53,14 @@ function cost(run: () => unknown): number {
   const used = process.cpuUsage(before);
   return (used.user + used.system) / 1000;
 }
+
+const said = (text: string, isOperator = false, id = 'm1'): CommsMessage =>
+  ({ id, sender: isOperator ? 'Operator' : 'Dana Reyes', isOperator, sentAt: AT, text });
+/** A conversation that waits for an answer. */
+const talk = (messages: CommsMessage[], channel = 'WhatsApp') => ({
+  id: 'c', channel, contact: 'Dana Reyes', subject: 'Hello', preview: '', fullText: messages.map(({ text }) => text).join('\n'),
+  conversationKey: 'k', state: 'needs_reply', direction: 'inbound', messages,
+}) as unknown as CommsItem;
 
 /** The first text that takes longer than a second. They grow, so a slow rule is named and does not hold up the run. */
 function slowText(read: (text: string) => unknown, sizes: number[]): string | null {
@@ -131,6 +143,37 @@ describe('a rule reads a hard text in little time', () => {
     'a pull request at the end of a question': (text) => cardResolutions(twice(`${text} review northwind/site#47`), merged),
   };
   it.each(Object.entries(ASKS))('%s', (_, rule) => expect(slowText((text) => rule(readableText(text)), [1_000, 10_000])).toBeNull());
+
+  const answered = (question: string, reply: string) => evaluateT3ThreadAsks({
+    threadId: 'thread-1', threadTitle: 'Studio', dispatches: new Map(),
+    messages: [[question, 'assistant'], [reply, 'user']].map(([text, role], i) =>
+      ({ message_id: `m${i}`, thread_id: 'thread-1', role, created_by: role, created_at: `2026-12-20T1${i}:00:00.000Z`, run_id: null, is_streaming: 0, text })),
+  });
+  /** A rule that has begun to read: a run stands behind the words that it looks for, and an end that does not fit them. */
+  const BEGUN: [string, string, (run: string) => unknown][] = [
+    ['what a request for access is for', '*', (run) => extractGrantSpecBlocks(`Permission set: Reader\nAccount: a${run}b`)],
+    ['what a question means by "above"', 'Reader ', (run) =>
+      parseClosingBlock(`Permission set: ${run}\nNEEDS YOU\nNeeds operator: ${'File the grant above. '.repeat(100)}`)],
+    ['that access was asked for', 'a-0-', (run) => isExplicitAuthCompletion(`I filed ${run}`)],
+    ['the work that a question names', '7', (run) => inferCardKindAndPriority('NEEDS YOU', `[pr #${run}x`, false)],
+    ['the links of a question', '[a](http://', (run) => cardResolutions(twice(run), merged)],
+    ['the end of a sentence with a time', '?', (run) => itemDeadline(`Reply by 5pm ${run}x`, null, AT)],
+    ['a time between marks', '`', (run) => itemDeadline(`Reply by 5pm${run}x`, null, AT)],
+    ['a default that waits', ', ', (run) => readDefaultNote(`stop pr till${run};`)],
+    ['an answer to one of two questions', ' \t', (run) =>
+      answered('NEEDS YOU\nNeeds operator: (1) Choose a font; (2) Choose a paper', `[Re:${run}!x`)],
+    ['an answer to a request for two things', 'approve it and ', (run) => openMessages(talk([said(`${run}.x?`), said('Approved the invoice.', true, 'm2')]), ['Operator'])],
+    ['an answer about a call', 'w-', (run) => openMessages(talk([said('Can you approve the budget?'), said(`Approved the call ${run}`, true, 'm2')]), ['Operator'])],
+    ['a file that somebody attached', 'please find ', (run) => openQuestions({ conversationKey: 'k', messages: [said(run, true)] }, ['Operator'])],
+    ['the end of a mail', '.', (run) => classifyStoredCommsItem(talk([said(`Thanks.\nGet Outlook for a${run}\rx`)], 'Email'), ['Operator'], [])],
+  ];
+  it.each(BEGUN)('%s', (_, run, read) => expect(cost(() => read(filled(run, 60_000)))).toBeLessThan(1_000));
+
+  it('and names what it means in a few words', () => {
+    const [item] = parseClosingBlock(`Permission set: ${filled('Reader ', 60_000)}\nNEEDS YOU\nNeeds operator: File the grant above.`)!.items;
+    expect(item.ask).toMatch(/^File the Reader Reader .+\u2026 grant\.$/);
+    expect(item.ask.length).toBeLessThan(400);
+  });
 });
 
 describe('a message of several megabytes', () => {
@@ -254,8 +297,6 @@ describe('a message of several megabytes', () => {
 });
 
 describe('what a mail or a chat says', () => {
-  const said = (text: string, isOperator = false, id = 'm1'): CommsMessage => ({ id, sender: isOperator ? 'Operator' : 'Dana Reyes', isOperator, sentAt: AT, text });
-
   it('leaves out the mail that it answers, however often that one was answered before', () => {
     const quoted = `${'<blockquote type="cite"><p>Older words</p>'.repeat(9)}${'</blockquote>'.repeat(9)}`;
     expect(stripHtmlToText(`<p>Friday works.</p>${quoted}<p>Dana</p>`)).toBe('Friday works.\nDana');
@@ -280,17 +321,14 @@ describe('what a mail or a chat says', () => {
 
   it('tells the questions in hundreds of sentences apart', () => {
     const asked = said(`${'The shelf is blue. '.repeat(320)}Can you send the invoice? Can you confirm the venue?`);
-    const item = { id: 'c', channel: 'WhatsApp', contact: 'Dana Reyes', preview: '', fullText: asked.text, conversationKey: 'k', state: 'needs_reply',
-      direction: 'inbound', messages: [asked, said('I sent the invoice.', true, 'm2')] } as unknown as CommsItem;
-    expect(openMessages(item, ['Operator']).map(({ asks }) => asks)).toEqual([['Can you confirm the venue?']]);
+    const open = openMessages(talk([asked, said('I sent the invoice.', true, 'm2')]), ['Operator']);
+    expect(open.map(({ asks }) => asks)).toEqual([['Can you confirm the venue?']]);
   });
 
   it('counts a thousand questions in one message as one', () => {
     const many = Array.from({ length: 1_000 }, (_, i) => `Did you send invoice ${i}?`).join(' ');
     expect(openQuestions({ conversationKey: 'k', messages: [said(many, true)] }, ['Operator'])).toHaveLength(1);
-    const item = { id: 'c', channel: 'WhatsApp', contact: 'Dana Reyes', preview: many.slice(0, 260), fullText: many, conversationKey: 'k',
-      state: 'needs_reply', direction: 'inbound', messages: [said(many)] } as unknown as CommsItem;
-    expect(openMessages(item, ['Operator']).map(({ asks: found }) => found.length)).toEqual([1]);
+    expect(openMessages(talk([said(many)]), ['Operator']).map(({ asks }) => asks.length)).toEqual([1]);
   });
 
   it('never takes a name without an end for the operator or for a machine', () => {

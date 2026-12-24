@@ -119,7 +119,7 @@ function redactSecretLabel(input: string, deviceCode?: string | null, url?: stri
     out = out.replace(new RegExp(escaped, 'gi'), '[code redacted]');
   }
   return out
-    .replace(/(?:(?:device|user|verification)?\s*(?:code|enter|use|pair|pin)\s*[:=]?\s*)\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/gi, (m, code) =>
+    .replace(/(?:(?:device|user|verification)\s*|(?<!\s)\s*)(?:code|enter|use|pair|pin)\s*(?:[:=]\s*)?\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/gi, (m, code) =>
       DEVICE_CODE_STOP_WORDS.has(String(code).toUpperCase()) ? m : '[code redacted]'
     )
     .replace(/\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/g, (code) =>

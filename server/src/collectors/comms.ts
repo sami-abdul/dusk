@@ -1052,7 +1052,7 @@ function analyzeMessageAsks(
 
 const APPROVE = String.raw`\b(?:approve|authorize|sign[ -]?off on)\s`;
 /** A sentence with its first request, the two things to approve and the mark at its end. */
-const JOINT_APPROVAL_RE = new RegExp(`^((?:(?!${APPROVE}).)*${APPROVE}+)([^.!?;]+?)\\s+and\\s+([^.!?;]+)([.!?;]?)$`, 'i');
+const JOINT_APPROVAL_RE = new RegExp(`^((?:(?!${APPROVE}).)*${APPROVE}+)(?=\\S)([^.!?;]+?)\\s+and\\s+([^.!?;]+)([.!?;]?)$`, 'i');
 
 // Keep a joint request intact for a single "yes". Once a reply distinguishes
 // its objects, each one needs its own answer, just like two separate questions.

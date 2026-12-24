@@ -22,7 +22,7 @@ The page draws texts that other people and their agents wrote. An error in the d
 
 ### Requirement: One text never holds up the server
 
-The server reads texts that other people, their agents and linked machines wrote, and it answers nobody else while it reads. A message SHALL be shortened where it comes in: it keeps its first 10,000 and its last 13,500 characters, at most 200 blanks in a row and at most 4,000 characters of one word. A name, a title and the words of an alert SHALL keep as much as a person reads of them. A chat or a mail SHALL say when a part of it is missing. Each rule SHALL read what is kept in a time that grows no faster than the text, whatever it is made of, and SHALL read a question once, however many others it is compared with. An ordinary text SHALL stay word for word.
+The server reads texts that other people, their agents and linked machines wrote, and it answers nobody else while it reads. A message SHALL be shortened where it comes in: it keeps its first 10,000 and its last 13,500 characters, at most 200 blanks in a row and at most 8,192 characters of one word. A name, a title and the words of an alert SHALL keep as much as a person reads of them. A chat or a mail SHALL say when a part of it is missing. Each rule SHALL read what is kept in a time that grows no faster than the text, whatever it is made of, and SHALL read a question once, however many others it is compared with. An ordinary text SHALL stay word for word.
 
 #### Scenario: A message of several megabytes
 
