@@ -7,6 +7,8 @@ import type { Store } from '../db.js';
 import { cutText } from '../long-texts.js';
 import { isQuietAt } from '../onboarding/quiet-hours.js';
 import type { LetInAs } from '../own-devices.js';
+import { stands } from '../t3-host/asks.js';
+import { linkedSource } from '../t3-host/linked-source.js';
 import type { EnvironmentSource, InboxCard, RuntimeConfig } from '../types.js';
 
 /**
@@ -186,6 +188,8 @@ export interface AlertAccess {
  * a pull request, a merge or a deploy, and Apple refused every one of theirs.
  */
 const NOBODY_LEFT_OUT_SINCE_KEY = 'alerts_leave_nobody_out_since';
+/** The cards that alert together with the others of their machine, by their ID. */
+const TOGETHER_KEY = 'alerts_together';
 
 export class PushService {
   private keys: VapidKeys | null = null;
@@ -318,47 +322,115 @@ export class PushService {
     }
   }
 
-  /** The browsers a card alerts: the ones signed up when it came, so a new one gets no old cards. */
-  private browsersFor(card: InboxCard) {
-    const cameBefore = (time: string) => Date.parse(card.askCreatedAt) < Date.parse(time);
-    // What was left out until the update stays so while it waits, or all of it rings at once.
-    const beforeUpdate = cameBefore(this.nobodyLeftOutSince);
-    if (beforeUpdate && card.kind === 'pr_review') return [];
-    return this.devices().filter((sub) =>
-      !cameBefore(sub.createdAt) && !(beforeUpdate && pushServiceOf(sub.endpoint) === 'Apple'));
+  /** The browsers these cards alert: the ones signed up when one of them came, so a new one gets no old cards. */
+  private browsersFor(...cards: readonly InboxCard[]) {
+    return this.devices().filter((sub) => cards.some((card) => {
+      const cameBefore = (time: string) => Date.parse(card.askCreatedAt) < Date.parse(time);
+      // What was left out until the update stays so while it waits, or all of it rings at once.
+      const leftOut = cameBefore(this.nobodyLeftOutSince) && (card.kind === 'pr_review' || pushServiceOf(sub.endpoint) === 'Apple');
+      return !leftOut && !cameBefore(sub.createdAt);
+    }));
   }
 
+  /** Whether the person wants alerts for a card like this. */
+  protected allows(_card: InboxCard): boolean { return true; }
+
   /** Whether `notifyForCard` would send for this card now, without claiming or sending anything. */
-  wouldNotify(card: InboxCard, nowDate = new Date()): boolean {
-    if (!this.keys) return false;
-    if (!isTier1PushWorthy(card, nowDate, this.quietHours()).shouldSend) return false;
+  wouldNotify(card: InboxCard, nowDate = new Date(), quietHours = this.quietHours()): boolean {
+    if (!this.keys || !this.allows(card)) return false;
+    if (!isTier1PushWorthy(card, nowDate, quietHours).shouldSend) return false;
     if (alertKeys(card, this.config.t3EnvironmentId).some((key) => this.store.hasPushBeenSent(key))) return false;
     return this.browsersFor(card).length > 0;
   }
 
+  private grouped(): string[] {
+    return JSON.parse(this.store.getMeta(TOGETHER_KEY) ?? '[]') as string[];
+  }
+
+  /**
+   * Notes that these cards belong to what the agents of a machine asked while it was away, so that all of that
+   * makes one alert. It is kept until somebody dealt with them, because the alert can wait for the last of them, for
+   * the end of the quiet hours or for a browser that can be reached, also over a restart. One that is snoozed, or put
+   * away while its thread waits for something else, comes back.
+   */
+  bringTogether(cards: readonly InboxCard[]): void {
+    const waiting = this.grouped().filter((id) => {
+      const card = this.store.getCardById(id);
+      return card && (card.status === 'snoozed' || stands(card));
+    });
+    this.store.setMeta(TOGETHER_KEY, JSON.stringify([...new Set([...waiting, ...cards.map(({ id }) => id)])]));
+  }
+
+  /** Those cards of a machine that no alert has told of yet. */
+  untold(environmentId: string, nowDate = new Date()): InboxCard[] {
+    return this.grouped().flatMap((id) => this.store.getCardById(id) ?? [])
+      .filter((card) => card.status === 'open' && linkedSource(card)?.environmentId === environmentId && this.isDue(card, nowDate));
+  }
+
+  /** Whether a card is still to alert, now or once the quiet hours are over. */
+  private isDue(card: InboxCard, nowDate: Date): boolean {
+    return this.wouldNotify(card, nowDate, { ...this.quietHours(), enabled: false });
+  }
+
+  /** Splits cards into those that alert by themselves and those of each machine that alert together. */
+  sortOut(cards: readonly InboxCard[]): { alone: InboxCard[]; together: InboxCard[][] } {
+    const grouped = new Set(this.grouped());
+    const alone: InboxCard[] = [];
+    // By its ID, since two machines can have one name.
+    const machines = new Map<string, InboxCard[]>();
+    for (const card of cards) {
+      const machine = grouped.has(card.id) && linkedSource(card)?.environmentId;
+      if (!machine) alone.push(card);
+      else machines.set(machine, [...(machines.get(machine) ?? []), card]);
+    }
+    const together = [...machines.values()];
+    return { alone: [...alone, ...together.filter(({ length }) => length === 1).flat()], together: together.filter(({ length }) => length > 1) };
+  }
+
+  /** One alert for cards that a machine brought at once. The most urgent of them alerts, or else the newest, and says how many there are. */
+  async notifyTogether(cards: readonly InboxCard[], nowDate = new Date()): Promise<boolean> {
+    // In the quiet hours they wait as one alert too.
+    const due = cards.filter((card) => this.isDue(card, nowDate)).sort((a, b) =>
+      Number(b.priority === 'urgent') - Number(a.priority === 'urgent') || Date.parse(b.askCreatedAt) - Date.parse(a.askCreatedAt));
+    return due.length > 0 && this.send(due, nowDate);
+  }
+
   async notifyForCard(card: InboxCard, nowDate = new Date()): Promise<boolean> {
-    if (!this.keys) return false;
+    return this.send([card], nowDate);
+  }
+
+  /** Sends one alert that opens the first of these cards. When there are more, it says how many their machine brought. */
+  private async send(cards: readonly InboxCard[], nowDate: Date): Promise<boolean> {
+    const [card] = cards;
+    if (!this.keys || !this.allows(card)) return false;
     const verdict = isTier1PushWorthy(card, nowDate, this.quietHours());
     if (!verdict.shouldSend) return false;
 
     // The caller reads a card again only when `wouldNotify` says yes. When it said no, the card goes
     // with a later sync, also if that changes while this one waits.
-    const keys = alertKeys(card, this.config.t3EnvironmentId);
-    if (keys.some((key) => this.store.hasPushBeenSent(key))) return false;
-    const reachedNobody = this.browsersFor(card).length === 0;
+    const keysOf = (one: InboxCard) => alertKeys(one, this.config.t3EnvironmentId);
+    if (keysOf(card).some((key) => this.store.hasPushBeenSent(key))) return false;
+    const reachedNobody = this.browsersFor(...cards).length === 0;
     await this.recheck();
     if (reachedNobody) return false;
 
     // The same ask can reach the inbox from this device's store and from its paired stream, at the
     // same moment. Only one of them gets the claim.
-    const subs = this.browsersFor(card);
+    const subs = this.browsersFor(...cards);
     if (subs.length === 0) return false;
-    if (!this.store.claimPush(keys, card.id)) return false;
+    const claimed = cards.filter((one) => this.store.claimPush(keysOf(one), one.id));
+    // Nothing reached a device, so the claims are given back for a later pass.
+    const giveBack = () => { for (const one of claimed) this.store.releasePush(keysOf(one), one.id); };
+    if (claimed[0] !== card) {
+      giveBack();
+      return false;
+    }
 
+    const [title, body] = claimed.length > 1 ? [`${linkedSource(card)?.environmentName}: ${claimed.length} cards need you`, card.title] : [card.title, card.summary];
     const payload = JSON.stringify({
       // A push service refuses an alert of more than about 4,000 bytes.
-      title: `${card.priority === 'urgent' ? '[Urgent] ' : ''}${cutText(card.title, 180)}`,
-      body: cutText(card.summary, 180),
+      title: `${card.priority === 'urgent' ? '[Urgent] ' : ''}${cutText(title, 180)}`,
+      body: cutText(body, 180),
       cardId: card.id,
       // Relative, so each browser opens the card at the address it uses itself.
       url: `/?card=${encodeURIComponent(card.id)}`,
@@ -366,8 +438,7 @@ export class PushService {
     });
 
     const delivered = (await Promise.all(subs.map((sub) => this.deliver(sub, payload)))).includes('sent');
-    // Nothing reached a device, so the claim is given back for a later pass.
-    if (!delivered) this.store.releasePush(keys, card.id);
+    if (!delivered) giveBack();
     return delivered;
   }
 
