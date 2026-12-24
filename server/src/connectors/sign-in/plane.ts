@@ -1,6 +1,6 @@
 import { asRecord, ServiceError } from './http.js';
 import {
-  IssueCollector, names, needList, needRecord,
+  goesOn, IssueCollector, names, needList, needRecord,
   type AskTool, type IssueGroup, type SignedInIssue, type SignedInIssues, type SignedInPerson,
 } from './reading.js';
 import { cleanDay, cleanId, cleanMoment, cleanText } from './text.js';
@@ -40,16 +40,23 @@ function personName(raw: unknown): string | null {
   return cleanText(person?.display_name, 80) ?? cleanText([person?.first_name, person?.last_name].filter((part) => typeof part === 'string').join(' '), 80);
 }
 
+/** A work item's key, such as WEB-12, when its project and its number came. */
+function itemKey(row: Record<string, unknown> | null): string | null {
+  const identifier = cleanText(asRecord(row?.project)?.identifier, 40);
+  const number = cleanId(row?.sequence_id);
+  return identifier && number ? `${identifier}-${number}` : null;
+}
+
 function readItem(row: Record<string, unknown>, id: string, facts: Record<string, string>, me: string, mine: boolean): SignedInIssue | null {
   const projectRow = asRecord(row.project);
   const projectId = cleanId(projectRow?.id);
   const projectName = cleanText(projectRow?.name, 200);
   const identifier = cleanText(projectRow?.identifier, 40);
-  const number = cleanId(row.sequence_id);
+  const key = itemKey(row);
   const title = cleanText(row.name);
   const updatedAt = cleanMoment(row.updated_at);
   const due = cleanDay(row.target_date);
-  if (!projectId || !projectName || !identifier || !number || !title || !updatedAt || due === undefined || !facts.workspace) return null;
+  if (!projectId || !projectName || !identifier || !key || !title || !updatedAt || due === undefined || !facts.workspace) return null;
   const state = asRecord(row.state);
   const people = Array.isArray(row.assignees) ? row.assignees : [];
   // Each is an ID, or the person when Plane fills them in.
@@ -58,8 +65,7 @@ function readItem(row: Record<string, unknown>, id: string, facts: Record<string
   const assignees = people.map((raw) => personName(raw) ?? (isMe(raw) ? facts.me ?? null : null)).filter((name): name is string => name !== null);
   const project: IssueGroup = { id: projectId, name: projectName, identifier };
   return {
-    id, title, due, updatedAt, project,
-    key: `${identifier}-${number}`,
+    id, key, title, due, updatedAt, project,
     url: `${APP}/${encodeURIComponent(facts.workspace)}/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(id)}`,
     stateName: cleanText(state?.name, 80) ?? 'Open',
     stateType: cleanText(state?.group, 40) ?? 'started',
@@ -77,6 +83,7 @@ export async function planeIssues(ask: AskTool, me: string, facts: Record<string
   const found = new IssueCollector();
   const list = async (mine: boolean, pages: number) => {
     let cursor: string | null = null;
+    let read = 0;
     let total: unknown;
     for (let page = 1; ; page++) {
       const answer: Record<string, unknown> = needRecord(await ask('workitem', {
@@ -90,18 +97,27 @@ export async function planeIssues(ask: AskTool, me: string, facts: Record<string
         const group = asRecord(row?.state)?.group;
         // Asked for open ones only. One that is finished is left out, as with a key.
         if (group === 'completed' || group === 'cancelled') continue;
-        found.add(id, row && id ? readItem(row, id, facts, me, mine) : null);
+        found.add(id, itemKey(row), row && id ? readItem(row, id, facts, me, mine) : null, mine);
       }
       // Pages are cut by position. When the count changed between two of them, one may have slipped through.
-      if (mine && page > 1 && answer.total_count !== total) found.incomplete = true;
+      if (mine && page > 1 && answer.total_count !== total) found.cutShort = true;
+      read += rows.length;
       total = answer.total_count;
-      if (answer.next_page_results !== true) return;
       const next: string | null = typeof answer.next_cursor === 'string' ? answer.next_cursor : null;
+      // The count shows that some are left also when nothing else says so.
+      const isShort = typeof answer.next_page_results !== 'boolean' && typeof total === 'number' && read < total;
+      if (!isShort && !goesOn(answer.next_page_results, rows.length, PAGE, next)) return;
       if (page >= pages) {
-        if (mine) throw new ServiceError('too_many');
+        if (mine && answer.next_page_results === true) throw new ServiceError('too_many');
+        if (mine) found.cutShort = true;
         return;
       }
-      if (!next || next === cursor || rows.length === 0) throw new ServiceError('unexpected');
+      if (!next || next === cursor || rows.length === 0) {
+        if (answer.next_page_results === true) throw new ServiceError('unexpected');
+        // It may have been the last page after all, so what came is good.
+        if (mine) found.cutShort = true;
+        return;
+      }
       cursor = next;
     }
   };

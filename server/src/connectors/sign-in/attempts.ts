@@ -146,6 +146,8 @@ export class SignInAttempts {
   private readonly onlyLocal = new Set<SignInServiceId>();
   /** The last sign-in being stored, by service, so two never store at once. */
   private readonly storing = new Map<SignInServiceId, Promise<void>>();
+  /** How often all of them were ended. */
+  private ends = 0;
 
   constructor(private readonly deps: SignInAttemptsDeps) {}
 
@@ -199,6 +201,8 @@ export class SignInAttempts {
       const issuer = await this.issuer(id);
       const expected = attempt.back;
       const way = await this.wayBack(attempt, issuer);
+      // Ended meanwhile, so what the company sends back would find nothing.
+      if (!this.attempts.has(attempt.id)) return { show: 'too_old' };
       const flow: Flow = {
         id: secret(), state: generateOAuthState(), verifier: generateCodeVerifier(), redirectUri: way.redirectUri, issuer, app: way.app,
         browser: secret(), endsAt: this.deps.now() + FLOW_MS, finishing: null,
@@ -219,7 +223,7 @@ export class SignInAttempts {
       const problem = problemOf(error);
       // A trip in another tab may have come back meanwhile. Its end counts.
       if (attempt.state === 'waiting') Object.assign(attempt, { state: 'failed', problem });
-      return { show: 'failed', problem };
+      return this.attempts.has(attempt.id) ? { show: 'failed', problem } : { show: 'too_old' };
     }
   }
 
@@ -263,6 +267,12 @@ export class SignInAttempts {
       if (attempt.state === 'waiting' || attempt.state === 'connected') attempt.state = 'ready';
       Object.assign(attempt, { pressedAt: null, stuck: 0, account: null });
     }
+  }
+
+  /** Ends all of them: their links open nothing, one that came back already stores nothing, and whoever wants to go on presses again. */
+  endAll(): void {
+    this.attempts.clear();
+    this.ends++;
   }
 
   // ---- What is kept ----
@@ -386,23 +396,25 @@ export class SignInAttempts {
     // Agreed in two tabs: the first one counts.
     const running = attempt.flows.find((one) => one.finishing && attempt.state === 'finishing');
     if (running) return running.finishing!;
-    // Taken before the wait for another sign-in, so a Disconnect during that wait counts too.
+    // Taken before the wait for another sign-in, so a Disconnect or a signing out during that wait counts too.
     const disconnects = this.deps.connectorStore.getDisconnectCount(attempt.service);
+    const { ends } = this;
     Object.assign(attempt, { state: 'finishing', problem: null, pressedAt: null, stuck: 0 });
     const before = this.storing.get(attempt.service) ?? Promise.resolve();
-    flow.finishing = before.then(() => this.connect(attempt, flow, query, disconnects)).then(
+    flow.finishing = before.then(() => this.connect(attempt, flow, query, disconnects, ends)).then(
       (account) => {
         Object.assign(attempt, { state: 'connected', account, done: secret() });
       },
       (error: unknown) => {
-        Object.assign(attempt, { state: 'failed', problem: problemOf(error) });
+        // Whatever else went wrong, a signing out ended the link that would try again.
+        Object.assign(attempt, { state: 'failed', problem: this.ends !== ends ? 'signed_out' : problemOf(error) });
       }
     );
     this.storing.set(attempt.service, flow.finishing);
     return flow.finishing;
   }
 
-  private async connect(attempt: Attempt, flow: Flow, query: ReturnQuery, disconnects: number): Promise<string> {
+  private async connect(attempt: Attempt, flow: Flow, query: ReturnQuery, disconnects: number, ends: number): Promise<string> {
     const { service: id } = attempt;
     const service = this.deps.services[id];
     const { connectorStore } = this.deps;
@@ -416,6 +428,8 @@ export class SignInAttempts {
     // An earlier session that is just being ended, as after a Disconnect, ends before the new one is
     // made: some services end every session of a person with one of them.
     await this.deps.sessions.settled(id);
+    // Signed out during those waits: no session is made that would only have to be ended again.
+    if (this.ends !== ends) throw new SignInFailed('signed_out');
     const generation = connectorStore.getGeneration(id);
     let grant: Grant;
     try {
@@ -449,6 +463,7 @@ export class SignInAttempts {
       });
       if (connectorStore.getDisconnectCount(id) !== disconnects) throw new SignInFailed('disconnected');
       if (connectorStore.getGeneration(id) !== generation) throw new SignInFailed('replaced');
+      if (this.ends !== ends) throw new SignInFailed('signed_out');
       account = this.store(id, grant, signIn, who, first);
     } catch (error) {
       // Nothing was stored, so the session must not live on at the service.

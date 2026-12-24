@@ -14,21 +14,35 @@ const load = (file: string) => import(new URL(`../../../scripts/mac-check/lib/${
 const { commands, readme } = await load('readme.mjs');
 const { PARTS } = await load('machines.mjs');
 const { readResults, statusName } = await load('results.mjs');
+const { Report } = await load('report.mjs');
+const { runWatched } = await load('watched.mjs');
 const plan = (...args: string[]) => execFileSync(process.execPath, [path.join(folder, 'plan.mjs'), ...args], { encoding: 'utf8', env: {} });
 
 describe('the README the Mac check types', () => {
   const text = readme(path.join(root, 'README.md'));
+  const more = readme(path.join(root, 'docs', 'running.md'));
 
   it('has the sections and blocks the check follows', () => {
     const [install] = text.commandsOf('Install');
     expect(install).toHaveLength(5);
-    // The check puts the pushed commit there.
-    expect(install[2]).toContain('refs/heads/main');
+    // The check puts the pushed commit there, or the line for those who got a file.
+    expect(install[2]).toMatch(/^curl .*refs\/heads\/main/);
     expect(install.at(-1)).toBe('sh scripts/install.sh');
-    expect(text.commandsOf('Access from another machine')[1]).toEqual(['sh ~/dusk/scripts/address.sh https://laptop.example.ts.net']);
+    expect(readme(path.join(root, 'docs', 'access.md')).commandsOf('An address of your own')).toEqual([['sh ~/dusk/scripts/address.sh https://dusk.example.com']]);
+    expect(text.commandsOf('Update')).toEqual([['sh ~/dusk/scripts/update.sh'], ['sh ~/dusk/scripts/update.sh --back']]);
     expect(text.commandsOf(`Start over, move or remove ${BRAND.name}`)).toEqual([
       ['sh ~/dusk/scripts/start-over.sh'], ['sh ~/dusk/scripts/move.sh ~/dusk-moved'], ['sh ~/dusk/scripts/remove.sh'],
     ]);
+    expect(more.commandsOf('More about updates')[0]).toEqual([
+      'mkdir ~/dusk-new', expect.stringContaining('refs/heads/main'), 'sh ~/dusk-new/scripts/update.sh --folder ~/dusk',
+    ]);
+  });
+
+  it('names the commands the check looks for in a sentence', () => {
+    const says = (page: typeof text, title: string) => page.all.find((section: { title: string }) => section.title === title).text;
+    expect(says(text, 'Install')).toMatch(/`tar -xzf ~\/Downloads\/[^`]+`/);
+    expect(says(more, 'More about updates')).toMatch(/`sh scripts\/update\.sh ~[^`]+`/);
+    expect(says(more, 'More about updates')).toMatch(/`git pull[^`]+`/);
   });
 
   it('names what is gone when a section was renamed', () => {
@@ -103,6 +117,35 @@ describe('the parts of the Mac check', () => {
     expect(/^parts=(.*)$/m.exec(plan())![1].split(',').sort()).toEqual(parts);
     const guide = fs.readFileSync(path.join(folder, 'README.md'), 'utf8');
     expect([...guide.matchAll(/^\| `([\w-]+)` \|/gm)].map((match) => match[1]).sort()).toEqual(parts);
+  });
+
+  it.each([
+    ['breaks off', 'echo "No disk is left." >&2; exit 3', { status: 3, hung: false, errors: 'No disk is left.' }],
+    ['says nothing any more', 'wait', { status: 'SIGKILL', hung: true, errors: '' }],
+  ])('leave nothing running when one %s', async (_when, then, wanted) => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-'));
+    const started = path.join(folder, 'started');
+    expect(await runWatched('/bin/sh', ['-c', `sleep 60 & echo $! > '${started}'; ${then}`], { quietMs: 1500 })).toEqual(wanted);
+    const pid = Number(fs.readFileSync(started, 'utf8'));
+    fs.rmSync(folder, { recursive: true });
+    await expect.poll(() => {
+      try {
+        return process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+    }).toBe(false);
+  });
+
+  it('keep the points they had when they broke off', async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-'));
+    expect(Report.goOn(folder)).toMatchObject({ finished: false, points: [] });
+    const report = new Report('A part', folder);
+    await report.point('The first one', () => 'done');
+    expect(Report.goOn(folder)).toMatchObject({ part: 'A part', finished: false, points: [{ title: 'The first one', state: 'ok' }] });
+    report.finish();
+    expect(Report.goOn(folder).finished).toBe(true);
+    fs.rmSync(folder, { recursive: true });
   });
 
   it('run on the kind of Mac that was asked for, and an unknown one is refused by name', () => {

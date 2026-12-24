@@ -126,7 +126,7 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
       });
       if (props.contexts?.some(context => context.hidden && context.contextId === saved.contextId)) {
         toast.info(`${row.title} moved to ${saved.contextLabel}`, {
-          description: 'That context is hidden. Show it in Settings to see this workstream again.',
+          description: 'That workspace is hidden. Show it in Settings to see this again.',
         });
       }
     } catch (err) {
@@ -180,7 +180,7 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
           <div className="flex flex-wrap items-center gap-3">
             {data?.syncedAt && (
               <span className="text-caption text-ink-secondary" aria-live="polite">
-                Synced <time dateTime={data.syncedAt} title={new Date(data.syncedAt).toLocaleString()}>{formatRelativeTime(data.syncedAt)}</time>
+                Checked <time dateTime={data.syncedAt} title={new Date(data.syncedAt).toLocaleString()}>{formatRelativeTime(data.syncedAt)}</time>
               </span>
             )}
             <Button type="button" size="compact" variant="tertiary" leadingIcon={RefreshCw} loading={busy} onClick={refresh}>Refresh</Button>
@@ -192,9 +192,18 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
             {rows.some(row => row.tracker === source) && ' Its issues here may be out of date.'}
           </p>
         ))}
+        {(['plane', 'linear'] as const).map(source => {
+          const count = data?.unreadable?.[source] ?? 0;
+          const [issues, them] = count === 1 ? ['1 open issue', 'it'] : [`${count} open issues`, 'them'];
+          return count > 0 && (tool === 'all' || tool === source) && (
+            <p key={source} role="status" className={notice}>
+              {issues} from {sourceNames[source]} could not be read. Open {sourceNames[source]} to see {them}.
+            </p>
+          );
+        })}
         {error && (
           <p role="status" className={notice}>
-            Could not refresh {failed ? 'workstreams' : unavailable}. {rows.length > 0 && 'Some results may be out of date. '}Try refreshing again.
+            Could not refresh {failed ? 'workstreams' : unavailable}. {rows.length > 0 && 'Some results may be out of date or missing. '}Try refreshing again.
           </p>
         )}
         {configured && (

@@ -112,7 +112,7 @@ export interface PlanRoom {
 }
 
 /** How much is left, in words and for the bar. A plan without numbers is never called out of room. */
-export function planRoom(plan: MaintenanceModelCandidate): PlanRoom {
+export function planRoom(plan: Pick<MaintenanceModelCandidate, 'quota'>): PlanRoom {
   const { quota } = plan;
   if (!quota.healthy && quota.note) return { text: quota.note, pct: null, tone: 'none' };
   if (quota.exhausted) return { text: 'Out of room', pct: 0, tone: 'none' };
@@ -123,19 +123,21 @@ export function planRoom(plan: MaintenanceModelCandidate): PlanRoom {
 }
 
 /** When a plan that is out of room has room again, on the viewer's own clock, or null when nobody said. */
-export function roomAgain(plan: MaintenanceModelCandidate, nowMs = Date.now()): string | null {
+export function roomAgain(plan: Pick<MaintenanceModelCandidate, 'quota'>, nowMs = Date.now()): string | null {
   const { exhausted, resetsAt } = plan.quota;
   return exhausted && resetsAt && Date.parse(resetsAt) > nowMs ? `Room again ${formatLocalTime(resetsAt)}` : null;
 }
 
+/** What tidying does while the picked plan cannot run, and until when. `covered` says that another plan can. */
+export function untilItRuns({ quota }: Pick<MaintenanceModelCandidate, 'quota'>, covered: boolean): string {
+  const until = quota.note === 'Signed out in T3' ? 'you sign in to it in T3'
+    : quota.note === 'Turned off in T3' ? 'you turn it on in T3'
+    : quota.exhausted ? 'it has room'
+    : 'T3 can use it';
+  return covered ? `Until ${until}, tidying uses another of your plans.` : `Tidying waits until ${until}.`;
+}
+
 /** What happens when a plan that cannot run now is the one picked. */
 export function waitingText(plan: MaintenanceModelCandidate, plans: readonly MaintenanceModelCandidate[]): string | null {
-  if (plan.quota.healthy) return null;
-  const until = plan.quota.note === 'Signed out in T3' ? 'you sign in to it in T3'
-    : plan.quota.note === 'Turned off in T3' ? 'you turn it on in T3'
-    : plan.quota.exhausted ? 'it has room'
-    : 'T3 can use it';
-  return plans.some((other) => other.quota.healthy)
-    ? `Until ${until}, tidying uses another of your plans.`
-    : `Tidying waits until ${until}.`;
+  return plan.quota.healthy ? null : untilItRuns(plan, plans.some((other) => other.quota.healthy));
 }

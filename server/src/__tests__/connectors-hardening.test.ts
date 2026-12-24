@@ -299,7 +299,7 @@ describe('Disconnecting a connector', () => {
     expect(new ConnectorStore(connectorStore.db).getGeneration('linear')).toBe(1);
   });
 
-  it('discards a token exchange that finishes after the disconnect', async () => {
+  it.each(['the disconnect', 'a browser was signed out of Dusk'])('discards a token exchange that finishes after %s', async (after) => {
     const { connectorStore, tokenStore } = stores();
     const script = scriptedTransport(() => ({ status: 200, body: JSON.stringify({ access_token: 'unused' }) }));
     const oauth = new OAuthPkceManager({
@@ -312,12 +312,15 @@ describe('Disconnecting a connector', () => {
     const started = oauth.startAuthorization({ connectorId: 'linear', redirectUri: redirectFor('linear') });
     script.holdNext();
     const exchange = oauth.handleCallback({ connectorId: 'linear', code: 'c', state: started.state });
-    await oauth.revoke('linear');
+    if (after === 'the disconnect') await oauth.revoke('linear');
+    else oauth.endAll();
     script.release({ status: 200, body: JSON.stringify({ access_token: 'lin_LATE_TOKEN', scope: 'read' }) });
 
     await expect(exchange).rejects.toMatchObject({ statusCode: 409, code: 'AUTHORIZATION_SUPERSEDED' });
     expect(tokenStore.hasToken('linear')).toBe(false);
-    expect(connectorStore.getConnector('linear')?.status).toBe('disconnected');
+    const status = connectorStore.getConnector('linear')?.status;
+    if (after === 'the disconnect') expect(status).toBe('disconnected');
+    else expect(status).not.toBe('connected');
     expect(script.calls.some((c) => /revoke/.test(c.url) && c.form.token === 'lin_LATE_TOKEN')).toBe(true);
   });
 
@@ -443,6 +446,14 @@ describe('The OAuth callback on a host with an access token', () => {
         headers: { authorization: `Bearer ${TOKEN}` },
       });
       expect(withSession.statusCode).toBe(200);
+
+      // Signing a phone out of Dusk ends every sign-in under way.
+      const third = await start();
+      await app.inject({ method: 'POST', url: '/api/auth/session', payload: { typed: TOKEN } });
+      const headers = { authorization: `Bearer ${TOKEN}` };
+      const [{ id }] = ((await app.inject({ url: '/api/access', headers })).json() as { signIns: { id: string }[] }).signIns;
+      await app.inject({ method: 'DELETE', url: `/api/access/sign-ins/${id}`, headers });
+      expect((await callback(third.state, { cookie: third.cookie })).statusCode).toBe(401);
     } finally {
       await app.close();
     }

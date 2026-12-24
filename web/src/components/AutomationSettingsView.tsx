@@ -25,6 +25,7 @@ import { SettingsSkeleton } from '@/components/LoadingSkeleton';
 import { SectionLabel } from '@/components/SectionLabel';
 import { AlertsSection } from '@/components/settings/AlertsSection';
 import { ContextsSection } from '@/components/settings/ContextsSection';
+import { SignedInSection } from '@/components/settings/SignedInSection';
 import { ToggleSwitch } from '@/components/settings/ToggleSwitch';
 import { VoiceSection } from '@/components/settings/VoiceSection';
 import { TidyingPlanSection, type PlanChange } from '@/components/settings/TidyingPlanSection';
@@ -60,7 +61,7 @@ const AboutSection = lazyPart(() =>
 export { SETTINGS_SECTIONS, type SettingsSectionId } from '@/lib/location-links';
 
 const SECTION_DESCRIPTIONS: Record<SettingsSectionId, string> = {
-  general: 'Alerts, what your inbox shows, and the tidying that runs by itself.',
+  general: 'Alerts, your phone, what your inbox shows, and the tidying that runs by itself.',
   connections: 'Manage the machines that feed your inbox.',
   connectors: 'What needs you in these tools shows up in your inbox.',
   about: 'Which version runs, how to update it, and the work of others in it.',
@@ -72,21 +73,21 @@ function linkedSection(): SettingsSectionId | null {
 }
 
 const INTERVAL_OPTIONS: { value: AutomationIntervalMinutes; label: string }[] = [
-  { value: 0, label: 'Manual only' },
-  { value: 2, label: '2m' },
-  { value: 5, label: '5m' },
-  { value: 10, label: '10m' },
-  { value: 15, label: '15m' },
-  { value: 30, label: '30m' },
-  { value: 60, label: '60m' },
+  { value: 0, label: 'Only by hand' },
+  { value: 2, label: '2 min' },
+  { value: 5, label: '5 min' },
+  { value: 10, label: '10 min' },
+  { value: 15, label: '15 min' },
+  { value: 30, label: '30 min' },
+  { value: 60, label: '1 hour' },
 ];
 
 const RUN_STATUS_META: Record<AutomationRunStatus, { label: string; tone: Tone }> = {
-  ok: { label: 'Succeeded', tone: 'ok' },
+  ok: { label: 'Done', tone: 'ok' },
   running: { label: 'Running', tone: 'brand' },
   error: { label: 'Failed', tone: 'urgent' },
   skipped: { label: 'Skipped', tone: 'neutral' },
-  idle: { label: 'Never run', tone: 'neutral' },
+  idle: { label: 'Not run yet', tone: 'neutral' },
 };
 
 export const SETTINGS_SLOW_READ_MS = 15_000;
@@ -276,7 +277,7 @@ async function loadAutomationSettings(
     view.setNotice({
       message: pending
         ? `Could not confirm the save. Showing the last known settings. Retry to check the server. ${detail}`
-        : `Could not load automation settings. ${detail}`,
+        : `Could not load these settings. ${detail}`,
       retry: () => void loadAutomationSettings(pending),
       unread: true,
     });
@@ -391,21 +392,22 @@ async function runAutomationAction(task?: AutomationTaskConfig): Promise<void> {
     activeView?.onSnapshot(runResult.snapshot);
     if (runResult.runs.length && runResult.runs.every((run) => run.status === 'skipped')) {
       activeView?.setConfirmation(key, 'Skipped', 'high');
-      toast.warning(task ? `${task.label} skipped` : 'Maintenance tasks skipped', {
-        description: runResult.summary || 'No tasks needed work.',
-      });
+      toast.info('Tidying is running already', { description: runResult.summary });
+    } else if (runResult.runs.some((run) => run.status === 'skipped')) {
+      // The scheduled run is still at one part, and this one did the others.
+      activeView?.setConfirmation(key, 'Completed');
+      toast.info('Part of tidying was running already', { description: runResult.summary });
     } else {
       activeView?.setConfirmation(key, task ? 'Ran now' : 'Completed');
-      toast.success(task ? `${task.label} finished` : 'Maintenance run finished', {
-        description: runResult.summary || 'All enabled tasks completed.',
-      });
+      // The result says what came of it, which can be that tidying is off and nothing was done.
+      toast.success(task?.label ?? 'Tidying', { description: runResult.summary });
     }
     reconcileSupersededIfSettled();
     return;
   }
 
-  toast.error(task ? `${task.label} failed` : 'Maintenance run failed', {
-    description: runError instanceof Error ? runError.message : 'Run failed',
+  toast.error(task ? `${task.label}: this did not work` : 'Tidying did not work', {
+    description: runError instanceof Error ? runError.message : undefined,
   });
   // A rejected run can still have changed task history. Never apply its response.
   if (runError instanceof ApiError && runError.status === 200) {
@@ -447,8 +449,8 @@ export interface AutomationSettingsViewProps {
 
 /**
  * Unified Settings view:
- * - Automation & Cleanup: master toggle, the tidying plan with setup's cards, schedule interval
- *   pills, "Run all now", extensible task list, collapsible recent runs
+ * - Tidying: its switch, its plan with setup's cards, how often it runs, "Tidy now", what it does,
+ *   and the recent runs
  * - Connectors: the tools, the same list as in setup
  * - Alerts: this browser, the kinds of alert and quiet hours
  * - Priority & Noise Rules management, and whether answers can be spoken
@@ -563,7 +565,8 @@ export function AutomationSettingsView({
   return (
     <div
       data-settings-view
-      className="ci-view-reveal h-full overflow-y-auto px-5 py-6 sm:px-8"
+      // While the note below stays at the top, what the keyboard moves to stops under it, not behind it.
+      className={cn('ci-view-reveal h-full overflow-y-auto px-5 py-6 sm:px-8', notice?.retry && 'scroll-pt-52 sm:scroll-pt-40')}
     >
       <div className="mx-auto max-w-4xl space-y-6 pb-10">
         {/* Header */}
@@ -585,7 +588,7 @@ export function AutomationSettingsView({
                   variant="tertiary"
                   onClick={onOpenHealth}
                 >
-                  Inspect Health
+                  Open Health
                 </Button>
               )}
               {activeSection === 'general' && (
@@ -599,7 +602,7 @@ export function AutomationSettingsView({
                   data-run-all-automation
                   onClick={() => void handleRun()}
                 >
-                  Run all now
+                  Tidy now
                 </Button>
               )}
             </div>
@@ -652,16 +655,20 @@ export function AutomationSettingsView({
 
         <AlertsSection pushStatus={snapshot.pushStatus} alerts={alerts} onSnapshot={onSnapshot} />
 
+        <SignedInSection />
+
         <ContextsSection visibility={snapshot.contextVisibility} onSnapshot={onSnapshot} />
 
         {notice && (
           <div
             role="alert"
             className={cn(
-              'flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-5 py-4 text-[13px]',
+              'flex flex-wrap items-center justify-between gap-3 rounded-2xl border bg-[var(--surface)] px-5 py-4 text-[13px]',
+              // What failed may have been pressed far below, so the note stays in sight until it is settled.
+              notice.retry && 'sticky top-3 z-[var(--z-sticky)]',
               settings
-                ? 'border-[var(--u-high-edge)] bg-[var(--u-high-soft)] text-[var(--u-high-ink)]'
-                : 'border-[var(--u-urgent-edge)] bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)]'
+                ? 'border-[var(--u-high-edge)] bg-[image:linear-gradient(var(--u-high-soft),var(--u-high-soft))] text-[var(--u-high-ink)]'
+                : 'border-[var(--u-urgent-edge)] bg-[image:linear-gradient(var(--u-urgent-soft),var(--u-urgent-soft))] text-[var(--u-urgent-ink)]'
             )}
           >
             <div className="flex items-center gap-2.5">
@@ -695,7 +702,7 @@ export function AutomationSettingsView({
                     className="size-3.5 shrink-0 text-[var(--brand-ink)] motion-safe:animate-spin"
                     aria-hidden
                   />
-                  <span>Still loading automation settings…</span>
+                  <span>Still loading these settings…</span>
                 </div>
                 <Button
                   type="button"
@@ -726,23 +733,23 @@ export function AutomationSettingsView({
                       className="text-[14px] leading-[20px] text-[var(--ink)]"
                       style={{ fontVariationSettings: '"wght" 600' }}
                     >
-                      Automated maintenance
+                      Tidying
                     </h2>
                     <ToneBadge tone={settings.enabled ? 'ok' : 'neutral'}>
-                      {settings.enabled ? 'Enabled' : 'Paused'}
+                      {settings.enabled ? 'On' : 'Off'}
                     </ToneBadge>
                   </div>
                   <p className="mt-0.5 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
-                    Run enabled cleanup and reconciliation tasks automatically on the schedule below.
+                    Runs by itself, as often as you choose below. While it is off, nothing goes to a plan.
                   </p>
                 </div>
                 <ToggleSwitch
                   checked={settings.enabled}
                   disabled={busyKeys.has('master-toggle')}
-                  label="Automated maintenance"
+                  label="Tidying"
                   dataAttr="master-automation"
                   onChange={(next) =>
-                    void savePatch('master-toggle', { enabled: next }, next ? 'Enabled' : 'Paused')
+                    void savePatch('master-toggle', { enabled: next }, next ? 'On' : 'Off')
                   }
                 />
               </div>
@@ -757,7 +764,7 @@ export function AutomationSettingsView({
                 onReload={reloadAutomationSettings}
               />
 
-              {/* Row 3: Schedule interval pills */}
+              {/* Row 3: How often it runs */}
               <div className="px-5 py-4">
                 <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -766,7 +773,7 @@ export function AutomationSettingsView({
                       className="text-[13px] text-[var(--ink)]"
                       style={{ fontVariationSettings: '"wght" 600' }}
                     >
-                      Schedule interval
+                      How often
                     </span>
                   </div>
                   {intervalConfirm && (
@@ -780,7 +787,7 @@ export function AutomationSettingsView({
                 </div>
                 <div
                   role="radiogroup"
-                  aria-label="Automation schedule interval"
+                  aria-label="How often tidying runs"
                   className="flex flex-wrap items-center gap-1.5"
                 >
                   {INTERVAL_OPTIONS.map((opt) => {
@@ -811,121 +818,104 @@ export function AutomationSettingsView({
               </div>
             </section>
 
-            {/* Extensible Task List */}
+            {/* What tidying does */}
             <section className="space-y-3">
               <SectionLabel count={settings.tasks.length} className="px-1">
-                Maintenance tasks
+                What tidying does
               </SectionLabel>
 
-              {settings.tasks.length === 0 ? (
-                <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] px-5 py-6 text-center text-[13px] text-[var(--ink-tertiary)]">
-                  No maintenance tasks registered by the backend.
-                </div>
-              ) : (
-                <div className="space-y-2.5" data-automation-task-list>
-                  {settings.tasks.map((task) => {
-                    const statusMeta = RUN_STATUS_META[task.lastStatus] ?? RUN_STATUS_META.idle;
-                    const taskRunBusy = busyKeys.has(`run-task:${task.id}`) || task.lastStatus === 'running';
-                    const taskToggleBusy = busyKeys.has(`toggle-task:${task.id}`);
-                    const taskConfirm = actions.getConfirmation(`run-task:${task.id}`);
+              <div className="space-y-2.5" data-automation-task-list>
+                {settings.tasks.map((task) => {
+                  const statusMeta = RUN_STATUS_META[task.lastStatus] ?? RUN_STATUS_META.idle;
+                  const taskRunBusy = busyKeys.has(`run-task:${task.id}`) || task.lastStatus === 'running';
+                  const taskToggleBusy = busyKeys.has(`toggle-task:${task.id}`);
+                  const taskConfirm = actions.getConfirmation(`run-task:${task.id}`);
 
-                    return (
-                      <div
-                        key={task.id}
-                        data-automation-task={task.id}
-                        className={cn(
-                          'rounded-2xl border bg-[var(--surface)] p-4 transition-colors',
-                          task.lastStatus === 'error'
-                            ? 'border-[var(--u-urgent-edge)]'
-                            : 'border-[var(--hairline)] hover:border-[var(--hairline-strong)]'
-                        )}
-                      >
-                        <div className="flex flex-wrap items-start justify-between gap-3">
-                          <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <SlidersHorizontal
-                                className="size-3.5 shrink-0 text-[var(--ink-tertiary)]"
-                                aria-hidden
-                              />
-                              <h3
-                                className="text-[14px] leading-[20px] text-[var(--ink)]"
-                                style={{ fontVariationSettings: '"wght" 600' }}
+                  return (
+                    <div
+                      key={task.id}
+                      data-automation-task={task.id}
+                      className={cn(
+                        'rounded-2xl border bg-[var(--surface)] p-4 transition-colors',
+                        task.lastStatus === 'error'
+                          ? 'border-[var(--u-urgent-edge)]'
+                          : 'border-[var(--hairline)] hover:border-[var(--hairline-strong)]'
+                      )}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1 basis-full sm:basis-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3
+                              className="text-[14px] leading-[20px] text-[var(--ink)]"
+                              style={{ fontVariationSettings: '"wght" 600' }}
+                            >
+                              {task.label}
+                            </h3>
+                            <ToneBadge tone={statusMeta.tone}>{statusMeta.label}</ToneBadge>
+                            {taskConfirm && (
+                              <ToneBadge
+                                tone="ok"
+                                icon={<Check className="size-2.5" strokeWidth={2.5} aria-hidden />}
                               >
-                                {task.label}
-                              </h3>
-                              <ToneBadge tone={statusMeta.tone}>{statusMeta.label}</ToneBadge>
-                              {taskConfirm && (
-                                <ToneBadge
-                                  tone="ok"
-                                  icon={<Check className="size-2.5" strokeWidth={2.5} aria-hidden />}
-                                >
-                                  {taskConfirm.label}
-                                </ToneBadge>
-                              )}
-                            </div>
+                                {taskConfirm.label}
+                              </ToneBadge>
+                            )}
+                          </div>
 
-                            <p className="mt-1 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
-                              {task.description}
-                            </p>
+                          <p className="mt-1 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
+                            {task.description}
+                          </p>
 
-                            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[var(--ink-tertiary)]">
-                              <span className="font-mono tabular-nums">
-                                {task.lastRunAt
-                                  ? `Last run ${formatRelativeTime(task.lastRunAt)}`
-                                  : 'Not run yet'}
-                              </span>
-                              {typeof task.lastDurationMs === 'number' && (
-                                <span className="font-mono tabular-nums">
-                                  {(task.lastDurationMs / 1000).toFixed(1)}s
-                                </span>
-                              )}
+                          {task.lastRunAt && (
+                            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] leading-[17px] text-[var(--ink-tertiary)]">
+                              <span className="tabular-nums">Last run {formatRelativeTime(task.lastRunAt)}</span>
                               {task.lastSummary && (
                                 <span className="text-[var(--ink-secondary)]">
                                   {task.lastSummary}
                                 </span>
                               )}
                             </div>
+                          )}
 
-                            {task.lastError && (
-                              <p className="mt-2 rounded-lg bg-[var(--u-urgent-soft)] px-2.5 py-1.5 text-[12px] leading-[17px] text-[var(--u-urgent-ink)]">
-                                {task.lastError}
-                              </p>
-                            )}
-                          </div>
+                          {task.lastError && (
+                            <p className="mt-2 rounded-lg bg-[var(--u-urgent-soft)] px-2.5 py-1.5 text-[12px] leading-[17px] text-[var(--u-urgent-ink)]">
+                              {task.lastError}
+                            </p>
+                          )}
+                        </div>
 
-                          <div className="flex shrink-0 items-center gap-2.5">
-                            <Button
-                              type="button"
-                              size="compact"
-                              variant="secondary"
-                              leadingIcon={Play}
-                              loading={taskRunBusy}
-                              disabled={runAllBusy}
-                              data-run-task={task.id}
-                              onClick={() => void handleRun(task)}
-                            >
-                              Run now
-                            </Button>
-                            <ToggleSwitch
-                              checked={task.enabled}
-                              disabled={taskToggleBusy}
-                              label={`Toggle ${task.label}`}
-                              dataAttr={`task:${task.id}`}
-                              onChange={(next) =>
-                                void savePatch(
-                                  `toggle-task:${task.id}`,
-                                  { tasks: { [task.id]: next } },
-                                  next ? 'Enabled' : 'Disabled'
-                                )
-                              }
-                            />
-                          </div>
+                        <div className="flex w-full shrink-0 items-center justify-between gap-2.5 sm:w-auto">
+                          <Button
+                            type="button"
+                            size="compact"
+                            variant="secondary"
+                            leadingIcon={Play}
+                            loading={taskRunBusy}
+                            disabled={runAllBusy}
+                            data-run-task={task.id}
+                            onClick={() => void handleRun(task)}
+                          >
+                            Run now
+                          </Button>
+                          <ToggleSwitch
+                            checked={task.enabled}
+                            disabled={taskToggleBusy}
+                            label={task.label}
+                            dataAttr={`task:${task.id}`}
+                            onChange={(next) =>
+                              void savePatch(
+                                `toggle-task:${task.id}`,
+                                { tasks: { [task.id]: next } },
+                                next ? 'On' : 'Off'
+                              )
+                            }
+                          />
                         </div>
                       </div>
-                    );
-                  })}
-                </div>
-              )}
+                    </div>
+                  );
+                })}
+              </div>
             </section>
 
             {/* Collapsible Compact Recent Runs Log */}
@@ -964,7 +954,7 @@ export function AutomationSettingsView({
                   >
                     {settings.recentRuns.length === 0 ? (
                       <p className="px-4 py-4 text-[12.5px] text-[var(--ink-tertiary)]">
-                        No maintenance runs recorded yet.
+                        Tidying has not run yet.
                       </p>
                     ) : (
                       <div className="divide-y divide-[var(--hairline)]">

@@ -18,7 +18,10 @@ import type {
   ProviderCatalogEntry,
 } from './pr11-types';
 import type { DashboardSnapshot } from './types';
-import type { TidyingPlans } from '@dusk/shared';
+import type { MaintenanceModelCandidate, TidyingPlans } from '@dusk/shared';
+
+/** How much is left in a plan, and whether it can run now. */
+export type PlanQuota = MaintenanceModelCandidate['quota'];
 
 async function pr11Fetch<T>(url: string, init?: RequestInit): Promise<T> {
   const known = newestState();
@@ -33,7 +36,7 @@ async function pr11Fetch<T>(url: string, init?: RequestInit): Promise<T> {
   });
   const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
   if (!res.ok) {
-    if (res.status === 401) notifyUnauthorized();
+    if (res.status === 401) notifyUnauthorized(res);
     let msg = `HTTP ${res.status}`;
     let isServerJsonError = false;
     let dispatchFailedBeforeDelivery = false;
@@ -101,6 +104,16 @@ function isNullableString(value: unknown): boolean {
 
 function isDuration(value: unknown): boolean {
   return value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0);
+}
+
+function isPlanQuota(value: unknown): value is PlanQuota {
+  return (
+    isRecord(value) &&
+    typeof value.healthy === 'boolean' &&
+    typeof value.exhausted === 'boolean' &&
+    (value.headroomPct === null || typeof value.headroomPct === 'number') &&
+    isNullableString(value.note)
+  );
 }
 
 function isTask(value: unknown): value is AutomationTaskConfig {
@@ -171,7 +184,7 @@ function readSettingsResponse(raw: unknown, mutation = false): AutomationSetting
     !Array.isArray(settings.recentRuns) ||
     !settings.recentRuns.every(isRun)
   ) {
-    throw new ApiError('Incomplete or invalid automation settings response', 200, false);
+    throw new ApiError('The answer could not be read.', 200, false);
   }
   return normalizeAutomationSettings(raw);
 }
@@ -182,7 +195,7 @@ async function runAutomation(taskId?: string) {
     body: JSON.stringify({ taskId }),
   });
   if (isRecord(raw) && raw.ok === false) {
-    throw new ApiError(isNonemptyString(raw.summary) ? raw.summary : 'Automation run failed', 200);
+    throw new ApiError(isNonemptyString(raw.summary) ? raw.summary : 'It stopped with an error.', 200);
   }
   if (
     !isRecord(raw) ||
@@ -194,7 +207,7 @@ async function runAutomation(taskId?: string) {
     (taskId && (raw.runs.length !== 1 || raw.runs[0].taskId !== taskId)) ||
     (raw.run !== undefined && (!isRun(raw.run) || raw.run.id !== raw.runs[0]?.id))
   ) {
-    throw new ApiError('Incomplete or invalid automation run response', 200, false);
+    throw new ApiError('The answer could not be read.', 200, false);
   }
   return {
     ok: true,
@@ -217,24 +230,6 @@ function normalizeRunStatus(raw: unknown): AutomationRunStatus {
   }
   return 'idle';
 }
-
-const DEFAULT_TASK_METADATA: Record<string, { label: string; description: string }> = {
-  reconcile_cards: {
-    label: 'Reconcile open cards',
-    description:
-      'Cross-check open inbox cards against live T3 threads and auto-close already answered asks.',
-  },
-  reconcile_comms: {
-    label: 'Reconcile comms waiting list',
-    description:
-      'Re-evaluate inbound conversations and retire threads that were already answered or acknowledged.',
-  },
-  triage_degraded_health: {
-    label: 'Triage degraded health checks',
-    description:
-      'Inspect degraded or unchecked connectors, attempt safe diagnostics, and summarize next steps.',
-  },
-};
 
 function humanizeTaskId(id: string): string {
   return id.replace(/[_-]+/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
@@ -259,7 +254,6 @@ export function normalizeAutomationSettings(raw: unknown): AutomationSettingsSta
       const t = item as Record<string, unknown>;
       const id = typeof t.id === 'string' && t.id.trim() ? t.id.trim() : null;
       if (!id) continue;
-      const fallback = DEFAULT_TASK_METADATA[id];
       tasks.push({
         id,
         label:
@@ -267,11 +261,8 @@ export function normalizeAutomationSettings(raw: unknown): AutomationSettingsSta
             ? t.label.trim()
             : typeof t.name === 'string' && t.name.trim()
               ? t.name.trim()
-              : (fallback?.label ?? humanizeTaskId(id)),
-        description:
-          typeof t.description === 'string' && t.description.trim()
-            ? t.description.trim()
-            : (fallback?.description ?? 'Automated background maintenance task.'),
+              : humanizeTaskId(id),
+        description: typeof t.description === 'string' ? t.description.trim() : '',
         enabled: t.enabled !== false,
         lastRunAt: typeof t.lastRunAt === 'string' ? t.lastRunAt : null,
         lastStatus: normalizeRunStatus(t.lastStatus ?? t.status),
@@ -282,12 +273,11 @@ export function normalizeAutomationSettings(raw: unknown): AutomationSettingsSta
     }
   } else if (src.tasks && typeof src.tasks === 'object') {
     for (const [id, val] of Object.entries(src.tasks as Record<string, unknown>)) {
-      const fallback = DEFAULT_TASK_METADATA[id];
       if (typeof val === 'boolean') {
         tasks.push({
           id,
-          label: fallback?.label ?? humanizeTaskId(id),
-          description: fallback?.description ?? 'Automated background maintenance task.',
+          label: humanizeTaskId(id),
+          description: '',
           enabled: val,
           lastRunAt: null,
           lastStatus: 'idle',
@@ -299,14 +289,8 @@ export function normalizeAutomationSettings(raw: unknown): AutomationSettingsSta
         const t = val as Record<string, unknown>;
         tasks.push({
           id,
-          label:
-            typeof t.label === 'string' && t.label.trim()
-              ? t.label.trim()
-              : (fallback?.label ?? humanizeTaskId(id)),
-          description:
-            typeof t.description === 'string' && t.description.trim()
-              ? t.description.trim()
-              : (fallback?.description ?? 'Automated background maintenance task.'),
+          label: typeof t.label === 'string' && t.label.trim() ? t.label.trim() : humanizeTaskId(id),
+          description: typeof t.description === 'string' ? t.description.trim() : '',
           enabled: t.enabled !== false,
           lastRunAt: typeof t.lastRunAt === 'string' ? t.lastRunAt : null,
           lastStatus: normalizeRunStatus(t.lastStatus ?? t.status),
@@ -341,9 +325,7 @@ export function normalizeAutomationSettings(raw: unknown): AutomationSettingsSta
       taskLabel:
         typeof rec.taskLabel === 'string'
           ? rec.taskLabel
-          : (tasks.find((t) => t.id === taskId)?.label ??
-            DEFAULT_TASK_METADATA[taskId]?.label ??
-            humanizeTaskId(taskId)),
+          : (tasks.find((t) => t.id === taskId)?.label ?? humanizeTaskId(taskId)),
       trigger:
         rec.trigger === 'manual' || rec.trigger === 'scheduled' || rec.trigger === 'run_all'
           ? rec.trigger
@@ -595,6 +577,16 @@ export const pr11Api = {
       throw new ApiError('Unexpected list of plans', 200, false);
     }
     return plans as unknown as TidyingPlans;
+  },
+
+  /** The room in every plan T3 names, as it says now, by the plan's ID. Empty while T3 does not answer. */
+  getPlanRooms: async (): Promise<Record<string, PlanQuota>> => {
+    const raw = await pr11Fetch<unknown>('/api/providers/room');
+    const rooms = isRecord(raw) ? raw.rooms : null;
+    if (!isRecord(rooms) || !Object.values(rooms).every(isPlanQuota)) {
+      throw new ApiError('Unexpected room of the plans', 200, false);
+    }
+    return rooms as Record<string, PlanQuota>;
   },
 
   updateAutomationSettings: async (

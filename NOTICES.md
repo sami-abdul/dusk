@@ -111,7 +111,7 @@ The code that a phone scans follows the construction of this generator.
 
 - Licence: MIT License. Copyright (c) 2026 Project Nayuki
 - Source: <https://www.nayuki.io/page/qr-code-generator-library>
-- Files: `server/src/onboarding/qr.ts`
+- Files: `server/src/access/qr.ts`
 
 ## Fetched by an install
 

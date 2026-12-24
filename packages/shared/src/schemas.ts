@@ -8,7 +8,8 @@
 import { z } from 'zod';
 import { commsPersonSchema } from './contracts/comms.schema.js';
 import { contextVisibilityStateSchema } from './contracts/contexts.schema.js';
-import { alertRefusalSchema, alertSettingsSchema } from './contracts/onboarding.schema.js';
+import { t3HealthSchema } from './contracts/environments.schema.js';
+import { alertRefusalSchema, alertSettingsSchema, tidyingFaultSchema } from './contracts/onboarding.schema.js';
 import { workstreamsUpdatedEventSchema } from './contracts/workstreams.schema.js';
 import type { StateChanges } from './state-changes.js';
 import {
@@ -21,6 +22,7 @@ import {
   type WorkspaceDefinition, type WorkspaceSummary, type Workstream,
 } from './types.js';
 
+export * from './contracts/access.schema.js';
 export * from './contracts/comms.schema.js';
 export * from './contracts/environments.schema.js';
 export * from './contracts/onboarding.schema.js';
@@ -403,6 +405,8 @@ export const dashboardSnapshotSchema = z.object({
   comms: z.array(commsItemSchema),
   people: z.array(commsPersonSchema).optional(),
   health: z.array(healthCheckSchema),
+  t3: t3HealthSchema.optional(),
+  tidyingFault: tidyingFaultSchema.optional(),
   subscriptions: z.array(subscriptionStatusSchema),
   trackers: z.array(trackerItemSchema),
   rules: z.array(preferenceRuleSchema),
@@ -420,6 +424,7 @@ export const dashboardSnapshotSchema = z.object({
     model: z.string(),
     warm: z.boolean().optional(),
   }),
+  lanes: z.boolean().optional(),
 }) satisfies z.ZodType<DashboardSnapshot>;
 
 export const timelineUpdatedEventSchema = z.object({
@@ -459,6 +464,7 @@ export const hostCapabilitiesSchema = z.object({
   watch: capability,
   vault: capability,
   voice: capability,
+  lanes: capability,
 } satisfies Record<(typeof HOST_CAPABILITY_NAMES)[number], z.ZodBoolean>) satisfies z.ZodType<HostCapabilities>;
 
 /** `GET /api/health`. */
@@ -492,6 +498,12 @@ const cardExpectations = z.object({
 });
 export type CardExpectations = z.output<typeof cardExpectations>;
 
+/**
+ * What an answer to a linked machine's card is for: the SHA-256 of the card's `body` as the person read it. The
+ * agent can change its question in place, under the same ask ID and with the same items.
+ */
+const expectedTextHash = z.string().length(64).optional();
+
 /** `POST /api/cards/:id/reply`. */
 export const cardReplyRequestSchema = z.object({
   message: z.string().max(REPLY_MAX_CHARS).trim().min(1),
@@ -503,6 +515,7 @@ export const cardReplyRequestSchema = z.object({
   sendAnyway: t3Id.min(1).optional(),
   lane: z.enum(['min', 'max']).nullable().optional(),
   expectedAskMessageId: askMessageId.optional(),
+  expectedTextHash,
   expectedQuestionsHash: z.string().min(1).max(128).nullable().optional(),
   expectedBodyHash: z.string().min(1).max(128).optional(),
   expectedDraftBody: z.string().max(50_000).optional(),
@@ -545,6 +558,7 @@ export const cardDecideRequestSchema = z.object({
   note: z.string().max(8000).optional(),
   lane: z.enum(['min', 'max']).nullable().optional(),
   expectedAskMessageId: askMessageId.optional(),
+  expectedTextHash,
   attachments: z
     .array(z.object({ path: z.string().min(1).max(512) }))
     .max(10)
@@ -560,6 +574,7 @@ export const takeDefaultRequestSchema = z.object({
   /** The person looked in the thread and did not find an earlier try. */
   confirmNotDelivered: z.boolean().optional(),
   expectedAskMessageId: askMessageId.optional(),
+  expectedTextHash,
   expectedItems: z
     .array(
       z.object({

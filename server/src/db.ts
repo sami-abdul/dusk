@@ -12,7 +12,7 @@ import {
 } from './collectors/comms.js';
 import { classifyDefaultAction, fingerprintAsk, withoutClosingLines, type DispatchedReplyRecord } from './collectors/t3.js';
 import { trackerTriageContent } from './collectors/tracker-triage.js';
-import { stampOnlyReads } from './collectors/trackers.js';
+import { stampOnlyReads, type StoredTrackerRow } from './collectors/trackers.js';
 import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3-runtime-requests.js';
 import { classifyWorkspace } from './config.js';
 import { KeptRows, keepStatements } from './kept-rows.js';
@@ -999,12 +999,12 @@ export class Store {
     this.db.prepare('UPDATE dispatched_replies SET open_ask = ? WHERE id = ?').run(askId, id);
   }
 
-  /** The replies on a thread that left their ask open, by their ID in T3. */
-  repliesLeavingAskOpen(threadId: string): { id: string; writtenAt: string | null }[] {
+  /** The replies on a thread that left their ask open, by their ID in T3, each with that ask. */
+  repliesLeavingAskOpen(threadId: string): { id: string; askId: string; writtenAt: string | null }[] {
     return this.db.prepare(
-      `SELECT message_id AS id, written_at AS writtenAt FROM dispatched_replies
-       WHERE thread_id = ? AND open_ask IS NOT NULL AND message_id IS NOT NULL`
-    ).all(threadId) as { id: string; writtenAt: string | null }[];
+      `SELECT message_id AS id, open_ask AS askId, written_at AS writtenAt FROM dispatched_replies
+       WHERE thread_id = ? AND open_ask IS NOT NULL AND message_id IS NOT NULL ORDER BY rowid`
+    ).all(threadId) as { id: string; askId: string; writtenAt: string | null }[];
   }
 
   /** Notes when T3 wrote one of them. */
@@ -3805,12 +3805,14 @@ export class Store {
     return r ? (r.read_account ?? null) : undefined;
   }
 
-  /** Each stored row of a tracker with the account it was read with, null for a row an older build stored. */
-  listTrackerRowAccounts(source: 'linear' | 'plane'): { id: string; account: string | null }[] {
-    return (this.db.prepare('SELECT id, read_account FROM tracker_items WHERE source = ?').all(source) as {
+  /** Each stored row of a tracker. An older build stored no account. */
+  listTrackerRowAccounts(source: 'linear' | 'plane'): StoredTrackerRow[] {
+    return (this.db.prepare('SELECT id, issue_key, owner_bucket, read_account FROM tracker_items WHERE source = ?').all(source) as {
       id: string;
+      issue_key: string;
+      owner_bucket: string;
       read_account?: string | null;
-    }[]).map((r) => ({ id: r.id, account: r.read_account ?? null }));
+    }[]).map((r) => ({ id: r.id, issueKey: r.issue_key, mine: r.owner_bucket === 'me', account: r.read_account ?? null }));
   }
 
   replaceTrackerItems(

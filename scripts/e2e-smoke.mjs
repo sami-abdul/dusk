@@ -482,6 +482,12 @@ async function main() {
       await waitBadge('inbox', 0);
       check(requestsTo('/api/cards/batch-status').length === 1, 'one batch request marks them done');
       await waitText('Undo', 'undo offer');
+      await until(`(() => {
+        const box = (selector) => document.querySelector(selector)?.getBoundingClientRect();
+        const notice = box('[data-glass-toast]');
+        const foot = box('[data-sidebar] [data-onb-phone-pill]') ?? box('[data-sidebar] [aria-label="Recent activity"]');
+        return notice.right <= box('[data-inbox-queue]').left && notice.bottom <= foot.top;
+      })()`, 'the notice stands in the sidebar and covers nothing at its foot');
       await cdp.clickText('Undo');
       await waitBadge('inbox', FIXTURE.openCardCount);
       check(requestsTo('/api/cards/batch-restore').length === 1, 'undo restores the batch');
@@ -508,6 +514,11 @@ async function main() {
       equal(await js(heights), before, 'the open row is as high as the others');
       await cdp.press('e');
       await until(isOpen(ids[3]), 'the next card in the list opens after Done, with its row in view');
+      await waitText('Undo', 'undo offer');
+      await until(`(() => {
+        const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+        return box('[data-sidebar-rows]').bottom <= box('[data-glass-toast]').top && box('[data-sidebar] [aria-label="Recent activity"]').bottom <= innerHeight;
+      })()`, 'the notice covers no row of the sidebar, and its foot stays in view');
       await cdp.clickText('Undo');
       await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'queue restored');
       await cdp.selectTab('Closed', '[data-inbox-queue]');
@@ -905,11 +916,26 @@ async function main() {
       await cdp.waitFor(`!document.querySelector('#nw-project')`, 'form closed');
 
       await goTo('health');
-      await waitText('All connectors healthy', 'health');
-      check(await bodyHas('2 subscription accounts authenticated'), 'Health counts the signed-in accounts');
+      await waitText('Everything works', 'health');
       check(!(await bodyHas('Quiet hours')), 'Health leaves alerts to Settings');
       check(!(await bodyHas('Priority & Noise Rules')), 'Health no longer renders Priority & Noise Rules');
       equal(await navBadge('health'), 0, 'a healthy host raises no badge');
+
+      // A refused key: the strip, the badge and the page say the same, and one button leads to the fix.
+      const healthy = synthetic.store.listHealthChecks();
+      synthetic.store.replaceHealthChecks([...healthy, { ...healthy[0], id: 'connector:linear', category: 'connector', name: 'Linear', state: 'broken', summary: 'Linear HTTP 401' }]);
+      await browser.navigate(`${synthetic.baseUrl}/?view=workstreams`);
+      await until(`document.querySelector('[data-health-strip]')?.innerText.includes('Linear does not accept the key')`, 'the strip names the fault');
+      equal(await navBadge('health'), 1, 'the badge counts it');
+      await cdp.clickText('Open Health', '[data-health-strip]');
+      await waitText('1 thing needs a look', 'the list on Health');
+      await until(`!document.querySelector('[data-health-strip]')`, 'no strip over Health itself');
+      check(!(await bodyHas('Everything works')), 'Health is not green with a refused key');
+      check(!(await bodyHas('HTTP 401')), 'Health shows no error code');
+      await cdp.click('[data-health-fix="connectors"]', 'Connect again');
+      await until(`Boolean(document.querySelector('[data-connectors-view]'))`, 'the button opens the tools');
+      synthetic.store.replaceHealthChecks(healthy);
+      await browser.navigate(synthetic.baseUrl);
 
       await goTo('settings');
       await waitText('Quiet hours', 'alerts in Settings');
@@ -1079,8 +1105,8 @@ async function main() {
       check(sent[0].text.includes('Save it to the shared folder at 17:00 PKT'), 'the message carries the accepted default');
     });
 
-    // ── 14. A hidden context leaves the app while its work keeps arriving, and takes its workstreams along ──
-    await section('contexts: hide, keep collecting, move a workstream, show again', async () => {
+    // ── 14. A hidden workspace leaves the app while its work keeps arriving, and takes its workstreams along ──
+    await section('workspaces: hide, keep collecting, move a workstream, show again', async () => {
       const openCards = synthetic.store.listCards('open');
       const alpha = openCards.filter((c) => c.workspace === 'ws-alpha').length;
       const beta = openCards.filter((c) => c.workspace === 'ws-beta').length;
@@ -1090,23 +1116,23 @@ async function main() {
       const allLabel = `document.querySelector('[data-workspace="all"]')?.innerText.trim()`;
       const contextOf = (row) => `document.querySelector(${q(`${row} [data-context-picker]`)})?.innerText.trim()`;
       const movePayments = async (choice) => {
-        await cdp.pointerClick(`${PAYMENTS} [data-context-picker]`, 'context picker');
-        await cdp.waitFor(`document.querySelectorAll('[role="menu"] [role="menuitemradio"]').length === 2`, 'context menu');
-        equal(await js(`document.querySelector(${q(`${PAYMENTS} h2 button`)}).getAttribute('aria-expanded')`), 'false', 'the context picker leaves the row closed');
+        await cdp.pointerClick(`${PAYMENTS} [data-context-picker]`, 'workspace picker');
+        await cdp.waitFor(`document.querySelectorAll('[role="menu"] [role="menuitemradio"]').length === 2`, 'workspace menu');
+        equal(await js(`document.querySelector(${q(`${PAYMENTS} h2 button`)}).getAttribute('aria-expanded')`), 'false', 'the workspace picker leaves the row closed');
         await cdp.clickText(choice, '[role="menu"]');
       };
 
       await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
       await goTo('settings');
-      await until(`document.querySelectorAll('[data-context]').length === 2`, 'Settings lists both contexts');
+      await until(`document.querySelectorAll('[data-context]').length === 2`, 'Settings lists both workspaces');
       check(
-        (await text('[data-context-visibility]')).replace(/\s+/g, ' ').startsWith('Contexts Choose which work contexts appear in the app. Hidden contexts keep syncing and running in the background.'),
-        'the section is called Contexts and says what hiding does'
+        (await text('[data-context-visibility]')).replace(/\s+/g, ' ').startsWith('Workspaces Choose which ones you see. A hidden one sends no alerts, and is up to date when you show it again.'),
+        'the section is called Workspaces and says what hiding does'
       );
       equal(await js(allLabel), 'All', 'nothing is hidden yet');
       await cdp.click('[data-workspace="ws-beta"]', 'Beta workspace');
       await toggle('ws-beta');
-      await until(`document.querySelector('[data-context="ws-beta"]').innerText.includes('Hidden · syncing in background')`, 'the hidden context says it keeps syncing');
+      await until(`document.querySelector('[data-context="ws-beta"]').innerText.includes('Hidden')`, 'the hidden workspace says so');
       await until(`!document.querySelector('[data-workspace="ws-beta"]')`, 'Beta leaves the sidebar');
       equal(
         await js(`[${allLabel}, document.querySelector('[data-workspace="all"]').getAttribute('aria-checked')]`),
@@ -1117,13 +1143,13 @@ async function main() {
       await waitBadge('comms', waiting - 1);
       await goTo('workstreams');
       await waitText('Payments', 'the visible workstreams');
-      check(!(await bodyHas('Accessibility')), 'Workstreams leaves out the hidden context');
-      equal(await js(contextOf(PAYMENTS)), 'Alpha', 'a workstream starts in the context of its workspace');
+      check(!(await bodyHas('Accessibility')), 'Workstreams leaves out the hidden workspace');
+      equal(await js(contextOf(PAYMENTS)), 'Alpha', 'a workstream starts in the workspace its tracker belongs to');
       await movePayments('Beta (hidden)');
-      await until(`!document.querySelector(${q(PAYMENTS)})`, 'a workstream moved to a hidden context leaves with it');
+      await until(`!document.querySelector(${q(PAYMENTS)})`, 'a workstream moved to a hidden workspace leaves with it');
       await waitText('Payments moved to Beta', 'where the workstream went');
 
-      // What a collector stores when the hidden context gets a new ask
+      // What a collector stores when the hidden workspace gets a new ask
       synthetic.store.upsertCard({
         ...openCards[0], id: undefined, fingerprint: 'e2e_while_hidden', kind: 'decision', workspace: 'ws-beta',
         title: 'Region', summary: 'Asked while Beta was hidden', body: 'Asked while Beta was hidden',
@@ -1148,19 +1174,20 @@ async function main() {
       await toggle('ws-alpha');
       await toggle('ws-beta');
       await waitBadge('inbox', 0);
+      equal(await js(allLabel), 'None visible', 'the sidebar does not call hidden workspaces visible');
       for (const view of ['inbox', 'workstreams', 'comms']) {
         await goTo(view);
-        await until(`Boolean(document.querySelector('[data-all-contexts-hidden]'))`, `${view} says every context is hidden`);
+        await until(`Boolean(document.querySelector('[data-all-contexts-hidden]'))`, `${view} says every workspace is hidden`);
       }
       await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
       await sleep(300);
-      await noOverflow('phone with every context hidden');
-      await cdp.click('[data-all-contexts-hidden] button', 'Choose contexts to show');
-      await until(`document.querySelectorAll('[data-context-hidden]').length === 2`, 'one tap opens the context list');
-      await noOverflow('phone context list');
-      equal((await text('[data-show-all-contexts]')).split('\n')[0], 'Show all contexts', 'the button names what it shows');
-      await cdp.click('[data-show-all-contexts]', 'Show all contexts');
-      await until(`document.querySelectorAll('[data-context-hidden], [data-show-all-contexts]').length === 0`, 'Show all contexts brings every one back');
+      await noOverflow('phone with every workspace hidden');
+      await cdp.click('[data-all-contexts-hidden] button', 'Choose what to show');
+      await until(`document.querySelectorAll('[data-context-hidden]').length === 2`, 'one tap opens the workspace list');
+      await noOverflow('phone workspace list');
+      equal((await text('[data-show-all-contexts]')).split('\n')[0], 'Show all workspaces', 'the button names what it shows');
+      await cdp.click('[data-show-all-contexts]', 'Show all workspaces');
+      await until(`document.querySelectorAll('[data-context-hidden], [data-show-all-contexts]').length === 0`, 'Show all workspaces brings every one back');
       await waitBadge('inbox', alpha + beta + 1);
       // A wide window shows the list next to the card. A phone would show the card that the reload above brought back.
       await cdp.setViewport({ width: 1440, height: 900, scale: 1 });

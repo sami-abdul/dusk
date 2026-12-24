@@ -24,11 +24,14 @@ const RETRY_MS = 5_000;
  * alerts, keeps this mark, so the same rule can be asked about it again.
  */
 export interface LetInAs {
-  kind: 'computer' | 'tailscale' | 'token';
-  /** The ID Tailscale gave the device, or the fingerprint of the token. Nothing for this computer. */
+  kind: 'computer' | 'tailscale' | 'token' | 'session';
+  /** The ID Tailscale gave the device, the fingerprint of the token, or the ID of the sign-in. Nothing for this computer. */
   value: string;
 }
 export const THIS_COMPUTER: LetInAs = { kind: 'computer', value: '' };
+
+/** The headers a proxy added. With any of them a request came from elsewhere, whatever address it asks for. */
+export const proxyHeaders = (headers: IncomingHttpHeaders): string[] => Object.keys(headers).filter((name) => FROM_A_PROXY.test(name));
 
 const NOBODY: TailnetPeople = { self: new Set(), people: new Map(), owner: null };
 
@@ -43,24 +46,28 @@ export interface Visitor {
   as: LetInAs | null;
   /** The Tailscale login the request came with, as Tailscale itself has it. */
   login: string | null;
+  /** Tailscale did not answer, so nobody can say now whose device it is. */
+  unsure?: true;
 }
 const STRANGER: Visitor = { as: null, login: null };
 
 export class OwnDevices {
   /** Tailscale's last answer. Null until it was asked. */
   private known: { at: number; tailnet: TailnetPeople } | null = null;
+  /** There was no `tailscale` command at the last look. */
+  private gone = false;
   private asking: Promise<void> | null = null;
   private askedAt = -Infinity;
   private readonly named: ReadonlySet<string>;
 
   /** `named` are the Tailscale logins of other people the owner lets in. */
-  constructor(named: readonly string[], private readonly ask: () => Promise<TailnetPeople | null> = tailnetPeople) {
+  constructor(named: readonly string[], private readonly ask: () => Promise<TailnetPeople | 'missing' | null> = tailnetPeople) {
     this.named = new Set(named.map((login) => login.trim().toLowerCase()).filter(Boolean));
   }
 
   /** `toThisComputer` is whether the request asks for a loopback address. */
   async visitor(headers: IncomingHttpHeaders, toThisComputer: boolean): Promise<Visitor> {
-    const passedOn = Object.keys(headers).filter((name) => FROM_A_PROXY.test(name));
+    const passedOn = proxyHeaders(headers);
     if (!passedOn.length) return toThisComputer ? { as: THIS_COMPUTER, login: null } : STRANGER;
     // Serve writes this header itself, with the one address the request came from.
     const address = headers['x-forwarded-for'];
@@ -70,7 +77,11 @@ export class OwnDevices {
     const found = this.look(address);
     if (found.as && this.age() < FRESH_MS) return found;
     await this.refresh();
-    return this.look(address);
+    const asked = this.look(address);
+    // A request with headers of Tailscale's own came through it. When its command is not there all the
+    // same, as while Tailscale is updated, nobody can say now whose device that is.
+    const updating = this.gone && passedOn.some((name) => name.startsWith('tailscale-'));
+    return asked.as || (this.age() < FRESH_MS && !updating) ? asked : { ...asked, unsure: true };
   }
 
   /** Whether a device that was let in still is, by Tailscale's last answer. Null until it was asked. */
@@ -103,8 +114,10 @@ export class OwnDevices {
     if (since(this.askedAt) < RETRY_MS) return Promise.resolve();
     this.asking = this.ask().then((tailnet) => {
       this.askedAt = Date.now();
-      if (tailnet) this.known = { at: this.askedAt, tailnet };
-      else if (this.age() >= KEEP_MS) this.known = { at: -Infinity, tailnet: NOBODY };
+      this.gone = tailnet === 'missing';
+      if (tailnet && tailnet !== 'missing') this.known = { at: this.askedAt, tailnet };
+      // Without Tailscale on this computer nobody comes through it, and that is an answer. Its silence is none.
+      else if (this.age() >= KEEP_MS) this.known = { at: tailnet ? this.askedAt : -Infinity, tailnet: NOBODY };
     }).finally(() => { this.asking = null; });
     return this.asking;
   }

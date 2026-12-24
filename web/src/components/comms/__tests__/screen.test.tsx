@@ -1,18 +1,24 @@
-import type { CommsOpenPoint } from '@dusk/shared';
+import type { CommsAbout, CommsOpenPoint } from '@dusk/shared';
 import { act, type ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CommandPalette } from '@/components/CommandPalette';
 import { CommsView } from '@/components/CommsView';
 import { AboutPanel } from '@/components/comms/AboutPanel';
+import { ConversationColumn, type ConversationColumnProps } from '@/components/comms/ConversationColumn';
+import { PeopleColumn, type PeopleColumnProps } from '@/components/comms/PeopleColumn';
 import { LostConversationPane, Nobody, NoRows } from '@/components/comms/states';
 import { computeRailBadges } from '@/lib/badges';
+import { aboutFromPage } from '@/lib/comms-about';
+import { commsApi } from '@/lib/comms-api';
+import { endDraft, holdDraft, isDraftHeld, rememberDraft } from '@/lib/comms-held-drafts';
+import { closedDrafts } from '@/lib/comms-people';
 import { lockReply, readReplyLock } from '@/lib/comms-reply-lock';
 import { readReply, writeReply } from '@/lib/comms-typed';
 import { FluidProvider } from '@/lib/fluid-provider';
 import type { CommsItem } from '@/lib/types';
 import { ago, chat, DAY, directoryOf, draft, draftCard, HOUR, NOW, snapshotOf } from '@/lib/__tests__/comms-builders';
-import { installBrowser, mount } from './harness';
+import { find, installBrowser, mount } from './harness';
 
 const dana = chat({ id: 'dana', contact: 'Dana Reyes', lines: [[30, 'them', 'Does Thursday work?']] });
 const danaMail = chat({ id: 'dana-mail', contact: 'Dana Reyes', channel: 'Outlook', lines: [[HOUR, 'them', 'The invoice is attached.']] });
@@ -102,6 +108,130 @@ describe('the Comms screen', () => {
     await screen.again(show({ ...state, syncedAt: ago(0) }));
     expect([readReply(answered), readReplyLock('dana')]).toEqual(['', null]);
     await screen.unmount();
+  });
+
+  describe('with a draft that closed after it was copied', () => {
+    const copied = draft({ id: 'copied', contact: 'Jonas Weber', minutesAgo: 20 });
+    const after = [{ ...copied, state: 'archived' as const }, tom, dana];
+    /** What the composer does when the draft opens and the operator copies it. */
+    const copy = (...others: CommsItem[]) => {
+      rememberDraft({ item: copied, person: directoryOf([copied, ...others]).people[0]!, place: 'here' });
+      holdDraft(copied.id, { mayBeOut: true });
+    };
+    afterEach(() => endDraft(copied.id));
+
+    it('asks in the row, and counts it as a draft', () => {
+      copy();
+      const { rows, count, markup } = drawn(after, { initialTab: 'drafts' });
+      const row = rows.find((entry) => entry.includes('Jonas Weber'))!;
+      expect(row.match(/data-turn="draft"[^>]*>([^<]+)</)?.[1]).toBe('Sent?');
+      expect(row).toContain('Draft: ');
+      expect(row).not.toContain('Not sent');
+      expect(['waiting_on_you', 'drafts', 'all'].map(count)).toEqual([1, 2, 3]);
+      expect(rows).toHaveLength(2);
+      expect(markup).toContain('data-comms-tab="drafts"');
+    });
+
+    it('marks the channel it asks in, also from another conversation with them', () => {
+      const mail = chat({ id: 'jonas-mail', contact: 'Jonas Weber', channel: 'Outlook', lines: [[HOUR, 'me', 'The plan is attached.']] });
+      const marked = (items: CommsItem[]) => (drawn(items, { initialTab: 'all', selectedId: mail.id }).markup.match(/<button[^>]*data-channel="[\s\S]*?<\/button>/g) ?? [])
+        .map((tab) => [tab.match(/data-channel="([^"]+)"/)![1], tab.includes('data-waits')]);
+      expect(marked([copied, mail])).toEqual([[copied.channel, false], ['Outlook', false]]);
+      copy(mail);
+      expect(marked([...after, mail])).toEqual([[copied.channel, true], ['Outlook', false]]);
+    });
+
+    it('says nothing of it while its context is hidden', () => {
+      copy();
+      const hiding = (...hiddenWorkspaceIds: string[]) =>
+        drawn([], { initialTab: 'all', more: { contextVisibility: { hiddenWorkspaceIds } } as never }).count('all');
+      expect([hiding('studio'), hiding('northwind')]).toEqual([0, 1]);
+    });
+
+    it('is over once another device confirmed it, but not before a slide from here has its answer', async () => {
+      installBrowser();
+      copy();
+      const sent = [{ ...copied, state: 'approved' as const }, tom];
+      const show = () => CommsView({ snapshot: snapshotOf(sent), workspaceFilter: 'all', onSnapshot: () => {}, nowMs: NOW });
+      holdDraft(copied.id, { unheard: true });
+      const screen = await mount(show);
+      expect(isDraftHeld(copied.id)).toBe(true);
+      await act(async () => holdDraft(copied.id, { unheard: false }));
+      expect(isDraftHeld(copied.id)).toBe(false);
+      await screen.unmount();
+    });
+
+    it('keeps the question for someone who looks at somebody else first, and lets go of them with the answer', async () => {
+      installBrowser();
+      const read = vi.spyOn(commsApi, 'item').mockResolvedValue({ item: copied, person: null });
+      const show = (items: CommsItem[]) => () => CommsView({ snapshot: snapshotOf(items), workspaceFilter: 'all', initialTab: 'drafts', onSnapshot: () => {}, nowMs: NOW });
+      const screen = await mount(show([copied]));
+      const list = () => find(screen.now(), (_, kind) => kind === PeopleColumn) as unknown as PeopleColumnProps | null;
+      const open = () => (find(screen.now(), (_, kind) => kind === ConversationColumn) as unknown as ConversationColumnProps).view;
+      const names = () => list()?.hits.map(({ person }) => person.name);
+      const go = (name: string) => act(async () => list()!.onOpen(list()!.hits.find(({ person }) => person.name === name)!));
+      await act(async () => copy());
+      await screen.again(show(after));
+      expect([names(), open().person.name, open().status, [...closedDrafts(open().thread)]]).toEqual([['Tom Becker', 'Jonas Weber'], 'Jonas Weber', 'open', ['copied']]);
+      await go('Tom Becker');
+      expect([names(), open().person.name]).toEqual([['Tom Becker', 'Jonas Weber'], 'Tom Becker']);
+      await go('Jonas Weber');
+      expect([open().status, [...closedDrafts(open().thread)]]).toEqual(['open', ['copied']]);
+      // The server has it as it is now, and here it stands as it last looked
+      await screen.again(show([tom, dana]));
+      expect([...closedDrafts(open().thread)]).toEqual(['copied']);
+      expect(read).not.toHaveBeenCalled();
+      await act(async () => endDraft(copied.id));
+      expect([names(), open().person.name, open().status]).toEqual([['Tom Becker'], 'Jonas Weber', 'gone']);
+      await screen.unmount();
+      read.mockRestore();
+    });
+
+    it('asks in the panel too, over what the server says of them', async () => {
+      vi.useFakeTimers();
+      installBrowser();
+      const person = directoryOf([copied]).people[0]!;
+      const server: CommsAbout = {
+        ...aboutFromPage(person, []), status: { line: 'You wrote last. They have not answered yet.', since: null, tone: 'calm' }, facts: [{ label: 'Email', value: 'jonas@northwind.example' }],
+      };
+      vi.stubGlobal('fetch', async (url: string) => (url.endsWith('/about') ? Response.json(server) : Response.error()));
+      copy();
+      const screen = await mount(() => CommsView({ snapshot: snapshotOf(after), workspaceFilter: 'all', initialTab: 'drafts', selectedId: copied.id, onSnapshot: () => {}, nowMs: NOW }));
+      await act(async () => vi.advanceTimersByTimeAsync(100));
+      const { about } = find(screen.now(), (_, kind) => kind === AboutPanel) as unknown as { about: CommsAbout };
+      expect([about.status.line, about.facts]).toEqual(['A draft closed. Say in the conversation whether you sent it.', server.facts]);
+      await screen.unmount();
+      vi.useRealTimers();
+    });
+
+    it('asks the server about them again when the draft closes and when it is over, also between two syncs', async () => {
+      vi.useFakeTimers();
+      installBrowser();
+      const ready = 'A draft for them is ready to check. Nothing has been sent.';
+      const server: CommsAbout = {
+        ...aboutFromPage(directoryOf([copied]).people[0]!, []), status: { line: ready, since: null, tone: 'attention' },
+        draft: { itemId: copied.id, state: 'Ready to check', madeAt: copied.updatedAt, line: copied.fullText },
+      };
+      const fetched = vi.fn(async (url: string) => (url.endsWith('/about') ? Response.json(server) : Response.error()));
+      vi.stubGlobal('fetch', fetched);
+      const show = (items: CommsItem[]) => () =>
+        CommsView({ snapshot: snapshotOf(items), workspaceFilter: 'all', initialTab: 'drafts', selectedId: copied.id, onSnapshot: () => {}, nowMs: NOW });
+      const screen = await mount(show([copied]));
+      const said = async () => {
+        await act(async () => vi.advanceTimersByTimeAsync(100));
+        const { about } = find(screen.now(), (_, kind) => kind === AboutPanel) as unknown as { about: CommsAbout };
+        return [about.status.line, about.draft?.line];
+      };
+      copy();
+      expect(await said()).toEqual([ready, copied.fullText]);
+      fetched.mockImplementation(async () => Response.json({ error: 'This person is no longer in Comms.' }, { status: 404 }));
+      await screen.again(show([]));
+      expect(await said()).toEqual(['A draft closed. Say in the conversation whether you sent it.', undefined]);
+      await act(async () => endDraft(copied.id));
+      expect(await said()).toEqual(['Closed. This is how it last looked.', undefined]);
+      await screen.unmount();
+      vi.useRealTimers();
+    });
   });
 
   it('draws three hundred people at once in little markup', () => {

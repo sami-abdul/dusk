@@ -7,10 +7,12 @@
 
 import type { CommsPerson } from './contracts/comms.js';
 import type { ContextVisibilityState } from './contracts/contexts.js';
-import type { AlertRefusal, AlertSettings } from './contracts/onboarding.js';
+import type { T3Health } from './contracts/environments.js';
+import type { AlertRefusal, AlertSettings, TidyingFault } from './contracts/onboarding.js';
 import type { WorkstreamsUpdatedEvent } from './contracts/workstreams.js';
 import type { StateChanges } from './state-changes.js';
 
+export * from './contracts/access.js';
 export * from './contracts/comms.js';
 export * from './contracts/connectors.js';
 export * from './contracts/environments.js';
@@ -438,6 +440,10 @@ export interface DashboardSnapshot {
    */
   people?: CommsPerson[];
   health: HealthCheck[];
+  /** How T3 stands. Missing on servers older than this field. */
+  t3?: T3Health;
+  /** Set while the plan picked for tidying cannot run. */
+  tidyingFault?: TidyingFault;
   subscriptions: SubscriptionStatus[];
   trackers: TrackerItem[];
   rules: PreferenceRule[];
@@ -458,6 +464,8 @@ export interface DashboardSnapshot {
     model: string;
     warm?: boolean;
   };
+  /** The agents of this computer know lanes. Missing where they do not. */
+  lanes?: boolean;
 }
 
 // ---- Replies and decisions ----
@@ -498,7 +506,7 @@ export const LIVE_EVENT_NAMES = [
 
 // ---- Optional host integrations (GET /api/health) ----
 
-export const HOST_CAPABILITY_NAMES = ['quota', 'watch', 'vault', 'voice'] as const;
+export const HOST_CAPABILITY_NAMES = ['quota', 'watch', 'vault', 'voice', 'lanes'] as const;
 export type HostCapabilityName = (typeof HOST_CAPABILITY_NAMES)[number];
 
 /** Which optional tools this host has. Booleans only: the endpoint needs no sign-in. */

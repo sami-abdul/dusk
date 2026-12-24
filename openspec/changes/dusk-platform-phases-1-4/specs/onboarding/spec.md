@@ -49,11 +49,7 @@ The connect screen SHALL list this device, every machine in Settings, Connection
 - **THEN** nothing on it pairs or changes a machine
 
 ### Requirement: Import Preview Before Any Change
-Before anything is saved, Dusk SHALL show the workspaces it found in T3, grouped by project, with their thread and buried-ask counts, and SHALL let the operator rename and merge them. A merge that would loop SHALL be refused. Reading SHALL NOT change anything in T3, and the scan SHALL refuse any statement that could write. Background cleanup SHALL use a subscription the operator already has in T3, ranked by the quota it has left, or run on rules alone, and SHALL NOT ask for another API key.
-
-#### Scenario: Operator declines cleanup
-- **WHEN** the operator picks rules only, or no subscription can run cleanup
-- **THEN** maintenance runs without a model and spends no tokens
+Before anything is saved, Dusk SHALL show how many threads the operator has in T3 and which machine they came from. Reading SHALL NOT change anything in T3, and the scan SHALL refuse any statement that could write. Background cleanup SHALL use a subscription the operator already has in T3, ranked by the quota it has left, and SHALL NOT ask for another API key.
 
 #### Scenario: Operator leaves during the preview
 - **WHEN** the operator closes the preview without finishing setup
@@ -64,16 +60,12 @@ Before anything is saved, Dusk SHALL show the workspaces it found in T3, grouped
 - **THEN** the preview shows a sample and says so
 
 ### Requirement: Quiet Alerts and Phone Pairing
-The last screen SHALL turn on alerts for asks that block an agent and for urgent failures, and SHALL leave routine agent turns muted. The committed choices SHALL decide which Tier-1 pushes are sent. Quiet hours SHALL be set in the operator's own time zone. The server SHALL make a QR code and a short typed code that pair a phone, and no screen SHALL show them until a phone has something that takes them. Each code SHALL work once, expire after ten minutes, and stop working when a newer code is issued.
+The last screen SHALL turn on alerts for asks that block an agent and for urgent failures, and SHALL leave routine agent turns muted. The committed choices SHALL decide which Tier-1 pushes are sent. Quiet hours SHALL be set in the operator's own time zone. The screen SHALL show how Dusk gets on a phone, with the code that `phone-access` describes.
 
 #### Scenario: Default alerts
 - **WHEN** the operator accepts the suggested alerts
 - **THEN** an ask that blocks an agent notifies the phone, and an ordinary completed turn does not
 
-#### Scenario: Pairing code used again
-- **WHEN** a QR code that has been used or has expired is scanned
-- **THEN** pairing is refused, and the server can make a new code
-
-#### Scenario: Phone redeems a code before it has a session
-- **WHEN** the phone app sends a fresh code to the host, which requires an API token, without one
-- **THEN** the host marks the phone paired, returns no token, leaves the setup draft's version as it was, and accepts at most ten such attempts a minute
+#### Scenario: A phone signs in during setup
+- **WHEN** a phone signs in with the code while setup is open
+- **THEN** the setup draft's version stays as it was, so the next choice saves

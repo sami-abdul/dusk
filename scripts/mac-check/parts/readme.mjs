@@ -76,7 +76,7 @@ export default async function run(report, { repo, out, home, temp }) {
     const browser = await browsers[kind].launch();
     try {
       const { page, faults, notes } = await openPage(browser, options);
-      const shot = (name) => page.screenshot({ path: path.join(out, `${kind}-${name}.png`) });
+      const shot = (name) => page.screenshot({ quality: 80, path: path.join(out, `${kind}-${name}.jpg`) });
       await page.goto(BASE, { waitUntil: 'domcontentloaded' });
       const seen = await walkSetup(page, { shot });
       await page.waitForTimeout(1500);
@@ -96,6 +96,21 @@ export default async function run(report, { repo, out, home, temp }) {
   };
   await report.point('Setup from start to end in Chrome', () => walk('chrome'), { needs: [engines, installed] });
 
+  await report.point('Health says how full the memory is, as macOS does', async () => {
+    const { state, summary } = (await api('/api/snapshot')).health.find((one) => one.id === 'host:local-resources');
+    const [, used, all] = /RAM ([\d.]+)\/(\d+) GiB/.exec(summary);
+    const read = (command, ...args) => execFileSync(command, args, { encoding: 'utf8' }).trim();
+    const stat = read('/usr/bin/vm_stat');
+    const pages = (name) => Number(new RegExp(`^${name}: +(\\d+)\\.$`, 'm').exec(stat)[1]) * Number(/page size of (\d+)/.exec(stat)[1]) / 1024 ** 3;
+    // Counted from the other end: all of it, without what is free and what macOS only keeps at hand.
+    const taken = all - ['Pages free', 'File-backed pages', 'Pages purgeable'].reduce((sum, name) => sum + pages(name), 0);
+    const level = Number(read('/usr/sbin/sysctl', '-n', 'kern.memorystatus_vm_pressure_level'));
+    const lines = `${APP}: ${summary}, ${state}. macOS: about ${taken.toFixed(1)} GiB are taken, and its level of pressure is ${level}.`;
+    fs.writeFileSync(path.join(out, 'memory.txt'), [lines, stat, read('/usr/bin/memory_pressure', '-Q')].join('\n\n'));
+    check(Math.abs(used - taken) < 1.5 && (state === 'ok') === (level < 4), lines);
+    return lines;
+  }, { needs: installed });
+
   const again = 'A new Terminal window opens for the other commands';
   await report.point(again, openWindow, { needs: goesOn });
   const others = `Start over, move or remove ${APP}`;
@@ -110,7 +125,7 @@ export default async function run(report, { repo, out, home, temp }) {
     const browser = await browsers.safari.launch();
     try {
       const { page, faults } = await openPage(browser, { width: 390, height: 844, phone: true });
-      const shot = (name) => page.screenshot({ path: path.join(out, `phone-${name}.png`) });
+      const shot = (name) => page.screenshot({ quality: 80, path: path.join(out, `phone-${name}.jpg`) });
       await page.goto(BASE, { waitUntil: 'domcontentloaded' });
       await page.waitForTimeout(2000);
       // Setup was finished in the walk before this one, unless that walk got stuck.
@@ -122,9 +137,10 @@ export default async function run(report, { repo, out, home, temp }) {
     }
   }, { needs: [engines, fresh] });
 
-  const told = 'Tell it the address for other devices';
+  const told = 'Tell it an address of your own';
   await report.point(told, async () => {
-    const said = await typeBlock('Access from another machine', 1);
+    const [[tell]] = readme(path.join(repo, 'docs', 'access.md')).commandsOf('An address of your own');
+    const said = await type(tell);
     check(await answers(), `It does not answer.\n${said}`);
     return said;
   }, { needs: again });

@@ -189,7 +189,7 @@ describe('tracker tab', () => {
     expect(first).toContain('Connect GitHub, Linear or Plane, and they show up here.');
     expect(first).toContain('Connect a tool</');
     const partial = render(<WorkstreamsBoard {...board} data={{ ...data, unavailable: ['github'] }} />);
-    expect(partial).toContain('Could not refresh GitHub');
+    expect(partial).toContain('Could not refresh GitHub. Some results may be out of date or missing. Try refreshing again.');
     expect(partial).toContain('Payments');
     expect(partial).not.toMatch(/t3-thread:|Settle|workers running|Open in T3|New workstream/i);
   });
@@ -211,6 +211,28 @@ describe('tracker tab', () => {
     expect(waits({}, contextsHiding('one', 'care'))).toContain('No matching workstreams');
     // Disconnecting it takes the line off at once, before the next read.
     expect(waits(withoutSources({ ...data, unavailable: ['linear'], signedOut: ['linear'] }, ['linear']))).not.toMatch(/can no longer read|Payments/);
+  });
+
+  it('says how many issues of a tracker could not be read', async () => {
+    const lacks = (unreadable: TrackerSnapshot['unreadable']) => render(<WorkstreamsBoard {...board} data={{ ...data, unreadable }} />);
+    expect(lacks(undefined)).not.toContain('could not be read');
+    const one = lacks({ linear: 1 });
+    expect(one).toContain('1 open issue from Linear could not be read. Open Linear to see it.');
+    expect(one).toContain('Payments');
+    expect(one).not.toMatch(/Could not refresh|from Plane/);
+    const both = lacks({ linear: 2, plane: 3 });
+    expect(both).toContain('2 open issues from Linear could not be read. Open Linear to see them.');
+    expect(both).toContain('3 open issues from Plane could not be read. Open Plane to see them.');
+    // Disconnecting one takes its line off at once, before the next read.
+    const without = render(<WorkstreamsBoard {...board} data={withoutSources({ ...data, unreadable: { linear: 2, plane: 3 } }, ['linear'])} />);
+    expect(without).toContain('3 open issues from Plane');
+    expect(without).not.toContain('from Linear');
+    // Someone who looks at one tool alone reads nothing about the other.
+    const { html, pick } = await open({ data: { ...data, unreadable: { linear: 2, plane: 3 } } });
+    expect(html()).toMatch(/3 open issues from Plane.*2 open issues from Linear/s);
+    await pick('Tool', 'linear');
+    expect(html()).toContain('2 open issues from Linear');
+    expect(html()).not.toContain('from Plane');
   });
 
   it('expands a single row and toggles all from the board controls', async () => {
@@ -326,7 +348,7 @@ describe('context picker', () => {
 
   it('shows the context and lists every one, with the default and hidden ones marked', async () => {
     const picker = await open(row, contextsHiding('care'));
-    expect(picker.html()).toContain('aria-label="Context: Studio"');
+    expect(picker.html()).toContain('aria-label="Workspace: Studio"');
     expect(picker.items()).toEqual([['Studio (default)', true], ['Care (hidden)', false]]);
   });
 
@@ -336,11 +358,11 @@ describe('context picker', () => {
     onAssign.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
     await picker.pick('Care');
     expect(onAssign).toHaveBeenCalledWith(row, 'care');
-    expect(picker.html()).toContain('aria-label="Context: Care" aria-busy="true"');
+    expect(picker.html()).toContain('aria-label="Workspace: Care" aria-busy="true"');
     await picker.pick('Studio');
     expect(onAssign).toHaveBeenCalledTimes(1);
     await act(async () => finish());
-    expect(picker.html()).toContain('aria-label="Context: Studio"');
+    expect(picker.html()).toContain('aria-label="Workspace: Studio"');
     expect(picker.html()).not.toContain('aria-busy');
   });
 
@@ -415,7 +437,7 @@ describe('contexts in the Workstreams tab', () => {
   const shown = () => {
     const html = render(view);
     const titles = [...html.matchAll(/data-workstream-title[^>]*>([^<]+)/g)].map(match => match[1]);
-    const badges = [...html.matchAll(/aria-label="Context: ([^"]+)"/g)].map(match => match[1]);
+    const badges = [...html.matchAll(/aria-label="Workspace: ([^"]+)"/g)].map(match => match[1]);
     return titles.map((title, i) => `${title} in ${badges[i]}`);
   };
 
@@ -630,9 +652,9 @@ describe('contexts in the Workstreams tab', () => {
 
   it('leaves a workstream where it was when the save is refused', async () => {
     await open();
-    http.mockResolvedValueOnce(Response.json({ error: 'Unknown context: care' }, { status: 400 }));
+    http.mockResolvedValueOnce(Response.json({ error: 'It is gone.' }, { status: 400 }));
     await move('care');
     expect(shown()).toEqual(['Payments in Studio', 'Tickets in Care']);
-    expect(toast.error).toHaveBeenCalledWith('Could not move Payments. Unknown context: care');
+    expect(toast.error).toHaveBeenCalledWith('Could not move Payments. It is gone.');
   });
 });
