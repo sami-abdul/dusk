@@ -1,0 +1,97 @@
+## MODIFIED Requirements
+
+### Requirement: Plain Guidance When T3 Is Missing
+The onboarding state SHALL say whether T3 is ready, installed but never opened, or not installed, judged from fixed paths and, on macOS, the top level of the Applications folders. Step 2 SHALL say in plain words what to do in each case, as `Step 2 For Somebody Without T3` says. A failed pairing SHALL say whether T3 is not running or its command is missing, with the step that fixes it. No message on these screens SHALL name an environment variable, except when the user set `T3_CLI_BIN` or `t3CliBin` to a path with no command: then the message SHALL name that path and setting, because opening T3 cannot fix it.
+
+#### Scenario: T3 not installed
+- **WHEN** no T3 data folder, command, shim or app exists
+- **THEN** step 2 says what T3 Code is and offers to get it
+
+#### Scenario: T3 never opened
+- **WHEN** T3's command or app exists but its data folder holds none of T3's files
+- **THEN** step 2 says to open T3 Code once
+
+#### Scenario: Command missing
+- **WHEN** T3's data folder is ready and no `t3` command is found
+- **THEN** pairing fails with a message that says to open T3 Code once and try again, or to pair with a link from T3, and does not name `T3_CLI_BIN`
+
+#### Scenario: Named command missing
+- **WHEN** `T3_CLI_BIN` names a path with no command
+- **THEN** pairing fails with a message that names that path and says to fix or remove the setting
+
+#### Scenario: Try again after opening T3
+- **WHEN** step 2 said that T3 on this machine is not running, and the user opens T3 and presses Try again
+- **THEN** setup reads the state again and pairs this device
+
+## ADDED Requirements
+
+### Requirement: Step 2 For Somebody Without T3
+While T3 is not installed on the computer Dusk runs on, or was never opened there, and no other machine is connected, step 2 SHALL show a screen of its own in place of the list of machines. The screen SHALL say in one sentence what T3 Code is and why Dusk reads it, and that Dusk connects by itself. While T3 is not installed, its main button SHALL open the download page of T3 Code in a new tab. After that press the screen SHALL say that it waits for T3 Code, and what is left to do. While T3 was never opened, it SHALL say to open it. A page that is open on another computer than the one Dusk runs on SHALL name the computer that T3 belongs on. The screen SHALL change by itself as T3 comes, and say so to a screen reader, without moving the focus away from a button that is still there. With T3 ready, also while it is closed, step 2 SHALL be the list of machines with its own words.
+
+#### Scenario: No T3
+- **WHEN** a first run opens step 2 on a computer without T3
+- **THEN** the screen says what T3 Code is and why Dusk reads it, the main button says `Get T3 Code`, and neither a warning nor `Try again` shows
+
+#### Scenario: Waiting for T3 Code
+- **WHEN** the person presses `Get T3 Code`
+- **THEN** its download page opens in a new tab, and the screen says that it waits, and to install T3 Code and open it once
+
+#### Scenario: Installed and never opened
+- **WHEN** T3 Code was installed while the screen is open, and it has not run yet
+- **THEN** the screen changes by itself and says to open it
+
+#### Scenario: Setup on a phone
+- **WHEN** Dusk runs on "Studio" and the person goes through setup on their phone
+- **THEN** the screen says that T3 Code belongs on Studio
+
+#### Scenario: T3 is there and closed
+- **WHEN** T3 has run on this computer before and is closed as step 2 opens
+- **THEN** step 2 is the list of machines with the reason in this computer's row, and offers `My T3 is on another computer` as well
+
+### Requirement: A T3 That Arrives On Step 2 Is Connected By Itself
+While the screen for somebody without T3 is open, Dusk SHALL look for T3 every few seconds, and at once when the person looks at the window again. As soon as T3 on this computer answers, Dusk SHALL connect this computer without a press, and step 2 SHALL be the list of machines with this computer in it. Setup SHALL NOT go on by itself. No other machine SHALL be connected without a press, and this computer only while that screen, or the list it turned into, is open. When T3 has not answered a minute after it first ran, or refuses, the list SHALL show this computer with the reason and `Try again`. One that is opened again after that, while the list is still open, SHALL be connected without a press too. A replay of setup SHALL connect nothing.
+
+#### Scenario: Installed and opened
+- **WHEN** the person installs T3 Code and opens it while the screen is open
+- **THEN** step 2 shows this computer as connected without a press, and its main button says `Continue`
+
+#### Scenario: T3 refuses
+- **WHEN** T3 was opened while the screen is open and refuses the connection
+- **THEN** this computer's row says why and offers `Try again`
+
+#### Scenario: Never opened
+- **WHEN** T3 Code was installed and the person does not open it
+- **THEN** the screen goes on saying to open it, and `Go on without T3` leads on
+
+#### Scenario: Another step is open
+- **WHEN** the person went on without T3 and opens T3 while a later step shows
+- **THEN** nothing is connected while setup is open, and step 2 offers to connect this computer once they go back
+
+#### Scenario: Two windows
+- **WHEN** two windows show the screen and T3 is opened
+- **THEN** both show this computer as connected, and T3 lists one entry of Dusk
+
+### Requirement: A T3 On Another Computer
+The screen for somebody without T3, and the list of machines while T3 on this computer is closed and not connected, SHALL offer `My T3 is on another computer`. It SHALL open the field for a pairing link on the same screen, with one line that says where the link comes from: T3 on that computer, Settings, Sharing & access, or `t3 pair` in its terminal. A link that is refused SHALL say why and stay in the field. Once a machine is connected this way, step 2 SHALL list it, and the main button SHALL go on with it. This computer SHALL then hold nothing back: its row says that no T3 is there, without a warning, and offers to get it.
+
+#### Scenario: The link works
+- **WHEN** the person pastes a link from T3 on "Studio" and presses Pair
+- **THEN** step 2 lists Studio as connected, and the main button says `Continue`
+
+#### Scenario: A link that is old
+- **WHEN** the link has expired
+- **THEN** the screen says so and how to make a new one, and the field keeps its place
+
+### Requirement: Going On Without T3
+The screen for somebody without T3 SHALL have a button `Go on without T3` that opens the next step. No alert, no entry in Health and no notice SHALL say anything against a T3 that was never on this computer. Health SHALL say that everything works, and that Dusk runs without T3 Code. Settings, Connections SHALL have one line that says that no T3 is on this computer, with `Get T3 Code` and `My T3 is on another computer`. While a T3 on another computer is connected, that one SHALL show there as usual, and the second button SHALL be gone.
+
+Once setup is finished, a T3 that comes to this computer SHALL be connected by itself. A browser that has seen this computer without one SHALL say so once, and Dusk SHALL ask for the plan for tidying, because setup left that step out.
+
+#### Scenario: Setup without T3
+- **WHEN** the person goes on without T3, connects a tool and finishes setup
+- **THEN** the Inbox shows the cards of that tool, and Health has no entry about T3
+
+#### Scenario: T3 comes later
+- **WHEN** setup was finished without T3, and the person installs and opens T3 Code a day later
+- **THEN** Dusk connects this computer without a press and one notice says so
+- **AND** once that T3 has a plan with room, one card asks which plan does the tidying
