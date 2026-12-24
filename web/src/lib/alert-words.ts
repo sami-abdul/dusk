@@ -63,7 +63,7 @@ function blockedText(): string {
 export function systemRings(): 'yes' | 'no' | 'unknown' {
   const { device } = thisDevice();
   // Chrome, and every browser made from it, hands macOS its notifications without a sound, whatever a page asks for:
-  // services/mac_notifications/mac_notification_service_un.mm in Chromium.
+  // chrome/services/mac_notifications/mac_notification_service_un.mm in Chromium.
   if (device === 'mac' && /Chrome\//.test(navigator.userAgent)) return 'no';
   return device === 'linux' ? 'unknown' : 'yes';
 }

@@ -21,7 +21,7 @@ Settings SHALL offer one choice for this browser: "Off", "Notifications" and "No
 - **THEN** the browser asks nothing, and the next card that needs them follows the new choice, also while Dusk is closed
 
 ### Requirement: A New Card Shows In The Open Page
-While Dusk is in view, a card that newly needs the person SHALL show as a notice at the top right, and on a phone at the top, with its title, its workstream and "Open". It SHALL follow the same rules as an alert: the kinds that are on, the quiet hours, snoozed and hidden cards. Several at once SHALL be one notice that says how many. There SHALL be no notice for the card on the screen, and none during setup. A notice SHALL cover no action of a card, no row of the list and not the reply field, and SHALL go when its card is opened or answered, on any device.
+While Dusk is in view, a card that newly needs the person SHALL show as a notice at the top right, and on a phone at the top, with its title, its workstream and "Open". It SHALL follow the same rules as an alert: the kinds that are on, the quiet hours, snoozed and hidden cards. Several at once SHALL be one notice that says how many. There SHALL be no notice for the card on the screen, none for a newer card of its thread, which the open card itself leads to, and none during setup. A notice SHALL stand under the buttons in the head of the page and cover no action of a card, no row of the list and not the reply field. The words of the page SHALL NOT be read through it. It SHALL go when its card is opened or answered, on any device.
 
 #### Scenario: A card while the person works in Dusk
 - **WHEN** an agent asks a question while the person reads another card
@@ -40,7 +40,7 @@ While Dusk is in view, a card that newly needs the person SHALL show as a notice
 - **THEN** none of the cards that come back alerts
 
 ### Requirement: One Short Sound
-With "Notifications with sound" a card that alerts SHALL come with one short, quiet sound. The open page SHALL play Dusk's own sound, in one window of the browser. Where no page can, the system's notification SHALL ring where the system does that. Cards that come within ten seconds SHALL ring once. There SHALL be no sound in the quiet hours, also not for an urgent card, and none for a card that was answered, snoozed or hidden before it rang. With "Notifications" everything SHALL be silent, the system's notification included.
+With "Notifications with sound" a card that alerts SHALL come with one short sound that is heard beside music and in a room with people. The open page SHALL play Dusk's own sound, in one window of the browser. Where no page can, the system's notification SHALL ring where the system does that. Cards that come within ten seconds SHALL ring once. There SHALL be no sound in the quiet hours, also not for an urgent card, and none for a card that was answered, snoozed or hidden before it rang. With "Notifications" everything SHALL be silent, the system's notification included.
 
 #### Scenario: Two windows of one browser
 - **WHEN** a card needs the person while two windows of one browser have Dusk open
@@ -60,7 +60,11 @@ With "Notifications with sound" a card that alerts SHALL come with one short, qu
 - **THEN** it alerts them without a sound
 
 ### Requirement: The Choice Says What The Sound Does Here
-"Play" beside the choice SHALL play the sound. Where a browser rings less than the choice promises, the page SHALL say so in one sentence beside the choice, for this browser on this device, and SHALL say nothing about it elsewhere. The page SHALL NOT promise a sound that this browser cannot play.
+"Play it" beside the choice SHALL play the sound, whatever is chosen. While the browser holds the sound back because nobody pressed anything in the page since it was opened, the choice SHALL say so in one sentence, until the next press. Where a browser rings less than the choice promises, the page SHALL say so in one sentence beside the choice, for this browser on this device, and SHALL say nothing about it elsewhere. The page SHALL NOT promise a sound that this browser cannot play.
+
+#### Scenario: The page was opened again
+- **WHEN** a person who has "Notifications with sound" loads Settings again, and the browser lets nothing ring before a press
+- **THEN** the choice says that the browser holds the sound back until they press something there, and the line goes with the next press
 
 #### Scenario: Chrome on a Mac
 - **WHEN** a person opens the choice in Chrome or Edge on a Mac, whose notifications have no sound
