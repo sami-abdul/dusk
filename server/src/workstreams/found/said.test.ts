@@ -5,7 +5,7 @@ import { brought, dismissed, restored, sayOf } from './changes.js';
 import type { KeptWorkstream } from './kept.js';
 import { listOf, looking, type FoundList, type Listed, type Sight } from './look.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
-import { asSaid } from './said.js';
+import { asSaid, callsOf } from './said.js';
 import { atOnce } from './slices.js';
 import type { StoredGroup } from './store.js';
 
@@ -101,11 +101,13 @@ const CHANGES: [string, (now: Standing) => Kept][] = [
 ];
 
 describe('the list that a plan gets', () => {
-  it.each(CHANGES)('comes to the same list when it is sorted over again: %s', (_name, change) => {
-    const now = first.then(change);
-    const again = now.then(undefined, { ...sight, sorted: now.said.whole(now.said.sorted) });
-    expect(seen(again)).toEqual(seen(now));
-    expect(seen(again.then())).toEqual(seen(now));
+  it.each(CHANGES)('is the one on the page, and knows the row of the look under each: %s', (name, change) => {
+    const { said: { sorted, was }, list: { ids, rows } } = first.then(change);
+    const line = (one: Pick<SortedWorkstream, 'name' | 'group' | 'threads' | 'places'>) => [one.name, ids.get(one.group) ?? one.group, one.threads.filter((ref) => work.threads.get(ref)!.own).sort(), [...new Set(one.places.map(({ id }) => id))].sort()] as const;
+    const listed = (all: readonly Parameters<typeof line>[0][]) => all.map(line).sort(([a], [b]) => a.localeCompare(b));
+    expect(listed(sorted.workstreams)).toEqual(listed(rows.map(({ one }) => one)));
+    const isFound = (row: SortedWorkstream) => sight.sorted.workstreams.includes(was(row)!);
+    expect(sorted.workstreams.filter((row) => !isFound(row)).map((one) => one.name)).toEqual(name === 'a new one made of a project' ? ['Returns'] : []);
   });
 
   it('is the one of the rules as long as the person said nothing', () => {
@@ -134,8 +136,8 @@ describe('the list that a plan gets', () => {
     const contoso = sorted.groups.find(({ name }) => name === 'Fabrikam')!;
     expect([contoso.key, groupContext(contoso.key), groupContext('personal')]).toEqual(['found:contoso', 'All for the shop.', null]);
     expect(sorted.workstreams.filter(({ group }) => group === contoso.key).map(({ name }) => name).sort()).toEqual(['Data cleanup', 'Shop', 'Website relaunch']);
-    // The page still knows by which name the group was found.
-    expect(now.said.whole(sorted).groups.find(({ key }) => key === contoso.key)?.name).toBe('Contoso');
+    // The answer that a plan gives is kept with the names that it knows, so it has to know which ones are the person's.
+    expect([...callsOf(sight, { groups: now.groups })]).toEqual([['found:contoso', 'Fabrikam']]);
   });
 
   it('tells what the person dismissed, the newest first, and has what was wrong loose in its group', () => {
@@ -199,6 +201,15 @@ describe('a look that cuts the rows in another way', () => {
     // What nobody changed becomes one, as the look has it.
     const free = first.then(undefined, one);
     expect([free.names.length, free.row('Billing').threads.map(titleOf).sort()]).toEqual([first.names.length - 1, ['Northwind: Billing', 'Northwind: Staff portal']]);
+  });
+
+  it.each<[string, (now: Standing) => Kept]>([['changed', say('Exports', { pinned: true })], ['put something into', merge('Marathon training', 'Exports')]])('gives a row to the one that the person %s, also when more of it is another one', (_what, change) => {
+    const now = first.then(change);
+    const one = joined('Health', 'Patient app', 'Exports');
+    for (const later of [now.then(undefined, one), now.then(undefined, one).then(undefined, one)]) {
+      expect(later.names).toEqual(now.names.filter((name) => name !== 'Patient app'));
+      expect(later.row('Exports')).toMatchObject({ id: now.id('Exports'), pinned: now.row('Exports').pinned, threads: expect.arrayContaining([...now.row('Exports').threads, ...now.row('Patient app').threads]) });
+    }
   });
 
   it('gives a duplicate to the one that it went into, also when both are one row now', () => {

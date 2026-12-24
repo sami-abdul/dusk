@@ -185,7 +185,7 @@ describe('a second look', () => {
     const names = [...'abcdefgh'].flatMap((a) => [...'abcdefghijklmnopqrstuvwxyz'].map((b) => `${a}${b}`));
     const given = facts({ machines: [machine('Studio', names.map((name) => project(name, `${name}-garden`, `northwind/${name}-garden`)), names.map((name, i) =>
       thread(name, `The ${name} garden needs more water than it gets when it does not rain for a whole month`, { made: 9, moved: i / 100 })))] });
-    const fresh = ({ work, rules, result: { last } }: Awaited<ReturnType<typeof askPlan>>) => atOnce(layOver(given, work, { sorted: rules, settled: () => undefined, hidden: new Set() }, last!)).fresh;
+    const fresh = ({ work, rules, result: { last } }: Awaited<ReturnType<typeof askPlan>>) => atOnce(layOver(given, work, { sorted: rules, hidden: new Set() }, last!)).fresh;
     const sent = ({ question }: { question: string }) => dataOf(question).list.flatMap(({ threads }) => Object.values(threads!));
     const one = await askPlan(given, (ids) => ids.same());
     expect([sent(one).length < names.length, fresh(one).size]).toEqual([true, names.length - sent(one).length]);

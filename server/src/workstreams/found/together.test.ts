@@ -139,6 +139,60 @@ describe('what the person changes in a list that a plan sorted', () => {
     await restart();
     expect(picture()).toEqual(before);
   });
+
+  it.each(CHANGES)('is nowhere in what is kept of an answer, so it can be taken back after one too: %s', async (_what, change) => {
+    const before = picture();
+    const { undo } = change();
+    await ask((all) => all.same());
+    found.undo(undo!);
+    expect(picture()).toEqual(before);
+    await restart();
+    expect(picture()).toEqual(before);
+  });
+
+  it('comes back with all that it had, whatever the plan said since', async () => {
+    const before = picture();
+    const [files, billing, shop] = ['Office files', 'Billing', 'Online shop'].map(id);
+    found.merge(files, billing);
+    found.dismiss(shop, { why: 'wrong' });
+    await ask((all) => but(all, [{ name: 'Money', group: all.group('Northwind'), has: [all.row('Billing'), all.row('Bookings')] }]));
+    expect(names()).toMatchObject({ Northwind: ['Money'], Retail: ['Newsletter'] });
+    await restart();
+    for (const one of [files, shop]) found.restore(one);
+    const now = picture();
+    const its = (all: typeof now) => all.workstreams.filter(({ key }) => [files, shop].includes(key));
+    expect(its(now)).toEqual(its(before));
+    await ask((all) => all.same());
+    expect(picture()).toEqual(now);
+  });
+});
+
+describe('a row of the rules that the plan made two of', () => {
+  const REPOSITORY = 'repository:github.com/contoso/shop-web';
+  beforeEach(async () => {
+    await begin('sw', 'Fix the checkout button', { id: 'button', made: 3 });
+    await ask((all) => but(all, [{ name: 'Checkout', group: all.group('Retail'), has: [all.thread('Fix the checkout button')] }]));
+  });
+
+  it.each<[string, () => WorkstreamsChanged]>([
+    ['is pinned', () => found.change(id('Checkout'), { pinned: true })], ['gets a name', () => found.change(id('Checkout'), { name: 'Till' })], ['goes into another group', () => found.change(id('Checkout'), { groupId: group('Personal') })],
+    ['is described', () => found.change(id('Checkout'), { context: 'The last step in the shop.', contextWas: null })], ['gets another one into it', () => found.merge(id('Billing'), id('Checkout'))],
+    ['goes into another one', () => found.merge(id('Checkout'), id('Billing'))], ['is out of date', () => found.dismiss(id('Checkout'), { why: 'out_of_date' })],
+  ])('leaves the other one as it was when one of them %s, and has its repository', async (_what, change) => {
+    const [checkout, billing] = ['Checkout', 'Billing'].map(id);
+    const others = () => picture().workstreams.filter(({ key }) => ![checkout, billing].includes(key));
+    const before = others();
+    expect(before.map(({ name }) => name).sort()).toEqual(['Bookings', 'Lisbon trip', 'Newsletter', 'Office files', 'Online shop', 'Taxes 2026']);
+    const { places } = row('Checkout');
+    expect(places.map((place) => place.id)).toEqual([REPOSITORY]);
+    change();
+    for (let i = 0; i < 2; i++) {
+      expect(others()).toEqual(before);
+      const its = found.answer().workstreams.find(({ id: key }) => key === checkout);
+      if (its) expect(its.places.map((place) => place.id)).toContain(REPOSITORY);
+      await restart();
+    }
+  });
 });
 
 describe('what the plan said', () => {
@@ -199,7 +253,7 @@ describe('the question', () => {
     expect(plan.questions).toHaveLength(2);
     expect(plan.now.ids.sent.groups.map(({ name }) => name).sort()).toEqual(['Northwind', 'Personal', 'Shops', 'Work']);
     expect(plan.now.ids.sent.list.map(({ name }) => name).sort()).toEqual(['Bookings', 'Garden shed', 'Lisbon trip', 'Newsletter', 'Office files', 'Storefront']);
-    expect(sent('Storefront')).toEqual({ group: 'Shops', settled: true, last: undefined, threads: ['Contoso / Shop'] });
+    expect(sent('Storefront')).toEqual({ group: 'Shops', settled: true, last: true, threads: ['Contoso / Shop'] });
     expect(sent('Office files')).toMatchObject({ group: 'Northwind', settled: true, threads: expect.arrayContaining(['Northwind: Billing', 'Northwind: Exports', 'Northwind: Reports']) });
     expect(sent('Lisbon trip')).toMatchObject({ group: 'Northwind', settled: true });
     expect(sent('Bookings')).toMatchObject({ group: 'Northwind', settled: undefined, last: true });
@@ -234,7 +288,10 @@ it('counts what no plan has placed as it stands in the list, also when a change 
   await begin('sw', 'Contoso / Gift cards', { made: 1 });
   expect(found.answer().unsorted).toBe(2);
   // The person said where it goes, so nothing of it waits.
-  for (const change of [() => found.merge(id('Garden shed'), id('Lisbon trip')), () => found.dismiss(id('Garden shed'), { why: 'out_of_date' }), () => found.changeGroup(group('Personal'), { hidden: true })]) {
+  const shed = id('Garden shed');
+  for (const change of [
+    () => found.merge(shed, id('Lisbon trip')), () => found.dismiss(shed, { why: 'out_of_date' }), () => found.changeGroup(group('Personal'), { hidden: true }), () => found.change(shed, { name: 'Shed' }), () => found.change(shed, { newGroup: 'House' }),
+  ]) {
     const { unsorted, undo } = change();
     expect([unsorted, found.undo(undo!).unsorted]).toEqual([1, 2]);
   }

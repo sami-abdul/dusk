@@ -181,8 +181,6 @@ interface Unnamed {
   /** What it can be called, the best first. */
   names: readonly string[];
   isPlans: boolean;
-  /** Under the name that the person gave stands one that a plan gave. */
-  isPlansUnder?: boolean;
   /** The answer speaks of it. */
   isSaid: boolean;
 }
@@ -387,8 +385,6 @@ export class Answering {
     const [first] = rows.filter(({ settled }) => isChanged(settled)).sort((a, b) => weigh(b) - weigh(a));
     const its = rows.filter((row) => row === first || !isChanged(row.settled));
     const isOne = its.length === rows.length;
-    // Where the person moved one of the last list, all that they saw in it goes along.
-    if (this.stood && first?.settled.group) return { group: first.stream.group, home: first.stream.group, members: [...its, ...things], isOne };
     const tiesOf = (some: readonly Asked[]) => some.flatMap((one) => { const tie = this.ties.get(one); return tie ? [{ ...tie, weight: weigh(one) }] : []; });
     const mostly = (some: readonly Asked[]) => heaviest(some.map((one) => [groupOf(one), weigh(one)]));
     // Whose it is, whole rows say before what is taken out of another.
@@ -497,12 +493,10 @@ export class Answering {
       // What the plan called so the last time keeps that name, unless it is part of something larger now.
       const still = stillOf(its, thingsIn.get(target) ?? []);
       const isPlans = !isSettled && !still && said !== null;
-      // They can take their own name back, and then the one that a plan gave stands again.
-      const under = isSettled && this.stood && said !== null ? [respell(said, names)] : [];
       return {
         stream: { name: '', namedBy: 'rule', others: names, group, threads: [...making.threads].sort((a, b) => Number(threads.get(b)!.own) - Number(threads.get(a)!.own)), places: making.places },
         at, home, rows: its.map(({ stream }) => stream), isPlans, turn: isSettled ? 0 : still || (this.stood ? isPlans : !isPlans && its.length === 1) ? 1 : isPlans ? 2 : 3,
-        names: isPlans ? [respell(said, names), ...names] : still && !isSettled ? [still.stream.name, ...names] : [...names.slice(0, 1), ...under, ...names.slice(1)], isPlansUnder: under.length > 0, isSaid: entries.has(target),
+        names: isPlans ? [respell(said, names), ...names] : still && !isSettled ? [still.stream.name, ...names] : names, isSaid: entries.has(target),
       };
     });
     const standing = kept.map(({ stream, at }): Unnamed => ({ stream: { ...stream }, at, home: null, rows: [stream], names: [stream.name, ...stream.others], isPlans: false, isSaid: false, turn: this.rowOf.get(stream)?.settled.name ? 0 : 1 }));
@@ -563,14 +557,14 @@ export class Answering {
   /** Gives every row a name of its own. */
   private name(all: readonly Unnamed[]) {
     const taken = new Set<string>();
-    for (const { stream, names, turn, rows, isPlans, isPlansUnder } of [...all].sort((a, b) => a.turn - b.turn)) {
+    for (const { stream, names, turn, rows, isPlans } of [...all].sort((a, b) => a.turn - b.turn)) {
       const free = turn === 0 ? names[0] : names.find((name) => !taken.has(nameKey(name)));
       let name = free ?? `${this.groupNames.get(stream.group)} ${inside(names[0])}`.slice(0, WORK_NAME_MAX).trim();
       for (let i = 2; free === undefined && all.some((one) => one.stream.name.toLowerCase() === name.toLowerCase()); i++) name = `${names[0].slice(0, WORK_NAME_MAX - 4)} ${i}`;
       taken.add(nameKey(name));
       stream.name = name;
       stream.others = names.filter((one) => nameKey(one) !== nameKey(name));
-      stream.namedBy = isPlansUnder || (isPlans && name === names[0]) ? 'plan' : rows.find((row) => row.name === name)?.namedBy ?? 'rule';
+      stream.namedBy = isPlans && name === names[0] ? 'plan' : rows.find((row) => row.name === name)?.namedBy ?? 'rule';
     }
   }
 

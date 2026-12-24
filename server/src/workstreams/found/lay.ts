@@ -1,5 +1,5 @@
 import type { Thread, Work } from './facts.js';
-import { isTracker, joinPlaces, keysOf, match, placeKey, signsOf, sumOf, without, type KeptWorkstream, type Things } from './kept.js';
+import { changedOf, isTracker, joinPlaces, keysOf, match, placeKey, signsOf, sumOf, without, type KeptWorkstream, type Things } from './kept.js';
 import type { Mentions } from './mentions.js';
 import { keyWords, nameKey, says } from './names.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
@@ -254,7 +254,7 @@ class Overlaying {
   private hold(matched: ReadonlyMap<SortedWorkstream, KeptWorkstream>) {
     const { work, given: { kept } } = this;
     const found = new Set([...matched.values()].map((one) => this.endOf(one)));
-    const lost = kept.filter((one) => one.given && !one.given.dismissed && !found.has(one));
+    const lost = [...changedOf(kept)].filter((one) => !found.has(one));
     if (!lost.length) return;
     // What a look gives to one, and the person's word takes out of it again, that one did not have.
     const taken = new Set([...[...found].flatMap((one) => keysOf(one.had ?? one)), ...this.threads.keys(), ...this.places.keys(), ...this.tasks.keys()]);
@@ -359,7 +359,9 @@ class Overlaying {
     });
     for (const [ref, claimer] of along) {
       take(claimer, ref);
-      this.put(claimer, { threads: [ref] });
+      // A repository that others work in too shows beside each thread there, unless the person gave it to one alone.
+      const shared = row.places.filter(({ id, part }) => !part && id === work.threads.get(ref)!.place && !givenTo.has(id));
+      this.put(claimer, { threads: [ref], places: shared.map(({ id }) => ({ id, part: null })) });
     }
 
     const makesRow = places.some((place) => (place.part ? place.part.by !== 'chosen' : isTracker(place) || place.main || place.starts?.length))

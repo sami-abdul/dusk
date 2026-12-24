@@ -1,6 +1,6 @@
 import type { WorkspaceDefinition } from '../types.js';
 import { gather, type WorkFacts } from '../workstreams/found/facts.js';
-import { sortByPlan, type PlanAsked } from '../workstreams/found/plan.js';
+import { sortByPlan, type PlanAsked, type Theirs } from '../workstreams/found/plan.js';
 import { sortByRules, type Sorted, type SortedWorkstream } from '../workstreams/found/rules.js';
 import { shareOut } from '../workstreams/found/shares.js';
 import { facts, machine, project, pull, reviews, row, thread } from './made-up-work.js';
@@ -50,12 +50,12 @@ const written = ({ groups, workstreams }: Sorted) => Object.fromEntries(groups.m
   [name, workstreams.filter(({ group }) => group === key).map((one) => one.name).sort()] as const).filter(([, names]) => names.length));
 
 /** Asks a plan that answers with what `say` makes of the question, and tells what became of the list. */
-export async function askPlan(given: WorkFacts, say: (ids: Ids) => unknown, more: Partial<PlanAsked> = {}) {
+export async function askPlan(given: WorkFacts, say: (ids: Ids) => unknown, { settled, ...more }: Partial<PlanAsked & Pick<Theirs, 'settled'>> = {}) {
   const work = gather(given);
   const rules = sortByRules(given, work);
   let question = '';
   const result = await sortByPlan(given, work, rules, {
-    last: null, settled: () => undefined, hidden: new Set(),
+    last: null, hidden: new Set(), ...(settled ? { saying: (sorted) => ({ sorted, settled, was: (one) => one }) } : {}),
     ask: async (text, _schema, validator) => {
       question = text;
       const read = validator.safeParse(say(new Ids(dataOf(text))));

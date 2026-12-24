@@ -4,7 +4,7 @@ import { likeness } from './groups.js';
 import { keysOf, placeKey } from './kept.js';
 import { thingsOf } from './lay.js';
 import { keyWords, nameKey, partsOf } from './names.js';
-import { isChanged, isOpen, numbering, owning, type Asked, type AskedRow, type Numbered, type Settled } from './question.js';
+import { isOpen, numbering, owning, type Asked, type AskedRow, type Numbered } from './question.js';
 import type { PlanAsked } from './plan.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 import type { PlaceShare } from './shares.js';
@@ -153,47 +153,40 @@ class Matching {
 
 /**
  * The rules' list, with what they found under the name that a plan gave to another group in that group, since titles
- * say what the person reads. What the person hid stays apart from what they see. Each row that is a copy then goes by
- * the one that it was.
+ * say what the person reads. What the person hid stays apart from what they see.
  */
-function underOneName(sorted: Sorted, last: LastList, hidden: ReadonlySet<string>): { sorted: Sorted; was: ReadonlyMap<SortedWorkstream, SortedWorkstream> } {
+function underOneName(sorted: Sorted, last: LastList, hidden: ReadonlySet<string>): Sorted {
   const [here, known] = [sorted, last].map(({ groups }) => new Set(groups.map(({ key }) => key)));
   const goesTo = new Map(sorted.groups.filter(({ key, configured }) => !configured && !known.has(key)).flatMap(({ key, name }) => {
     const its = last.groups.find((one) => here.has(one.key) && nameKey(one.name) === nameKey(name));
     return its && (!hidden.has(key) || hidden.has(its.key)) ? [[key, its.key] as const] : [];
   }));
-  if (!goesTo.size) return { sorted, was: new Map() };
+  if (!goesTo.size) return sorted;
   const to = (key: string) => goesTo.get(key) ?? key;
-  const rows = sorted.workstreams.map((row) => [goesTo.has(row.group) ? { ...row, group: to(row.group) } : row, row] as const);
   return {
-    was: new Map(rows),
-    sorted: {
-      groups: sorted.groups.filter(({ key }) => !goesTo.has(key)).map((group) => ({ ...group, threads: sorted.groups.filter(({ key }) => to(key) === group.key).flatMap(({ threads }) => threads) })),
-      workstreams: rows.map(([row]) => row), homes: new Map([...sorted.homes].map(([place, key]) => [place, to(key)])),
-    },
+    groups: sorted.groups.filter(({ key }) => !goesTo.has(key)).map((group) => ({ ...group, threads: sorted.groups.filter(({ key }) => to(key) === group.key).flatMap(({ threads }) => threads) })),
+    workstreams: sorted.workstreams.map((row) => (goesTo.has(row.group) ? { ...row, group: to(row.group) } : row)), homes: new Map([...sorted.homes].map(([place, key]) => [place, to(key)])),
   };
 }
 
-export interface LaidOver extends Pick<Asked, 'sorted' | 'settled' | 'still'> {
-  /**
-   * What no plan has placed, each with its group: open threads of the person's, and one place of a row that has none. What
-   * the rules put into a row of the last answer since then is not among them.
-   */
-  fresh: ReadonlyMap<string, string>;
+export interface LaidOver {
+  sorted: Sorted;
+  /** The rows that stand like that in the last answer. */
+  still: ReadonlySet<SortedWorkstream>;
+  /** What no plan has placed: open threads of the person's, and one place of a row that has none. What the rules put into a row of the last answer since then is not among them. */
+  fresh: ReadonlySet<string>;
 }
 
 /**
  * Lays the last answer over today's list, as if the plan had just given it again. So the same checks hold for it, what
  * is new stands where the rules have it, and the plan has to speak only of what is wrong now. Nothing goes out for this.
+ * Neither list has anything in it that the person said. That goes on top.
  */
-export function* layOver(
-  facts: WorkFacts, work: Work, { sorted: found, settled: settledOf, core = (row) => row, hidden, called = new Map() }: Pick<Asked, 'sorted' | 'settled' | 'hidden'> & Pick<PlanAsked, 'core' | 'called'>, last: LastList,
-): Slices<LaidOver> {
-  const { sorted, was: origin } = underOneName(found, last, hidden);
-  const settled = (row: SortedWorkstream) => settledOf(origin.get(row) ?? row);
+export function* layOver(facts: WorkFacts, work: Work, { sorted: found, hidden, called = new Map() }: Pick<Asked, 'sorted' | 'hidden'> & Pick<PlanAsked, 'called'>, last: LastList): Slices<LaidOver> {
+  const sorted = underOneName(found, last, hidden);
   const given = [...called].map(([key, name]) => ({ key, name }));
   const matching = new Matching(work, last, (group) => [...sorted.groups, ...given].flatMap(({ key, name }) => (key === group ? name : [])));
-  const asked = yield* numbering(work, { sorted, settled, hidden: new Set() });
+  const asked = yield* numbering(work, { sorted, settled: () => undefined, hidden: new Set() });
   const has = new Map<LastRow, string[]>();
   const give = (row: LastRow, id: string) => has.set(row, [...(has.get(row) ?? []), id]);
   const was = new Map<AskedRow, LastRow>();
@@ -201,10 +194,10 @@ export function* layOver(
   const isOwn = owning(sorted.workstreams);
   for (const row of asked.rows.values()) {
     yield;
-    const { stream, settled: { group: isMoved, parts: isMixed } } = row;
-    const its = matching.best(isMixed ? { ...stream, ...core(origin.get(stream) ?? stream) } : stream, isOwn)?.row ?? (isChanged(row.settled) ? undefined : matching.called(stream));
+    const { stream } = row;
+    const its = matching.best(stream, isOwn)?.row ?? matching.called(stream);
     if (!its) continue;
-    if (!isMoved && matching.isRefiled(stream.threads, stream.group, its)) {
+    if (matching.isRefiled(stream.threads, stream.group, its)) {
       refiled.add(row);
       continue;
     }
@@ -236,23 +229,17 @@ export function* layOver(
   };
   const answer: PlanAnswer = {
     groups: last.groups.map(({ key, name }) => ({ id: idOf(key), name })),
-    workstreams: [...has].map(([row, its]) => ({ name: nameOf(row), group: idOf(row.group), has: its })),
+    // Of two that have one name the first keeps it, and what the person took out of the list stands last.
+    workstreams: last.workstreams.flatMap((row) => { const its = has.get(row); return its ? [{ name: nameOf(row), group: idOf(row.group), has: its }] : []; }),
   };
   const stood = new Map(last.groups.map(({ key }) => [idOf(key), key]));
-  const { sorted: laid, from, said } = yield* new Answering(facts, work, sorted, asked, answer, { groups: [...last.groups, ...given], stood, hidden }).result();
-  const changed = new Map([...from].map(([row, rows]) => [row, rows.reduce<Settled>((all, one) => {
-    const { name, group, parts } = settled(one) ?? {};
-    return { name: all.name || name, group: all.group || group, parts: all.parts || parts };
-  }, {})]));
+  const { sorted: laid, said } = yield* new Answering(facts, work, sorted, asked, answer, { groups: [...last.groups, ...given], stood, hidden }).result();
   const isOwnNow = owning(laid.workstreams);
   const still = new Set(laid.workstreams.filter((row) => {
     const best = row.namedBy === 'plan' ? matching.best(row, isOwnNow) : null;
     return best !== null && best.row.name === row.name && best.part >= 0.5;
   }));
   const placed = new Placed(work, last);
-  const fresh = new Map([
-    ...laid.groups.flatMap(({ key: group, threads }) => placed.loose(threads).map((ref) => [ref, group] as const)),
-    ...laid.workstreams.flatMap((row) => placed.fresh(row, said.has(row), isOwnNow).map((key) => [key, row.group] as const)),
-  ]);
-  return { sorted: laid, settled: (row) => changed.get(row), still, fresh };
+  const fresh = new Set([...laid.groups.flatMap(({ threads }) => placed.loose(threads)), ...laid.workstreams.flatMap((row) => placed.fresh(row, said.has(row), isOwnNow))]);
+  return { sorted: laid, still, fresh };
 }
