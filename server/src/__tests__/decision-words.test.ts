@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { putOffWords } from '@dusk/shared/decisions';
 import { classifyDefaultAction, evaluateT3ThreadAsks, isAuthFollowUp, isExplicitAuthCompletion, isGeneralFollowUp } from '../collectors/t3.js';
 import { personToday } from '../person-time.js';
-import { heldUntil, validateAndComposeDecisions, type DecisionSelectionInput } from '../services/decisions.js';
+import { heldUntil, validateAndComposeDecisions, wordsAskOnceMore, type DecisionSelectionInput } from '../services/decisions.js';
 import type { InboxCard, NeedsOperatorItem } from '../types.js';
 
 // A Dusk on another computer reads the same thread and has no record of what this one sent. There the words alone
@@ -29,6 +29,21 @@ it('takes the default of a question that the agent changed only with all that th
   for (const stale of [{}, { expectedContext: '' }]) {
     expect(answer(stale)).toEqual({ ok: false, status: 409, error: 'Question 1 changed meanwhile. Look at it again before you send.' });
   }
+});
+
+it.each([
+  ['Deploy it to production?', '', true],
+  ['Shall I merge it to production?', '', true],
+  ['Delete the old backups?', '', true],
+  ['Send Nora the invoice?', '', true],
+  ['Which texts?', 'I publish the first one', true],
+  // Another merge takes it back.
+  ['Shall I merge it?', '', false],
+  ['Shall I merge the pull request?', 'I merge it', false],
+  ['Rename the folder?', '', false],
+  ['Which plan?', 'I wait for you', false],
+])('knows by its words what no plan has read and cannot be taken back: %s %s', (ask, defaultAction, once) => {
+  expect(wordsAskOnceMore({ ask, context: null, defaultAction, hasDefault: defaultAction !== '' })).toBe(once);
 });
 
 describe('the words of an answer, read in the thread by another Dusk', () => {
