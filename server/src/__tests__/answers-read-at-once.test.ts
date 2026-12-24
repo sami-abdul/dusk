@@ -180,11 +180,11 @@ describe('Lines with the numbers of the items', () => {
   it('count together with the buttons for other items, and more than one for the same item', async () => {
     const { t3, reads, defersAndTypes, now, answered } = await laptop(ASKED);
     expect(await defersAndTypes('2. yes\n3. later')).toMatchObject({ status: 200, allResolved: false });
-    expect(t3.answers()).toEqual([expect.stringMatching(/\n1\. Defer for now\. Do not act on this yet\.\n\n2\. yes\n3\. later$/)]);
+    expect(t3.answers()).toEqual([expect.stringMatching(/\n1\. Not now\. Do not act on this yet\.\n\n2\. yes\n3\. later$/)]);
     expect(answered()).toEqual([[2, 'override', 'yes']]);
     expect(await defersAndTypes('1. blue\n3. Tuesday\n4. no\n5. 12')).toMatchObject({ status: 200, allResolved: true });
     expect(t3.answers()[1]).toMatch(/\n\n1\. blue\n3\. Tuesday\n4\. no\n5\. 12$/);
-    expect(t3.answers()[1]).not.toContain('Defer');
+    expect(t3.answers()[1]).not.toContain('Not now');
     expect(now().status).toBe('done');
     // Only a plan can say what "later" is. Nobody has to read anything for the first item, which the button puts off.
     expect(reads.asked.map(({ question }) => question.items.map(({ number }) => number))).toEqual([[3, 4, 5]]);
@@ -202,7 +202,7 @@ describe('Lines with the numbers of the items', () => {
     expect([now().status, answered()]).toEqual(['open', []]);
     // Any other text says nothing against the button.
     expect(await approves('Take your time.\n1. blue')).toMatchObject({ status: 200, allResolved: false });
-    expect(t3.answers()[2]).toMatch(/\n1\. Override: red\n\nTake your time\.\n1\. blue$/);
+    expect(t3.answers()[2]).toMatch(/\n1\. Answer: red\n\nTake your time\.\n1\. blue$/);
     expect(answered()).toEqual([[1, 'override', 'red']]);
   });
 });
@@ -319,7 +319,7 @@ describe('The person goes on while their words are read, or after they closed th
     await reply('all of it, I am signed in too', { markDone: false });
     reads.says({ 1: 'all of it', 2: 'all of it', 3: 'I am signed in too' });
     await soon(() => expect(now().status).toBe('done'));
-    const refused = { status: 409, error: expect.stringContaining('You wrote “all of it” about item 2') };
+    const refused = { status: 409, error: expect.stringContaining('You wrote “all of it” about question 2') };
     // It waited on a phone since before they wrote, or nobody knows since when.
     expect(await press(1, 'override', 30_000)).toMatchObject(refused);
     expect(await press(1, 'override')).toMatchObject(refused);

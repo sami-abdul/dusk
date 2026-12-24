@@ -715,14 +715,14 @@ describe('An ask that the person moves to another day', () => {
 
   it('keeps what a message moves, puts off or does not name, and Hold takes back an answer from before', async () => {
     const { t3, d } = waiting(ASKS(...FIVE), { withPlan: false });
-    t3.queues('words-1', `4. blue\n5. Move to ${inWords(day(9))}.\n1. Defer for now. Do not act on this yet.`, 5, 'run-3');
+    t3.queues('words-1', `4. blue\n5. Move to ${inWords(day(9))}.\n1. Not now. Do not act on this yet.`, 5, 'run-3');
     await settled();
     expect([d.list(), days(d)]).toEqual([[['ask-1', [1, 2, 3, 5]]], [[5, day(9)]]]);
     t3.ends('done', DONE, 8, 'run-2');
     t3.begins('run-3', 9);
     await settled();
     expect([d.list(), days(d)]).toEqual([[['ask-1', [1, 2, 3, 5]]], [[5, day(9)]]]);
-    t3.queues('words-2', '4. Defer for now. Do not act on this yet.', 12, 'run-4');
+    t3.queues('words-2', '4. Not now. Do not act on this yet.', 12, 'run-4');
     await soon(() => expect([d.list(), days(d)]).toEqual([[['ask-1', [1, 2, 3, 4, 5]]], [[5, day(9)]]]));
     t3.shows();
     await settled();

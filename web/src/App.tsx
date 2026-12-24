@@ -1524,7 +1524,6 @@ export function App() {
                   <ShortcutsModal
                     open={shortcutsOpen}
                     card={view === 'inbox' ? snapshot.cards.find(({ id }) => id === selectedCardId) : null}
-                    trackers={snapshot.trackers}
                     onClose={() => setShortcutsOpen(false)}
                   />
                 </Suspense>

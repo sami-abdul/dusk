@@ -81,6 +81,8 @@ export interface StoredAnsweredDecisionsState {
   askMessageId: string | null;
   items: Record<string, StoredAnsweredDecision>;
   revisions?: Record<string, string>;
+  /** By index, the revision with which the person put an item off by "Not now", or let the agent wait for their step. It counts while that is the newest. */
+  held?: Record<string, string>;
   /** By index, like `items`. An item stands in one of the two at most. */
   moved?: Record<string, MovedDecision>;
   /** Older clients could defer an untouched item without sending any version fields. */

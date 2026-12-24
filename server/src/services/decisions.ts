@@ -14,7 +14,9 @@ import { dueItems, isPutOff } from '@dusk/shared/sorting';
 import { classifyDefaultAction, inferCardKindAndPriority } from '../collectors/t3.js';
 import { endOfPersonDay, personClock } from '../person-time.js';
 import type { InboxCard, NeedsOperatorItem, Priority } from '../types.js';
-import { agreesToWait, isImplicitReferenceApproval, ownDefault, proposedDefaultAction, requiresExplicitAnswer } from './decision-policy.js';
+import {
+  agreesToWait, doneAnswerText, isImplicitReferenceApproval, ownDefault, proposedDefaultAction, requiresExplicitAnswer,
+} from './decision-policy.js';
 import { resolveUploadedAttachmentPath } from './media.js';
 
 export { hashDecisionItem, legacyHashDecisionItem };
@@ -58,8 +60,8 @@ export function staleDecisionError(itemNumber: number, answer?: StoredAnsweredDe
     ok: false,
     status: 409,
     error: answer?.by === 'words'
-      ? `You wrote “${answer.text.slice(0, 80)}” about item ${itemNumber} meanwhile. Look at it again before you send this.`
-      : `Item ${itemNumber} was already answered or updated. Refresh to review the latest decision before sending.`,
+      ? `You wrote “${answer.text.slice(0, 80)}” about question ${itemNumber} meanwhile. Look at it again before you send this.`
+      : `Question ${itemNumber} was answered or changed meanwhile. Look at it again before you send.`,
   };
 }
 
@@ -118,6 +120,7 @@ export function extractDecisionProgress(
     const step = card.items[i].hasDefault && proposedDefaultAction(card.items[i].defaultAction);
     if (stored?.choice === 'default' && !step && stored.text !== (ownDefault(card.items[i])?.text ?? '')) continue;
     if (typeof revision === 'string' && revision) progress.revisions[i] = revision;
+    if (!stored && state?.held?.[srcIdx] === revision) (progress.held ??= {})[i] = revision!;
     if (!stored || typeof stored !== 'object') {
       if (Array.isArray(state?.legacyPending) && state.legacyPending.includes(srcIdx)) {
         (progress.legacyPending ??= []).push(i);
@@ -248,10 +251,13 @@ export function mergeDecisionProgress(
   const items = { ...current.items };
   const revisions = { ...current.revisions };
   const moved = { ...current.moved };
+  const held = { ...current.held };
   const legacyPending = new Set(current.legacyPending);
   for (const selection of payload.decisions ?? []) {
     const { index } = selection;
     revisions[index] = selected.revisions[index];
+    if (selection.choice === 'hold' || selection.awaitOperator) held[index] = revisions[index];
+    else delete held[index];
     if (selected.items[index]) {
       items[index] = selected.items[index];
       delete moved[index];
@@ -267,6 +273,7 @@ export function mergeDecisionProgress(
     allResolved: payload.markDone !== false && card.items.every((_, index) => Boolean(items[index])),
     nextAnsweredDecisions: {
       askMessageId: card.askMessageId ?? null, items, revisions,
+      ...(Object.keys(held).length ? { held } : {}),
       ...(Object.keys(moved).length ? { moved } : {}),
       ...(legacyPending.size ? { legacyPending: [...legacyPending].sort((a, b) => a - b) } : {}),
     },
@@ -274,7 +281,9 @@ export function mergeDecisionProgress(
 }
 
 /** What the agent gets for an item on Hold. */
-export const DEFERS = 'Defer for now. Do not act on this yet.';
+export const DEFERS = 'Not now. Do not act on this yet.';
+/** Whether a line says no more than that, also from a computer whose Dusk was not updated yet. */
+export const isHold = (words: string): boolean => words === DEFERS || words === 'Defer for now. Do not act on this yet.';
 
 /** `pressedAt`: when the person pressed, or null when nobody knows. */
 export function validateAndComposeDecisions(
@@ -295,7 +304,7 @@ export function validateAndComposeDecisions(
     return {
       ok: false,
       status: 409,
-      error: 'This card updated with a newer ask; refresh and review before confirming.',
+      error: 'The agent asks something new on this card. Look at it before you send.',
     };
   }
 
@@ -322,20 +331,20 @@ export function validateAndComposeDecisions(
       return {
         ok: false,
         status: 400,
-        error: `Decision index ${d.index} is out of range`,
+        error: `This card has no question ${d.index + 1}.`,
       };
     }
+    const item = card.items[d.index];
+    const itemNum = item.itemNumber ?? d.index + 1;
     if (seenIndices.has(d.index)) {
       return {
         ok: false,
         status: 400,
-        error: `Duplicate decision for item ${d.index + 1}`,
+        error: `Question ${itemNum} can have only one answer in a message.`,
       };
     }
     seenIndices.add(d.index);
 
-    const item = card.items[d.index];
-    const itemNum = item.itemNumber ?? d.index + 1;
     const revision = previous.revisions[d.index] ?? null;
     if (revision !== (d.expectedPriorAnsweredAt ?? null) && !isPressedAfter(previous.items[d.index], pressedAt) &&
         !(previous.legacyPending?.includes(d.index) && unversionedSelection(payload, d))) {
@@ -350,7 +359,7 @@ export function validateAndComposeDecisions(
     // A page that knows nothing of readings would take a default without the extra press that this one may ask for.
     const olderPage = item.reading && !d.awaitOperator && (d.choice === 'default' || d.choice === 'approve');
     if (olderPage || (d.choice === 'offered' && (!press || !card.askReading || d.reading !== card.askReading.id))) {
-      return { ok: false, status: 409, error: `Item ${itemNum} offers other answers by now. Refresh and pick one again.` };
+      return { ok: false, status: 409, error: `Question ${itemNum} offers other answers by now. Pick one again.` };
     }
     const defaultInfo = classifyDefaultAction(item.defaultAction, item.ask + ' ' + (item.context ?? ''));
     const hasRealDefault = Boolean(item.hasDefault && defaultInfo.hasDefault);
@@ -365,7 +374,7 @@ export function validateAndComposeDecisions(
       return {
         ok: false,
         status: 400,
-        error: `Item ${itemNum} needs an explicit answer. Use Override to provide one or Defer to leave it open.`,
+        error: `Question ${itemNum} needs an answer in words. Write one, or say Not now to leave it open.`,
       };
     }
     const sensitiveItem = isDecisionItemSensitive(item);
@@ -374,7 +383,7 @@ export function validateAndComposeDecisions(
     const sensitiveCard = card.kind === 'outbound_draft' || card.kind === 'auth_grant';
     const requiresOperator = sensitiveItem || (sensitiveCard && !card.items.some(isDecisionItemSensitive));
     if (press && !d.confirmed && asksOnceMore(item, d.offered, requiresOperator)) {
-      return { ok: false, status: 400, error: `Item ${itemNum} reaches somebody else or cannot be taken back, so confirm it once more.` };
+      return { ok: false, status: 400, error: `The answer to question ${itemNum} reaches somebody else or cannot be taken back, so it needs a second press.` };
     }
     if (d.awaitOperator) {
       // This sends a fixed wait instruction, never a grant or an outbound default. A page that shows the agent's own
@@ -382,35 +391,35 @@ export function validateAndComposeDecisions(
       const shown = d.expectedDefaultAction?.trim();
       if (!requiresOperator || d.choice !== 'approve' || (shown !== '' && (!own || shown !== own.text)) ||
           payload.expectedAskMessageId === undefined) {
-        return { ok: false, status: 409, error: `Review the operator action for item ${itemNum}.` };
+        return { ok: false, status: 409, error: `Question ${itemNum} is about a step of your own. Look at it again before you send.` };
       }
     } else if (agrees && (own.rests || !requiresOperator)) {
       if (d.expectedDefaultAction?.trim() !== own.text) {
-        return { ok: false, status: 409, error: `Item ${itemNum} proposed default changed since you viewed it.` };
+        return { ok: false, status: 409, error: `The default of question ${itemNum} changed meanwhile. Look at it again before you send.` };
       }
     } else if (d.choice === 'default' || d.choice === 'approve') {
       if (requiresOperator) {
         return {
           ok: false,
           status: 400,
-          error: `Item ${itemNum} requires explicit operator action (outbound message or auth grant).`,
+          error: `Question ${itemNum} is about a step of your own. Say when you did it, or write an answer.`,
         };
       }
       if (!hasRealDefault && d.choice === 'default') {
-        return { ok: false, status: 400, error: `Item ${itemNum} has no proposed default.` };
+        return { ok: false, status: 400, error: `Question ${itemNum} has no default to approve.` };
       }
       if (d.choice === 'default' && !effectiveReversible) {
         return {
           ok: false,
           status: 400,
-          error: `Item ${itemNum} is irreversible and requires explicit approval or override.`,
+          error: `The default of question ${itemNum} cannot be undone. Approve it, or write an answer.`,
         };
       }
       if (d.choice === 'approve' && !hasRealDefault) {
         // An explicit empty proposal distinguishes a staged approval of the ask
         // from accepting a concrete default that disappeared before Send.
         if (d.expectedDefaultAction !== '' || payload.expectedAskMessageId === undefined) {
-          return { ok: false, status: 409, error: `Review item ${itemNum} before approving this ask.` };
+          return { ok: false, status: 409, error: `Look at question ${itemNum} again before you approve it.` };
         }
       } else if (d.choice === 'approve') {
         const expectedDef = (d.expectedDefaultAction ?? '').trim();
@@ -418,14 +427,14 @@ export function validateAndComposeDecisions(
           return {
             ok: false,
             status: 400,
-            error: `Item ${itemNum} approval must confirm the exact proposed default action.`,
+            error: `The approval of question ${itemNum} has to name the default it approves.`,
           };
         }
         if (expectedDef !== item.defaultAction.trim()) {
           return {
             ok: false,
             status: 409,
-            error: `Item ${itemNum} proposed default changed since you viewed it; review before approving.`,
+            error: `The default of question ${itemNum} changed meanwhile. Look at it again before you send.`,
           };
         }
       } else if (
@@ -435,7 +444,7 @@ export function validateAndComposeDecisions(
         return {
           ok: false,
           status: 409,
-          error: `Item ${itemNum} proposed default changed since you viewed it.`,
+          error: `The default of question ${itemNum} changed meanwhile. Look at it again before you send.`,
         };
       }
     }
@@ -445,7 +454,7 @@ export function validateAndComposeDecisions(
         return {
           ok: false,
           status: 409,
-          error: `Item ${itemNum} changed since you viewed it; refresh before dispatching.`,
+          error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
         };
       }
     }
@@ -454,7 +463,7 @@ export function validateAndComposeDecisions(
         return {
           ok: false,
           status: 409,
-          error: `Item ${itemNum} context changed since you viewed it; refresh before dispatching.`,
+          error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
         };
       }
     }
@@ -469,7 +478,7 @@ export function validateAndComposeDecisions(
       return {
         ok: false,
         status: 409,
-        error: `Item ${itemNum} changed since you loaded it; refresh before dispatching.`,
+        error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
       };
     }
 
@@ -477,7 +486,7 @@ export function validateAndComposeDecisions(
       return {
         ok: false,
         status: 409,
-        error: `Item ${itemNum} changed since you viewed it; refresh before dispatching.`,
+        error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
       };
     }
 
@@ -485,7 +494,7 @@ export function validateAndComposeDecisions(
       return {
         ok: false,
         status: 400,
-        error: `Item ${itemNum} override requires a non-empty response.`,
+        error: `Question ${itemNum} needs the words of your answer.`,
       };
     }
   }
@@ -526,10 +535,12 @@ export function validateAndComposeDecisions(
       line = d.expectedDefaultAction ? `${numPrefix}Approved: ${storedText}` : `${numPrefix}${storedText}`;
     } else if (d.choice === 'override') {
       storedText = (d.overrideText ?? '').trim();
-      line = payload.typed?.includes(d.index) ? '' : numPrefix ? `${numPrefix}Override: ${storedText}` : storedText;
+      line = payload.typed?.includes(d.index) ? '' : numPrefix ? `${numPrefix}Answer: ${storedText}` : storedText;
     } else if (d.choice === 'done') {
-      storedText = 'Completed.';
-      line = `${numPrefix}${storedText}`;
+      // With the word that the agent asked for. One of several steps never goes out as "I did it", which another server
+      // that reads the thread takes for all of them.
+      storedText = doneAnswerText(item.ask, '');
+      line = doneAnswerText(item.ask, numPrefix);
     } else if (d.choice === 'hold') {
       storedText = DEFERS;
       line = `${numPrefix}${storedText}`;
