@@ -22,10 +22,11 @@ import {
   describeWork, dismissWork, hideGroup, mergeWork, movePlaceInto, moveWork, moveWorkToNewGroup, pinWork, placeAlone, renameWork, restoreWork, type WorkChange,
 } from '@/lib/workstreams-changes';
 import {
-  WORK_TABS, contentsOf, countWork, firstToShow, listWork, partShown, partsOf, rowsInOrder, shownWork, type PanelPart, type WorkTab,
+  WORK_TABS, contentsOf, countWork, firstToShow, listWork, partShown, partsOf, pieceKey, rowsInOrder, shownWork, type PanelPart, type WorkTab,
 } from '@/lib/workstreams-list';
 import { counted, lookingWords, todayKey } from '@/lib/workstreams-words';
 import { DismissedList, HiddenGroups } from './AwayList';
+import { ChangeField } from './ChangeField';
 import { ContextField } from './ContextField';
 import { GroupPanel } from './GroupPanel';
 import { PanelEdge, usePanelWidth } from './PanelEdge';
@@ -705,6 +706,8 @@ export function WorkstreamsPage({
       part={part}
       onPart={(next) => setAsked({ of: panelRow.id, part: next })}
       onOpenCard={onOpenCard}
+      onGood={() => {}}
+      changeField={(piece) => <ChangeField key={pieceKey(piece)} onSend={() => {}} />}
       onPlaceMenu={(button, place) => openMenu({ kind: 'work', id: panelRow.id }, button, { from: 'panel', place, page: place ? 'place' : 'add', end: place !== undefined })}
       heldPlace={menu?.from === 'panel' ? menu.place : null}
       drags={drags}
@@ -740,6 +743,7 @@ export function WorkstreamsPage({
     // The tabs leave out what belongs to no workstream, and that is no work that is hidden
     if (tab !== 'all' && !allAway) {
       const [title, line] = tab === 'needs_you' ? ['Nothing needs you', 'Work that needs you comes up here on its own.']
+        : tab === 'done' ? ['Nothing to look at', 'What an agent has finished comes up here until you have looked at it.']
         : tab === 'waiting' ? ['Nothing stands still', 'Work that cannot go on without somebody else comes up here.'] : ['Nothing moves right now', 'Work that goes on without you comes up here.'];
       return (
         <CenterState data-work-empty={tab} icon={ListChecks} tone={tab === 'needs_you' ? 'ok' : 'quiet'} title={title} line={line}>

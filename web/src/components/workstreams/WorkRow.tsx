@@ -6,7 +6,7 @@ import { useHold, type Point } from '@/hooks/useHold';
 import { fullMoment, shortAge } from '@/lib/comms-words';
 import { whenCut } from '@/lib/cut-text';
 import type { WorkHit } from '@/lib/workstreams-list';
-import { STANDING_WORDS, counted, namesInShort, statusLine } from '@/lib/workstreams-words';
+import { STANDING_WORDS, counted, doneIn, namesInShort, statusLine } from '@/lib/workstreams-words';
 import { Fold } from './Fold';
 import { NameField } from './NameField';
 import { StandingMark, WorkFace } from './WorkMarks';
@@ -86,6 +86,10 @@ export const WorkRow = memo(function WorkRow({
   useRegisterFluidHoverItem(registerItem, index, ref);
 
   const status = statusLine(row, nowMs);
+  const done = doneIn(row);
+  /** What comes next where something is done: the person looks at it. */
+  const next = done?.look ?? row.next?.text;
+  const [moved, movedWord] = done ? [done.at, 'Done'] : [row.movedAt, 'Last moved'];
   const { waitsOn } = row;
   const pullCount = row.counts.pullRequests;
   /** A press beside the name puts the focus on it too, so that the next key means this row. */
@@ -140,8 +144,8 @@ export const WorkRow = memo(function WorkRow({
             <p className="work-status" {...whenCut(status)}>{status}</p>
             {found ? (
               <p className="work-next" data-work-found={found.kind} {...whenCut(found.text)}><span>{found.kind === 'context' ? 'Context' : found.ref ?? 'In'}</span>{found.text}</p>
-            ) : row.next && (
-              <p className="work-next" {...whenCut(row.next.text)}><span>Next</span>{row.next.text}</p>
+            ) : next && (
+              <p className="work-next" {...whenCut(next)}><span>Next</span>{next}</p>
             )}
           </div>
           {waitsOn.length > 0 && (
@@ -170,7 +174,7 @@ export const WorkRow = memo(function WorkRow({
           )}
         </span>
         <div className="work-end">
-          <time className="work-when" dateTime={row.movedAt ?? undefined} title={row.movedAt ? `Last moved ${fullMoment(row.movedAt)}` : undefined}>{shortAge(row.movedAt, nowMs)}</time>
+          <time className="work-when" dateTime={moved ?? undefined} title={moved ? `${movedWord} ${fullMoment(moved)}` : undefined}>{shortAge(moved, nowMs)}</time>
           <DotsButton name={row.name} held={held} onPress={(button) => onMenu(one, button)} />
         </div>
       </div>

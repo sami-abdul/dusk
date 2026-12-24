@@ -1,12 +1,12 @@
 import { WORKSTREAM_STANDINGS } from '@dusk/shared';
 import type {
-  FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace,
+  FinishedWork, FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace,
   WorkstreamsAnswer, WorkstreamStanding, WorkstreamWait,
 } from './types';
 
 /** Which workstreams the page shows, and in which order. No screen, no words. */
 
-export const WORK_TABS = ['all', 'needs_you', 'moving', 'waiting'] as const;
+export const WORK_TABS = ['all', 'needs_you', 'done', 'moving', 'waiting'] as const;
 export type WorkTab = (typeof WORK_TABS)[number];
 
 /** What a search found inside a workstream, when what the row shows does not hold the words. */
@@ -315,8 +315,11 @@ export function contentsOf({ tasks, pullRequests }: WorkInside, today: string, o
   };
 }
 
+/** A newer piece of the same conversation is another one. */
+export const pieceKey = ({ threadId, at }: Pick<FinishedWork, 'threadId' | 'at'>) => `${threadId} ${at}`;
+
 /** What the panel shows of a workstream, in the order of its switch. */
-export const PANEL_PARTS = ['needs', 'pulls', 'about'] as const;
+export const PANEL_PARTS = ['needs', 'done', 'pulls', 'about'] as const;
 export type PanelPart = (typeof PANEL_PARTS)[number];
 
 /** How many things there need the person: questions, reviews, and late or due tasks. */
@@ -324,9 +327,11 @@ export const needsIn = ({ asks }: Pick<FoundWorkstream, 'asks'>, detail: Pick<Fo
   asks + (detail?.waits ?? []).filter(({ on }) => on === 'you').length;
 
 /** The parts that have something in them. Until it is read, the row knows whether something needs the person. */
-export function partsOf(row: Pick<FoundWorkstream, 'asks' | 'standing' | 'counts'>, detail: Pick<FoundWorkstreamDetail, 'waits'> | undefined): PanelPart[] {
-  const needs = needsIn(row, detail) > 0 || (!detail && row.standing === 'needs_you');
-  return PANEL_PARTS.filter((part) => (part === 'needs' ? needs : part === 'pulls' ? row.counts.pullRequests > 0 : true));
+export function partsOf(row: Pick<FoundWorkstream, 'asks' | 'standing' | 'counts' | 'finished'>, detail: Pick<FoundWorkstreamDetail, 'waits'> | undefined): PanelPart[] {
+  const has: Record<PanelPart, boolean> = {
+    needs: needsIn(row, detail) > 0 || (!detail && row.standing === 'needs_you'), done: row.finished.length > 0, pulls: row.counts.pullRequests > 0, about: true,
+  };
+  return PANEL_PARTS.filter((part) => has[part]);
 }
 
 /** The part that shows: the one that was asked for, or else the first that has something in it. */

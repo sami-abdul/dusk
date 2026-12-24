@@ -2,7 +2,7 @@ import { BRAND } from '@dusk/shared/brand';
 import { localDayKey } from '@/components/chat/grouping';
 import { capital, sinceWords, whenWords } from './comms-words';
 import type {
-  DismissedWorkstream, FoundPullRequest, FoundTask, FoundWorkstream, ReviewPill, WorkGroup, WorkPlace, WorkstreamsFinding, WorkstreamSource, WorkstreamStanding,
+  DismissedWorkstream, FinishedWork, FoundPullRequest, FoundTask, FoundWorkstream, ReviewPill, WorkGroup, WorkPlace, WorkstreamsFinding, WorkstreamSource, WorkstreamStanding,
   WorkstreamWait,
 } from './types';
 import { isLate, pillsInOrder, reviewersOf } from './workstreams-list';
@@ -10,7 +10,7 @@ import { isLate, pillsInOrder, reviewersOf } from './workstreams-list';
 /** The sentences of the Workstreams page. One place, so the row, the panel and the phone agree. */
 
 export const STANDING_WORDS: Record<WorkstreamStanding, string> = {
-  needs_you: 'Needs you', moving: 'Moving', waiting: 'Waiting', quiet: 'Quiet',
+  needs_you: 'Needs you', done: 'Done', moving: 'Moving', waiting: 'Waiting', quiet: 'Quiet',
 };
 export const TOOL_NAMES: Record<WorkstreamSource, string> = { github: 'GitHub', linear: 'Linear', plane: 'Plane' };
 export const PLACE_TOOLS: Record<WorkPlace['kind'], string> = { repository: 'GitHub', linear: 'Linear', plane: 'Plane', t3_project: 'T3' };
@@ -42,8 +42,14 @@ export const namesInShort = (names: readonly string[]) =>
 
 export const todayKey = (nowMs: number) => localDayKey(new Date(nowMs).toISOString()) ?? '';
 
-/** Where it stands. The server's words, or else what is open in it. */
-export function statusLine({ status, counts, places, movedAt }: FoundWorkstream, nowMs: number): string {
+/** What an agent finished there, once that is what the workstream stands for. */
+export const doneIn = ({ standing, finished }: Pick<FoundWorkstream, 'standing' | 'finished'>): FinishedWork | null => (standing === 'done' ? finished[0] ?? null : null);
+
+/** Where it stands: what is finished, or the server's words, or else what is open in it. */
+export function statusLine(row: FoundWorkstream, nowMs: number): string {
+  const { status, counts, places, movedAt } = row;
+  const done = doneIn(row);
+  if (done) return done.what;
   if (status) return status;
   const open = [counts.tasks && spelled(counts.tasks, 'task'), counts.pullRequests && spelled(counts.pullRequests, 'pull request')].filter(Boolean);
   if (open.length > 0) return `${capital(open.join(' and '))} ${counts.tasks + counts.pullRequests === 1 ? 'is' : 'are'} open.`;
@@ -128,6 +134,13 @@ export function lookingWords({ state, plan }: Pick<WorkstreamsFinding, 'state' |
   if (state === 'reading') return { short: 'Looking again', long: 'Looking through your threads, repositories and projects.' };
   if (state === 'asking') return { short: 'Sorting', long: `${plan ?? 'Your plan'} is sorting your work. Go on, the list changes when it is done.` };
   return null;
+}
+
+/** The way to what is finished: "Open pull request #209", or "Open shop.example.com". */
+export function lookWords(url: string): string {
+  const { hostname, pathname } = new URL(url);
+  const pull = /\/(?:pull|merge_requests)\/(\d+)/.exec(pathname)?.[1];
+  return pull ? `Open pull request #${pull}` : `Open ${hostname.replace(/^www\./, '')}`;
 }
 
 /** "Last moved 12 minutes ago", under where a workstream stands. */

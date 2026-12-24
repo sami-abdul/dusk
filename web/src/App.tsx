@@ -50,6 +50,7 @@ import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hove
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useChosenInSight } from '@/hooks/useChosenInSight';
 import { useElementHeight } from '@/hooks/useElementHeight';
+import { useWorkDone } from '@/hooks/useWorkDone';
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useFinger } from '@/hooks/useMediaQuery';
@@ -173,6 +174,7 @@ function NavItem({
   shortLabel,
   badge,
   tone,
+  dot,
   stale,
   icon: Icon,
   registerItem,
@@ -186,6 +188,8 @@ function NavItem({
   shortLabel: string;
   badge: number;
   tone: BadgeTone;
+  /** What a green dot stands for there. Left out while there is none. */
+  dot?: string;
   stale: boolean;
   icon: typeof Inbox;
   registerItem: (index: number, el: HTMLElement | null) => void;
@@ -212,6 +216,19 @@ function NavItem({
         >
           <GlassCounter value={badge} follow />
         </motion.span>
+      )}
+      {dot && (
+        <motion.span
+          key="dot"
+          initial={{ opacity: 0, scale: 0.4 }}
+          animate={{ opacity: stale ? 0.5 : 1, scale: 1 }}
+          exit={{ opacity: 0, scale: 0.4 }}
+          transition={spring.fast}
+          role="img"
+          aria-label={dot}
+          data-nav-dot
+          className={`z-10 size-2 shrink-0 rounded-full bg-[var(--done)] ${row ? 'relative mr-[5px]' : 'absolute top-1.5 left-1/2 ml-2'}`}
+        />
       )}
     </AnimatePresence>
   );
@@ -925,6 +942,7 @@ export function App() {
   const noticesAtOnce = phone ? 3 : Math.min(3, Math.max(1, noticesThatFit));
   useEffect(() => noticesWithRoom(noticesAtOnce), [noticesAtOnce]);
   const touch = useFinger();
+  const workDone = useWorkDone(!authRequired);
   const NAV_ITEMS: {
     id: ViewId;
     label: string;
@@ -950,6 +968,7 @@ export function App() {
         shortLabel={item.shortLabel}
         badge={item.badge ? railBadges[item.badge].count : 0}
         tone={item.badge ? railBadges[item.badge].tone : 'cobalt'}
+        dot={item.id === 'workstreams' && workDone ? 'Something is done' : undefined}
         stale={badgesStale}
         icon={item.icon}
         registerItem={navHover.registerItem}

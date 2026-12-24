@@ -21,16 +21,25 @@ function Ring({ color, dashed = false, children }: { color: string; dashed?: boo
   );
 }
 
+/** Something is finished and waits to be looked at. The one sign that is filled, and the one that is green, so that it is seen in a long list. */
+export const DoneMark = ({ size = 17 }: { size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" className="block shrink-0">
+    <circle cx="8" cy="8" r="7.6" fill="var(--done)" />
+    <path d="m4.8 8.3 2.2 2.2 4.3-4.8" stroke="var(--on-done)" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
 /** How a workstream stands. The shape differs too, not the colour alone. */
 export function StandingMark({ standing }: { standing: WorkstreamStanding }) {
+  if (standing === 'done') return <DoneMark />;
   if (standing === 'needs_you') return <Ring color="var(--brand)"><circle cx="8" cy="8" r="3.1" fill="var(--brand)" stroke="none" /></Ring>;
-  if (standing === 'moving') return <Ring color="var(--ok)"><path d={HALF} fill="var(--ok)" stroke="none" /></Ring>;
+  if (standing === 'moving') return <Ring color="var(--ink-secondary)"><path d={HALF} fill="var(--ink-secondary)" stroke="none" /></Ring>;
   if (standing === 'waiting') return <Ring color="var(--ink-muted)"><path d="M8 4.8V8l2.1 1.4" strokeLinecap="round" strokeLinejoin="round" /></Ring>;
   return <Ring color="var(--hairline-strong)" />;
 }
 
 const STATE_COLOR: Record<FoundTask['stateGroup'], string> = {
-  backlog: 'var(--ink-muted)', unstarted: 'var(--ink-muted)', started: 'var(--u-high)', completed: 'var(--ok)', cancelled: 'var(--ink-muted)',
+  backlog: 'var(--ink-muted)', unstarted: 'var(--ink-muted)', started: 'var(--u-high)', completed: 'var(--ink-muted)', cancelled: 'var(--ink-muted)',
 };
 
 export function TaskMark({ stateGroup, stateColor }: Pick<FoundTask, 'stateGroup' | 'stateColor'>) {
@@ -80,7 +89,7 @@ export function PullMark({ turn, name, beside }: { turn: PullTurn; name?: string
   if (turn === 'you') return <OwnFace className="size-[18px]" />;
   if (turn === 'others' && name) return <WorkFace name={name} beside={beside} small />;
   if (turn === 'stuck') return <Ring color="var(--u-urgent-strong)"><path d="M5.2 8h5.6" strokeLinecap="round" /></Ring>;
-  if (turn === 'ready') return <GitMerge className="size-[15px] text-[var(--ok)]" strokeWidth={2} aria-hidden />;
+  if (turn === 'ready') return <GitMerge className="size-[15px] text-[var(--ink-secondary)]" strokeWidth={2} aria-hidden />;
   if (turn === 'idle') return <Ring color="var(--ink-muted)" dashed />;
   return <GitPullRequest className="size-[15px] text-[var(--ink-tertiary)]" strokeWidth={1.9} aria-hidden />;
 }

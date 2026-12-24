@@ -7,14 +7,15 @@ import { SideLine, SideSection, type RegisterLine } from '@/components/side-pane
 import { useFluidHover } from '@/hooks/use-fluid-hover';
 import { safeHttpUrl } from '@/lib/api';
 import { fullMoment } from '@/lib/comms-words';
-import type { FoundWorkstream, FoundWorkstreamDetail, WorkstreamWait } from '@/lib/types';
+import type { FinishedWork, FoundWorkstream, FoundWorkstreamDetail, WorkstreamWait } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { placeName } from '@/lib/workstreams-changes';
-import { needsIn, partShown, partsOf, placesInOrder, type PanelPart } from '@/lib/workstreams-list';
+import { needsIn, partShown, partsOf, pieceKey, placesInOrder, type PanelPart } from '@/lib/workstreams-list';
 import { PLACE_TOOLS, briefWaitWords, counted, movedWords, partWords, statusLine, waitLineWords } from '@/lib/workstreams-words';
 import { NameField, type NameFieldProps } from './NameField';
 import { MORE_IN_PANEL, PanelFailed } from './PanelFailed';
 import { PanelParts } from './PanelParts';
+import { WorkDone, WorkDoneFoot } from './WorkDone';
 import { WorkLine } from './WorkLine';
 import { WorkPulls } from './WorkPulls';
 import { FirstFew, WorkItems } from './WorkItems';
@@ -239,6 +240,10 @@ export interface WorkPanelProps {
   onPart: (part: PanelPart) => void;
   /** Opens a question of its threads in Needs you. */
   onOpenCard?: (cardId: string) => void;
+  /** What an agent finished looks good, so it leaves the list. */
+  onGood?: (piece: FinishedWork) => void;
+  /** The field that tells the agent what to change. */
+  changeField?: (piece: FinishedWork) => ReactNode;
   /** Opens the menu of one repository or project, or without one the list of those to add. Left out where nothing can be changed. */
   onPlaceMenu?: (button: HTMLElement, placeId?: string) => void;
   /** The repository or project whose menu is open. */
@@ -250,7 +255,7 @@ export interface WorkPanelProps {
 }
 
 /** Everything about one workstream: what needs the person, its pull requests, and what it is about. */
-export function WorkPanel({ title, part, onPart, onOpenCard, ...about }: WorkPanelProps) {
+export function WorkPanel({ title, part, onPart, onOpenCard, onGood, changeField, ...about }: WorkPanelProps) {
   const { row, detail, failed, onRetry, nowMs, page = false } = about;
   const needs = needsIn(row, detail);
   /** Something here needed the person, so the panel says when nothing is left. */
@@ -259,15 +264,19 @@ export function WorkPanel({ title, part, onPart, onOpenCard, ...about }: WorkPan
   const pulls = row.counts.pullRequests;
   const parts = partsOf(row, detail);
   const shown = partShown(parts, part);
+  /** The one of the finished pieces that was picked. The newest one is open until then. */
+  const [picked, setPicked] = useState<string | null>(null);
+  const piece = shown === 'done' ? row.finished.find((one) => pieceKey(one) === picked) ?? row.finished[0] : undefined;
   return (
-    <PanelParts of={row} title={title} parts={parts} counts={{ needs, pulls }} shown={shown} onPart={onPart}>
+    <PanelParts of={row} title={title} parts={parts} counts={{ needs, done: row.finished.length, pulls }} shown={shown} onPart={onPart} foot={piece && <WorkDoneFoot onGood={() => onGood?.(piece)}>{changeField?.(piece)}</WorkDoneFoot>}>
       {needed && !parts.includes('needs') && part !== 'pulls' && part !== 'about' && (
         <p role="status" data-work-none-left className="flex items-center gap-2 px-2 pt-3 pb-1 text-[13px] leading-[18px] text-[var(--ink-secondary)]">
-          <Check className="size-3.5 shrink-0 text-[var(--ok)]" strokeWidth={2.2} aria-hidden />
+          <Check className="size-3.5 shrink-0 text-[var(--ink-tertiary)]" strokeWidth={2.2} aria-hidden />
           Nothing waits on you here.
         </p>
       )}
       {shown === 'needs' && <NeedsPart row={row} detail={detail} failed={failed} onRetry={onRetry} nowMs={nowMs} onOpenCard={onOpenCard} />}
+      {piece && <WorkDone row={row} detail={detail} failed={failed} onRetry={onRetry} nowMs={nowMs} piece={piece} onPiece={(one) => setPicked(pieceKey(one))} />}
       {shown === 'pulls' && <WorkPulls detail={detail} count={pulls} failed={failed} onRetry={onRetry} nowMs={nowMs} beside={othersIn(detail)} />}
       {shown === 'about' && <AboutPart {...about} page={page} />}
     </PanelParts>
