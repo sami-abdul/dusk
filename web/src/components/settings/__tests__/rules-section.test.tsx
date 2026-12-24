@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { ToggleSwitch } from '@/components/settings/ToggleSwitch';
 import type { DashboardSnapshot, InboxCard, PreferenceRule } from '@/lib/types';
-import { byAttr, byType, call, click, findAll, json, mount, stubWindow, type, unmountAll } from '../../onboarding/__tests__/harness';
+import { byAttr, byType, call, click, findAll, hasAttr, json, mount, stubWindow, type, unmountAll } from '../../onboarding/__tests__/harness';
 import { RulesSection } from '../RulesSection';
 
 const rule = (id: string, change: Partial<PreferenceRule> = {}): PreferenceRule => ({
@@ -73,6 +73,18 @@ it('says what turning a rule off or deleting it did, and brings a deleted one ba
   await call((toast.toasts()[0].action as unknown as { onAction: () => Promise<unknown> }).onAction);
   expect(asked.at(-1)).toEqual({ method: 'POST', url: '/api/rules', body: off });
   expect(notice()).toContain('Rule brought back');
+});
+
+it('says which cards go to Closed again with a rule that is brought back', async () => {
+  let now = page([rule('a')], ...cards('hidden', 'hidden'));
+  const { view } = await mount(() => RulesSection({ snapshot: now, onSnapshot: (next) => { now = next; } }));
+  answer = () => json({ ok: true, snapshot: page([], ...cards('open', 'open')) });
+  await click(byAttr(view(), 'data-rule-delete', 'a'));
+  expect(notice()).toBe('Rule deleted | 2 cards are back in Open. | Undo');
+  await vi.waitFor(() => expect(hasAttr(view(), 'data-rule-delete')).toBe(false));
+  answer = () => json({ ok: true, snapshot: page([rule('a')], ...cards('hidden', 'hidden')) });
+  await call((toast.toasts()[0].action as unknown as { onAction: () => Promise<unknown> }).onAction);
+  expect(notice()).toBe('Rule brought back | 2 cards went to Closed.');
 });
 
 it('takes the words of a new rule, and keeps them when it was not saved', async () => {

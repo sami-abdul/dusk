@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useRef, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { ToggleSwitch } from '@/components/settings/ToggleSwitch';
@@ -18,12 +18,16 @@ export function RulesSection({ snapshot, onSnapshot }: {
   const { rules, cards } = snapshot;
   const [words, setWords] = useState('');
   const { isBusy, runAction } = useActionFeedback();
+  /** Undo stands in a notice, and is pressed when the cards are no longer as they were when it came. */
+  const latest = useRef(cards);
+  latest.current = cards;
 
   const change = (id: string, done: string, send: () => Promise<{ snapshot: DashboardSnapshot }>, undo?: () => unknown) =>
     runAction(id, done, async () => {
+      const before = latest.current;
       const after = (await send()).snapshot;
       onSnapshot(after);
-      toast(`Rule ${done}`, { description: movedByRules(cards, after.cards), action: undo && { label: 'Undo', onAction: undo } });
+      toast(`Rule ${done}`, { description: movedByRules(before, after.cards), action: undo && { label: 'Undo', onAction: undo } });
       return true;
     }, { onError: (err) => toast.error(`The rule was not ${done}`, { description: failureText(err) }) });
 

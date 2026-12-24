@@ -11,8 +11,8 @@ const page = (labels: string[], ...cards: Partial<InboxCard>[]) => ({
 }) as unknown as DashboardSnapshot;
 
 it('says what a rule does by the name of its thread, and never by an ID', () => {
-  const [named, nameless] = [rule({ matchName: 'Nightly digest' }), rule({ ruleType: 'boost', priorityOverride: 'high' })];
-  expect(ruleSentence(named, page(['Work']))).toBe('Cards from the thread “Nightly digest” are hidden.');
+  const [named, nameless] = [rule({ matchName: 'Nightly digest', workspace: 'work' }), rule({ ruleType: 'boost', priorityOverride: 'high' })];
+  expect(ruleSentence(named, page(['Work', 'Home']))).toBe('Cards from the thread “Nightly digest” are hidden.');
   // The thread was given another name in T3 since.
   expect(ruleSentence(named, page(['Work'], { threadId: 'e4d285a2-0000', threadTitle: 'Digest of the night' })))
     .toBe('Cards from the thread “Digest of the night” are hidden.');

@@ -576,7 +576,10 @@ export class Store {
         UPDATE preference_rules SET match_name = (
           SELECT thread_title FROM cards WHERE LOWER(thread_id) = LOWER(match_value) AND thread_title IS NOT NULL
           ORDER BY updated_at DESC LIMIT 1
-        ) WHERE match_field = 'thread_id'
+        ) WHERE match_field = 'thread_id';
+        UPDATE preference_rules SET workspace = (
+          SELECT cards.workspace FROM cards WHERE LOWER(thread_id) = LOWER(match_value) ORDER BY updated_at DESC LIMIT 1
+        ) WHERE match_field = 'thread_id' AND workspace IS NULL;
       `);
     }
     if (!commsCols.some((c) => c.name === 'messages_json')) {
@@ -4105,9 +4108,10 @@ export class Store {
 
   // ---- Preference rules ----
 
-  addRule(input: Omit<PreferenceRule, 'id' | 'createdAt'>): PreferenceRule {
+  /** A rule that comes back brings the time it was made: of two rules for one card, the later one wins. */
+  addRule(input: Omit<PreferenceRule, 'id' | 'createdAt'> & { createdAt?: string }): PreferenceRule {
     const id = `rule_${crypto.randomUUID().slice(0, 10)}`;
-    const now = new Date().toISOString();
+    const createdAt = input.createdAt ?? new Date().toISOString();
     this.db
       .prepare(
         `INSERT INTO preference_rules (id, rule_type, match_field, match_value, priority_override, reason, active, created_at, workspace, match_name)
@@ -4121,11 +4125,11 @@ export class Store {
         input.priorityOverride,
         input.reason,
         input.active ? 1 : 0,
-        now,
+        createdAt,
         input.workspace ?? null,
         input.matchName ?? null
       );
-    return { ...input, id, createdAt: now };
+    return { ...input, id, createdAt };
   }
 
   listRules(): PreferenceRule[] {

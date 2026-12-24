@@ -3,7 +3,7 @@ import { api, ApiError, type CardStateSnapshot, failureText } from './api';
 import { cardToastRef, type ToastOffer } from './cardToast';
 import { capital, plannedWords } from './comms-words';
 import { fromWhom, hideTarget, ruleThatHides, type HideTarget } from './rules';
-import type { CardStatus, DashboardSnapshot, InboxCard, Priority } from './types';
+import type { CardStatus, DashboardSnapshot, InboxCard, PreferenceRule, Priority } from './types';
 
 /**
  * What a person does with cards apart from answering them: Done, Snooze, Hide, Reopen and Priority, for one
@@ -37,6 +37,8 @@ interface Step {
   /** What a person asked a rule for, to hide later ones too, and the rule itself. */
   target?: HideTarget;
   ruleId?: string;
+  /** The rules there were before it. The server turns one of these on again rather than make the same twice. */
+  rulesBefore?: PreferenceRule[];
   show: Show;
   /** Settles once the move itself is through, or has failed, and the rule after it. */
   sent?: Promise<void>;
@@ -302,6 +304,7 @@ function hideLater(step: Step, card: InboxCard, { cards, rules, workspaces }: Da
       // The card is on its way back, or is back already.
       if (step.going || !steps.includes(step)) return;
       step.target = target;
+      step.rulesBefore = rules;
       return (step.sent = make());
     },
   };
@@ -349,7 +352,7 @@ async function restore(step: Step): Promise<void> {
   const { id, card, total, show } = step;
   // The move itself had failed.
   if (total === 0) return;
-  let ruleGone = false;
+  let alsoGone: string | undefined;
   const soFar = () => (step.back > 0 ? said(`back in ${PLACE[step.from]}`, total, step.back) : said('not taken back', total));
   const slow = setTimeout(() => say(id, 'Taking it back…', { card, type: 'loading' }), 500);
   try {
@@ -364,9 +367,17 @@ async function restore(step: Step): Promise<void> {
       show(snapshot);
     }
     if (step.ruleId) {
-      show((await api.deleteRule(step.ruleId)).snapshot);
+      const { ruleId } = step;
+      const before = step.rulesBefore?.find((rule) => rule.id === ruleId);
+      // A rule that was there already is as it was, and only one that this step made goes.
+      if (!before) {
+        show((await api.deleteRule(ruleId)).snapshot);
+        alsoGone = 'The rule is gone.';
+      } else if (!before.active) {
+        show((await api.toggleRule(ruleId, false)).snapshot);
+        alsoGone = 'The rule is off again.';
+      }
       step.ruleId = undefined;
-      ruleGone = true;
     }
   } catch (err) {
     // What the server refuses must not stand in the way of the steps before it.
@@ -382,7 +393,6 @@ async function restore(step: Step): Promise<void> {
     clearTimeout(slow);
   }
   forget(step);
-  const alsoGone = ruleGone ? 'The rule is gone.' : undefined;
   if (step.back === total) say(id, soFar(), { card, line: alsoGone });
   else if (card) say(id, soFar(), { card, type: 'warning', line: ['This card has changed since, so it stays as it is.', alsoGone].filter(Boolean).join(' ') });
   else say(id, soFar(), { type: 'warning', line: `${step.back > 0 ? 'The others' : 'They'} have changed since, so they stay as they are.` });

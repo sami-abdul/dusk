@@ -15,14 +15,14 @@ const inWorkspace = (id: string | null | undefined, workspaces: Workspaces) =>
  */
 export function hideTarget({ kind, threadId, threadTitle, sender, workspace }: InboxCard): HideTarget | null {
   if (kind === 'auth_grant' || kind === 'connector_alert') return null;
-  if (threadId) return { matchField: 'thread_id', matchValue: threadId, matchName: threadTitle, workspace: null };
-  return sender ? { matchField: 'sender', matchValue: sender, matchName: null, workspace } : null;
+  if (threadId) return { matchField: 'thread_id', matchValue: threadId, matchName: threadTitle, workspace };
+  return sender ? { matchField: 'sender', matchValue: sender, matchName: sender, workspace } : null;
 }
 
 /** The rule that hides these, once there is one. */
 export const ruleThatHides = (rules: PreferenceRule[], { matchField, matchValue, workspace }: HideTarget): PreferenceRule | undefined =>
   rules.find((rule) => rule.active && rule.ruleType === 'suppress' && rule.matchField === matchField &&
-    rule.matchValue === matchValue && (rule.workspace == null || rule.workspace === workspace));
+    rule.matchValue === matchValue && (matchField === 'thread_id' || rule.workspace == null || rule.workspace === workspace));
 
 /** "from GitHub in Work", for a target that goes by the sender. */
 export const fromWhom = ({ matchValue, workspace }: HideTarget, workspaces: Workspaces): string =>
@@ -44,7 +44,7 @@ export function ruleSentence(rule: PreferenceRule, { cards, workspaces }: Pick<D
   const what = ruleType === 'suppress' ? 'are hidden'
     : priorityOverride ? `get ${priorityOverride} priority`
     : `move ${ruleType === 'boost' ? 'up' : 'down'} the list`;
-  return `Cards ${which}${inWorkspace(rule.workspace, workspaces)} ${what}.`;
+  return `Cards ${which}${matchField === 'thread_id' ? '' : inWorkspace(rule.workspace, workspaces)} ${what}.`;
 }
 
 /** What earlier versions wrote where the person gave no reason. */

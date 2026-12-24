@@ -40,10 +40,12 @@ function serve(...cards: InboxCard[]) {
     if (what === 'rules') {
       const { matchField, matchValue } = body;
       const same = rules.find((rule) => (id ? rule.id === id : rule.matchField === matchField && rule.matchValue === matchValue));
-      if (id) rules.splice(rules.indexOf(same!), 1);
-      else if (!same) rules.unshift({ id: `rule-${rules.length + 1}`, active: true, createdAt: new Date().toISOString(), ...body } as PreferenceRule);
+      if (id && body.active === false) same!.active = false;
+      else if (id) rules.splice(rules.indexOf(same!), 1);
+      else if (same) same.active = true;
+      else rules.unshift({ id: `rule-${rules.length + 1}`, active: true, createdAt: new Date().toISOString(), ...body } as PreferenceRule);
       for (const one of kept.values()) {
-        const hidden = rules.some((rule) => rule.matchField === 'thread_id' && rule.matchValue === one.threadId);
+        const hidden = rules.some((rule) => rule.active && rule.matchField === 'thread_id' && rule.matchValue === one.threadId);
         if (hidden && one.status === 'open') change(one.id, { status: 'hidden', resolutionNote: 'suppressed_by_rule' });
         else if (!hidden && one.resolutionNote === 'suppressed_by_rule') change(one.id, { status: 'open', resolutionNote: null });
       }
@@ -223,7 +225,7 @@ describe('the notice of a hidden card', () => {
     expect(dusk.rules).toEqual([]);
 
     await accept();
-    expect(dusk.asked.at(-1)).toEqual({ path: '/api/rules', ruleType: 'suppress', matchField: 'thread_id', matchValue: 'thread-a', matchName: 'Release', workspace: null });
+    expect(dusk.asked.at(-1)).toEqual({ path: '/api/rules', ruleType: 'suppress', matchField: 'thread_id', matchValue: 'thread-a', matchName: 'Release', workspace: 'northwind' });
     expect(['a', 'a2', 'b'].map((id) => dusk.card(id).status)).toEqual(['hidden', 'hidden', 'open']);
     expect(notices()).toEqual(['Hidden from now on | Pick a colour for a | Another card of this thread went to Closed. Later ones will too. The rule is in Settings. | Undo']);
 
@@ -244,7 +246,7 @@ describe('the notice of a hidden card', () => {
     dusk.workspaces.push({ id: 'home', label: 'Home' });
     await moveCards([dusk.card('a')], 'hidden', { show });
     await accept();
-    expect(dusk.rules).toMatchObject([{ matchField: 'sender', matchValue: 'GitHub', workspace: 'northwind' }]);
+    expect(dusk.rules).toMatchObject([{ matchField: 'sender', matchValue: 'GitHub', matchName: 'GitHub', workspace: 'northwind' }]);
     expect(notices()[0]).toBe('Hidden from now on | Pick a colour for a | Later cards from GitHub in Northwind go to Closed. The rule is in Settings. | Undo');
   });
 
@@ -261,6 +263,18 @@ describe('the notice of a hidden card', () => {
     dusk.rules.push({ id: 'old', ruleType: 'suppress', matchField: 'thread_id', matchValue: 'thread-a', priorityOverride: null, reason: '', active: true, createdAt: '' });
     await moveCards([dusk.card('a')], 'hidden', { show });
     expect(notices()[0]).toBe('Hidden | Pick a colour for a | Undo');
+  });
+
+  it('turns a rule that was there and off on again, and Undo turns it off without deleting it', async () => {
+    const dusk = serve(card('a'));
+    dusk.rules.push({ id: 'old', ruleType: 'suppress', matchField: 'thread_id', matchValue: 'thread-a', priorityOverride: null, reason: 'CI does it', active: false, createdAt: '' });
+    await moveCards([card('a')], 'hidden', { show });
+    await accept();
+    expect(dusk.rules).toMatchObject([{ id: 'old', active: true }]);
+    await pressZ();
+    expect(dusk.card('a').status).toBe('open');
+    expect(dusk.rules).toMatchObject([{ id: 'old', active: false, reason: 'CI does it' }]);
+    expect(notices()[0]).toBe('Back in Open | Pick a colour for a | The rule is off again.');
   });
 
   it('says when the rule was not saved, and offers it again', async () => {

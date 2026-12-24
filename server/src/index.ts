@@ -3781,7 +3781,8 @@ export async function createApp(opts?: {
         ruleType: isBoost ? 'boost' : 'demote',
         matchField,
         matchValue,
-        matchName: card.threadId && card.threadTitle,
+        matchName: card.threadId ? card.threadTitle : card.sender,
+        workspace: card.threadId && card.workspace,
         priorityOverride: body.priority,
         reason: '',
         active: true,
@@ -5134,7 +5135,6 @@ export async function createApp(opts?: {
     const body = z
       .object({
         ruleType: z.enum(['boost', 'demote', 'suppress']),
-        /** The one context it holds in. Without it the rule holds everywhere. */
         workspace: z.string().max(200).nullable().default(null),
         matchField: z.enum(['thread_id', 'source', 'sender', 'keyword', 'kind']),
         matchValue: z.string().trim().min(1).max(1000),
@@ -5142,14 +5142,17 @@ export async function createApp(opts?: {
         priorityOverride: z.enum(['urgent', 'high', 'normal', 'low']).nullable().default(null),
         reason: z.string().max(300).default(''),
         active: z.boolean().default(true),
+        /** Sent for a deleted rule that comes back, which keeps its place among the others. */
+        createdAt: z.string().datetime().optional(),
       })
       .parse(req.body);
     // The same request sent again, because the first answer got lost, makes no second rule.
     const same = store.listRules().find((rule) =>
       rule.ruleType === body.ruleType && rule.matchField === body.matchField &&
       rule.matchValue.toLowerCase() === body.matchValue.toLowerCase() &&
-      (rule.workspace ?? null) === body.workspace && rule.priorityOverride === body.priorityOverride);
-    const rule = same ? store.toggleRule(same.id, body.active) : store.addRule(body);
+      (body.matchField === 'thread_id' || (rule.workspace ?? null) === body.workspace) && rule.priorityOverride === body.priorityOverride);
+    // It may turn that rule on, and never off.
+    const rule = !same ? store.addRule(body) : body.active ? store.toggleRule(same.id, true) : same;
     sync.reapplyRules();
     return { ok: true, rule, snapshot: sync.emitSnapshot() };
   });

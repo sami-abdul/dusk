@@ -46,7 +46,7 @@ const call = async (method: 'POST' | 'PATCH' | 'DELETE', url: string, payload?: 
   return { ...(res.json() as { rule: PreferenceRule }), code: res.statusCode };
 };
 /** Later cards of the thread go to Closed, as the page asks for it. */
-const hideThread = { ruleType: 'suppress', matchField: 'thread_id', matchValue: THREAD, matchName: 'Nightly digest' };
+const hideThread = { ruleType: 'suppress', matchField: 'thread_id', matchValue: THREAD, matchName: 'Nightly digest', workspace: 'work' };
 
 describe('A rule that hides the cards of a thread', () => {
   it('hides the open ones and every later one, and gives back what it hid', async () => {
@@ -57,7 +57,7 @@ describe('A rule that hides the cards of a thread', () => {
 
     const { code, rule } = await call('POST', '/api/rules', hideThread);
     expect(code).toBe(200);
-    expect(rule).toMatchObject({ ...hideThread, workspace: null, priorityOverride: null, reason: '', active: true });
+    expect(rule).toMatchObject({ ...hideThread, priorityOverride: null, reason: '', active: true });
     expect(['by-hand', 'open', 'elsewhere'].map(status)).toEqual(['hidden', 'hidden', 'open']);
     // What every collector asks of a card it files.
     expect(evaluateCardWithRules(add('later'), server.store.listRules()).status).toBe('hidden');
@@ -77,6 +77,29 @@ describe('A rule that hides the cards of a thread', () => {
     expect(server.store.listRules()).toEqual([first]);
     expect(status('open')).toBe('hidden');
   });
+
+  it('holds when the thread is filed in another context', async () => {
+    const { rule } = await call('POST', '/api/rules', hideThread);
+    expect(evaluateCardWithRules(add('later', { workspace: 'home' }), server.store.listRules()).status).toBe('hidden');
+    expect((await call('POST', '/api/rules', { ...hideThread, workspace: 'home' })).rule).toEqual(rule);
+  });
+});
+
+describe('A deleted rule that comes back', () => {
+  it('keeps the time it was made, so a later rule still wins over it', async () => {
+    const older = { ruleType: 'demote', matchField: 'keyword', matchValue: 'digest', priorityOverride: 'low' };
+    const { rule } = await call('POST', '/api/rules', { ...older, createdAt: '2026-12-01T09:00:00.000Z' });
+    await call('POST', '/api/rules', hideThread);
+    await call('DELETE', `/api/rules/${rule.id}`);
+    expect((await call('POST', '/api/rules', rule)).rule).toMatchObject({ ...older, createdAt: '2026-12-01T09:00:00.000Z' });
+    expect(server.store.listRules().map((r) => r.matchValue)).toEqual([THREAD, 'digest']);
+  });
+
+  it('does not turn off the same rule that was made meanwhile', async () => {
+    const { rule } = await call('POST', '/api/rules', hideThread);
+    expect((await call('POST', '/api/rules', { ...rule, active: false })).rule).toEqual(rule);
+    expect(server.store.listRules()).toEqual([rule]);
+  });
 });
 
 describe('A rule that goes by words or by a sender', () => {
@@ -94,24 +117,36 @@ describe('A rule that goes by words or by a sender', () => {
     expect(status('there')).toBe('hidden');
   });
 
+  it('goes by the whole name of a sender, and for a rule of an earlier version by a part of it', async () => {
+    const mail = { threadId: null, threadTitle: null };
+    add('dan', { ...mail, sender: 'Dan' });
+    add('dana', { ...mail, sender: 'Dana Reyes' });
+    const hideDan = { ruleType: 'suppress', matchField: 'sender', matchValue: 'Dan', matchName: 'Dan' } as const;
+    const { rule } = await call('POST', '/api/rules', hideDan);
+    expect(['dan', 'dana'].map(status)).toEqual(['hidden', 'open']);
+    await call('DELETE', `/api/rules/${rule.id}`);
+    await call('POST', '/api/rules', { ...hideDan, matchName: null });
+    expect(['dan', 'dana'].map(status)).toEqual(['hidden', 'hidden']);
+  });
+
   it('needs something to go by', async () => {
     expect((await call('POST', '/api/rules', { ruleType: 'suppress', matchField: 'keyword', matchValue: '   ' })).code).toBe(400);
     expect(server.store.listRules()).toEqual([]);
   });
 });
 
-describe('The name of the thread in a rule', () => {
-  it('comes with a changed priority, and a card without a thread has none', async () => {
+describe('The name in a rule', () => {
+  it('comes with a changed priority, and with the context of a thread', async () => {
     add('in-thread');
     add('mail', { threadId: null, threadTitle: null, sender: 'Dana Reyes' });
     await call('POST', '/api/cards/in-thread/priority', { priority: 'urgent', remember: true });
     await call('POST', '/api/cards/mail/priority', { priority: 'low', remember: true });
-    expect(server.store.listRules().map((r) => [r.matchField, r.matchValue, r.matchName, r.priorityOverride, r.reason]).sort())
-      .toEqual([['sender', 'Dana Reyes', null, 'low', ''], ['thread_id', THREAD, 'Nightly digest', 'urgent', '']]);
+    expect(server.store.listRules().map((r) => [r.matchValue, r.matchName, r.workspace, r.priorityOverride, r.reason]).sort())
+      .toEqual([['Dana Reyes', 'Dana Reyes', null, 'low', ''], [THREAD, 'Nightly digest', 'work', 'urgent', '']]);
   });
 
   it('is found for the rules of a version that kept none', async () => {
-    add('older', { threadTitle: 'Digest' });
+    add('older', { threadTitle: 'Digest', workspace: 'home' });
     add('newest');
     const rule = { ruleType: 'boost', priorityOverride: 'high', reason: '', active: true } as const;
     server.store.addRule({ ...rule, matchField: 'thread_id', matchValue: THREAD });
@@ -123,8 +158,8 @@ describe('The name of the thread in a rule', () => {
     `);
     await server.app.close();
     await start();
-    expect(Object.fromEntries(server.store.listRules().map((r) => [r.matchValue, r.matchName]))).toEqual({
-      [THREAD]: 'Nightly digest', 'a-thread-without-cards': null, launch: null,
+    expect(Object.fromEntries(server.store.listRules().map((r) => [r.matchValue, [r.matchName, r.workspace]]))).toEqual({
+      [THREAD]: ['Nightly digest', 'work'], 'a-thread-without-cards': [null, null], launch: [null, null],
     });
     // Read again at every start after it, the name stays what it was.
     server.store.db.exec(`UPDATE cards SET thread_title = 'Renamed'`);

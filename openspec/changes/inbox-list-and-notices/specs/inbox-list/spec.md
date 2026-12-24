@@ -90,6 +90,10 @@ Settings SHALL list each rule as a sentence that names the thread, the sender or
 - **WHEN** a person gives a card of the thread "Nightly digest" high priority and opens Settings
 - **THEN** it says "Cards from the thread “Nightly digest” get high priority."
 
+#### Scenario: A thread of a hidden context
+- **WHEN** a thread that has a rule is long gone and a person hides the context it was in
+- **THEN** Settings leaves that rule out
+
 #### Scenario: A task that starts a new thread each night
 - **WHEN** a person adds a rule with words that stand in the cards of all these threads
 - **THEN** the open ones and later ones go to Closed

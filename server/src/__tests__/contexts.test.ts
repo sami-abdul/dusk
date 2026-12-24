@@ -392,6 +392,18 @@ describe('snapshot of a hidden context', () => {
     expect(rows(await setHidden('Studio', false))).toEqual(rows(before));
   });
 
+  it('leaves out a rule about a thread of it that is long gone', async () => {
+    for (const ws of ['alpha', 'services']) {
+      server.store.addRule({
+        ruleType: 'suppress', workspace: ws, matchField: 'thread_id', matchValue: `gone-${ws}`, matchName: `Launch in ${ws}`,
+        priorityOverride: null, reason: '', active: true,
+      });
+    }
+    const names = (snap: DashboardSnapshot) => snap.rules.map((rule) => rule.matchName).sort();
+    expect(names(await snapshot())).toEqual(['Launch in alpha', 'Launch in services']);
+    expect(names(await setHidden('Studio', true))).toEqual(['Launch in alpha']);
+  });
+
   it('gives the rows it frees to visible contexts', async () => {
     addCard('alpha-done', 'alpha', { status: 'done', resolvedAt: minutesAgo(60) });
     addComms('alpha-quiet', 'alpha', { state: 'archived', updatedAt: minutesAgo(60) });

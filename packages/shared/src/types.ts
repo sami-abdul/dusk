@@ -297,11 +297,12 @@ export interface TrackerItem {
 
 export interface PreferenceRule {
   id: string;
+  /** The one context it holds in. One about a thread holds wherever that is, and is left out with this one. */
   workspace?: string | null;
   ruleType: 'boost' | 'demote' | 'suppress';
   matchField: 'thread_id' | 'source' | 'sender' | 'keyword' | 'kind';
   matchValue: string;
-  /** What the thread was called when the rule was made. Absent for a rule that goes by something else. */
+  /** What the thread or the sender was called. A rule of an earlier version may have none and go by a part of the sender. */
   matchName?: string | null;
   priorityOverride: Priority | null;
   /** What a person wrote about it, or empty. */

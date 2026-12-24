@@ -2367,8 +2367,8 @@ export class SyncEngine {
     const trackers = filterItemsByVisibleWorkspaces(this.store.listTrackerItems(), hidden);
     const workspaceOf = this.threadWorkspaces();
     const rules = this.store.listRules().filter((r) => {
-      // A rule about a thread names it, so it stays out with the context of the thread.
-      const workspace = r.workspace ?? (hidden.size > 0 && r.matchField === 'thread_id' ? workspaceOf(r.matchValue) : null);
+      // A rule about a thread names it, so it stays out with the context of the thread, or with the last one known.
+      const workspace = (hidden.size > 0 && r.matchField === 'thread_id' && workspaceOf(r.matchValue)) || r.workspace;
       return !workspace || !isWorkspaceHidden(workspace, hidden);
     });
     const recentAudit = this.store.listRecentAudit(30, hiddenIds);
