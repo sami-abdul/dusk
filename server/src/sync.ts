@@ -174,6 +174,8 @@ export class SyncEngine {
   environmentHealth?: () => T3Health;
   /** The plan picked for tidying while it cannot run. */
   tidyingFault?: (subscriptions: readonly SubscriptionStatus[]) => TidyingFault | null;
+  /** When tidying last ran or was changed. */
+  tidyingUpdatedAt?: () => string | null;
   /** Whether tidying runs now. */
   tidies?: () => boolean;
   /** WhatsApp on the Mac: the chats the user chose, as Comms conversations. */
@@ -2514,6 +2516,7 @@ export class SyncEngine {
       health,
       ...(t3 ? { t3 } : {}),
       ...(tidyingFault ? { tidyingFault } : {}),
+      tidyingUpdatedAt: this.tidyingUpdatedAt?.() ?? null,
       ...(this.tidies?.() ? { tidying: true as const } : {}),
       subscriptions,
       trackers,
