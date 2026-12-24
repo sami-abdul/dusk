@@ -87,7 +87,7 @@ When Done, Snooze, Hide, Priority, Reopen or Undo fails, the notice SHALL say th
 - **THEN** the notice says that the card has just changed, offers no Try again, and the page shows the card as it is now
 
 ### Requirement: Listed keys work everywhere in the Inbox
-Next and previous card, the tabs, the list filter, Done, Snooze, Priority, Hide, Open in T3, Undo and the list of keys SHALL each have a key, and each SHALL work in every tab where the action makes sense, in Select mode, with a filter on, and right after an answer. A key SHALL be held back only while a person types, or for a moment after a field they were typing in has gone. A card that comes over the connection to T3 SHALL have the same keys for its actions and its reply as any other card, and the list of keys SHALL leave out what does nothing on the open card.
+Next and previous card, the tabs, the list filter, Done, Snooze, Priority, Hide, Open in T3, Undo and the list of keys SHALL each have a key, and each SHALL work in every tab where the action makes sense, in Select mode, with a filter on, and right after an answer. A key SHALL be held back only while a person types, or for a moment after a field they were typing in has gone. A key that is held down SHALL act on one card only. An action right after a new priority SHALL wait until that has gone through. A card that comes over the connection to T3 SHALL have the same keys for its actions and its reply as any other card, and the list of keys SHALL leave out what does nothing on the open card.
 
 #### Scenario: After an answer from the keyboard
 - **WHEN** a person sends an answer with Enter and the card leaves
@@ -104,6 +104,18 @@ Next and previous card, the tabs, the list filter, Done, Snooze, Priority, Hide,
 #### Scenario: The field goes while the person types
 - **WHEN** a card leaves while a person is typing in its reply field
 - **THEN** the letters that follow do nothing, and keys work again after a short pause
+
+#### Scenario: A reply right after a menu
+- **WHEN** a person presses P, Esc and R and types at once
+- **THEN** the caret stays in the reply while the menu fades out, and all they type is in it
+
+#### Scenario: Done right after a new priority
+- **WHEN** a person chooses a priority and presses E before the server has answered
+- **THEN** the card has the new priority and is marked done
+
+#### Scenario: Held key
+- **WHEN** a person holds E down
+- **THEN** the open card is marked done, and the next one opens and stays
 
 #### Scenario: Select mode
 - **WHEN** a person presses J, Space and E in Select mode

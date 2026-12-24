@@ -456,8 +456,6 @@ describe('a card from another machine', () => {
 
     it('have the keys of every card: E, P, X, and R or / for the reply, unless something else has the keyboard', async () => {
       vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-      // A key press asks where it lands.
-      vi.stubGlobal('Element', Object);
       const win = stubWindow();
       vi.spyOn(toastModule, 'toast').mockReturnValue('toast-1');
       const moved: string[] = [];
@@ -473,10 +471,10 @@ describe('a card from another machine', () => {
         const bar = await mount(() => (actions.type as (props: Props) => React.ReactNode)(actions.props));
         return () => findAll(bar.view(), (el) => el.props.onOpenChange instanceof Function && el.props.open === true).length;
       };
-      const typeAll = async (at: 'none' | 'input') => {
+      const typeAll = async (at: 'none' | 'input', repeat = false) => {
         const acted: boolean[] = [];
         for (const key of ['e', 'x', 'p', 'r', '/']) {
-          acted.push((await press(win, 'keydown', { key, target: target(at) })).prevented);
+          acted.push((await press(win, 'keydown', { key, target: target(at), repeat })).prevented);
           await settle();
         }
         return acted;
@@ -487,8 +485,17 @@ describe('a card from another machine', () => {
       await unmountAll();
       const menusOpen = await show(true);
       expect(await typeAll('input')).toEqual([false, false, false, false, false]);
+      // Still held down from the card before, which has gone. This one is not for it.
+      expect(await typeAll('none', true)).toEqual([true, true, true, true, true]);
+      expect([moved, menusOpen(), field.focus.mock.calls.length]).toEqual([[], 0, 0]);
       expect(await typeAll('none')).toEqual([true, true, true, true, true]);
       expect([moved, menusOpen(), field.focus.mock.calls.length]).toEqual([['done', 'hidden'], 1, 2]);
+      // Without a reply box R and / are nobody's here.
+      for (const source of [{ readOnly: true }, { request: true }, { signIn: true }]) {
+        await unmountAll();
+        await mount(() => EnvironmentCard({ card: askCard(source), keysEnabled: true, onBack: () => {}, onSnapshot: () => {} }));
+        expect((await typeAll('none')).slice(3)).toEqual([false, false]);
+      }
     });
 
     /** A card on the page. The server gives the answers in turn, and `sent` holds what the page asked of it. */

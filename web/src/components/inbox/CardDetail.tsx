@@ -14,7 +14,7 @@ import { PromptComposer, type PromptComposerHandle } from '@/components/composer
 import { useCardReply } from '@/components/composer/useCardReply';
 import { getCardOutboxItems, useMessageQueue, type QueueDispatchPayload } from '@/components/composer/useMessageQueue';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
-import { PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES } from '@/components/inbox/card-actions';
+import { listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf } from '@/components/inbox/card-actions';
 import { HideCardForm, type HideCardFormProps } from '@/components/inbox/HideCardForm';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { placeKeeper } from '@/components/inbox/place-keeper';
@@ -40,6 +40,7 @@ import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@
 import { MenuItem } from '@/components/ui/menu-item';
 import { MessageScroller, MessageScrollerContent } from '@/components/ui/message-scroller';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
+import { useCardKeys } from '@/hooks/useCardKeys';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { ApiError, api, formatLocalTime, safeHttpUrl, tomorrowLocalDate } from '@/lib/api';
 import { cardHeadline, cardSource, KIND_META, URGENCY_TONE } from '@/lib/card-kinds';
@@ -53,12 +54,7 @@ import {
   simpleTextHash,
   writeScopedDraft,
 } from '@/lib/draft-store';
-import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
-import {
-  ensureShortcutGuardInstalled,
-  isShortcutSuppressedAfterInvoluntaryBlur,
-  notifyEditableContainerUnmounting,
-} from '@/lib/shortcut-guard';
+import { notifyEditableContainerUnmounting } from '@/lib/shortcut-guard';
 import { pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { useCanReach } from '@/lib/reach';
@@ -719,8 +715,11 @@ export function CardDetail({
     () => actions.runAction('header:done', 'done', () => moveCards([card], 'done', { show: onSnapshot })),
     [actions, card, onSnapshot]
   );
-  const setPriority = (priority: Priority) =>
-    actions.runAction('header:priority', priority, () => prioritizeCard(card, priority, onSnapshot));
+  const setPriority = (priority: Priority) => {
+    const send = () => prioritizeCard(card, priority, onSnapshot);
+    // The last choice counts, also one that is made while the one before it is still on its way.
+    return actions.isBusy('header:priority') ? send() : actions.runAction('header:priority', priority, send);
+  };
   const snooze = (snoozedUntil: string) =>
     actions.runAction('header:snooze', 'snooze', () => moveCards([card], 'snoozed', { show: onSnapshot, snoozedUntil }));
 
@@ -858,11 +857,7 @@ export function CardDetail({
   const laterQueueItem = messageQueue.items.find((item) => item.delivery === 'failed' && item.laterActivity);
 
   // ── Tracker triage rows ride under the ask ──
-  const linkedTrackers: TrackerItem[] = useMemo(() => {
-    if (card.kind !== 'tracker_triage') return [];
-    const ids = new Set((card.metadata.trackerItemIds as string[] | undefined) ?? []);
-    return snapshot.trackers.filter((t) => ids.has(t.id));
-  }, [card.kind, card.metadata.trackerItemIds, snapshot.trackers]);
+  const linkedTrackers = useMemo(() => trackersOf(card, snapshot.trackers), [card, snapshot.trackers]);
 
   const trackerAction = async (item: TrackerItem, action: 'close' | 'tomorrow') => {
     const key = `tracker:${item.id}`;
@@ -894,37 +889,27 @@ export function CardDetail({
     );
   };
 
-  // E done, P priority, X hide. Replying, dictating and the decision keys live in their own parts.
+  // Replying, dictating and the decision keys live in their own parts. A card on its way out takes no more keys.
+  const leaving = ['header:done', 'header:snooze', 'header:hide'].some(actions.isBusy);
+  useCardKeys(keysEnabled && open && !leaving, {
+    e: () => void markDone(),
+    p: () => {
+      if (phone) return setMoreOpen(true);
+      setSnoozeOpen(false);
+      setPriorityOpen((value) => !value);
+    },
+    x: openHide,
+  });
   useEffect(() => {
-    ensureShortcutGuardInstalled();
-    if (!keysEnabled) return;
+    if (!keysEnabled || !hideOpen) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      if (event.key === 'Escape' && hideOpen) {
-        event.preventDefault();
-        setHideOpen(false);
-        return;
-      }
-      if (!isPlainKey(event) || event.shiftKey) return;
-      if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
-      if (isTypingTarget(event.target) || isOverlayTarget(event.target)) return;
-      const key = event.key.toLowerCase();
-      if (key === 'e' && open) {
-        event.preventDefault();
-        void markDone();
-      } else if (key === 'p' && open) {
-        event.preventDefault();
-        if (phone) return setMoreOpen(true);
-        setSnoozeOpen(false);
-        setPriorityOpen((value) => !value);
-      } else if (key === 'x' && open) {
-        event.preventDefault();
-        openHide();
-      }
+      if (event.defaultPrevented || event.key !== 'Escape') return;
+      event.preventDefault();
+      setHideOpen(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [keysEnabled, open, hideOpen, markDone, openHide, phone]);
+  }, [keysEnabled, hideOpen]);
 
   // Work that would be lost by leaving the view: files, a staged lane, an edited draft.
   const busy = reply.files.length > 0 || reply.lane !== null || (isDraftCard && draftText !== originalDraft) || hideOpen;
@@ -934,10 +919,7 @@ export function CardDetail({
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
 
   const threadUrl = safeT3Link(card.threadLink);
-  const isRedundantTrackerDecisions = card.kind === 'tracker_triage' && linkedTrackers.length > 0;
-  // A linked account's item is answered at its service, so it offers no decision here.
-  const showDecisions =
-    open && !isDraftCard && !isRedundantTrackerDecisions && !runtimeRequest && card.kind !== 'linked_item' && decision.rows.length > 0;
+  const showDecisions = listsDecisions(card, snapshot.trackers);
 
   // Decisions that still need the person: no complete answer is chosen yet, or the chosen one has to be reviewed.
   const unchosen = decision.pending.filter(

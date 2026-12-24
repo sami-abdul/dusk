@@ -77,12 +77,18 @@ function LinkedCardActions({ card, keysEnabled, onSnapshot }: {
 }) {
   const actions = useActionFeedback();
   const [ranking, setRanking] = useState(false);
-  const busy = actions.isBusy('card');
+  const going = actions.isBusy('move');
+  const busy = going || actions.isBusy('priority');
   const move = (to: CardStatus, snoozedUntil?: string) =>
-    void actions.runAction('card', to, () => moveCards([card], to, { show: onSnapshot, snoozedUntil }));
-  const rank = (priority: Priority) =>
-    void actions.runAction('card', 'priority', () => prioritizeCard(card, priority, onSnapshot));
-  useCardKeys(keysEnabled && card.status === 'open', { e: () => move('done'), p: () => setRanking(true), x: () => move('hidden') });
+    void actions.runAction('move', to, () => moveCards([card], to, { show: onSnapshot, snoozedUntil }));
+  const rank = (priority: Priority) => {
+    const send = () => prioritizeCard(card, priority, onSnapshot);
+    // The last choice counts, also one that is made while the one before it is still on its way.
+    void (actions.isBusy('priority') ? send() : actions.runAction('priority', priority, send));
+  };
+  useCardKeys(keysEnabled && card.status === 'open' && !going, {
+    e: () => move('done'), p: () => setRanking(true), x: () => move('hidden'),
+  });
 
   if (card.status !== 'open') {
     const reason = closedReason(card.resolutionNote);
@@ -159,7 +165,9 @@ export function EnvironmentCard({ card, keysEnabled, onBack, onSnapshot }: {
     box.current?.focus();
     box.current?.setSelectionRange(text.length, text.length);
   };
-  useCardKeys(keysEnabled, { r: write, '/': write });
+  const answers = card.status === 'open' && !source.signIn && !source.request;
+  const closed = source.readOnly && !text;
+  useCardKeys(keysEnabled && answers && !closed && state !== 'sent', { r: write, '/': write });
   const send = async () => {
     if (!reviewing || state === 'sending') return;
     setReply({ read, state: 'sending' });
@@ -202,8 +210,8 @@ export function EnvironmentCard({ card, keysEnabled, onBack, onSnapshot }: {
     {Boolean(card.metadata.runFailed) && <p data-run-failed className="text-[var(--u-urgent-ink)]">The run failed after this message.</p>}
     {source.signIn ? <a className="text-brand-ink" href="?view=settings&tab=connections">Manage connections</a>
       : <div className="max-w-prose whitespace-pre-wrap break-words leading-relaxed">{card.body}</div>}
-    {!source.signIn && !source.request && card.status === 'open' && <>
-      {source.readOnly && !text ? <p data-read-only>{source.environmentName} can be read, but not answered from here.{' '}
+    {answers && <>
+      {closed ? <p data-read-only>{source.environmentName} can be read, but not answered from here.{' '}
           <a className="text-brand-ink" href="?view=settings&tab=connections">Allow replies in Connections</a></p>
         : state === 'sent' ? <p role="status">Reply sent to {source.environmentName}.</p>
         : <div className="mt-auto space-y-3">

@@ -2,12 +2,14 @@ import { useEffect, useRef } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Keyboard, X } from 'lucide-react';
 import { isHostAlert, onlyClosesByItself } from '@dusk/shared';
+import { keptText } from '@/components/decision/useDecisionDraft';
 import { Kbd } from '@/components/FluidLabel';
+import { listsDecisions } from '@/components/inbox/card-actions';
 import { SectionLabel } from '@/components/SectionLabel';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import type { Source } from '@/lib/environments-api';
 import { spring } from '@/lib/springs';
-import type { InboxCard } from '@/lib/types';
+import type { InboxCard, TrackerItem } from '@/lib/types';
 
 /** What a card has to offer for a key to do something on it. */
 type Offer = 'done' | 'rank' | 'decide' | 'reply' | 'compose';
@@ -78,20 +80,22 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   },
 ];
 
-function offersOf(card: InboxCard): Offer[] {
+function offersOf(card: InboxCard, trackers: TrackerItem[]): Offer[] {
   if (card.status !== 'open') return [];
   if (isHostAlert(card)) return onlyClosesByItself(card) ? [] : ['done'];
   const linked = card.metadata.environment as Partial<Source> | undefined;
-  // The reply box of a card that comes over a link is a plain one, without answers for each question or dictation.
-  if (linked) return linked.readOnly || linked.request ? ['done', 'rank'] : ['done', 'rank', 'reply'];
-  const decides = card.items.length > 0 && card.kind !== 'outbound_draft' && card.kind !== 'linked_item';
-  return ['done', 'rank', 'reply', 'compose', ...(decides ? ['decide' as const] : [])];
+  if (linked) {
+    // Its reply box is a plain one, without dictation. A machine that may only be read has it for what was typed before.
+    const answers = !linked.request && (!linked.readOnly || keptText(card) !== '');
+    return ['done', 'rank', ...(answers ? ['reply' as const] : [])];
+  }
+  return ['done', 'rank', 'reply', 'compose', ...(listsDecisions(card, trackers) ? ['decide' as const] : [])];
 }
 
 /** The list without the keys that do nothing on the open card. */
-export function shortcutsFor(card: InboxCard | null | undefined): ShortcutGroup[] {
+export function shortcutsFor(card: InboxCard | null | undefined, trackers: TrackerItem[] = []): ShortcutGroup[] {
   if (!card) return SHORTCUT_GROUPS;
-  const offers = offersOf(card);
+  const offers = offersOf(card, trackers);
   return SHORTCUT_GROUPS.map((group) => ({ ...group, items: group.items.filter(({ needs }) => !needs || offers.includes(needs)) }))
     .filter((group) => group.items.length > 0);
 }
@@ -107,10 +111,11 @@ export function inTwoStacks(groups: ShortcutGroup[]): [left: ShortcutGroup[], ri
   return [left, groups.slice(left.length)];
 }
 
-export function ShortcutsModal({ open, card, onClose }: {
+export function ShortcutsModal({ open, card, trackers, onClose }: {
   open: boolean;
   /** The open card, in the Inbox. */
   card?: InboxCard | null;
+  trackers?: TrackerItem[];
   onClose: () => void;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -174,7 +179,7 @@ export function ShortcutsModal({ open, card, onClose }: {
             {/* Two stacks side by side, and one below the other where there is no room. The body
                 scrolls down when it is taller than the window, never sideways. */}
             <div className="grid max-h-[72vh] grid-cols-1 gap-5 overflow-y-auto p-5 sm:grid-cols-2">
-              {inTwoStacks(shortcutsFor(card)).map((stack, side) => (
+              {inTwoStacks(shortcutsFor(card, trackers)).map((stack, side) => (
                 <div key={side} className="flex flex-col gap-5">
                   {stack.map((group) => (
                     <div key={group.title}>

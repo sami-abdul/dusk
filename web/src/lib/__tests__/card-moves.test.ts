@@ -488,3 +488,26 @@ describe('the notices', () => {
     expect(notices()[0]).toBe('Priority is now urgent | Pick a colour for a');
   });
 });
+
+describe('what a person does right after a new priority', () => {
+  it('waits for it, and is not taken for a change that somebody else made', async () => {
+    const dusk = serve(card('a'));
+    void prioritizeCard(card('a'), 'high', show);
+    void prioritizeCard(card('a'), 'low', show);
+    await moveCards([card('a')], 'done', { show });
+    expect(dusk.card('a')).toMatchObject({ priority: 'low', status: 'done' });
+    expect(notices()).toEqual(['Marked done | Pick a colour for a | Undo',
+      ...['low', 'high'].map((priority) => `Priority is now ${priority} | Pick a colour for a | Remembered for this thread.`)]);
+    await press();
+    expect(dusk.card('a')).toMatchObject({ priority: 'low', status: 'open' });
+  });
+
+  it('goes on when the priority does not go through', async () => {
+    const dusk = serve(card('a'), card('b'));
+    dusk.trouble.push('down');
+    void prioritizeCard(card('a'), 'high', show);
+    await moveCards([card('a'), card('b')], 'done', { show });
+    expect(['a', 'b'].map((id) => dusk.card(id).status)).toEqual(['done', 'done']);
+    expect(notices()).toEqual(['2 cards marked done | Undo', 'Priority not changed | Pick a colour for a | Dusk does not answer. | Try again']);
+  });
+});

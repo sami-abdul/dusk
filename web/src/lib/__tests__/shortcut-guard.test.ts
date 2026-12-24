@@ -27,7 +27,8 @@ describe('global shortcuts when the field a person types in goes away', () => {
   } as unknown as Document;
   const body = { tagName: 'BODY', isConnected: true, closest: () => null };
   const reply = {
-    tagName: 'TEXTAREA', isConnected: true, disabled: false, value: '', hasAttribute: () => false, closest: () => reply as unknown,
+    tagName: 'TEXTAREA', isConnected: true, disabled: false, value: '', hasAttribute: () => false,
+    closest: (selector: string): unknown => (selector.includes('textarea') ? reply : null),
   };
   const card = { contains: (node: unknown) => node === reply } as unknown as ParentNode;
 
@@ -125,5 +126,26 @@ describe('global shortcuts when the field a person types in goes away', () => {
     notifyEditableContainerUnmounting(card);
     reply.isConnected = false;
     expect(press('e')).toBe(false);
+  });
+
+  it('stay out of a reply that a person went on to while a menu faded out', () => {
+    const item = { closest: (selector: string): unknown => (selector === '[role="menu"]' ? menu : null) };
+    const now: { activeElement: object; body: object } = { activeElement: item, body };
+    const menu = Object.assign(new EventTarget(), { ownerDocument: now, contains: (node: unknown) => node === item });
+    const asks = 'focusScope.autoFocusOnUnmount';
+    /** Once the menu is gone, Radix gives the focus to the button that opened it, unless somebody objects. */
+    const toButton = vi.fn();
+    const gone = (focus: object) => {
+      now.activeElement = focus;
+      toButton.mockReset();
+      menu.addEventListener(asks, toButton);
+      const free = menu.dispatchEvent(new Event(asks, { cancelable: true }));
+      menu.removeEventListener(asks, toButton);
+      return [free, toButton.mock.calls.length];
+    };
+    send('focusin', { target: item });
+    send('focusin', { target: item });
+    expect([gone(item), gone(body)]).toEqual([[true, 1], [true, 1]]);
+    expect(gone(reply)).toEqual([false, 0]);
   });
 });

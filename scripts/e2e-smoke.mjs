@@ -536,6 +536,15 @@ async function main() {
       await until(isOpen(ids[3]), 'J opens the next card while the menu of P fades out');
       await cdp.press('k');
       await until(isOpen(ids[2]), 'and K the card before it');
+      // Once it is gone it gives the focus back to its button, but not out of a reply that has it by then.
+      await cdp.press('p');
+      await cdp.waitFor(`document.querySelector('[role="menu"]')?.contains(document.activeElement)`, 'the menu of P with the focus again');
+      await cdp.press('Escape');
+      await cdp.press('r');
+      await cdp.waitFor(`!document.querySelector('[role="menu"]')`, 'the menu of P gone');
+      await sleep(50);
+      equal(await js(`document.activeElement.tagName`), 'TEXTAREA', 'the caret stays in the reply that R chose while the menu of P faded out');
+      await cdp.press('Escape');
       // Every action has a notice of its own. Together they fit a low window, and Z goes from the last to the first.
       await cdp.setViewport({ width: 1280, height: 640, scale: 1 });
       for (const gone of [1, 2, 3]) {

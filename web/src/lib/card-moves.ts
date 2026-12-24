@@ -64,6 +64,11 @@ const forget = (step: Step) => {
 /** The step that Z takes back. */
 const next = () => steps.findLast((step) => !step.going);
 let earlier: Promise<void> = Promise.resolve();
+/**
+ * The cards whose priority is on its way, each with how it stands after that. What comes next for the card waits
+ * for it. The server would take the new priority for somebody else's change otherwise, and leave the card alone.
+ */
+const ranked = new Map<string, Promise<InboxCard>>();
 
 let openCard: (id: string) => void = () => undefined;
 /** The app says how a card opens. */
@@ -230,6 +235,7 @@ export function moveCards(cards: InboxCard[], to: CardStatus, move: Move, id = n
 }
 
 async function carryOut(step: Step, cards: InboxCard[], to: CardStatus, move: Move): Promise<void> {
+  if (cards.some((one) => ranked.has(one.id))) cards = await Promise.all(cards.map((one) => ranked.get(one.id) ?? one));
   const { id, card, show } = step;
   const { snoozedUntil, onMoved } = move;
   let failed: unknown;
@@ -266,20 +272,33 @@ async function carryOut(step: Step, cards: InboxCard[], to: CardStatus, move: Mo
   onMoved?.(step.left.map((state) => state.id));
 }
 
+/** Gives a card another priority and says so. */
 export async function prioritizeCard(card: InboxCard, priority: Priority, show: Show, id = newId()): Promise<void> {
+  const before = ranked.get(card.id);
+  const after = before ? before.then((now) => rank(now, priority, show, id)) : rank(card, priority, show, id);
+  ranked.set(card.id, after);
+  await after;
+  if (ranked.get(card.id) === after) ranked.delete(card.id);
+}
+
+async function rank(card: InboxCard, priority: Priority, show: Show, id: string): Promise<InboxCard> {
   let whose = card.threadId ? 'thread' : card.sender ? 'sender' : null;
+  let now = card;
   try {
-    show((await api.setCardPriority(card.id, priority, true, buildCardStatusGuard(card))).snapshot);
+    const { snapshot } = await api.setCardPriority(card.id, priority, true, buildCardStatusGuard(card));
+    show(snapshot);
+    now = cardIn(snapshot, card.id) ?? card;
   } catch (err) {
     const { snapshot, trouble } = await lookAgain(err, show);
     if (!snapshot || cardIn(snapshot, card.id)?.priority !== priority) {
       sayFailed(id, 'Priority not changed', trouble, () => prioritizeCard(card, priority, show, id), card);
-      return;
+      return card;
     }
     // It may have got this priority in another way, and then nothing is remembered.
     whose = null;
   }
   say(id, `Priority is now ${priority}`, { card, line: whose ? `Remembered for this ${whose}.` : undefined });
+  return now;
 }
 
 /** Steps go back one after the other, so two quick presses never cross on the way to the server. */

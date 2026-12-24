@@ -5363,7 +5363,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     for (const rel of [
       '../../App.tsx',
       '../../components/InboxView.tsx',
-      '../../components/inbox/CardDetail.tsx',
+      '../../hooks/useCardKeys.ts',
       '../../components/decision/DecisionPanel.tsx',
       '../../components/composer/PromptComposer.tsx',
       '../../components/comms/useCommsKeys.ts',

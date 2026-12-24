@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest';
 import page from '../../../../docs/shortcuts.md?raw';
-import type { InboxCard } from '@/lib/types';
+import { draftStorageKey, emptyDraft, withTypedText } from '@/components/decision/logic';
+import { writeCardDraft } from '@/lib/draft-store';
+import type { InboxCard, TrackerItem } from '@/lib/types';
 import { SHORTCUT_GROUPS, inTwoStacks, shortcutsFor } from '../ShortcutsModal';
 
 it('docs/shortcuts.md lists the same keys as the app', () => {
@@ -14,21 +16,30 @@ it('docs/shortcuts.md lists the same keys as the app', () => {
   expect(listed).toEqual(SHORTCUT_GROUPS.map(({ title, items }) => ({ title, items: items.map(({ keys, label }) => ({ keys, label })) })));
 });
 
-const listOn = (card: object) =>
-  shortcutsFor({ status: 'open', kind: 'decision', source: 't3', items: [{}], metadata: {}, ...card } as unknown as InboxCard);
+const listOn = (card: object, trackers?: TrackerItem[]) =>
+  shortcutsFor({ id: 'c', status: 'open', kind: 'decision', source: 't3', items: [{}], metadata: {}, ...card } as unknown as InboxCard, trackers);
 
 it('the list leaves out the keys that do nothing on the open card', () => {
-  const keysOn = (card: object) =>
-    listOn(card)
+  const keysOn = (card: object, trackers?: TrackerItem[]) =>
+    listOn(card, trackers)
       .filter(({ title }) => ['Queue', 'Decisions', 'Reply'].includes(title))
       .map(({ title, items }) => `${title}: ${items.map(({ keys }) => keys.join(' ')).join(', ')}`);
+  const queue = 'Queue: J ↓, K ↑, E, P, X, Z';
+  const decisions = 'Decisions: 1 … 9, D, O, H, ⇧D, ⌘↵';
   const reply = 'Reply: R /, ↵, ⇧↵, ↑, Esc, Hold Space';
   expect(shortcutsFor(null)).toBe(SHORTCUT_GROUPS);
-  expect(keysOn({})).toEqual(['Queue: J ↓, K ↑, E, P, X, Z', 'Decisions: 1 … 9, D, O, H, ⇧D, ⌘↵', reply]);
-  expect(keysOn({ kind: 'outbound_draft' })).toEqual(['Queue: J ↓, K ↑, E, P, X, Z', reply]);
-  // A card that comes over a link, and one whose machine may only be read.
-  expect(keysOn({ metadata: { environment: {} } })).toEqual(['Queue: J ↓, K ↑, E, P, X, Z', 'Reply: R /, Esc']);
-  expect(keysOn({ metadata: { environment: { readOnly: true } } })).toEqual(['Queue: J ↓, K ↑, E, P, X, Z']);
+  expect(keysOn({})).toEqual([queue, decisions, reply]);
+  // Below these there is no question to decide: a draft, what T3 itself asks in a form, and items that have their own rows.
+  expect(keysOn({ kind: 'outbound_draft' })).toEqual([queue, reply]);
+  expect(keysOn({ metadata: { t3RuntimeRequest: { kind: 'user_input_request', question: 'Which one?' } } })).toEqual([queue, reply]);
+  const triage = { kind: 'tracker_triage', metadata: { trackerItemIds: ['item-1'] } };
+  expect(keysOn(triage, [{ id: 'item-1' } as TrackerItem])).toEqual([queue, reply]);
+  expect(keysOn(triage, [{ id: 'item-2' } as TrackerItem])).toEqual([queue, decisions, reply]);
+  // A card that comes over a link, and one whose machine may only be read, without and with a text from before.
+  expect(keysOn({ metadata: { environment: {} } })).toEqual([queue, 'Reply: R /, Esc']);
+  expect(keysOn({ metadata: { environment: { readOnly: true } } })).toEqual([queue]);
+  writeCardDraft(draftStorageKey('typed'), JSON.stringify(withTypedText(emptyDraft(null), 'Blue')));
+  expect(keysOn({ id: 'typed', metadata: { environment: { readOnly: true } } })).toEqual([queue, 'Reply: R /, Esc']);
   // An alert that closes by itself, one that a person may be done with, and a card that is closed.
   expect(keysOn({ source: 'health', metadata: { checkId: 'sub-auth:Gemini' } })).toEqual(['Queue: J ↓, K ↑, Z']);
   expect(keysOn({ source: 'health', metadata: { checkId: 'pick-tidying-plan' } })).toEqual(['Queue: J ↓, K ↑, E, Z']);
