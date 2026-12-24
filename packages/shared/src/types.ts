@@ -462,6 +462,9 @@ export interface DashboardSnapshot {
 
 // ---- Replies and decisions ----
 
+/** The longest reply the server takes. T3 takes 64,000 characters, and the ask it quotes for the agent goes in front. */
+export const REPLY_MAX_CHARS = 60_000;
+
 /** How a reply or a decision that did not go through answers, besides its status. */
 export interface ReplyFailure {
   error: string;

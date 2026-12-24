@@ -1661,6 +1661,21 @@ describe('card edits from two tabs', () => {
     })).statusCode).toBe(200);
   });
 
+  it('leaves a card snoozed when Undo comes for an earlier snooze than the one it has now', async () => {
+    const { app, store } = await open();
+    store.upsertCard(cardInput());
+    const post = async (payload: object) =>
+      (await app.inject({ method: 'POST', url: '/api/cards/card-one/status', payload })).statusCode;
+    const [today, tomorrow] = ['2026-12-20T09:00:00.000Z', '2026-12-21T09:00:00.000Z'];
+    expect(await post({ status: 'snoozed', snoozedUntil: today })).toBe(200);
+    // Another window snoozes it for longer before this one takes its own snooze back.
+    expect(await post({ status: 'snoozed', snoozedUntil: tomorrow })).toBe(200);
+    const undo = { status: 'open', expectedStatus: 'snoozed', expectedResolutionNote: null };
+    expect(await post({ ...undo, expectedSnoozedUntil: today })).toBe(409);
+    expect(store.getCardById('card-one')).toMatchObject({ status: 'snoozed', snoozedUntil: tomorrow });
+    expect(await post({ ...undo, expectedSnoozedUntil: tomorrow })).toBe(200);
+  });
+
   it('preserves a priority rule created in the first tab when the second submits its old timestamp', async () => {
     const { app, store } = await open();
     const { card } = store.upsertCard(cardInput());
@@ -1889,7 +1904,7 @@ describe('durable client request IDs', () => {
             ? 'Could not verify whether a native T3 prompt is waiting because T3 history is temporarily locked or unavailable. Nothing was sent; retry shortly.'
             : 'A native T3 prompt is waiting on this thread. Answer it before sending another message to this thread.',
           dispatchFailedBeforeDelivery: true,
-          ...(status === 'locked' && /\/(reply|decide)$/.test(action.url) && { repeat: true }),
+          ...(status === 'locked' && /\/(reply|decide|take-default)$/.test(action.url) && { repeat: true }),
         });
       }
       expect(reserve).not.toHaveBeenCalled();
@@ -2202,6 +2217,22 @@ describe('durable client request IDs', () => {
       expect(extractValidAnsweredDecisions(server!.store.getCardById('card-one')!)[0].text).toBe('Green');
     }
     expect((await submit(retryOf(action))).statusCode).toBe(200);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('finds a default that reached T3 late once the person has looked, and sends it no second time', async () => {
+    const db = fixtureProjection();
+    const { send, submit } = await fixture();
+    server!.store.upsertCard({ ...cardInput(), items: [], recommendedDefault: 'Use three retries', reversibleDefault: true });
+    const action = { url: '/api/cards/card-one/take-default', body: { expectedAskMessageId: 'ask-one' } };
+    send.mockResolvedValueOnce(lost);
+    expect((await submit(action)).statusCode).toBe(502);
+    echo(db, 'late-echo', send.mock.calls[0][2]);
+    const again = await submit(action);
+    expect([again.statusCode, again.json().mayHaveArrived]).toEqual([409, true]);
+    const looked = await submit({ ...action, body: { ...action.body, confirmNotDelivered: true } });
+    expect(looked.json()).toMatchObject({ ok: true, messageId: 'late-echo', askSuperseded: false });
+    expect(server!.store.getCardById('card-one')?.status).toBe('done');
     expect(send).toHaveBeenCalledOnce();
   });
 
