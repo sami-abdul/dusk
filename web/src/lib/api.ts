@@ -1,6 +1,6 @@
 import { pr11Api } from './pr11-api';
 import { NoAnswerError, reach } from './reach';
-import type { DecisionSelection, HealthResponse, ReplyFailure } from '@dusk/shared';
+import type { CardQuestion, DecisionSelection, HealthResponse, ReplyFailure, T3Drafts } from '@dusk/shared';
 import { BRAND, KEEP_NOTHING_HEADER, LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import { namesState, newestState, noteState, withWholeState } from './known-state';
 import type { ActiveRunInfo, CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
@@ -445,6 +445,12 @@ export const api = {
    * Free-text reply to the card's thread. Always pass `expectedAskMessageId` from the card the
    * operator is looking at, so a reply to an ask that changed underneath is refused with 409.
    */
+  /** Answers the questions of a card that T3 itself waits on. */
+  answerCard: (id: string, { requestId, mark }: CardQuestion, answers: T3Drafts) =>
+    apiFetch<{ ok: true; snapshot: DashboardSnapshot }>(`/api/cards/${encodeURIComponent(id)}/answer`, {
+      method: 'POST',
+      body: JSON.stringify({ requestId, mark, answers }),
+    }).then(assertMutationResult),
   replyCard: (
     id: string,
     message: string,
