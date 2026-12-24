@@ -1,7 +1,7 @@
 import { type RefObject, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { ClosedByWords } from '@dusk/shared';
 import { hasDraft } from '@/components/decision/useDecisionDraft';
-import { sayAnswered } from './card-moves';
+import { sayAnswered, type Answered } from './card-moves';
 import type { DashboardSnapshot, InboxCard } from './types';
 
 /**
@@ -108,11 +108,11 @@ export function withOpenOnes(before: DashboardSnapshot | null, now: DashboardSna
 }
 
 /** The cards that words closed since the state before. `held` are those that were already closed then and only stayed for somebody. */
-export function answeredSince(before: DashboardSnapshot, now: DashboardSnapshot, held: ReadonlySet<string>): { card: InboxCard; now: InboxCard }[] {
+export function answeredSince(before: DashboardSnapshot, now: DashboardSnapshot, held: ReadonlySet<string>): Answered[] {
   return now.cards.flatMap((one) => {
     const closed = closedBy(one);
     const card = closed && before.cards.find(({ id, status }) => id === one.id && status === 'open');
-    return card && (held.has(one.id) || Date.parse(now.syncedAt) - Date.parse(closed.at) < NEWS_MS) ? [{ card, now: one }] : [];
+    return card && (held.has(one.id) || Date.parse(now.syncedAt) - Date.parse(closed.at) < NEWS_MS) ? [{ card, now: one, words: closed.words }] : [];
   });
 }
 
