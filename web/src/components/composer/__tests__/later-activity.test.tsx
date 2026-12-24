@@ -2,8 +2,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import { LaterActivityNotice, laterActivityTitle } from '@/components/composer/LaterActivityNotice';
-import { createQueuedMessageItem, markQueueItemFailed, markQueueItemSending, resetFailedItemForRetry } from '@/components/composer/useMessageQueue';
-import { cardReplyFailureAction } from '@/components/composer/useCardReply';
 import { emptyDraft, parseStoredDraft, withNote } from '@/components/decision/logic';
 import {
   executeCommsRevisionRequest,
@@ -101,25 +99,6 @@ describe('the question asked before a draft goes to T3', () => {
     expect(readDraftLaterActivity({ reason: 'user', messageId: '' })).toBeNull();
     expect(readDraftLaterActivity(null)).toBeNull();
   });
-
-  it('a queued revision held by the question is cleared when it is retried', () => {
-    const item = createQueuedMessageItem('card-1', {
-      kind: 'reply',
-      text: 'Make it shorter',
-      outgoingText: 'Make it shorter',
-      expectedAskMessageId: 'msg-ask-1',
-      markDone: false,
-      lane: null,
-      attachments: [],
-    });
-    const held = markQueueItemFailed([item], item.id, { message: 'asked', status: 409, timedOut: false }).map((i) => ({
-      ...i,
-      laterActivity: user,
-    }));
-    const [retried] = resetFailedItemForRetry(held, item.id);
-    expect(retried.delivery).toBe('queued');
-    expect(retried.laterActivity).toBeNull();
-  });
 });
 
 describe('the third review of the draft question', () => {
@@ -148,12 +127,6 @@ describe('the third review of the draft question', () => {
     updatedAt: '2026-01-05T09:00:00.000Z',
   };
   const newer: DraftLaterActivity = { reason: 'draft', messageId: t3Id('newer', 230), excerpt: 'Hi Alex, nine thirty.', at, contact: 'Alex Example', channel: 'Email' };
-
-  it('shows the question for an interrupted Inbox revision retried after a newer draft, instead of clearing it', () => {
-    const base = { status: 409, message: laterError(newer).message, uncertainDelivery: false, hasThread: true, hasOriginal: true };
-    expect(cardReplyFailureAction({ ...base, laterActivity: true })).toBe('ask');
-    expect(cardReplyFailureAction({ ...base, laterActivity: false })).toBe('conflict');
-  });
 
   it('asks for the change in the box now, not the note the question was asked about', () => {
     const next = laterRevisionRequest({ note: 'Make it shorter.', activity: newer }, '  Make it shorter and warmer.  ');
@@ -186,25 +159,6 @@ describe('the third review of the draft question', () => {
       clientRequestId: requestId, confirmNotDelivered: true, sendAnyway: newer.messageId,
     }));
     clearUncertainCommsRevision(item.workspace, item.id);
-  });
-
-  it('uses an answer for one attempt only, so a plain Retry after a reload asks again', () => {
-    const queued = createQueuedMessageItem('card-review-3', {
-      kind: 'reply',
-      text: 'Make it shorter',
-      outgoingText: 'Make it shorter',
-      expectedAskMessageId: t3Id('ask', 163),
-      markDone: false,
-      lane: null,
-      attachments: [],
-      sendAnyway: newer.messageId,
-    });
-    const [sending] = markQueueItemSending([queued], queued.id);
-    expect(sending.payload.sendAnyway).toBeUndefined();
-    const stored = JSON.parse(JSON.stringify(sending)) as typeof sending;
-    const [failed] = markQueueItemFailed([stored], stored.id, { message: 'x', status: 504, timedOut: true });
-    const [retried] = resetFailedItemForRetry([failed], failed.id);
-    expect(retried.payload.sendAnyway).toBeUndefined();
   });
 });
 

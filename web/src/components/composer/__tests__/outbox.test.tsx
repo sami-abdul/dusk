@@ -6,10 +6,10 @@ import { api } from '@/lib/api';
 import { cardToast } from '@/lib/cardToast';
 import { sha256Hex } from '@/lib/draft-store';
 import { askOf, change, outgoing, send, take, type Outgoing } from '@/lib/outgoing';
+import { startSending } from '@/lib/sending';
 import type { InboxCard } from '@/lib/types';
 import { LOOK_MS, useCardReply, type CardReplyState } from '../useCardReply';
-import type { CardOutboxBadge } from '../useMessageQueue';
-import { badgesOf, useAnswersOnTheirWay, useOutbox, withAnswersOnTheirWay } from '../useOutbox';
+import { badgesOf, useAnswersOnTheirWay, useOutbox, withAnswersOnTheirWay, type CardOutboxBadge } from '../useOutbox';
 import { card } from './card-harness';
 
 vi.mock('@/lib/cardToast', async (load) => ({
@@ -18,28 +18,32 @@ vi.mock('@/lib/cardToast', async (load) => ({
 
 const item = (ask: string, defaultAction = 'Blue') => ({ ask, defaultAction, hasDefault: Boolean(defaultAction), reversible: true, deadlinePkt: null });
 const items = [item('Red or blue?'), item('Which day?', 'Monday'), item('Who tells the client?', '')];
+/** A card of the machine "Studio". */
 const linked = (more: Partial<InboxCard> = {}): InboxCard => ({
   ...card('card-1', 'ask-1', items), body: 'Red or blue? Which day? Who?', ...more,
   metadata: { environment: { environmentName: 'Studio', askId: 'ask-1' }, ...more.metadata } as InboxCard['metadata'],
 });
 const one = (more: Partial<InboxCard> = {}) => linked({ items: items.slice(0, 1), body: 'Red or blue?', ...more });
+/** A card of this computer. */
+const here = (more: Partial<InboxCard> = {}): InboxCard => ({ ...one(more), metadata: more.metadata ?? {} });
 
 const kept = new Map<string, string>();
 let root: Root;
 /** The pane of a card, with everything it does with an answer. */
-let pane: { decision: DecisionDraftState; reply: CardReplyState; edit: (id: string, attach: (files: File[]) => void) => void };
+let pane: { decision: DecisionDraftState; reply: CardReplyState; edit: (id: string) => void };
 
 function Pane({ shown }: { shown: InboxCard }) {
   const decision = useDecisionDraft(useAnswersOnTheirWay(shown));
-  const { queue, edit } = useOutbox(shown, decision);
-  pane = { decision, reply: useCardReply({ card: shown, decision, onSnapshot: () => undefined, queue }), edit };
+  const { send, edit } = useOutbox(shown, decision);
+  const reply = useCardReply({ card: shown, decision, send, lanes: true });
+  pane = { decision, reply, edit: (id) => edit(id, reply) };
   return null;
 }
 const show = (shown: InboxCard) => act(async () => root.render(<Pane key={shown.id} shown={shown} />));
 const on = <Result,>(what: () => Result) => act(async () => what());
 const write = (note: string) => on(() => pane.reply.setNote(note));
 const press = () => on(() => pane.reply.submit());
-const edit = (message: Outgoing) => on(() => pane.edit(message.id, pane.reply.addFiles));
+const edit = (message: Outgoing) => on(() => pane.edit(message.id));
 /** What the box holds now. */
 const box = () => {
   const { note, rows, askChanged } = pane.decision.draft;
@@ -63,6 +67,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await write('');
+  await on(() => pane.reply.setLane(null));
   await act(async () => root.unmount());
   for (const { id } of outgoing()) take(id);
   kept.clear();
@@ -71,7 +76,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-describe('Send on a linked card', () => {
+describe('Send', () => {
   it('turns what is typed into a message and leaves the box free, also while Dusk is away', async () => {
     vi.stubGlobal('navigator', { onLine: false });
     await show(one());
@@ -85,10 +90,53 @@ describe('Send on a linked card', () => {
         options: { expectedAskMessageId: 'ask-1', expectedTextHash: sha256Hex('Red or blue?'), markDone: true, expectedItems: [{ ask: 'Red or blue?' }] },
       },
     }]);
-    expect([box(), pane.reply.sending, pane.reply.history]).toEqual([{ note: '', choices: [] }, false, ['Red, and bold.']]);
+    expect([box(), pane.reply.history]).toEqual([{ note: '', choices: [] }, ['Red, and bold.']]);
     await write('And in capitals.');
     await press();
     expect(outgoing().map(({ text }) => text)).toEqual(['Red, and bold.', 'And in capitals.']);
+  });
+
+  it('takes a card of this computer the same way, with its lane and the question T3 asks', async () => {
+    const asked = here({ metadata: { t3RuntimeRequest: { kind: 'user_input_request', questionsHash: 'questions-1' } } } as Partial<InboxCard>);
+    await show(asked);
+    await on(() => pane.reply.setLane('max'));
+    await write('Red');
+    await press();
+    expect(outgoing()).toMatchObject([{ machine: null, text: 'max lane\n\nRed', request: { to: 'reply', message: 'Red', options: {
+      expectedAskMessageId: 'ask-1', expectedQuestionsHash: 'questions-1', lane: 'max', markDone: true,
+    } } }]);
+    expect([box(), pane.reply.lane]).toEqual([{ note: '', choices: [] }, null]);
+    await edit(outgoing()[0]);
+    expect([outgoing(), box(), pane.reply.lane]).toEqual([[], { note: 'Red', choices: [] }, 'max']);
+  });
+
+  it('keeps files and lane for a newer ask, and says to look at the files', async () => {
+    vi.spyOn(api, 'uploadFile').mockResolvedValue({ path: '/uploads/plan.pdf' } as never);
+    let now = 10_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    await show(here());
+    await on(() => pane.reply.addFiles([new File(['plan'], 'plan.pdf')]));
+    await on(() => pane.reply.setLane('max'));
+    expect(pane.reply.askChangedLine).toBeNull();
+    await show(here({ askMessageId: 'ask-2', body: 'Red or green?' }));
+    expect([pane.reply.files.map(({ name }) => name), pane.reply.lane, pane.reply.askChangedLine]).toEqual([['plan.pdf'], 'max', 'files']);
+    now += LOOK_MS;
+    await press();
+    expect(outgoing()).toMatchObject([{ request: { options: { expectedAskMessageId: 'ask-2', lane: 'max', attachments: [{ path: '/uploads/plan.pdf' }] } } }]);
+    // A lane alone has nothing to look at.
+    await on(() => pane.reply.setLane('min'));
+    await show(here({ askMessageId: 'ask-3', body: 'Which red?' }));
+    expect([pane.reply.lane, pane.reply.askChangedLine]).toEqual(['min', null]);
+  });
+
+  it('leaves the card of a draft open, and one with two questions left', async () => {
+    await show(here({ id: 'card-2', kind: 'outbound_draft' }));
+    await write('Shorter, please');
+    await press();
+    await show(linked());
+    await write('What do you mean?');
+    await press();
+    expect(outgoing().map(({ request }) => request.options.markDone)).toEqual([false, false]);
   });
 
   it('sends one message for a double press', async () => {
@@ -101,9 +149,8 @@ describe('Send on a linked card', () => {
   it('takes a long message, and a shorter one next to answers', async () => {
     await show(linked());
     await write('a'.repeat(60_001));
-    expect([await press(), pane.reply.maxChars, pane.reply.canSendText]).toEqual([false, 60_000, false]);
+    expect([await press(), pane.reply.maxChars]).toEqual([false, 60_000]);
     await write('a'.repeat(60_000));
-    expect(pane.reply.canSendText).toBe(true);
     await on(() => pane.decision.setChoice(0, 'default'));
     expect([await press(), pane.reply.maxChars, outgoing()]).toEqual([false, 8_000, []]);
     await on(() => pane.decision.setChoice(0, null));
@@ -234,6 +281,28 @@ describe('Edit of a message', () => {
     await edit(outgoing()[0]);
     expect(vi.mocked(cardToast).warning).toHaveBeenCalledWith('Attach your files again', expect.objectContaining({ cardId: 'card-1' }));
   });
+});
+
+it('lets the person decide about what an earlier version of the page had not sent, once', async () => {
+  const old = (id: string, delivery: string, more: object) => ({
+    id, createdAt: '2026-12-20T02:00:00.000Z', delivery, timedOut: false, outgoingText: 'As the agent gets it',
+    payload: { expectedAskMessageId: 'ask-1', lane: null, attachments: [], text: '', itemNumbers: [4, 5, 6], clientRequestId: id, ...more },
+  });
+  kept.set('command-inbox:outbox:v1', JSON.stringify({ pausedCards: [], itemsByCard: { 'card-1': [
+    old('opt-1', 'sending', { kind: 'reply', text: 'Red' }),
+    old('opt-2', 'queued', { kind: 'decide', text: 'Thanks', decisions: [{ index: 1, choice: 'override', overrideText: 'Friday' }] }),
+  ] } }));
+  startSending(() => undefined)();
+  expect(outgoing()).toMatchObject([
+    { id: 'opt-1', cardId: 'card-1', stopped: true, mayHaveArrived: true, reason: 'Dusk was updated before T3 confirmed it.' },
+    { id: 'opt-2', cardId: 'card-1', stopped: true, mayHaveArrived: false, reason: 'Dusk was updated before it went out.' },
+  ]);
+  expect(outgoing()[1].at).toBeGreaterThan(outgoing()[0].at);
+  expect(kept.has('command-inbox:outbox:v1')).toBe(false);
+  await show(here());
+  // Nobody can tell which words of the card the choice was for, so it comes back as text.
+  await edit(outgoing()[0]);
+  expect([outgoing(), box()]).toEqual([[], { note: 'Red\n\n5. Friday\nThanks', choices: [], askChanged: 'reply' }]);
 });
 
 describe('A card in the list', () => {

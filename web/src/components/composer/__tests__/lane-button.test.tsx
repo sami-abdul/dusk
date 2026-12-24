@@ -47,12 +47,11 @@ it('sends no lane that was chosen before the kit went', async () => {
   installSessionStorage();
   choose('max');
   expect(field({})).not.toMatch(/\blane\b/i);
-  const enqueue = vi.fn();
-  const page = await loadPage({ enqueue });
+  const page = await loadPage();
   await page.show(ask);
-  expect(page.seen.reply).toMatchObject({ lane: null, dirty: false });
+  expect(page.seen.reply).toMatchObject({ lane: null, askChangedLine: null });
   await page.React.act(async () => page.seen.decision!.setNote('Use the blue one.'));
-  expect(await page.seen.reply!.submit()).toBe(true);
-  expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ lane: null, outgoingText: 'Use the blue one.' }));
+  await page.React.act(async () => void page.seen.reply!.submit());
+  expect(page.outgoing()).toMatchObject([{ text: 'Use the blue one.', request: { options: { lane: null } } }]);
   await page.close();
 });

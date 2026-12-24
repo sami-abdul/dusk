@@ -23,6 +23,10 @@ Text a person typed for an Inbox card SHALL be either in that card's reply box o
 - **WHEN** three messages for one ask wait, and the person presses Edit on the second
 - **THEN** the words of the second and the third are in the box in that order, next to what was typed there since, and only the first goes out by itself
 
+#### Scenario: Dusk is updated while a message waits
+- **WHEN** a page from before this change holds a message that did not go out, and is loaded again after the update
+- **THEN** the message is under the conversation, says that Dusk was updated, and goes out only after the person edited it
+
 #### Scenario: Remove by mistake
 - **WHEN** a person removes a message that waits and presses Undo
 - **THEN** it is back in its place and goes out as before
@@ -67,7 +71,7 @@ A message SHALL get its ID when the person presses Send and SHALL keep it in T3.
 - **THEN** T3 has it once
 
 ### Requirement: A Reply Belongs To The Ask It Was Sent For
-A message SHALL carry the ask that was on the card when the person pressed Send, and SHALL reach T3 only while the thread still waits on that ask, in the words the person read. When the ask moved, changed or was answered first, the message SHALL stop, say so and offer Edit and Remove, and it SHALL leave only once what was typed in it is back in the box. Text in the reply box SHALL stay when the ask changes, with a line that says so until the person edits, sends or clears it. Choices made for the older ask SHALL be dropped, and an answer typed into one of its questions SHALL move to the box with the number of its question when there were several.
+A message SHALL carry the ask that was on the card when the person pressed Send, and SHALL reach T3 only while the thread still waits on that ask, in the words the person read. When the ask moved, changed or was answered first, the message SHALL stop, say so and offer Edit and Remove, and it SHALL leave only once what was typed in it is back in the box. Text, files and lane in the reply box SHALL stay when the ask changes, with a line that says so until the person edits, sends or clears the text or the files. Choices made for the older ask SHALL be dropped, and an answer typed into one of its questions SHALL move to the box with the number of its question when there were several.
 
 #### Scenario: Answered on the phone first
 - **WHEN** a person answers a card on a phone while a message for the same ask waits on the computer
@@ -87,7 +91,19 @@ A message SHALL carry the ask that was on the card when the person pressed Send,
 
 #### Scenario: An answer is refused
 - **WHEN** an answer to one of several questions is refused, because the ask changed, the card closed or another window answered that question
-- **THEN** the typed words are in the box with the number of their question, also after a reload
+- **THEN** the answer waits under the conversation and says why, also after a reload, and Edit puts its words in the box with the number of their question
+
+#### Scenario: Files for a changed ask
+- **WHEN** a person attached a file, and the agent asks something newer on that card
+- **THEN** the file is still attached, with a line that says to check it before it goes out
+
+#### Scenario: A change to a draft that something came after
+- **WHEN** a person asks for a change to a draft, and something was said in its thread after that draft
+- **THEN** nothing is sent, the card shows what was said, and the person either asks for the change anyway or has their words back in the box
+
+#### Scenario: A question back in the person's own words
+- **WHEN** a person answers "Not sure. What do you recommend?" to the one question of a card
+- **THEN** T3 has the words, and the card stays open, whichever version of the page sent them
 
 #### Scenario: Undo after the agent asked again
 - **WHEN** a person hides a card, the agent asks the same again, and the person presses Undo

@@ -102,6 +102,23 @@ describe('the messages under a conversation', () => {
     expect(rows(page)).toEqual([]);
   });
 
+  it('are gone once the conversation has them, also when they had stopped', async () => {
+    const id = write('Red');
+    const page = await open();
+    await later(id, { stopped: true, mayHaveArrived: true, reason: 'T3 did not answer.' });
+    expect(rows(page)).toHaveLength(1);
+    props = { ...props, shown: [{ id: 't3-red', dispatchedRequestId: id }] };
+    await later(id, { reason: 'It is the same.' });
+    expect([rows(page), outgoing()]).toEqual([[], []]);
+  });
+
+  it('leave it to the card to ask about what came after a draft', async () => {
+    const id = write('Shorter, please');
+    const page = await open();
+    await later(id, { stopped: true, reason: 'Something happened in this thread after this draft.', later: { reason: 'user', messageId: 't3-later', excerpt: null, at: null } });
+    expect(rows(page)).toEqual([['Shorter, please', 'Not sent', 'Something happened in this thread after this draft.', 'Edit', 'Remove']]);
+  });
+
   it('wait for no message of another ask that is held back itself', async () => {
     const page = await open();
     let id = '';
