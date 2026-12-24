@@ -20,7 +20,9 @@ import { endDraft, heldDrafts, holdDraft, readHolds } from '@/lib/comms-held-dra
 import { sha256Hex } from '@/lib/draft-store';
 import { FluidProvider } from '@/lib/fluid-provider';
 import type { Source } from '@/lib/environments-api';
+import { T3State } from '@/lib/open-in-t3';
 import type { CommsItem, DashboardSnapshot, InboxCard, ThreadMessageItem } from '@/lib/types';
+import { t3State } from '@/lib/__tests__/t3-state';
 
 const ASK = 'The shop has two shades of blue.\n\nNEEDS YOU\nNeeds operator: Which blue do you want?\nDefault: the light one';
 const at = (minute: number) => `2026-12-01T09:${String(minute).padStart(2, '0')}:00.000Z`;
@@ -50,7 +52,8 @@ const props = (card: InboxCard, extra: Partial<ComponentProps<typeof CardDetail>
   card, snapshot: snapshotOf([card]), nowMs: Date.parse(at(30)), workspaceLabel: 'Work', threadCount: 1, threadFilterActive: false,
   onToggleThreadFilter() {}, keysEnabled: true, onSnapshot() {}, onOpenHealth() {}, ...extra,
 });
-const markup = (card: InboxCard, extra = {}) => renderToStaticMarkup(<FluidProvider><CardDetail {...props(card, extra)} /></FluidProvider>);
+const markup = (card: InboxCard, extra = {}, t3 = t3State()) =>
+  renderToStaticMarkup(<T3State.Provider value={t3}><FluidProvider><CardDetail {...props(card, extra)} /></FluidProvider></T3State.Provider>);
 const actions = (html: string) => [...html.matchAll(/data-action="(\w+)"/g)].map((match) => match[1]);
 /** The text of the one bubble that is marked as the ask. */
 const askOf = (html: string) => html.split('data-chat-variant="ask"').slice(1).map((part) => part.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '));
@@ -101,7 +104,7 @@ describe('the card of a paired machine', () => {
     expect(asked).toEqual(['/api/threads/@studio/colours/messages?limit=16']);
     expect(words(html)).toContain('Colours of the shop Decision · Work · Studio · ');
     expect(actions(html)).toEqual(['done', 'snooze', 'priority', 'hide']);
-    expect(html).toContain('href="https://app.t3.codes/threads/studio/colours"');
+    expect(markup(linkedCard())).toContain('href="https://app.t3.codes/threads/studio/colours"');
     expect(html.indexOf('Find a blue for the shop.')).toBeLessThan(html.indexOf('I look at the paint samples.'));
     expect(askOf(html)).toHaveLength(1);
     // One box takes the whole answer, so the ask still says what happens without one.
@@ -172,6 +175,11 @@ describe('the card of a paired machine', () => {
     expect(html).not.toContain('<textarea');
     expect(html).not.toMatch(/data-runtime-request|data-run-failed/);
     expect(actions(html)).toEqual(['done', 'snooze', 'priority', 'hide']);
+    // Where nothing opens the thread, it says on which computer the answer is waited for.
+    stubWindow({ location: { search: '', hostname: '127.0.0.1' } });
+    const nowhere = markup(card, {}, t3State({ machines: {} }));
+    expect(words(nowhere.slice(nowhere.indexOf('data-linked-reply')))).toContain('Answer this one in T3 on Studio.');
+    expect(nowhere).not.toContain('Open in T3');
   });
 
   it('leaves a draft that does not wait in Comms in the words of its agent, with the box to answer it', () => {
@@ -190,7 +198,8 @@ describe('the card of a paired machine', () => {
     const drafted = (...drafts: CommsItem[]) => linkedCard({ kind: 'outbound_draft', askMessageId: 'message-draft', body: ['I wrote to Dana.',
       ...drafts.map((one) => `**Draft for Dana Reyes, WhatsApp**\n\n${one.fullText}`), 'NEEDS YOU\nNeeds operator: Shall I send it?'].join('\n\n'),
     }, {}, { draftId: drafts[0].id, draftBody: drafts[0].fullText, ...(drafts.length > 1 ? { draftIds: drafts.map(({ id }) => id) } : {}) });
-    const page = (card: InboxCard, comms: CommsItem[]) => markup(card, { snapshot: { ...snapshotOf([card]), comms, people: groupCommsPeople(comms) } });
+    const page = (card: InboxCard, comms: CommsItem[], t3?: ReturnType<typeof t3State>) =>
+      markup(card, { snapshot: { ...snapshotOf([card]), comms, people: groupCommsPeople(comms) } }, t3);
     const fields = (html: string) => [...html.matchAll(/<textarea[^>]*data-draft-editor[^>]*>([^<]*)</g)].map((match) => match[1]);
 
     it('has what Comms has for it, beside the box for an answer', () => {
@@ -224,14 +233,14 @@ describe('the card of a paired machine', () => {
     });
 
     it('only shows what is known of a draft that is cut off, and leads to the rest, as the card of this computer does', () => {
-      const cut = { ...first, fullText: asCut(first.fullText) };
+      const cut = { ...first, threadLink: 't3-thread://v2/studio/colours', fullText: asCut(first.fullText) };
       const card = drafted(cut);
       for (const shown of [card, { ...card, metadata: { ...card.metadata, environment: undefined } }]) {
         const html = page(shown, [cut]);
         const draft = html.slice(html.indexOf('data-draft-cut'));
         expect(draft).toMatch(/Draft, cut off.*Open the thread in T3 to read and copy all of it\./s);
         expect(draft).toMatch(new RegExp(`<p[^>]*>${first.fullText}</p>`));
-        expect(draft).toMatch(/href="t3-thread:\/\/v2\/env-test\/thread-dana-draft"[^>]*>.*Open thread/s);
+        expect(draft).toMatch(/href="https:\/\/app\.t3\.codes\/threads\/studio\/colours"[^>]*>.*Open thread/s);
         expect(html).not.toContain(CUT_MARK);
         expect(html).not.toMatch(/data-draft-editor|data-copy-draft|data-ask-changes|data-confirm-slider|data-draft-confirm/);
         expect(html).toContain('<textarea');
@@ -241,6 +250,11 @@ describe('the card of a paired machine', () => {
       expect([fields(both), both.match(/data-draft-cut/g), both.match(/data-confirm-slider/g)]).toMatchObject([[second.fullText], { length: 1 }, { length: 1 }]);
       // None of its words are known: it is still there.
       expect(page(drafted({ ...cut, fullText: CUT_MARK }), [{ ...cut, fullText: CUT_MARK }])).toContain('Draft, cut off');
+      // Where nothing opens the thread, it says on which computer the rest is.
+      stubWindow({ location: { search: '', hostname: '127.0.0.1' } });
+      const nowhere = page(card, [cut], t3State({ machines: {} }));
+      expect(words(nowhere.slice(nowhere.indexOf('data-draft-cut')))).toContain('It is in T3 on Studio.');
+      expect(nowhere).not.toContain('Open thread');
     });
 
     it('leaves a draft that was copied here to Comms, which asks whether it was sent once the card closed', async () => {

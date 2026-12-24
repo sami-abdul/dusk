@@ -1141,7 +1141,7 @@ export class SyncEngine {
         workspace: primary.workspace,
         title: primary.threadTitle ?? primary.title,
         threadId,
-        threadLink: primary.threadLink ?? `t3-thread://v2/thread/${threadId}`,
+        threadLink: primary.threadLink ?? `t3-thread://v2/${this.config.t3EnvironmentId}/${threadId}`,
         status: hasFailed ? 'failed' : 'needs_you',
         activeProvider,
         activeModel,
