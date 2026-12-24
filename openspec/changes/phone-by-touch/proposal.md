@@ -22,5 +22,6 @@ An open card and Comms were made for a thumb already. The rest was not.
 ## Impact
 
 - New: `web/src/touch.css`, `web/vite/least-text.ts`.
-- `web/vite.config.ts`, `web/index.html`, `web/src/main.tsx`, `web/src/components/ui/button.tsx`, `web/src/App.tsx`.
+- `web/src/hooks/useMediaQuery.ts` asks for a finger where a component has to know.
+- `web/vite.config.ts`, `web/index.html`, `web/src/main.tsx`, `web/src/App.tsx`.
 - A few places that keep a small look or cover the whole screen, and `DESIGN.md`.
