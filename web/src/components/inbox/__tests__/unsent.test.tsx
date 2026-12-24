@@ -9,7 +9,7 @@ import {
   appendVoiceTranscriptToStoredCardDraft, clearAllScopedDrafts, draftStorageKey, fileKey, getStagedCardAttachments, readCardDraft,
   setStagedCardAttachments, updateStagedUpload,
 } from '@/lib/draft-store';
-import { askOf, change, outgoing, send, take, type Outgoing } from '@/lib/outgoing';
+import { askOf, change, nextOf, outgoing, send, subscribeOutgoing, take, type Outgoing } from '@/lib/outgoing';
 import type { InboxCard } from '@/lib/types';
 import { nextAskOf } from '../card-actions';
 import { deleteUnsent, leftBehind, unsentOn, useFollowAsks, useNotSent, type NotSentCard } from '../unsent';
@@ -132,14 +132,35 @@ describe('what was written for a card', () => {
     expect([words('first'), notSent]).toEqual([[], []]);
   });
 
-  it('waits for the words of somebody who speaks there, and goes as one', async () => {
+  it('waits for the words of somebody who speaks there, and goes as one, with the lane', async () => {
     await write(first, 'Blue');
+    await on(() => setStagedCardAttachments('first', { ask: null, files: [], uploads: {}, lane: 'max' }));
     let arrived!: () => void;
     await on(() => { arrived = noteSpeaking('first'); });
     await show(closed(first), second);
     expect([box('first'), box('second'), notSent]).toEqual([['Blue', undefined], null, []]);
     await on(() => { appendVoiceTranscriptToStoredCardDraft('first', 'ask-first', 'and bold'); arrived(); });
-    expect([box('first'), box('second')]).toEqual([null, ['Blue and bold', 'text']]);
+    expect([box('first'), box('second'), getStagedCardAttachments('second')?.lane]).toEqual([null, ['Blue and bold', 'text'], 'max']);
+  });
+
+  it('lets no message go out while it is on its way to the next ask, or while it goes and comes back', async () => {
+    await show(first);
+    const red = mail(first, 'Red');
+    mail(first, 'And bold');
+    await stop(red);
+    // Whoever sends hears of each change at once.
+    const loose: string[] = [];
+    const end = subscribeOutgoing(() => { for (const id of ['first', 'second']) loose.push(...(nextOf(id) ? [nextOf(id)!.text] : [])); });
+    await show(closed(first), second);
+    expect(words('second')).toEqual(['Red', 'And bold']);
+    let undo!: () => void;
+    await on(() => { undo = deleteUnsent('second'); });
+    expect(outgoing()).toEqual([]);
+    await on(() => undo());
+    expect(words('second')).toEqual(['Red', 'And bold']);
+    await on(() => { take(red, true); });
+    end();
+    expect([outgoing(), loose]).toEqual([[], []]);
   });
 
   it('is not sent while no other ask took its place, the card that closed last first', async () => {
@@ -168,6 +189,9 @@ describe('what was written for a card', () => {
     expect(notSent.map(({ title, text }) => [title, text])).toEqual([['Alpha', 'Blue']]);
     await stop(outgoing()[0].id, { mayHaveArrived: true });
     expect(notSent.slice(1)).toEqual([{ id: 'other', title: 'About other', text: 'Thanks', files: [], mayHaveArrived: true }]);
+    // Words that were only spoken have it too.
+    await on(() => appendVoiceTranscriptToStoredCardDraft('spoken', 'ask', 'Hello there', null, 'Charlie'));
+    expect(notSent.find(({ id }) => id === 'spoken')).toMatchObject({ title: 'Charlie', text: 'Hello there' });
     // From before the box kept a title.
     await on(() => window.localStorage.setItem(draftStorageKey('older'), JSON.stringify({ askMessageId: 'ask', note: 'Hello', rows: {} })));
     expect(notSent.find(({ id }) => id === 'older')).toMatchObject({ title: 'A card that is no longer here', text: 'Hello' });
@@ -178,8 +202,8 @@ describe('what was written for a card', () => {
     await on(() => setStagedCardAttachments('second', { ask: null, files: [], uploads: {}, lane: 'max' }));
     expect([unsentOn('first'), unsentOn('second')]).toEqual([null, null]);
     await show(closed(first, 'answered_in_t3'), closed(second, 'answered_in_t3'));
-    // A lane has no use on a closed card, and would hold back a new version of the page.
-    expect([notSent, getStagedCardAttachments('second')]).toEqual([[], null]);
+    // Neither has a use on a closed card. A lane would hold back a new version of the page, and the browser keep a choice for good.
+    expect([notSent, getStagedCardAttachments('second'), box('first')]).toEqual([[], null, null]);
   });
 
   it('is named in the notice when the person puts its card away', async () => {
@@ -208,5 +232,21 @@ describe('what was written for a card', () => {
     await write(first, 'Green');
     await on(() => undo());
     expect([box('first'), words('first')]).toEqual([['Green', undefined], ['Red']]);
+  });
+
+  it('comes back with Undo also over what an earlier version kept, and with a file whose upload nobody heard the end of', async () => {
+    const plan = new File(['plan'], 'plan.pdf');
+    await on(() => window.sessionStorage.setItem(draftStorageKey('first'), JSON.stringify({ askMessageId: 'ask-first', note: 'Older', rows: {} })));
+    await on(() => window.localStorage.setItem(draftStorageKey('first'), JSON.stringify({ askMessageId: 'ask-first', note: 'Newer', rows: {} })));
+    await on(() => setStagedCardAttachments('first', { ask: null, files: [plan], uploads: { [fileKey(plan)]: { status: 'uploading' } }, lane: null }));
+    await show(closed(first, 'answered_in_t3'));
+    let undo!: () => void;
+    await on(() => { undo = deleteUnsent('first'); });
+    expect(notSent.map(({ text }) => text)).toEqual(['Older']);
+    updateStagedUpload(plan, { status: 'ready', path: '/uploads/plan.pdf' });
+    await on(() => undo());
+    expect([notSent.map(({ text }) => text), getStagedCardAttachments('first')?.uploads[fileKey(plan)].status]).toEqual([['Newer'], 'error']);
+    await on(() => deleteUnsent('first'));
+    expect(notSent.map(({ text }) => text)).toEqual(['Older']);
   });
 });

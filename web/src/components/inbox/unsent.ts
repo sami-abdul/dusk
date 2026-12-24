@@ -15,7 +15,9 @@ import {
   subscribeCardDrafts,
   subscribeStagedCards,
   writeCardDraft,
+  type UploadState,
 } from '@/lib/draft-store';
+import { asOne, share } from '@/lib/every-window';
 import { change, filesOf, isHeld, outgoing, putBack, subscribeOutgoing, take, type Outgoing } from '@/lib/outgoing';
 import type { InboxCard } from '@/lib/types';
 import { nextAskOf } from './card-actions';
@@ -65,17 +67,28 @@ export function leftBehind(cards: readonly InboxCard[]): string | undefined {
 
 /** Throws that away. The function it returns brings it back. */
 export function deleteUnsent(cardId: string): () => void {
+  const key = draftStorageKey(cardId);
   const draft = draftOf(cardId);
   const staged = getStagedCardAttachments(cardId);
-  const messages = waitingOn(cardId).flatMap(({ id }) => take(id));
-  writeCardDraft(draftStorageKey(cardId), null);
-  setStagedCardAttachments(cardId, null);
-  return () => {
-    if (draft !== null && draftOf(cardId) === null) writeCardDraft(draftStorageKey(cardId), draft);
-    if (staged && !getStagedCardAttachments(cardId)) setStagedCardAttachments(cardId, staged);
+  // As one, or a message would go out as soon as the one that holds it back is gone.
+  const messages = asOne(() => {
+    writeCardDraft(key, null);
+    setStagedCardAttachments(cardId, null);
+    return waitingOn(cardId).flatMap(({ id }) => take(id));
+  });
+  // Text that an earlier version kept shows again once nothing covers it.
+  const left = draftOf(cardId);
+  return () => asOne(() => {
+    if (draft !== null && draftOf(cardId) === left) share(key, draft);
+    if (staged && !getStagedCardAttachments(cardId)) setStagedCardAttachments(cardId, { ...staged, uploads: heardOf(staged.uploads) });
     for (const message of messages) putBack(message);
-  };
+  });
 }
+
+/** Nobody heard how an upload went on whose file was attached nowhere, so it can be tried again. */
+const heardOf = (uploads: Record<string, UploadState>): Record<string, UploadState> =>
+  Object.fromEntries(Object.entries(uploads).map(([key, upload]) =>
+    [key, upload.status === 'uploading' ? { status: 'error', message: 'The upload was stopped' } : upload]));
 
 function takeText(from: string, next: InboxCard): boolean {
   const { note, askChanged } = typedIn(draftOf(from));
@@ -124,18 +137,21 @@ function follow(gaveWay: readonly { from: string; next: InboxCard }[]): boolean 
   // Each change it makes calls it again.
   if (following) return false;
   following = true;
-  let went = false;
   try {
-    const holds = holding();
-    for (const { from, next } of gaveWay) {
-      // While somebody speaks there, all of it waits for the words and then goes together.
-      if (!holds.has(from) || awaitsWords(from)) continue;
-      for (const take of [takeText, takeFiles, takeMessages]) went = take(from, next) || went;
-    }
+    // As one, or a message would go out before the one that holds it back has come along.
+    return asOne(() => {
+      const holds = holding();
+      let went = false;
+      for (const { from, next } of gaveWay) {
+        // While somebody speaks there, all of it waits for the words and then goes together.
+        if (!holds.has(from) || awaitsWords(from)) continue;
+        for (const take of [takeText, takeFiles, takeMessages]) went = take(from, next) || went;
+      }
+      return went;
+    });
   } finally {
     following = false;
   }
-  return went;
 }
 
 const subscribeUnsent = (reader: () => void): (() => void) => {
@@ -157,11 +173,13 @@ export function useFollowAsks(cards: readonly InboxCard[]): number {
     return subscribeUnsent(look);
   }, [cards]);
   useLayoutEffect(() => {
-    // A lane and the names of lost files have no use on a closed card, and they would hold back a new version of the page.
+    // What nobody wrote or attached has no use on a closed card. A lane and the names of lost files would hold back a
+    // new version of the page, and the browser would keep a choice for good.
     for (const card of cards) {
-      if (card.status !== 'done' && card.status !== 'hidden') continue;
-      const staged = getStagedCardAttachments(card.id);
-      if (staged && staged.files.length === 0 && !isPutAway(card)) setStagedCardAttachments(card.id, null);
+      if ((card.status !== 'done' && card.status !== 'hidden') || isPutAway(card) || awaitsWords(card.id)) continue;
+      if (getStagedCardAttachments(card.id)?.files.length === 0) setStagedCardAttachments(card.id, null);
+      const draft = draftOf(card.id);
+      if (draft !== null && !typedIn(draft).note.trim()) writeCardDraft(draftStorageKey(card.id), null);
     }
   }, [cards]);
   return times;

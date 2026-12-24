@@ -620,6 +620,17 @@ describe('a card that closes with something written for it', () => {
     expect([openCard(), came()]).toEqual(['e', null]);
   });
 
+  it.each<[string, 'instead' | null]>([
+    // What the person wrote, or chose, is the note of the card then.
+    ['Yes, go with blue.', null], ['default: Blue', null], ['all_decisions_answered', null], ['marked_done_in_inbox', null],
+    ['answered_in_t3', 'instead'], ['pr_merged', 'instead'], ['suppressed_by_rule', 'instead'],
+  ])('knows the end "%s" as the person\'s own or not', async (note, how) => {
+    await mount(five);
+    await press('b');
+    await receive(closed('b', note));
+    expect([openCard(), came()]).toEqual(['c', how]);
+  });
+
   it('waits for the words of somebody who speaks, and then goes along', async () => {
     await mount(five);
     await press('c');

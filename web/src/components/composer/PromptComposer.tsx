@@ -18,6 +18,7 @@ import { MenuItem } from '@/components/ui/menu-item';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
+import { cardSource } from '@/lib/card-kinds';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { noRecordingWords, whyNoRecording } from '@/lib/dictation';
 import { appendVoiceTranscriptToStoredCardDraft } from '@/lib/draft-store';
@@ -235,7 +236,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
       const snap = voiceCardSnapshotRef.current;
       const [capturedCardId, capturedAskRaw, capturedQuestion] = capturedTargetKey ? capturedTargetKey.split('::') : [snap.cardId, snap.askMessageId ?? ''];
       const capturedAsk = capturedAskRaw ? capturedAskRaw : null;
-      appendVoiceTranscriptToStoredCardDraft(capturedCardId, capturedAsk, text, capturedQuestion);
+      appendVoiceTranscriptToStoredCardDraft(capturedCardId, capturedAsk, text, capturedQuestion, cardSource(card));
       cardToast.success('Voice note saved to draft', {
         cardId: capturedCardId,
         cardTitle: snap.title || snap.summary,

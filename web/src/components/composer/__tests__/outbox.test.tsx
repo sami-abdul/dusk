@@ -199,6 +199,18 @@ describe('Send', () => {
     expect([await press(), outgoing().length]).toEqual([true, 1]);
   });
 
+  it('takes two presses at once as one, and the same defaults again once their message was removed', async () => {
+    vi.stubGlobal('navigator', { onLine: false });
+    await show(here());
+    await on(() => pane.decision.setChoice(0, 'default'));
+    const defaults = pane.decision.selections;
+    await on(() => pane.decision.setChoice(0, null));
+    for (const round of ['first', 'second']) {
+      expect([round, await on(() => [pane.reply.submit(defaults), pane.reply.submit(defaults)]), outgoing().length]).toEqual([round, [true, true], 1]);
+      await on(() => take(outgoing()[0].id));
+    }
+  });
+
   it('sends no more files than go out at once, when those of an earlier ask joined', async () => {
     const files = Array.from({ length: 9 }, (_, i) => new File(['plan'], `${i}.pdf`));
     const uploads = Object.fromEntries(files.map((file) => [fileKey(file), { status: 'ready' as const, path: `/uploads/${file.name}` }]));

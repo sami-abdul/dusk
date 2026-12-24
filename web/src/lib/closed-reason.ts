@@ -52,6 +52,13 @@ export const doneLabel = (note: string | null): 'Done' | 'Closed' => (note && BY
 const OWN_DOING = ['marked_done_in_inbox', 'batch_done_in_inbox', 'hidden_by_operator', 'batch_hidden_in_inbox'];
 /** A note of the server's own. Any other is what the person answered. */
 const isCode = (note: string) => /^[a-z0-9]+(_[a-z0-9]+)+$/.test(note);
+/** Codes for what else a person does in the app. */
+const DONE_HERE = [
+  ...OWN_DOING, 'answered_in_dusk', 'all_decisions_answered', 'operator_confirmed', 'confirmed_sent_in_comms', 'draft_archived_in_comms', 'comms_closed',
+];
+/** Whether a person dealt with a card in the app, in whichever window. Every other end came by itself, or from T3. */
+export const endedHere = ({ resolutionNote: note }: Pick<InboxCard, 'resolutionNote'>): boolean =>
+  Boolean(note) && (DONE_HERE.includes(note!) || !isCode(note!));
 
 /** Whether what an alert was about is over, so that nothing is left to press on it. */
 export const isOver = ({ resolutionNote }: Pick<InboxCard, 'resolutionNote'>) =>

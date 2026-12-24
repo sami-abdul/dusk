@@ -8,9 +8,29 @@
 const unstored = new Map<string, string>();
 const readers = new Set<{ prefix: string; reader: () => void }>();
 
+/** What changed so far of several changes that count as one. */
+let together: Set<string | null> | null = null;
+
+const tell = (keys: ReadonlySet<string | null>): void => {
+  for (const { prefix, reader } of [...readers]) if ([...keys].some((key) => key === null || key.startsWith(prefix))) reader();
+};
+
 /** Calls whoever reads this key, or everybody. */
 export function tellReaders(key: string | null): void {
-  for (const { prefix, reader } of [...readers]) if (key === null || key.startsWith(prefix)) reader();
+  if (together) together.add(key);
+  else tell(new Set([key]));
+}
+
+/** Makes several changes as one. Whoever reads them hears of it once all are made, and acts on none of the states between. */
+export function asOne<T>(change: () => T): T {
+  if (together) return change();
+  const keys = (together = new Set<string | null>());
+  try {
+    return change();
+  } finally {
+    together = null;
+    tell(keys);
+  }
 }
 
 /** Whether a reload of the page would lose some of it. */

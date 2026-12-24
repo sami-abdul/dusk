@@ -396,7 +396,9 @@ export function appendVoiceTranscriptToStoredCardDraft(
   askMessageId: string | null,
   transcript: string,
   /** On a paired machine's card, the hash of the words it showed when they were spoken. */
-  question?: string | null
+  question?: string | null,
+  /** What the card is called, for the day when it is gone. */
+  title?: string
 ): void {
   const key = draftStorageKey(cardId);
   const clean = transcript.trim();
@@ -410,6 +412,7 @@ export function appendVoiceTranscriptToStoredCardDraft(
       reopened?: number[];
       question?: string;
       askChanged?: string;
+      title?: string;
     } = {
       askMessageId: askMessageId ?? null,
       rows: {},
@@ -435,6 +438,7 @@ export function appendVoiceTranscriptToStoredCardDraft(
         note: nextNote,
         reopened: Array.isArray(parsed.reopened) ? parsed.reopened : [],
         ...(otherAsk ? { askChanged: parsed.askChanged ?? 'text' } : {}),
+        title: parsed.title ?? title,
       })
     );
   } catch {

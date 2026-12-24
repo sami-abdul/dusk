@@ -32,7 +32,7 @@ import {
   persistChunkReloadCardId,
   setActiveChunkRecoveryCardId,
 } from '@/lib/chunk-recovery';
-import { byClosing, byReturn, isOver } from '@/lib/closed-reason';
+import { byClosing, byReturn, endedHere, isOver } from '@/lib/closed-reason';
 import { useAwaitsWords } from '@/lib/dictation';
 import { readScopedDraft, scopedDraftKey } from '@/lib/draft-store';
 import type { Source } from '@/lib/environments-api';
@@ -553,7 +553,7 @@ export function InboxView({
     if (before.id === activeCard.id) return before.came;
     if (jumpRequest || selectedCardId !== before.id) return null;
     if (chosenCard && nextAskOf(chosenCard, snapshot.cards) === activeCard) return 'along';
-    return chosenCard && (isPutAway(chosenCard) || chosenCard.resolutionNote === 'answered_in_dusk') ? null : 'instead';
+    return chosenCard && (isPutAway(chosenCard) || endedHere(chosenCard)) ? null : 'instead';
   })();
 
   useEffect(() => {
