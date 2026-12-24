@@ -102,6 +102,23 @@ function buildFixture(options: FixtureOptions = {}): void {
   db.close();
 }
 
+interface OddRows {
+  /** Number of the row, ID of the chat, date of its last message. */
+  chats?: [number | bigint, string, number | bigint | string][];
+  /** Number of the row, number of its chat, text, date. */
+  messages?: [number | bigint, number | bigint, string, number | bigint | string][];
+}
+
+/** Rows that WhatsApp would not write, stored as they are. */
+function addOddRows({ chats = [], messages = [] }: OddRows): void {
+  const db = new DatabaseSync(paths.dbPath);
+  const chat = db.prepare("INSERT INTO ZWACHATSESSION (Z_PK, ZCONTACTJID, ZPARTNERNAME, ZLASTMESSAGEDATE, ZSESSIONTYPE) VALUES (?, ?, 'Riley Example', ?, 0)");
+  for (const row of chats) chat.run(...row);
+  const message = db.prepare('INSERT INTO ZWAMESSAGE (Z_PK, ZCHATSESSION, ZTEXT, ZMESSAGEDATE, ZISFROMME) VALUES (?, ?, ?, ?, 0)');
+  for (const row of messages) message.run(...row);
+  db.close();
+}
+
 const adapter = (options: WhatsAppMacOptions = {}) => createWhatsAppMacAdapter({ platform: 'darwin', paths, ...options });
 
 const TERMINAL: FullDiskAccessHelp = {
@@ -228,6 +245,48 @@ describe('WhatsApp desktop reader', () => {
     expect(await shown(hyphen)).toEqual(['+1\u00a0(555)\u00a0000\u20119999', '~Robin Example']);
     expect(await shown(PERSON)).toEqual(['Alex Example', null]);
     expect(await shown(GROUP)).toEqual(['Launch crew', null]);
+  });
+
+  // No calendar has these, and JavaScript cannot hold the larger ones.
+  it.each<[string, number | bigint | string]>([
+    ['far beyond every calendar', 1e300],
+    ['a little beyond every calendar', 8.7e12],
+    ['in a year of five digits', 252_423_993_600],
+    ['too large for a number', 9_223_372_036_854_775_807n],
+    ['before every calendar', -1e300],
+    ['no date at all', 'some day'],
+  ])('keeps every chat and message when one has a date %s', async (_, date) => {
+    buildFixture();
+    const odd = '15550009999@s.whatsapp.net';
+    addOddRows({
+      chats: [[40, odd, date]],
+      messages: [[40, 40, 'Did you get the plan?', minutesAgo(3)], [41, 1, 'And one more thing', date]],
+    });
+    const chats = await adapter().listChats();
+    expect(chats.ok && chats.value.map((chat) => [chat.id, chat.lastMessageAt !== null])).toEqual(
+      expect.arrayContaining([[PERSON, true], [GROUP, true], [OTHER, true], [OLD, true], [odd, false]]),
+    );
+    const read = await adapter().readConversations(null, NOW - 7 * 24 * 3600_000, 40);
+    const texts = (id: string) => read.ok ? read.value.find((c) => c.chat.id === id)?.messages.map((m) => m.text) : null;
+    expect(texts(GROUP)).toEqual(['Who has the keys?', '[Photo]', 'Can someone answer?']);
+    // The chat with the odd date is read by the dates of its messages.
+    expect(texts(odd)).toEqual(['Did you get the plan?']);
+    expect(texts(PERSON)).toHaveLength(3);
+    const message = read.ok ? read.value.find((c) => c.chat.id === PERSON)!.messages.find((m) => m.text === 'And one more thing') : null;
+    expect(message).toMatchObject({ id: 'wa:41', sentAt: null });
+  });
+
+  it('keeps every chat and message when the number of one is too large for JavaScript', async () => {
+    buildFixture();
+    const odd = '15550009999@s.whatsapp.net';
+    const large = 9_007_199_254_740_993n;
+    addOddRows({
+      chats: [[large, odd, minutesAgo(3)]],
+      messages: [[large, large, 'Did you get the plan?', minutesAgo(3)], [large + 2n, large + 1n, 'Of no chat', minutesAgo(3)]],
+    });
+    const read = await adapter().readConversations(null, NOW - 7 * 24 * 3600_000, 40);
+    expect(read.ok && read.value.map((c) => c.chat.id)).toEqual([odd, PERSON, GROUP, OTHER]);
+    expect(read.ok && read.value[0].messages).toMatchObject([{ id: 'wa:9007199254740993', text: 'Did you get the plan?' }]);
   });
 
   it('reads an older schema without the optional tables and columns', async () => {
@@ -452,6 +511,21 @@ describe('WhatsApp intake', () => {
     expect(waiting.preview).toBe('Alex Example: Great. Can you confirm the price by Friday?');
     const replied = items.find((item) => item.contact === '+15550002222')!;
     expect(replied).toMatchObject({ state: 'waiting', waitReason: 'operator_replied' });
+  });
+
+  it('gives a chat whose newest message has an odd date the time of the one before it', async () => {
+    buildFixture();
+    addOddRows({ messages: [[41, 1, 'And can you send the plan?', 1e300]] });
+    const mac = intake();
+    await mac.connect();
+    await mac.setSelection({ allChats: true, chatIds: [] });
+    const { items, ok } = await mac.collect(NOW);
+    expect(ok).toBe(true);
+    expect(items).toHaveLength(3);
+    expect(items.find((item) => item.contact === 'Alex Example')).toMatchObject({
+      state: 'needs_reply', preview: 'Alex Example: And can you send the plan?',
+      updatedAt: new Date(NOW - 5 * 60_000).toISOString(),
+    });
   });
 
   it('select all covers chats that start later', async () => {
