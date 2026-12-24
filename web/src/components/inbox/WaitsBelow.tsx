@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils';
 
 /** What the person still has to do on this card, in a few words. Null when nothing waits. */
 export function waitsBelow({ decisions, draft }: { decisions: number; draft: boolean }): string | null {
-  if (decisions > 0) return decisions === 1 ? '1 decision' : `${decisions} decisions`;
+  if (decisions > 0) return decisions === 1 ? '1 question' : `${decisions} questions`;
   return draft ? 'Copy and confirm' : null;
 }
 

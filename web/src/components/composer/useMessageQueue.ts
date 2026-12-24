@@ -999,7 +999,7 @@ export function useMessageQueue({
             ...toastLink,
             description:
               left > 0
-                ? `${left} ${left === 1 ? 'item is' : 'items are'} still open on this card.`
+                ? `${left} ${left === 1 ? 'question is' : 'questions are'} still open on this card.`
                 : undefined,
           });
         }

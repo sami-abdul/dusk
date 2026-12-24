@@ -29,17 +29,17 @@ Press `?` in the app for the same list. There it leaves out what does nothing on
 | `J` `↓` | Next person |
 | `K` `↑` | Previous person |
 
-## Decisions
+## Questions
 
-On a card with two or more questions the digits pick one and no longer change the screen.
+On a card with two or more questions the digits pick one and no longer change the screen. A key only chooses an answer. It goes out with `⌘↵` or Send.
 
 | Key | What it does |
 |---|---|
-| `1` `…` `9` | Pick a decision, on a card with two or more |
-| `D` | Stage approval |
-| `O` | Override with your own answer |
-| `H` | Defer and keep the ask open |
-| `⇧D` | Use every safe default |
+| `1` `…` `9` | Pick a question, on a card with two or more |
+| `D` | Choose the first answer, such as the default |
+| `O` | Write your own answer |
+| `H` | Choose Not now |
+| `⇧D` | Choose every safe default |
 | `⌘↵` | Send the answers |
 
 ## Reply

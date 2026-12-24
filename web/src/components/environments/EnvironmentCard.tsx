@@ -5,10 +5,8 @@ import type { Source } from '@/lib/environments-api';
 import { threadWords, useOpenInT3 } from '@/lib/open-in-t3';
 
 export function MachineBadge({ item }: { item: object }) {
-  const { environmentName, stale } = item as Partial<Source>;
-  return environmentName ? <span className="text-xs text-ink-secondary">
-    {environmentName}{stale && <strong className="text-[var(--u-high-ink)]"> · Out of date</strong>}
-  </span> : null;
+  const { environmentName } = item as Partial<Source>;
+  return environmentName ? <span className="text-xs text-ink-secondary">{environmentName}</span> : null;
 }
 
 /** In place of the reply box, for a card of a paired machine that takes no answer here: where the person can give one. */

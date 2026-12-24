@@ -117,7 +117,7 @@ describe('the card of an alert', () => {
       const html = (await show(plan())).markup();
       expect(html).toContain('data-check-again');
       expect(html).not.toMatch(/data-action="(?:done|hide|priority)"/);
-      expect(html).not.toMatch(/textarea|Approve|Override|Defer|Completed|Reply/);
+      expect(html).not.toMatch(/textarea|Approve|Take default|Not now|I did it|Reply/);
       // On a phone Snooze stands behind More.
       expect(html).toContain(onPhone ? 'aria-label="More"' : 'data-action="snooze"');
     }

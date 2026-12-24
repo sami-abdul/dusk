@@ -23,7 +23,7 @@ export type ProposalKind = 'will' | 'needs_approval' | 'none';
 
 export interface RowModel {
   index: number;
-  /** The number the agent gave the item, used in the reply ("2. Override: ..."). */
+  /** The number the agent gave the item, used in the reply ("2. Answer: ..."). */
   number: number;
   ask: string;
   context: string | null;
@@ -35,12 +35,10 @@ export interface RowModel {
   /** Without a default: why the agent waits, or what it does by itself. */
   note: DefaultNote | null;
   /**
-   * A staged choice. Only `default` rows can also participate in Take all defaults.
-   * Sign-ins and outbound messages require a separate human action.
+   * The first choice of the row. Null where nothing but an answer in words fits. Only a `default` can go out at one
+   * press. A sign-in or a message to somebody is a step of the person, so there it is `done`: a yes would do nothing.
    */
-  accept: 'default' | 'approve' | null;
-  /** The operator can report the step as done by hand (sign-ins and grants). */
-  canDone: boolean;
+  accept: 'default' | 'approve' | 'done' | null;
   sensitive: boolean;
   deadline: Pick<NeedsOperatorItem, 'deadlineAt' | 'deadlinePkt'>;
   answered: StoredAnswer | null;
@@ -235,7 +233,7 @@ function describeItem(
   const humanAction = card.kind === 'auth_grant' || card.kind === 'outbound_draft';
   const sensitive = Boolean(item.sensitive) || (humanAction && !card.items.some((row) => row.sensitive));
   const safe = reversible && !humanAction && !card.metadata?.t3RuntimeRequest;
-  const accept = sensitive || requiresAnswer ? null : safe ? 'default' : 'approve';
+  const accept = requiresAnswer ? null : sensitive ? 'done' : safe ? 'default' : 'approve';
   return {
     index,
     number: item.itemNumber ?? index + 1,
@@ -248,7 +246,6 @@ function describeItem(
     proposal: !hasDefault ? 'none' : accept === 'default' ? 'will' : 'needs_approval',
     note: hasDefault ? null : readDefaultNote(item.defaultNote),
     accept,
-    canDone: sensitive && card.kind === 'auth_grant' && !card.metadata?.t3RuntimeRequest,
     sensitive,
     deadline: { deadlineAt: item.deadlineAt ?? null, deadlinePkt: item.deadlinePkt ?? null },
     answered,
@@ -268,38 +265,45 @@ export function buildRowModels(card: Pick<InboxCard, 'kind' | 'askMessageId' | '
 }
 
 /** The choices a row offers, in display order. Only what the server will accept. */
-export function choicesFor(row: RowModel): DecisionChoice[] {
-  if (row.requiresAnswer) return ['override', 'hold'];
-  const choices: DecisionChoice[] = [row.accept ?? 'approve', 'override', 'hold'];
-  if (row.canDone) choices.push('done');
-  return choices;
+export function choicesFor({ accept }: Pick<RowModel, 'accept'>): DecisionChoice[] {
+  return accept ? [accept, 'override', 'hold'] : ['override', 'hold'];
 }
 
-export const CHOICE_LABELS: Record<DecisionChoice, string> = {
-  default: 'Approve default',
-  approve: 'Approve',
-  override: 'Override',
-  hold: 'Defer',
-  done: 'Completed',
-};
+/** What a choice is called on its row. */
+export function choiceLabel(choice: DecisionChoice, row: Pick<RowModel, 'accept' | 'hasDefault'>): string {
+  if (choice === 'override') return row.hasDefault && (row.accept === 'default' || row.accept === 'approve') ? 'Something else' : 'Answer';
+  return { default: 'Take default', approve: 'Approve', done: 'I did it', hold: 'Not now' }[choice];
+}
+
+/** What the person told the agent, on the line of an answered item. */
+export function answerWords({ choice, text }: Pick<StoredAnswer, 'choice' | 'text'>): string {
+  if (choice === 'override') return text ? `You said: ${text}` : 'You answered';
+  return { default: 'You took the default', approve: 'You approved', done: 'You did it', hold: 'You said not now' }[choice];
+}
+
+/** A default that only answers the question. "Agent will: yes" says nothing. */
+const ONLY_ANSWERS = /^(?:yes|yep|no|nope|ok(?:ay)?|sure|both|neither|either|option|variant|version|choice)\b|^[\d\s.,:%$€£]+$/i;
 
 /** The line under an ask that says what the agent does next: a lead, and its own words after it. */
 export function proposalLine(row: RowModel): { lead: string; text: string | null } {
   if (row.proposal === 'none') {
-    if (!row.note) return { lead: 'The agent waits for your answer.', text: null };
+    const waits = row.sensitive ? 'The agent waits for you' : 'The agent waits for your answer';
+    if (!row.note) return { lead: `${waits}.`, text: null };
     if (!row.note.waits) return { lead: 'If you do not answer:', text: row.note.text };
     const reason = row.note.text;
     // A reason that is a sentence of its own starts with a capital.
     return {
-      lead: `The agent waits for your answer${/^\p{Lu}/u.test(reason) ? '.' : ':'}`,
+      lead: `${waits}${/^\p{Lu}/u.test(reason) ? '.' : ':'}`,
       text: /[!?]$/.test(reason) ? reason : `${reason}.`,
     };
   }
   const lead = row.sensitive
     ? 'Proposed step:'
-    : row.proposal === 'will'
-      ? 'Agent will:'
-      : 'Agent will, once you approve:';
+    : ONLY_ANSWERS.test(row.defaultAction)
+      ? 'The default is:'
+      : row.proposal === 'will'
+        ? 'Agent will:'
+        : 'Agent will, once you approve:';
   return { lead, text: row.defaultAction };
 }
 
@@ -528,6 +532,7 @@ export interface BuiltSelections {
  * A choice the row does not offer is dropped: it can only come from a stale stored draft.
  */
 export function buildSelections(rows: RowModel[], draft: DecisionDraft): BuiltSelections {
+  const multi = rows.length > 1;
   const selections: DecisionSelection[] = [];
   const problems: BuiltSelections['problems'] = [];
   for (const row of rows) {
@@ -543,23 +548,13 @@ export function buildSelections(rows: RowModel[], draft: DecisionDraft): BuiltSe
     if (entry.choice === 'override') {
       const text = entry.text.trim();
       if (!text) {
-        problems.push({ index: row.index, number: row.number, message: `Item ${row.number} needs your answer` });
+        problems.push({ index: row.index, number: row.number, message: multi ? `Question ${row.number} needs your answer` : 'Write your answer first' });
         continue;
       }
       selections.push({
         index: row.index,
         choice: 'override',
         overrideText: text,
-        expectedAsk,
-        expectedContext,
-        expectedPriorAnsweredAt,
-      });
-    } else if (entry.choice === 'approve' && row.sensitive) {
-      selections.push({
-        index: row.index,
-        choice: 'approve',
-        awaitOperator: true,
-        expectedDefaultAction: '',
         expectedAsk,
         expectedContext,
         expectedPriorAnsweredAt,
@@ -833,32 +828,56 @@ export function decisionContextCard<
 /** Whether sending these selections answers every item and so closes the card. */
 export function willResolve(rows: RowModel[], selections: DecisionSelection[]): boolean {
   if (rows.length === 0) return false;
-  if (selections.some((s) => s.choice === 'hold' || s.awaitOperator)) return false;
+  if (selections.some((s) => s.choice === 'hold')) return false;
   const sent = new Set(selections.map((s) => s.index));
   return rows.every((row) => sent.has(row.index) || row.answered !== null);
 }
 
 /** How many items stay open after sending these selections. */
 export function remainingAfter(rows: RowModel[], selections: DecisionSelection[]): number {
-  const closing = new Set(selections.filter((s) => s.choice !== 'hold' && !s.awaitOperator).map((s) => s.index));
-  const holding = new Set(selections.filter((s) => s.choice === 'hold' || s.awaitOperator).map((s) => s.index));
+  const closing = new Set(selections.filter((s) => s.choice !== 'hold').map((s) => s.index));
+  const holding = new Set(selections.filter((s) => s.choice === 'hold').map((s) => s.index));
   return rows.filter((row) => holding.has(row.index) || (!closing.has(row.index) && row.answered === null)).length;
+}
+
+/** What Send does to the card, or what has to be done before it. */
+export function outcomeWords(
+  rows: RowModel[],
+  draft: DecisionDraft,
+  { selections, problems }: BuiltSelections,
+  staleRows: RowModel[]
+): string {
+  const multi = rows.length > 1;
+  if (staleRows.length > 0) {
+    const newDefaults = staleRows.every(
+      (row) => rowDraftStaleReason(row, draft.rows[String(row.index)], draft.reopened.includes(row.index)) === 'default_changed'
+    );
+    if (staleRows.length > 1) {
+      return newDefaults ? `${staleRows.length} defaults changed. Review them first.` : `${staleRows.length} questions changed meanwhile. Review them first.`;
+    }
+    if (newDefaults) return `${multi ? `The default of question ${staleRows[0].number}` : 'The default'} changed. Review it first.`;
+    return `${multi ? `Question ${staleRows[0].number}` : 'This question'} changed meanwhile. Review it first.`;
+  }
+  if (problems.length > 0) return problems[0].message;
+  if (willResolve(rows, selections)) return 'Closes the card';
+  if (!multi) return 'The card stays open';
+  const left = remainingAfter(rows, selections);
+  return left === 1 ? '1 question stays open' : `${left} questions stay open`;
 }
 
 function decisionLine(row: RowModel, selection: DecisionSelection, multi: boolean): string {
   const prefix = multi ? `${row.number}. ` : '';
-  if (selection.awaitOperator) return `${prefix}I approve the plan. Wait for me to complete this step.`;
   switch (selection.choice) {
     case 'default':
       return multi ? `${prefix}Default: ${row.defaultAction}` : `Go with your default: ${row.defaultAction}`;
     case 'approve':
       return row.hasDefault ? `${prefix}Approved: ${row.defaultAction}` : `${prefix}Approved. Please proceed.`;
     case 'override':
-      return multi ? `${prefix}Override: ${(selection.overrideText ?? '').trim()}` : (selection.overrideText ?? '').trim();
+      return multi ? `${prefix}Answer: ${(selection.overrideText ?? '').trim()}` : (selection.overrideText ?? '').trim();
     case 'done':
-      return `${prefix}Completed.`;
+      return `${prefix}I did it.`;
     case 'hold':
-      return `${prefix}Defer for now. Do not act on this yet.`;
+      return `${prefix}Not now. Do not act on this yet.`;
   }
 }
 
@@ -901,6 +920,12 @@ export function sendSummary(answers: number, hasNote: boolean, files: number): s
   if (hasNote) parts.push('note');
   if (files > 0) parts.push(`${files} ${files === 1 ? 'file' : 'files'}`);
   return parts.length === 0 ? 'Send' : `Send ${parts.join(' + ')}`;
+}
+
+/** The line beside Send: with one answer the very words that go out, else how many do. */
+export function sendsWords(rows: RowModel[], selections: DecisionSelection[], hasNote: boolean, files: number): string {
+  const words = sendSummary(selections.length, hasNote, files).replace('Send', 'Sends');
+  return selections.length === 1 ? words.replace('1 answer', () => `“${previewReply(rows, selections)}”`) : words;
 }
 
 /** A draft for storage, with the numbers of its questions: once the ask has changed, the card no longer has them. */

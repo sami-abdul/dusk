@@ -167,9 +167,9 @@ describe('the way from a card to its thread', () => {
 });
 
 describe('what the label at the foot says', () => {
-  it('counts the open decisions, names a draft, and stays away when nothing waits', () => {
-    expect(waitsBelow({ decisions: 4, draft: false })).toBe('4 decisions');
-    expect(waitsBelow({ decisions: 1, draft: false })).toBe('1 decision');
+  it('counts the open questions, names a draft, and stays away when nothing waits', () => {
+    expect(waitsBelow({ decisions: 4, draft: false })).toBe('4 questions');
+    expect(waitsBelow({ decisions: 1, draft: false })).toBe('1 question');
     expect(waitsBelow({ decisions: 0, draft: true })).toBe('Copy and confirm');
     expect(waitsBelow({ decisions: 0, draft: false })).toBeNull();
   });

@@ -46,7 +46,7 @@ export function staleDecisionError(itemNumber: number): DecisionCompositionError
   return {
     ok: false,
     status: 409,
-    error: `Item ${itemNumber} was already answered or updated. Refresh to review the latest decision before sending.`,
+    error: `Question ${itemNumber} was answered or changed meanwhile. Look at it again before you send.`,
   };
 }
 
@@ -272,7 +272,7 @@ export function validateAndComposeDecisions(
       return {
         ok: false,
         status: 400,
-        error: `Item ${itemNum} needs an explicit answer. Use Override to provide one or Defer to leave it open.`,
+        error: `Question ${itemNum} needs an answer in words. Write one, or say Not now to leave it open.`,
       };
     }
     const sensitiveItem = isDecisionItemSensitive(item);
@@ -281,7 +281,7 @@ export function validateAndComposeDecisions(
     const sensitiveCard = card.kind === 'outbound_draft' || card.kind === 'auth_grant';
     const requiresOperator = sensitiveItem || (sensitiveCard && !card.items.some(isDecisionItemSensitive));
     if (d.awaitOperator) {
-      // This sends a fixed wait instruction, never a grant or an outbound default.
+      // Only a page from before an update still asks for this. It sends a fixed wait instruction, never a grant or an outbound default.
       if (!requiresOperator || d.choice !== 'approve' || d.expectedDefaultAction !== '' ||
           payload.expectedAskMessageId === undefined) {
         return { ok: false, status: 409, error: `Review the operator action for item ${itemNum}.` };
@@ -291,17 +291,17 @@ export function validateAndComposeDecisions(
         return {
           ok: false,
           status: 400,
-          error: `Item ${itemNum} requires explicit operator action (outbound message or auth grant).`,
+          error: `Question ${itemNum} is about a step of your own. Say when you did it, or write an answer.`,
         };
       }
       if (!hasRealDefault && d.choice === 'default') {
-        return { ok: false, status: 400, error: `Item ${itemNum} has no proposed default.` };
+        return { ok: false, status: 400, error: `Question ${itemNum} has no default to take.` };
       }
       if (d.choice === 'default' && !effectiveReversible) {
         return {
           ok: false,
           status: 400,
-          error: `Item ${itemNum} is irreversible and requires explicit approval or override.`,
+          error: `The default of question ${itemNum} cannot be undone. Approve it, or write an answer.`,
         };
       }
       if (d.choice === 'approve' && !hasRealDefault) {
@@ -316,14 +316,14 @@ export function validateAndComposeDecisions(
           return {
             ok: false,
             status: 400,
-            error: `Item ${itemNum} approval must confirm the exact proposed default action.`,
+            error: `The approval of question ${itemNum} has to name the default it approves.`,
           };
         }
         if (expectedDef !== item.defaultAction.trim()) {
           return {
             ok: false,
             status: 409,
-            error: `Item ${itemNum} proposed default changed since you viewed it; review before approving.`,
+            error: `The default of question ${itemNum} changed meanwhile. Look at it again before you send.`,
           };
         }
       } else if (
@@ -333,7 +333,7 @@ export function validateAndComposeDecisions(
         return {
           ok: false,
           status: 409,
-          error: `Item ${itemNum} proposed default changed since you viewed it.`,
+          error: `The default of question ${itemNum} changed meanwhile. Look at it again before you send.`,
         };
       }
     }
@@ -343,7 +343,7 @@ export function validateAndComposeDecisions(
         return {
           ok: false,
           status: 409,
-          error: `Item ${itemNum} changed since you viewed it; refresh before dispatching.`,
+          error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
         };
       }
     }
@@ -352,7 +352,7 @@ export function validateAndComposeDecisions(
         return {
           ok: false,
           status: 409,
-          error: `Item ${itemNum} context changed since you viewed it; refresh before dispatching.`,
+          error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
         };
       }
     }
@@ -367,7 +367,7 @@ export function validateAndComposeDecisions(
       return {
         ok: false,
         status: 409,
-        error: `Item ${itemNum} changed since you loaded it; refresh before dispatching.`,
+        error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
       };
     }
 
@@ -375,7 +375,7 @@ export function validateAndComposeDecisions(
       return {
         ok: false,
         status: 409,
-        error: `Item ${itemNum} changed since you viewed it; refresh before dispatching.`,
+        error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
       };
     }
 
@@ -383,7 +383,7 @@ export function validateAndComposeDecisions(
       return {
         ok: false,
         status: 400,
-        error: `Item ${itemNum} override requires a non-empty response.`,
+        error: `Question ${itemNum} needs the words of your answer.`,
       };
     }
   }
@@ -422,12 +422,12 @@ export function validateAndComposeDecisions(
       line = d.expectedDefaultAction ? `${numPrefix}Approved: ${storedText}` : `${numPrefix}${storedText}`;
     } else if (d.choice === 'override') {
       storedText = (d.overrideText ?? '').trim();
-      line = multi ? `${numPrefix}Override: ${storedText}` : storedText;
+      line = multi ? `${numPrefix}Answer: ${storedText}` : storedText;
     } else if (d.choice === 'done') {
-      storedText = 'Completed.';
+      storedText = 'I did it.';
       line = `${numPrefix}${storedText}`;
     } else if (d.choice === 'hold') {
-      storedText = 'Defer for now. Do not act on this yet.';
+      storedText = 'Not now. Do not act on this yet.';
       line = `${numPrefix}${storedText}`;
     }
 

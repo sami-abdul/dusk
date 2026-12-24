@@ -1,5 +1,6 @@
 import { parseT3RuntimeRequest } from '@/components/inbox/SecretRequestBanner';
 import { tomorrowMorningIso } from '@/lib/api';
+import { cardFace } from '@/lib/card-kinds';
 import type { Source } from '@/lib/environments-api';
 import type { InboxCard, Priority, TrackerItem } from '@/lib/types';
 
@@ -34,9 +35,8 @@ export function answeredElsewhere({ metadata }: InboxCard, typed: boolean): Sour
 
 /**
  * Whether a card that is answered here has its questions below it, each to decide by itself. A draft has a bar of
- * its own, what T3 itself asks has its form, tracker items have their rows, and a linked account's item is answered
- * at its service.
+ * its own, and what T3 itself asks has its form.
  */
-export const listsDecisions = (card: InboxCard, trackers: TrackerItem[]): boolean =>
-  card.status === 'open' && card.items.length > 0 && card.kind !== 'outbound_draft' && card.kind !== 'linked_item' &&
-  !parseT3RuntimeRequest(card.metadata) && trackersOf(card, trackers).length === 0;
+export const listsDecisions = (card: InboxCard): boolean =>
+  card.status === 'open' && card.items.length > 0 && cardFace(card).agent && card.kind !== 'outbound_draft' &&
+  !parseT3RuntimeRequest(card.metadata);

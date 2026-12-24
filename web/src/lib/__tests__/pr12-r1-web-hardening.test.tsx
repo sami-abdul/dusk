@@ -1991,7 +1991,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
     expect(snapSpy).toHaveBeenCalledTimes(1);
     expect(onSnapshot).toHaveBeenCalledWith(refreshedSnap);
     expect(warningSpy).toHaveBeenCalledWith(
-      expect.stringMatching(/conflict.*nothing was sent/i),
+      'Nothing was sent',
       expect.any(Object)
     );
     const savedAfter409 = parseStoredDraft(
@@ -2310,7 +2310,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       reopened: [],
     });
     expect(item4Only.previewText).toBe(
-      '[Re: Who is on call during the window?]\n\n4. Override: On-call engineer A'
+      '[Re: Who is on call during the window?]\n\n4. Answer: On-call engineer A'
     );
     expect(item4Only.outgoingText).toBe(item4Only.previewText);
 
@@ -2327,7 +2327,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       reopened: [0],
     });
     expect(reopenItem1.previewText).toBe(
-      '[Re: Pick deployment region for release]\n\n1. Override: ap-south'
+      '[Re: Pick deployment region for release]\n\n1. Answer: ap-south'
     );
     expect(reopenItem1.outgoingText).toBe(reopenItem1.previewText);
 
@@ -2351,7 +2351,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       reopened: [],
     });
     expect(items2And4.previewText).toBe(
-      '[Re: Confirm rollback window before deploy]\n\n2. Default: Keep 30 minute window\n4. Override: On-call engineer A'
+      '[Re: Confirm rollback window before deploy]\n\n2. Default: Keep 30 minute window\n4. Answer: On-call engineer A'
     );
     expect(items2And4.outgoingText).toBe(items2And4.previewText);
 
@@ -2622,7 +2622,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
       </FluidProvider>
     );
     expect(html).toContain('data-decision-row-conflict');
-    expect(html).toContain('This item changed in another tab. Review it before sending.');
+    expect(html).toContain('This question changed meanwhile. Review it before sending.');
     expect(html).toContain('data-review-latest-decision');
     expect(html).toContain('Review latest');
     const staleSendBtn = html.match(/<button[^>]*data-send-decisions[^>]*>/)?.[0] ?? '';
@@ -2880,7 +2880,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
       },
       reopened: [0],
     });
-    expect(reopenedSelected.previewText).toBe('[Re: Pick deployment region]\n\n1. Override: eu-west');
+    expect(reopenedSelected.previewText).toBe('[Re: Pick deployment region]\n\n1. Answer: eu-west');
     expect(reopenedSelected.outgoingText).toBe(reopenedSelected.previewText);
 
     // Reopened item 0 unselected (modern reopen stamped baseAnsweredAt: t1), answering only item 1 -> neither preview nor dispatch adds [Re: ...]
@@ -6084,7 +6084,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     expect(src).toContain('expectedDraftChannel: string | null = draftMetaChannel');
   });
 
-  it('15. implicit-approve.mjs: hides Approve/Approve default for unshown earlier-message defaults while keeping concrete proposals approvable', () => {
+  it('15. implicit-approve.mjs: hides Approve/Take default for unshown earlier-message defaults while keeping concrete proposals approvable', () => {
     const blockedAsks = [
       { ask: 'Confirm the four defaults from the earlier message.', def: 'Use the defaults above.' },
       { ask: 'Approve the defaults we discussed yesterday.', def: '' },

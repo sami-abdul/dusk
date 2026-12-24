@@ -56,9 +56,11 @@ Use an installed component before writing a control by hand.
 
 ## Card canvas
 
-- A card is three stacked rows that never overlap: a 48px header with the action group, the conversation, and a docked decision list above the reply field.
+- A card is three stacked rows that never overlap: a 48px header with the action group, the conversation, and the questions docked above the reply field.
 - The ask is always open, at full column width, with a soft urgency border. A card opens scrolled to its ask, with the message before it in view.
-- The reply field is always on screen and never takes focus by itself.
+- The reply field never takes focus by itself, and is always on screen where an agent waits behind the card. Without an agent nobody reads an answer, so such a card has no questions and no reply field. It has a button to the place it came from.
+- What a card is called and what it offers comes from `cardFace` in `web/src/lib/card-kinds.ts`, never from a condition in one part of the page.
+- A glass button sends at one press, so it stands only where the person can see all that goes out: "Take default" under the only open question, "Take all defaults" over several. It says "Sent" once the answer is out, and not before. Every other choice waits for Send, and the words that go out stand beside it.
 - Day pills ride the top of the conversation while the reader scrolls and fade once the view rests. A scroll the app makes, as when a card opens, does not raise them.
 - The jump-to-latest button sits in the right corner of the conversation, clear of the text.
 - Notices leave the work in view. On a computer they stand in the sidebar, right above its foot and as wide as its rows, so no row of the list, action of the card or reply field is covered. On a phone they stand top-centre, and under the head of an open card. The page stays still as one arrives: `gather` is off.
@@ -72,9 +74,9 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 
 - An open card lies over the whole app, bars included, and the list stays where it was under it. The layer is as tall as the visible part of the page (`useVisualViewport`), so a keyboard never covers the reply field, and the line above the field stays in view.
 - The head is one row: back, the title on up to two lines, Done in words, and More. More opens a sheet from below (`PhoneSheet`) with every other action.
-- The decisions, the bar of a draft and a tool suggestion stand in the conversation, after the question. The dock holds the reply field, and above it the row that sends once an answer is chosen.
-- While an answer is still needed below the visible part, a label names it, such as "4 decisions", and leads there.
-- Every target in the head, the sheets and the decisions is at least 44px high.
+- The questions, the bar of a draft and a tool suggestion stand in the conversation, after the question. The dock holds the reply field, and above it the row that sends once an answer is chosen.
+- While an answer is still needed below the visible part, a label names it, such as "4 questions", and leads there.
+- Every target in the head, the sheets and the questions is at least 44px high.
 
 ## When Dusk does not answer
 

@@ -662,11 +662,11 @@ async function main() {
       equal(Number(await js(`document.querySelector('[data-decision-panel]').getAttribute('data-open-count')`)), 4, 'four open decisions');
       const rows = await js(`Array.from(document.querySelectorAll('[data-decision-row]')).map((el) => ({
         // The row names its number for screen readers ahead of the ask
-        ask: el.querySelector('[data-decision-ask]').innerText.replace(/^Item \\d+:\\s*/, '').trim(),
+        ask: el.querySelector('[data-decision-ask]').innerText.replace(/^Question \\d+:\\s*/, '').trim(),
         proposal: el.querySelector('[data-decision-default]').innerText.trim(),
         choices: Array.from(el.querySelectorAll('[data-choice-button]')).map((b) => b.getAttribute('data-choice-button')),
         labels: Array.from(el.querySelectorAll('[data-choice-button]')).map((b) => b.innerText.trim()),
-        deferTitle: el.querySelector('[data-choice-button="hold"]')?.title,
+        notNow: el.querySelector('[data-choice-button="hold"]')?.title,
       }))`);
       equal(rows.map((r) => r.ask), [
         'Approve prod-db-cutover before 18:00 PKT',
@@ -684,10 +684,13 @@ async function main() {
         ['default', 'override', 'hold'],
         ['override', 'hold'],
       ], 'each row offers the choices that fit it');
-      for (const [index, r] of rows.entries()) {
-        equal(r.labels, index === 3 ? ['Override', 'Defer'] : ['Approve default', 'Override', 'Defer'], 'staged choices');
-        equal(r.deferTitle, 'Defer for now, keep ask open', 'defer explains the open state');
-      }
+      equal(rows.map((r) => r.labels), [
+        ['Approve', 'Something else', 'Not now'],
+        ['Take default', 'Something else', 'Not now'],
+        ['Take default', 'Something else', 'Not now'],
+        ['Answer', 'Not now'],
+      ], 'and says what each does');
+      for (const r of rows) equal(r.notNow, 'Tells the agent to wait. The card stays open.', '"Not now" says what it leads to');
       equal(requestsTo(`/api/cards/${CARD.urgent}/decide`).length, 0, 'no decisions sent on open');
 
       check((await text('[data-safe-defaults]')).includes('Use 2 safe defaults'), 'safe defaults are offered together');
@@ -695,15 +698,15 @@ async function main() {
       await until(`document.querySelector(${q(row(1))}).getAttribute('data-choice') === 'default' && document.querySelector(${q(row(2))}).getAttribute('data-choice') === 'default'`, 'safe defaults chosen');
       equal(await js(`document.querySelector(${q(row(0))}).getAttribute('data-choice')`), 'none', 'the irreversible item is not chosen for the operator');
 
-      // Keyboard: 4 picks the fourth decision, O overrides it.
+      // Keyboard: 4 picks the fourth question, O opens the field for an answer in words.
       await blurActive();
       await cdp.press('4');
       await cdp.press('d');
-      equal(await js(`document.querySelector(${q(row(3))}).getAttribute('data-choice')`), 'none', 'D cannot approve an open question');
+      equal(await js(`document.querySelector(${q(row(3))}).getAttribute('data-choice')`), 'none', 'D chooses nothing on an open question');
       await cdp.press('o');
-      await until(`document.activeElement === document.querySelector(${q(`${row(3)} textarea[data-decision-override]`)})`, '4 then O opens the fourth override');
+      await until(`document.activeElement === document.querySelector(${q(`${row(3)} textarea[data-decision-override]`)})`, '4 then O opens the field of the fourth question');
       await cdp.type('Contact A is on call');
-      await until(`document.querySelector(${q(`${row(3)} textarea[data-decision-override]`)}).value === 'Contact A is on call'`, 'override text typed');
+      await until(`document.querySelector(${q(`${row(3)} textarea[data-decision-override]`)}).value === 'Contact A is on call'`, 'answer typed');
       await cdp.press('Escape');
       await cdp.click(`${row(0)} [data-choice-button="approve"]`, 'Approve');
       await until(`document.querySelector(${q(row(0))}).getAttribute('data-choice') === 'approve'`, 'approve chosen');
@@ -713,7 +716,7 @@ async function main() {
       await cdp.click('[data-preview-toggle]', 'preview toggle');
       await cdp.waitFor(`Boolean(document.querySelector('[data-reply-preview]'))`, 'reply preview');
       const preview = await text('[data-reply-preview]');
-      for (const line of ['2. Default: Show "Scheduled maintenance, back by 22:30 PKT"', '3. Default: Keep it for 7 days, then review retention', '4. Override: Contact A is on call']) {
+      for (const line of ['2. Default: Show "Scheduled maintenance, back by 22:30 PKT"', '3. Default: Keep it for 7 days, then review retention', '4. Answer: Contact A is on call']) {
         check(preview.includes(line), `the preview carries "${line}"`);
       }
       check(/1\. Approve/.test(preview), 'the preview carries the approval');
@@ -730,7 +733,7 @@ async function main() {
       equal(body.decisions.map((d) => [d.index, d.choice]), [[0, 'approve'], [1, 'default'], [2, 'default'], [3, 'override']], 'one decision per item');
       equal(body.decisions[0].expectedDefaultAction, 'Run the production cutover at 22:00 PKT', 'approval names the default it approves');
       equal(body.decisions[1].expectedDefaultAction, 'Show "Scheduled maintenance, back by 22:30 PKT"', 'a default names the action it accepts');
-      equal(body.decisions[3].overrideText, 'Contact A is on call', 'the override carries the typed answer');
+      equal(body.decisions[3].overrideText, 'Contact A is on call', 'the last one carries the typed answer');
 
       await waitBadge('inbox', FIXTURE.openCardCount - 1);
       const dispatched = synthetic.sentMessages().filter((m) => m.threadId === 'thread-e2e-1');
@@ -758,12 +761,12 @@ async function main() {
       );
       await waitBadge('inbox', FIXTURE.openCardCount - 2);
 
-      // The operator can approve a plan or report a completed sign-in.
+      // A sign-in is a step of the person: they say when it is done, and there is nothing to approve.
       await openCard(CARD.grant);
       equal(
         await js(`Array.from(document.querySelectorAll('[data-decision-row] [data-choice-button]')).map((b) => b.getAttribute('data-choice-button'))`),
-        ['approve', 'override', 'hold', 'done'],
-        'a sign-in card offers completion after the operator acts'
+        ['done', 'override', 'hold'],
+        'a sign-in card offers "I did it" and no approval'
       );
     });
 
@@ -895,7 +898,7 @@ async function main() {
       for (const label of ['Put the caret in the reply', 'Dictate while held', 'Next card', 'Search and commands']) {
         check(guide.includes(label), `the guide lists "${label}"`);
       }
-      check(!guide.includes('Use every safe default'), 'the guide leaves out the keys for decisions on a draft card');
+      check(!guide.includes('Choose every safe default'), 'the guide leaves out the keys for questions on a draft card');
       await closeWindow();
       await cdp.waitFor(`!document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]')`, 'shortcuts closed');
     });

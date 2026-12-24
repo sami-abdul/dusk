@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readDefaultNote } from '../index.js';
+import { proposedDefaultAction, readDefaultNote } from '../index.js';
 
 describe('what a default says when it proposes no action', () => {
   it.each([
@@ -17,6 +17,10 @@ describe('what a default says when it proposes no action', () => {
     ['wait, because I use the small plan at 18:00 anyway', 'I use the small plan at 18:00 anyway'],
     ['wait, 412 files would be gone', '412 files would be gone'],
     ["wait, we don't have the key", "we don't have the key"],
+    ['hold, because main is red', 'main is red'],
+    ['Hold because the key is missing.', 'the key is missing'],
+    ['I will pause (because the quota is used up).', 'the quota is used up'],
+    ['stop, as the refund goes out at once', 'the refund goes out at once'],
   ])('keeps the reason in "%s"', (line, reason) => {
     expect(readDefaultNote(line)).toEqual({ waits: true, text: reason });
   });
@@ -43,8 +47,11 @@ describe('what a default says when it proposes no action', () => {
     expect(readDefaultNote(line)).toEqual({ waits: false, text: line });
   });
 
-  it.each(['yes', 'use the small plan at 22:05', 'nothing but the header changes', 'Stop the old server and start the new one'])(
-    'leaves the proposal "%s" alone',
-    (line) => expect(readDefaultNote(line)).toBeNull()
-  );
+  it.each([
+    'yes', 'use the small plan at 22:05', 'nothing but the header changes', 'Stop the old server and start the new one',
+    'hold, and ship the old build instead', 'pause, then restart the worker', 'hold as a draft',
+  ])('leaves the proposal "%s" alone', (line) => {
+    expect(proposedDefaultAction(line)).toBe(line);
+    expect(readDefaultNote(line)).toBeNull();
+  });
 });

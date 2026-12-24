@@ -986,7 +986,7 @@ export function useCardReply({
             const left = remainingAfter(decision.rows, payload.selections);
             cardToast.success(count === 1 ? 'Answer sent' : `${count} answers sent`, {
               ...toastLink,
-              description: left > 0 ? `${left} ${left === 1 ? 'item is' : 'items are'} still open on this card.` : undefined,
+              description: left > 0 ? `${left} ${left === 1 ? 'question is' : 'questions are'} still open on this card.` : undefined,
             });
           }
           if (result.askSuperseded) {
@@ -1122,12 +1122,12 @@ export function useCardReply({
               description: message,
             });
           } else if (payload.selections.length > 0) {
-            cardToast.warning('Decision conflict — nothing was sent', {
+            cardToast.warning('Nothing was sent', {
               ...toastLink,
               description:
                 message && !/^HTTP 409$/i.test(message)
                   ? `${message} Loaded the latest answers and kept your remaining draft.`
-                  : 'One or more items were answered or changed meanwhile. Nothing was sent.',
+                  : 'A question was answered or changed meanwhile.',
             });
           } else {
             cardToast.error('This card changed', { ...toastLink, description: message });

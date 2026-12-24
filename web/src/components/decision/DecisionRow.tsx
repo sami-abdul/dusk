@@ -1,36 +1,24 @@
 import { forwardRef, useRef } from 'react';
 import { Check, Clock, RotateCcw } from 'lucide-react';
+import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { Button } from '@/components/ui/button';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
+import { useFinger } from '@/hooks/useMediaQuery';
 import type { DecisionChoice } from '@/lib/api';
+import { whenWords } from '@/lib/comms-words';
 import { fieldTouchClass } from '@/lib/type-scale';
 import { cn } from '@/lib/utils';
 import {
-  CHOICE_LABELS,
+  answerWords,
+  choiceLabel,
   choicesFor,
   proposalLine,
   rowDue,
   type RowDraft,
   type RowModel,
   type RowStaleReason,
-  type StoredAnswer,
 } from './logic';
-
-function answerSummary(answer: StoredAnswer): string {
-  switch (answer.choice) {
-    case 'default':
-      return 'Default taken';
-    case 'approve':
-      return 'Approved';
-    case 'override':
-      return answer.text ? `You said: ${answer.text}` : 'Your own answer';
-    case 'done':
-      return 'Completed';
-    case 'hold':
-      return 'Deferred';
-  }
-}
 
 /** A text field that is as tall as what was typed into it, up to a cap. */
 function GrowingInput({
@@ -97,6 +85,17 @@ export interface DecisionRowProps {
   active: boolean;
   disabled: boolean;
   sending?: boolean;
+  /**
+   * Sends the default, for the only question that is still open. "Take default" then does it at one press, until
+   * something is chosen or typed for the question. Elsewhere it makes a choice, as every other button does.
+   */
+  onTake?: () => Promise<void>;
+  /** The default is on its way out from that button right now. */
+  taking?: boolean;
+  /** What that button says when it was not sent. */
+  notSent?: string;
+  /** The ask that the row belongs to. With the next one the button starts over. */
+  askId?: string | null;
   onChoice: (choice: DecisionChoice) => void;
   onText: (text: string) => void;
   onReopen: () => void;
@@ -106,15 +105,19 @@ export interface DecisionRowProps {
   registerInput: (el: HTMLTextAreaElement | null) => void;
 }
 
+/** The place of a "Take default" that sends. Both of its forms fit in it, so nothing beside it moves when they change. */
+const TAKE_PLACE = { sm: 'h-8 min-w-38', md: 'h-10 min-w-44', lg: 'h-12 min-w-50' };
+
 /**
  * One item the agent asked about: the ask in its own words, what the agent does if the operator
  * says nothing, and the choices the server accepts for it. An answered item folds to one line
  * with a tick, and a click opens it again.
  */
 export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function DecisionRow(
-  { row, draft, pending, stale = false, staleReason = null, multi, roomy = false, active, disabled, sending = false, onChoice, onText, onReopen, onKeepAnswer, onReviewLatest, onActivate, registerInput },
+  { row, draft, pending, stale = false, staleReason = null, multi, roomy = false, active, disabled, sending = false, onTake, taking = false, notSent = 'Not sent', askId = null, onChoice, onText, onReopen, onKeepAnswer, onReviewLatest, onActivate, registerInput },
   ref
 ) {
+  const touch = useFinger();
   if (!pending && row.answered) {
     const { onItsWay } = row.answered;
     return (
@@ -123,7 +126,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
           type="button"
           onClick={onReopen}
           disabled={disabled || onItsWay}
-          aria-label={`Item ${row.number} answered. ${answerSummary(row.answered)}. ${onItsWay ? 'On its way' : 'Change the answer'}`}
+          aria-label={`${multi ? `Question ${row.number}` : 'Question'} answered. ${answerWords(row.answered)}. ${onItsWay ? 'On its way' : 'Change the answer'}`}
           className={cn(
             'flex w-full items-center gap-2 rounded-lg px-2.5 text-left transition-colors hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none',
             roomy ? 'min-h-11 py-2.5' : 'py-1.5'
@@ -141,7 +144,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
           )}
           <span className="min-w-0 flex-1 truncate text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">{row.ask}</span>
           <span className="max-w-[46%] shrink-0 truncate text-[12px] leading-[18px] text-[var(--ink-tertiary)]">
-            {answerSummary(row.answered)}
+            {answerWords(row.answered)}
           </span>
           <span
             className={cn(
@@ -162,6 +165,8 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
   const choices = choicesFor(row);
   const proposal = proposalLine(row);
   const due = rowDue(row);
+  const takeSize = roomy ? 'lg' : touch ? 'md' : 'sm';
+  const takeNow = !stale && draft.choice === null && draft.text.trim() === '' ? onTake : undefined;
 
   return (
     <div
@@ -199,7 +204,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
             className="text-[13.5px] leading-[20px] text-[var(--ink)] [overflow-wrap:anywhere]"
             style={{ fontVariationSettings: '"wght" 560' }}
           >
-            {multi && <span className="sr-only">Item {row.number}: </span>}
+            {multi && <span className="sr-only">Question {row.number}: </span>}
             <InlineMarkdown text={row.ask} />
           </p>
           <p
@@ -207,23 +212,34 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
             data-proposal={row.proposal}
             className="mt-1 text-[12.5px] leading-[18px] text-[var(--ink-secondary)] [overflow-wrap:anywhere]"
           >
-            <span className="text-[var(--ink-tertiary)]">{proposal.lead}</span>
-            {proposal.text && (
+            {/* The gap belongs to the words, so a time that goes on the next line starts at its edge */}
+            <span className={due ? 'mr-1' : undefined}>
+              <span className="text-[var(--ink-tertiary)]">{proposal.lead}</span>
+              {proposal.text && (
+                <>
+                  {' '}
+                  <InlineMarkdown text={proposal.text} />
+                </>
+              )}
+            </span>
+            {due && (
               <>
                 {' '}
-                <InlineMarkdown text={proposal.text} />
+                <span
+                  data-decision-deadline
+                  className="inline-flex items-center gap-1 align-baseline text-[11.5px] leading-[16px] whitespace-nowrap text-[var(--ink-tertiary)]"
+                >
+                  <Clock size={11} className="inline" aria-hidden />
+                  {due.label}
+                </span>
               </>
             )}
-            {due && (
-              <span
-                data-decision-deadline
-                className="ml-2 inline-flex items-center gap-1 align-baseline text-[11.5px] leading-[16px] whitespace-nowrap text-[var(--ink-tertiary)]"
-              >
-                <Clock size={11} className="inline" aria-hidden />
-                {due.label}
-              </span>
-            )}
           </p>
+          {row.answered === null && row.revision && (
+            <p data-decision-put-off className="mt-1 text-[12px] leading-[17px] text-[var(--ink-secondary)]">
+              {row.sensitive ? 'You told the agent to wait' : 'You said “Not now”'} {whenWords(row.revision, Date.now())}.
+            </p>
+          )}
           {row.context && (
             <p className="mt-1 text-[12px] leading-[17px] text-[var(--ink-tertiary)] [overflow-wrap:anywhere]">
               <InlineMarkdown text={row.context} />
@@ -234,23 +250,39 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
           <div className={cn('flex shrink-0 flex-wrap items-center @2xl:max-w-[52%] @2xl:justify-end', roomy ? 'gap-2' : 'gap-1.5')}>
             {choices.map((choice) => {
               const selected = draft.choice === choice;
-              return (
+              const inPlace = choice === 'default' && onTake !== undefined;
+              const button = inPlace && takeNow ? (
+                <GlassActionButton
+                  key={choice}
+                  size={takeSize}
+                  data-choice-button={choice}
+                  disabled={!taking && (disabled || sending)}
+                  resetKey={askId ?? 'none'}
+                  pendingLabel="Sending"
+                  successLabel="Sent"
+                  errorLabel={notSent}
+                  onAction={takeNow}
+                >
+                  {choiceLabel(choice, row)}
+                </GlassActionButton>
+              ) : (
                 <Button
                   key={choice}
                   type="button"
                   size={roomy ? 'default' : 'compact'}
-                  className={roomy ? 'h-11 px-3.5' : undefined}
+                  className={cn(roomy && 'h-11 px-3.5', inPlace && 'w-full')}
                   variant={selected ? 'primary' : 'tertiary'}
                   aria-pressed={selected}
                   data-choice-button={choice}
-                  title={choice === 'hold' ? 'Defer for now, keep ask open' : undefined}
+                  title={choice === 'hold' ? 'Tells the agent to wait. The card stays open.' : undefined}
                   loading={sending && selected}
                   disabled={disabled || sending}
                   onClick={() => onChoice(choice)}
                 >
-                  {choice === 'approve' && row.hasDefault && !row.sensitive ? 'Approve default' : CHOICE_LABELS[choice]}
+                  {choiceLabel(choice, row)}
                 </Button>
               );
+              return inPlace ? <span key={choice} className={cn('inline-flex items-center', TAKE_PLACE[takeSize])}>{button}</span> : button;
             })}
             {row.answered && !stale && (
               <Button type="button" size={roomy ? 'default' : 'compact'} className={roomy ? 'h-11' : undefined} variant="ghost" leadingIcon={RotateCcw} disabled={disabled} onClick={onKeepAnswer}>
@@ -266,8 +298,8 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               onChange={onText}
               disabled={disabled}
               inputRef={registerInput}
-              label={multi ? `Your answer for item ${row.number}` : 'Your answer'}
-              placeholder={row.requiresAnswer ? 'Enter your answer' : 'What should the agent do instead?'}
+              label={multi ? `Your answer to question ${row.number}` : 'Your answer'}
+              placeholder={choiceLabel('override', row) === 'Answer' ? 'Write your answer' : 'What should the agent do instead?'}
             />
           )}
           {stale && (
@@ -284,10 +316,10 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                   'This question changed since you wrote your answer. Review it before sending.'
                 ) : row.answered ? (
                   <>
-                    Updated in another tab: <strong>{answerSummary(row.answered)}</strong>. Review before sending.
+                    Answered meanwhile: <strong>{answerWords(row.answered)}</strong>. Review it before sending.
                   </>
                 ) : (
-                  'This item changed in another tab. Review it before sending.'
+                  'This question changed meanwhile. Review it before sending.'
                 )}
               </span>
               <Button
@@ -302,11 +334,6 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                 Review latest
               </Button>
             </div>
-          )}
-          {row.sensitive && !row.requiresAnswer && (
-            <p className="mt-1.5 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
-              Approve stages a reply. This ask stays open until you complete the step.
-            </p>
           )}
         </div>
       </div>

@@ -1186,7 +1186,7 @@ export async function createApp(opts?: {
         if (!expected || !current || hashDecisionItem(current) !== hashDecisionItem(expected)) {
           const itemNum = expected?.itemNumber ?? idx + 1;
           reply.code(409).send({
-            error: `Item ${itemNum} changed in T3 before dispatch; refresh and review before sending.`,
+            error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
             dispatchFailedBeforeDelivery: true,
           });
           return true;

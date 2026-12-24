@@ -213,3 +213,93 @@ describe('an answer that the server refuses', () => {
     expect(composer().askChangedLine).toBe('reply');
   });
 });
+
+describe('the default of the only question, taken at one press', () => {
+  // The dock counts how long a send takes.
+  beforeEach(() => void Object.assign(window, { setInterval, clearInterval }));
+
+  const one = asked('ask-a', [question('Which colour for the header?', 1)]);
+  const TAKES = [{
+    index: 0, choice: 'default' as const, expectedDefaultAction: 'Keep it', expectedAsk: 'Which colour for the header?', expectedPriorAnsweredAt: null,
+  }];
+  /** Presses the button. What it says at the end stands in `says`, and is empty as long as the answer is on its way. */
+  async function take() {
+    const press = { says: '' };
+    await act(async () => {
+      questions().onSendSelections(TAKES).then(() => { press.says = 'Sent'; }, () => { press.says = 'Not sent'; });
+    });
+    return press;
+  }
+  /** Answers of the server, each given when the test says so. */
+  function server() {
+    const answers: { takes: () => Promise<void>; refuses: (reason: Error) => Promise<void> }[] = [];
+    const decide = vi.spyOn(api, 'decideCard').mockImplementation(() => new Promise((done, fails) => void answers.push({
+      takes: () => act(async () => done({ allResolved: true, snapshot: snapshotOf(one), messageId: 'message-1', dispatchedMessage: 'Go with your default: Keep it' } as never)),
+      refuses: (reason) => act(async () => fails(reason)),
+    })));
+    return { answers, ids: () => decide.mock.calls.map(([, { clientRequestId }]) => clientRequestId) };
+  }
+
+  it('says that it is sent once it is out, and not when it only stands in the queue', async () => {
+    const { answers, ids } = server();
+    await open(one);
+    const press = await take();
+    expect([press.says, getCardOutboxItems('card-1').map(({ delivery }) => delivery)]).toEqual(['', ['sending']]);
+    await answers[0].takes();
+    expect([press.says, ids().length]).toEqual(['Sent', 1]);
+  });
+
+  it('goes out once however often it is pressed after it failed', async () => {
+    const { answers, ids } = server();
+    await open(one);
+    const down = new ApiError('T3 is not running', 503, true, true);
+    for (const attempt of [0, 1]) {
+      const press = await take();
+      await answers[attempt].refuses(down);
+      expect(press.says).toBe('Not sent');
+      expect(getCardOutboxItems('card-1').map(({ delivery }) => delivery)).toEqual(['failed']);
+    }
+    const last = await take();
+    await answers[2].takes();
+    expect(last.says).toBe('Sent');
+    // One message under one ID, so the server can never take it for two.
+    expect([ids().length, new Set(ids()).size]).toEqual([3, 1]);
+    expect(getCardOutboxItems('card-1').filter(({ delivery }) => delivery !== 'sent')).toEqual([]);
+  });
+
+  it('does not say that it was not sent when it may have arrived, and sends nothing again by itself', async () => {
+    const { answers, ids } = server();
+    // On a card of its own, since the page remembers such an answer for as long as it is open.
+    await open({ ...one, id: 'card-late' });
+    const first = await take();
+    await answers[0].refuses(new ApiError('T3 did not answer in time', 504, true));
+    expect(first.says).toBe('Not sent');
+    expect(questions().unsure).toBe(true);
+    const second = await take();
+    expect([second.says, ids().length]).toEqual(['Not sent', 1]);
+  });
+
+  it('is back in its row, chosen, when the server refuses it', async () => {
+    const { answers } = server();
+    const seen = look();
+    await open(one);
+    const press = await take();
+    await answers[0].refuses(new ApiError('Question 1 was answered or changed meanwhile.', 409, true, true));
+    await seen.shows(one);
+    expect(press.says).toBe('Not sent');
+    expect(questions().state.draft.rows['0']).toMatchObject({ choice: 'default', baseDefaultAction: 'Keep it' });
+    expect(getCardOutboxItems('card-1')).toEqual([]);
+  });
+
+  it('waits behind an earlier answer that failed, and says so', async () => {
+    const { answers, ids } = server();
+    await open(one);
+    await act(async () => composer().setNote('Which header do you mean?'));
+    const reply = vi.spyOn(api, 'replyCard').mockRejectedValue(new ApiError('T3 is not running', 503, true, true));
+    await act(async () => void (await composer().submit()));
+    expect(reply).toHaveBeenCalledTimes(1);
+    for (const press of [await take(), await take()]) expect(press.says).toBe('Not sent');
+    expect(getCardOutboxItems('card-1').map(({ delivery, payload }) => [delivery, payload.kind])).toEqual([['failed', 'reply'], ['queued', 'decide']]);
+    expect([answers.length, ids().length]).toEqual([0, 0]);
+  });
+});

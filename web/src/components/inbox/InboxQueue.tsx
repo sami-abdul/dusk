@@ -1,5 +1,6 @@
 import { isHostAlert } from '@dusk/shared';
 import { MachineBadge } from '@/components/environments/EnvironmentCard';
+import { useMachineAway } from '@/components/environments/MachineAway';
 import { useCallback, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react';
 import { AnimatePresence, LayoutGroup, motion, useIsPresent } from 'motion/react';
 import { AlertCircle, AlertTriangle, Check, CheckCheck, Clock, Loader2, RotateCcw, Search, X } from 'lucide-react';
@@ -98,6 +99,8 @@ function QueueRow({
   const open = card.status === 'open';
   // An alert has no deadline, and its sender is the machine or the tool itself.
   const alert = isHostAlert(card);
+  const away = useMachineAway(card);
+  const missed = open && away?.missed;
   const due = !alert && (open || card.dueAt) ? formatDueChip(card, nowMs) : null;
   const trackerCount =
     card.kind === 'tracker_triage' && Array.isArray(card.metadata?.trackerItemIds)
@@ -195,7 +198,7 @@ function QueueRow({
         >
           <InlineMarkdown plainLinks text={cardHeadline(card)} />
         </span>
-        {((open && urgency.showPill) || due || workspaceLabel || remainingDecisions > 1 || outboxBadge || outboxUnconfirmed) && (
+        {((open && urgency.showPill) || due || workspaceLabel || remainingDecisions > 1 || missed || outboxBadge || outboxUnconfirmed) && (
           <span className="mt-0.5 flex flex-wrap items-center gap-1">
             {outboxBadge?.status === 'sending' && (
               <ToneBadge
@@ -242,8 +245,11 @@ function QueueRow({
             )}
             {remainingDecisions > 1 && (
               <ToneBadge tone="brand" numeric>
-                {remainingDecisions} {card.kind === 'tracker_triage' ? 'due items' : 'decisions'}
+                {remainingDecisions} {card.kind === 'tracker_triage' ? 'due items' : 'questions'}
               </ToneBadge>
+            )}
+            {missed && (
+              <ToneBadge tone="neutral" data-queue-away className="max-w-full truncate">{away.name} is out of reach</ToneBadge>
             )}
             {workspaceLabel && <ToneBadge tone="neutral">{workspaceLabel}</ToneBadge>}
           </span>

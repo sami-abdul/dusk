@@ -28,7 +28,7 @@ export const SAMPLE_CARDS: readonly SampleCard[] = [
     age: '10h',
     title: '3 decisions before Friday release',
     tag: 'Under 6 newer messages',
-    doneTag: 'Approved',
+    doneTag: 'Answered',
   },
   {
     id: 'voice',
@@ -189,7 +189,7 @@ export const SAMPLE_COPY: Record<SampleView, { title: string; copy: string }> = 
   },
   approve: {
     title: 'You make the call',
-    copy: 'Approve the safe defaults in one press, or override any step.',
+    copy: 'Take every safe default at one press, or answer in your own words.',
   },
   voice: {
     title: "Speak, don't type",

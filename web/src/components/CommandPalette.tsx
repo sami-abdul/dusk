@@ -320,7 +320,7 @@ export function CommandPalette({
           group: 'Thread',
           label: w.title,
           sublabel: withWsLabel(w.workspace, [
-            machine, stale ? 'Out of date' : THREAD_STATES[w.status], w.lastActivityAt && formatRelativeTime(w.lastActivityAt),
+            machine, stale ? 'Out of reach' : THREAD_STATES[w.status], w.lastActivityAt && formatRelativeTime(w.lastActivityAt),
           ].filter(Boolean).join(' · ')),
           icon: Activity,
           onSelect: () => {

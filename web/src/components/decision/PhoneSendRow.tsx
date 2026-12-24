@@ -7,6 +7,8 @@ import { ChatMessage } from '@/components/ui/chat-message';
 export interface PhoneSendRowProps {
   /** What sending does to the card, or what is still missing. */
   outcome: string;
+  /** The words that go out, or how many answers. Null while nothing can go. */
+  sends: string | null;
   sendLabel: string;
   /** The exact message the agent will receive. */
   previewText: string;
@@ -17,7 +19,7 @@ export interface PhoneSendRowProps {
 }
 
 /** The chosen answers on a phone, right above the reply field: what happens, the exact text, and Send. */
-export function PhoneSendRow({ outcome, sendLabel, previewText, canPreview, canSend, sending, onSend }: PhoneSendRowProps) {
+export function PhoneSendRow({ outcome, sends, sendLabel, previewText, canPreview, canSend, sending, onSend }: PhoneSendRowProps) {
   const [open, setOpen] = useState(false);
   const previewRef = useRef<HTMLButtonElement>(null);
   const send = (
@@ -27,6 +29,7 @@ export function PhoneSendRow({ outcome, sendLabel, previewText, canPreview, canS
   );
   return (
     <div data-decision-footer className="pb-2">
+      {sends && <p data-send-summary className="truncate px-1 pb-0.5 text-[13px] leading-[18px] text-[var(--ink)]">{sends}</p>}
       <p data-decision-outcome role="status" className="px-1 pb-1.5 text-[12px] leading-[16px] text-[var(--ink-secondary)]">
         {outcome}
       </p>

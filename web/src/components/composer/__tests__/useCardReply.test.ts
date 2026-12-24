@@ -28,7 +28,7 @@ describe('unconfirmed send verification matching', () => {
   });
 
   it('matches multi-line decision replies reliably without matching unrelated messages', () => {
-    const outgoing = '1. Default: Keep the old replica for 7 days\n2. Override: Use Friday 19:00 PKT';
+    const outgoing = '1. Default: Keep the old replica for 7 days\n2. Answer: Use Friday 19:00 PKT';
     const needle = replyNeedle(outgoing);
     expect(matchesOutgoingMessage(outgoing, outgoing, needle)).toBe(true);
     expect(matchesOutgoingMessage(`max lane\n\n${outgoing}`, outgoing, needle)).toBe(true);

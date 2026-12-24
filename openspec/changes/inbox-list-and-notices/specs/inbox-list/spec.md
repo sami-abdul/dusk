@@ -145,7 +145,7 @@ Search SHALL find open cards, snoozed cards and the closed cards that the Closed
 
 #### Scenario: Thread of a machine that is away
 - **WHEN** a person searches for a thread whose machine cannot be reached
-- **THEN** its line says "Out of date" and not that its agent runs
+- **THEN** its line says "Out of reach" and not that its agent runs
 
 #### Scenario: Thread without a card
 - **WHEN** a person presses Enter on a thread that has no card

@@ -1,0 +1,118 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CardDetail } from '@/components/inbox/CardDetail';
+import { ThreadRows } from '@/components/inbox/PhoneCardHead';
+import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
+import { t3State } from '@/lib/__tests__/t3-state';
+import { cardFace } from '@/lib/card-kinds';
+import { FluidProvider } from '@/lib/fluid-provider';
+import { T3State } from '@/lib/open-in-t3';
+import type { DashboardSnapshot, InboxCard } from '@/lib/types';
+
+const item = (ask: string, extra: object = {}) => ({ ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null, ...extra });
+
+/** A card with an agent behind it. */
+const card = (patch: Partial<InboxCard> = {}): InboxCard => ({
+  id: 'card-1', fingerprint: 'fp-1', kind: 'decision', workspace: 'ws-alpha', priority: 'normal', basePriority: 'normal', score: 50, status: 'open',
+  title: 'Tidy the shop', summary: 'Which shelf goes first?', body: 'Which shelf goes first?', recommendedDefault: null, defaultDeadlinePkt: null,
+  dueAt: null, askMessageId: 'ask-1', reversibleDefault: false, items: [item('Which shelf goes first?')], threadId: 'th-1', threadTitle: 'Tidy the shop',
+  threadLink: 't3-thread://v2/local/th-1', sourceRef: 't3:th-1', source: 't3', sender: 'Tidy the shop', channel: 'T3 Thread', buriedTurns: 0,
+  askCreatedAt: '2026-12-20T02:00:00.000Z', updatedAt: '2026-12-20T02:00:00.000Z', snoozedUntil: null, resolvedAt: null, resolutionNote: null,
+  appliedRuleIds: [], metadata: {}, ...patch,
+}) as unknown as InboxCard;
+
+/** A card that no agent waits behind, as the parts of Dusk that make one do it. */
+const without = (patch: Partial<InboxCard>): InboxCard =>
+  card({ source: undefined, threadId: null, threadTitle: null, threadLink: null, askMessageId: null, ...patch });
+const linked = (channel: string, threadLink: string | null, metadata = {}) =>
+  without({ kind: 'linked_item', title: 'Waiting for your review: Colours of the shop', channel, sender: 'dana-reyes', threadLink, metadata });
+const alert = (patch: Partial<InboxCard>) => without({ kind: 'connector_alert', source: 'health', channel: 'Health', sender: 'Studio', ...patch });
+
+const REQUEST = { requestId: 'request-1', nativeAnswerSupported: true };
+const PULL = 'https://github.com/northwind/shop/pull/7';
+
+/**
+ * Every kind of card: the word for it, and all of these that it has to offer: a list of its `questions`, a reply `box`, a `tip` to
+ * connect a tool that it names, and the button to where it is answered instead.
+ */
+const TABLE: [string, InboxCard, kind: string, offers: string[]][] = [
+  ['an agent that asks', card(), 'Question', ['questions', 'box', 'tip']],
+  ['a message to somebody', card({ kind: 'outbound_draft', items: [], metadata: { draftBody: 'Hi Dana.', draftContact: 'Dana Reyes', draftChannel: 'email' } }), 'Draft to send', ['box', 'tip']],
+  ['a sign-in that an agent waits for', card({ kind: 'auth_grant', items: [item('Sign in to the registry')] }), 'Sign-in or access', ['questions', 'box', 'tip']],
+  ['a question in a form of T3', card({ metadata: { t3RuntimeRequest: { ...REQUEST, type: 'user_input_request', question: 'Which one?' } } }), 'Question', ['box', 'tip']],
+  ['a command that needs a yes', card({ kind: 'auth_grant', metadata: { t3RuntimeRequest: { ...REQUEST, type: 'approval_request', command: 'npm test' } } }), 'Approval', ['box', 'tip']],
+  ['a pull request to merge', card({ kind: 'pr_review', summary: 'Merge pull request 7?', items: [item('Merge pull request 7?')] }), 'Pull request', ['questions', 'box']],
+  ['a deploy that names no pull request', card({ kind: 'pr_review', summary: 'Deploy the shop?', items: [item('Deploy the shop?')] }), 'Question', ['questions', 'box']],
+  ['a run that failed', card({ kind: 'failed_run', items: [] }), 'Failed run', ['box', 'tip']],
+  ['work that is due', without({ kind: 'tracker_triage', metadata: { trackerItemIds: [] } }), 'Due items', []],
+  ['a pull request on GitHub', linked('GitHub', PULL), 'GitHub', ['Open on GitHub']],
+  ['a merge request on GitLab', linked('GitLab', 'https://gitlab.com/northwind/shop/-/merge_requests/7'), 'GitLab', ['Open on GitLab']],
+  ['an issue in Linear', linked('Linear', 'https://linear.app/northwind/issue/WEB-7'), 'Linear', ['Open in Linear']],
+  ['a message that Comms has', linked('Slack', 'https://northwind.slack.com/archives/C1/p1', { commsId: 'comm-1' }), 'Slack', ['Reply in Comms']],
+  ['a message without an address', linked('Outlook', null), 'Outlook', []],
+  ['a tool that broke', alert({ title: 'Linear refuses its key', metadata: { checkId: 'connector:linear' } }), 'Alert', []],
+  ['a plan to pick for tidying', alert({ title: 'Pick a plan', metadata: { checkId: 'pick-tidying-plan' } }), 'Alert', []],
+  ['a machine that can be connected', alert({ title: 'Studio can be connected', metadata: { checkId: 'connect-machine' } }), 'Alert', []],
+  ['a machine that has to be connected again', without({ kind: 'auth_grant', source: 't3', items: [], sender: 'Studio', channel: 'T3 Thread',
+    metadata: { environment: { environmentId: 'studio', signIn: true } } }), 'Alert', []],
+];
+
+const nudges = {
+  match: () => ({ connectorId: 'github', mentionLabel: 'GitHub', ctaLabel: 'Connect GitHub (read-only)', accessSummary: 'read-only' as const, chipLabel: '' }),
+  dismiss: vi.fn(async () => undefined),
+  busyId: null,
+};
+
+function page(c: InboxCard, phone: boolean): string {
+  const entries = new Map<string, string>();
+  vi.stubGlobal('window', {
+    HTMLIFrameElement: class {}, location: { hostname: '127.0.0.1' }, innerHeight: 844, addEventListener() {}, removeEventListener() {},
+    matchMedia: (query: string) => ({ matches: phone && query === PHONE_QUERY, addEventListener() {}, removeEventListener() {} }),
+    sessionStorage: { getItem: (k: string) => entries.get(k) ?? null, setItem: (k: string, v: string) => void entries.set(k, v), removeItem: (k: string) => void entries.delete(k), key: () => null, length: 0 },
+  });
+  const snapshot = {
+    syncedAt: '2026-12-20T03:00:00.000Z', workspaces: [{ id: 'ws-alpha', label: 'Alpha' }], cards: [c], trackers: [], workstreams: [], comms: [], health: [],
+    subscriptions: [], projects: [], rules: [], recentAudit: [], counts: {}, pushStatus: {}, voiceStatus: { available: false, model: 'none' },
+  } as unknown as DashboardSnapshot;
+  return renderToStaticMarkup(
+    <T3State.Provider value={t3State()}><FluidProvider>
+      <CardDetail card={c} snapshot={snapshot} nowMs={Date.parse('2026-12-20T03:00:00.000Z')} workspaceLabel="Alpha" threadCount={1} threadFilterActive={false}
+        onToggleThreadFilter={vi.fn()} keysEnabled={false} onSnapshot={vi.fn()} onOpenHealth={vi.fn()} onOpenComms={vi.fn()} onOpenConnectors={vi.fn()} connectorNudges={nudges} />
+    </FluidProvider></T3State.Provider>
+  );
+}
+
+const text = (html: string) => html.replace(/<svg.*?<\/svg>/gs, '').replace(/<[^>]+>/g, '');
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('what a card is and what it has to offer', () => {
+  it.each(TABLE)('%s', (_, c, kind, offers) => {
+    expect(cardFace(c).kind).toBe(kind);
+    for (const phone of [false, true]) {
+      const html = page(c, phone);
+      const there = [...html.matchAll(/<(a|button)[^>]*>(?:(?!<\/\1>).)*<\/\1>/gs)].map(([button]) => text(button)).filter((words) => /^(Open (on|in) (?!T3)|Reply in )/.test(words));
+      expect([
+        ...(html.includes('data-decision-panel') ? ['questions'] : []),
+        ...(html.includes('data-prompt-composer') ? ['box'] : []),
+        ...(html.includes('data-connector-nudge=') ? ['tip'] : []),
+        ...there,
+      ]).toEqual(offers);
+      // Without an agent nobody reads an answer, so nothing on the page asks for one.
+      if (!cardFace(c).agent) expect(html).not.toMatch(/<textarea|data-choice-button|data-send-decisions/);
+    }
+  });
+
+  it('names its service on the link of its head too, and opens it beside Dusk', () => {
+    const github = linked('GitHub', PULL);
+    const link = page(github, false).match(/<a [^>]*aria-label="Open on GitHub"[^>]*>/)?.[0];
+    for (const part of [`href="${PULL}"`, 'target="_blank"', 'rel="noopener noreferrer"']) expect(link).toContain(part);
+    expect(page(github, false)).not.toContain('Open in T3');
+    const row = renderToStaticMarkup(<ThreadRows link={{ href: PULL }} inBrowser={null} name="Open on GitHub" onPick={vi.fn()} />);
+    expect(text(row)).toBe('Open on GitHub');
+  });
+
+  it('says what a reply does to a run that failed', () => {
+    expect(page(card({ kind: 'failed_run', items: [] }), false)).toContain('placeholder="A reply starts the agent again"');
+  });
+});

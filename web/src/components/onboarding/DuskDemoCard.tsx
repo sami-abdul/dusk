@@ -205,7 +205,7 @@ export function DuskDemoCard({
             <div className="mt-1.5 text-[14.5px] font-semibold leading-snug">{SAMPLE_QUESTION}</div>
             <div className="onb-led-strip">
               <Led tone="emerald" label="Tests" value="238" sub="All green" on={4} />
-              <Led tone="coral" label="Decisions" value={state.done.approve ? '3/3' : '2/3'} sub="Safe defaults" on={state.done.approve ? 4 : 3} />
+              <Led tone="coral" label="Questions" value={state.done.approve ? '3/3' : '2/3'} sub="Safe defaults" on={state.done.approve ? 4 : 3} />
               <Led tone="sky" label="Risk" value="Low" sub="Reversible" on={1} />
             </div>
             <div className="onb-float-foot">
@@ -225,11 +225,11 @@ export function DuskDemoCard({
                 >
                   {state.done.approve ? (
                     <>
-                      <Check aria-hidden="true" /> Approved
+                      <Check aria-hidden="true" /> Answered
                     </>
                   ) : (
                     <>
-                      Approve defaults {!touch && <Cap>↵</Cap>}
+                      Take all defaults {!touch && <Cap>↵</Cap>}
                     </>
                   )}
                 </motion.button>

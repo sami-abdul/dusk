@@ -6,11 +6,13 @@ Dusk has four screens, **Needs you**, **Workstreams**, **Comms** and **Health**,
 
 This is the inbox. Every question an agent asks you is a card here, and so is a run that failed, a tool that lost its sign-in and a task that is due. A card stays open until it is dealt with, also when the agent goes on writing in its thread. Two cards that ask the same become one.
 
-Open a card and you see the whole question with the conversation it comes from. When a card asks several things, you answer each on its own: take the answer the agent proposes, approve, write your own, or leave it open. One key takes every safe proposal at once, and your answers go back to the agent as one message.
+Open a card and you see the whole question with the conversation it comes from. **Take default** sends what the agent proposes at one press, when that can be undone. Else you approve it, write your own answer or say **Not now**, and see the words before they go out. When a card asks several things, you answer each on its own, and your answers go back to the agent as one message.
 
-The reply field is always there. It takes text, files and pictures, and your voice. Next to it you choose another model or plan for the thread. A thread on another computer gets these in its own T3, and your files stay on the computer they are on.
+Every card of an agent has a reply field. It takes text, files and pictures, and your voice. Next to it you choose another model or plan for the thread. A thread on another computer gets these in its own T3, and your files stay on the computer they are on.
 
 An answer to another computer waits in your browser while that computer is asleep or switched off. Once it is back, the answer goes out by itself. It does not when the question changed or was answered in the meantime. Dusk then says so and keeps your words.
+
+A card from a linked account, such as a review you were asked for on GitHub, has no reply field, because no agent waits for an answer. Its button opens it where it is.
 
 Tables, code, pictures and small web pages that an agent sends look as they should. Nothing in a message runs by itself. A web page opens in a closed frame that reaches no network, and a picture from the internet loads only when you ask for it.
 
