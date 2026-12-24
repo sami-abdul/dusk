@@ -959,7 +959,7 @@ async function readPlane(
       for (const proj of refusing) lost.set(proj.id, `${proj.identifier} refused`);
     }
 
-    const unread = [...(listed.error ? [`projects ${listed.error}`] : []), ...lost.values()].slice(0, 2).join('; ') || undefined;
+    const unread = [...(listed.error ? [`projects ${reason(listed)}`] : []), ...lost.values()].slice(0, 2).join('; ') || undefined;
     // When no project could be read at all, this read says nothing.
     if (lost.size > 0 && settled.size === 0 && wanted.every((proj) => lost.has(proj.id))) {
       return { items: [], error: `Plane sync failed (${unread})` };

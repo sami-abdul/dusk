@@ -22,7 +22,7 @@ const numbersIn = (titles: string[]) =>
   titles.flatMap((title) => / (\d+)$/.exec(title)?.[1] ?? []).map(Number).sort((a, b) => a - b);
 /** The numbers of the items on open cards. Every made-up title ends with one. */
 const cards = () => numbersIn(bench.openCards());
-const signIns = () => bench.openCards().filter((title) => title.startsWith('Sign in'));
+const signIns = () => bench.openCards().filter((title) => /^Connect .+ again$/.test(title));
 const summary = (id: string) => bench.health(id)?.summary;
 /** What the tool's own row says in setup and Settings. */
 async function line(id: ServiceId): Promise<string> {
@@ -360,7 +360,11 @@ describe('the mail', () => {
     bench.services.missive.conversations = [
       talk(1, { id: null }), talk(2), talk(3, { message: { ...message, delivered_at: 1e20 } }), talk(4), talk(5), talk(6),
     ];
-    answers('missive', ({ url }) => url.pathname.includes('/conv-4/'), { status: 500 });
+    bench.services.services.missive.instead = ({ url }) => {
+      if (url.pathname.includes('/conv-4/')) return { status: 500 };
+      // The one that came without its ID is there when it is asked for by it.
+      return url.pathname.endsWith('/conversations/conv-1') ? { body: { conversations: [{ ...talk(1), users: [] }] } } : undefined;
+    };
     await bench.tick();
     // Nobody can say whether the first one is among those that did not come, so all of them stay.
     expect(cards()).toEqual([1, 2, 3, 4, 5, 6]);
@@ -386,9 +390,24 @@ describe('the mail', () => {
   it('that Outlook sends in an odd shape is counted, unless it was read already', async () => {
     bench = await accountsBench();
     const mail = make.outlookMessage;
-    bench.services.outlook.messages = [mail(1), mail(2), mail(3, { isRead: true, from: 'nobody' }), mail(4, { from: { emailAddress: { address: 'system' } } })];
+    bench.services.outlook.messages = [mail(1), mail(2), mail(3, { isRead: true, from: 'nobody' }), mail(4, { receivedDateTime: 'yesterday' })];
     await connected('outlook-zoho');
     expect(cards()).toEqual([1, 2]);
     expect(summary('linked:outlook-zoho')).toBe('2 items need you. 1 email could not be read.');
+  });
+
+  it('that nobody can answer waits for nobody, and a subject in two lines is no reason to leave one out', async () => {
+    bench = await accountsBench();
+    const { message } = make.missiveConversation(1);
+    bench.services.missive.conversations = [
+      make.missiveConversation(1, { message: { ...message, from_field: { address: 'MAILER-DAEMON' } } }),
+      make.missiveConversation(2, { message: { ...message, id: 'msg-2', subject: `${'A long question '.repeat(20)}\r\n about 2` } }),
+    ];
+    bench.services.outlook.messages = [make.outlookMessage(3, { from: { emailAddress: { address: 'system' } } }), make.outlookMessage(4, { subject: 'Two\nlines 4' })];
+    await connected('missive');
+    await connected('outlook-zoho');
+    expect(bench.openCards().map((title) => title.slice(0, 22)).sort()).toEqual(['Reply: A long question', 'Reply: Two lines 4']);
+    expect(bench.health('linked:missive')).toMatchObject({ state: 'ok', summary: '1 item needs you.' });
+    expect(bench.health('linked:outlook-zoho')).toMatchObject({ state: 'ok', summary: '1 item needs you.' });
   });
 });

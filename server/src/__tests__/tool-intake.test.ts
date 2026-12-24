@@ -75,7 +75,7 @@ describe('the count from what the inbox holds', () => {
 
   it('does not call a key refused because one project refused it', () => {
     const plane = (summary: string): HealthCheck => ({ ...linkedHealthCheck('plane', 'broken', summary, AT), id: 'connector:plane' });
-    expect(counted([], [], [plane('Plane partial sync failed (OPS issues HTTP 403)')])('plane')).toContain('could not read Plane');
+    expect(counted([], [], [plane('Plane sync failed (OPS issues refused)')])('plane')).toContain('could not read Plane');
     expect(counted([], [], [plane('Plane projects HTTP 401')])('plane')).toBe('refused');
   });
 

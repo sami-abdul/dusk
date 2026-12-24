@@ -1,4 +1,4 @@
-import { cameInPart, isLimit, wasNotRead } from '@dusk/shared/alerts';
+import { isLimit, wasNotRead } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import { isTrackerAuthError } from '@dusk/shared/sorting';
 import type { HealthCheck } from '@dusk/shared/types';
@@ -11,6 +11,7 @@ import {
 } from '../collectors/trackers.js';
 import { classifyWorkspace } from '../config.js';
 import { CLOSED_WHY, SignInsClosedError } from '../connectors/closed.js';
+import { CUT_SHORT_WORDS } from '../connectors/sign-in/words.js';
 import type { Store } from '../db.js';
 import { alertCard, immediateHealthCards, resolveRecoveredHealth } from '../services/alert-cards.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
@@ -376,10 +377,9 @@ export class AccountReads {
     }
     if (!current()) return;
     // A tracker that refused a linked account's key waits for a new sign-in, as the other linked
-    // accounts do, so the dead key is not sent again on every read. One project that refuses says
-    // nothing about the key.
+    // accounts do, so the dead key is not sent again on every read.
     let refused = false;
-    if (res.error && !cameInPart(res.error) && /\bHTTP 40[13]\b/.test(res.error) && linkedKey) {
+    if (res.error && /\bHTTP 40[13]\b/.test(res.error) && linkedKey) {
       try {
         refused = provider?.reportRefused(id, access?.generation) ?? false;
       } catch {
@@ -407,7 +407,8 @@ export class AccountReads {
     }
     const health = rows.find((row) => row.id === (isTracker(id) ? `connector:${id}` : linkedCheckId(id)));
     const res = found.tracker?.res;
-    const outcome: ReadOutcome = res ? { read: !res.error, words: res.error ? res.why : res.note } : found.linked?.outcomes.get(id) ?? { read: false };
+    const outcome: ReadOutcome = res ? { read: !res.error, words: res.error ? res.why : leftOut(res) }
+      : found.linked?.outcomes.get(id) ?? { read: false };
     if (outcome.read && found.generation !== undefined && found.tracker?.linkedKey !== false) {
       this.deps.provider()?.reportRead(id, found.generation);
     }
@@ -437,7 +438,7 @@ export class AccountReads {
           if (row.state === 'broken') alerts.push(alertCard(this.deps.config, row));
         }
         // It answered, if only in part, or it was disconnected and there is nothing left to repair.
-        if (!row || !tracker.res.error || cameInPart(tracker.res.error)) this.closeAlert(`auto-health:connector:${id}`);
+        if (!row || !tracker.res.error) this.closeAlert(`auto-health:connector:${id}`);
       }
     } else if (isTracker(id)) {
       this.trackerItemsAre(id, 'kept', getTodayPkt(), nowIso);
@@ -589,17 +590,14 @@ export class AccountReads {
           lacks.unshift(kept > 0 ? `some it sent incomplete keep their last good rows until ${connectorName(source)} sends them whole`
             : 'some it sent incomplete were left out');
         }
-        return row('degraded', `${connectorName(source)} read partial: ${res.items.length} ${items} synced, and ${lacks.join(', and ')}`);
+        const why = res.unread ? ` (${res.unread})` : '';
+        return row('degraded', `${connectorName(source)} read partial: ${res.items.length} ${items} synced, and ${lacks.join(', and ')}${why}`);
       }
       return row('ok', `${res.items.length} ${items} synced`);
     }
     if (/not configured/i.test(res.error)) {
       this.doesNotFail(source, clocks, false);
       return null;
-    }
-    if (cameInPart(res.error)) {
-      this.doesNotFail(source, clocks, true);
-      return row('degraded', res.error);
     }
     const lasting = this.failsForLong(source, clocks, res.error, generation, nowIso);
     return row(isTrackerAuthError(res.error) || lasting ? 'broken' : 'degraded', res.error);
@@ -666,6 +664,10 @@ export class AccountReads {
     }
   }
 }
+
+/** What a tracker's read had to leave out, for the tool's own row. */
+const leftOut = ({ note, cutShort }: TrackerReadResult): string | undefined =>
+  [note, cutShort && CUT_SHORT_WORDS].filter(Boolean).join(' ') || undefined;
 
 /** The same account, as if it had not answered: an answer the store refused says nothing. */
 function unstorable(id: string, found: Found): Found {
