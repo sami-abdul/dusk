@@ -58,6 +58,7 @@ beforeEach(() => {
 afterEach(async () => {
   await unmountAll();
   clearAllScopedDrafts();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -72,6 +73,32 @@ describe('while somebody is at the questions', () => {
     hand.isThere = false;
     await look();
     expect([row(0).pending, row(1).atOnce]).toEqual([false, true]);
+  });
+
+  it('a press goes on choosing when a button answered the other question, here or elsewhere, until they have left', async () => {
+    vi.useFakeTimers();
+    const pressed = { choice: 'default', text: 'Use the first one', answeredAt: AT };
+    const { row, look, settle } = await questions([item('Which colour?'), item('Which finish?')]);
+    hand.isThere = true;
+    await settle({ 0: pressed });
+    expect([row(0).pending, row(1).atOnce]).toEqual([false, false]);
+    await look();
+    expect(row(1).atOnce).toBe(false);
+    // Nobody has to press or move anything for that: the card looks again by itself.
+    hand.isThere = false;
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(row(1).atOnce).toBe(true);
+  });
+
+  it('a press on the only question sends all the same, also once its answer is opened again', async () => {
+    const pressed = { choice: 'default', text: 'Use the first one', answeredAt: AT };
+    hand.isThere = true;
+    const { row, look, settle } = await questions([item('Which colour?')]);
+    expect(row(0).atOnce).toBe(true);
+    await settle({ 0: pressed });
+    await act(async () => row(0).onReopen());
+    await look();
+    expect([row(0).pending, row(0).atOnce]).toEqual([true, true]);
   });
 
   it('the button for all defaults stays where it stands, and does what it did', async () => {
@@ -92,6 +119,15 @@ describe('while somebody is at the questions', () => {
     hand.isThere = false;
     await three.look();
     expect(three.all()).toBe('sends');
+
+    // The same when a button answered the one without a default.
+    const again = await questions([open('How many seats?'), item('Which colour?'), item('Which finish?')]);
+    hand.isThere = true;
+    await again.settle({ 0: { choice: 'override', text: '12', answeredAt: AT } });
+    expect(again.all()).toBe('chooses');
+    hand.isThere = false;
+    await again.look();
+    expect(again.all()).toBe('sends');
   });
 
   it('the button for all defaults takes no press that would take something else along, also after one that was not sent', async () => {

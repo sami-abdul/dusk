@@ -8,7 +8,17 @@ const seen = new Map<string, number>();
 /** How far the two clocks may be apart. A reading that began longer ago has failed, or nobody ended it. */
 const CLOCKS_APART_MS = 120_000;
 /** How often the page looks whether the person has left the questions. */
-const LOOK_AGAIN_MS = 400;
+export const LOOK_AGAIN_MS = 400;
+
+/** Draws a part of the page again after so long, for as long as there is something to look at. */
+export function useLookAgain(after: number | null) {
+  const [, lookAgain] = useState(0);
+  useEffect(() => {
+    if (after === null) return;
+    const timer = setTimeout(() => lookAgain((count) => count + 1), after);
+    return () => clearTimeout(timer);
+  });
+}
 
 /** How long the buttons still wait for what the plan reads, or 0. */
 function readsFor({ id, status, askReadSince, askReading }: InboxCard): number {
@@ -38,7 +48,6 @@ function pressesOn(card: InboxCard): string {
  * them. The server refuses an answer to the older reading, so until then nothing goes out that nobody saw.
  */
 export function useSteadyAsk(card: InboxCard, isBusy: RefObject<(waits: boolean) => boolean>): { ask: InboxCard; reads: boolean } {
-  const [, lookAgain] = useState(0);
   const shown = useRef(card);
   const waits = useRef(false);
   /** The start of a reading that found somebody at the buttons. These stay then. */
@@ -51,10 +60,6 @@ export function useSteadyAsk(card: InboxCard, isBusy: RefObject<(waits: boolean)
   const isLate = isSame && shown.current.askReading?.id !== card.askReading?.id && pressesOn(shown.current) === pressesOn(card);
   const holds = isLate && isBusy.current(waited);
   if (!holds) shown.current = card;
-  useEffect(() => {
-    if (left === 0 && !holds) return;
-    const timer = setTimeout(() => lookAgain((count) => count + 1), holds ? LOOK_AGAIN_MS : left);
-    return () => clearTimeout(timer);
-  });
+  useLookAgain(holds ? LOOK_AGAIN_MS : left || null);
   return { ask: shown.current, reads: waits.current };
 }

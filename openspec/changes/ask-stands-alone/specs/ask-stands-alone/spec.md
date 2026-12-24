@@ -46,6 +46,7 @@ With one question in view a press on an answer SHALL send it, and its button SHA
 #### Scenario: A question is answered while somebody is there
 - **WHEN** the person's own words settle one of two questions while the pointer is at the other one
 - **THEN** a press on that one still chooses, until the pointer has left the questions
+- **AND** the same holds when a button answered that question, on this card or on another device
 
 ### Requirement: A Second Press Where It Cannot Be Taken Back
 An answer that reaches a person, money or an access, that cannot be taken back, or that nobody could judge SHALL open a strip under its question with the agent's own words and the words that go out, and SHALL go out only with the press there. Two things SHALL count: what a plan says that an answer sets off, and what the rules know by the words of the question, of its default and of the answer. No plan SHALL take away a press that the rules ask for. For the rules a merge can be taken back, unless the question, what it is about or its default names anything live, such as production, a release, a deploy or customers. They SHALL also know what a question asks for behind "Shall I" and "OK to". "Done", and an answer that says no or waits, SHALL go out with one press, unless the plan says that it sets something off. The strip SHALL say why it asks, and so SHALL the row that sends while the list of questions is folded.

@@ -45,6 +45,7 @@ import {
 } from './logic';
 import { WHY_ONCE_MORE } from './OnceMore';
 import type { DecisionDraftState } from './useDecisionDraft';
+import { LOOK_AGAIN_MS, useLookAgain } from './useSteadyAsk';
 import { useWaitingRows } from './useWaitingRows';
 
 export interface DecisionPanelProps {
@@ -166,9 +167,13 @@ export function DecisionPanel({
   };
   /**
    * How the panel stood before that. A press sends or only chooses, and until nobody is at the panel none turns from
-   * the one into the other, no button goes away and nothing unfolds.
+   * the one into the other, no button goes away and nothing unfolds. `chooses`: there were several questions, so a press only chose.
    */
-  const stable = useRef<{ all: 'sends' | 'chooses' | null; alone: number | null; earlierLeft: boolean }>({ all: null, alone: null, earlierLeft: false });
+  const stable = useRef<{ all: 'sends' | 'chooses' | null; alone: number | null; earlierLeft: boolean; chooses: boolean }>({
+    all: null, alone: null, earlierLeft: false, chooses: false,
+  });
+  /** A press that only chose goes on doing so while somebody is there, also when a button answered the other question. */
+  const stillChooses = stable.current.chooses && waiting.isThere();
 
   /** The question whose "Not now" asks until when, by its place in this very list, and whether that is its menu or the field for another day. */
   const [until, setUntil] = useState<{ index: number; how: AsksUntil; list: string } | null>(null);
@@ -192,7 +197,7 @@ export function DecisionPanel({
   const inView = useMemo(() => (showsEarlier ? pending : pending.filter((row) => !row.askedBefore)), [pending, showsEarlier]);
   const lone = inView.length === 1 ? inView[0] : null;
   /** The only question in view. One press answers it. */
-  const alone = waits && stable.current.alone !== lone?.index ? null : lone;
+  const alone = stillChooses || (waits && stable.current.alone !== lone?.index) ? null : lone;
 
   const hasChoices = selections.length > 0 || problems.length > 0;
   const allSafe = !reads && canTakeAllDefaults(inView, draft);
@@ -205,8 +210,15 @@ export function DecisionPanel({
     [inView, draft, reads, lines]
   );
   const sendsAll = allSafe && !hasChoices && !written && !composerDirty && inView.length > 1;
-  if (!waits) stable.current = { all: sendsAll ? 'sends' : safeUnset.length > 1 ? 'chooses' : null, alone: lone?.index ?? null, earlierLeft };
+  const isSendHeld = sendsAll && stillChooses && stable.current.all === 'chooses';
+  if (!waits) {
+    stable.current = {
+      all: sendsAll && !isSendHeld ? 'sends' : safeUnset.length > 1 ? 'chooses' : null,
+      alone: alone?.index ?? null, earlierLeft, chooses: stillChooses || inView.length > 1,
+    };
+  }
   const { all } = stable.current;
+  useLookAgain(isSendHeld || (stillChooses && lone) ? LOOK_AGAIN_MS : null);
 
   // The answer that a press is sending, by its row and its name. The button says so itself, and everything else waits.
   const [atOnce, setAtOnce] = useState<string | null>(null);

@@ -6,7 +6,7 @@ import { settledByWords, type RowModel } from './logic';
 const FOLD: KeyframeAnimationOptions = { duration: 160, easing: 'cubic-bezier(0.2, 0, 0, 1)' };
 /** Whether the keyboard is at a row, or at any part. A tap leaves the focus there as well, but nobody sees that or waits for anything there. */
 const isPicked = (part: Element | null) =>
-  document.hasFocus() && part !== null && (part.matches(':focus-visible') || part.querySelector(':focus-visible') !== null);
+  part !== null && document.hasFocus() && (part.matches(':focus-visible') || part.querySelector(':focus-visible') !== null);
 
 /** Whether somebody types in one of the rows. A change in any row would push the field away from the caret. */
 const isTyping = (panel: Element | null) => document.hasFocus() && panel?.querySelector('textarea:focus') != null;
