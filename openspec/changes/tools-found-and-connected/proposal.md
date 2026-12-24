@@ -28,6 +28,9 @@ The tools step tells two stories at once. The check says "T3 did not let Dusk re
 
 ## Impact
 
-- Server: `connectors/machine-check.ts`, `connectors/routes.ts`, `connectors/index.ts`, `connectors/catalog.ts`, `connectors/api-keys.ts`, `connectors/t3-mcp-reuse.ts`, which goes, a new `linked-accounts/intake.ts`, wiring in `index.ts`, the end of a full pass in `sync.ts`, and the unused T3 call in `t3-host/`.
-- Shared: `contracts/connectors.ts`.
-- Web: `onboarding/ConnectorsStep.tsx`, new shared rows and hook in `components/connectors/`, `ConnectPanel.tsx`, `ConnectorsView.tsx`, `service-logos.tsx`, `ProviderLogo.tsx`, `whatsapp/WhatsAppSetupRow.tsx`.
+- Server: `server/src/connectors/`, with the check, the routes, the catalog, the keys and the stored accounts. `t3-mcp-reuse.ts` goes. `server/src/linked-accounts/`, for what came in and for messages that move with their account, and `server/src/db.ts` for that move. Wiring in `server/src/index.ts`, the end of a full pass in `server/src/sync.ts`, and the unused T3 call in `server/src/t3-host/`.
+- Shared: `packages/shared/src/contracts/connectors.ts`.
+- Web: the shared rows and their hook in `web/src/components/connectors/`, with `web/src/lib/connectors-api.ts`. The tools step in `web/src/components/onboarding/ConnectorsStep.tsx`, the logos in `web/src/components/logos/`, and WhatsApp's row in `web/src/components/whatsapp/`.
+- Web, around the page in Settings: a suggestion opens it at a tool in `web/src/App.tsx`, `web/src/components/AutomationSettingsView.tsx`, `web/src/components/InboxView.tsx` and `web/src/components/inbox/CardDetail.tsx`. The empty Comms screen in `web/src/components/comms/states.tsx` counts the same accounts. `web/src/lib/comms-typed.ts` and `web/src/lib/draft-store.ts` keep a typed reply with its message when its account moves.
+- Tests: `server/src/__tests__/`, `web/src/lib/__tests__/`, `web/src/components/comms/__tests__/`, `web/src/components/onboarding/__tests__/`, and the walks through the app in `scripts/e2e-smoke.mjs` and `scripts/capture-screens.mjs`.
+- The older change `openspec/changes/dusk-platform-phases-1-4/` no longer promises what this one takes out.
