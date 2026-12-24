@@ -1,4 +1,3 @@
-import os from 'node:os';
 import {
   READY_METHODS, toolState, type ConnectMethod, type ConnectRequest, type ConnectorAuthMode, type ConnectorSetupResponse,
   type ConnectorSetupService, type DuskComputer, type MachineCheckResult, type MachineCheckSourceResult,
@@ -8,6 +7,7 @@ import { BRAND } from '@dusk/shared/brand';
 import { askerStillIn, SIGNED_OUT_UNSAVED } from '../access/asker.js';
 import { readAgentMcpFiles, type AgentMcpFile } from '../adapters/agent-mcp-files.js';
 import { ghAccount, ghSignIn, ghTrouble, type GhSignIn } from '../adapters/gh-cli.js';
+import { computerName } from '../this-computer.js';
 import {
   apiKeyService, apiKeyVerdict, ApiKeyInputError, isSetupService, matchService, readApiKeyValues,
   SETUP_BLURBS, SETUP_SERVICE_ORDER, type ApiKeyValues,
@@ -80,11 +80,7 @@ interface Scan extends MachineCheckResult {
   usedBy: ReadonlyMap<string, readonly string[]>;
 }
 
-/** macOS adds `.local` to the name the person gave the computer. */
-const thisComputer = (): DuskComputer => ({
-  name: os.hostname().replace(/\.local$/i, '').slice(0, 64),
-  mac: process.platform === 'darwin',
-});
+const thisComputer = (): DuskComputer => ({ name: computerName(), mac: process.platform === 'darwin' });
 
 function ghResult(gh: GhSignIn): MachineCheckSourceResult {
   const place = { source: 'gh_cli', label: 'GitHub CLI' } as const;

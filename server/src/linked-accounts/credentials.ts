@@ -1,5 +1,6 @@
 import { CONNECTOR_CATALOG } from '../connectors/catalog.js';
 import { savedCounts } from '../connectors/closed.js';
+import { accountName } from '../connectors/machine-check.js';
 import type { ConnectorStore } from '../connectors/store.js';
 import type { EncryptedTokenStore } from '../connectors/token-store.js';
 import type { LinkedCredential, LinkedCredentialSource } from './types.js';
@@ -39,7 +40,7 @@ export function connectorCredentialSource(deps: {
         if (token.authMode === 'remote_oauth') {
           // Its reader renews the session itself, so one that ran out is still read.
           out.push({
-            connectorId: entry.id, via: 'sign_in', token: null, settings: {}, account: token.accountLabel,
+            connectorId: entry.id, via: 'sign_in', token: null, settings: {}, account: token.signIn?.accountId ?? token.accountLabel,
             generation: deps.connectorStore.getGeneration(entry.id),
           });
           continue;
@@ -53,7 +54,7 @@ export function connectorCredentialSource(deps: {
           via: tokenMode === 'api_key' ? 'api_key' : 'oauth',
           token: token.accessToken,
           settings: { ...settings },
-          account: token.accountLabel,
+          account: accountName(token.accountLabel, token.authMode),
           generation: deps.connectorStore.getGeneration(entry.id),
         });
       }
