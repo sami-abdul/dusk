@@ -48,8 +48,8 @@ class GroupIds {
     for (const isIts of [(known: string, name: string) => plainKey(known) === plainKey(name), areAlike]) {
       this.giveAll(({ name }) => this.stored.find((one) => this.isFree(one) && [one.givenName, one.foundName].some((known) => known !== null && isIts(known, name))));
     }
-    // What titles put under the name that they gave is in that group too, also while others still have the one from before.
-    this.giveAll(({ name }) => this.stored.find(({ givenName }) => givenName !== null && areAlike(givenName, name)));
+    // What titles put under the name that they gave, or still under the one from before, is in that group too, also while others have the other one.
+    this.giveAll(({ name }) => this.stored.find(({ givenName, foundName }) => givenName !== null && [givenName, foundName].some((known) => known !== null && areAlike(known, name))));
   }
 
   /** One that has another name now is where most of its workstreams were. The others are new. */

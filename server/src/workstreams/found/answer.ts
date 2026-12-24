@@ -4,7 +4,7 @@ import { mayHold, ownerOf, type Place, type Thread, type Work, type WorkFacts } 
 import { foundKey, Groups, type SortedGroup } from './groups.js';
 import { joinPlaces } from './kept.js';
 import { namedInSettings } from './named.js';
-import { after, inside, isFolder, isPeriod, nameKey, partsOf, plainKey, shown, tidy } from './names.js';
+import { after, areAlike, inside, isFolder, isPeriod, nameKey, partsOf, plainKey, shown, tidy } from './names.js';
 import { isChanged, isOpen, LATELY, owning, type AskedRow, type AskedThing, type Numbered } from './question.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 import type { PlaceShare } from './shares.js';
@@ -167,7 +167,7 @@ export interface Before {
   stood?: ReadonlyMap<string, string>;
   /** The groups that the person hid. Of the last list each stays the one that it was, also when another has its name now. */
   hidden?: ReadonlySet<string>;
-  /** The groups that the person named. Only the very name means one of these: they can have an "Acme 2" beside "Acme". */
+  /** The groups that the person named. A name with another number means none of these: they can have an "Acme 2" beside "Acme". */
   given?: ReadonlySet<string>;
 }
 
@@ -266,7 +266,7 @@ export class Answering {
 
   private groupCalled(name: string): string | undefined {
     const all = [...this.groupNames];
-    return (all.find(([, one]) => plainKey(one) === plainKey(name)) ?? all.find(([key, one]) => !this.given.has(key) && nameKey(one) === nameKey(name)))?.[0];
+    return (all.find(([, one]) => plainKey(one) === plainKey(name)) ?? all.find(([key, one]) => (this.given.has(key) ? areAlike(one, name) : nameKey(one) === nameKey(name))))?.[0];
   }
 
   /** The group that an entry names, by its ID or by its name. */

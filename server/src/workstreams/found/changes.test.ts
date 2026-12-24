@@ -366,13 +366,35 @@ describe('a group', () => {
     expect(['Shop', 'Gift cards'].map((name) => called(apart, name).groupId)).toEqual([id, group(apart, 'Fabrikam').id]);
   });
 
+  /** The work without anything that says "Contoso". */
+  const withoutContoso = () => {
+    const isTheirs = (project: string | null) => ['web', 'sw', 'sa'].includes(project ?? '');
+    return {
+      machines: life.machines.map((one) => ({ ...one, projects: one.projects.filter((project) => !isTheirs(project.id)), threads: one.threads.filter(({ projectId }) => !isTheirs(projectId)) })),
+      board: life.board.filter(({ title }) => !/^(Shop|Website)/.test(title)),
+    };
+  };
+
+  it('has what comes again under the name from before when for a while only the one that the person gave stood there', async () => {
+    const { id } = group(await list(), 'Contoso');
+    await send('PATCH', `/groups/${id}`, { name: 'Fabrikam' });
+    for (const title of ['Gift cards', 'Lamps']) begin('Studio', thread('home', `Fabrikam: ${title}`, { made: 1 }));
+    const { machines, board } = life;
+    news(withoutContoso());
+    expect(called(await look(), 'Lamps').groupId).toBe(id);
+    await restart();
+    news({ machines, board });
+    for (let i = 0; i < 2; i++) {
+      const after = await look();
+      expect(after.groups.map(({ name }) => name).sort()).toEqual(['Fabrikam', 'Northwind', 'Personal']);
+      expect(['Shop', 'Lamps'].map((name) => called(after, name).groupId)).toEqual([id, id]);
+      await restart();
+    }
+  });
+
   it('has what is found again of one whose name the person gave it when that one had left the list', async () => {
     const [{ machines, board }, { id }] = [life, group(await list(), 'Northwind')];
-    const isTheirs = (project: string | null) => ['web', 'sw', 'sa'].includes(project ?? '');
-    news({
-      machines: machines.map((one) => ({ ...one, projects: one.projects.filter((project) => !isTheirs(project.id)), threads: one.threads.filter(({ projectId }) => !isTheirs(projectId)) })),
-      board: board.filter(({ title }) => !/^(Shop|Website)/.test(title)),
-    });
+    news(withoutContoso());
     expect((await look()).groups.map(({ name }) => name)).not.toContain('Contoso');
     await send('PATCH', `/groups/${id}`, { name: 'Contoso' });
     news({ machines, board });
