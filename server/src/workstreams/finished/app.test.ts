@@ -124,6 +124,20 @@ describe('"Say what to change"', () => {
     expect(inbox.store.db.prepare(`SELECT target_id AS target, summary FROM audit_log WHERE action = 't3_reply'`).all()).toEqual([{ target: '@studio/shop', summary: 'Replied to a thread' }]);
   }, 30_000);
 
+  it('goes out once when two devices send it, and not at all for work that the person wrote about in T3', async () => {
+    const { t3, isDone, reply } = await start();
+    const [{ id }] = (await isDone()).finished;
+    expect((await reply(id, 'Make it blue, please.')).status).toBe(200);
+    // The computer still shows it, and sends the same words under a name of its own.
+    const wrote = (messageId: string) => t3.hold(t3.rows.get('shop')!, [...piece(1, 0, FASTER), { ...said(messageId, 'user', 'Make it blue, please.', 6), runId: 'run-2' }]);
+    wrote(t3.state.commands[0].messageId);
+    const refused = { status: 409, body: { error: 'You have written there since. Nothing was sent.', dispatchFailedBeforeDelivery: true } };
+    expect(await reply(id, 'Make it blue, please.')).toMatchObject(refused);
+    wrote('written-in-t3');
+    expect(await reply(id, 'Make it red, please.')).toMatchObject(refused);
+    expect(t3.state.answers).toEqual(['shop: Make it blue, please.']);
+  }, 30_000);
+
   it('is refused in words when the agent has finished something newer, and that is there to look at', async () => {
     const { t3, row, isDone, reply } = await start();
     const [{ id }] = (await isDone()).finished;

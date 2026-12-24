@@ -11,6 +11,7 @@ import type { BoardRow, WorkFacts } from './facts.js';
 import { pullsOf } from './seen.js';
 import { FoundWorkstreams, type FoundDependencies } from './service.js';
 import type { WorkSource } from './source.js';
+import type { OpenAsk } from './standing.js';
 
 const noTools = { held: () => ({ configured: [], unavailable: [], workstreams: [], syncedAt: null }), read: async () => undefined };
 let store: Store;
@@ -234,26 +235,30 @@ describe('the list', () => {
     expect(called(found, 'Rota')).toMatchObject({ standing: 'quiet', status: null });
   });
 
-  it('knows of a row that an earlier version stored only what is asked there, and goes by the day of one of its own', async () => {
+  it('goes by the day and by what is asked right after a restart, and knows of a row from an earlier version only what is asked there', async () => {
     const friday = ask('card-1', 'Studio:billing', 'Which tax rate?', { day: '2026-12-25' });
     vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-24T09:00:00.000Z') });
-    const first = start(source(busy(), { asks: () => [friday, ask('card-2', 'Studio:shop', 'Which colour?')] }));
+    const life = busy();
+    // A task of their own for that day too, in another one.
+    life.board.find(({ title }) => title === 'Data cleanup')!.issues[0].dueDate = '2026-12-25';
+    const first = start(source(life, { asks: () => [friday, ask('card-2', 'Studio:shop', 'Which colour?')] }));
     await look(first);
-    expect([called(first, 'Billing').standing, called(first, 'Shop').standing]).toEqual(['moving', 'needs_you']);
+    expect(['Billing', 'Data cleanup', 'Shop'].map((name) => called(first, name).standing)).toEqual(['moving', 'quiet', 'needs_you']);
     first.stop();
-    const nothing = { isRead: () => false };
+    const next = (asks: OpenAsk[]) => start(source({}, { isRead: () => false, asks: () => asks }));
     vi.setSystemTime(Date.parse('2026-12-25T09:00:00.000Z'));
-    const next = start(source({}, nothing));
-    expect(called(next, 'Billing')).toMatchObject({ standing: 'needs_you', apart: 'moving', nextNeeded: { day: '2026-12-25' } });
-    next.stop();
+    const today = next([friday]);
+    expect(called(today, 'Billing')).toMatchObject({ standing: 'needs_you', apart: 'moving', status: 'One question waits for you.', askCards: ['card-1'], nextNeeded: { day: '2026-12-25' } });
+    expect(called(today, 'Data cleanup')).toMatchObject({ standing: 'needs_you', apart: 'quiet', nextNeeded: { what: 'Remove doubled patients', day: '2026-12-25' } });
+    // Its question was answered just before, and no version may say that it needs the person for nothing.
+    expect(called(today, 'Shop')).toMatchObject({ standing: 'moving', status: null, asks: 0, askCards: [], nextNeeded: null });
+    today.stop();
     const { list } = store.db.prepare('SELECT list FROM work_list').get() as { list: string };
     const stored = JSON.parse(list) as { workstreams: { shown: Record<string, unknown> | null }[] };
     for (const { shown } of stored.workstreams) if (shown) for (const key of ['apart', 'nextNeeded']) delete shown[key];
     store.db.prepare('UPDATE work_list SET list = ?').run(JSON.stringify(stored));
-    const again = start(source({}, { ...nothing, asks: () => [friday] }));
-    const rows = workstreamsAnswerSchema.strict().parse(again.answer()).workstreams;
+    const rows = workstreamsAnswerSchema.strict().parse(next([friday]).answer()).workstreams;
     expect(rows.find(({ name }) => name === 'Billing')).toMatchObject({ standing: 'needs_you', apart: 'moving', nextNeeded: { what: 'Which tax rate?' } });
-    // Its question was answered since, and no version may say that it needs the person for nothing.
     expect(rows.find(({ name }) => name === 'Shop')).toMatchObject({ standing: 'moving', apart: 'moving', nextNeeded: null });
   });
 
@@ -916,12 +921,13 @@ describe('when it looks', () => {
   });
 
   it('needs the person from midnight of their clock on, when nothing else happens', async () => {
-    setPersonTimeZone('Asia/Tokyo');
+    // Their midnight is at 18:30 of this clock, and it looks again by itself at each full hour.
+    setPersonTimeZone('Asia/Kolkata');
     const announce = vi.fn();
     const found = start(source(busy(), { asks: () => [ask('card-1', 'Studio:billing', 'Which tax rate?', { day: '2026-12-25' })] }), { announce });
     found.start();
-    // It is six in the evening there.
-    await pass(6 * 3_600_000 - 60_000);
+    await pass(60_000);
+    await pass(9.5 * 3_600_000 - 120_000);
     announce.mockClear();
     expect(called(found, 'Billing')).toMatchObject({ standing: 'moving', nextNeeded: { day: '2026-12-25' } });
     await pass(62_000);
