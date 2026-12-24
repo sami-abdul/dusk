@@ -91,6 +91,8 @@ import { unsortable } from './collectors/signed-in-trackers.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
 import { applyStartingWorkspaces, fallbackWorkspaceId, STARTING_WORKSPACES_KEY, isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileOnDisk, t3ProfileProblem } from './config.js';
 import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
+import { registerFoundWorkstreamsRoutes } from './workstreams/found/routes.js';
+import { FoundWorkstreams } from './workstreams/found/service.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from './db.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
@@ -2225,8 +2227,18 @@ export async function createApp(opts?: {
     broadcast: (event) => pages.send('workstreams_updated', event),
     listening: () => pages.size > 0,
     refreshMs: opts?.disableTimer ? 0 : WORKSTREAMS_REFRESH_MS,
+    onRead: () => foundWorkstreams.noticed(),
     ...opts?.trackerDeps,
   });
+  const foundWorkstreams = new FoundWorkstreams({
+    store, config,
+    machines: () => environments.threadLists(),
+    tools: trackerWorkstreams,
+    announce: (event) => pages.send('workstreams_found', event),
+    visibilityChanged: () => sync.emitSnapshot(),
+  });
+  registerFoundWorkstreamsRoutes(app, foundWorkstreams);
+  sync.subscribe(() => foundWorkstreams.noticed());
 
   // Full live snapshot. `?includeHidden=1` returns the rows of hidden contexts too.
   app.get('/api/snapshot', async (req, reply) => {
@@ -2237,7 +2249,7 @@ export async function createApp(opts?: {
     return { ...sync.buildSnapshot({ includeHidden: true }), snapshotSeq: undefined };
   });
 
-  registerContextRoutes(app, { contexts, sync });
+  registerContextRoutes(app, { contexts, sync, changed: () => foundWorkstreams.announce() });
   registerWhatsAppRoutes(app, { whatsapp, sync });
   const comms = {
     store, people: sync.people, summaries: new CommsSummaries(store), linkedWork: new LinkedWork(store, environments.liveThreads), config,
@@ -5440,6 +5452,7 @@ export async function createApp(opts?: {
   app.addHook('preClose', async () => {
     // The pass running ends after its T3 read, and every history reader this server started stops now.
     sync.halt();
+    foundWorkstreams.stop();
     stopReaders(config);
     pages.close();
     if (syncInterval) clearInterval(syncInterval);

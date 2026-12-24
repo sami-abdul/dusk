@@ -94,6 +94,8 @@ type Host = {
   plansAt: number;
   /** When T3 last sent anything. What it holds is known up to then. */
   heardAt: number;
+  /** T3 sent its whole list at least once since this server started, however empty. */
+  listed: boolean;
 };
 /** A machine's thread, for a page that only links to it. */
 export type LiveThread = Pick<Workstream, 'threadId' | 'title' | 'workspace' | 'status' | 'threadLink' | 'lastActivityAt'> & {
@@ -111,6 +113,8 @@ export interface MachineThreadList {
   state: ScanMachineState;
   /** This device's own T3, whose threads the history reader also reads. */
   thisDevice?: boolean;
+  /** Its whole list arrived at least once, so what is here is known even while it is away. */
+  arrived?: boolean;
   threads: { id: string; title: string }[];
 }
 const LIST_STATE: Record<HostStatus, ScanMachineState> = {
@@ -417,7 +421,7 @@ export class EnvironmentAggregator {
   attach(adapter: T3HostAdapter) {
     const prior = this.hosts.get(adapter.host.id);
     this.hosts.set(adapter.host.id, { adapter, threads: prior?.threads ?? new Map(), providers: prior?.providers ?? [],
-      plansAt: prior?.plansAt ?? 0, heardAt: prior?.heardAt ?? -Infinity });
+      plansAt: prior?.plansAt ?? 0, heardAt: prior?.heardAt ?? -Infinity, listed: prior?.listed ?? false });
   }
 
   /** A machine taken out of Connections takes its cards off the list. Closed says why. */
@@ -430,6 +434,7 @@ export class EnvironmentAggregator {
     const host = this.hosts.get(id);
     if (!host) return;
     host.heardAt = Date.now();
+    host.listed ||= event.type === 'snapshot';
     if (event.type === 'thread.removed') this.rememberRemoved(id, host.threads.get(event.threadId));
     const listed = event.type === 'snapshot' ? new Set([...event.threads.map((t) => t.id), ...(event.unread ?? [])]) : null;
     if (listed) for (const [threadId, state] of host.threads) if (!listed.has(threadId)) this.rememberRemoved(id, state);
@@ -850,9 +855,10 @@ export class EnvironmentAggregator {
    * Connections is listed with none, so setup can say it is off.
    */
   threadLists(): MachineThreadList[] {
-    return [...this.hosts.values()].map(({ adapter, threads }) => ({
+    return [...this.hosts.values()].map(({ adapter, threads, listed }) => ({
       environmentId: adapter.host.id,
       ...(adapter.host.id === this.config.t3EnvironmentId ? { thisDevice: true } : {}),
+      ...(listed ? { arrived: true } : {}),
       label: adapter.host.name,
       state: listState(adapter),
       threads: adapter.host.enabled ? [...threads.values()].map(({ row }) => ({ id: row.id, title: row.title })) : [],

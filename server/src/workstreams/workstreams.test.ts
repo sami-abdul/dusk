@@ -85,7 +85,7 @@ const linearFetch: typeof fetch = async (url, init) => {
 
 const issueRow = (issueKey: string) => ({
   id: issueKey, issueKey, title: issueKey, url: '', stateName: 'Todo', stateGroup: 'unstarted' as const,
-  stateColor: null, priority: 'none', assigneeName: null, labels: [], updatedAt: null, pullRequests: [],
+  stateColor: null, priority: 'none', assigneeName: null, labels: [], updatedAt: null, dueDate: null, pullRequests: [],
 });
 
 const pr: GitHubPr = {
@@ -101,7 +101,7 @@ describe('tracker workstreams', () => {
     expect(rows[0].issues[0]).toMatchObject({
       issueKey: 'PAY-4', title: 'Tune alerts', stateName: 'In Review', stateGroup: 'started', stateColor: state.color,
       assigneeName: 'Morgan', labels: ['Design'], priority: 'low', updatedAt: timestamp,
-      url: 'https://plane.example.test/studio/projects/p/issues/1',
+      url: 'https://plane.example.test/studio/projects/p/issues/1', dueDate: null,
     });
     expect(rows[1].issues[0]).toMatchObject({ stateName: 'Released', stateGroup: 'completed', issueKey: 'PAY-42' });
     const scoped = { ...config, workspaces: [{ ...config.workspaces[0], planeProjects: ['PAY'] }] };
@@ -118,6 +118,21 @@ describe('tracker workstreams', () => {
       return planeFetch(url, init);
     });
     expect(result[0]).toMatchObject({ title: 'Alerts', issues: [{ assigneeName: 'Casey', labels: ['QA'] }] });
+  });
+
+  it('names the day an issue is due, whatever time stands behind it', async () => {
+    const due = async (target_date: unknown) => (await readPlane(config, readKey(), async (url, init) => (
+      String(url).includes('/work-items/') ? Response.json([{ ...planeIssue, target_date }]) : planeFetch(url, init)
+    )))[0].issues[0].dueDate;
+    expect([await due('2026-08-03'), await due('2026-08-03T00:00:00Z'), await due('soon'), await due(null)])
+      .toEqual(['2026-08-03', '2026-08-03', null, null]);
+    const linear = await readLinear(config, readKey(), async (url, init) => {
+      const { data } = await (await linearFetch(url, init)).json();
+      for (const node of data.issues.nodes) if (node.id === 'i') node.dueDate = '2026-08-04';
+      return Response.json({ data });
+    });
+    expect(linear.flatMap(row => row.issues.map(issue => [issue.issueKey, issue.dueDate])))
+      .toEqual([['APP-31', '2026-08-04'], ['APP-32', null]]);
   });
 
   it('resolves references when Plane rejects expansion and omits priority', async () => {
@@ -554,6 +569,41 @@ describe('a connected GitHub account', () => {
     const stale = await get(true);
     expect(stale.unavailable).toEqual(['github']);
     expect(listed(stale.workstreams)).toEqual([['northwind/shop', [1]]]);
+  });
+
+  it('lets the other tools and the GitHub CLI go on while the account waits for a new sign-in', async () => {
+    let now = Date.parse(timestamp);
+    const [page] = JSON.parse(githubPages());
+    const { nodes } = page.data.repository.pullRequests;
+    const merged = found(2, askedOf({ login: 'dana-reyes' }), 'studio/core');
+    nodes.push({ ...nodes[0], ...merged });
+    let down = false;
+    const runGh = async () => {
+      if (down) throw new Error('Private detail');
+      return JSON.stringify([page]);
+    };
+    const { get, held, access, account } = connected(
+      answers([found(1, { ...askedOf({ login: 'dana-reyes' }), title: pr.title }, 'studio/core'), merged, found(3)]),
+      { ...besideTrackers, runGh, now: () => now },
+    );
+    const pills = async (force = true) => (await get(force)).workstreams
+      .flatMap(row => [...row.unmatchedPrs, ...row.issues.flatMap(issue => issue.pullRequests)])
+      .map(({ number, pills: said }) => [number, said[0].kind]).sort();
+    expect(await pills()).toEqual([[1, 'review_by_you'], [2, 'review_by_you'], [3, 'review_by_you']]);
+
+    // Said at once, although the last read still counts.
+    access.github = { generation: account.generation, route: account.route };
+    for (const read of [held(), await get()]) {
+      expect(read).toMatchObject({ signedOut: ['github'], unavailable: ['github'], syncedAt: timestamp });
+      expect(read.workstreams.length).toBeGreaterThan(0);
+    }
+    // The person reviewed the first and merged the second, which the GitHub CLI sees.
+    nodes.splice(0, 2, { ...nodes[0], reviewDecision: 'APPROVED', reviewRequests: { nodes: [] } });
+    now += CACHE_MS;
+    expect(await pills()).toEqual([[1, 'approved'], [3, 'review_by_you']]);
+    expect(held().syncedAt).toBe(new Date(now).toISOString());
+    down = true;
+    expect(await pills()).toEqual([[1, 'review_by_you'], [2, 'review_by_you'], [3, 'review_by_you']]);
   });
 
   it('shows nothing, and no fault, when the account is the GitHub CLI’s and that is gone', async () => {
@@ -1163,6 +1213,35 @@ describe('Workstreams after a failed read', () => {
     });
     expect(await get()).toEqual({ configured: ['linear'], unavailable: ['linear'], signedOut: ['linear'], workstreams: [], syncedAt: null });
     for (const quiet of [retrySoon, warn, request]) expect(quiet).not.toHaveBeenCalled();
+  });
+
+  it('holds the last read without asking again, and says what is connected before the first', async () => {
+    const onRead = vi.fn();
+    const request = vi.fn<typeof fetch>(linearFetch);
+    let generation = 3;
+    let waiting = false;
+    const service = createTrackerWorkstreamsService({
+      config, readKey: () => null, request, runGh: async () => noPrs(), onRead,
+      linkedAccess: () => ({ linear: waiting ? { waiting, generation } : { authorization: 'fixture', generation }, plane: null }),
+    });
+    expect(service.held()).toEqual({ configured: ['linear'], unavailable: [], workstreams: [], syncedAt: null });
+    waiting = true;
+    expect(service.held()).toEqual({ configured: ['linear'], unavailable: ['linear'], signedOut: ['linear'], workstreams: [], syncedAt: null });
+    waiting = false;
+    expect(request).not.toHaveBeenCalled();
+    const read = await service.get();
+    expect(service.held()).toBe(read);
+    expect(onRead).toHaveBeenCalledTimes(1);
+    // What another account brought is never held for this one.
+    generation = 4;
+    expect(service.held()).toMatchObject({ configured: ['linear'], workstreams: [], syncedAt: null });
+    // A read that gives up because the account keeps changing took that list away too.
+    request.mockImplementation(async (url, init) => {
+      generation++;
+      return linearFetch(url, init);
+    });
+    expect(await service.get()).toMatchObject({ unavailable: ['linear'], workstreams: [] });
+    expect(onRead).toHaveBeenCalledTimes(2);
   });
 
   it('keeps the full cache time when the failed source still shows its last good rows', async () => {
