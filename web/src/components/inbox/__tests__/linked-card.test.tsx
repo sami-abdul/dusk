@@ -16,7 +16,9 @@ import { formatLocalTime } from '@/lib/api';
 import { sha256Hex } from '@/lib/draft-store';
 import { FluidProvider } from '@/lib/fluid-provider';
 import type { Source } from '@/lib/environments-api';
+import { T3State } from '@/lib/open-in-t3';
 import type { DashboardSnapshot, InboxCard, ThreadMessageItem } from '@/lib/types';
+import { t3State } from '@/lib/__tests__/t3-state';
 
 const ASK = 'The shop has two shades of blue.\n\nNEEDS YOU\nNeeds operator: Which blue do you want?\nDefault: the light one';
 const at = (minute: number) => `2026-12-01T09:${String(minute).padStart(2, '0')}:00.000Z`;
@@ -46,7 +48,8 @@ const props = (card: InboxCard, extra: Partial<ComponentProps<typeof CardDetail>
   card, snapshot: snapshotOf([card]), nowMs: Date.parse(at(30)), workspaceLabel: 'Work', threadCount: 1, threadFilterActive: false,
   onToggleThreadFilter() {}, keysEnabled: true, onSnapshot() {}, onOpenHealth() {}, ...extra,
 });
-const markup = (card: InboxCard, extra = {}) => renderToStaticMarkup(<FluidProvider><CardDetail {...props(card, extra)} /></FluidProvider>);
+const markup = (card: InboxCard, extra = {}, t3 = t3State()) =>
+  renderToStaticMarkup(<T3State.Provider value={t3}><FluidProvider><CardDetail {...props(card, extra)} /></FluidProvider></T3State.Provider>);
 const actions = (html: string) => [...html.matchAll(/data-action="(\w+)"/g)].map((match) => match[1]);
 /** The text of the one bubble that is marked as the ask. */
 const askOf = (html: string) => html.split('data-chat-variant="ask"').slice(1).map((part) => part.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '));
@@ -97,7 +100,7 @@ describe('the card of a paired machine', () => {
     expect(asked).toEqual(['/api/threads/@studio/colours/messages?limit=16']);
     expect(words(html)).toContain('Colours of the shop Decision · Work · Studio · ');
     expect(actions(html)).toEqual(['done', 'snooze', 'priority', 'hide']);
-    expect(html).toContain('href="https://app.t3.codes/threads/studio/colours"');
+    expect(markup(linkedCard())).toContain('href="https://app.t3.codes/threads/studio/colours"');
     expect(html.indexOf('Find a blue for the shop.')).toBeLessThan(html.indexOf('I look at the paint samples.'));
     expect(askOf(html)).toHaveLength(1);
     // One box takes the whole answer, so the ask still says what happens without one.
@@ -191,6 +194,11 @@ describe('the card of a paired machine', () => {
     expect(html).not.toContain('<textarea');
     expect(html).not.toMatch(/data-runtime-request|data-run-failed/);
     expect(actions(html)).toEqual(['done', 'snooze', 'priority', 'hide']);
+    // Where nothing opens the thread, it says on which computer the answer is waited for.
+    stubWindow({ location: { search: '', hostname: '127.0.0.1' } });
+    const nowhere = markup(card, {}, t3State({ machines: {} }));
+    expect(words(nowhere.slice(nowhere.indexOf('data-linked-reply')))).toContain('Answer this one in T3 on Studio.');
+    expect(nowhere).not.toContain('Open in T3');
   });
 
   it('leaves a draft in the words of its agent, with the box to answer it', () => {

@@ -33,7 +33,6 @@ import {
 import {
   formatUserInputReply,
   parseT3RuntimeRequest,
-  safeT3Link,
   SecretRequestBanner,
 } from '@/components/inbox/SecretRequestBanner';
 import { ApiError } from '@/lib/api';
@@ -652,10 +651,6 @@ describe('Edge banners, T3 runtime request banner, and Automation settings norma
   });
 
   it('parses secret_request and user_input_request safely and rejects unsafe URLs', () => {
-    expect(safeT3Link('https://t3.example/thread/1')).toBe('https://t3.example/thread/1');
-    expect(safeT3Link('t3-thread://v2/env/1')).toBe('t3-thread://v2/env/1');
-    expect(safeT3Link('javascript:alert(1)')).toBeNull();
-
     const secretReq = parseT3RuntimeRequest({
       t3RuntimeRequest: {
         kind: 'secret_request',
