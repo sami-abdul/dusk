@@ -80,8 +80,8 @@ export function notifyLiveSnapshot(snapshot: DashboardSnapshot): void {
 export const SSE_HEARTBEAT_WATCHDOG_MS = 35_000;
 /** The stream opens without the newest state when no answer with it begins within this time. */
 const STATE_WAIT_MS = 3_000;
-/** The same when an answer has begun, and takes this long to arrive. */
-const SLOW_STATE_WAIT_MS = 35_000;
+/** The same when an answer has begun, and no more of it comes for this long. */
+const STUCK_STATE_MS = 35_000;
 
 export interface EventSourceLike {
   readonly readyState: number;
@@ -107,19 +107,18 @@ export interface ManagedSseStreamOptions {
   onCatalogData?: (rawData: string) => void;
   /**
    * Loads the state, before each connection. The stream then sends what changed since. It calls `comes`
-   * once the server answers and the state is on its way.
+   * when the server answers and for each part of the state that comes.
    */
-  onFetchSnapshot: (comes: () => void) => Promise<void> | void;
+  onFetchSnapshot: (comes: () => void, signal: AbortSignal) => Promise<void> | void;
   onDisconnectedChange: (disconnected: boolean) => void;
   onActivity?: () => void;
 }
 
 export interface ManagedSseStream {
   /**
-   * Connects now rather than at the next try. A connection that got its first answer after `goneAt`,
-   * when Dusk was last found gone, and waits for the state is left alone: that takes its time on a slow
-   * phone. So is one that was started after `askedAt`, when the page asked for the sign of life that
-   * came now.
+   * Connects now rather than at the next try. A connection that waits for the state and heard of it
+   * after `goneAt`, when Dusk was last found gone, is left alone: that takes its time on a slow phone.
+   * So is one that was started after `askedAt`, when the page asked for the sign of life that came now.
    */
   again: (goneAt: number, askedAt: number) => void;
   stop: () => void;
@@ -140,8 +139,9 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
 
   let active = true;
   let startedAt = 0;
-  /** When the state began to come, with an answer or as the first event, while it is still on its way. */
+  /** The last sign of the state while it is on its way, with an answer or as the first event. */
   let fillingSince: number | null = null;
+  let load: AbortController | null = null;
   let es: EventSourceLike | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
@@ -177,7 +177,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
   /**
    * Loads the state and opens the stream, which leads on from there. An answer is compressed for a page
    * on another device and the stream is not, so what a page missed comes with the answer. The stream
-   * waits for an answer that is on its way, however slow the network. When none comes, the stream opens
+   * waits as long as more of it comes, however slow the network. When nothing comes, the stream opens
    * without it and brings the state itself.
    */
   const start = () => {
@@ -186,6 +186,8 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
     disarmWatchdog();
     es?.close();
     es = null;
+    load?.abort();
+    load = new AbortController();
     fillingSince = null;
     startedAt = Date.now();
     let waiting = (reconnectTimer = setTimeout(connect, STATE_WAIT_MS));
@@ -193,9 +195,9 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
       if (reconnectTimer !== waiting) return;
       clearTimeout(waiting);
       fillingSince = Date.now();
-      waiting = reconnectTimer = setTimeout(connect, SLOW_STATE_WAIT_MS);
+      waiting = reconnectTimer = setTimeout(connect, STUCK_STATE_MS);
     };
-    void Promise.resolve(opts.onFetchSnapshot(comes)).finally(() => {
+    void Promise.resolve(opts.onFetchSnapshot(comes, load.signal)).finally(() => {
       if (reconnectTimer === waiting) connect();
     });
   };
@@ -299,6 +301,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
     },
     stop: () => {
       active = false;
+      load?.abort();
       disarmWatchdog();
       clearReconnectTimer();
       es?.close();

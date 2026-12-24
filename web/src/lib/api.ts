@@ -252,8 +252,34 @@ export function assertStartThreadResult<
   return data as T & { ok: true; threadId: string };
 }
 
-/** `onAnswer` is called when the server answers, while the rest of the answer can still be on its way. */
-export async function apiFetch<T>(url: string, init?: RequestInit, onAnswer?: () => void): Promise<T> {
+/** The same answer, which calls `onPart` for each part of it that comes. */
+function inParts(res: Response, onPart: () => void): Response {
+  if (!res.body) return res;
+  const parts = new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
+    transform(part, on) {
+      onPart();
+      on.enqueue(part);
+    },
+  });
+  return new Response(res.body.pipeThrough(parts), res);
+}
+
+/** What a good answer holds, for a page that asked with the state `known`. A state in it comes out whole. */
+export async function readAnswer<T>(res: Response, known: DashboardSnapshot | null): Promise<T> {
+  let answer: unknown;
+  try {
+    answer = withWholeState(await res.json(), known);
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    throw new ApiError('Incomplete or malformed response from server', res.status, false, false);
+  }
+  const state = (answer as { snapshot?: unknown } | null)?.snapshot ?? answer;
+  if (isValidDashboardSnapshot(state)) noteState(state);
+  return answer as T;
+}
+
+/** `onPart` is called when the server answers and for each part of the answer that comes. */
+export async function apiFetch<T>(url: string, init?: RequestInit, onPart?: () => void): Promise<T> {
   const known = newestState();
   const res = await reach(url, {
     credentials: 'same-origin',
@@ -265,7 +291,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit, onAnswer?: ()
       ...(init?.headers ?? {}),
     },
   });
-  onAnswer?.();
+  onPart?.();
   const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
   if (!res.ok) {
     if (res.status === 401 && !url.startsWith('/api/auth/session')) {
@@ -308,15 +334,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit, onAnswer?: ()
     if (laterActivity) error.laterActivity = laterActivity;
     throw error;
   }
-  let answer: unknown;
-  try {
-    answer = withWholeState(await res.json(), known);
-  } catch {
-    throw new ApiError('Incomplete or malformed response from server', res.status, false, false);
-  }
-  const state = (answer as { snapshot?: unknown } | null)?.snapshot ?? answer;
-  if (isValidDashboardSnapshot(state)) noteState(state);
-  return answer as T;
+  return readAnswer(onPart ? inParts(res, onPart) : res, known);
 }
 
 export type { DecisionChoice, DecisionSelection } from '@dusk/shared';
@@ -396,8 +414,8 @@ export const api = {
     }),
   /** Answers without a sign-in, so the page can ask it why everything else is refused. */
   getHealth: (signal?: AbortSignal) => apiFetch<HealthResponse>('/api/health', { signal }),
-  getSnapshot: (signal?: AbortSignal, onAnswer?: () => void) =>
-    apiFetch<DashboardSnapshot>('/api/snapshot', signal ? { signal } : undefined, onAnswer).then(
+  getSnapshot: (signal?: AbortSignal, onPart?: () => void) =>
+    apiFetch<DashboardSnapshot>('/api/snapshot', signal ? { signal } : undefined, onPart).then(
       assertSnapshotResult
     ),
   /** With `everything`, T3's threads are read again even where T3 says nothing changed. */

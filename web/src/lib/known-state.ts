@@ -1,7 +1,10 @@
 import { isStateChanges, stateName, withChanges } from '@dusk/shared';
+import { laterSnapshot } from './snapshot-order';
 import type { DashboardSnapshot } from './types';
 
 let newest: DashboardSnapshot | null = null;
+/** Starts of the server that another one has replaced. */
+const ended = new Set<string>();
 
 /** The newest state the server gave this page. */
 export const newestState = (): DashboardSnapshot | null => newest;
@@ -9,10 +12,9 @@ export const newestState = (): DashboardSnapshot | null => newest;
 /** The header that names the state a page has, so the server answers with what changed since. */
 export const namesState = (known: DashboardSnapshot | null) => ({ 'X-State': (known && stateName(known)) ?? 'none' });
 
-export function noteState(state: DashboardSnapshot): void {
-  if (!stateName(state)) return;
-  const older = newest?.serverBootId === state.serverBootId && (newest?.snapshotSeq ?? 0) > (state.snapshotSeq ?? 0);
-  if (!older) newest = state;
+/** `isLive` is for a state from the live stream, which is always of the server that runs now. */
+export function noteState(state: DashboardSnapshot, isLive = false): void {
+  if (stateName(state)) newest = laterSnapshot(newest, state, ended, isLive);
 }
 
 /** The page has no state any more, so the next one it is given is whole. */

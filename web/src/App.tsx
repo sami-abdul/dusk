@@ -579,7 +579,6 @@ export function App() {
     let receivedValidSnapshot = hasSnapshotRef.current;
     let receivedSse = false;
     let bootStallTimer: number | null = null;
-    const snapshotController = new AbortController();
 
     setBootStalled(false);
     if (!receivedValidSnapshot) {
@@ -599,9 +598,9 @@ export function App() {
       setBootStalled(false);
     };
 
-    const loadSnapshot = (comes?: () => void) =>
+    const loadSnapshot = (comes: () => void, signal: AbortSignal) =>
       api
-        .getSnapshot(snapshotController.signal, comes)
+        .getSnapshot(signal, comes)
         .then((snap) => {
           if (active) {
             markSnapshotDelivered();
@@ -657,7 +656,7 @@ export function App() {
         const firstSse = !receivedSse;
         receivedSse = true;
         markSnapshotDelivered();
-        noteState(next);
+        noteState(next, true);
         takeSnapshot(next, true);
         notifyLiveSnapshot(next);
         setAuthRequired(false);
@@ -713,7 +712,6 @@ export function App() {
 
     return () => {
       active = false;
-      snapshotController.abort();
       if (bootStallTimer !== null) window.clearTimeout(bootStallTimer);
       stopSse();
     };

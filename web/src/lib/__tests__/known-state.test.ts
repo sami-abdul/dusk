@@ -2,7 +2,8 @@ import { StateLog, stateName } from '@dusk/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiFetch, isValidDashboardSnapshot } from '@/lib/api';
 import { forgetState, newestState, noteState } from '@/lib/known-state';
-import { startManagedSseStream, type EventSourceLike } from '@/lib/live-events';
+import { startManagedSseStream, type EventSourceLike, type ManagedSseStreamOptions } from '@/lib/live-events';
+import { pr11Api } from '@/lib/pr11-api';
 import type { DashboardSnapshot } from '@/lib/types';
 
 const card = (title: string) => ({ id: title[0], title, workspace: 'work', kind: 'decision', status: 'open', summary: '', items: [], metadata: {} });
@@ -47,6 +48,38 @@ describe('answers', () => {
     expect(newestState()).toBe(answer.snapshot);
   });
 
+  it('hold only what changed for a press that T3 answers too', async () => {
+    const [first, second] = [state(1, ['a', 'b']), state(2, ['a', 'b, changed'])];
+    noteState(first);
+    http.mockResolvedValueOnce(Response.json({ ok: true, snapshot: changes(first, second) }));
+    const { snapshot } = await pr11Api.configureThreadWithEffort('thread', 'provider', 'model');
+    expect([named(0), snapshot]).toEqual(['boot:1', second]);
+    expect(newestState()).toBe(snapshot);
+  });
+
+  it('say of each part that it came, and that they were called off', async () => {
+    const [first, ...rest] = JSON.stringify(state(1, ['a', 'ü'])).split('ü');
+    let send!: ReadableStreamDefaultController<Uint8Array>;
+    const answer = () => new Response(new ReadableStream({ start: (on) => { send = on; } }));
+    const sent = async (text: string) => {
+      send.enqueue(new TextEncoder().encode(text));
+      await new Promise((resolve) => setTimeout(resolve));
+      return comes.mock.calls.length;
+    };
+    const comes = vi.fn();
+    http.mockImplementation(async () => answer());
+    const whole = apiFetch<DashboardSnapshot>('/api/snapshot', undefined, comes);
+    await vi.waitFor(() => expect(comes).toHaveBeenCalledTimes(1));
+    expect([await sent(first), await sent('ü'), await sent(rest.join('ü'))]).toEqual([2, 3, 4]);
+    send.close();
+    expect(titles(await whole)).toEqual(['a', 'ü']);
+
+    const off = apiFetch('/api/snapshot', undefined, comes);
+    await vi.waitFor(() => expect(comes).toHaveBeenCalledTimes(5));
+    send.error(new DOMException('', 'AbortError'));
+    await expect(off).rejects.toHaveProperty('name', 'AbortError');
+  });
+
   it('lead on from the state the page had when it asked, though a newer one came meanwhile', async () => {
     const [first, second, third] = [state(1, ['a']), state(2, ['a', 'b']), state(3, ['a', 'b', 'c'])];
     noteState(first);
@@ -69,7 +102,11 @@ describe('answers', () => {
     noteState(state(4, ['old']));
     expect(newestState()?.snapshotSeq).toBe(5);
     noteState(state(1, ['b'], 'started again'));
+    noteState(state(6, ['late']));
     expect(titles(newestState())).toEqual(['b']);
+    // What the live stream brings is always of the server that runs now
+    noteState(state(7, ['c']), true);
+    expect(titles(newestState())).toEqual(['c']);
   });
 });
 
@@ -92,7 +129,7 @@ describe('the live stream', () => {
   let disconnected: boolean[];
   let stop: () => void;
   /** Loads the state, as the page does before each connection. */
-  let load: (comes: () => void) => Promise<void> | void;
+  let load: ManagedSseStreamOptions['onFetchSnapshot'];
 
   async function open() {
     sources = [];
@@ -107,7 +144,7 @@ describe('the live stream', () => {
         shown.push(next);
         return true;
       },
-      onFetchSnapshot: (comes) => load(comes),
+      onFetchSnapshot: (...how) => load(...how),
       onDisconnectedChange: (value) => disconnected.push(value),
     }));
     await vi.advanceTimersByTimeAsync(0);
@@ -165,27 +202,44 @@ describe('the live stream', () => {
     expect([sources.length, shown.map(titles)]).toEqual([1, [['a', 'b']]]);
   });
 
-  it('waits for a state that comes slowly, and leads on from it', async () => {
+  it('waits as long as more of the state comes, and leads on from it', async () => {
     let loaded!: () => void;
-    load = (comes) => {
-      setTimeout(comes, 2_000);
+    let comes!: () => void;
+    load = (part) => {
+      comes = part;
       return new Promise((resolve) => { loaded = resolve; });
     };
     await open();
-    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(2_000);
+    for (let parts = 0; parts < 4; parts++) {
+      comes();
+      await vi.advanceTimersByTimeAsync(30_000);
+    }
     expect(sources).toHaveLength(0);
     noteState(state(1, ['a']));
     loaded();
     await vi.advanceTimersByTimeAsync(0);
     expect(sources.map(({ url }) => url)).toEqual(['/api/events?changes=1&since=boot%3A1']);
-    // One that got stuck on its way holds nothing up for good
-    load = (comes) => {
+  });
+
+  it('opens without a state that got stuck on its way, and calls that one off before it loads another', async () => {
+    const signals: AbortSignal[] = [];
+    load = (comes, signal) => {
+      signals.push(signal);
       comes();
       return new Promise(() => {});
     };
+    const off = () => signals.map(({ aborted }) => aborted);
+    await open();
+    await vi.advanceTimersByTimeAsync(34_000);
+    expect(sources).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect([sources.length, off()]).toEqual([1, [false]]);
     sources[0].onerror?.();
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(sources).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(off()).toEqual([true, false]);
+    stop();
+    expect(off()).toEqual([true, true]);
   });
 
   it('does not wait for a state without an answer, and opens once', async () => {
