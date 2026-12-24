@@ -84,7 +84,10 @@ describe('files a browser loads before React', () => {
   it('shows the product name on a notification that has no title', async () => {
     const handlers: Record<string, (event: unknown) => void> = {};
     const showNotification = vi.fn().mockResolvedValue(undefined);
-    const worker = { addEventListener: (type: string, run: (event: unknown) => void) => { handlers[type] = run; }, registration: { showNotification } };
+    const worker = {
+      addEventListener: (type: string, run: (event: unknown) => void) => { handlers[type] = run; },
+      registration: { showNotification }, clients: { matchAll: async () => [] },
+    };
     new Function('self', files['sw.js'].body)(worker);
     handlers.push({ data: { json: () => ({ body: 'Pick a region' }) }, waitUntil: () => {} });
     expect(showNotification).toHaveBeenCalledWith(BRAND.name, expect.objectContaining({ body: 'Pick a region' }));

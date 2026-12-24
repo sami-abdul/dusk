@@ -1484,6 +1484,8 @@ export function App() {
                     mode={onboarding.mode}
                     fromSettings={onboarding.fromSettings}
                     state={onboarding.state}
+                    pushStatus={snapshot.pushStatus}
+                    alerts={alerts}
                     dark={dark}
                     onToggleTheme={toggleTheme}
                     onDone={onboarding.finish}
