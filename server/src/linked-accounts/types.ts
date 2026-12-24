@@ -107,7 +107,7 @@ export interface LinkedSites {
   more?: boolean;
 }
 
-/** Where earlier versions kept the card of an item that has another id by now. `title` is the card's title. */
+/** Where earlier versions kept the card of an item that has another id by now. They did not cut the card's `title`. */
 export interface OldLinkedCard {
   fingerprints: string[];
   url: string | null;

@@ -3,13 +3,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { codexRouting, prompt, runStructuredLlm } from '../services/automation-llm.js';
+import { BRAND } from '@dusk/shared/brand';
+import { codexRouting, prompt, runStructuredLlm, tidyingProblem } from '../services/automation-llm.js';
 
 // The settings for the whole computer are read from the test's own folder.
-vi.mock('node:fs/promises', async (original) => {
-  const real = await original<typeof import('node:fs/promises')>();
-  return { ...real, readFile: (file: string, encoding: 'utf8') =>
-    real.readFile(/^\/(?:etc\/codex|Library)\//.test(file) ? path.join(dir, file) : file, encoding) };
+vi.mock('node:fs', async (original) => {
+  const real = await original<typeof import('node:fs')>();
+  return { ...real, readFileSync: (file: string, encoding: 'utf8') =>
+    real.readFileSync(typeof file === 'string' && /^\/(?:etc\/codex|Library)\//.test(file) ? path.join(dir, file) : file, encoding) };
 });
 
 /** How the next start fails, if it does: Node hands some errors on and throws the others. */
@@ -134,10 +135,8 @@ describe('A tidying run can only answer', () => {
     const starters = files.filter((file) => /['"](?:node:)?child_process['"]/.test(text(file)));
     expect(starters).toContain('services/automation-llm.ts');
     expect(starters.filter((file) => /\bbinaryPath\b|['"`](?:claude|claudeAgent|codex)['"`]/.test(text(file)))).toEqual(['services/automation-llm.ts']);
-    // Others may ask whether the program is there. Its path stays with the file that finds it and the one that starts it.
-    const asks = /Boolean\(resolveProviderHomePath\([^()]*\)\?\.binaryPath\)/g;
-    expect(files.filter((file) => /\bbinaryPath\b/.test(text(file).replace(asks, ''))).sort())
-      .toEqual(['services/automation-llm.ts', 'services/provider-catalog.ts']);
+    // The path of a program stays with the file that finds it and the one that starts it.
+    expect(files.filter((file) => /\bbinaryPath\b/.test(text(file))).sort()).toEqual(['services/automation-llm.ts', 'services/provider-catalog.ts']);
   });
 
   it.each(['claudeAgent', 'codex'] as const)('works in an empty folder that is gone afterwards: %s', async (driver) => {
@@ -183,8 +182,16 @@ describe('A tidying run can only answer', () => {
     fs.rmSync(at('started.json'));
     fs.appendFileSync(at(file), line + '\n');
     expect(await run()).toEqual({ ok: false,
-      error: 'A company sets the tools of this Codex, and tidying cannot switch them off. Pick another plan.' });
+      error: 'Tidying could not start this plan. A company sets the tools of this Codex, and tidying cannot switch them off. Pick another plan.' });
+    expect(tidyingProblem({ t3DataDir: dir }, 'slot')?.reason).toMatch(/^A company sets the tools of this Codex/);
     expect(fs.existsSync(at('started.json'))).toBe(false);
+  });
+
+  it('tells settings of the whole computer that cannot be read from those of the plan', () => {
+    profile('codex');
+    fs.mkdirSync(at('etc/codex/requirements.toml'), { recursive: true });
+    expect(tidyingProblem({ t3DataDir: dir }, 'slot')).toEqual({
+      reason: 'The Codex settings of this whole computer could not be read.', advice: 'Ask whoever manages it.' });
   });
 
   it('lets a company\'s settings be when a run\'s own options beat them, or when they only allow things', async () => {
@@ -206,14 +213,21 @@ describe('A tidying run can only answer', () => {
   it('says nothing went out when the program would not even start', async () => {
     profile('claudeAgent');
     fs.writeFileSync(at('program.cjs'), '#!/no/such/program\n');
-    const couldNot = { ok: false, error: 'Tidying could not start this plan. Check it in T3, or pick another plan.' };
-    expect(await run()).toEqual(couldNot);
-    // Nor when the person's Codex settings or those of T3 cannot be read.
+    expect(await run()).toEqual({ ok: false, error: 'Tidying could not start this plan. Check it in T3, or pick another plan.' });
+    // Nor when the program is not there, or when the person's Codex settings or those of T3 cannot be read.
+    const why = async () => {
+      const { ok, error, ...more } = await run() as { ok: boolean; error: string };
+      expect({ ok, more }).toEqual({ ok: false, more: {} });
+      return /^Tidying could not start this plan\. (.+) Pick another plan\.$/.exec(error)?.[1];
+    };
+    fs.rmSync(at('program.cjs'));
+    expect(await why()).toBe(`${BRAND.name} cannot find its program, program.cjs.`);
+    fs.writeFileSync(at('program.cjs'), PROGRAM, { mode: 0o700 });
     profile('codex');
     fs.mkdirSync(at('profile/config.toml'));
-    expect(await run()).toEqual(couldNot);
+    expect(await why()).toBe('Its Codex settings could not be read.');
     fs.writeFileSync(at('settings.json'), '{');
-    expect(await run()).toEqual(couldNot);
+    expect(await why()).toBe("T3's settings file could not be read.");
   });
 
   const noRoom = { ok: false, error: 'Tidying could not start on this computer. Its disk may be full, or too many programs may be running.' };

@@ -9,7 +9,6 @@ import {
   linkedHealthCheck,
   linkedItemFingerprint,
   linkedItemCard,
-  linkedItemTitle,
   linkedItemWorkspace,
   messageWorkspace,
   unreadHealthCheck,
@@ -271,7 +270,7 @@ export async function collectLinkedAccounts(
         .filter((old): old is string => Boolean(old))
         .map((old) => linkedItemFingerprint({ ...item, externalId: old }))
         .filter((old) => old !== fingerprint);
-      if (olds.length) legacy.set(fingerprint, { fingerprints: olds, url: item.url, title: linkedItemTitle(item) });
+      if (olds.length) legacy.set(fingerprint, { fingerprints: olds, url: item.url, title: `${item.reason}: ${item.title}` });
     }
     for (const externalId of res.keepIds ?? []) seen.add(linkedItemFingerprint({ connectorId: id, externalId }));
     count += res.items.filter((item) => !item.comms).length - items.filter((item) => !item.comms).length;

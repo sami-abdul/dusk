@@ -4,11 +4,15 @@ import type { HealthCheck, InboxCard } from '@dusk/shared/types';
 import { getConnectorCatalogEntry } from '../connectors/catalog.js';
 import type { WorkspaceRoute } from '../connectors/types.js';
 import { classifyWorkspace, fallbackWorkspaceId } from '../config.js';
+import { cutText } from '../long-texts.js';
 import type { RuntimeConfig } from '../types.js';
 import type { LinkedCredential, LinkedItem } from './types.js';
 
 /** `linkedAccount` is the mark of the account that listed the item. */
 export type NewCard = Omit<InboxCard, 'id' | 'updatedAt'> & { linkedAccount?: string };
+
+/** GitLab names some to-dos by a whole comment. */
+const TITLE_CHARS = 300;
 
 export function linkedItemFingerprint(item: Pick<LinkedItem, 'connectorId' | 'externalId'>): string {
   return `linked:${item.connectorId}:${item.externalId}`;
@@ -58,13 +62,11 @@ export function messageWorkspace(config: Pick<RuntimeConfig, 'workspaces'>, rout
 export const linkedAccountMark = ({ connectorId, account, generation }: Pick<LinkedCredential, 'connectorId' | 'account' | 'generation'>): string =>
   createHash('sha256').update(JSON.stringify([connectorId, account ?? generation ?? null])).digest('hex').slice(0, 16);
 
-export const linkedItemTitle = ({ reason, title }: Pick<LinkedItem, 'reason' | 'title'>) => `${reason}: ${title}`;
-
 /** One Needs You card for one linked-account item. */
 export function linkedItemCard(item: LinkedItem, workspace: string, nowIso: string, linkedAccount?: string): NewCard {
   const name = connectorName(item.connectorId);
   const fingerprint = linkedItemFingerprint(item);
-  const headline = linkedItemTitle(item);
+  const headline = `${item.reason}: ${cutText(item.title, TITLE_CHARS)}`;
   const lines = [
     headline,
     item.where ? `${name}, ${item.where}` : name,

@@ -259,16 +259,20 @@ describe('a card the person closed stays closed while its item is still open at 
 
   it('also when a GitLab to-do without a link was closed under the ID an earlier version gave it', async () => {
     bench = await accountsBench();
-    const old = (externalId: string, title: string, url: string | null = null) => bench.store.upsertCard(linkedItemCard(
+    const old = (externalId: string, title: string, url: string | null = null) => bench.store.upsertCard({ ...linkedItemCard(
       { connectorId: 'gitlab', externalId, reason: 'Assigned', title, where: null, url, from: null, updatedAt: null }, 'work', new Date().toISOString()
-    )).card.id;
-    for (const id of [old('todo-1', 'To-do 1'), old('todo-2', 'Something else'), old('todo-3', 'To-do 3', 'https://git.southwind.example/a/-/issues/3')]) {
-      bench.store.updateCardStatus(id, 'done');
-    }
-    bench.services.gitlab.todos.push(...[1, 2, 3].map((n) => make.gitlabTodo(n, { target_url: null })));
+    ), title: `Assigned: ${title}` }).card.id;
+    const comment = `Please look at this again. ${'It still fails on the second run. '.repeat(20)}`.trim();
+    for (const id of [
+      old('todo-1', 'To-do 1'), old('todo-2', 'Something else'), old('todo-3', 'To-do 3', 'https://git.southwind.example/a/-/issues/3'), old('todo-4', comment),
+    ]) bench.store.updateCardStatus(id, 'done');
+    bench.services.gitlab.todos.push(
+      ...[1, 2, 3].map((n) => make.gitlabTodo(n, { target_url: null })), make.gitlabTodo(4, { target_url: null, target: null, body: comment }),
+    );
     await read('gitlab');
     // The second had another title and the third a link, so those two are other to-dos.
-    expect([statusOf('To-do 1'), statusOf('To-do 2'), statusOf('To-do 3').sort()]).toEqual([['done'], ['open'], ['done', 'open']]);
+    expect([statusOf('To-do 1'), statusOf('To-do 2'), statusOf('To-do 3').sort(), statusOf('Please look at this again')])
+      .toEqual([['done'], ['open'], ['done', 'open'], ['done']]);
   });
 });
 
