@@ -11,14 +11,15 @@ import { createApp } from '../../index.js';
 import { EnvironmentStore } from '../../t3-host/store.js';
 import type { Environment } from '../../t3-host/types.js';
 import type { InboxCard } from '../../types.js';
-import { inSight } from '../stand-in-t3.js';
-import { UNDONE } from '../t3-contract.js';
+import { asSent, everything, fail, onlyWhatT3Sends, rowOf, success, turnsOf, written } from '../stand-in-t3.js';
+import { COMMAND, SCOPE_FOR, SETTINGS, SHELL, THREAD, UNDONE, WATCH } from '../t3-contract.js';
 
 const cleanup: (() => void | Promise<void>)[] = [];
 /** Closes what a test opened, the last first. Each test file calls it after every test. */
 export async function cleanUp() {
   vi.restoreAllMocks();
   for (const f of cleanup.splice(0).reverse()) await f();
+  onlyWhatT3Sends();
 }
 
 export const start = Date.parse('2026-12-01T09:00:00.000Z');
@@ -32,7 +33,7 @@ type Command = { type: string; commandId: string; messageId: string; threadId: s
  * One thread of a T3, as far as a reply goes. It does what T3 0.1.17 and 0.1.18 were seen to do: a
  * command ID is taken once, whatever it says the second time and also on a new connection. A message
  * starts a run, which names it. A read leaves out what the agent said long before the end of a run.
- * Only the list says when a person last wrote.
+ * Only the list says when a person last wrote. A test that makes it send what T3 never sends fails.
  */
 export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
   const token = randomUUID();
@@ -40,6 +41,8 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
   const runs: { id: string; status: string; startedAt: string | null; completedAt: string | null; userMessageId: string | null }[] = [];
   const tools = new Map<string, number>();
   const taken = new Map<string, number>();
+  /** T3's number of the last thing that happened. */
+  let sequence = 0;
   let finish = () => {};
   let minute = 0;
   const state = {
@@ -63,16 +66,17 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
     works: false,
     /** The agent is in the middle of a run, whatever it writes. What it is sent waits until that is over. */
     busy: false,
-    title: 'Header colour', updatedAt: at(0), archivedAt: null as string | null,
+    title: 'Header colour', updatedAt: at(0),
     /** What the session may do, as the code it was paired with allows. */
     scopes: ['orchestration:read', 'orchestration:operate'],
     /** The question or approval that T3 waits on. */
-    pending: null as object | null,
+    pending: null as { id: string; kind: string; createdAt: string } | null,
     /** The row of the list has a shape that this Dusk does not know. */
     unreadable: false,
   };
   const say = (role: Said['role'], text: string, { id: messageId = randomUUID() as string, by = role === 'user' ? 'user' : 'agent' } = {}) => {
     const now = at(++minute);
+    sequence++;
     if (role === 'user') runs.push({ id: 'run-' + minute, status: state.busy ? 'queued' : 'running', startedAt: state.busy ? null : now, completedAt: null, userMessageId: messageId });
     const run = role === 'user' ? runs.at(-1)! : runs.findLast((one) => one.startedAt)!;
     messages.push({ id: messageId, role, text, createdBy: by, createdAt: now, updatedAt: now, streaming: false, runId: run.id });
@@ -85,69 +89,96 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
   };
   say('user', 'Pick a colour for the header');
   const askId = say('assistant', text);
-  const thread = () => ({
-    createdBy: 'user', creationSource: 'web', id: 'thread-1', projectId: 'project-1', title: state.title, providerInstanceId: 'claudeAgent',
-    modelSelection: { instanceId: 'claudeAgent', model: 'model-1' }, lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: 'thread-1' },
-    forkedFrom: null, latestRunId: runs.at(-1)!.id, activeRunId: null, pendingRuntimeRequest: state.pending,
-    status: state.pending ? 'waiting' : runs.at(-1)!.status === UNDONE ? UNDONE : 'completed',
-    latestVisibleMessage: null, createdAt: at(0), updatedAt: state.updatedAt, archivedAt: state.archivedAt, settledAt: null, snoozedUntil: null, deletedAt: null,
-  });
-  const row = () => ({ ...thread(), latestUserAuthoredMessageAt: messages.findLast((m) => m.createdBy === 'user')?.createdAt ?? null,
-    ...(state.unreadable && { status: { of: 'a newer T3' } }) });
-  const read = () => ({ thread: thread(), ...inSight(state.hidesNewest ? messages.slice(0, -1) : messages, runs, tools),
-    runtimeRequests: state.pending ? [state.pending] : [] });
+  /** The runs as T3 has them now. The last one that began goes on while the agent is busy, or T3 waits for a person. */
+  const present = () => {
+    const last = runs.findLast((run) => run.startedAt);
+    const status = state.pending ? 'waiting' : state.busy ? 'running' : null;
+    return runs.map((run) => (status && run === last ? { ...run, status, completedAt: null } : run));
+  };
+  const row = () => {
+    const all = present();
+    const wrote = (by: (m: Said) => boolean) => messages.findLast(by)?.createdAt ?? null;
+    return rowOf({ runs: all, told: { id: 'thread-1', title: state.title, providerInstanceId: 'claudeAgent', modelSelection: { model: 'model-1' },
+      status: state.unreadable ? { of: 'a newer T3' } : all.at(-1)!.status, latestRunId: all.at(-1)!.id,
+      activeRunId: all.find((run) => run.startedAt && !run.completedAt)?.id ?? null, pendingRuntimeRequest: state.pending,
+      latestUserMessageAt: wrote((m) => m.role === 'user'), latestUserAuthoredMessageAt: wrote((m) => m.createdBy === 'user'),
+      itemCount: messages.length, createdAt: at(0), updatedAt: state.updatedAt } });
+  };
+  /** Everything T3 says of the thread to somebody who asks about it, or who begins to watch it. */
+  const projection = (watched = false) => everything(row(), { messages: state.hidesNewest ? messages.slice(0, -1) : messages, runs: present(), tools,
+    requests: state.pending ? [state.pending] : [] }, watched);
+  const environment = { environmentId: id, label: id, platform: { os: 'linux', arch: 'x64', machine: 'desktop' }, serverVersion: '0.1.17',
+    orchestrationProtocolVersion: 2, capabilities: { peerLinks: true, linkClientPairing: true } };
 
   const server = createServer((req, res) => {
     const respond = (data: unknown, status = 200) => {
       res.writeHead(status, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(data));
     };
-    if (req.url === '/.well-known/t3/environment') {
-      return respond({ environmentId: id, label: id, platform: { machine: 'desktop' }, orchestrationProtocolVersion: 2 });
-    }
-    if (req.headers.authorization !== 'Bearer ' + token) return respond({}, 401);
-    if (req.url === '/api/auth/session') return respond({ authenticated: true, scopes: state.scopes });
+    if (req.url === '/.well-known/t3/environment') return respond(environment);
+    const known = req.headers.authorization === 'Bearer ' + token;
+    // T3 answers this with 200 whatever it says, also to somebody it does not know.
+    if (req.url === '/api/auth/session') return respond(known ? { authenticated: true, scopes: state.scopes } : { authenticated: false });
+    if (!known) return respond({ _tag: 'EnvironmentAuthInvalidError', code: 'auth_invalid', reason: 'invalid_credential' }, 401);
     if (req.url === '/api/auth/websocket-ticket/rpc') return respond({ ticket: 'ticket-1', expiresAt: new Date(Date.now() + 60_000).toISOString() });
     respond({}, 404);
   });
   const sockets = new WebSocketServer({ server, path: '/ws' });
+  /** Who has the list open, and who follows the thread and was told of what happened there up to then. */
   let list: { socket: WebSocket; requestId: string } | undefined;
+  let follower: { socket: WebSocket; requestId: string; until: string } | undefined;
+  const chunk = (to: { socket: WebSocket; requestId: string }, tag: string, value: object) => to.socket.send(JSON.stringify({ _tag: 'Chunk',
+    requestId: to.requestId, values: [state.unreadable ? value : asSent(tag, value)] }));
   const update = () => {
-    if (!state.silent) list?.socket.send(JSON.stringify({ _tag: 'Chunk', requestId: list.requestId,
-      values: [{ kind: 'thread.updated', location: 'active', thread: row() }] }));
+    sequence++;
+    if (state.silent) return;
+    if (list) chunk(list, SHELL, { kind: 'thread.updated', sequence, location: 'active', thread: row() });
+    if (!follower) return;
+    for (const message of messages.filter((one) => one.updatedAt > follower!.until)) {
+      chunk(follower, WATCH, { kind: 'event', sequence, event: { id: randomUUID(), threadId: 'thread-1', type: 'message.updated', occurredAt: at(minute),
+        payload: written('thread-1', message, turnsOf({ messages, runs: present() })) } });
+    }
+    follower.until = state.updatedAt;
   };
   sockets.on('connection', (socket) => {
     socket.on('message', (data) => {
       const { _tag, tag, payload, id: requestId } = JSON.parse(data.toString());
       if (_tag === 'Ping') return void socket.send(JSON.stringify({ _tag: 'Pong' }));
       if (_tag !== 'Request') return;
-      const chunk = (value: object) => socket.send(JSON.stringify({ _tag: 'Chunk', requestId, values: [value] }));
       const exit = (value: object) => socket.send(JSON.stringify({ _tag: 'Exit', requestId, exit: value }));
-      if (tag === 'orchestration.subscribeShell') {
+      const requiredScope = SCOPE_FOR[tag];
+      if (!state.scopes.includes(requiredScope)) return exit(fail('EnvironmentAuthorizationError', { requiredScope }));
+      const config = { environment, providers: [], directEndpoints: [] };
+      if (tag === SETTINGS) return chunk({ socket, requestId }, tag, { type: 'snapshot', config });
+      if (tag === 'server.getConfig') return exit(success(config));
+      if (tag.startsWith('peerLinks.')) return exit(success({ links: [] }));
+      if (tag === SHELL) {
         list = { socket, requestId };
-        return chunk({ kind: 'snapshot', snapshot: { threads: [row()] } });
+        return chunk(list, tag, { kind: 'snapshot', snapshot: { schemaVersion: 2, snapshotSequence: sequence, threads: [row()], archivedThreads: [],
+          projects: [{ id: 'project-1', title: 'website', workspaceRoot: '/work/website', createdAt: at(0), updatedAt: at(0) }] } });
       }
-      if (tag === 'subscribeServerConfig') return chunk({ type: 'snapshot', config: { environment: { environmentId: id }, providers: [] } });
-      if (tag === 'orchestration.getThreadProjection') {
-        if (state.gone) return exit({ _tag: 'Failure', cause: { _tag: 'Fail', error: { _tag: 'OrchestrationV2ThreadNotFoundError' } } });
-        return exit({ _tag: 'Success', value: read() });
+      if (tag !== COMMAND) {
+        if (state.gone) return exit(fail('OrchestrationV2GetThreadProjectionError', { threadId: payload.threadId }));
+        if (tag === THREAD) return exit(success(asSent(tag, projection())));
+        follower = { socket, requestId, until: state.updatedAt };
+        return chunk(follower, tag, { kind: 'snapshot', snapshotSequence: sequence, projection: projection(true), historyCursor: null, hasMoreHistory: false,
+          latestLocalTurnOrdinal: null });
       }
-      if (tag !== 'orchestration.dispatchCommand') return exit({ _tag: 'Success', value: {} });
       const what = state.next;
       state.next = 'taken';
       if (what === 'command lost') return socket.terminate();
       state.commands.push(payload);
-      if (what === 'refused') return exit({ _tag: 'Failure', cause: { _tag: 'Fail', error: { _tag: 'OrchestrationV2CommandError' } } });
+      if (what === 'refused') return exit(fail('OrchestrationV2DispatchCommandError', { commandId: payload.commandId }));
       const write = () => {
         if (taken.has(payload.commandId)) return;
         say('user', payload.text, { id: payload.messageId });
-        taken.set(payload.commandId, taken.size + 1);
+        taken.set(payload.commandId, sequence);
       };
       if (what === 'slow') { finish = write; return socket.terminate(); }
       write();
       if (what === 'answer lost') return socket.terminate();
       if (what === 'no answer') return;
-      exit({ _tag: 'Success', value: { sequence: taken.get(payload.commandId) } });
+      exit(success({ sequence: taken.get(payload.commandId) }));
       if (state.tellsAtOnce) update();
       else setTimeout(update, 40);
     });
@@ -182,9 +213,12 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
     /** A person goes back to before the last runs, to write something else there. T3 ends all of them at that moment. */
     goesBack(count: number) {
       const completedAt = state.updatedAt = at(++minute);
+      sequence++;
       for (const run of runs.filter(({ status }) => status !== UNDONE).slice(-count)) Object.assign(run, { status: UNDONE, completedAt });
       update();
     },
+    /** A person puts the thread into T3's archive, which takes it off the list. */
+    archives() { chunk(list!, SHELL, { kind: 'thread.removed', sequence: ++sequence, location: 'active', threadId: 'thread-1' }); },
     /** T3 sends its list row for the thread again. */
     update,
     /** What the thread was sent, after the message that started it. */

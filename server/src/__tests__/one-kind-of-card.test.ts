@@ -254,7 +254,7 @@ describe('A card of a paired machine', () => {
   it('stays while the history reader of this computer reads its own threads, even one with the same ID', async () => {
     const t3 = await anotherMachine('laptop', 'Laptop');
     t3.hold(...waiting('same', 'On the laptop'));
-    const request = { id: 'request-1', kind: 'command_approval', status: 'pending', createdAt: at(1) };
+    const request = { id: 'request-1', kind: 'command', status: 'pending', createdAt: at(1) };
     t3.hold(listed('asks', 'Asks there', { status: 'waiting', pendingRuntimeRequest: request }), [said('asks-start', 'user', 'Begin.', 0)], [request]);
     const history = ownHistory();
     history.hold(...waiting('same', 'On this computer'));
@@ -395,7 +395,10 @@ describe('One turn is one card', () => {
     expect(next.alerts).toEqual([]);
   });
 
-  it('and a newer run that fails with the same words is news: the card has its time and alerts again', async () => {
+  it.each([
+    ['is news: the card has its time and alerts again', true],
+    ['has a card and an alert of its own when the machine was away meanwhile', false],
+  ])('and a newer run that fails with the same words %s', async (_what, up) => {
     const t3 = await anotherMachine();
     const row = failed(listed('build', 'Nightly build'));
     const report = (run: number, minute: number) => ({ ...said(`build-report-${run}`, 'assistant', FAILED('Free some space on the disk'), minute), runId: `run:build:${run}` });
@@ -404,16 +407,30 @@ describe('One turn is one card', () => {
     const d = await dusk(t3);
     await have(d, 'Nightly build');
     const { id, askCreatedAt } = (await d.board())['Nightly build'];
-    // While the link is away a person has it try again, and it stops in the same place. T3's list says so at once.
-    t3.hold({ ...row, latestRunId: 'run:build:2', latestRunStartedAt: at(4), latestRunCompletedAt: at(6), updatedAt: at(6),
-      latestUserMessageAt: at(4), latestUserAuthoredMessageAt: at(4), latestVisibleMessage: report(2, 6) },
-    [...messages, said('build-again', 'user', 'Try again.', 4), report(2, 6)]);
-    t3.drop();
-    await vi.waitFor(async () => expect((await d.board())['Nightly build'].askMessageId).toBe('build-report-2'), { timeout: 5000 });
     expect(askCreatedAt).toBe(at(1));
-    expect((await d.board())['Nightly build']).toMatchObject({ id, status: 'open', askCreatedAt: at(6) });
-    expect(stored(d)).toHaveLength(1);
-    await vi.waitFor(() => expect(d.alerts).toEqual([id, id]));
+    // A person has it try again, and it stops in the same place.
+    const runs = (status: string, completedAt: string | null) => [
+      { id: 'run:build:1', status: 'failed', startedAt: at(0), completedAt: at(1) }, { id: 'run:build:2', status, startedAt: at(4), completedAt }];
+    const again = { ...row, latestRunId: 'run:build:2', latestRunStartedAt: at(4), latestUserMessageAt: at(4), latestUserAuthoredMessageAt: at(4) };
+    messages.push(said('build-again', 'user', 'Try again.', 4));
+    if (up) {
+      t3.state.runs.set('build', runs('running', null));
+      t3.hold({ ...again, status: 'running', activeRunId: 'run:build:2', latestRunCompletedAt: null, updatedAt: at(4) }, messages);
+      t3.send(t3.updated(t3.rows.get('build')!));
+      await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['build']), { timeout: 5000 });
+      t3.live('build', 'message.updated', report(2, 6));
+      t3.live('build', 'run.updated', runs('failed', at(6))[1]);
+    }
+    t3.state.runs.set('build', runs('failed', at(6)));
+    t3.hold({ ...again, latestRunCompletedAt: at(6), updatedAt: at(6) }, [...messages, report(2, 6)]);
+    if (up) t3.send(t3.updated(t3.rows.get('build')!));
+    else t3.drop();
+    await vi.waitFor(async () => expect((await d.board())['Nightly build']).toMatchObject({ status: 'open', askMessageId: 'build-report-2', askCreatedAt: at(6) }), { timeout: 5000 });
+    // T3's list says that the run failed, and only a read of the thread what its report says.
+    const now = (await d.board())['Nightly build'].id;
+    expect(now === id).toBe(up);
+    expect(stored(d).filter((card) => card.id !== now)).toMatchObject(up ? [] : [{ id, status: 'done', resolutionNote: 'superseded_in_t3' }]);
+    await vi.waitFor(() => expect(d.alerts).toEqual([id, now]));
   });
 
   it('and a newer run that fails after a report gets its own card and alert', async () => {
@@ -506,7 +523,8 @@ describe('A report that says FAILED on a run that ended well', () => {
   /** The thread once T3 called its first run failed, and once a second run ended well and said nothing. */
   const recovers = (t3: Machine, names = true) => {
     const [row, [start, report]] = pages();
-    const messages = [start, names ? { ...report, runId: 'run:pages:1' } : report];
+    const messages = [start, { ...report, runId: names ? 'run:pages:1' : null }];
+    t3.state.strange = !names;
     const hold = (...runs: ReturnType<typeof run>[]) => {
       t3.state.runs.set('pages', runs);
       t3.hold({ ...row, ...latest(runs.at(-1)!) }, messages);
@@ -1371,13 +1389,14 @@ describe('This computer, while its history reader stops and comes back', () => {
     const { id } = (await d.board())['Nightly build'];
     await vi.waitFor(() => expect(alerts(d)).toEqual([id]));
     await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'build/build-report-1': 'open' }), { timeout: 5000 });
-    // The link hears of the second run at once. The reader reads nothing of it any more, and has waited its time.
-    Object.assign(READER_BOUNDS, { askWaitMs: 0 });
+    // The link hears of the second run at once. The reader reads nothing of it any more, and its time to do so passes.
     t3.hold({ ...row, latestRunId: 'run:build:2', latestRunStartedAt: at(4), latestRunCompletedAt: at(6), updatedAt: at(6),
-      latestUserMessageAt: at(4), latestUserAuthoredMessageAt: at(4), latestVisibleMessage: report(2, 6) },
+      latestUserMessageAt: at(4), latestUserAuthoredMessageAt: at(4) },
     [...messages, said('build-again', 'user', 'Try again.', 4), report(2, 6)]);
     t3.drop();
     await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'build/build-report-2': 'open' }), { timeout: 5000 });
+    Object.assign(READER_BOUNDS, { askWaitMs: 0 });
+    t3.send(t3.updated(t3.rows.get('build')!));
     await later();
     expect((await d.board())['Nightly build']).toMatchObject({ id, status: 'open', askCreatedAt: at(1) });
     history.breaks();

@@ -44,10 +44,10 @@ interface Held { told: Fields; messages: Fields[]; runs: Fields[]; requests: Fie
 const project = { id: 'project-1', title: 'website', workspaceRoot: '/work/website', createdAt: date, updatedAt: date };
 const isLive = (status: string) => (LIVE_STATES as readonly string[]).includes(status);
 /** The turn a row speaks of: the one a test names, or else the last there was. A thread without any is idle. */
-const latestTurn = ({ told, runs }: Held): string | null =>
+const latestTurn = ({ told, runs }: Pick<Held, 'told' | 'runs'>): string | null =>
   told.latestRunId !== undefined ? told.latestRunId : told.status === 'idle' ? null : told.activeRunId ?? runs.at(-1)?.id ?? 'first-run';
 /** A thread's row in the list, with everything T3 says there. It never carries a message. */
-function rowOf(held: Held): Fields {
+export function rowOf(held: Pick<Held, 'told' | 'runs'>): Fields {
   const { told } = held;
   const latestRunId = latestTurn(held);
   const latest = held.runs.find((one) => one.id === latestRunId);
@@ -66,7 +66,7 @@ const works = (row: Fields) => isLive(row.status) || row.pendingRuntimeRequest !
  * What T3 leaves out when a client asks it to: subagents that do nothing, and settled threads beyond the 25
  * newest. Such a one stays when it is pinned, snoozed or at work, or when a listed subagent came from it.
  */
-function shortened(rows: Fields[], { omitIdleSubagents, omitOlderSettled }: Fields): Fields[] {
+export function shortened(rows: Fields[], { omitIdleSubagents, omitOlderSettled }: Fields): Fields[] {
   const now = new Date().toISOString();
   const [oldest] = rows.filter((row) => row.settledAt && !isSubagent(row)).map((row) => row.settledAt).sort().slice(-25);
   const shown = rows.filter((row) => works(row) || (isSubagent(row) ? !omitIdleSubagents
@@ -91,18 +91,35 @@ function turnOf(message: Fields, runs: Fields[]): string | null {
   return latest && (message.role !== 'user' || !latest.completedAt || latest.completedAt > at) ? latest.id : null;
 }
 /** A message as T3 says it. */
-const written = (threadId: string, message: Fields, runs: Fields[]): Fields => ({
+export const written = (threadId: string, message: Fields, runs: Fields[]): Fields => ({
   threadId, streaming: false, attachments: [], createdBy: message.role === 'user' ? 'user' : 'agent', runId: turnOf(message, runs),
   creationSource: message.role === 'user' ? 'web' : 'provider', createdAt: begun(message), ...message,
 });
-const ran = (threadId: string, run: Fields): Fields => ({
+export const ran = (threadId: string, run: Fields): Fields => ({
   threadId, userMessageId: 'asked', requestedAt: run.startedAt ?? date, startedAt: null, completedAt: null, ...run,
 });
-const requested = (request: Fields): Fields => ({ status: 'pending', resolvedAt: null, ...request });
+export const requested = (request: Fields): Fields => ({ status: 'pending', resolvedAt: null, ...request });
 /** Everything T3 says when it is asked about one thread, all of it empty until something is there. */
 const NOTHING = Object.fromEntries(['runs', 'messages', 'runtimeRequests', 'attempts', 'nodes', 'subagents', 'providerSessions',
   'providerThreads', 'providerTurns', 'plans', 'turnItems', 'checkpointScopes', 'checkpoints', 'contextHandoffs', 'contextTransfers',
   'visibleTurnItems'].map((list) => [list, []]));
+/** A thread's turns as T3 counts them, oldest first. What an agent wrote before the first of them had one of its own. */
+export function turnsOf({ messages, runs }: Pick<Held, 'messages' | 'runs'>): Fields[] {
+  const first = messages.filter((one) => one.role === 'assistant').map(begun).sort()[0];
+  const earlier = first && !runs.some((one) => one.startedAt && one.startedAt <= first);
+  return [...(earlier ? [{ id: 'earlier-run', status: 'completed', startedAt: first, completedAt: first }] : []), ...runs]
+    .map((one, i) => ({ ordinal: i + 1, ...one }));
+}
+/**
+ * What T3 says of a thread to somebody who asks about it once, or who begins to watch it: what a test told of it,
+ * and the rest as T3 has it.
+ */
+export function everything(row: Fields, { messages, runs, requests, tools }: Pick<Held, 'messages' | 'runs' | 'requests'> & Partial<Held>, watched = false): Fields {
+  const turns = turnsOf({ messages, runs });
+  const seen = inSight(messages.map((one) => written(row.id, one, turns)), turns, tools, watched);
+  return { ...NOTHING, thread: Object.fromEntries(Object.entries(row).filter(([field]) => !LIST_ONLY.includes(field))), updatedAt: row.updatedAt,
+    messages: seen.messages, runs: seen.runs.map((one) => ran(row.id, one)), runtimeRequests: requests.map(requested) };
+}
 /** Puts something into a list by its ID, in place of what had that ID. */
 const put = (list: Fields[], item: Fields) => (list.some((one) => one.id === item.id)
   ? list.map((one) => (one.id === item.id ? { ...one, ...item } : one)) : [...list, item]);
@@ -152,6 +169,21 @@ function inOrder({ ahead }: Held, messages: Fields[]) {
     ahead.add(`${one} ${later}`);
   }));
 }
+/** Looks at what T3 sends when it is asked `tag`. Throws at what no T3 sends. */
+const CHECKS: Record<string, (value: Fields) => unknown> = { [SHELL]: listItem, [WATCH]: threadItem, [SETTINGS]: settingsItem,
+  [THREAD]: (value) => fits(threadRead, value, 'a thread') };
+/** What the made-up T3s of `fixtures/` sent that no T3 sends. */
+const neverSent: unknown[] = [];
+/** Looks at what one of those is about to send, and gives it back. A server cannot fail a test, so `cleanUp` does that after it. */
+export function asSent<T extends Fields>(tag: string, value: T): T {
+  try { CHECKS[tag](value); } catch (error) { neverSent.push(error); }
+  return value;
+}
+/** Fails a test in which one of them sent what no T3 sends. */
+export function onlyWhatT3Sends() {
+  const [first] = neverSent.splice(0);
+  if (first) throw first;
+}
 /** A stream goes this many messages ahead of what the client acknowledged. T3 holds back the others. */
 const AHEAD = 8;
 
@@ -185,8 +217,8 @@ export interface Link {
 }
 
 const wire = ({ peer: _peer, refuses: _refuses, ...link }: Link) => link;
-const success = (value: object) => ({ _tag: 'Success', value });
-const fail = (_tag: string, more: object) => ({ _tag: 'Failure', cause: [{ _tag: 'Fail', error: { _tag, message: 'refused', ...more } }] });
+export const success = (value: object) => ({ _tag: 'Success', value });
+export const fail = (_tag: string, more: object) => ({ _tag: 'Failure', cause: [{ _tag: 'Fail', error: { _tag, message: 'refused', ...more } }] });
 const die = (defect: string) => ({ _tag: 'Failure', cause: [{ _tag: 'Die', defect }] });
 const failure = (reason: string) => fail('PeerLinkError', { reason });
 
@@ -424,27 +456,14 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     fits(listRow, sent, 'a thread in the list');
     return sent;
   }
-  /** A thread's turns as T3 counts them, oldest first. What an agent wrote before the first of them had one of its own. */
-  const turnsOf = ({ messages, runs }: Held): Fields[] => {
-    const first = messages.filter((one) => one.role === 'assistant').map(begun).sort()[0];
-    const earlier = first && !runs.some((one) => one.startedAt && one.startedAt <= first);
-    return [...(earlier ? [{ id: 'earlier-run', status: 'completed', startedAt: first, completedAt: first }] : []), ...runs]
-      .map((one, i) => ({ ordinal: i + 1, ...one }));
-  };
   /** What T3 says of one thread to somebody who asks once, or who begins to watch it. */
   function read(threadId: string, fields = ['messages', 'runs', 'runtimeRequests'], watched = false): Fields {
     const held = threads.get(threadId)!;
-    const { requests, tools } = held;
     inOrder(held, held.messages);
-    const row = rowOf(held);
-    const own = Object.fromEntries(Object.entries(row).filter(([field]) => !LIST_ONLY.includes(field)));
-    const asked = (field: string, list: Fields[]) => (fields.includes(field) ? { [field]: list } : {});
-    const turns = turnsOf(held);
-    const { messages, runs } = inSight(held.messages.map((one) => written(threadId, one, turns)), turns, tools, watched);
-    const all = { ...NOTHING, thread: { ...own, ...(held === main ? state.thread : {}) }, updatedAt: row.updatedAt,
-      ...asked('messages', messages), ...asked('runtimeRequests', requests.map(requested)),
-      ...asked('runs', runs.map((one) => ran(threadId, one))) };
-    fits(threadRead, all, 'a thread');
+    const all = everything(rowOf(held), held, watched);
+    if (held === main) Object.assign(all.thread, state.thread);
+    for (const list of Object.keys(NOTHING)) if (!fields.includes(list)) all[list] = [];
+    CHECKS[THREAD](all);
     return all;
   }
 
@@ -476,7 +495,6 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     if (type === 'runtime-request.updated') { held.requests = put(held.requests, payload); said = requested(known(held.requests)!); }
     return { kind: 'event', sequence: ++sequence, event: { id: randomUUID(), threadId, type, occurredAt: date, payload: said } };
   }
-  const CHECKS: Record<string, (value: Fields) => unknown> = { [SHELL]: listItem, [WATCH]: threadItem, [SETTINGS]: settingsItem };
   /** T3 sends this to everybody who follows it. Throws at what T3 never sends, or when nobody follows. */
   function update(tag: string, ...values: Fields[]) {
     const sent = values.map((value) => complete(tag, value));

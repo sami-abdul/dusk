@@ -85,8 +85,10 @@ describe('Repository details on T3\'s thread list stream', () => {
     ['a list with no threads in it', { kind: 'snapshot', snapshot: { projects: [] } }],
     ['a thread ID that cannot be read', { kind: 'thread.removed', sequence: 9, location: 'active', threadId: 7 }],
     ['a message that cannot be read', 'nothing'],
-  ])('changes nothing on %s, and the connection stays', async (_kind, message) => {
+  ])('changes nothing on %s, and the connection stays', async (kind, message) => {
     const { t3, inbox } = await threeThreads();
+    // Of these, T3 sends Dusk only what became of a project.
+    t3.state.strange = !kind.startsWith('project.');
     t3.send(message);
     t3.send(t3.updated({ ...t3.rows.get('totals')!, title: 'Order totals, rounded', updatedAt: at(5) }));
     await inbox.shows('Order totals, rounded');
@@ -117,6 +119,7 @@ describe('Repository details on T3\'s thread list stream', () => {
 
   it('keeps a thread and its card when T3 lists it in a row that cannot be read', async () => {
     const { t3, inbox } = await threeThreads();
+    t3.state.strange = true;
     const newer = { ...t3.rows.get('colour')!, status: { state: 'completed' } };
     t3.send(t3.updated(newer as Listed), t3.updated({ ...t3.rows.get('totals')!, title: 'Order totals, rounded', updatedAt: at(5) }));
     await inbox.shows('Order totals, rounded');
@@ -136,6 +139,7 @@ describe('Repository details on T3\'s thread list stream', () => {
 
   it('keeps up with a thread after a reconnect although its row cannot be read', async () => {
     const { t3, inbox } = await threeThreads();
+    t3.state.strange = true;
     const unreadable = (id: string) => ({ ...t3.rows.get(id)!, status: { state: 'completed' } }) as Listed;
     // Meanwhile the running thread finished with an ask, and so did an idle one. T3 lists both in a new shape.
     t3.hold(unreadable('import'), [said('u3', 'user', 'Run it', 0), said('ask-import', 'assistant', NEEDS('skip the bad rows'), 6)]);
@@ -164,6 +168,7 @@ describe('Repository details on T3\'s thread list stream', () => {
 
   it('skips a message of a running thread that cannot be read, and the connection stays', async () => {
     const { t3, inbox } = await threeThreads();
+    t3.state.strange = true;
     for (const [type, payload] of [['message.updated', { id: 'm1', role: 'robot' }], ['run.updated', { id: 5 }], ['runtime-request.updated', {}]] as const) {
       expect(t3.live('import', type, payload)).toBe(true);
     }
@@ -175,6 +180,7 @@ describe('Repository details on T3\'s thread list stream', () => {
 
   it('closes nothing over a row that does not say which thread it is, and still drops what that list says has left', async () => {
     const { t3, inbox } = await threeThreads();
+    t3.state.strange = true;
     t3.rows.set('import', { ...t3.rows.get('import')!, id: 7 as unknown as string });
     t3.rows.set('totals', { ...t3.rows.get('totals')!, settledOverride: 'settled', settledAt: at(9) });
     t3.hold(listed('labels', 'Order labels'), [said('ask-labels', 'assistant', NEEDS('print them'), 6)]);
@@ -196,6 +202,7 @@ describe('Repository details on T3\'s thread list stream', () => {
 
   it('drops a thread that T3 settled although the rest of its row cannot be read', async () => {
     const { t3, inbox } = await threeThreads();
+    t3.state.strange = true;
     const settled = { ...t3.rows.get('colour')!, status: { state: 'completed' }, settledAt: at(9) } as Listed;
     t3.send(t3.updated(settled));
     await vi.waitFor(async () => expect([await inbox.threads(), await inbox.cards()]).toEqual([['import', 'totals'], []]), { timeout: 5000 });
@@ -207,12 +214,14 @@ describe('Repository details on T3\'s thread list stream', () => {
     const inbox = await dusk(t3);
     await vi.waitFor(async () => expect((await inbox.feed()).environments.map((e) => e.status)).toEqual(['online']), { timeout: 5000 });
     // The full list still counts when it comes.
-    t3.send({ kind: 'snapshot', snapshot: { threads: [listed('colour', 'Header colour')], projects: [] } });
+    t3.hold(listed('colour', 'Header colour'));
+    t3.send(t3.list());
     await inbox.shows('Header colour');
   }, 20_000);
 
   it('takes a first list that also carries repository details as the list', async () => {
     const t3 = await anotherMachine();
+    t3.state.strange = true;
     const row = listed('colour', 'Header colour');
     t3.hold(row, [said('ask-colour', 'assistant', NEEDS('pick a colour'), 1)]);
     t3.state.firstMessage = { ...t3.details(), snapshot: { ...t3.details().snapshot, threads: [row] } };
@@ -401,6 +410,7 @@ describe('Cards that closed because their thread was missing from T3\'s list', (
     await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['labels']), { timeout: 5000 });
     // The person answered in T3, and so much came after it that T3 sends neither the ask nor the answer.
     // The row that says so cannot be read, so the one Dusk holds is older.
+    t3.state.strange = true;
     t3.send(t3.updated({ ...t3.rows.get('labels')!, status: { state: 'completed' }, latestUserAuthoredMessageAt: at(23) }));
     await later();
     expect(await inbox.answer('labels', 'Print them all')).toEqual([409, expect.stringContaining('Look in T3, and answer there.')]);
@@ -666,6 +676,7 @@ describe('A question or an approval on another machine', () => {
     // Another question. A T3 that sends no numbers can still name the answered one a moment later.
     t3.live('import', 'runtime-request.updated', { ...asked, id: 'request-2', status: 'pending' });
     await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['import']), { timeout: 5000 });
+    t3.state.strange = true;
     const { sequence: _none, ...unnumbered } = t3.updated(waiting('Nightly import, no number'));
     t3.send(unnumbered);
     await inbox.shows('Nightly import, no number');
@@ -897,8 +908,7 @@ describe('The first list of a machine', () => {
 
   it('is given up when T3 only answers heartbeats for a minute', async () => {
     const t3 = await twoThreads();
-    t3.state.firstMessage = { kind: 'synchronized' };
-    t3.state.detailsAfterList = false;
+    t3.state.noList = true;
     const { client, states, pass } = await connect(t3);
     // The first one still finds T3's other first messages. They are no list, so none counts as arriving.
     for (let i = 0; i < 5; i++) {
@@ -1064,6 +1074,7 @@ describe('A machine whose T3 is newer', () => {
   ])('keeps its connection, threads and cards when its settings %s', async (_what, settings) => {
     const t3 = await anotherMachine();
     t3.hold(listed('colour', 'Header colour'), [said('ask-colour', 'assistant', NEEDS('pick a colour'), 1)]);
+    t3.state.strange = true;
     t3.state.settings = settings;
     const inbox = await dusk(t3);
     await vi.waitFor(async () => expect([(await inbox.feed()).environments.map((e) => e.status), await inbox.cards()])
@@ -1080,6 +1091,7 @@ describe('A machine whose T3 is newer', () => {
   it('keeps the providers it named when later news of them cannot be read', async () => {
     const t3 = await anotherMachine();
     t3.hold(listed('colour', 'Header colour'));
+    t3.state.strange = true;
     t3.state.settings = { providers: [{ instanceId: 'claudeAgent', driver: 'claude', enabled: true, status: 'ready' }, { instanceId: 7 }] };
     const inbox = await dusk(t3);
     const providers = async () => (await inbox.feed()).providers.map((p) => p.instanceId);
@@ -1093,7 +1105,7 @@ describe('A machine whose T3 is newer', () => {
 
   it('is not taken for the paired one when its settings name another machine', async () => {
     const t3 = await anotherMachine();
-    t3.state.settings = { environment: { environmentId: 'laptop' } };
+    t3.state.settings = { environment: t3.environment('laptop') };
     const inbox = await dusk(t3);
     await vi.waitFor(() => expect(t3.state.sockets).toBeGreaterThan(1), { timeout: 5000 });
     expect((await inbox.feed()).environments.map((e) => e.status)).not.toContain('online');
@@ -1174,8 +1186,7 @@ describe('The scan in setup', () => {
     t3.hold(listed('colour', 'Header colour'), [said('u1', 'user', 'Pick one', 0)]);
     t3.hold(listed('totals', 'Order totals'), [said('u2', 'user', 'Check them', 0)]);
     // Connected, and its list has not come yet.
-    t3.state.firstMessage = { kind: 'synchronized' };
-    t3.state.detailsAfterList = false;
+    t3.state.noList = true;
     const inbox = await dusk(t3);
     vi.spyOn(inbox.environments, 'settled').mockResolvedValue(undefined);
     const says = (threads: number, state: string) => vi.waitFor(async () => {
@@ -1185,7 +1196,7 @@ describe('The scan in setup', () => {
     }, { timeout: 8000 });
     await vi.waitFor(() => expect(t3.state.acks).toBeGreaterThan(0));
     await says(0, 'sending');
-    t3.state.firstMessage = null;
+    t3.state.noList = false;
     t3.drop();
     await says(2, 'read');
     t3.state.away = true;

@@ -13,13 +13,14 @@
 - [x] 2.1 The rig downloads T3 from its maker, shows Dusk's alerts, and has a small history reader of its own
 - [x] 2.2 The parts: connecting, restarts, ten minutes of use, an update from an older version
 - [x] 2.3 On GitHub's machines, on demand with one command and every night for a new `main`, with a status of its own
-- [x] 2.4 `pnpm test:real-t3` on a person's computer, skipped with one clear line without a T3 program
+- [x] 2.4 `node scripts/t3-check/check.mjs` on a person's computer, skipped with one clear line without a T3 program
 
 ## 3. The strict stand-in
 
 - [x] 3.1 Compare permissions, message kinds and order, errors and limits with the real server, and ask real ones again every night for a new `main`
 - [x] 3.2 Make the stand-in refuse what the real server refuses, and fix or list each test that breaks
 - [x] 3.3 Ask real servers and the stand-in for the short list that Dusk asks for, and see that no open thread is missing there
+- [x] 3.4 Hold the tests' other two made-up T3s to the same shapes, and say so in each test that sends what no T3 was seen to send
 
 ## 4. Faults the check found
 

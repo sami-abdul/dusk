@@ -960,8 +960,7 @@ describe('An answer to a machine that cannot take it now', () => {
     await inbox.shows('Pick a size');
     expect(await send(inbox, card, 'reply', { message: 'Use blue' })).toMatchObject({ status: 409, error: 'The agent has moved on from this question.' });
     const size = inbox.store.listCards('open').find((one) => one.threadId === THREAD)!;
-    t3.state.archivedAt = new Date().toISOString();
-    t3.update();
+    t3.archives();
     await inbox.shows();
     expect(await send(inbox, size, 'decide', { decisions: [{ index: 0, choice: 'default' }] }))
       .toMatchObject({ status: 409, error: 'This thread was archived, settled or deleted in T3.' });
@@ -994,12 +993,12 @@ describe('An answer to a machine that cannot take it now', () => {
   it('waits for a question or an approval that T3 asks itself, which is answered there', async () => {
     const { t3, inbox } = await studio();
     const card = cardOf(t3, inbox);
-    t3.state.pending = { id: 'request-1', kind: 'command_approval', status: 'pending', createdAt: new Date().toISOString() };
+    t3.state.pending = { id: 'request-1', kind: 'command', createdAt: new Date().toISOString() };
     const refused = await send(inbox, card, 'reply', { message: 'Use blue' });
     expect(refused).toMatchObject({ status: 409, error: expect.stringContaining('T3 waits for') });
     expect(refused.repeat).toBeUndefined();
     t3.update();
-    await vi.waitFor(async () => expect(await inbox.linked()).toContain('Review command approval in T3'), { timeout: 5000 });
+    await vi.waitFor(async () => expect(await inbox.linked()).toContain('Review command in T3'), { timeout: 5000 });
     const request = inbox.store.listCards('open').find((one) => one.askMessageId === null)!;
     for (const [route, body] of [['reply', { message: 'Yes' }], ['decide', { decisions: [] }]] as const) {
       expect(await send(inbox, request, route, body)).toMatchObject({ status: 409 });

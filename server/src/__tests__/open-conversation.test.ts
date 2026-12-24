@@ -107,6 +107,7 @@ describe('An open conversation', () => {
 
   it('is read again when its agent got a message, T3 renames it, or a newer T3 says something not known here', async () => {
     const { t3, read, newly } = await here();
+    t3.state.strange = true;
     await read();
     for (const news of [
       () => t3.live('pages', 'turn-item.updated', { type: 'user_message', status: 'completed' }),
@@ -269,6 +270,7 @@ describe('An open conversation', () => {
   it('is asked for again when T3 says what nobody here can read, as that may be about any of them', async () => {
     const { t3, unnamed } = await here();
     expect(unnamed()).toBe(0);
+    t3.state.strange = true;
     t3.send({ kind: 'thread.rolled-back', id: 'pages' });
     await vi.waitFor(() => expect(unnamed()).toBe(1), { timeout: 4000 });
   });

@@ -88,7 +88,7 @@ Dusk SHALL be checked against two real, linked T3 servers, once with the newest 
 - **THEN** T3's program comes from its maker's own release, and is in no artifact, cache or image
 
 ### Requirement: The Same Check On A Person's Computer
-`pnpm test:real-t3` SHALL run the check on the computer it is called on, with the T3 versions it finds there.
+`node scripts/t3-check/check.mjs` SHALL run the check on the computer it is called on, with the T3 versions it finds there.
 
 #### Scenario: No T3 program
 - **WHEN** the computer has no T3 program
@@ -113,5 +113,9 @@ The stand-in T3 server in the tests SHALL pass the list of checks that real T3 s
 - **THEN** the stand-in answers with the real server's refusal
 
 #### Scenario: A test of something T3 never does
-- **WHEN** a test lets the stand-in send a value, a state or an order of messages that T3 does not have
-- **THEN** that test fails there, and says what is wrong with it
+- **WHEN** a test lets the stand-in, or one of the tests' smaller ones, send a value, a state or an order of messages that T3 does not have
+- **THEN** that test fails, and says what is wrong with it
+
+#### Scenario: A test of a T3 that nobody has seen
+- **WHEN** a test is about a T3 that is newer than any there is, too old, or broken
+- **THEN** the test says so, and may send anything

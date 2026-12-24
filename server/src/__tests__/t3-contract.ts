@@ -53,6 +53,8 @@ export const listRow = thread.extend({
   /** T3 never puts a message into its list, also not for a thread that is done. */
   latestVisibleMessage: z.null(),
   latestUserAuthoredMessageAt: moment.nullable(), itemCount: count,
+  /** A thread that is archived or deleted is taken off the list. */
+  archivedAt: z.null(), deletedAt: z.null(),
 }).refine((row) => row.activeRunId === null || (LIVE_STATES as readonly string[]).includes(row.status), 'names a turn that runs, and says it is over')
   .refine((row) => (row.status === 'idle') === (row.latestRunId === null), 'names its latest turn whenever there was one, and only then');
 
