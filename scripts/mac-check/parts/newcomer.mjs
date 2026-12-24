@@ -181,7 +181,7 @@ export default async function run(report, { repo, out, home, temp }) {
   const OTHER = 'More about updates';
   /** The README's commands name `~/dusk`. Whoever has it elsewhere puts that folder there. */
   const there = (command, place) => command.replace('~/dusk/', `${place.replace(home, '~')}/`);
-  const update = () => more.commandIn(OTHER, /`(sh scripts\/update\.sh ~[^`]+)`/);
+  const update = () => more.commandIn(OTHER, /`(sh \S+\/update\.sh ~[^`]+)`/);
   const back = (place) => there(text.commandsOf('Update')[1][0], place);
   /** The README's block, with the line for those who got a file in place of the one that downloads. */
   const installing = () => {
@@ -236,7 +236,7 @@ export default async function run(report, { repo, out, home, temp }) {
     for (const at of ['', 'scripts', 'server/src']) fs.writeFileSync(path.join(folder, at, '.DS_Store'), 'made up');
     // The guide's command names the file with its .gz.
     receive('newer', { safari: true });
-    await comeBack('update', folder);
+    await comeBack('update');
     const silence = watchSilence();
     const answer = await agree(terminal, update());
     const away = await silence();
@@ -289,7 +289,7 @@ export default async function run(report, { repo, out, home, temp }) {
 
   let place = folder;
   /** The README's command that runs that script, for the folder it is in now. */
-  const leaving = (script) => there(text.commandsOf(`Start over, move or remove ${APP}`).flat().find((command) => command.includes(script)), place);
+  const leaving = (script) => there(text.commandsOf(`Stop, start over, move or remove ${APP}`).flat().find((command) => command.includes(script)), place);
   let last;
   await report.point('Move it to another folder', async () => {
     last = await holding();
@@ -321,6 +321,7 @@ export default async function run(report, { repo, out, home, temp }) {
 
   const removed = 'Remove it, and keep what is mine';
   let kept;
+  let take;
   await report.point(removed, async () => {
     const command = leaving('remove.sh');
     const answer = await agree(terminal, command, { asks: /Remove .*\[y\/N\]/, word: 'y' });
@@ -329,6 +330,9 @@ export default async function run(report, { repo, out, home, temp }) {
     const left = [...files, ...(fs.existsSync(place) ? [`${place} with ${fs.readdirSync(place).join(', ')}`] : []), ...(job() ? ['the login service'] : []), ...(listener() ? ['a program that still answers'] : [])];
     check(answer.status === 0 && left.length === 0, `${left.length > 0 ? `Left on this Mac: ${left.join(', ')}` : 'It failed.'}\n${said(answer)}`);
     check(kept && fs.existsSync(path.join(kept, 'data', 'command-inbox.sqlite')), `There is no inbox in ${kept}.\n${said(answer)}`);
+    // The next one goes to the folder the README names, and not to the one this was moved to.
+    take = /in the same folder and run: (sh .*)/.exec(answer.output)?.[1]?.trim().replace(place.replace(home, '~'), folder.replace(home, '~'));
+    check(take, `It does not say how to use that inbox again.\n${said(answer)}`);
     return `$ ${command}\n${said(answer)}`;
   }, { needs: ready });
 
@@ -339,7 +343,6 @@ export default async function run(report, { repo, out, home, temp }) {
     for (const command of unpack) await type(command);
     const answer = await agree(terminal, install);
     check(answer.status === 0, said(answer));
-    const take = `sh scripts/start-over.sh --with ${JSON.stringify(kept)}`;
     const again = await agree(terminal, take);
     check(again.status === 0, `$ ${take}\n${said(again)}`);
     await holdsStill(last, again);

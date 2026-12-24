@@ -1,4 +1,5 @@
 import { CONNECTOR_CATALOG } from '../connectors/catalog.js';
+import { savedCounts } from '../connectors/closed.js';
 import type { ConnectorStore } from '../connectors/store.js';
 import type { EncryptedTokenStore } from '../connectors/token-store.js';
 import type { LinkedCredential, LinkedCredentialSource } from './types.js';
@@ -33,7 +34,7 @@ export function connectorCredentialSource(deps: {
           });
           continue;
         }
-        const token = deps.tokenStore.getToken(entry.id);
+        const token = savedCounts(state) ? deps.tokenStore.getToken(entry.id) : null;
         if (!token?.accessToken) continue;
         if (token.authMode === 'remote_oauth') {
           // Its reader renews the session itself, so one that ran out is still read.

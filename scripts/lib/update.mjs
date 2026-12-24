@@ -7,8 +7,8 @@ import {
 } from './code.mjs';
 import { keepCopy, nameCopy, putBack, removeOldCopies } from './copies.mjs';
 import { makeVersion, placeProblem } from './make.mjs';
-import { APP, CODE, command, ROOT, systemProblem, userProblem } from './product.mjs';
-import { answers, canStart, howItRuns, lastWords, letGo, start, stop, waitUntilItAnswers } from './running.mjs';
+import { again, APP, CODE, command, ROOT, systemProblem, typed, userProblem } from './product.mjs';
+import { answers, canStart, howItRuns, howToStart, lastWords, letGo, start, stop, waitUntilItAnswers } from './running.mjs';
 import { run, tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
 import { tryVersion } from './trial.mjs';
@@ -66,7 +66,7 @@ function savedLater(named) {
 
 async function findNext(p, named, given, here) {
   if (isCheckout(p.root)) {
-    if (named || given.folder) throw new Stop(`${p.root} is a git checkout and gets a new version through git. Run in that folder: git pull && sh scripts/update.sh`);
+    if (named || given.folder) throw new Stop(`${p.root} is a git checkout and gets a new version through git. Run:\n  cd ${typed(p.root)} && git pull && sh scripts/update.sh`);
     return fromGit(p);
   }
   return fromFolder(p, named ? await unpack(named) : given.folder ? CODE : await newestArchive(p.root), here);
@@ -223,7 +223,7 @@ const list = (files) => [...files.slice(0, 12).map((name) => `  ${name}`), ...(f
 async function update(p, given) {
   const here = currentVersion(p);
   const ran = here ? folderOf(p, here) : p.root;
-  if (hasHalfABuild(p)) throw new Stop(`The last build in ${p.root} did not finish. Run pnpm build there again, then run this again.`);
+  if (hasHalfABuild(p)) throw new Stop(`The last build in ${p.root} did not finish. Run these two again:\n  cd ${typed(p.root)} && pnpm build${again()}`);
   if (!inPlace(p)) throw new Stop(`${APP} is not installed in ${p.root} yet. Run: ${command(p.root, 'install.sh')}`);
   const build = buildOf(ran);
   const now = build?.commit ? build : here ? await versionOf(ran) : null;
@@ -242,7 +242,7 @@ async function update(p, given) {
   const own = [...next.changed, ...next.inTheWay];
   if (own.length && !next.unknown && !given['set-aside']) {
     throw new Stop(['', 'You changed these files, and the new version would replace them:', ...list(own),
-      'Nothing was changed. To copy them to backups/ first and go on, run the same command with --set-aside.'].join('\n'));
+      `Nothing was changed. To copy them to backups/ first and go on, run:${again('--set-aside')}`].join('\n'));
   }
   const runner = await howItRuns(p);
 
@@ -270,11 +270,11 @@ async function update(p, given) {
   const dropped = { changed: next.changed, inTheWay: next.inTheWay };
   const at = await toTheEnd(() => takeOver(p, { from, to: next.name, copy, runner, gone: next.gone, dropped, looked }, seconds));
 
-  say('', ...(at ? [`${APP} ${next.words} runs at ${at.url}`, RELOAD] : [`${APP} is now ${next.words}. Start it with: ${command(p.root, 'start.sh')}`]),
+  say('', ...(at ? [`${APP} ${next.words} runs at ${at.url}`, RELOAD] : [`${APP} is now ${next.words}. ${await howToStart(p.root)}`]),
     `Your inbox and settings from before are in ${path.join(p.backups, copy)}`);
   if (kept) say(`Your own files are in ${kept}`);
   if (fs.existsSync(path.join(p.root, 'voice', '.venv')) && differs(path.join(folder, 'voice', 'uv.lock'), path.join(folderOf(p, from), 'voice', 'uv.lock'))) {
-    say(`Dictation needs newer packages. Run: cd "${p.root}" && uv run --project voice voice/transcribe.py --prepare`);
+    say(`Dictation needs newer packages. Run: cd ${typed(p.root)} && uv run --project voice voice/transcribe.py --prepare`);
   }
   say(`To return to the version before, run: ${command(p.root, 'update.sh --back')}`);
 }
@@ -298,7 +298,7 @@ async function returnToPrevious(p, given) {
   if (!(await agree('Go on?', given.yes))) return say('Nothing was changed.');
   const pending = { from: previous.version, to, copy: previous.copy, runner, reason: 'before-going-back' };
   const at = await toTheEnd(() => goBack(p, pending, 60));
-  say('', ...(at ? [`The version before runs again${at.url ? ` at ${at.url}` : '.'}`, RELOAD] : [`The version before is back. Start it with: ${command(p.root, 'start.sh')}`]));
+  say('', ...(at ? [`The version before runs again${at.url ? ` at ${at.url}` : '.'}`, RELOAD] : [`The version before is back. ${await howToStart(p.root)}`]));
 }
 
 await main(async () => {

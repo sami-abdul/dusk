@@ -24,13 +24,13 @@ describe('the README the Mac check types', () => {
 
   it('has the sections and blocks the check follows', () => {
     const [install] = text.commandsOf('Install');
-    expect(install).toHaveLength(5);
+    expect(install).toHaveLength(4);
     // The check puts the pushed commit there, or the line for those who got a file.
     expect(install[2]).toMatch(/^curl .*refs\/heads\/main/);
-    expect(install.at(-1)).toBe('sh scripts/install.sh');
+    expect(install.at(-1)).toBe('sh ~/dusk/scripts/install.sh');
     expect(readme(path.join(root, 'docs', 'access.md')).commandsOf('An address of your own')).toEqual([['sh ~/dusk/scripts/address.sh https://dusk.example.com']]);
     expect(text.commandsOf('Update')).toEqual([['sh ~/dusk/scripts/update.sh'], ['sh ~/dusk/scripts/update.sh --back']]);
-    expect(text.commandsOf(`Start over, move or remove ${BRAND.name}`)).toEqual([
+    expect(text.commandsOf(`Stop, start over, move or remove ${BRAND.name}`)).toEqual([
       ['sh ~/dusk/scripts/start-over.sh'], ['sh ~/dusk/scripts/move.sh ~/dusk-moved'], ['sh ~/dusk/scripts/remove.sh'],
     ]);
     expect(more.commandsOf('More about updates')[0]).toEqual([
@@ -42,7 +42,7 @@ describe('the README the Mac check types', () => {
     const says = (page: typeof text, title: string) => page.all.find((section: { title: string }) => section.title === title).text;
     // Safari leaves dusk.tar of dusk.tar.gz, and dusk-2.tar while that one is there. With two of them tar stops.
     expect(text.unpackFile()).toBe('tar -xf ~/Downloads/dusk*.tar* -C ~/dusk');
-    expect(says(more, 'More about updates')).toMatch(/`sh scripts\/update\.sh ~[^`]+`/);
+    expect(says(more, 'More about updates')).toMatch(/`sh ~\/dusk\/scripts\/update\.sh ~[^`]+`/);
     expect(says(more, 'More about updates')).toMatch(/`git pull[^`]+`/);
   });
 

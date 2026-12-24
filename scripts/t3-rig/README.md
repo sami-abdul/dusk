@@ -111,6 +111,7 @@ say laptop "Choose a name" "One more thing." --needs "Say where it goes"
                                            # the agent of that thread posts a message
 write laptop "Choose a name" "Yes."        # a person writes in T3, not in Dusk
 answer laptop "Delete the logs" allow      # a person approves in T3; also: deny, or a question's answer
+back laptop "Choose a name"                # a person goes back to before its last turn, as with T3's "Edit from here"
 mark studio "Fix the login" settled        # also: archived, snoozed, deleted and their opposites
 ```
 
