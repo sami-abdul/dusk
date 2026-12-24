@@ -1,4 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { ArrowLeft, Check, CheckCheck, Clock, ExternalLink, EyeOff, Globe, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { AgentWorkingRow } from '@/components/chat/AgentWorkingRow';
@@ -322,7 +323,8 @@ export function CardDetail({
   /** A message about a draft that something came after. It stopped, and waits for the person to say whether it still goes out. */
   const asksFirst = open ? mine.find(({ stopped, later, ask }) => stopped && later && ask === askOf(card)) : undefined;
   const edit = (id: string) => {
-    outbox.edit(id, reply);
+    // The box of a machine that may only be read is there once it holds words, and the caret goes into it.
+    flushSync(() => outbox.edit(id, reply));
     composerRef.current?.focus();
   };
 

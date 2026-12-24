@@ -417,7 +417,12 @@ describe('a message from the Inbox', () => {
     write(page, 'Red');
     await pass();
     expect([page.holdsUnstored(), entries.size, waiting(page)]).toEqual([true, 0, ['Red']]);
+    const leave = { preventDefault: vi.fn() };
+    fire('beforeunload', leave);
+    expect(leave.preventDefault).toHaveBeenCalledOnce();
     await pass(2_000);
     expect([page.holdsUnstored(), waiting(page), requests.length]).toEqual([false, [], 2]);
+    fire('beforeunload', leave);
+    expect(leave.preventDefault).toHaveBeenCalledOnce();
   });
 });

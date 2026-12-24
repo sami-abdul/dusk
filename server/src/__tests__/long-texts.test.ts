@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { emailAddressIn, groupCommsPeople } from '@dusk/shared/comms-people';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { withoutFolders } from '../actions/t3-dispatch.js';
 import type { WhatsAppMacAdapter } from '../adapters/whatsapp-mac.js';
 import {
   classifyStoredCommsItem, collectVaultComms, extractLastMessages, isAutomatedSender, isOperatorSender, looksLikeHtml, openMessages,
@@ -167,6 +168,7 @@ describe('a rule reads a hard text in little time', () => {
     ['an answer to a request for two things', 'approve it and ', (run) => openMessages(talk([said(`${run}.x?`), said('Approved the invoice.', true, 'm2')]), ['Operator'])],
     ['an answer about a call', 'w-', (run) => openMessages(talk([said('Can you approve the budget?'), said(`Approved the call ${run}`, true, 'm2')]), ['Operator'])],
     ['a file that somebody attached', 'please find ', (run) => openQuestions({ conversationKey: 'k', messages: [said(run, true)] }, ['Operator'])],
+    ['a folder in what the t3 command said', '"C:/a', (run) => withoutFolders(run)],
     ['the end of a mail', '.', (run) => classifyStoredCommsItem(talk([said(`Thanks.\nGet Outlook for a${run}\rx`)], 'Email'), ['Operator'], [])],
   ];
   it.each(BEGUN)('%s', (_, run, read) => expect(cost(() => read(filled(run, 60_000)))).toBeLessThan(1_000));

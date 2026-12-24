@@ -63,12 +63,15 @@ const readers = new Set<() => void>();
 const tell = () => { for (const reader of [...readers]) reader(); };
 
 const onStorage = ({ key }: StorageEvent) => { if (key === null || key.startsWith(PREFIX)) tell(); };
+/** Closing the page would lose what is only in it, so the browser asks first. */
+const onLeave = (event: BeforeUnloadEvent) => { if (holdsUnstored()) event.preventDefault(); };
 /** A window that was put aside hears of nothing until it is back. */
 const HEARS = ['pageshow', 'visibilitychange'] as const;
 
 export function subscribeOutgoing(reader: () => void): () => void {
   if (readers.size === 0) {
     window.addEventListener('storage', onStorage);
+    window.addEventListener('beforeunload', onLeave);
     for (const name of HEARS) window.addEventListener(name, tell);
   }
   readers.add(reader);
@@ -76,6 +79,7 @@ export function subscribeOutgoing(reader: () => void): () => void {
     readers.delete(reader);
     if (readers.size > 0) return;
     window.removeEventListener('storage', onStorage);
+    window.removeEventListener('beforeunload', onLeave);
     for (const name of HEARS) window.removeEventListener(name, tell);
   };
 }

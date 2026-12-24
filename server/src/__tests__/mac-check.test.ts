@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -18,6 +18,7 @@ const { commands, readme } = await load('readme.mjs');
 const { BY_ITSELF, PARTS } = await load('machines.mjs');
 const { readResults, statusName } = await load('results.mjs');
 const { download, insist, installWith } = await load('outside.mjs');
+const { openPage } = await load('browsers.mjs');
 const { Report } = await load('report.mjs');
 const { runWatched } = await load('watched.mjs');
 const plan = (...args: string[]) => execFileSync(process.execPath, [path.join(folder, 'plan.mjs'), ...args], { encoding: 'utf8', env: {} });
@@ -226,6 +227,15 @@ describe('the parts of the Mac check', () => {
     expect(Report.goOn(folder)).toMatchObject({ part: 'A part', finished: false, points: [{ title: 'The first one', state: 'ok' }] });
     report.finish();
     expect(Report.goOn(folder).finished).toBe(true);
+    fs.rmSync(folder, { recursive: true });
+  });
+
+  it('name the point in which an open page met a fault', async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-page-'));
+    const page = Object.assign(new EventEmitter(), { url: () => 'http://127.0.0.1:8470/' });
+    const { faults } = await openPage({ newContext: async () => ({ newPage: async () => page }) });
+    await new Report('A part', folder).point('Start over', () => void page.emit('pageerror', new Error('gone')));
+    expect(faults).toEqual(['error on the page: gone, in "Start over"']);
     fs.rmSync(folder, { recursive: true });
   });
 
