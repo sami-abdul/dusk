@@ -4,6 +4,7 @@ import { PhoneSheet } from '@/components/PhoneSheet';
 import { Button } from '@/components/ui/button';
 import { ChatMessage } from '@/components/ui/chat-message';
 import { useFinger } from '@/hooks/useMediaQuery';
+import { keysHere } from '@/lib/keys';
 import { cn } from '@/lib/utils';
 
 export interface DockSendRowProps {
@@ -16,12 +17,11 @@ export interface DockSendRowProps {
   previewText: string;
   canPreview: boolean;
   canSend: boolean;
-  sending: boolean;
   onSend: () => void;
 }
 
 /** The chosen answers where they stand in the conversation, right above the reply field: what happens, the exact text, and Send. */
-export function DockSendRow({ roomy, outcome, sendLabel, previewText, canPreview, canSend, sending, onSend }: DockSendRowProps) {
+export function DockSendRow({ roomy, outcome, sendLabel, previewText, canPreview, canSend, onSend }: DockSendRowProps) {
   const [open, setOpen] = useState(false);
   const previewRef = useRef<HTMLButtonElement>(null);
   const touch = useFinger();
@@ -45,8 +45,7 @@ export function DockSendRow({ roomy, outcome, sendLabel, previewText, canPreview
       className={cn('min-w-0', roomy ? 'h-11 flex-1' : 'ml-auto')}
       data-send-decisions
       disabled={!canSend}
-      loading={sending}
-      shortcut={roomy || touch ? undefined : '⌘↵'}
+      shortcut={roomy || touch ? undefined : keysHere('⌘↵')}
       onClick={() => { setOpen(false); onSend(); }}
     >
       <span className="truncate">{sendLabel}</span>

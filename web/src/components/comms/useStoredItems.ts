@@ -9,8 +9,8 @@ import type { CommsItem } from '@/lib/types';
 const AT_ONCE = 4;
 
 interface Fetched {
-  /** The conversation's last activity when it was read, to notice a newer one. */
-  stamp: string | null;
+  /** The conversation's last activity when it was read, to notice a newer one. Undefined asks for it again. */
+  stamp?: string | null;
   item: CommsItem | null;
 }
 
@@ -26,10 +26,14 @@ export function useStoredItems(known: ReadonlyMap<string, CommsItem>): {
   read: (conversations: readonly CommsPersonConversation[]) => void;
   stateOf: (itemIds: readonly string[]) => ReadState;
   retry: () => void;
+  /** Reads those that were read by ID again, because something changed that no new message tells. */
+  readAgain: () => void;
 } {
   const [fetched, setFetched] = useState<ReadonlyMap<string, Fetched>>(() => new Map());
   const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
   const running = useRef(new Set<string>());
+  /** Goes up with each `readAgain`. What was asked for before that can be as it was before the change. */
+  const round = useRef(0);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -45,9 +49,11 @@ export function useStoredItems(known: ReadonlyMap<string, CommsItem>): {
         if (known.has(itemId) || running.current.has(itemId) || failed.has(itemId)) continue;
         if (fetched.get(itemId)?.stamp === lastActivityAt) continue;
         running.current.add(itemId);
+        const asked = round.current;
         const settle = (item: CommsItem | null) => {
           running.current.delete(itemId);
-          if (alive.current) setFetched((prev) => new Map(prev).set(itemId, { stamp: lastActivityAt, item }));
+          const stamp = asked === round.current ? { stamp: lastActivityAt } : {};
+          if (alive.current) setFetched((prev) => new Map(prev).set(itemId, { ...stamp, item }));
         };
         commsApi.item(itemId).then(
           ({ item }) => settle(item),
@@ -80,6 +86,10 @@ export function useStoredItems(known: ReadonlyMap<string, CommsItem>): {
   );
   const retry = useCallback(() => setFailed(new Set()), []);
   useAgainWhenBack([...failed], retry);
+  const readAgain = useCallback(() => {
+    round.current++;
+    setFetched((prev) => new Map([...prev].map(([id, { item }]) => [id, { item }])));
+  }, []);
 
-  return { items, read, stateOf, retry };
+  return { items, read, stateOf, retry, readAgain };
 }
