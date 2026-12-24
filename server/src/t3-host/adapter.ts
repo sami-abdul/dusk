@@ -10,6 +10,7 @@ import { T3_COMMAND_MISSING, configuredCommandMissing, t3InstallState, t3NotAnsw
 import { localHistoryReadable } from '../adapters/t3-history.js';
 import { checkThreadExclusionStatus, getThreadTimelineMessagesWithMeta, runT3Sql } from '../collectors/t3.js';
 import { isExcludedThreadTitle, isOperatorRootThread, t3ProfileProblem, t3ProfileState, type ThreadOrigin } from '../config.js';
+import { clientName } from '../this-computer.js';
 import type { RuntimeConfig } from '../types.js';
 import { routeKindOf, usableTargets } from './address.js';
 import { inOrder } from './asks.js';
@@ -25,9 +26,10 @@ import { WorkList } from './work-list.js';
 import { BRAND } from '@dusk/shared/brand';
 import type { EnvironmentView, LinkedEnvironmentStatus, RouteHint } from '@dusk/shared/types';
 import { environmentNameSchema } from '@dusk/shared/schemas';
+import type { T3Answers } from '@dusk/shared/t3-asks';
 import { BASE_SCOPES, HostError, UnknownOutcome, dispatchPayload, environmentId, pairingCredential, routeOrder,
   type AuthSession, type Descriptor, type Dispatch, type Environment, type HostStatus, type ModelSelection, type Patch, type Project,
-  type Projection, type Route, type RouteKind, type ShellThread, type StreamEvent } from './types.js';
+  type Projection, type QuestionItem, type Route, type RouteKind, type RuntimeRequest, type ShellThread, type StreamEvent } from './types.js';
 
 /** How long a reply waits for a connection that went away before it may go another way, and how long the machine keeps its page. */
 const RECONNECT_MS = 60_000;
@@ -90,7 +92,7 @@ export async function localCredential(config: RuntimeConfig, signal: AbortSignal
   const base = t3BaseDir(config.t3DataDir)!;
   const { stdout } = await promisify(execFile)(config.t3CliBin, [
     'auth', 'pairing', 'create', '--base-dir', base, ...scopes.flatMap((scope) => ['--scope', scope]),
-    '--ttl', '5m', '--label', BRAND.name, '--json',
+    '--ttl', '5m', '--label', clientName(), '--json',
   ], { timeout: CREDENTIAL_MS, maxBuffer: 16384, signal });
   return z.object({ credential: pairingCredential }).parse(JSON.parse(stdout)).credential;
 }
@@ -141,6 +143,9 @@ export const T3_ASKS = 'T3 waits for an answer to a question or an approval firs
 /** A read of a thread holds its newest messages only, and names the message that started each run. */
 const holdsMessage = ({ messages, runs }: Projection, id: string) =>
   messages.some((m) => m.id === id) || runs.some((r) => r.userMessageId === id);
+
+/** A question as T3 has it now. `item` holds its words, when T3 still has them. */
+export type QuestionNow = RuntimeRequest & { item: QuestionItem | null };
 
 /** The statuses of a run that is not over. */
 const UNDER_WAY = ['preparing', 'starting', 'running', 'waiting', 'queued'];
@@ -318,14 +323,36 @@ export class T3HostAdapter {
     return !scopes || scopes.includes('orchestration:operate');
   }
 
+  /** What is stored for each route over T3's interface, also what T3 refused or ended. The route in use comes first. */
+  private stored(): (AuthSession & { refused: boolean })[] {
+    return this.host.routes.filter((r) => r.mode === 'rpc').sort((a, b) => Number(b === this.active) - Number(a === this.active))
+      .flatMap((route) => {
+        try { return { ...this.store.session(this.host, route.kind), refused: route.health === 'unauthorized' }; } catch { return []; }
+      });
+  }
+
   /** Every session of this machine that T3 may still take, once each. The one in use comes first. */
   sessions(): AuthSession[] {
-    const all = this.host.routes.filter((r) => r.mode === 'rpc' && r.health !== 'unauthorized')
-      .sort((a, b) => Number(b === this.active) - Number(a === this.active))
-      .flatMap((route) => {
-        try { return this.store.session(this.host, route.kind); } catch { return []; }
-      });
-    return all.filter((session, i) => session.expiresAt > Date.now() && all.findIndex(({ token }) => token === session.token) === i);
+    const all = this.stored().filter((session) => !session.refused && session.expiresAt > Date.now());
+    return all.filter((session, i) => all.findIndex(({ token }) => token === session.token) === i);
+  }
+
+  /**
+   * What this machine's T3 lists this app by, each name with the time its last entry ends. T3 keeps a session that a newer
+   * one took the place of, also after it refused the newer one. The name is empty for one from an earlier version. `except`
+   * is the token of a session whose own entry is left out.
+   */
+  entries(except?: string): Record<string, number> {
+    const names: Record<string, number> = {}, stored = this.stored();
+    // Every address reaches the same T3, so a session it refused on one is over on the others too.
+    const out = [except, ...stored.filter((session) => session.refused).map((session) => session.token)];
+    for (const { token, name = '', expiresAt, earlier } of stored) {
+      const own = out.includes(token) ? {} : { [name]: expiresAt };
+      for (const [one, until] of [...Object.entries(own), ...Object.entries(earlier ?? {})]) {
+        if (until > Date.now()) names[one] = Math.max(until, names[one] ?? 0);
+      }
+    }
+    return names;
   }
 
   /**
@@ -409,13 +436,15 @@ export class T3HostAdapter {
     if (this.stopped || !this.host.enabled || (prior && !this.replaceable(prior))) return true;
     const session = this.session();
     if (!session) return false;
+    // The route whose place this one takes may be the one that kept the names of the other entries.
+    const earlier = this.entries(session.token);
     const before = this.host.routes;
     const route: Route = { kind: to.kind, origin: to.origin, health: 'unknown', latencyMs: null, mode: 'rpc',
       successes: 0, checkedAt: null, lastSuccessAt: null };
     this.host.routes = [...before.filter((r) => r !== prior), route]
       .sort((a, b) => routeOrder.indexOf(a.kind) - routeOrder.indexOf(b.kind));
     try {
-      this.store.pair(this.host, to.kind, session);
+      this.store.pair(this.host, to.kind, { ...session, earlier });
     } catch {
       this.host.routes = before;
       return false;
@@ -466,7 +495,7 @@ export class T3HostAdapter {
         }
       });
       if (!behind.length) return;
-      this.store.pair(this.host, behind.map((r) => r.kind), session);
+      this.store.pair(this.host, behind.map((r) => r.kind), { ...session, earlier: this.entries(session.token) });
       for (const route of behind) {
         this.scopes.delete(route.kind);
         if (route.health === 'unauthorized') route.health = 'unknown';
@@ -791,17 +820,11 @@ export class T3HostAdapter {
    */
   async dispatch(input: Dispatch, messageId: string, look?: (live: Projection) => HostError | string | null, settled = false) {
     const data = dispatchPayload.parse(input);
-    if (!this.host.enabled || data.environmentId !== this.host.id) throw new HostError('Check the machine.', 409);
-    const client = this.client;
-    if (!client?.ready || !this.connected) throw offline();
-    if (!this.canReply) throw cannotAnswer(this.host.name);
+    if (data.environmentId !== this.host.id) throw new HostError('Check the machine.', 409);
+    const client = this.answering();
     const live = await client.timeline(data.threadId);
     if (holdsMessage(live, messageId)) return { messageId };
-    if (live.thread && (live.thread.id !== data.threadId || isExcludedThreadTitle(this.config, live.thread.title)
-        || live.thread.archivedAt || (live.thread.settledAt && !settled) || live.thread.deletedAt)) throw new HostError('Thread unavailable.', 403);
-    if (live.thread && !replyEligible(this.config, live.thread)) {
-      throw new HostError('The thread changed. Review the latest message in T3.', 409);
-    }
+    this.checkThread(live, data.threadId, settled);
     const found = look?.(live);
     if (found instanceof HostError) throw found;
     if (found) return { messageId: found };
@@ -809,6 +832,44 @@ export class T3HostAdapter {
     if (!askerStillIn()) throw new HostError(SIGNED_OUT, 409);
     const busy = live.runs.some((r) => UNDER_WAY.includes(r.status));
     return client.dispatch(data, busy, messageId);
+  }
+
+  /** The connection that takes an answer now. */
+  private answering(): RpcClient {
+    if (!this.host.enabled) throw new HostError('Check the machine.', 409);
+    if (!this.client?.ready || !this.connected) throw offline();
+    if (!this.canReply) throw cannotAnswer(this.host.name);
+    return this.client;
+  }
+
+  /** Fails when a thread takes no answer from here, by what T3 says of it just now. */
+  private checkThread({ thread }: Projection, id: string, settled = false) {
+    if (!thread) return;
+    if (thread.id !== id || isExcludedThreadTitle(this.config, thread.title) || thread.archivedAt || (thread.settledAt && !settled) ||
+        thread.deletedAt) throw new HostError('Thread unavailable.', 403);
+    if (!replyEligible(this.config, thread)) throw new HostError('The thread changed. Review the latest message in T3.', 409);
+  }
+
+  /**
+   * What T3 says of a question just now: how it stands, its words and, once it is over, its answers. Null when T3 no
+   * longer has it. Of an approval, which has no `itemId` here, it says only how it stands.
+   */
+  async question(threadId: string, requestId: string, itemId: string | null): Promise<QuestionNow | null> {
+    if (!this.client?.ready || !this.connected) throw offline();
+    const { live, item } = await this.client.question(threadId, itemId);
+    this.checkThread(live, threadId);
+    const request = live.runtimeRequests.find(({ id }) => id === requestId);
+    return request ? { ...request, answers: request.answers ?? item?.answers, item: item?.requestId === requestId ? item : null } : null;
+  }
+
+  /** Sends the answers that `decide` makes of what T3 says of a question just now. It sends nothing when that gives none, or fails. */
+  async respond(threadId: string, requestId: string, itemId: string,
+    decide: (now: QuestionNow | null) => { commandId: string; answers: T3Answers } | null): Promise<void> {
+    this.answering();
+    const command = decide(await this.question(threadId, requestId, itemId));
+    if (!command) return;
+    if (!askerStillIn()) throw new HostError(SIGNED_OUT, 409);
+    await this.answering().respond(threadId, requestId, command.commandId, command.answers);
   }
 
   /**
@@ -863,9 +924,9 @@ export class T3HostAdapter {
     const row = this.host.enabled ? this.held().get(id)?.row : undefined;
     if (!row) throw new HostError('Thread unavailable.', 404);
     if (this.status === 'sign_in') throw new HostError(`Pair ${name} again in Connections first.`, 409);
-    const { client, sentLimits: plans } = this;
-    if (!client || !plans) throw offline();
-    if (!this.canReply) throw cannotAnswer(name);
+    const client = this.answering();
+    const { sentLimits: plans } = this;
+    if (!plans) throw offline();
     const now: ModelSelection = { instanceId: row.providerInstanceId, ...row.modelSelection };
     const last = this.setHere.get(id);
     const back = last && isDeepStrictEqual(last.to, now) && isPicked(picked, last.from) ? last.from : null;

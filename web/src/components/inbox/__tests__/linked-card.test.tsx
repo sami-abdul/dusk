@@ -182,14 +182,14 @@ describe('the card of a paired machine', () => {
     expect(failed('The import stopped.', { metadata: {} })).not.toContain('data-run-failed');
   });
 
-  it('sends a question of T3 to T3, and offers no box for it', () => {
-    const asked = { requestId: 'request-1', kind: 'user_input_request', questions: [{ id: 'q', question: 'Which blue?', options: ['Light', 'Dark'] }] };
-    const card = linkedCard({ askMessageId: null, body: 'Input requested in T3', items: [] }, { request: true }, { t3RuntimeRequest: asked });
+  it('sends an approval that T3 waits for to T3, and offers no box for it', () => {
+    const asked = { requestId: 'request-1', type: 'approval_request', prompt: 'rm -r old-paint' };
+    const card = linkedCard({ kind: 'auth_grant', askMessageId: null, body: 'rm -r old-paint', items: [] }, { request: true }, { t3RuntimeRequest: asked });
     const html = markup(card);
-    expect(askOf(html)[0]).toContain('Input requested in T3');
+    expect(askOf(html)[0]).toContain('rm -r old-paint');
     expect(html.slice(html.indexOf('data-answer-in-t3'))).toMatch(/Answer this one in T3\..*href="https:\/\/app\.t3\.codes\/threads\/studio\/colours".*Open in T3/s);
     expect(html).not.toContain('<textarea');
-    expect(html).not.toMatch(/data-runtime-request|data-run-failed/);
+    expect(html).not.toMatch(/data-linked-reply|data-prompt-composer|data-runtime-request|data-run-failed/);
     expect(actions(html)).toEqual(['done', 'snooze', 'priority', 'hide']);
     // Where nothing opens the thread, it says on which computer the answer is waited for.
     stubWindow({ location: { search: '', hostname: '127.0.0.1' } });
@@ -393,12 +393,18 @@ describe('the card of a paired machine', () => {
   });
 
   it('has no Reopen once the agent no longer waits, and says why', () => {
-    for (const [note, says] of Object.entries({ answered_in_t3: 'answered in T3', answered_in_dusk: 'answered here',
-      t3_request_completed: 'no longer asked in T3', machine_removed: 'its machine was taken out of Connections' })) {
+    for (const [note, says] of Object.entries({ answered_in_t3: 'Done · answered in T3', answered_in_dusk: 'Done · answered here',
+      superseded_in_t3: 'Closed · the agent went on', machine_removed: 'Closed · its machine was taken out of Connections' })) {
       const closed = markup(linkedCard({ status: 'done', resolutionNote: note }, {}, { closedByThread: { note } }));
-      expect(closed).toContain('Status: Done · ' + says);
+      expect(closed).toContain('Status: ' + says);
       expect(closed).not.toContain('Reopen');
       expect(closed).toMatch(/<textarea[^>]*placeholder="This card is closed"[^>]*disabled=""/);
+    }
+  });
+
+  it('is not "Done" when another card took its place', () => {
+    for (const [note, says] of Object.entries({ superseded_duplicate: 'another card has the same', capped_by_per_thread_limit: 'newer cards of its thread took its place' })) {
+      expect(markup(linkedCard({ status: 'done', resolutionNote: note }))).toContain('Status: Closed · ' + says);
     }
   });
 

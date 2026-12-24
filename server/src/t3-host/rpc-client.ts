@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto';
 import type { Socket } from 'node:net';
 import WebSocket from 'ws';
 import { z } from 'zod';
+import type { T3Answers } from '@dusk/shared/t3-asks';
 import type { Launch } from './new-thread.js';
 import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js';
 import { socketOptions } from './address.js';
 import { authorization, requestJson, socketUrl, type Target } from './transport.js';
 import {
-  AuthError, HostError, UnknownOutcome, dispatchPayload, message, newThreadSettings, notGiven, project, projection, provider, run,
+  AuthError, HostError, UnknownOutcome, dispatchPayload, message, newThreadSettings, notGiven, project, projection, provider, questionItem, run,
   runtimeRequest, sequence, shellThread, threadId, threadPart, type AuthSession, type Dispatch, type ModelSelection, type NewThreadSettings,
   type ShellThread, type StreamEvent,
 } from './types.js';
@@ -607,6 +608,8 @@ export class RpcClient {
       if (update) return { type: update.status === 'queued' ? 'queue.updated' : 'run.updated', threadId: id, run: update, sequence };
     }
     if (type === 'turn-item.updated') {
+      const item = questionItem.safeParse(payload).data;
+      if (item) return { type: 'question.updated', threadId: id, item };
       const update = step.safeParse(payload).data;
       // Of the agent's steps only its messages show, and the text of one that it still writes comes as the message itself.
       if (update?.type === 'user_message' || (update?.type === 'assistant_message' && update.status !== 'running')) {
@@ -726,10 +729,43 @@ export class RpcClient {
   }
 
   /** Sets what a thread runs on from its next turn: the plan, the model and all that is set of it. */
-  async setModel(id: string, modelSelection: ModelSelection): Promise<void> {
-    await this.call('orchestration.dispatchCommand', {
-      type: 'thread.model-selection.set', commandId: randomUUID(), threadId: id, modelSelection,
-    }, { waits: SLOW_WAITS });
+  async setModel(id: string, modelSelection: ModelSelection) {
+    await this.command({ type: 'thread.model-selection.set', commandId: randomUUID(), threadId: threadId.parse(id), modelSelection }, 'change');
+  }
+
+  /**
+   * What T3 has of a request just now: how it stands and, for a question, its words and what was answered once it was.
+   * `itemId` names the entry with the words. Without it only the request is read.
+   */
+  async question(id: string, itemId: string | null) {
+    const thread = threadId.parse(id);
+    const [live, entry] = await Promise.all([
+      this.call('orchestration.getThreadProjection', { threadId: thread, fields: ['runtimeRequests', 'runs'], omitCheckpointFiles: true }, { waits: SLOW_WAITS }),
+      itemId && this.call('orchestration.getTurnItem', { threadId: thread, itemId }, { waits: SLOW_WAITS }),
+    ]);
+    return { live: projection.parse(live), item: itemId ? questionItem.safeParse(z.object({ item: z.unknown() }).parse(entry).item).data ?? null : null };
+  }
+
+  /** Answers a question that T3 waits on, as T3's own page does. An error without an answer from T3 is an `UnknownOutcome`. */
+  async respond(id: string, requestId: string, commandId: string, answers: T3Answers) {
+    if (!this.canReply) throw new HostError('This session cannot answer that thread.', 403);
+    await this.command({ type: 'runtime-request.respond', commandId, threadId: threadId.parse(id), requestId, answers }, 'answer');
+  }
+
+  /**
+   * T3 takes a command ID once, also after a restart. A T3 that is only slow finishes the command, so it is not
+   * interrupted, and the next try finds what it did.
+   */
+  private async command(command: { commandId: string; type: string; [field: string]: unknown }, what: string): Promise<number> {
+    if (!this.ready) throw offline();
+    try {
+      const { sequence } = z.object({ sequence: z.number() })
+        .parse(await this.call('orchestration.dispatchCommand', command, { interrupt: false, waits: SLOW_WAITS }));
+      return sequence;
+    } catch (error) {
+      if (error instanceof HostError && error.status === 502) throw error;
+      throw new UnknownOutcome(`T3 did not answer, so it is not known whether your ${what} arrived.`, 503);
+    }
   }
 
   /** Writes a message. An error without an answer from T3 is an `UnknownOutcome`. */
@@ -738,19 +774,11 @@ export class RpcClient {
     if (data.environmentId !== this.options.environmentId || !this.canReply) {
       throw new HostError('This session cannot reply to that thread.', 403);
     }
-    if (!this.ready) throw offline();
-    try {
-      // T3 takes a command ID once, also after a restart. A T3 that is only slow finishes the command,
-      // so it is not interrupted, and the next try finds the message.
-      const result = z.object({ sequence: z.number() }).parse(await this.call('orchestration.dispatchCommand', {
-        type: 'message.dispatch', commandId: data.requestId, messageId, threadId: data.threadId,
-        text: data.text, attachments: [], createdBy: 'user', creationSource: 'web',
-        dispatchMode: { type: busy ? 'queue_after_active' : 'start_immediately' },
-      }, { interrupt: false, waits: SLOW_WAITS }));
-      return { messageId, sequence: result.sequence };
-    } catch (error) {
-      if (error instanceof HostError && error.status === 502) throw error;
-      throw new UnknownOutcome('T3 did not answer, so it is not known whether your message arrived.', 503);
-    }
+    const sequence = await this.command({
+      type: 'message.dispatch', commandId: data.requestId, messageId, threadId: data.threadId,
+      text: data.text, attachments: [], createdBy: 'user', creationSource: 'web',
+      dispatchMode: { type: busy ? 'queue_after_active' : 'start_immediately' },
+    }, 'message');
+    return { messageId, sequence };
   }
 }
