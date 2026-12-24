@@ -99,7 +99,7 @@ jobs:
       matrix:
         machine: ${{ fromJSON(needs.plan.outputs.machines) }}
     runs-on: ${{ matrix.machine.mac }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}
     permissions:
       contents: read

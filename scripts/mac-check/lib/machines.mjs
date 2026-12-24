@@ -6,13 +6,15 @@
  */
 const MAC = 'macos-26-intel';
 
-/** One machine per entry. Its parts run in this order, and a later one finds what an earlier one left. */
+/**
+ * One machine per entry. Its parts run in this order, and a later one finds what an earlier one left. An
+ * account gets five Macs at once and a run ends when one of its jobs waits too long, so one stays free for others.
+ */
 const MACHINES = [
   { name: 'readme', parts: ['readme', 'newcomer'] },
-  { name: 'service', parts: ['keep-running', 'commands'] },
+  { name: 'service', parts: ['keep-running', 'commands', 'whatsapp', 'tools'] },
   { name: 'suite', parts: ['tests', 'sign-ins', 'voice'] },
   { name: 't3', parts: ['t3', 'linked', 'old-copy', 'tidying'] },
-  { name: 'apps', parts: ['whatsapp', 'tools'] },
 ];
 
 export const PARTS = MACHINES.flatMap((machine) => machine.parts);
