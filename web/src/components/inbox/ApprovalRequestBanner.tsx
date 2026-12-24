@@ -1,6 +1,6 @@
 import { ExternalLink, ShieldAlert } from 'lucide-react';
 import { plainWords } from '@dusk/shared/markdown';
-import { InlineMarkdown, MarkdownText } from '@/components/MarkdownText';
+import { InlineMarkdown } from '@/components/MarkdownText';
 import { Button } from '@/components/ui/button';
 import { InTheBrowser } from '@/components/inbox/InTheBrowser';
 import { ToneBadge } from '@/components/ToneBadge';
@@ -103,9 +103,9 @@ export function ApprovalRequestBanner({
             </pre>
           )}
           {request.detail && (
-            <div className="mt-1.5 max-h-40 overflow-y-auto break-words text-[12px] leading-[17px] text-[var(--ink-tertiary)]">
-              <MarkdownText content={request.detail} />
-            </div>
+            <p data-as-written className="mt-1.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-[12px] leading-[17px] text-[var(--ink-tertiary)]">
+              {request.detail}
+            </p>
           )}
           <p className="mt-2 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
             Native T3 permission approvals cannot be submitted through pending-question tools or chat messages. Approve or deny this prompt directly in T3.

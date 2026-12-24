@@ -13,19 +13,27 @@ export function issuesOf(card: InboxCard, issues: ReadonlyMap<string, TrackerIte
 const cardOwnWords = new WeakMap<InboxCard, string>();
 const issueWords = new WeakMap<TrackerItem, string>();
 
+/** Plain words and raw text together, so search finds both words split by marks and link addresses. */
+function searchable(text: string | null | undefined): string {
+  if (!text) return '';
+  const plain = plainWords(text);
+  return plain === text ? text : `${plain} ${text}`;
+}
+
 function ownWordsOf(card: InboxCard): string {
   let words = cardOwnWords.get(card);
   if (words === undefined) {
     // A card of this computer has the name of the computer on itself.
     const { environmentName } = (card.metadata?.environment ?? card) as Partial<Source>;
+    const body = card.body ? card.body.replace(LIST_CUT, '').replace(TEXT_GAP, '\n') : '';
     words = [
-      card.title && plainWords(card.title),
-      card.summary && plainWords(card.summary),
-      card.body && plainWords(card.body.replace(LIST_CUT, '').replace(TEXT_GAP, '\n')),
-      card.sender && plainWords(card.sender),
-      card.threadTitle && plainWords(card.threadTitle),
+      searchable(card.title),
+      searchable(card.summary),
+      searchable(body),
+      searchable(card.sender),
+      searchable(card.threadTitle),
       environmentName,
-      ...card.items.map(({ ask }) => plainWords(ask)),
+      ...card.items.map(({ ask }) => searchable(ask)),
     ].filter(Boolean).join(' ').toLowerCase();
     cardOwnWords.set(card, words);
   }
@@ -35,7 +43,7 @@ function ownWordsOf(card: InboxCard): string {
 function issueWordsOf(issue: TrackerItem): string {
   let words = issueWords.get(issue);
   if (words === undefined) {
-    words = `${issue.issueKey} ${plainWords(issue.title)}`.toLowerCase();
+    words = `${issue.issueKey} ${searchable(issue.title)}`.toLowerCase();
     issueWords.set(issue, words);
   }
   return words;

@@ -87,6 +87,7 @@ describe('a search', () => {
     } : undefined);
     expect(list({ query: 'new price', inside: marked }).flatMap(({ rows: hits }) => hits.map((h) => [h.row.id, h.found?.ref]))).toEqual([['shop', 'NW-132']]);
     expect(list({ query: 'plan may', inside: marked }).flatMap(({ rows: hits }) => hits.map((h) => [h.row.id, h.found?.ref]))).toEqual([['shop', '#215']]);
+    expect(list({ query: 'plan.northwind.example', inside: marked }).flatMap(({ rows: hits }) => hits.map((h) => [h.row.id, h.found?.ref]))).toEqual([['shop', '#215']]);
   });
 
   it('finds somebody who has something to do there, and says what, whether the row names them or not', () => {

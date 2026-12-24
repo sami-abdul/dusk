@@ -357,15 +357,19 @@ export function CommandPalette({
 
     const cardsThatAre = (...states: CardStatus[]) => snapshot.cards.filter((c) =>
       states.includes(c.status) && (!q || cardText(c, trackerById, nameOf(c)).includes(q)));
-    const hasItInItsName = (c: InboxCard) => `${plainWords(cardHeadline(c))} ${plainWords(c.threadTitle ?? '')}`.toLowerCase().includes(q);
+    const hasItInItsName = (c: InboxCard) => {
+      const headline = cardHeadline(c);
+      return `${headline} ${plainWords(headline)} ${c.threadTitle ?? ''} ${c.threadTitle ? plainWords(c.threadTitle) : ''}`.toLowerCase().includes(q);
+    };
     const hitsOf = (cards: InboxCard[]): PaletteResult[] => {
       // First those of the group on the screen, and of these the ones that have the words in their name.
       const rank = (c: InboxCard) => (here(c) ? 0 : 2) + (hasItInItsName(c) ? 0 : 1);
       return cards
         .sort((a, b) => rank(a) - rank(b))
         .map((c) => {
-          const issue = q && !plainWords(cardHeadline(c)).toLowerCase().includes(q)
-            ? issuesOf(c, trackerById).find(({ issueKey, title }) => `${issueKey} ${plainWords(title)}`.toLowerCase().includes(q))
+          const headline = cardHeadline(c);
+          const issue = q && !`${headline} ${plainWords(headline)}`.toLowerCase().includes(q)
+            ? issuesOf(c, trackerById).find(({ issueKey, title }) => `${issueKey} ${title} ${plainWords(title)}`.toLowerCase().includes(q))
             : null;
           return {
             id: c.id,
@@ -401,7 +405,7 @@ export function CommandPalette({
     ];
     for (const w of orderedWorkstreams) {
       const { environmentName: machine, stale } = w as Partial<Source>;
-      if (!q || `${plainWords(w.title)} ${w.activeProvider} ${w.activeModel} ${machine ?? ''} ${nameOf(w) ?? ''}`.toLowerCase().includes(q)) {
+      if (!q || `${w.title} ${plainWords(w.title)} ${w.activeProvider} ${w.activeModel} ${machine ?? ''} ${nameOf(w) ?? ''}`.toLowerCase().includes(q)) {
         threads.push({
           id: w.id,
           group: 'Thread',
@@ -429,7 +433,7 @@ export function CommandPalette({
     for (const cm of orderedComms) {
       const preview = plainLine(plainWords(cm.preview));
       const subject = cm.subject ? plainWords(cm.subject) : '';
-      const hay = `${cm.contact} ${subject} ${preview} ${cm.channel} ${nameOf(cm) ?? ''}`.toLowerCase();
+      const hay = `${cm.contact} ${cm.subject ?? ''} ${subject} ${cm.preview} ${preview} ${cm.channel} ${nameOf(cm) ?? ''}`.toLowerCase();
       if (!q || hay.includes(q)) {
         messages.push({
           id: cm.id,
@@ -445,7 +449,7 @@ export function CommandPalette({
 
     // What Health lists at its top, in the same words, so Enter leads to it.
     const health = healthEntries(getActionableHealthSummary(snapshot))
-      .filter(({ title, line }) => !q || `${plainWords(title)} ${plainWords(line)}`.toLowerCase().includes(q))
+      .filter(({ title, line }) => !q || `${title} ${plainWords(title)} ${line} ${plainWords(line)}`.toLowerCase().includes(q))
       .map(({ id, title, line }): PaletteResult => ({
         id,
         group: 'Health',

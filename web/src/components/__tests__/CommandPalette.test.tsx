@@ -432,11 +432,12 @@ describe('what a card is found by', () => {
     expect(text).toContain('look at this. up or down?');
     expect(text).not.toContain('truncated');
     const marked = cardText(card('Approve **the** *new* `price` list', 'open', {
-      body: 'See [the **plan**](https://plan.northwind.example) for ~~April~~ **May**',
+      body: 'See [the **plan**](https://plan.northwind.example/pull/42) for ~~April~~ **May**',
       items: [{ ask: 'Confirm **the** *price*?', defaultAction: '', reversible: true, deadlinePkt: null }],
     }), new Map());
     expect(marked).toContain('approve the new price list');
     expect(marked).toContain('see the plan for april may');
+    expect(marked).toContain('plan.northwind.example/pull/42');
     expect(marked).toContain('confirm the price?');
   });
 });

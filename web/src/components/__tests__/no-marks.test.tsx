@@ -98,7 +98,7 @@ const PLACES: Record<string, () => string> = {
     nowMs={Date.parse(NOW)} keysEnabled={false} onSnapshot={none} />),
   'a question that T3 waits on': () => draw(<QuestionForm question={{ requestId: 'r', mark: questionsMark('r', questions), questions }} draftKey="draft" blocked={null} onSend={async () => null} />),
   'what was answered to it': () => draw(<ToldAnswers told={[{ question: MESSAGE, answer: [LINE, CUT] }]} />),
-  'an approval in T3': () => draw(<ApprovalRequestBanner request={{ kind: 'approval_request', title: LINE, reason: CUT, command: 'pnpm test', detail: MESSAGE, t3Url: null }} />),
+  'an approval in T3': () => draw(<ApprovalRequestBanner request={{ kind: 'approval_request', title: LINE, reason: CUT, command: 'pnpm test', detail: 'Run pnpm test in web/', t3Url: null }} />),
   'a notice of a new card': () => {
     const one = newCardWords([card()], () => 'Shop');
     const failed = newCardWords([card({ kind: 'failed_run', summary: 'Run failed', threadTitle: LINE })], () => 'Shop');
@@ -256,6 +256,15 @@ describe('no mark shows', () => {
     expect(ruleSentence({
       id: 'r1', ruleType: 'suppress', matchField: 'thread_id', matchValue: 'th-1', matchName: code, workspace: 'shop', groupId: null, priorityOverride: null, reason: '', active: true, createdAt: NOW,
     } as PreferenceRule, { workspaces: [{ id: 'shop', label: 'Shop' }], cards: [] })).toBe('Cards from the thread “Use **bold**” are hidden.');
+  });
+
+  it('keeps approval details verbatim with line breaks and indentation', () => {
+    const diff = '- old line\n+ new line\n# comment\n  indented';
+    const html = draw(<ApprovalRequestBanner request={{ kind: 'approval_request', title: LINE, reason: CUT, command: null, detail: diff, t3Url: null }} />);
+    expect(html).toContain('whitespace-pre-wrap');
+    expect(html).toContain(diff);
+    expect(html).not.toContain('<h1');
+    expect(html).not.toContain('<ul');
   });
 
   it('and the test finds every kind of them', () => {

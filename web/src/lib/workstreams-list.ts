@@ -90,8 +90,8 @@ export function partWith(words: readonly string[], text: string): string {
   return `${from > 0 ? '… ' : ''}${parts.slice(from).join(' ')}`;
 }
 
-const taskTexts = (task: FoundTask) => [task.issueKey, plainWords(task.title), task.assigneeName, ...task.labels];
-const pullTexts = ({ title, repository, number, reviewers }: TrackerPullRequest) => [plainWords(title), repository, `#${number}`, ...reviewers];
+const taskTexts = (task: FoundTask) => [task.issueKey, task.title, plainWords(task.title), task.assigneeName, ...task.labels];
+const pullTexts = ({ title, repository, number, reviewers }: TrackerPullRequest) => [title, plainWords(title), repository, `#${number}`, ...reviewers];
 const taskFound = ({ issueKey, title }: FoundTask): WorkFound => ({ kind: 'task', ref: issueKey, text: title });
 const pullFound = ({ number, title }: TrackerPullRequest): WorkFound => ({ kind: 'pull_request', ref: `#${number}`, text: title });
 const waitFound = ({ on, kind, ref, text }: WorkstreamWait): WorkFound => ({ kind: kind === 'review' ? 'pull_request' : 'task', ref, text: `${on}: ${text}` });
@@ -114,7 +114,7 @@ function hitFor(row: FoundWorkstream, groupName: string, words: readonly string[
   if (holds(words, [row.name, groupName])) return { row, found: null };
   // Somebody's name finds what they have to do there: a thing with all the other words, or else one where the names on the row have those
   const theirs = (inside?.waits ?? []).filter(({ on }) => on !== 'you' && words.some((word) => begins(on, word)));
-  const doing = (...more: string[]) => theirs.find(({ on, text, ref }) => holds(words.filter((word) => !begins(on, word)), [plainWords(text), ref, ...more]));
+  const doing = (...more: string[]) => theirs.find(({ on, text, ref }) => holds(words.filter((word) => !begins(on, word)), [text, plainWords(text), ref, ...more]));
   const wait = doing() ?? doing(row.name, groupName, ...row.waitsOn);
   if (wait) return { row, found: waitFound(wait) };
   const seen = [row.name, groupName, row.status, row.next?.text, ...row.waitsOn];
@@ -123,7 +123,7 @@ function hitFor(row: FoundWorkstream, groupName: string, words: readonly string[
   const tasks = inside?.tasks ?? [];
   const pulls = inside?.pullRequests ?? [];
   const waits = inside?.waits ?? [];
-  if (!holds(words, [...seen, ...behind, ...theirs.map(({ on }) => on), ...waits.flatMap(({ text, ref }) => [plainWords(text), ref]), ...tasks.flatMap(taskTexts), ...pulls.flatMap(pullTexts)])) return null;
+  if (!holds(words, [...seen, ...behind, ...theirs.map(({ on }) => on), ...waits.flatMap(({ text, ref }) => [text, plainWords(text), ref]), ...tasks.flatMap(taskTexts), ...pulls.flatMap(pullTexts)])) return null;
   // The thing that explains it best: one that holds every word the row does not show
   const missing = words.filter((word) => !holds([word], seen));
   if (row.context && holds(missing, [row.context])) return { row, found: { kind: 'context', ref: null, text: partWith(missing, row.context) } };
@@ -134,7 +134,7 @@ function hitFor(row: FoundWorkstream, groupName: string, words: readonly string[
   const place = row.places.find(({ name }) => holds(missing, [name]));
   if (place) return { row, found: { kind: 'place', ref: null, text: place.name } };
   if (theirs[0]) return { row, found: waitFound(theirs[0]) };
-  const matchedWait = waits.find(({ text, ref }) => holds(missing, [plainWords(text), ref]));
+  const matchedWait = waits.find(({ text, ref }) => holds(missing, [text, plainWords(text), ref]));
   return { row, found: matchedWait ? (matchedWait.on === 'you' ? { kind: matchedWait.kind === 'review' ? 'pull_request' : 'task', ref: matchedWait.ref, text: matchedWait.text } : waitFound(matchedWait)) : null };
 }
 
