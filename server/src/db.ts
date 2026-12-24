@@ -1335,6 +1335,14 @@ export class Store {
     return rows.map((r) => this.rowToCard(r));
   }
 
+  /** The cards of due tasks that wait, and those closed or hidden on that day, wherever on earth the day began. */
+  listTriageCards(today: string): InboxCard[] {
+    const since = new Date(Date.parse(today) - 86_400_000).toISOString();
+    return this.keptCards.list(idsOf(this.db.prepare(
+      `SELECT id FROM cards WHERE kind = 'tracker_triage' AND (status IN ('open', 'snoozed') OR resolved_at >= ?)`
+    ).all(since)));
+  }
+
   /** Cards the limit of open cards per thread set aside. They open again once there is room. */
   listParkedCards(): InboxCard[] {
     return this.keptCards.list(idsOf(this.db.prepare(
@@ -3045,7 +3053,7 @@ export class Store {
       if (activeFingerprints.has(row.fingerprint)) continue;
       const later = putOff.get(row.id);
       if (later?.length) {
-        if (later.length < (this.trackerItemsOfCard(row.metadata_json)?.length ?? 0)) this.keepTrackerItems(row.id, later);
+        this.keepTrackerItems(row.id, later);
         continue;
       }
       const failed = failedSources.get(row.workspace);
@@ -3122,12 +3130,14 @@ export class Store {
     return items;
   }
 
-  /** Writes a triage card again with only the items `keep` names, from what the store holds of them. */
+  /** Writes a triage card again with only the items `keep` names, from what the store holds of them, unless it says so already. */
   keepTrackerItems(id: string, keep: readonly string[]): void {
     const card = this.getCardById(id);
     if (!card) return;
     const rows = keep.map((itemId) => this.getTrackerItemById(itemId)).filter((t): t is TrackerItem => Boolean(t));
     const kept = withDueItems(card, keep, rows, this.listRules());
+    const says = ({ title, body, basePriority, metadata }: InboxCard) => [title, body, basePriority, metadata.trackerItemIds];
+    if (isDeepStrictEqual(says(kept), says(card))) return;
     this.updateCardColumns(id, {
       title: kept.title,
       summary: kept.summary,

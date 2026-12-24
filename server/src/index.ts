@@ -526,6 +526,8 @@ function cardDraft({ metadata }: InboxCard) {
 }
 
 const isClosed = (status: InboxCard['status']) => status === 'done' || status === 'hidden';
+/** Whether the person puts away what they see on a card, for good or until later. */
+const putsAway = (status: InboxCard['status']) => status === 'done' || status === 'snoozed';
 /** The tab that lists a card, as the page names it. */
 const CARD_TAB: Record<InboxCard['status'], string> = { open: 'Open', snoozed: 'Later', done: 'Closed', hidden: 'Closed' };
 
@@ -3521,7 +3523,7 @@ export async function createApp(opts?: {
     }
     if (isClosed(body.status) && onlyClosesByItself(card)) return reply.code(409).send(staysOpen);
 
-    const { title } = body.status === 'done' ? contexts.dropHiddenTasks(card) : card;
+    const { title } = putsAway(body.status) ? contexts.dropHiddenTasks(card) : card;
     store.updateCardStatus(card.id, body.status, {
       snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
       resolutionNote: body.note ?? null,
@@ -3598,7 +3600,7 @@ export async function createApp(opts?: {
               expectedAskMessageId: state?.askMessageId,
             })) return null;
       }
-      if (body.status === 'done') {
+      if (putsAway(body.status)) {
         for (const card of ids.flatMap((id) => store.getCardById(id) ?? [])) contexts.dropHiddenTasks(card);
       }
       const updated = store.batchUpdateCardStatus(ids, body.status, {

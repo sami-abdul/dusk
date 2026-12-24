@@ -17,6 +17,7 @@ import { isHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
 import { alertCard, immediateHealthCards, resolveRecoveredHealth } from '../services/alert-cards.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
+import { personToday } from '../person-time.js';
 import type { InboxCard, RuntimeConfig, TrackerItem } from '../types.js';
 import { connectorName, linkedCheckId, linkedHealthCheck, unreadHealthCheck, type NewCard } from './cards.js';
 import { refusedSummary, type LinkedFeedResult, type ReadOutcome } from './feed.js';
@@ -25,6 +26,8 @@ import { timedRead } from './timed-read.js';
 
 type Tracker = 'linear' | 'plane';
 const TRACKERS = ['linear', 'plane'] as const satisfies readonly Tracker[];
+/** The card that takes what is due in a workspace today, and the fingerprint it has or will get. */
+type Taker = { card: InboxCard | null; fingerprint: string };
 const isTracker = (id: string): id is Tracker => id === 'linear' || id === 'plane';
 
 const TRACKER_TEXT = {
@@ -253,38 +256,45 @@ export class AccountReads {
    * Until a tracker has answered or failed today, its items join no card of today, as what it stored may
    * be a night old. `changed` is an item the person just changed, so nothing waits to hear about it.
    * An item of a hidden group joins no card that the person closed, or that would come back for something
-   * nobody sees. It joins once its group is shown. What the person put off until a time that is still to
-   * come waits on its own card over the days until then, and joins the card of that day.
+   * nobody sees. It joins once its group is shown. What the person put off waits on its own card until its
+   * time comes, over days too, and joins the card of that day. What they closed today on a card besides
+   * the one of today stays away until tomorrow.
    */
   alignTriageCards(nowIso: string, today: string, changed?: string): void {
     const { store, config } = this.deps;
     store.redateTrackerItems(today);
-    const fingerprint = (workspace: string) => fingerprintAsk(`tracker:${workspace}`, 'tracker_triage', today);
     const heard = (source: Tracker) => this.heardOn.get(source) === today;
     const hidden = this.deps.hiddenGroups();
-    const todaysCard = ({ workspace }: TrackerItem) => store.getCardByFingerprint(fingerprint(workspace));
+    const isPutOff = ({ status, snoozedUntil }: InboxCard) => status === 'snoozed' && Date.parse(snoozedUntil ?? '') > Date.parse(nowIso);
+    const isClosed = (card: InboxCard | null) =>
+      card?.status === 'done' && !['all_due_items_cleared', 'superseded_duplicate'].includes(card.resolutionNote ?? '');
+    const takers = new Map<string, Taker>();
+    const taker = (workspace: string): Taker => {
+      const found = takers.get(workspace) ?? this.takerOf(workspace, today, isPutOff);
+      takers.set(workspace, found);
+      return found;
+    };
     const isOn = (card: InboxCard | null, { id, workspace }: TrackerItem) =>
       card?.workspace === workspace && Array.isArray(card.metadata.trackerItemIds) && card.metadata.trackerItemIds.includes(id);
-    const onTodaysCard = (item: TrackerItem) => isOn(todaysCard(item), item);
-    const isClosed = (card: InboxCard | null) => card?.status === 'done' && card.resolutionNote !== 'all_due_items_cleared';
+    const onTodaysCard = (item: TrackerItem) => isOn(taker(item.workspace).card, item);
     const waits = (item: TrackerItem) =>
-      (!heard(item.source) && item.id !== changed) || (isHidden(item, hidden) && isClosed(todaysCard(item)));
+      (!heard(item.source) && item.id !== changed) || (isHidden(item, hidden) && isClosed(taker(item.workspace).card));
     const due = store.listTrackerItems().filter((item) => item.ownerBucket === 'me' && (item.isOverdue || item.isDueToday));
-    const isStillPutOff = (card: InboxCard) => card.kind === 'tracker_triage' && card.fingerprint !== fingerprint(card.workspace) &&
-      Date.parse(card.snoozedUntil ?? '') > Date.parse(nowIso);
-    const putOff = new Map(store.listCards('snoozed').filter(isStillPutOff)
-      .map((card) => [card.id, due.filter((item) => isOn(card, item) && !onTodaysCard(item) && item.id !== changed).map(({ id }) => id)]));
-    const later = new Set([...putOff.values()].flat());
+    const others = store.listTriageCards(today).filter((card) => card.id !== taker(card.workspace).card?.id);
+    const stillOn = (card: InboxCard) => due.filter((item) => isOn(card, item) && !onTodaysCard(item) && item.id !== changed).map(({ id }) => id);
+    const putOff = new Map(others.filter(isPutOff).map((card) => [card.id, stillOn(card)]));
+    const closedToday = others.filter((card) => (isClosed(card) || card.status === 'hidden') && personToday(new Date(card.resolvedAt ?? 0)) === today);
+    const away = new Set([...putOff.values(), ...closedToday.map(stillOn)].flat());
     const byWorkspace = new Map<string, TrackerItem[]>();
     for (const item of due) {
-      if (later.has(item.id) || (waits(item) && !onTodaysCard(item))) continue;
+      if (away.has(item.id) || (waits(item) && !onTodaysCard(item))) continue;
       byWorkspace.set(item.workspace, [...(byWorkspace.get(item.workspace) ?? []), item]);
     }
     const cards = [...byWorkspace].map(([workspace, list]) => {
       const { trackerItemIds, ...content } = trackerTriageContent(list);
       return {
         ...content,
-        fingerprint: fingerprint(workspace),
+        fingerprint: taker(workspace).fingerprint,
         kind: 'tracker_triage' as const,
         workspace,
         basePriority: content.priority,
@@ -326,6 +336,22 @@ export class AccountReads {
     );
     // Today's cards keep the state the operator gave them and take their content from the store.
     this.fileCards(cards);
+  }
+
+  /** Finds the card of today that takes what is due in a workspace. One that is put off gets nothing more, so the next one does. */
+  private takerOf(workspace: string, today: string, isPutOff: (card: InboxCard) => boolean): Taker {
+    const cards: InboxCard[] = [];
+    for (;;) {
+      const name = cards.length === 0 ? today : `${today}/${cards.length + 1}`;
+      const fingerprint = fingerprintAsk(`tracker:${workspace}`, 'tracker_triage', name);
+      const next = this.deps.store.getCardByFingerprint(fingerprint);
+      if (next) {
+        cards.push(next);
+        continue;
+      }
+      const card = cards.find(({ status }) => status === 'open') ?? cards.findLast((one) => !isPutOff(one)) ?? null;
+      return { card, fingerprint: card?.fingerprint ?? fingerprint };
+    }
   }
 
   private ids(): string[] {

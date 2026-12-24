@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runGhApi } from '../adapters/gh-api.js';
 import { ConnectorHealthMonitor, ConnectorStore, EncryptedTokenStore } from '../connectors/index.js';
 import { linkedHealthCheck, linkedItemCard, type GhApi } from '../linked-accounts/index.js';
@@ -531,6 +531,75 @@ describe('what else a round of reads keeps right', () => {
     await bench.tick();
     expect(await bench.until(() => bench.store.getCardById(id)?.status === 'done')).toBe(true);
     expect(triage()).toEqual([]);
+  });
+
+  describe('a card of due tasks that the person put off', () => {
+    const HOUR = 3_600_000;
+    /** The cards of due tasks by the numbers on them: those on the page, and those put off. */
+    const cards = () => (['open', 'snoozed'] as const).map((status) => bench.store.listCards(status).filter(({ kind }) => kind === 'tracker_triage')
+      .map(({ metadata }) => (metadata.trackerItemIds as string[]).map((id) => id.slice(-1)).sort().join(' ')));
+    const press = async (id: string, payload: object) =>
+      expect((await bench.app.inject({ method: 'POST', url: `/api/cards/${id}/status`, payload })).statusCode).toBe(200);
+    /** Puts the one card on the page off, and says which it was. */
+    const putOff = async (hours: number) => {
+      const [{ id }] = bench.store.listCards('open').filter(({ kind }) => kind === 'tracker_triage');
+      await press(id, { status: 'snoozed', snoozedUntil: new Date(Date.now() + hours * HOUR).toISOString() });
+      return id;
+    };
+    const after = async (hours: number) => {
+      vi.setSystemTime(Date.now() + hours * HOUR);
+      await bench.tick();
+    };
+    /** Makes these tasks the ones that are due. */
+    const due = async (...numbers: number[]) => {
+      const { mine } = bench.services.linear;
+      mine.splice(0, mine.length, ...numbers.map((n) => make.linearIssue(n)));
+      await bench.restart();
+      await bench.tick();
+      const read = () => cards().flat().join(' ').split(' ').sort().join() === numbers.join();
+      expect(await bench.until(read)).toBe(true);
+    };
+
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-03-02T08:00:00Z') });
+      bench = await accountsBench();
+      bench.services.linear.mine.push(make.linearIssue(1));
+      await bench.connect('linear');
+      expect(await bench.until(() => cards()[0]!.length === 1)).toBe(true);
+    });
+
+    it('gets nothing new, and what was put off is on the page when its time comes, whatever else is put off that day', async () => {
+      await putOff(26);
+      await due(1, 2);
+      expect(cards()).toEqual([['2'], ['1']]);
+      await after(24);
+      expect(cards()).toEqual([['2'], ['1']]);
+      await putOff(72);
+      await after(1);
+      expect(cards()).toEqual([[], ['1', '2']]);
+      await after(2);
+      expect(cards()).toEqual([['1'], ['2']]);
+    }, 20_000);
+
+    it('takes back what it had when the person undoes that', async () => {
+      const id = await putOff(72);
+      await due(1, 2);
+      await press(id, { status: 'open' });
+      await bench.tick();
+      expect(cards()).toEqual([['1 2'], []]);
+      expect(bench.store.getCardById(id)?.status).toBe('open');
+    }, 20_000);
+
+    it.each([['on that day', 0], ['days later', 48]])('stays closed for the day when the person closes it %s', async (_when, hours) => {
+      const id = await putOff(96);
+      await due(1, 2);
+      await after(hours);
+      await press(id, { status: 'done' });
+      await after(1);
+      expect(cards()).toEqual([['2'], []]);
+      await after(24);
+      expect(cards()).toEqual([['1 2'], []]);
+    }, 20_000);
   });
 
   it('says once that saved sign-ins cannot be opened, and leaves every card as it is until they can', async () => {
