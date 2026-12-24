@@ -95,8 +95,8 @@ const say = () => {
 say();
 `, { mode: 0o700 });
   };
-  const handsOver = (id: string, input: unknown) => ({ type: 'assistant', message: { content: [
-    { type: 'text', text: 'Here it is.' }, { type: 'tool_use', id, name: 'StructuredOutput', input },
+  const handsOver = (id: string, input: unknown, name = 'StructuredOutput') => ({ type: 'assistant', message: { content: [
+    { type: 'text', text: 'Here it is.' }, { type: 'tool_use', id, name, input },
   ] } });
   /** What the program says to it. */
   const takes = (tool_use_id: string) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id, content: 'Structured output provided successfully' }] } });
@@ -119,6 +119,7 @@ say();
     ['the program refuses it', [handsOver('one', { ids: ['wrong form'] }), refuses('one')]],
     ['it breaks the rules of the caller', [handsOver('one', { ids: 'none' }), takes('one')]],
     ['no call of the model belongs to it', [takes('none')]],
+    ['it went to another tool', [handsOver('one', { ids: ['elsewhere'] }, 'Notes'), takes('one')]],
   ])('is waited for when %s', async (_, first) => {
     speaks([...first, handsOver('two', { ids: ['right'] }), takes('two'), 'pause']);
     expect(await run()).toEqual({ ok: true, data: { ids: ['right'] } });
@@ -131,6 +132,9 @@ say();
     expect(await run()).toEqual({ ok: true, data: { ids: ['last'] } });
     speaks([{ type: 'system', subtype: 'init' }, { type: 'result', is_error: true, result: 'You have hit your limit.' }, after]);
     expect(await run()).toEqual({ ok: false, error: 'The plan gave no answer in time, or its program stopped with an error.', sent: true });
+    // Without a word on what came of it, the same question may well get an answer the next time.
+    speaks([{ type: 'system', subtype: 'init' }, handsOver('one', { ids: 'none' })]);
+    expect(await run()).toEqual({ ok: false, error: 'The answer of the plan could not be read.', sent: true });
   });
 
   it('does not leave a program behind that will not end', async () => {

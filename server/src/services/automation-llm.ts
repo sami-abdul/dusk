@@ -450,16 +450,17 @@ function claudeSteps(): (line: string) => unknown[] {
     const said = readJson(line);
     const parts = said?.message?.content;
     return !Array.isArray(parts) ? [] : parts.flatMap((part) => {
-      if (said.type === 'assistant' && part?.type === 'tool_use') calls.set(part.id, part.input);
+      if (said.type === 'assistant' && part?.type === 'tool_use' && part.name === 'StructuredOutput') calls.set(part.id, part.input);
       return said.type === 'user' && part?.type === 'tool_result' && !part.is_error && calls.has(part.tool_use_id) ? [calls.get(part.tool_use_id)] : [];
     });
   };
 }
 
-/** What the program says at its end, in the last line that tells what came of it. */
+/** What the program says at its end, in the last line that tells what came of it. Null when it only went through some steps. */
 function claudeEnd(output: string) {
   const steps = output.trimEnd().split('\n').map(readJson);
-  return steps.findLast((step) => step?.type === 'result') ?? steps.at(-1);
+  const last = steps.at(-1);
+  return steps.findLast((step) => step?.type === 'result') ?? (last?.type ? null : last);
 }
 
 // The caller supplies both the CLI's JSON schema and a validator bound to this batch of IDs.

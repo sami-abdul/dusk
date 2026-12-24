@@ -65,7 +65,7 @@ The last message of a run that ends in a thread of the person's own SHALL be rea
 - **THEN** the buttons of the rules show, and nothing changes under the person's finger
 
 #### Scenario: The answer is there, and the program goes on
-- **WHEN** the program of the plan took an answer that keeps the rules, and does something else before it ends
+- **WHEN** Claude Code took an answer that keeps the rules, and does something else before it ends
 - **THEN** the answer counts at once, and the program is asked to end
 
 #### Scenario: No plan
