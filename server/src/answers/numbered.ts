@@ -107,20 +107,28 @@ function exactDay(words: string, writtenAt: string): { day: string; time: string
 }
 
 /**
- * Buttons that go out together with a text in which the person answered items by their numbers. Such a line is an answer like
- * one that they typed on the item itself, and it counts more than a button for the same item, also when it asks something or
- * puts the item off. The text goes out as it is.
+ * Buttons that go out together with a text. A line in it with the number of an item is an answer like one that the person typed on
+ * the item itself, and it counts more than a button for the same item, also when it asks something or puts the item off. Any other
+ * words are read for the items that the buttons leave open. What the person typed on an item to move it to another day is no
+ * answer to it. The text goes out as it is.
  */
-export function withTypedAnswers<Payload extends DecisionRequestPayload>(card: InboxCard, payload: Payload): Payload & Pick<DecisionRequestPayload, 'typed' | 'toRead'> {
-  const said = payload.note && card.items.length ? numberedAnswers(card, payload.note) : null;
-  if (!said) return payload;
+export function withTypedAnswers<Payload extends DecisionRequestPayload>(card: InboxCard, payload: Payload): Payload & Pick<DecisionRequestPayload, 'typed' | 'moved' | 'toRead'> {
+  const note = (payload.note ?? '').trim();
+  const said = note && card.items.length ? numberedAnswers(card, note) : null;
   const changed = new Set(Array.isArray(card.metadata.changedItemIndices) ? card.metadata.changedItemIndices as unknown[] : []);
-  const typed = [...said.settled].filter(([index]) => !changed.has(index));
-  const { revisions } = extractDecisionProgress(card);
+  const typed = [...said?.settled ?? []].filter(([index]) => !changed.has(index));
+  const { items: answered, revisions } = extractDecisionProgress(card);
   const indices = typed.map(([index]) => index);
+  const pressed = payload.decisions.filter(({ index }) => !indices.includes(index) && !said?.leftOpen.includes(index));
+  const moved = pressed.filter(({ choice, overrideText }) => choice === 'override' && movesAway(overrideText ?? '')).map(({ index }) => index);
+  // One that the person puts on Hold, or wants to do first, can get its day from words that move something.
+  const waits = movesAway(note) ? pressed.filter(({ choice, awaitOperator }) => choice === 'hold' || awaitOperator).map(({ index }) => index) : [];
+  const isOver = new Set([...indices, ...pressed.map(({ index }) => index).filter((index) => !moved.includes(index) && !waits.includes(index))]);
+  const open = card.items.map((_, index) => index).filter((index) => !isOver.has(index));
+  const isRead = moved.length > 0 || (said ? !said.isWhole : note !== '' && open.some((index) => !answered[index]));
   return {
-    ...payload, typed: indices, toRead: !said.isWhole,
-    decisions: [...payload.decisions.filter(({ index }) => !indices.includes(index) && !said.leftOpen.includes(index)), ...typed.map(([index, overrideText]) => ({
+    ...payload, typed: indices, moved, toRead: isRead ? open : [],
+    decisions: [...pressed, ...typed.map(([index, overrideText]) => ({
       index, choice: 'override' as const, overrideText, expectedItemHash: hashDecisionItem(card.items[index]), expectedPriorAnsweredAt: revisions[index] ?? null,
     }))],
   };

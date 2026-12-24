@@ -847,8 +847,8 @@ export class AnswerReader {
 
   /**
    * What the plan is asked about a message: the items of the ask it was written to, as they stood then. What earlier words of the
-   * person had settled goes along, since later ones can open it again. A press is changed by a press alone. `nothing`: the
-   * person has gone on from all of it since. Null when it cannot be put to a plan.
+   * person had settled goes along, since later ones can open it again. A press is changed by a press alone, or by a line that
+   * moves its item. `nothing`: the person has gone on from all of it since. Null when it cannot be put to a plan.
    */
   private questionOf(one: Going): { question: AnswerQuestion; items: AskedItem[]; card: InboxCard } | 'nothing' | null {
     const { threadId, messageId, text, writtenAt, ask, after, isForIt, byRule } = one;
@@ -862,7 +862,7 @@ export class AnswerReader {
     const items = itemsOf(ask).filter(({ mark }) => !one.pressed.has(mark)).flatMap((item): AskedItem[] => {
       const by = settled.get(item.mark);
       if (!by || !isBefore(by.answeredAt)) return [{ ...item, settledBy: closedWith }];
-      return by.by === 'words' ? [{ ...item, settledBy: by.text }] : [];
+      return by.by === 'words' || one.numbered?.items[item.mark]?.settled === 'moved' ? [{ ...item, settledBy: by.text }] : [];
     });
     const isOver = this.overruled(card, writtenAt, messageId);
     if (items.every(({ mark }) => isOver(mark))) return 'nothing';
