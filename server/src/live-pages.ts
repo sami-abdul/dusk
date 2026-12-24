@@ -100,10 +100,10 @@ class Page {
     else if (performance.now() - this.movedAt > STUCK_MS) this.raw.destroy();
   }
 
-  /** Ends the stream. A connection that still holds something back is cut, so nobody waits for it. */
-  end(): void {
+  /** Ends the stream with a last word. A connection that still holds something back is cut, so nobody waits for it. */
+  end(last?: Buffer): void {
     if (this.busy) this.raw.destroy();
-    else if (!this.raw.writableEnded && !this.raw.destroyed) this.raw.end();
+    else if (!this.raw.writableEnded && !this.raw.destroyed) this.raw.end(last);
   }
 
   /** Hands over a message part by part, each once the connection took the one before. */
@@ -215,14 +215,14 @@ export class LivePages {
     for (const page of this.pages) if (!page.mayStay()) page.end();
   }
 
-  /** Ends every stream, as the server closes. */
-  close(): void {
+  /** Ends every stream, as the server closes. `updating` says that another version starts in its place. */
+  close({ updating = false } = {}): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     this.onCount = undefined;
     const open = [...this.pages];
     this.pages.clear();
-    for (const page of open) page.end();
+    for (const page of open) page.end(updating ? asMessage('updating', {}) : undefined);
   }
 
   /** Nothing when it cannot be built: the pages stay, and get it with the next change or heartbeat. */
