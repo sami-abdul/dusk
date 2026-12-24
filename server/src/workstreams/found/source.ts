@@ -32,8 +32,8 @@ export interface WorkSource {
   isThere: () => boolean;
   /** The asks that the Inbox shows, the most urgent first. */
   asks: () => readonly OpenAsk[];
-  /** The repository or project that a thread is in now, for one that came after the last look. */
-  placeOf: (environmentId: string, threadId: string) => string | null;
+  /** What a thread is called now and the repository or project that it is in, for one that came after the last look. */
+  threadNow: (environmentId: string, threadId: string) => { title: string; place: string | null } | null;
 }
 
 interface Dependencies {
@@ -41,7 +41,7 @@ interface Dependencies {
   store: Pick<Store, 'listTrackerItems'>;
   contexts: Pick<ContextService, 'placeWorkstreams'>;
   tools: { held: () => SourceSnapshot; asked: () => AskedSources; logins: () => readonly string[] };
-  machines: Pick<EnvironmentAggregator, 'threadLists' | 'workLists' | 'workStamp' | 'projectOf' | 'openAsks'>;
+  machines: Pick<EnvironmentAggregator, 'threadLists' | 'workLists' | 'workStamp' | 'threadNow' | 'openAsks'>;
 }
 
 /** Whether the person wrote the workspaces. Those of a fresh copy say nothing of their work. */
@@ -102,9 +102,9 @@ export function workSource({ config, store, contexts, tools, machines }: Depende
     },
     isThere: () => machines.threadLists().some(({ state }) => state !== 'off') || tools.held().configured.length > 0,
     asks: () => machines.openAsks().map(({ environmentId, threadId, card }) => ({ card: card.id, ref: `${environmentId}:${threadId}`, text: card.summary || card.title })),
-    placeOf(environmentId, threadId) {
-      const project = machines.projectOf(environmentId, threadId);
-      return project && projectPlace(environmentId, project);
+    threadNow(environmentId, threadId) {
+      const now = machines.threadNow(environmentId, threadId);
+      return now && { title: now.title, place: now.project && projectPlace(environmentId, now.project) };
     },
   };
 }

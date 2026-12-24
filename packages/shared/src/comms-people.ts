@@ -9,6 +9,7 @@
 import type {
   CommsChannelGroup, CommsLastLine, CommsNextMove, CommsPerson, CommsPersonConversation, CommsSendWay,
 } from './contracts/comms.js';
+import { inGroup } from './groups.js';
 import { isPendingDraft, isWaitingOnOperator } from './sorting.js';
 import type { CommsItem, CommsMessage } from './types.js';
 import { isWhatsAppMacConversation, WHATSAPP_MAC_KEY_PREFIX, whatsappPhoneFromChatId } from './whatsapp.js';
@@ -361,6 +362,7 @@ export function readCommsRow(
       lastActivityAt: at,
       next,
       canSend: commsSendWay(item),
+      ...(item.groupId === undefined ? {} : { groupId: item.groupId }),
       ...(putAway ? { archived: true as const } : {}),
     },
     lastLine: lastLineOf(item, name, group !== null, channelGroup, isSomeoneElse),
@@ -561,9 +563,13 @@ export function findCommsPerson(
   return null;
 }
 
-/** How many people wait on the operator, and how many have a draft to check. One person can be both. */
-export function countCommsPeople(people: readonly CommsPerson[]): { waiting: number; drafts: number; all: number } {
-  const having = (next: CommsNextMove) =>
-    people.filter((person) => person.conversations.some((conversation) => conversation.next === next)).length;
-  return { waiting: having('you'), drafts: having('draft'), all: people.length };
+/** The conversations of a person that stand in this group, or with `all` every one. */
+export const conversationsIn = ({ workspace, conversations }: CommsPerson, filter: string): readonly CommsPersonConversation[] =>
+  conversations.filter(({ groupId }) => inGroup({ workspace, groupId }, filter));
+
+/** How many people wait on the operator in this group, and how many have a draft to check. One person can be both. */
+export function countCommsPeople(people: readonly CommsPerson[], filter = 'all'): { waiting: number; drafts: number; all: number } {
+  const here = people.map((person) => conversationsIn(person, filter)).filter((conversations) => conversations.length > 0);
+  const having = (next: CommsNextMove) => here.filter((conversations) => conversations.some((one) => one.next === next)).length;
+  return { waiting: having('you'), drafts: having('draft'), all: here.length };
 }
