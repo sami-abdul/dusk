@@ -24,7 +24,7 @@ Setup SHALL ask for the plan that runs tidying on its own step, right after the 
 - **THEN** that plan is picked, and picking another one needs the button again before any later step opens
 
 ### Requirement: Plans That Cannot Run Are Not Picked By Accident
-A plan that is out of room, signed out or failing SHALL be listed with that reason. A plan that is turned off in T3 SHALL be left out, as T3's own lists do, unless tidying runs on it: then it SHALL be listed with that reason. A click on the card of a plan that cannot run, the arrow keys and Enter SHALL NOT pick it. The card's own "Pick it anyway" button SHALL, and the card SHALL then say what happens until the plan can run: tidying uses another of the person's plans, or waits when none of them can run.
+A plan that is out of room, signed out or failing SHALL be listed with that reason. A plan that is turned off in T3 SHALL have no card, as in T3's own lists, unless tidying runs on it: then it SHALL have one with that reason. A click on the card of a plan that cannot run, the arrow keys and Enter SHALL NOT pick it. The card's own "Pick it anyway" button SHALL, and the card SHALL then say what happens until the plan can run: tidying uses another of the person's plans, or waits when none of them can run.
 
 #### Scenario: Out of room
 - **WHEN** a plan is out of room and the person clicks its card
@@ -36,7 +36,7 @@ A plan that is out of room, signed out or failing SHALL be listed with that reas
 
 #### Scenario: Turned off in T3
 - **WHEN** the person's only Claude plan is turned off in T3 and tidying does not run on it
-- **THEN** no card is shown for it, and the step says there is no plan to pick yet and that one can be turned on in T3
+- **THEN** no card is shown for it, and the step says that none of the plans can tidy yet, and in a row that this one is turned off in T3 and can be turned on there
 
 #### Scenario: Another plan can run
 - **WHEN** the person picks a signed-out plan with "Pick it anyway" while another plan can run

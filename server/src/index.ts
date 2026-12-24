@@ -93,9 +93,12 @@ import { applyStartingWorkspaces, fallbackWorkspaceId, STARTING_WORKSPACES_KEY, 
 import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
 import { registerFoundWorkstreamsRoutes } from './workstreams/found/routes.js';
 import { FoundWorkstreams } from './workstreams/found/service.js';
+import { workSource } from './workstreams/found/source.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from './db.js';
+import { readableText } from './long-texts.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
+import { tidyingProblem } from './services/automation-llm.js';
 import { listTidyingPlans, MaintenancePlanner } from './services/maintenance-plans.js';
 import {
   extractDecisionProgress,
@@ -120,12 +123,12 @@ import { registerAccessRoutes } from './access/routes.js';
 import { SignIns } from './access/sign-ins.js';
 import { isHere } from './access/where-from.js';
 import { WrongTries } from './access/wrong-tries.js';
+import { cardCount, dayWords, planWords, pressed, sentFrom } from './activity.js';
 import { OwnDevices, type LetInAs } from './own-devices.js';
 import { draftNote, namesItsAsk, needsReplyContext, withReplyContext } from './services/reply-context.js';
 import { ruleMatchesCard, ruleTargets } from './services/preferences.js';
 import {
   ProviderCatalogService,
-  resolveProviderHomePath,
   t3SettingsUnread,
   type ProviderCatalogEntry,
 } from './services/provider-catalog.js';
@@ -509,6 +512,8 @@ function cardDraft({ metadata }: InboxCard) {
 }
 
 const isClosed = (status: InboxCard['status']) => status === 'done' || status === 'hidden';
+/** The tab that lists a card, as the page names it. */
+const CARD_TAB: Record<InboxCard['status'], string> = { open: 'Open', snoozed: 'Later', done: 'Closed', hidden: 'Closed' };
 
 function draftContactKey(contact: string | null) {
   return contact?.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ') ?? null;
@@ -689,6 +694,8 @@ export async function createApp(opts?: {
     const state = onboarding.read();
     return state.installKind === 'existing' || state.status === 'completed';
   };
+  /** Whether nobody goes through a first setup any more, which can be left with Skip too. */
+  const setupOver = () => t3Consented() || onboarding.read().status === 'skipped';
   const mcpClient = new T3McpClient(config, opts?.mcpTransport);
   const catalogService = new ProviderCatalogService(config, mcpClient, opts?.catalogTtlMs, t3Consented);
 
@@ -1450,7 +1457,7 @@ export async function createApp(opts?: {
   sync.subscribeTimeline((event) => pages.send('timeline_updated', event));
   const environments = registerEnvironmentRoutes(app, {
     config, dbPath, store, sync, disableTimer: opts?.disableTimer, listening: () => pages.size > 0,
-    autoRegister: t3Consented,
+    autoRegister: t3Consented, setupOver,
   });
   // Each list names the T3 profile it was read under, so a page knows when its plans are out of date.
   const broadcastCatalog = (providers: ProviderCatalogEntry[]) => {
@@ -1630,7 +1637,7 @@ export async function createApp(opts?: {
       // The earlier try never heard that T3 took it, so nothing has told of it yet.
       store.recordAudit({
         action: { reply: 't3_reply', decide: 'card_decide', default: 'take_default' }[kind], targetType: 'card', targetId: cardId,
-        summary: `Replied to ${card?.threadTitle ?? sent?.threadId ?? cardId}`,
+        summary: sentFrom[kind](card),
         detail: card?.kind === 'auth_grant' ? null : message.slice(0, 240),
       });
       if (sent) sync.emitTimelineUpdated({ threadIds: [sent.threadId], dbChanged: true, updatedAt: new Date().toISOString() });
@@ -1987,16 +1994,17 @@ export async function createApp(opts?: {
     if (filteredExpected.length === 0) return false;
     try {
       const TIMELINE_LIMIT = 20;
-      const timeline = await getThreadTimelineMessages(config, threadId, TIMELINE_LIMIT);
+      const timeline = (await getThreadTimelineMessages(config, threadId, TIMELINE_LIMIT))
+        ?.map((m) => ({ ...m, text: readableText(m.text) }));
       if (!timeline || timeline.length === 0) return false;
       const expectedNorms = new Set(
-        filteredExpected.map((m) => m.trim().replace(/\s+/g, ' ').toLowerCase()).filter(Boolean)
+        filteredExpected.map((m) => readableText(m).trim().replace(/\s+/g, ' ').toLowerCase()).filter(Boolean)
       );
       const isDraftLikeAssistant = (text: string): boolean => {
         if (extractDraftBlocks(text).length > 0) return true;
         const parsed = parseClosingBlock(text);
         if (parsed && parsed.state === 'NEEDS YOU') {
-          return /\b(?:draft|outbound|copy\s+and\s+send|ready\s+to\s+send|confirm\s+send(?:ing)?|send\s+(?:this|the|a|an)?\s*(?:message|email|whatsapp|reply|note|draft)|(?:email|whatsapp|message)\s+to\s+[a-z])\b/i.test(
+          return /\b(?:draft|outbound|copy\s+and\s+send|ready\s+to\s+send|confirm\s+send(?:ing)?|send\s+(?:(?:this|the|a|an)\s*)?(?:message|email|whatsapp|reply|note|draft)|(?:email|whatsapp|message)\s+to\s+[a-z])\b/i.test(
             text
           );
         }
@@ -2029,7 +2037,7 @@ export async function createApp(opts?: {
         remaining += text.slice(lastIdx);
         const plain = remaining.replace(/[*_>#`]/g, '');
         for (const pm of plain.matchAll(
-          /\bdraft(?:\s+(?:email|whatsapp|message|reply|note))?\s+(?:for|to)\s+([^,\n:]{2,60}?)(?=\s*\((?:via\s+)?(?:email|whatsapp|slack|missive|sms|linkedin|teams|message|chat)\)|[,\n:]|$)/gi
+          /\bdraft(?:\s+(?:email|whatsapp|message|reply|note))?\s+(?:for|to)\s+(?=\S)([^,\n:]{2,60}?)(?=\s*\((?:via\s+)?(?:email|whatsapp|slack|missive|sms|linkedin|teams|message|chat)\)|[,\n:]|$)/gi
         )) {
           const c = pm[1].trim().toLowerCase();
           if (c) contacts.push(c);
@@ -2248,8 +2256,11 @@ export async function createApp(opts?: {
     store, config,
     machines: () => environments.threadLists(),
     tools: trackerWorkstreams,
+    source: workSource({ config, store, contexts, tools: trackerWorkstreams, machines: environments }),
+    settled: (ms) => environments.settled(ms),
     announce: (event) => pages.send('workstreams_found', event),
     visibilityChanged: () => sync.emitSnapshot(),
+    warn: (err) => app.log.warn({ err }, 'The workstreams could not be sorted'),
   });
   registerFoundWorkstreamsRoutes(app, foundWorkstreams);
   sync.subscribe(() => foundWorkstreams.noticed());
@@ -2286,7 +2297,7 @@ export async function createApp(opts?: {
     t3Connected: () => environments.localConnected(),
     settingsUnread: () => t3SettingsUnread(config),
     listSubscriptions: () => store.listSubscriptions(),
-    canRun: (id) => Boolean(resolveProviderHomePath(config, id)?.binaryPath),
+    problem: (id) => tidyingProblem(config, id),
     profileProblem: () => t3ProfileProblem(config),
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
@@ -2615,7 +2626,7 @@ export async function createApp(opts?: {
         if (!sent) return reply;
         const shown = keptOpen ? stillShows(store.getCardById(id), card) : finish(card, unquotedMessage, sent.sentAt);
         store.recordAudit({
-          action: 't3_reply', targetType: 'card', targetId: id, summary: `Replied to ${card.threadTitle ?? card.threadId}`,
+          action: 't3_reply', targetType: 'card', targetId: id, summary: sentFrom.reply(card),
           detail: card.kind === 'auth_grant' ? null : finalMessage.slice(0, 240),
         });
         const snapshot = sync.emitSnapshot();
@@ -2961,7 +2972,7 @@ export async function createApp(opts?: {
           action: 't3_reply',
           targetType: 'card',
           targetId: card.id,
-          summary: `Replied to ${card.threadTitle ?? card.threadId}`,
+          summary: sentFrom.reply(card),
           detail: card.kind === 'auth_grant' ? null : finalMessage.slice(0, 240),
         });
       } catch (err) {
@@ -3264,7 +3275,7 @@ export async function createApp(opts?: {
         action: 'card_decide',
         targetType: 'card',
         targetId: card.id,
-        summary: `${resolvedNow ? 'Decided' : stillSameAsk ? 'Partially answered' : 'Dispatched reply (ask superseded)'} ${card.title.slice(0, 60)}`,
+        summary: stillSameAsk && !resolvedNow ? `Answered in part: ${card.title}` : sentFrom.decide(card),
         detail: composed.message.slice(0, 280),
       });
 
@@ -3556,7 +3567,7 @@ export async function createApp(opts?: {
         action: 'take_default',
         targetType: 'card',
         targetId: card.id,
-        summary: `${stillSameAsk ? 'Accepted default on' : 'Dispatched default (ask superseded) on'} ${card.title}`,
+        summary: sentFrom.default(card),
         detail: dispatchMsg.slice(0, 280),
       });
       const snapshot = sync.emitSnapshot();
@@ -3633,8 +3644,10 @@ export async function createApp(opts?: {
       action: `card_${body.status}`,
       targetType: 'card',
       targetId: card.id,
-      summary: `Marked "${card.title.slice(0, 60)}" as ${body.status}`,
-      detail: body.rememberRule?.reason ?? body.note ?? body.snoozedUntil ?? null,
+      summary: pressed(body.status, card.title),
+      detail: createdRuleId
+        ? 'Cards like it are hidden from now on. The rule is in Settings.'
+        : body.snoozedUntil ?? body.note ?? null,
     });
 
     return { ok: true, createdRuleId, snapshot: sync.emitSnapshot() };
@@ -3715,8 +3728,8 @@ export async function createApp(opts?: {
       action: `batch_card_${body.status}`,
       targetType: 'card',
       targetId: res.updatedIds[0],
-      summary: `Updated ${res.updatedIds.length} card${res.updatedIds.length === 1 ? '' : 's'} to ${body.status}`,
-      detail: body.note ?? body.snoozedUntil ?? null,
+      summary: pressed(body.status, cardCount(res.updatedIds.length)),
+      detail: body.snoozedUntil ?? body.note ?? null,
     });
 
     return {
@@ -3746,6 +3759,7 @@ export async function createApp(opts?: {
         expectedStatus: e.expectedStatus,
         expectedSnoozedUntil: e.expectedSnoozedUntil,
         expectedResolutionNote: e.expectedResolutionNote,
+        expectedAskMessageId: e.expectedAskMessageId,
       }))
     );
     // Undoing a snooze neither closes nor opens a card, so its draft stays as it is.
@@ -3759,11 +3773,13 @@ export async function createApp(opts?: {
 
     if (restoredCount > 0) {
       store.recordAudit({
-        action: 'batch_card_undo',
+        action: body.entries.length === 1 ? 'card_undo' : 'batch_card_undo',
         targetType: 'card',
         targetId: body.entries[0].id,
-        summary: `Restored ${restoredCount} card${restoredCount === 1 ? '' : 's'} from batch action`,
-        detail: skippedCount > 0 ? `${skippedCount} skipped because card changed since batch` : null,
+        summary: body.entries.length === 1
+          ? `Back in ${CARD_TAB[body.entries[0].status]}: ${store.getCardById(body.entries[0].id)?.title}`
+          : `Put ${cardCount(restoredCount)} back where ${restoredCount === 1 ? 'it was' : 'they were'}`,
+        detail: skippedCount > 0 ? `${skippedCount} had changed since and stayed as ${skippedCount === 1 ? 'it was' : 'they were'}` : null,
       });
     }
 
@@ -3782,7 +3798,8 @@ export async function createApp(opts?: {
     }
 
     const priorityRank = { low: 0, normal: 1, high: 2, urgent: 3 } as const;
-    if (body.remember && (card.threadId || card.sender)) {
+    const remembered = Boolean(body.remember && (card.threadId || card.sender));
+    if (remembered) {
       const matchField = card.threadId ? 'thread_id' : 'sender';
       const matchValue = card.threadId ?? card.sender ?? card.title;
       const isBoost = priorityRank[body.priority] >= priorityRank[card.basePriority];
@@ -3812,8 +3829,8 @@ export async function createApp(opts?: {
       action: 'priority_change',
       targetType: 'card',
       targetId: card.id,
-      summary: `Set priority to ${body.priority} on ${card.title.slice(0, 60)}`,
-      detail: body.remember ? 'Saved preference rule' : 'One-off override',
+      summary: `Priority set to ${body.priority}: ${card.title}`,
+      detail: remembered ? 'Remembered for future asks from this source.' : null,
     });
 
     return { ok: true, snapshot: sync.emitSnapshot() };
@@ -4150,8 +4167,8 @@ export async function createApp(opts?: {
       action: 'switch_subscription',
       targetType: 'thread',
       targetId: threadId,
-      summary: `Switched thread to ${body.provider} (${body.model})`,
-      detail: null,
+      summary: `Model set for ${store.listWorkstreams().find((w) => w.threadId === threadId)?.title ?? 'a thread'}`,
+      detail: planWords(catalogService.getCachedCatalog(store), body),
     });
     const snapshot = body.skipSync ? sync.emitSnapshot() : await sync.syncNow(false, { accounts: false });
     return { ok: true, snapshot };
@@ -4625,12 +4642,10 @@ export async function createApp(opts?: {
       try {
         store.recordAudit({
           action: 't3_pending_request_respond',
-          targetType: 'thread',
-          targetId: threadId,
-          summary: stillPending
-            ? 'Submitted answer to pending T3 question (still pending in T3)'
-            : 'Answered pending T3 question',
-          detail: null,
+          targetType: matchingCard ? 'card' : 'thread',
+          targetId: matchingCard?.id ?? threadId,
+          summary: sentFrom.decide(matchingCard ?? null),
+          detail: stillPending ? 'T3 still shows the question.' : null,
         });
       } catch (err) {
         console.warn('[requests/respond] recordAudit failed:', err);
@@ -4910,7 +4925,7 @@ export async function createApp(opts?: {
             action: 'draft_revision',
             targetType: 'comms',
             targetId: item.id,
-            summary: `Requested revision on draft for ${item.contact}`,
+            summary: `Asked for changes to the draft for ${item.contact}`,
             detail: note,
           });
         } catch (err) {
@@ -5035,7 +5050,7 @@ export async function createApp(opts?: {
           action: `comms_${body.action}`,
           targetType: 'comms',
           targetId: item.id,
-          summary: `${body.action === 'approved_sent' ? 'Confirmed sent' : arrived ? 'Answered' : 'Archived'}: ${item.contact}`,
+          summary: `${body.action === 'approved_sent' ? 'Marked sent' : arrived ? 'Answered' : 'Archived'}: ${item.contact}`,
           detail: item.channel,
         });
       } catch (err) {
@@ -5130,10 +5145,8 @@ export async function createApp(opts?: {
       action: body.close ? 'tracker_close' : 'tracker_reschedule',
       targetType: 'tracker',
       targetId: item.issueKey,
-      summary: body.close
-        ? `Closed ${item.issueKey} on ${item.source}`
-        : `Moved ${item.issueKey} due date to ${body.dueDate}`,
-      detail: item.title,
+      summary: `${body.dueDate && !body.close ? `Due ${dayWords(body.dueDate)}` : 'Closed'}: ${item.issueKey} ${item.title}`,
+      detail: null,
     });
     return { ok: true, snapshot: sync.trackerItemChanged(item, body) };
   });
@@ -5476,6 +5489,7 @@ export async function createApp(opts?: {
     pruneExpiredUploads(uploadsDir, UPLOAD_RETENTION_DAYS);
     lastUploadPruneMs = Date.now();
     sync.syncInBackground('at start');
+    foundWorkstreams.start();
     syncInterval = setInterval(() => {
       if (Date.now() - lastUploadPruneMs >= 3600_000) {
         pruneExpiredUploads(uploadsDir, UPLOAD_RETENTION_DAYS);

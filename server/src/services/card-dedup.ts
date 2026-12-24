@@ -1,6 +1,7 @@
 import type { Store } from '../db.js';
 import type { InboxCard } from '../types.js';
 import { classifyDefaultAction } from '../collectors/t3.js';
+import { keeping, withoutLongBlanks } from '../long-texts.js';
 
 type Candidate = Omit<InboxCard, 'id' | 'updatedAt'>;
 type Reason = NonNullable<InboxCard['resolutionReason']>;
@@ -42,7 +43,7 @@ function normalizeGithubPrLinks(text: string): string | null {
   // Normalize Markdown PR links [label](https://github.com/owner/repo/pull/123) only when any
   // repo or #num named in the label agrees with the target URL.
   const afterMd = text.replace(
-    /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gi,
+    /\[([^[\]]{1,500})\]\((https?:\/\/(?:[^\s)\]]|\](?!\())+)\)/gi,
     (full, label: string, url: string) => {
       const gh = url.match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:\/(?:files|commits)?)?(?:[?#][^\s)]*)?$/i);
       if (!gh) {
@@ -51,7 +52,7 @@ function normalizeGithubPrLinks(text: string): string | null {
       }
       const repo = gh[1].toLowerCase();
       const num = gh[2];
-      const trimmedLabel = label.trim();
+      const trimmedLabel = label.trim().replace(/\s+/g, ' ');
       const labelGhUrl = trimmedLabel.match(
         /^https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:\/(?:files|commits)?)?(?:[?#][^\s)]*)?$/i
       );
@@ -113,12 +114,14 @@ function resolvedPullRequest(card: Candidate, prs: PullRequestState[]): Reason |
   let reason: Reason | undefined;
   for (const ask of asks(card)) {
     // Require a review/merge request for the reference itself. Incidental PR mentions are not proof.
-    const plain = normalizeGithubPrLinks(ask.replace(/[*\x60]/g, ''));
+    const plain = normalizeGithubPrLinks(withoutLongBlanks(ask.replace(/[*\x60]/g, '')));
     if (plain === null) return;
-    const matches = [...plain.matchAll(/(?:\b([\w.-]+\/[\w.-]+))?#(\d+)\b/g)];
+    const matches = [...plain.matchAll(/(?:\b(?<!\b[\w.-]+?)([\w.-]+\/[\w.-]+))?#(\d+)\b/g)];
     if (matches.length !== 1) return;
     const [ref, repository, number] = matches[0];
     const [before, after] = plain.split(ref);
+    // What asks for the review alone is short. A title on GitHub has at most 256 characters.
+    if (before.length > 300 || after.length > 600) return;
     const matchesBeforeVerb =
       /\b(?:review|merge|approve)(?:\s+(?:the|this|pr|pull request|changes in|and|then|review|merge|approve))*\s*$/i.test(before);
     const matchesAfterVerb =
@@ -135,7 +138,7 @@ function resolvedPullRequest(card: Candidate, prs: PullRequestState[]): Reason |
         : before
     )
       .replace(/^(?:\s*(?:please|can you|could you|need(?:s|ed)?(?:\s+you)?\s+to|ready\s+to|the|this|pr|pull\s+request))+/i, '')
-      .replace(/^[\s:,-]+|[\s:,-]+$/g, '')
+      .replace(/^[\s:,-]+|(?<![\s:,-])[\s:,-]+$/g, '')
       .trim();
     if (beforeResidual.length > 0) return;
     // Reject compound asks with remaining actions after the PR reference (e.g. ", publish results",
@@ -143,7 +146,7 @@ function resolvedPullRequest(card: Candidate, prs: PullRequestState[]): Reason |
     const trailingAfter = after
       .replace(/^\s*(?:needs?|awaits?|for)\s+(?:your\s+)?(?:review|merge|approval)\b/i, '')
       .replace(PR_DEADLINE_SUFFIX_RE, '')
-      .replace(/[\s.!)]*$/, '')
+      .replace(/(?<![\s.!)])[\s.!)]+$/, '')
       .trim();
     const tracked = prs.filter((pr) => pr.number === Number(number) &&
       (!repository || pr.repository === repository.toLowerCase()));
@@ -201,7 +204,7 @@ function isStableLoginSegment(seg: string): boolean {
 }
 
 function canonicalLoginUrlIdentity(raw: string): string {
-  const cleaned = raw.replace(/[.,!?;:)'"`*\]>]+$/g, '');
+  const cleaned = raw.replace(/(?<![.,!?;:)'"`*\]>])[.,!?;:)'"`*\]>]+$/, '');
   try {
     const url = new URL(cleaned);
     const identity = [...url.searchParams]
@@ -209,7 +212,7 @@ function canonicalLoginUrlIdentity(raw: string): string {
       .map(([key, val]) => `${key}=${val}`)
       .sort()
       .join(' ');
-    let basePath = url.pathname.replace(/\/+$/, '');
+    let basePath = url.pathname.replace(/(?<!\/)\/+$/, '');
     const hostLower = url.host.toLowerCase();
     // Strip Tailscale one-time `/a/<token>` auth codes ONLY on tailscale.com hosts so generic
     // account paths like `/a/finance` and `/a/legal` stay distinct.
@@ -227,69 +230,78 @@ function canonicalLoginUrlIdentity(raw: string): string {
   }
 }
 
+const asksForLogin = keeping((text) =>
+  /\b(?:log[ -]?in(?:to)?|sign[ -]?in(?:to)?|re-?auth(?:enticate)?|oauth|sso|device code|auth(?:orize|entication)? link)\b/i.test(text));
+
+// Keep account names, email addresses, profiles, access levels, scopes and service domains.
+// Only volatile link material and link-introduction phrasing change on refreshed sign-in asks.
+const loginWords = keeping((text) => text.toLowerCase()
+  .replace(/\b(?:please|again|still|now)\b/g, ' ')
+  .replace(
+    /^\s*(?:use|open|visit|follow|click)\s+(?:https?:\/\/[^\s)]+\s+(?:and|to)\s+|(?:(?:the|this|that|your|a|an)\s+)?(?:(?:fresh|refreshed|updated|replacement|new|latest)\s+)?(?:(?:sign[ -]?in|log[ -]?in|login|auth(?:orize|entication)?|oauth|sso|device)\s+)?\b(?:link|url|page)\s+(?:and\s+|to\s+)?)/i,
+    ''
+  )
+  .replace(/\b(?:sign|log)[ -]?into\b/g, 'login to')
+  .replace(/\b(?:sign|log)[ -]?in\b/g, 'login')
+  .replace(
+    /(?:\b(?:via|using|with|through|from|at|on|open|visit|follow|click)\s+)?(?:(?:the|this|that|your|a|an)\s+)?(?:(?:fresh|refreshed|updated|replacement|new|latest)\s+)?(?:(?:login|auth(?:orize|entication)?|oauth|sso|device)\s+)?\b(?:link|url|page)(?=\s*(?:https?:\/\/|[:=.,!?;)]|$))/gi,
+    ' '
+  )
+  .replace(/\b(?:via|using|with|through|from|at|on|open|visit|follow|click)\s+https?:\/\/[^\s)]+/gi, ' ')
+  .replace(/https?:\/\/[^\s)]+/gi, ' ')
+  .replace(/\b(?:fresh|refreshed|updated|replacement|new|latest)\s+(?=(?:login )?(?:link|url|code)\b)/g, '')
+  .replace(/\b(?:the )?(?:link )?expires? (?:in|at|by) [\d:]+(?:\s*(?:seconds?|minutes?|mins?|hours?|pkt|utc))?/g, '')
+  .replace(/\b(?:device |user )?code\s*[:=]\s*[\w-]+/g, '')
+  .replace(/[^\p{L}\p{N}@._+-]+/gu, ' ').replace(/\.(?=\s|$)/g, '').trim());
+
+// Preserve host + normalized path + identity query params (role, profile, access, etc.)
+// for URLs appearing anywhere in asks or card.body, not only the hostname.
+const loginLinks = keeping((text) =>
+  [...new Set([...text.matchAll(/https?:\/\/[^\s)]+/gi)].map((m) => canonicalLoginUrlIdentity(m[0])))].sort());
+
 function loginIdentity(card: Candidate): string | null {
   const text = asks(card).join('\n');
-  if (!/\b(?:log[ -]?in(?:to)?|sign[ -]?in(?:to)?|re-?auth(?:enticate)?|oauth|sso|device code|auth(?:orize|entication)? link)\b/i.test(text)) return null;
-  // Keep account names, email addresses, profiles, access levels, scopes and service domains.
-  // Only volatile link material and link-introduction phrasing change on refreshed sign-in asks.
-  const normalize = (value: string) => value.toLowerCase()
-    .replace(/\b(?:please|again|still|now)\b/g, ' ')
-    .replace(
-      /^\s*(?:use|open|visit|follow|click)\s+(?:https?:\/\/[^\s)]+\s+(?:and|to)\s+|(?:(?:the|this|that|your|a|an)\s+)?(?:(?:fresh|refreshed|updated|replacement|new|latest)\s+)?(?:(?:sign[ -]?in|log[ -]?in|login|auth(?:orize|entication)?|oauth|sso|device)\s+)?\b(?:link|url|page)\s+(?:and\s+|to\s+)?)/i,
-      ''
-    )
-    .replace(/\b(?:sign|log)[ -]?into\b/g, 'login to')
-    .replace(/\b(?:sign|log)[ -]?in\b/g, 'login')
-    .replace(
-      /(?:\b(?:via|using|with|through|from|at|on|open|visit|follow|click)\s+)?(?:(?:the|this|that|your|a|an)\s+)?(?:(?:fresh|refreshed|updated|replacement|new|latest)\s+)?(?:(?:login|auth(?:orize|entication)?|oauth|sso|device)\s+)?\b(?:link|url|page)(?=\s*(?:https?:\/\/|[:=.,!?;)]|$))/gi,
-      ' '
-    )
-    .replace(/\b(?:via|using|with|through|from|at|on|open|visit|follow|click)\s+https?:\/\/[^\s)]+/gi, ' ')
-    .replace(/https?:\/\/[^\s)]+/gi, ' ')
-    .replace(/\b(?:fresh|refreshed|updated|replacement|new|latest)\s+(?=(?:login )?(?:link|url|code)\b)/g, '')
-    .replace(/\b(?:the )?(?:link )?expires? (?:in|at|by) [\d:]+(?:\s*(?:seconds?|minutes?|mins?|hours?|pkt|utc))?/g, '')
-    .replace(/\b(?:device |user )?code\s*[:=]\s*[\w-]+/g, '')
-    .replace(/[^\p{L}\p{N}@._+-]+/gu, ' ').replace(/\.(?=\s|$)/g, '').trim();
+  if (!asksForLogin(text)) return null;
   const scope = ['provider', 'account', 'service', 'accountId', 'accountEmail', 'providerId', 'tenant']
     .map((field) => card.metadata[field] ?? null);
-  // Preserve host + normalized path + identity query params (role, profile, access, etc.)
-  // for URLs appearing anywhere in asks or card.body, not only the hostname.
-  const urlIdentities = [...`${text}\n${card.body}`.matchAll(/https?:\/\/[^\s)]+/gi)].map((m) =>
-    canonicalLoginUrlIdentity(m[0])
-  );
-  return JSON.stringify([scope, normalize(text), [...new Set(urlIdentities)].sort()]);
+  return JSON.stringify([scope, loginWords(text), loginLinks(`${text}\n${card.body}`)]);
 }
 
-function tokens(text: string): Set<string> {
-  return new Set((text.toLowerCase().match(/[\p{L}\p{N}]+(?:[._@/-][\p{L}\p{N}]+)*/gu) ?? [])
-    .filter((word) => !/^(?:a|an|the|your|you|i|this|that|please|to|of|for|in|on|and|or|can|need|needs|operator|default|wait|still|again)$/.test(word)));
-}
+// Each open card of a thread is compared with each newer one, so what a pair is compared by is kept.
+const orderedWords = keeping((text): readonly string[] =>
+  text.toLowerCase().match(/[\p{L}\p{N}]+(?:[._@/-][\p{L}\p{N}]+)*/gu) ?? []);
 
-function envBuckets(text: string): Set<string> {
+const tokens = keeping((text): ReadonlySet<string> => new Set(orderedWords(text)
+  .filter((word) => !/^(?:a|an|the|your|you|i|this|that|please|to|of|for|in|on|and|or|can|need|needs|operator|default|wait|still|again)$/.test(word))));
+
+const wordPairs = keeping((text): ReadonlySet<string> => {
+  const words = orderedWords(text);
+  return new Set(words.slice(1).map((word, i) => `${words[i]} ${word}`));
+});
+
+const isNegative = keeping((text) => /\b(?:do not|never|don't|cancel|ignore|stop|without|not yet)\b/i.test(text));
+
+const envBuckets = keeping((text): ReadonlySet<string> => {
   const low = text.toLowerCase();
   const out = new Set<string>();
   if (/\b(?:prod|production|live)\b/.test(low)) out.add('prod');
   if (/\b(?:staging|stage|preview|sandbox|qa|dev|development|local|test)\b/.test(low)) out.add('nonprod');
   return out;
-}
+});
 
-function orderedWords(text: string): string[] {
-  return (text.toLowerCase().match(/[\p{L}\p{N}]+(?:[._@/-][\p{L}\p{N}]+)*/gu) ?? []);
-}
-
-function directionalPairs(text: string): string[] {
+const directionalPairs = keeping((text): ReadonlySet<string> => {
   const pairs: string[] = [];
   const low = text.toLowerCase();
   for (const m of low.matchAll(/\bfrom\s+([\p{L}\p{N}._-]+)\s+to\s+([\p{L}\p{N}._-]+)/gu)) {
     pairs.push(`${m[1]}->${m[2]}`);
   }
-  for (const m of low.matchAll(/\b([\p{L}\p{N}._-]+)\s*(?:->|→)\s*([\p{L}\p{N}._-]+)/gu)) {
+  for (const m of low.matchAll(/\b(?<!\b[\p{L}\p{N}._-]+?)([\p{L}\p{N}._-]+)\s*(?:->|→)\s*([\p{L}\p{N}._-]+)/gu)) {
     pairs.push(`${m[1]}->${m[2]}`);
   }
-  return pairs;
-}
+  return new Set(pairs);
+});
 
-function scopeBuckets(text: string): Map<string, Set<string>> {
+const scopeBuckets = keeping((text): ReadonlyMap<string, ReadonlySet<string>> => {
   const low = text.toLowerCase();
   const groups: Array<[string, RegExp[]]> = [
     ['region', [/\b(?:us-)?east(?:-\d)?\b/g, /\b(?:us-)?west(?:-\d)?\b/g, /\bnorth\b/g, /\bsouth\b/g, /\bcentral\b/g, /\beu(?:-[a-z0-9-]+)?\b/g, /\bap(?:ac|-[a-z0-9-]+)?\b/g, /\bemea\b/g]],
@@ -305,7 +317,7 @@ function scopeBuckets(text: string): Map<string, Set<string>> {
     if (found.size > 0) out.set(axis, found);
   }
   return out;
-}
+});
 
 const NON_ENTITY_CAPITALIZED = new Set([
   'the', 'a', 'an', 'this', 'that', 'these', 'those', 'my', 'our', 'your', 'their', 'his', 'her', 'its',
@@ -326,7 +338,7 @@ const NON_ENTITY_CAPITALIZED = new Set([
   'workspace', 'team', 'report', 'window', 'draft', 'message', 'email', 'thread', 'card', 'item', 'task',
 ]);
 
-function namedTargetEntities(text: string): Set<string> {
+const namedTargetEntities = keeping((text): ReadonlySet<string> => {
   const entities = new Set<string>();
   const add = (raw: string) => {
     const low = raw.toLowerCase();
@@ -346,7 +358,10 @@ function namedTargetEntities(text: string): Set<string> {
     add(m[1]);
   }
   return entities;
-}
+});
+
+const references = keeping((text): ReadonlySet<string> => new Set(text.toLowerCase()
+  .match(/(?:[\w.-]{1,100}\/[\w.-]+)?#\d+|\b[a-z]+-\d+\b|[\w.+-]{1,100}@[\w.-]+|\bv?\d+(?:\.\d+)*\b/g) ?? []));
 
 // A shared workstream is insufficient when the source names different issues, environments, regions, or accounts.
 export function compatibleTargets(older: Candidate, newer: Candidate): boolean {
@@ -388,13 +403,8 @@ export function compatibleTargets(older: Candidate, newer: Candidate): boolean {
       if (!oldVals.has(val)) return false;
     }
   }
-  const olderDirs = directionalPairs(olderText);
-  if (olderDirs.length > 0) {
-    const newerDirs = new Set(directionalPairs(newerText));
-    if (olderDirs.some((pair) => !newerDirs.has(pair))) return false;
-  }
-  const references = (text: string) => new Set(text.toLowerCase()
-    .match(/(?:[\w.-]+\/[\w.-]+)?#\d+|\b[a-z]+-\d+\b|[\w.+-]+@[\w.-]+|\bv?\d+(?:\.\d+)*\b/g) ?? []);
+  const newerDirs = directionalPairs(newerText);
+  if ([...directionalPairs(olderText)].some((pair) => !newerDirs.has(pair))) return false;
   const current = references(newerText);
   return [...references(olderText)].every((key) => current.has(key));
 }
@@ -422,8 +432,7 @@ export function canSafelySupersede(older: Candidate, newer: Candidate): boolean 
   const olderEnvs = envBuckets(priorText);
   const newerEnvs = envBuckets(currentText);
   if (olderEnvs.has('prod') !== newerEnvs.has('prod')) return false;
-  const negative = /\b(?:do not|never|don't|cancel|ignore|stop|without|not yet)\b/i;
-  if (negative.test(priorText) !== negative.test(currentText)) return false;
+  if (isNegative(priorText) !== isNegative(currentText)) return false;
   const prioRank: Record<string, number> = { urgent: 3, high: 2, normal: 1, low: 0 };
   if ((prioRank[older.priority] ?? 1) > (prioRank[newer.priority] ?? 1)) return false;
   const olderIrreversible =
@@ -445,11 +454,13 @@ export function canSafelySupersede(older: Candidate, newer: Candidate): boolean 
   return true;
 }
 
+/** Such as "abc-12". */
+const ISSUE_KEY = /(?<![a-z])[a-z]+-\d+/;
+
 function subsumes(older: Candidate, newer: Candidate): boolean {
   const priorText = asks(older).join(' ');
   const currentText = asks(newer).join(' ');
-  const negative = /\b(?:do not|never|don't|cancel|ignore|stop|without|not yet)\b/i;
-  if (negative.test(priorText) !== negative.test(currentText)) return false;
+  if (isNegative(priorText) !== isNegative(currentText)) return false;
   if (older.kind === 'auth_grant') {
     if (older.kind !== newer.kind) return false;
     const prior = loginIdentity(older);
@@ -461,10 +472,7 @@ function subsumes(older: Candidate, newer: Candidate): boolean {
   if (older.kind === 'failed_run' || newer.kind === 'failed_run') return false;
   const current = tokens(currentText);
   const currentSeq = orderedWords(currentText);
-  const currentBigrams = new Set<string>();
-  for (let i = 0; i + 1 < currentSeq.length; i++) {
-    currentBigrams.add(`${currentSeq[i]} ${currentSeq[i + 1]}`);
-  }
+  const currentBigrams = wordPairs(currentText);
   return asks(older).every((ask) => {
     const prior = tokens(ask);
     if (prior.size === 0) return false;
@@ -481,13 +489,13 @@ function subsumes(older: Candidate, newer: Candidate): boolean {
       }
       if (matchedBigrams / totalBigrams < 0.6) return false;
     }
-    const sharedKey = [...prior].some((word) => /[a-z]+-\d+/.test(word) && current.has(word));
+    const sharedKey = [...prior].some((word) => ISSUE_KEY.test(word) && current.has(word));
     if (sharedKey && prior.size >= 2 && missing.length / prior.size <= 0.25) {
       const missingDomain = missing.filter(
-        (word) => !GENERIC_SUPERSEDE_WORDS.has(word) && !/[a-z]+-\d+/.test(word)
+        (word) => !GENERIC_SUPERSEDE_WORDS.has(word) && !ISSUE_KEY.test(word)
       );
       const addedDomain = [...current].filter(
-        (word) => !prior.has(word) && !GENERIC_SUPERSEDE_WORDS.has(word) && !/[a-z]+-\d+/.test(word)
+        (word) => !prior.has(word) && !GENERIC_SUPERSEDE_WORDS.has(word) && !ISSUE_KEY.test(word)
       );
       if (missingDomain.length > 0 && addedDomain.length > 0) return false;
       return true;

@@ -131,7 +131,7 @@ function QueueRow({
       data-card-id={card.id}
       data-urgency={open ? level : undefined}
       className={cn(
-        'relative flex w-full scroll-my-2 gap-2.5 rounded-xl py-2.5 pr-3 pl-2.5 text-left outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--brand)]',
+        'relative flex w-full scroll-my-2 gap-2.5 rounded-xl py-2.5 pr-3 pl-2.5 text-left focus-ring-on-top',
         // The first row of a group brings the group's heading into view with it.
         '[[data-queue-section]+&]:scroll-mt-10',
         (selected || checked) && 'z-10'
@@ -433,7 +433,7 @@ export interface InboxQueueProps {
   onToggleSelectMode: () => void;
   onToggleSelected: (id: string) => void;
   onSelectAll: (all: boolean) => void;
-  onBatch: (status: CardStatus, opts?: { snoozedUntil?: string | null; label?: string }) => void;
+  onBatch: (to: CardStatus, snoozedUntil?: string) => void;
   onOpenCard: (id: string) => void;
 }
 
@@ -604,7 +604,7 @@ export function InboxQueue({
                       className="w-full"
                       leadingIcon={CheckCheck}
                       disabled={noneSelected}
-                      onClick={() => onBatch('done', { label: 'Marked done' })}
+                      onClick={() => onBatch('done')}
                     >
                       Mark done
                     </Button>
@@ -614,12 +614,7 @@ export function InboxQueue({
                       variant="tertiary"
                       className="w-full"
                       disabled={noneSelected}
-                      onClick={() =>
-                        onBatch('snoozed', {
-                          snoozedUntil: new Date(Date.now() + 4 * 3600 * 1000).toISOString(),
-                          label: 'Snoozed 4h',
-                        })
-                      }
+                      onClick={() => onBatch('snoozed', new Date(Date.now() + 4 * 3600 * 1000).toISOString())}
                     >
                       Snooze 4h
                     </Button>
@@ -629,7 +624,7 @@ export function InboxQueue({
                       variant="tertiary"
                       className="w-full"
                       disabled={noneSelected}
-                      onClick={() => onBatch('snoozed', { snoozedUntil: tomorrowMorningIso(), label: 'Snoozed until tomorrow' })}
+                      onClick={() => onBatch('snoozed', tomorrowMorningIso())}
                     >
                       Tomorrow 09:00
                     </Button>
@@ -639,7 +634,7 @@ export function InboxQueue({
                       variant="tertiary"
                       className="w-full"
                       disabled={noneSelected}
-                      onClick={() => onBatch('hidden', { label: 'Hidden' })}
+                      onClick={() => onBatch('hidden')}
                     >
                       Hide
                     </Button>
@@ -653,7 +648,7 @@ export function InboxQueue({
                       className="w-full"
                       leadingIcon={RotateCcw}
                       disabled={noneSelected}
-                      onClick={() => onBatch('open', { label: 'Reopened' })}
+                      onClick={() => onBatch('open')}
                     >
                       Reopen
                     </Button>
@@ -664,7 +659,7 @@ export function InboxQueue({
                         variant="tertiary"
                         className="w-full"
                         disabled={noneSelected}
-                        onClick={() => onBatch('done', { label: 'Marked done' })}
+                        onClick={() => onBatch('done')}
                       >
                         Mark done
                       </Button>

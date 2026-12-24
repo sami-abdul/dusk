@@ -12,7 +12,7 @@ import { alertKind, isOwnTool, passesByItself, PICK_PLAN, type AlertFix, type Al
 import { BRAND } from '@dusk/shared/brand';
 import {
   SETTINGS_AUTOMATION_TAB, TIDYING_DISCLOSURE,
-  type AutomationSuggestedPlan, type MaintenanceModelCandidate, type MaintenanceModelConfig,
+  type AutomationSuggestedPlan, type MaintenanceModelCandidate, type MaintenanceModelConfig, type PlanProblem,
 } from '@dusk/shared/types';
 import { hasWhatsAppMedia, isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import { summarizeWhoWaits, type CommsAccess } from '../comms/summaries.js';
@@ -156,6 +156,16 @@ interface TaskContext {
 
 type TaskResult = { summary: string; error?: string };
 
+/** What the summaries wait for. The other three have fixed rules, which need no plan. */
+const WAITS = {
+  pause: 'Tidying is paused, so no summaries are written.',
+  off: 'Turn tidying on to get summaries.',
+  pick: 'Pick a plan to get summaries.',
+  room: 'None of your plans can write summaries right now.',
+};
+/** What earlier versions stored as the result of a run that had only waited. */
+const ONLY_WAITED: readonly unknown[] = [WAITS.pick, 'Tidying is off, so no summary was written.'];
+
 const tasks = [
   { id: 'reconcile_cards', label: 'Clear old asks',
     description: 'Closes an ask once a newer one in the same thread takes its place, and a review once its pull request is merged or closed.', run: reconcileOpenCards },
@@ -226,10 +236,11 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
     // An unreadable preferences row cannot authorize a provider call.
   }
   const defaults = tasks.map(({ id, label, description }): AutomationTaskConfig => {
-    const previous = Array.isArray(saved.tasks) ? saved.tasks.find((entry) => entry?.id === id) : undefined;
+    const stored = Array.isArray(saved.tasks) ? saved.tasks.find((entry) => entry?.id === id) : undefined;
+    const previous = ONLY_WAITED.includes(stored?.lastSummary) ? undefined : stored;
     const interrupted = previous?.lastStatus === 'running';
     return {
-      id, label, description, enabled: previous?.enabled ?? true,
+      id, label, description, enabled: stored?.enabled ?? true,
       lastRunAt: previous?.lastRunAt ?? null, lastStatus: interrupted ? 'error' : previous?.lastStatus ?? 'idle',
       lastSummary: storedWords(previous?.lastSummary, Boolean(previous?.lastError)),
       lastError: interrupted ? STOPPED_SHORT : storedWords(previous?.lastError),
@@ -272,7 +283,8 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
   }
   const state: AutomationSettingsState = {
     enabled: options.enabled ?? true, ...plan, intervalMinutes: options.intervalMinutes ?? 15, tasks: defaults,
-    recentRuns: (Array.isArray(saved.recentRuns) ? saved.recentRuns : []).filter((run) => run && typeof run === 'object').slice(0, 20)
+    recentRuns: (Array.isArray(saved.recentRuns) ? saved.recentRuns : [])
+      .filter((run) => run && typeof run === 'object' && !ONLY_WAITED.includes(run.summary)).slice(0, 20)
       .map((run) => ({
         ...run, taskLabel: storedWords(run.taskLabel) ?? run.taskId,
         summary: storedWords(run.summary, Boolean(run.error)), error: storedWords(run.error),
@@ -365,6 +377,10 @@ export class AutomationService {
     // Settings shows the pause as soon as the T3 folder changes profile, not only after a pass.
     const refused = t3ProfileProblem(this.config);
     if (refused) Object.assign(settings, { providerNote: PAUSED + refused, suggestedPlan: null });
+    for (const task of settings.tasks) {
+      const waits = waitsFor(task.id, settings);
+      if (waits) task.waitsFor = waits;
+    }
     return settings;
   }
 
@@ -513,7 +529,7 @@ export class AutomationService {
     if (this.state.providerNote?.startsWith(PAUSED)) this.note(null);
     if (!this.planner) return this.currentPick() ?? rulesOnly;
     const asked = profileOnDisk(this.config);
-    const { candidates, live } = await this.planner.candidates({ inUse: () => this.planInUse() });
+    const { candidates, leftOut, live } = await this.planner.candidates({ inUse: () => this.planInUse() });
     // Read the saved plan after the wait: the operator may have picked one while T3 answered.
     const saved = this.currentPick() ?? rulesOnly;
     for (const { providerInstanceId, displayName } of candidates) this.planNames.set(providerInstanceId, displayName);
@@ -552,26 +568,38 @@ export class AutomationService {
     if (this.state.providerNote === WAITING_NOTE) this.note(null);
     // With no plan in sight, T3 is not answering or not set up here: that proves nothing against a
     // saved plan, and is no reason for a card. Setup says plainly when no subscription can tidy. The
-    // same goes for a list T3 did not send itself, when the saved plan is one that only T3 names, and
-    // when it names the plan without the saved model.
+    // same goes for a list T3 did not send itself, when it lacks the saved plan and its program could
+    // start, and when it names the plan without the saved model. A saved plan listed with a reason cannot run.
     const savedProvider = candidates.find((c) => c.providerInstanceId === saved.provider);
-    if (candidates.length === 0 || (!live && !savedProvider && this.planner.mayHave(saved.provider))) return saved;
+    const row = leftOut.find((p) => p.providerInstanceId === saved.provider);
+    const unlisted = !live && !savedProvider && !row;
+    const problem = unlisted ? this.planner.problem(saved.provider) : null;
+    if (unlisted && !problem) return this.back(saved);
+    if (!row && candidates.length === 0) return saved;
+    const left = row ?? (problem && this.planner.mayHave(saved.provider) ? { displayName: 'The saved plan', ...problem } : null);
     const current = !live || savedProvider?.models.some((m) => m.id === saved.model) ? savedProvider : undefined;
     if (!best) {
-      this.raisePlanCard(ranked, saved.provider);
+      this.raisePlanCard(ranked, saved.provider, left);
       this.note(NONE_NOTE);
       return rulesOnly;
     }
     this.closeCard(PLAN_CARD_ID);
-    if (current?.quota.healthy) {
-      // Back on the saved plan: a note about moving to another one is out of date.
-      if (this.state.providerNote?.includes(' this time.') || this.state.providerNote?.startsWith(NONE_CAN)) this.note(null);
-      return saved;
-    }
-    const why = current ? planProblem(current, saved.provider) : savedProvider ? 'no longer offers the saved model' : 'is no longer in T3';
-    this.note(`${current?.displayName ?? savedProvider?.displayName ?? 'The saved plan'} ${why}, so tidying used ${best.displayName} this time. It goes back once the saved plan can serve.`);
+    if (current?.quota.healthy) return this.back(saved);
+    const why = current ? planProblem(current, saved.provider)
+      : savedProvider ? 'no longer offers the saved model' : left ? 'cannot tidy' : 'is no longer in T3';
+    this.note(joined(
+      `${(savedProvider ?? left)?.displayName ?? 'The saved plan'} ${why}, so tidying used ${best.displayName} this time. It goes back once the saved plan can serve.`,
+      row ? null : left?.reason ?? null,
+    ));
     const pick = candidateChoice(best);
     return { provider: pick.providerInstanceId, model: pick.model, effort: pick.effort };
+  }
+
+  /** Tidying runs on the saved plan again, so the card and a note about another plan are out of date. */
+  private back<T>(saved: T): T {
+    this.closeCard(PLAN_CARD_ID);
+    if (this.state.providerNote?.includes(' this time.') || this.state.providerNote?.startsWith(NONE_CAN)) this.note(null);
+    return saved;
   }
 
   private raisePickCard(best: MaintenanceModelCandidate, live: boolean) {
@@ -585,12 +613,15 @@ export class AutomationService {
       PICK_PLAN);
   }
 
-  private raisePlanCard(ranked: readonly MaintenanceModelCandidate[], saved: string) {
-    const summary = `${NONE_CAN}: ${ranked.map((c) => `${c.displayName} ${planProblem(c, saved)}`).join('; ')}.`;
+  /** `left` is the saved plan when it is one that tidying cannot use. */
+  private raisePlanCard(ranked: readonly MaintenanceModelCandidate[], saved: string, left?: (PlanProblem & { displayName: string }) | null) {
+    const others = ranked.map((c) => `${c.displayName} ${planProblem(c, saved)}`).join('; ');
+    const summary = joined(`${NONE_CAN}${others && `: ${others}`}.`, left ? `${left.displayName}: ${left.reason}` : null);
     // Only the picked model is full, so a pick in Settings helps at once and nobody has to wait.
     const other = ranked.find((c) => c.providerInstanceId === saved && c.models.some((m) => m.quota?.healthy));
     this.upsertHealthCard(PLAN_CARD_ID, 'health:maintenance-plan', 'maintenance-plan', 'Give tidying a plan', summary,
-      summary + `\n\n${other ? `Another model of ${other.displayName} has room.` : `${PUT_RIGHT} Settings shows the plan ${BRAND.name} uses.`}`,
+      summary + `\n\n${other ? `Another model of ${other.displayName} has room.`
+        : joined(left?.advice ?? null, others ? PUT_RIGHT : null, `Settings shows the plan ${BRAND.name} uses.`)}`,
       { text: other ? 'Pick another model' : 'See your plans', to: 'tidying-plan' });
   }
 
@@ -620,6 +651,7 @@ export class AutomationService {
 
   async run(taskId?: string, scheduled = false) {
     const runs: AutomationRunRecord[] = [];
+    let waiting = '';
     let plan: Plan | undefined;
     // The pick this run starts from. A model call goes out only while it is still the person's pick.
     let basis: Basis | null = null;
@@ -634,7 +666,11 @@ export class AutomationService {
         basis = pick && { ...pick, profile: profileOnDisk(this.config) };
         plan = chosen ?? pick ?? NO_PLAN;
       }
-      runs.push(await this.runOne(task, trigger, plan, basis));
+      const waits = waitsFor(task.id, { ...this.settings, ...plan });
+      // One that can do nothing is not run, so nothing says that it did. A press on it alone is told why.
+      if (!waits) runs.push(await this.runOne(task, trigger, plan, basis));
+      else if (taskId) runs.push(notRun(task, trigger, waits));
+      else waiting = waits;
     }
     this.store.reconcileWorkstreamsFromOpenCards();
     this.announce();
@@ -642,7 +678,7 @@ export class AutomationService {
       // One that runs already is none that failed.
       ok: runs.every((run) => run.status !== 'error'),
       // Why one failed goes along. Without its plan each fails for the same reason, which is said once.
-      summary: joined(...new Set(runs.flatMap((run) => [run.summary, run.error]))) || 'Everything that tidying does is turned off.',
+      summary: joined(...new Set(runs.flatMap((run) => [run.summary, run.error]))) || waiting || 'Everything that tidying does is turned off.',
       settings: this.settings, runs, run: runs[0],
     };
   }
@@ -656,10 +692,8 @@ export class AutomationService {
     const start = Date.now();
     const settings = { ...this.settings, ...plan };
     const record: AutomationRunRecord = {
-      id: randomUUID(), taskId: task.id, taskLabel: task.label, trigger,
-      startedAt: new Date(start).toISOString(), finishedAt: null, status: 'running', summary: null,
-      error: null, durationMs: null, provider: settings.provider || null,
-      model: settings.model || null, effort: settings.effort,
+      ...notRun(task, trigger, null), startedAt: new Date(start).toISOString(), finishedAt: null, status: 'running', durationMs: null,
+      provider: settings.provider || null, model: settings.model || null, effort: settings.effort,
     };
     if (this.active.has(task.id)) {
       record.status = 'skipped';
@@ -706,6 +740,24 @@ export class AutomationService {
     this.save();
     return record;
   }
+}
+
+/** A run that did nothing, with the reason. */
+function notRun(task: AutomationTaskConfig, trigger: AutomationRunRecord['trigger'], summary: string | null): AutomationRunRecord {
+  const now = new Date().toISOString();
+  return {
+    id: randomUUID(), taskId: task.id, taskLabel: task.label, trigger, startedAt: now, finishedAt: now, status: 'skipped', summary,
+    error: null, durationMs: 0, provider: null, model: null, effort: null,
+  };
+}
+
+/** What has to happen before this part can do anything, or null when it can run now. */
+function waitsFor(taskId: string, { enabled, provider, model, providerNote }: AutomationSettingsState): string | null {
+  if (taskId !== 'summarize_comms') return null;
+  if (providerNote?.startsWith(PAUSED)) return WAITS.pause;
+  if (!enabled) return WAITS.off;
+  if (providerNote?.startsWith(NONE_CAN)) return WAITS.room;
+  return provider && model ? null : WAITS.pick;
 }
 
 /** Why a plan cannot serve, to finish a sentence that starts with its name. `saved` is the plan the person picked. */
@@ -981,8 +1033,7 @@ async function reconcileComms({ store, config, settings, signal, permit, shown }
 
 /** Writes nothing without a plan. The panel then shows what is found without one. */
 async function summarizeComms({ config, settings, planName, signal, permit, shown, comms }: TaskContext): Promise<TaskResult> {
-  if (!settings.enabled) return { summary: 'Tidying is off, so no summary was written.' };
-  if (!comms || !configured(settings)) return { summary: 'Pick a plan to get summaries.' };
+  if (!comms) return { summary: '' };
   return summarizeWhoWaits(comms, {
     name: planName, permit, shown, signal,
     ask: (question, schema, validator, allow) => runStructuredLlm(config, settings, question, schema, validator, signal, allow),

@@ -514,6 +514,8 @@ describe('Slice 4: Live T3 provider catalog & native pending user-input support'
         },
       });
       expect(okCfg.statusCode).toBe(200);
+      // Recent activity names the plan, the model and its effort as the plan list does.
+      expect(server.store.listRecentAudit(1)[0]).toMatchObject({ summary: 'Model set for a thread', detail: 'Antigravity Alpha, Gemini Neon, Extra' });
 
       const retiredCfg = await server.app.inject({
         method: 'POST',
@@ -683,6 +685,10 @@ describe('Slice 4: Live T3 provider catalog & native pending user-input support'
         status: 'done',
         resolutionNote: 't3_request_completed',
       });
+      expect(server.store.listRecentAudit().map(({ targetId, summary, detail }) => [targetId, summary, detail])).toEqual([
+        [card.id, `Answered: ${card.title}`, null],
+        [card.id, `Answered: ${card.title}`, 'T3 still shows the question.'],
+      ]);
     });
 
     async function pendingFixture(onToolCall: Parameters<typeof createMockMcpTransport>[0]['onToolCall']) {
