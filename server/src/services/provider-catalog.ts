@@ -7,6 +7,7 @@ import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
 import { readEnvironmentId, t3ProfileProblem } from '../config.js';
 import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
 import type { RuntimeConfig, SubscriptionStatus } from '../types.js';
+import { takenOut } from './antigravity.js';
 import type { T3McpClient } from './t3-mcp.js';
 
 export interface ProviderOptionSpec {
@@ -48,7 +49,7 @@ export interface ProviderHome {
    * with this or with no folder at all, as T3 starts it: on a Mac, Claude Code finds its sign-in by it.
    */
   namedHome: string | null;
-  /** null means T3 manages the executable. Do not invoke a different account by default. */
+  /** Null when T3's settings name none and T3 looks for it itself, as it does for Antigravity. */
   binaryPath: string | null;
   /** The variables T3 starts the program with, without those it keeps secret. */
   variables: Record<string, string>;
@@ -686,12 +687,14 @@ const USUAL_FOLDER: Readonly<Record<string, readonly [folder: string, variable: 
 /** Names of variables that say who signs in or where requests go. A run has no tools, so what is for a tool does not count. */
 const ACCOUNT_OR_ADDRESS =
   /^HOME$|ANTHROPIC|CLAUDE|OPENAI|CODEX|CHATGPT|AWS|BEDROCK|AZURE|FOUNDRY|GOOGLE|GCLOUD|VERTEX|CLOUD_ML|PROXY|BASE_URL|ENDPOINT/i;
+/** The same for Antigravity, whose own ones start with these. Elsewhere they are for a tool. */
+const ANTIGRAVITY_OWN = /^(?:AGY|ANTIGRAVITY|GEMINI)_/i;
 /** Launch arguments that do the same. */
 const OWN_ROUTE =
   /(?:^|\s)(?:--(?:settings|setting-sources|bare|profile|oss|local-provider)(?![\w-])|-p)|\bprofiles?\s*[.=]|model_provider|_base_url|credentials_store/;
 
 /** Why tidying cannot use a plan that T3 has, and what to do. No value of a setting is in here, only the name of a variable. */
-export const OTHER_AGENT: PlanProblem = { reason: 'Tidying runs on Claude and Codex plans only.', advice: null };
+export const OTHER_AGENT: PlanProblem = { reason: 'Tidying runs on Claude, Codex and Antigravity plans only.', advice: null };
 export const TURNED_OFF: PlanProblem = { reason: 'It is turned off in T3.', advice: 'Turn it on there.' };
 export const UNCLEAR: PlanProblem = { reason: "T3's settings do not say how it starts.", advice: 'Restart T3, then check again.' };
 const UNREAD: PlanProblem = {
@@ -701,6 +704,10 @@ const FOLDER: PlanProblem = { reason: 'Its folder has to be inside your home fol
 const PROGRAM: PlanProblem = { reason: 'Its Binary path in T3 is no full path.', advice: 'Enter the full path there.' };
 const OWN_ARGUMENTS: PlanProblem = {
   reason: 'Tidying cannot use its launch arguments from T3.', advice: 'A plan without them can tidy.',
+};
+/** A key or a company's sign-in costs money for each use, where the others have a limit. */
+const OTHER_SIGN_IN: PlanProblem = {
+  reason: 'It does not sign in with a Google account.', advice: 'An Antigravity plan that does can tidy.',
 };
 const secretOf = (variable: string): PlanProblem => ({
   reason: `Only T3 can read its secret variable ${variable}.`, advice: 'A plan that signs in without it can tidy.',
@@ -715,13 +722,15 @@ const signInOf = (id: string): PlanProblem => ({
 
 /** The variables T3 gives a plan, and the name of a secret one without which a run could use another account. */
 function variablesOf(instance: Json): { variables: Record<string, string>; secret: string | null } {
+  const counts = (name: string) => (instance.driver === 'antigravity'
+    ? !takenOut(name) && (ACCOUNT_OR_ADDRESS.test(name) || ANTIGRAVITY_OWN.test(name)) : ACCOUNT_OR_ADDRESS.test(name));
   const variables: Record<string, string> = {};
   let secret: string | null = null;
   for (const item of list(instance.environment).map(record)) {
     const { name, value } = item;
     if (typeof name !== 'string' || !/^[a-z_][a-z0-9_]*$/i.test(name)) continue;
     if (item.sensitive || item.valueRedacted || item.secret !== undefined) {
-      if (ACCOUNT_OR_ADDRESS.test(name)) secret ??= name;
+      if (counts(name)) secret ??= name;
     } else {
       variables[name] = typeof value === 'string' ? value : '';
     }
@@ -747,6 +756,7 @@ export function resolveProviderHomePath(config: Config, providerInstanceId: stri
   if (!usual && driver !== 'antigravity') return OTHER_AGENT;
   const options = record(instance.config);
   if (driver === 'codex' && options.setupMode === 'managed') return signInOf(providerInstanceId);
+  if (driver === 'antigravity' && (options.authMethod || 'oauth-personal') !== 'oauth-personal') return OTHER_SIGN_IN;
   const { variables, secret } = variablesOf(instance);
   if (secret) return secretOf(secret);
   if (typeof options.launchArgs === 'string' && OWN_ROUTE.test(options.launchArgs)) return OWN_ARGUMENTS;
