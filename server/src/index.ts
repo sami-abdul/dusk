@@ -1715,9 +1715,9 @@ export async function createApp(opts?: {
     // Native T3 runtime requests (secret_request / user_input_request / approval_request) stay
     // open across plain chat replies and resolve only when T3 records a terminal item state.
     if (card.metadata?.t3RuntimeRequest || !markDone) return true;
-    const pending = card.items.length - Object.keys(extractValidAnsweredDecisions(card)).length;
     // One reply in words does not settle several questions.
-    if (pending > 1 && !confirmSent) return true;
+    if (!confirmSent && store.asksSeveral(card)) return true;
+    const pending = card.items.length - Object.keys(extractValidAnsweredDecisions(card)).length;
     const unresolved =
       card.kind === 'auth_grant' ||
       card.kind === 'outbound_draft' ||
