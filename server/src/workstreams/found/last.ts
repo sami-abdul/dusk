@@ -19,6 +19,8 @@ export interface LastList {
   said: Readonly<Record<string, readonly string[]>>;
   /** The threads and places that no plan has got, since the person hid their group or a question had no room for their row. */
   unsent: readonly string[];
+  /** Nothing in it is one with another owner's things without a tie. A list from before that was looked at does not have this. */
+  byOwner?: true;
 }
 
 /** What the person put before the title of a thread, and the group of T3 that they filed it in. */
@@ -52,12 +54,12 @@ class Placed {
 
   /**
    * What counts as new in a row: the open threads in it, or one place when it has none. What the rules put into a row that
-   * the last answer spoke of is not new, unless no plan has got anything of that row.
+   * the last answer spoke of is not new, unless no plan has got anything of that row. What came `apart` is.
    */
-  fresh(row: LastRow, isSaid: boolean, isOwn: (place: PlaceShare) => boolean): string[] {
+  fresh(row: LastRow, isSaid: boolean, isOwn: (place: PlaceShare) => boolean, apart: ReadonlySet<string>): string[] {
     const its = this.things(row, isOwn);
     const isUnsent = its.some((key) => this.unsent.has(key)) && !its.some(this.isPlaced);
-    const isNew = (key: string) => isUnsent || this.unsent.has(key) || (!isSaid && !this.known.has(key));
+    const isNew = (key: string) => isUnsent || apart.has(key) || this.unsent.has(key) || (!isSaid && !this.known.has(key));
     const open = row.threads.filter((ref) => isOpen(this.work.threads.get(ref)));
     return open.length ? open.filter(isNew) : keysOf({ ...inside(row), threads: [] }).filter(isNew).slice(0, 1);
   }
@@ -82,7 +84,7 @@ export const unsentOf = (first: Unasked, work: Work, question: Pick<Numbered, 'r
 
 /** What to keep of a list for the next look. */
 export const keeping = ({ groups, workstreams }: Sorted, work: Work, unsent: readonly string[]): LastList => ({
-  unsent,
+  unsent, byOwner: true,
   said: Object.fromEntries([...work.threads.values()].filter(isOpen).map((thread) => [thread.ref, sayings(thread)] as const).filter(([, said]) => said.length)),
   groups: groups.map(({ key, name, threads }) => ({ key, name, threads })),
   workstreams: workstreams.map(({ name, namedBy, others, group, threads, places }) => ({ name, namedBy, others, group, threads, places })),
@@ -240,13 +242,15 @@ export function* layOver(facts: WorkFacts, work: Work, { sorted: found, hidden, 
     workstreams: last.workstreams.flatMap((row) => { const its = has.get(row); return its ? [{ name: nameOf(row), group: idOf(row.group), has: its }] : []; }),
   };
   const stood = new Map(last.groups.map(({ key }) => [idOf(key), key]));
-  const { sorted: laid, said } = yield* new Answering(facts, work, sorted, asked, answer, { groups: [...last.groups, ...given], stood, hidden, given: new Set(called.keys()) }).result();
+  const { sorted: laid, said, apart } = yield* new Answering(facts, work, sorted, asked, answer, { groups: [...last.groups, ...given], stood, hidden, given: new Set(called.keys()) }).result();
   const isOwnNow = owning(laid.workstreams);
   const still = new Set(laid.workstreams.filter((row) => {
     const best = row.namedBy === 'plan' ? matching.best(row, isOwnNow) : null;
     return best !== null && best.row.name === row.name && best.part >= 0.5;
   }));
   const placed = new Placed(work, last);
-  const fresh = new Set([...laid.groups.flatMap(({ threads }) => placed.loose(threads)), ...laid.workstreams.flatMap((row) => placed.fresh(row, said.has(row), isOwnNow))]);
+  // A plan that was asked without a word about owners gets what it put together wrongly once more. After that it stays apart.
+  const parted = last.byOwner ? new Set<string>() : apart;
+  const fresh = new Set([...laid.groups.flatMap(({ threads }) => placed.loose(threads)), ...laid.workstreams.flatMap((row) => placed.fresh(row, said.has(row), isOwnNow, parted))]);
   return { sorted: laid, still, fresh };
 }

@@ -18,6 +18,7 @@ interface SentRow {
   projects?: Named | string[];
   folders?: Named | string[];
   workedIn?: string[];
+  tied?: string[];
   open: { tasks: number; pulls: number; agents: number };
   tasks?: string[];
   pulls?: string[];
@@ -35,11 +36,17 @@ export class Ids {
   constructor(readonly sent: Sent) {}
   private readonly must = (id: string | undefined, name: string) => { if (!id) throw new Error(`Nothing in the question is called "${name}".`); return id; };
   private find = (all: Named | string[] = {}, name: string) => Object.entries(all).find(([id, one]) => one === name && /^[TP]/.test(id))?.[0];
+  /** Without the account before a repository, and without what stands behind a project. */
+  private bare = (all: Named | string[] = {}, isRepository = false) => Object.fromEntries(Object.entries(all).map(([id, one]) => [id, isRepository ? one.split('/').at(-1)! : one.replace(/ \([^()]*\)$/, '')]));
   group = (name: string) => this.must(this.sent.groups.find((one) => one.name === name)?.id, name);
   row = (name: string) => this.must(this.sent.list.find((one) => one.name === name)?.id, name);
   rows = (...names: string[]) => names.map(this.row);
   thread = (title: string) => this.must([...this.sent.groups.map(({ loose }) => loose), ...this.sent.list.map(({ threads }) => threads)].map((all) => this.find(all, title)).find(Boolean), title);
-  place = (name: string) => this.must(this.sent.list.flatMap((one) => [one.repositories, one.projects, one.folders]).map((all) => this.find(all, name)).find(Boolean), name);
+  /** By its whole name in the question, or by its own name alone. */
+  place = (name: string) => {
+    const all = this.sent.list.flatMap(({ repositories, projects, folders }) => [repositories, projects, folders, this.bare(repositories, true), this.bare(projects)]);
+    return this.must(all.map((one) => this.find(one, name)).find(Boolean), name);
+  };
   /** The whole list as it was sent, as an answer. */
   same = () => ({ groups: [] as { id: string; name: string }[], workstreams: this.sent.list.map(({ id, name = '', group }) => ({ name, group, has: [id] })) });
 }
