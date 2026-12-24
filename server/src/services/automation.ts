@@ -16,7 +16,8 @@ import {
 import { hasWhatsAppMedia, isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import { summarizeWhoWaits, type CommsAccess } from '../comms/summaries.js';
 import {
-  arrayOf, EFFORT_PATTERN, objectSchema, prompt, runStructuredLlm, stringSchema, withoutLinksAndKeys, type LlmResult, type SendCheck,
+  arrayOf, EFFORT_PATTERN, INTERRUPTED, NO_ANSWER, NOT_STARTED, objectSchema, prompt, runStructuredLlm, stringSchema, UNREADABLE,
+  withoutLinksAndKeys, type LlmResult, type SendCheck,
 } from './automation-llm.js';
 import { canSafelySupersede, eligibleCard, groupedCards, reconcileCards } from './card-dedup.js';
 import { candidateChoice, rankPlans, type MaintenancePlanner } from './maintenance-plans.js';
@@ -44,8 +45,35 @@ const STOPPED_GONE = 'Something in this batch changed or was removed during the 
 export const PLAN_CARD_ID = 'auto-health:maintenance-plan';
 /** The Needs You card that asks the person to pick a plan while none is saved. */
 export const PICK_CARD_ID = 'auto-health:pick-tidying-plan';
-/** Settings' note while tidying waits for the person's pick. */
-export const WAITING_NOTE = 'Tidying waits for you to pick a plan. Until then only the fixed rules run, and nothing is sent to a model.';
+/** Settings' note while tidying waits for the person's pick. The Needs You card says it too. */
+export const WAITING_NOTE = 'Tidying waits for you to pick a plan. Nothing is sent to a model until you do.';
+const NONE_CAN = 'None of your plans can tidy right now';
+/** Settings' note while no plan can serve. */
+export const NONE_NOTE = `${NONE_CAN}. ${BRAND.name} shows a card in Needs You until one can.`;
+const NO_PICK = 'The plan was no longer picked, so nothing more was sent to a model.';
+const PUT_RIGHT = 'Fix one of them in T3, or wait until one has room again.';
+/** What earlier versions stored, and what is said now. The name of the product is in none of them, since it may change. */
+const OLD_WORDS: readonly (readonly [string, string])[] = [
+  ['Tidying waits for you to pick a plan. Until then only the fixed rules run, and nothing is sent to a model.', WAITING_NOTE],
+  ['Tidying waits for you to pick a T3 plan. Until you do, only the fixed rules run and nothing is sent to a model.', WAITING_NOTE],
+  ['No T3 subscription can tidy right now, so only the fixed rules run.', `${NONE_CAN}.`],
+  ['shows a card in Needs You until a plan can.', 'shows a card in Needs You until one can.'],
+  ['No T3 subscription can run background tidying', NONE_CAN],
+  ['No T3 subscription on this machine can run background tidying', NONE_CAN],
+  [' The fixed rules still run.', ''],
+  ['Sign in to a subscription in T3 or wait for its room to come back.', PUT_RIGHT],
+  ['Give tidying a subscription', 'Give tidying a plan'],
+  ['No plan is picked for this T3 profile, so only the fixed rules ran.', NO_PICK],
+  ['The automation provider failed or timed out.', NO_ANSWER],
+  ['The model returned an invalid structured response.', UNREADABLE],
+  ['The selected automation provider is unavailable or unsupported.', NOT_STARTED],
+  ['Automation was interrupted.', INTERRUPTED],
+  ['Tidying was interrupted.', INTERRUPTED],
+  ['Pick another subscription.', 'Pick another plan.'],
+];
+const inTodaysWords = (text: string) => OLD_WORDS.reduce((said, [was, now]) => said.replace(was, now), text);
+/** The same for a value that was read back and may be anything. */
+const storedWords = (value: unknown) => (typeof value === 'string' ? inTodaysWords(value) : null);
 const PAUSED = 'Tidying is paused. ';
 
 /** Whether a settings change sets the plan: its provider, model or effort, or clears it. */
@@ -81,7 +109,7 @@ const tasks = [
   { id: 'reconcile_cards', label: 'Reconcile open cards',
     description: 'Close superseded asks and reviews for merged or closed pull requests.', run: reconcileOpenCards },
   { id: 'reconcile_comms', label: 'Reconcile comms waiting list',
-    description: 'Check whether the operator or a teammate already answered each conversation.', run: reconcileComms },
+    description: 'Check whether you or a teammate already answered each conversation.', run: reconcileComms },
   { id: 'triage_degraded_health', label: 'Triage degraded health checks',
     description: 'Flag broken connections and expired logins, then clear recovered alerts.', run: triageHealth },
   { id: 'summarize_comms', label: 'Summarize who waits',
@@ -141,8 +169,8 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
     return {
       id, label, description, enabled: previous?.enabled ?? true,
       lastRunAt: previous?.lastRunAt ?? null, lastStatus: interrupted ? 'error' : previous?.lastStatus ?? 'idle',
-      lastSummary: previous?.lastSummary ?? null,
-      lastError: interrupted ? 'The server stopped during this run.' : previous?.lastError ?? null,
+      lastSummary: storedWords(previous?.lastSummary),
+      lastError: interrupted ? 'The server stopped during this run.' : storedWords(previous?.lastError),
       lastDurationMs: previous?.lastDurationMs ?? null,
     };
   });
@@ -178,9 +206,10 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
   }
   const state: AutomationSettingsState = {
     enabled: options.enabled ?? true, ...plan, intervalMinutes: options.intervalMinutes ?? 15, tasks: defaults,
-    recentRuns: Array.isArray(saved.recentRuns) ? saved.recentRuns.slice(0, 20) : [],
+    recentRuns: (Array.isArray(saved.recentRuns) ? saved.recentRuns : []).filter((run) => run && typeof run === 'object').slice(0, 20)
+      .map((run) => ({ ...run, summary: storedWords(run.summary), error: storedWords(run.error) })),
     updatedAt: saved.updatedAt ?? null,
-    providerNote: autoPicked ? WAITING_NOTE : typeof saved.providerNote === 'string' ? saved.providerNote.slice(0, 400) : null,
+    providerNote: autoPicked ? WAITING_NOTE : storedWords(saved.providerNote)?.slice(0, 400) ?? null,
     suggestedPlan: suggestedFrom(saved.suggestedPlan),
     // Filled in from the folder each time the settings are read.
     profile: '',
@@ -219,6 +248,8 @@ export class AutomationService {
     private readonly comms?: CommsAccess
   ) {
     ({ state: this.state, picks: this.picks } = initialSettings(store));
+    // Reworded in place: a card the person closed stays closed when the next pass writes it again.
+    for (const id of [PICK_CARD_ID, PLAN_CARD_ID]) store.rewordCard(id, inTodaysWords);
     this.save();
   }
 
@@ -345,11 +376,11 @@ export class AutomationService {
    * same pick, so the plan alone does not show a switch. The plan itself is that pick or a move from it.
    */
   private permit(basis: Basis | null, signal: AbortSignal): string | null {
-    if (signal.aborted || this.stopping) return 'Tidying was interrupted.';
+    if (signal.aborted || this.stopping) return INTERRUPTED;
     const refused = t3ProfileProblem(this.config);
     if (refused) return PAUSED + refused;
     const pick = this.currentPick();
-    if (!pick) return 'No plan is picked for this T3 profile, so only the fixed rules ran.';
+    if (!pick) return NO_PICK;
     if (!basis || pick.provider !== basis.provider || pick.model !== basis.model) return STOPPED_CHANGED;
     // A pick made before T3 named its profile follows the first one it names, see `currentPick`.
     if (basis.profile !== 'local' && basis.profile !== profileOnDisk(this.config)) return STOPPED_CHANGED;
@@ -416,7 +447,7 @@ export class AutomationService {
         this.suggest(null);
         this.closeCard(PICK_CARD_ID);
         this.raisePlanCard(ranked);
-        this.note(`No T3 subscription can tidy right now, so only the fixed rules run. ${BRAND.name} shows a card in Needs You until a plan can.`);
+        this.note(NONE_NOTE);
       } else {
         // No plan in sight: an offer made earlier may be out of date, so none is shown.
         this.suggest(null);
@@ -436,13 +467,13 @@ export class AutomationService {
     const current = !live || savedProvider?.models.some((m) => m.id === saved.model) ? savedProvider : undefined;
     if (!best) {
       this.raisePlanCard(ranked);
-      this.note(`No T3 subscription can tidy right now, so only the fixed rules run. ${BRAND.name} shows a card in Needs You until a plan can.`);
+      this.note(NONE_NOTE);
       return rulesOnly;
     }
     this.closeCard(PLAN_CARD_ID);
     if (current?.quota.healthy) {
       // Back on the saved plan: a note about moving to another one is out of date.
-      if (this.state.providerNote?.includes(' this time.') || this.state.providerNote?.startsWith('No T3 subscription')) this.note(null);
+      if (this.state.providerNote?.includes(' this time.') || this.state.providerNote?.startsWith(NONE_CAN)) this.note(null);
       return saved;
     }
     const why = current ? planProblem(current) : savedProvider ? 'no longer offers the saved model' : 'is no longer in T3';
@@ -453,7 +484,7 @@ export class AutomationService {
 
   private raisePickCard(best: MaintenanceModelCandidate, live: boolean) {
     const title = 'Pick a plan for tidying';
-    const summary = 'Tidying waits for you to pick a T3 plan. Until you do, only the fixed rules run and nothing is sent to a model.';
+    const summary = WAITING_NOTE;
     // How much is left is said only as T3 says it now: this card stays open for days.
     const room = !live || best.quota.headroomPct === null ? 'is signed in and ready' : `has the most room (${best.quota.headroomPct}% left)`;
     this.upsertHealthCard(PICK_CARD_ID, 'health:pick-tidying-plan', 'pick-tidying-plan', title, summary,
@@ -465,12 +496,9 @@ export class AutomationService {
   }
 
   private raisePlanCard(ranked: readonly MaintenanceModelCandidate[]) {
-    const reasons = ranked.slice(0, 4).map((c) => `${c.displayName} ${planProblem(c)}`);
-    const summary = ranked.length
-      ? `No T3 subscription can run background tidying: ${reasons.join('; ')}. The fixed rules still run.`
-      : 'No T3 subscription on this machine can run background tidying. The fixed rules still run.';
-    this.upsertHealthCard(PLAN_CARD_ID, 'health:maintenance-plan', 'maintenance-plan', 'Give tidying a subscription', summary,
-      summary + `\n\nSign in to a subscription in T3 or wait for its room to come back. Settings shows the plan ${BRAND.name} uses.`);
+    const summary = `${NONE_CAN}: ${ranked.map((c) => `${c.displayName} ${planProblem(c)}`).join('; ')}.`;
+    this.upsertHealthCard(PLAN_CARD_ID, 'health:maintenance-plan', 'maintenance-plan', 'Give tidying a plan', summary,
+      summary + `\n\n${PUT_RIGHT} Settings shows the plan ${BRAND.name} uses.`);
   }
 
   private upsertHealthCard(
@@ -613,7 +641,7 @@ function afterCall<T>(result: LlmResult<T>, signal: AbortSignal, summary: string
   if (result.ok && !signal.aborted) return null;
   // Stopped by the send check before anything started: quiet, with the reason.
   if (!result.ok && result.refused && !signal.aborted) return { summary: summary + ' ' + result.error };
-  return { summary, error: result.ok ? 'Automation was interrupted.' : result.error };
+  return { summary, error: result.ok ? INTERRUPTED : result.error };
 }
 
 async function reconcileOpenCards({ store, config, settings, signal, permit, shown }: TaskContext): Promise<TaskResult> {

@@ -1,13 +1,16 @@
+import { readFileSync } from 'node:fs';
 import { act, Children, isValidElement, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { BRAND, mergeAlertSettings, type AlertRefusal, type AlertSettings } from '@dusk/shared';
+import { comeBack } from '@/components/onboarding/__tests__/harness';
 import { AlertsSection, TimeField } from '@/components/settings/AlertsSection';
-import { VoiceSection } from '@/components/settings/VoiceSection';
+import { PREPARE_DICTATION, VoiceSection } from '@/components/settings/VoiceSection';
 import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { alertsTurnedOff, madeWithKey } from '@/lib/browser-push';
 import { FluidProvider } from '@/lib/fluid-provider';
+import { unreachable } from '@/lib/reach';
 import type { DashboardSnapshot } from '@/lib/types';
 
 const KEY = 'BPk-7_x9';
@@ -255,7 +258,7 @@ describe('alerts in this browser', () => {
     await flip('browser-alerts', false);
     expect(browser.sub!.unsubscribe).not.toHaveBeenCalled();
     expect([isOn('browser-alerts'), alertsTurnedOff()]).toEqual([true, false]);
-    expect(text()).toContain(`Could not turn alerts off. ${BRAND.name} did not answer.`);
+    expect(text()).toContain(`Could not turn alerts off. ${unreachable()}`);
 
     // Heard, though the answer was lost.
     const real = answer.getMockImplementation()!;
@@ -307,6 +310,16 @@ describe('alerts in this browser', () => {
     expect(text()).toContain('Could not check whether alerts are on in this browser.');
     signedUp.add(HERE);
     await press('Check again');
+    expect(isOn('browser-alerts')).toBe(true);
+  });
+
+  it('asks again by itself when the server is back', async () => {
+    browser = { ...browser, sub: signUpOf(KEY), permission: 'granted' };
+    signedUp.add(HERE);
+    answer.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await mount();
+    expect(text()).toContain('Could not check whether alerts are on in this browser.');
+    await comeBack();
     expect(isOn('browser-alerts')).toBe(true);
   });
 
@@ -436,10 +449,10 @@ describe('what alerts the person, and when', () => {
     await flip('alert-asks', true);
     expect(isOn('alert-asks')).toBe(false);
     expect(text()).toContain('Could not save. Gateway error');
-    // Nobody answers. Each browser words that in its own way, so the page has its own.
+    // Nobody answers. Each browser words that in its own way, so the page has the words of its line on top.
     answer.mockRejectedValueOnce(new TypeError('Load failed')).mockRejectedValueOnce(new TypeError('Load failed'));
     await flip('alert-asks', true);
-    expect(text()).toContain(`Could not save. ${BRAND.name} did not answer.`);
+    expect(text()).toContain(`Could not save. ${unreachable()}`);
     await press('Try again');
     expect(isOn('alert-asks')).toBe(true);
     expect(markup()).not.toContain('data-alerts-error');
@@ -455,7 +468,7 @@ describe('what alerts the person, and when', () => {
     expect(control('dataAttr', 'start')).toMatchObject({ value: '22:30' });
     const failures = () => ['Questions, approvals and sign-ins', 'Failed runs and broken connections', 'Quiet hours']
       .map((title) => control('title', title)!.failure);
-    const message = `Could not save. ${BRAND.name} did not answer.`;
+    const message = `Could not save. ${unreachable()}`;
     expect(failures()).toEqual([undefined, message, message]);
 
     answer.mockImplementation(real);
@@ -537,6 +550,8 @@ describe('spoken answers', () => {
     expect(renderToStaticMarkup(<VoiceSection available />)).toContain('Ready');
     const off = renderToStaticMarkup(<VoiceSection available={false} />);
     expect(off).toContain('Not set up');
-    expect(off).toContain('uv sync');
+    expect(off).toContain(PREPARE_DICTATION);
+    // The check on a real Mac runs the README's command, so the page has to name the same one.
+    expect(readFileSync(new URL('../../../../README.md', import.meta.url), 'utf8')).toContain(`\n${PREPARE_DICTATION}\n`);
   });
 });

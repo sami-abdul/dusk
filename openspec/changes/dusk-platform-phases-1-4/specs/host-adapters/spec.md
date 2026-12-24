@@ -19,7 +19,7 @@ The server SHALL reach quota readings, the watch bridge, the local vault and loc
 - **THEN** the fault is reported as before, and alerts raised earlier stay open until a good reading arrives
 
 #### Scenario: Dictation without all of its parts
-- **WHEN** the dictation worker is installed and `ffmpeg` is not
+- **WHEN** the dictation worker's script is there and its Python packages are not
 - **THEN** dictation is reported as unavailable, because every recording would fail
 
 ### Requirement: No Unrequested Reading

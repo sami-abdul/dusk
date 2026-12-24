@@ -6,12 +6,14 @@ import { EnvironmentAggregator } from '../t3-host/aggregator.js';
 import { EnvironmentAskStore, type AskInput } from '../t3-host/asks.js';
 import { shownAsk } from '../t3-host/linked-cards.js';
 import { linkedSource } from '../t3-host/linked-source.js';
+import { ROUTE_BOUNDS, RouteManager } from '../t3-host/route-manager.js';
 import { RpcClient } from '../t3-host/rpc-client.js';
 import type { EnvironmentStore } from '../t3-host/store.js';
-import type { Environment, StreamEvent } from '../t3-host/types.js';
+import { AuthError, HostError, type Environment, type Route, type StreamEvent } from '../t3-host/types.js';
 import type { RuntimeConfig } from '../types.js';
 import {
-  anotherMachine, at, cleanUp, cleanup, database, DONE, dusk, FAILED, later, listed, NEEDS, project, said, type Listed, type Said,
+  anotherMachine, at, cleanUp, cleanup, database, DONE, dusk, FAILED, later, listed, NEEDS, pair, project, said, type Listed,
+  type Machine, type Said,
 } from './fixtures/linked-machine.js';
 
 afterEach(cleanUp);
@@ -765,10 +767,345 @@ describe('A machine that ended its pairing', () => {
     expect(await alerts(7)).toEqual([]);
   }, 20_000);
 
+  it('is not one that something in front of its T3 lets nobody through to', async () => {
+    const t3 = await anotherMachine();
+    const inbox = await dusk(t3);
+    const machine = async () => (await inbox.feed()).environments[0].status;
+    await vi.waitFor(async () => expect(await machine()).toBe('online'), { timeout: 5000 });
+    t3.state.walled = true;
+    t3.drop();
+    // Its address is asked again, and more than once.
+    for (let i = 0; i < 3; i++) await inbox.call('POST', '/environments/probe-all');
+    // To connect it again would not help, so it is offline and has no card that asks for it.
+    expect(await machine()).toBe('degraded');
+    expect((await inbox.feed()).cards).toEqual([]);
+  }, 20_000);
+
   it.each([['offline', 'sign_in'], ['healthy', 'degraded']])('with another address that is %s counts as %s', (health, status) => {
     const routes = [{ kind: 'lan', health: 'unauthorized' }, { kind: 'tailscale', health }];
     const host = { id: 'studio', name: 'Studio', enabled: true, activeRoute: null, routes } as Environment;
     expect(new T3HostAdapter(host, {} as RuntimeConfig, {} as EnvironmentStore, () => undefined).status).toBe(status);
+  });
+});
+
+describe('The first list of a machine', () => {
+  async function twoThreads() {
+    const t3 = await anotherMachine();
+    t3.hold(listed('colour', 'Header colour'), [said('ask-colour', 'assistant', NEEDS('pick a colour'), 1)]);
+    t3.hold(listed('totals', 'Order totals'), [said('done-totals', 'assistant', DONE, 1)]);
+    return t3;
+  }
+  /** Dusk's connection alone, with its clock in the test's hands: a heartbeat every twelve seconds, eight for an answer. */
+  async function connect(t3: Machine) {
+    const real = setTimeout;
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+    cleanup.push(() => { vi.useRealTimers(); });
+    const states: string[] = [];
+    const lists: string[][] = [];
+    const reads: string[] = [];
+    const client = new RpcClient({
+      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, accepts: () => true,
+      onEvent: (event) => {
+        if (event.type === 'snapshot') lists.push(event.threads.map((t) => t.id).sort());
+        if (event.type === 'projection') reads.push(event.threadId);
+      },
+      onChange: (up) => states.push(up ? 'up' : 'lost'),
+    });
+    cleanup.push(() => client.stop());
+    client.start();
+    await vi.waitFor(() => expect(t3.state.listOptions).toHaveLength(1), { timeout: 5000 });
+    /** Lets time pass, once everything T3 sent so far has arrived. Without a number, up to the next heartbeat. */
+    const pass = async (ms = 12_000) => {
+      await new Promise((resolve) => real(resolve, 20));
+      vi.advanceTimersByTime(ms);
+    };
+    return { client, states, lists, reads, pass };
+  }
+
+  it('is asked for without the threads the inbox never shows', async () => {
+    const t3 = await twoThreads();
+    await connect(t3);
+    expect(t3.state.listOptions).toEqual([{ omitIdleSubagents: true, omitOlderSettled: true }]);
+  }, 20_000);
+
+  it('gets all the time it needs while it is arriving', async () => {
+    const t3 = await twoThreads();
+    t3.state.pieces = 10;
+    const { client, states, lists, pass } = await connect(t3);
+    // Nearly two minutes, in which no answer to a heartbeat gets through.
+    for (let i = 0; i < 9; i++) {
+      t3.piece();
+      await pass();
+      expect(client.arriving).toBe(true);
+    }
+    expect(states).toEqual([]);
+    t3.piece();
+    await vi.waitFor(() => expect(states).toEqual(['up']), { timeout: 5000 });
+    expect(lists).toEqual([['colour', 'totals']]);
+    expect(t3.state.sockets).toBe(1);
+  }, 20_000);
+
+  it('brings a card for each thread that waits, and rings only for what came after the machine was connected', async () => {
+    const t3 = await twoThreads();
+    t3.hold(listed('labels', 'Order labels', { status: 'failed' }));
+    t3.hold(listed('import', 'Nightly import', { status: 'waiting', activeRunId: 'run:import:1', latestRunCompletedAt: null }), [],
+      [{ id: 'request-import', kind: 'user_input', status: 'pending', createdAt: at(1) }]);
+    const dbPath = database();
+    pair(dbPath, { local: t3 }, at(5));
+    const inbox = await dusk(null, dbPath);
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['colour', 'import', 'labels']), { timeout: 5000 });
+    t3.hold({ ...t3.rows.get('totals')!, updatedAt: at(6), latestUserAuthoredMessageAt: at(5) }, [
+      said('u4', 'user', 'One more', 5), said('ask-totals', 'assistant', NEEDS('round up or down'), 6)]);
+    t3.send(t3.updated(t3.rows.get('totals')!));
+    await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['colour', 'import', 'labels', 'totals']), { timeout: 5000 });
+    await inbox.sync.syncNow(true);
+    await vi.waitFor(() => expect(inbox.alerts.map((id) => id.split('/')[1])).toContain('totals'), { timeout: 5000 });
+    await later();
+    expect(inbox.alerts).toHaveLength(1);
+
+    // The agent asks again what waited before, word for word. The card stays, and it rings once.
+    t3.hold({ ...t3.rows.get('colour')!, updatedAt: at(7) }, [
+      said('ask-colour', 'assistant', NEEDS('pick a colour'), 1), said('ask-again', 'assistant', NEEDS('pick a colour'), 7)]);
+    t3.send(t3.updated(t3.rows.get('colour')!));
+    await vi.waitFor(() => expect(inbox.asks()).toMatchObject({ 'colour/ask-again': 'open' }), { timeout: 5000 });
+    await inbox.sync.syncNow(true);
+    await vi.waitFor(() => expect(inbox.alerts.map((id) => id.split('/')[1])).toEqual(['totals', 'colour']), { timeout: 5000 });
+    await inbox.sync.syncNow(true);
+    await later();
+    expect(inbox.alerts).toHaveLength(2);
+    expect(await inbox.cards()).toEqual(['colour', 'import', 'labels', 'totals']);
+  }, 20_000);
+
+  it('is given up when nothing more of it came for a minute', async () => {
+    const t3 = await twoThreads();
+    t3.state.pieces = 10;
+    const { client, states, pass } = await connect(t3);
+    for (let i = 0; i < 3; i++) {
+      t3.piece();
+      await pass();
+    }
+    for (let i = 0; i < 4; i++) await pass();
+    expect(client.arriving).toBe(false);
+    expect(states).toEqual([]);
+    await pass();
+    expect(states).toEqual(['lost']);
+    t3.state.pieces = 0;
+    await vi.waitFor(() => expect(states).toEqual(['lost', 'up']), { timeout: 5000 });
+  }, 20_000);
+
+  it('is given up when T3 only answers heartbeats for a minute', async () => {
+    const t3 = await twoThreads();
+    t3.state.firstMessage = { kind: 'synchronized' };
+    t3.state.detailsAfterList = false;
+    const { client, states, pass } = await connect(t3);
+    // The first one still finds T3's other first messages. They are no list, so none counts as arriving.
+    for (let i = 0; i < 5; i++) {
+      await pass();
+      expect(client.arriving).toBe(false);
+    }
+    expect(states).toEqual([]);
+    await pass();
+    expect(states).toEqual(['lost']);
+  }, 20_000);
+
+  it('is not cut off by a check of its route, and the machine counts as connecting meanwhile', async () => {
+    const t3 = await twoThreads();
+    t3.state.pieces = 3;
+    const inbox = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.listOptions).toHaveLength(1), { timeout: 5000 });
+    t3.piece();
+    // The list fills the line, so a check of the route gets no answer.
+    t3.state.away = true;
+    const { environments } = (await inbox.app.inject({ method: 'POST', url: '/api/environments/probe-all' })).json();
+    expect(environments).toMatchObject([{ status: 'connecting', activeRoute: 'local' }]);
+    t3.piece();
+    t3.piece();
+    await inbox.shows('Header colour');
+    expect(t3.state.sockets).toBe(1);
+  }, 20_000);
+
+  it('is not started over when the person has the machine checked again meanwhile', async () => {
+    const t3 = await twoThreads();
+    t3.state.pieces = 3;
+    const inbox = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.listOptions).toHaveLength(1), { timeout: 5000 });
+    t3.piece();
+    await inbox.app.inject({ method: 'POST', url: '/api/environments/probe-all' });
+    t3.piece();
+    t3.piece();
+    await inbox.shows('Header colour');
+    expect(t3.state.sockets).toBe(1);
+  }, 20_000);
+
+  it('is followed by reads of its threads, which get their time on a slow line too', async () => {
+    const t3 = await twoThreads();
+    for (const [id, row] of t3.rows) t3.hold(row, [said('report-' + id, 'assistant', 'A long report. '.repeat(500), 1)]);
+    t3.state.readPieces = 8;
+    const { states, reads, pass } = await connect(t3);
+    await vi.waitFor(() => expect(t3.state.reads).toHaveLength(2), { timeout: 5000 });
+    // A piece every seven seconds, so close to a minute for both.
+    for (let i = 0; i < 8; i++) {
+      expect(reads).toEqual([]);
+      t3.piece();
+      await pass(7_000);
+    }
+    await vi.waitFor(() => expect(reads.sort()).toEqual(['colour', 'totals']), { timeout: 5000 });
+    expect([t3.state.reads.length, states]).toEqual([2, ['up']]);
+  }, 20_000);
+
+  it('gives up on a read that T3 never answers, although the line brings other news', async () => {
+    const t3 = await twoThreads();
+    const { client, reads, pass } = await connect(t3);
+    await vi.waitFor(() => expect(reads).toHaveLength(2), { timeout: 5000 });
+    t3.state.readPieces = 1;
+    let ended = '';
+    client.timeline('colour').catch((error: Error) => { ended = error.message; });
+    for (let i = 0; i < 4; i++) {
+      expect(ended).toBe('');
+      t3.sendAnyway(t3.updated(t3.rows.get('totals')!));
+      await pass(8_000);
+    }
+    await vi.waitFor(() => expect(ended).toBe('T3 is not answering right now.'));
+
+    // Without other news it is given up at once.
+    ended = '';
+    client.timeline('colour').catch((error: Error) => { ended = error.message; });
+    await pass(8_000);
+    await vi.waitFor(() => expect(ended).toBe('T3 is not answering right now.'));
+  }, 20_000);
+
+  it('leaves an open connection up while a long message holds back the answers to its heartbeats', async () => {
+    const t3 = await twoThreads();
+    const { states, pass } = await connect(t3);
+    await vi.waitFor(() => expect(states).toEqual(['up']), { timeout: 5000 });
+    t3.sendSlowly(6, t3.updated(t3.rows.get('colour')!));
+    for (let i = 0; i < 6; i++) {
+      t3.piece();
+      await pass();
+    }
+    await pass();
+    expect(states).toEqual(['up']);
+    // Without an answer and without anything else, it ends. A relay between the two may still send a Ping of its own.
+    t3.sendSlowly(6, t3.updated(t3.rows.get('colour')!));
+    expect(states).toEqual(['up']);
+    for (let i = 0; i < 2; i++) {
+      t3.ping();
+      await pass();
+    }
+    expect(states).toEqual(['up', 'lost']);
+  }, 20_000);
+});
+
+describe('A check of the route in use', () => {
+  const silent = () => new Promise<never>(() => undefined);
+  const refuses = async () => { throw new AuthError(); };
+  /** A relay on the way answers in T3's place. */
+  const errorPage = async () => { throw new HostError('No T3 answers at that address.', 502); };
+  /** A machine in use over Tailscale, where a check ends as `check` does. Its LAN address answers. */
+  function machine(check: () => Promise<unknown>, line: { brings: boolean; loading: boolean }) {
+    const route = (kind: 'tailscale' | 'lan'): Route => ({ kind, origin: 'https://' + kind, latencyMs: null, mode: 'rpc', health: 'healthy',
+      successes: 1, checkedAt: null, lastSuccessAt: null });
+    const host: Environment = { id: 'studio', name: 'Studio', kind: 'desktop', preferredRoute: null, activeRoute: 'tailscale', enabled: true,
+      localFallback: false, linkOut: 'app', addedAt: at(0), t3Version: null, switchedAt: 0, routes: [route('tailscale'), route('lan')] };
+    const manager = new RouteManager(host, (r) => (r.kind === 'tailscale' ? check() : Promise.resolve()), () => undefined, 30);
+    let heard = 1;
+    manager.connection = (r) => (r.kind === 'tailscale' ? { heard: line.brings ? heard++ : heard, loading: line.loading } : undefined);
+    return { host, manager };
+  }
+
+  it.each([
+    ['says nothing when no answer comes while the connection brings something', silent, { brings: true, loading: false }, 'tailscale'],
+    ['says nothing when no answer comes while T3 puts its first list together', silent, { brings: false, loading: true }, 'tailscale'],
+    ['says nothing when a relay answers with an error while the connection brings something', errorPage, { brings: true, loading: true }, 'tailscale'],
+    ['ends the route when a relay answers with an error and nothing else comes', errorPage, { brings: false, loading: true }, 'lan'],
+    ['ends the route when neither an answer nor anything else comes', silent, { brings: false, loading: false }, 'lan'],
+    ['ends the route when T3 refuses the pairing, whatever the connection brings', refuses, { brings: true, loading: true }, 'lan'],
+  ] as const)('%s', async (_what, check, line, active) => {
+    const { host, manager } = machine(check, line);
+    await manager.refresh();
+    expect(host.activeRoute).toBe(active);
+  });
+
+  it.each([
+    ['opens', undefined],
+    ['is replaced by a new one, which has brought less so far,', 5_000_000],
+  ] as const)('says nothing when no answer comes while the connection %s', async (_what, before) => {
+    const { host, manager } = machine(silent, { brings: false, loading: false });
+    let heard: number | undefined = before;
+    manager.connection = (r) => (r.kind === 'tailscale' && heard !== undefined ? { heard, loading: false } : undefined);
+    const checked = manager.refresh();
+    heard = 400;
+    await checked;
+    expect(host.activeRoute).toBe('tailscale');
+  });
+
+  it.each([
+    ['stays on it while the connection brings something', { brings: true, loading: true }, 'tailscale'],
+    ['moves on when it brings nothing', { brings: false, loading: true }, 'lan'],
+  ] as const)('%s, although another route answers', async (_what, line, active) => {
+    const { answerMs } = ROUTE_BOUNDS;
+    cleanup.push(() => { ROUTE_BOUNDS.answerMs = answerMs; });
+    ROUTE_BOUNDS.answerMs = [20, 20];
+    const { host, manager } = machine(silent, line);
+    await manager.watch();
+    expect(host.activeRoute).toBe(active);
+  });
+});
+
+describe('A machine whose T3 is newer', () => {
+  const relay = { kind: 'relay', httpBaseUrl: 'https://studio.example.net' };
+  it.each<[string, object]>([
+    ['name a new kind of address', { directEndpoints: [relay] }],
+    ['list its addresses in a new shape', { directEndpoints: { relay } }],
+    ['list its providers in a new shape', { providers: { claudeAgent: {} } }],
+    ['name the machine in a new shape', { environment: 'studio' }],
+  ])('keeps its connection, threads and cards when its settings %s', async (_what, settings) => {
+    const t3 = await anotherMachine();
+    t3.hold(listed('colour', 'Header colour'), [said('ask-colour', 'assistant', NEEDS('pick a colour'), 1)]);
+    t3.state.settings = settings;
+    const inbox = await dusk(t3);
+    await vi.waitFor(async () => expect([(await inbox.feed()).environments.map((e) => e.status), await inbox.cards()])
+      .toEqual([['online'], ['colour']]), { timeout: 5000 });
+    // The same as news later, and news without any shape.
+    t3.sendSettings({ type: 'providerStatuses', payload: settings }, { type: 7 }, 'nothing');
+    t3.send(t3.updated({ ...t3.rows.get('colour')!, title: 'Header colour, lighter', updatedAt: at(5) }));
+    await inbox.shows('Header colour, lighter');
+    expect([await inbox.cards(), t3.state.sockets]).toEqual([['colour'], 1]);
+    // The stand-in answers the check without naming itself.
+    expect(await inbox.call('POST', '/environments/studio/test-dispatch')).toMatchObject({ status: 200, body: { canDispatch: true } });
+  }, 20_000);
+
+  it('keeps the providers it named when later news of them cannot be read', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(listed('colour', 'Header colour'));
+    t3.state.settings = { providers: [{ instanceId: 'claudeAgent', driver: 'claude', enabled: true, status: 'ready' }, { instanceId: 7 }] };
+    const inbox = await dusk(t3);
+    const providers = async () => (await inbox.feed()).providers.map((p) => p.instanceId);
+    await vi.waitFor(async () => expect(await providers()).toEqual(['claudeAgent']), { timeout: 5000 });
+    t3.sendSettings({ type: 'providerStatuses', payload: { providers: { claudeAgent: {} } } },
+      { type: 'providerStatuses', payload: { providers: [{ claudeAgent: {} }] } });
+    t3.send(t3.updated({ ...t3.rows.get('colour')!, title: 'Header colour, lighter', updatedAt: at(5) }));
+    await inbox.shows('Header colour, lighter');
+    expect(await providers()).toEqual(['claudeAgent']);
+  }, 20_000);
+
+  it('is not taken for the paired one when its settings name another machine', async () => {
+    const t3 = await anotherMachine();
+    t3.state.settings = { environment: { environmentId: 'laptop' } };
+    const inbox = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.sockets).toBeGreaterThan(1), { timeout: 5000 });
+    expect((await inbox.feed()).environments.map((e) => e.status)).not.toContain('online');
+  }, 20_000);
+});
+
+describe('A machine whose clock is an hour behind', () => {
+  it('is connected all the same', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(listed('colour', 'Header colour'));
+    t3.state.behindMs = 3_600_000;
+    const inbox = await dusk(t3);
+    await inbox.shows('Header colour');
+    expect((await inbox.feed()).environments).toMatchObject([{ status: 'online' }]);
   });
 });
 

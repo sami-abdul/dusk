@@ -133,12 +133,19 @@ describe('linked mail and chat', () => {
     // What was sent is the last word with them now. A saved draft is not.
     for (const { channel, linkedReply, id } of store.listComms()) {
       const { person, conversation } = findCommsPerson(sync.buildSnapshot().people!, id)!;
-      expect([linkedReply?.answer?.text, conversation?.next], channel).toEqual(channel === 'Outlook' ? [undefined, 'you'] : [reply, 'them']);
+      expect([linkedReply?.answer?.text, conversation?.next, conversation?.archived], channel)
+        .toEqual(channel === 'Outlook' ? [undefined, 'you', undefined] : [reply, 'them', undefined]);
       expect(person.lastLine).toEqual({ fromYou: true, text: 'Thursday <3 & Friday. Please confirm.', sender: null, unsent: false });
     }
     expect(store.listCards('open').filter(c => c.kind === 'linked_item').map(c => c.metadata.commsId)).toEqual([open[0].id]);
     expect((await submit('outlook-zoho', 'send', await review('outlook-zoho'))).statusCode).toBe(409);
     expect(posts).toHaveLength(3);
+    // Whoever was answered can still be put away, and stays away
+    const answered = store.listComms().find(c => c.channel === 'Slack')!;
+    const away = await instance.app.inject({ method: 'POST', url: `/api/comms/${encodeURIComponent(answered.id)}/confirm`, payload: { action: 'archive' } });
+    expect(away.statusCode).toBe(200);
+    await sync.syncNow(false);
+    expect(findCommsPerson(sync.buildSnapshot().people!, answered.id)?.conversation).toMatchObject({ next: 'them', archived: true });
   });
 
   it('follows Slack cursors and looks up the sender of a DM on a later page', async () => {
@@ -379,6 +386,47 @@ describe('linked mail and chat', () => {
     expect(posts).toHaveLength(1);
   });
 
+  it('keeps whoever I answered on the list when the clock of the account is ahead', async () => {
+    const { store, sync, submit, connect, review, read } = await fixture();
+    const ts = (Date.now() / 1000 + 90).toFixed(6);
+    read.mockImplementation(url => url.includes('channel=D1')
+      ? { status: 200, body: { ok: true, messages: [{ user: 'U2', text, ts }] } } : fakeRead(url));
+    await connect('slack');
+    await sync.syncNow(false);
+    const sent = await review('slack');
+    // The moment of an Archive stays too: an answer that comes after it must not look older
+    store.updateCommsState(sent.commsId, 'archived');
+    await sync.syncNow(false);
+    expect(Date.parse(store.getCommsById(sent.commsId)!.updatedAt)).toBeLessThanOrEqual(Date.now());
+    store.updateCommsState(sent.commsId, 'needs_reply');
+    expect((await submit('slack', 'send', sent)).json()).toMatchObject({ sent: true });
+    await sync.syncNow(false);
+    const { conversation } = findCommsPerson(sync.buildSnapshot().people!, sent.commsId)!;
+    expect([conversation?.next, conversation?.archived]).toEqual(['them', undefined]);
+  });
+
+  it.each([['with its words', reply], ['without its words', '']])('counts a reply that I found in the chat by hand as an answer, %s', async (_case, words) => {
+    const { store, sync, submit, connect, review, post } = await fixture();
+    await connect('slack');
+    await sync.syncNow(false);
+    const sent = await review('slack');
+    post.mockRejectedValueOnce(new Error('The connection broke'));
+    expect((await submit('slack', 'send', sent)).statusCode).toBe(502);
+    const arrived = (arrivedReply: { text: string; at: string }) => instance.app.inject({
+      method: 'POST', url: `/api/comms/${encodeURIComponent(sent.commsId)}/confirm`, payload: { action: 'archive', arrivedReply },
+    });
+    const { lastInboundAt } = store.getCommsById(sent.commsId)!;
+    // A browser whose clock is behind cannot put the answer before the question
+    expect((await arrived({ text: words, at: '2020-01-01T00:00:00.000Z' })).statusCode).toBe(200);
+    // Another tab says the same once more
+    expect((await arrived({ text: '', at: new Date().toISOString() })).statusCode).toBe(200);
+    await sync.syncNow(false);
+    const stored = store.getCommsById(sent.commsId)!;
+    expect([Date.parse(stored.linkedReply!.answer!.at), stored.linkedReply!.answer!.text]).toEqual([Date.parse(lastInboundAt!), words]);
+    const { person, conversation } = findCommsPerson(sync.buildSnapshot().people!, sent.commsId)!;
+    expect([conversation?.next, conversation?.archived, person.lastLine?.fromYou]).toEqual(['them', undefined, words !== '']);
+  });
+
   it('keeps independent mentions through unrelated posts and clears only the thread I answered', async () => {
     const { store, sync, connect, read } = await fixture();
     await connect('slack');
@@ -541,9 +589,7 @@ describe('linked mail and chat', () => {
     const collection = await t3.collectFromT3(instance.config);
     const card = linkedItemCard({ connectorId: 'slack', externalId: 'mock', reason: 'Review', title: 'Choose a date',
       where: null, from: null, url: null, updatedAt: at }, instance.config.workspaces[0].id, at);
-    const spy = vi.spyOn(t3, 'collectFromT3').mockResolvedValue({ ...collection, t3Error: null, cards: [
-      { ...card, kind: 'decision', threadId: 'synthetic-thread', fingerprint: 't3:synthetic-thread:ask', metadata: {} },
-    ] });
+    const spy = vi.spyOn(t3, 'collectFromT3').mockResolvedValue({ ...collection, t3Error: null, cards: [] });
     const slow = Promise.withResolvers<LinkedHttpResponse>();
     const started = Promise.withResolvers<void>();
     await connect('slack');
@@ -551,13 +597,20 @@ describe('linked mail and chat', () => {
       if (url.includes('channel=D1')) { started.resolve(); return slow.promise; }
       return fakeRead(url);
     });
+    // On a stopped clock only Slack's answer ends the sync.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const pass = sync.syncNow(false);
     try {
       await started.promise;
-      const fast = await sync.syncT3Fast({ force: true });
-      expect(fast.ran).toBe(true);
+      // A sync without the accounts ends once the first one has read T3. The ask comes after that.
+      await sync.syncNow(false, { accounts: false });
+      spy.mockResolvedValue({ ...collection, t3Error: null, cards: [
+        { ...card, kind: 'decision', threadId: 'synthetic-thread', fingerprint: 't3:synthetic-thread:ask', metadata: {} },
+      ] });
+      expect((await sync.syncT3Fast({ force: true })).ran).toBe(true);
       expect(store.getCardByFingerprint('t3:synthetic-thread:ask')?.status).toBe('open');
     } finally {
+      vi.useRealTimers();
       slow.resolve(fakeRead('conversations.history?channel=D1'));
       await pass;
       spy.mockRestore();

@@ -94,6 +94,17 @@ Dusk SHALL be checked against two real, linked T3 servers, once with the newest 
 - **WHEN** the computer has no T3 program
 - **THEN** the command prints one line that says how to get one, and exits without failure
 
+### Requirement: One List Of What Dusk Relies On In T3
+The repository SHALL hold one list of checks for what Dusk relies on in T3's own interface: who may do what, what is refused and in which words, which values there are, and what comes in which order. The check SHALL ask both T3 servers for all of it, without Dusk.
+
+#### Scenario: T3 changed
+- **WHEN** a version of T3 answers one of them differently
+- **THEN** the point of that machine fails, and names each check that failed and what T3 said instead
+
+#### Scenario: A commit without the list
+- **WHEN** the commit that is checked has no such list
+- **THEN** the point is skipped and says so
+
 ### Requirement: Stand-In As Strict As T3
 The stand-in T3 server in the tests SHALL refuse a method the session's permissions do not cover, and SHALL send its messages in the real server's order.
 

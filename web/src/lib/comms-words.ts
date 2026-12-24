@@ -1,6 +1,7 @@
 import { BRAND, isSlackChannel, type CommsAbout, type CommsFact, type CommsPerson } from '@dusk/shared';
 import { localClock, localDayKey } from '@/components/chat/grouping';
 import { isComment, timeOf as momentOf, waitingSinceOf, type CommsThread } from './comms-people';
+import { NoAnswerError } from './reach';
 import type { CommsItem } from './types';
 
 /** The sentences of the Comms screen. One place, so the list, the conversation and the panel agree. */
@@ -155,10 +156,15 @@ export const isToday = (iso: string | null | undefined, nowMs: number) =>
 const SMALL_IN_NAMES = new Set(('af al av bin bint da das de del della den der des di do dos du el ibn la las le los ten ter van vom von zu zum zur ' +
   'at aus from of the via').split(' '));
 
-/** What to call someone in a sentence: a person's first name. A group, an address, a call and a machine keep theirs in full. */
+/**
+ * What to call someone in a sentence: a person's first name. A group, an address, a call and a machine
+ * keep theirs in full. The `~` before a name that somebody gave themselves in WhatsApp stays with the full name.
+ */
 export function shortName(person: Pick<CommsPerson, 'kind' | 'name'> & Partial<Pick<CommsPerson, 'conversations'>>): string {
-  const { kind, name, conversations } = person;
-  if (kind === 'group' || name.includes('@') || /^[+\d]/.test(name)) return name;
+  const { kind, conversations } = person;
+  if (kind === 'group') return person.name;
+  const name = person.name.replace(/^~\s*(?=\S)/, '');
+  if (name.includes('@') || /^[+\d]/.test(name)) return name;
   if (conversations?.length && conversations.every((conversation) => conversation.kind === 'call')) return name;
   const words = name.split(/\s+/);
   // "Reyes, Dana" puts the first name last
@@ -225,6 +231,7 @@ export function standingOf(
   const newest = [...thread.entries].reverse();
   if (answeredAt) {
     const answered = `You answered ${whenWords(answeredAt, nowMs)}.`;
+    if (status === 'archived') return { turn: 'none', lead: 'Archived', detail: answered };
     if (status === 'open' && thread.drafts.length > 0) return { turn: 'draft', lead: 'Draft to check', detail: `${answered} The draft below was not sent.` };
     // Whether somebody answers in a channel is known only when they mention the operator
     const inChannel = newest.some(({ item }) => item && isSlackChannel(item));
@@ -282,5 +289,6 @@ export function onChannel(channel: string): string {
 /** What a failed request says. When nothing answered, the browser's own words would help nobody. */
 export function errorWords(error: unknown, then = 'Try again in a moment.'): string {
   if (error instanceof Error && error.message && !(error instanceof TypeError)) return error.message;
-  return `${BRAND.name} did not answer. ${then}`.trim();
+  const why = error instanceof NoAnswerError ? error.message : `${BRAND.name} did not answer.`;
+  return `${why} ${then}`.trim();
 }

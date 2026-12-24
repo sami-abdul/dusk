@@ -17,5 +17,9 @@
 
 ## 3. The strict stand-in
 
-- [ ] 3.1 Compare permissions, message kinds and order, errors and limits with the real server
+- [x] 3.1 Compare permissions, message kinds and order, errors and limits with the real server, and ask real ones again every night for a new `main`
 - [ ] 3.2 Make the stand-in refuse what the real server refuses, and fix or list each test that breaks
+
+## 4. Faults the check found
+
+- [x] 4.1 Leave out the cards of a thread snoozed in T3, and of a T3 turned off in Connections, whichever reader filed them

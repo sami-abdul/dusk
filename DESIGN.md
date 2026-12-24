@@ -74,14 +74,26 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 - While an answer is still needed below the visible part, a label names it, such as "4 decisions", and leads there.
 - Every target in the head, the sheets and the decisions is at least 44px high.
 
+## When Dusk does not answer
+
+- One line on top of the page says why, and what to do (`AwayStrip`, with the words in `web/src/lib/away-words.ts`). Nothing else on a page reports a lost connection, and a gap of a few seconds, such as a restart, passes without a word.
+- The line covers nothing. `web/src/components/away/away.css` moves the page and every layer that fills the window down by its height. Give a new layer of that kind `fixed inset-0`, or a rule there.
+- A request to the server goes through `apiFetch` or `reach`, so an answer that never came reads as a sentence.
+- A part of the page that loads on its own goes through `lazyPart`, so it still opens after Dusk stopped. What it could not read, it reads again with `useAgainWhenBack`.
+
 ## Comms
 
 - Three columns from 1280px: people (276 to 340px), the conversation, and the panel about the person (272 to 340px). From 1024px a button opens the panel over the page. Below that one column shows at a time. On a phone the conversation covers the app's bars, and the panel comes up from below.
 - One row of 54px per person: initials with the channel at the foot, the name, whose turn it is, the time the list is sorted by, and the last line. "Your turn" is the only word in a row that takes the brand colour.
 - One line above the messages says whose turn it is and why. The sentences of the list, that line and the panel come from `web/src/lib/comms-words.ts`, so they never disagree.
 - The composer says in one line what will happen and as whom. Every way to a person ends in the slider, or in WhatsApp's own send button.
+- Words in the composer that are taller than their room fade at the edge where they go on, and a line ends them there. The line somebody types in never fades.
 - An open conversation is never swapped for another one. When it closes elsewhere, it stays in its last form and the next person is offered.
+- Words that were typed and whose field closed stand above the composer until someone uses, copies or drops them.
+- The logo of a tool (`web/src/components/logos`) stands only beside its name: in the channel tabs and in the channel filter. Avatars and messages carry the quiet icon of the channel's kind.
 - The conversation and the panel each add one entry to the browser's history on a phone, so the back gesture closes the top layer and never leaves the app.
+- Buttons are 28px high beside a mouse. Where a finger works the screen, on a phone and on a tablet, every target is at least 44px high. `web/src/components/comms/controls.tsx` holds both sizes. Where that makes the row short, the person's name comes before the smaller words beside it.
+- On a phone the conversation is a container named `comms`, as high as the visible part of the page. `low:` (up to 460px) is a phone on its side: the channels stand beside the line about whose turn it is, and the last two rows of the composer are one. `flat:` (up to 260px) is the same phone with its keyboard up: the name and that line go, the field and the newest message stay. Both are defined in `web/src/index.css`.
 
 ## Motion
 

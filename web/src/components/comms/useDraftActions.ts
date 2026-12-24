@@ -2,7 +2,7 @@ import type { DraftLaterActivity } from '@dusk/shared';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api, ApiError } from '@/lib/api';
-import type { LaterCheck } from '@/lib/comms-api';
+import { commsApi, type LaterCheck } from '@/lib/comms-api';
 import {
   clearCommsRequestId,
   clearUncertainCommsRevision,
@@ -157,16 +157,16 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
       setCopying(true);
       try {
         // A question the operator said yes to is not asked again
-        const settled = (check: LaterCheck | null) =>
-          check?.state === 'later' && check.activity.messageId === answered.current ? null : check;
-        const kept = anyway ? null : later.kept();
+        const settled = (check: LaterCheck): LaterCheck =>
+          check.state === 'later' && check.activity.messageId === answered.current ? { state: 'clear' } : check;
+        const kept: LaterCheck | undefined = anyway ? { state: 'clear' } : later.kept();
         const known = kept === undefined ? undefined : settled(kept);
         let how: 'copy' | 'copy_unchecked';
         if (known === undefined) {
           how = await copyAfter(draft.text, later.answer().then(settled));
         } else {
           const decision = copyDecision(known);
-          if (decision === 'ask') throw new CopyHeld(known!);
+          if (decision === 'ask') throw new CopyHeld(known);
           how = decision;
           await navigator.clipboard.writeText(draft.text);
         }
@@ -178,13 +178,15 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
             : `Paste it into ${item.channel} and send it yourself.`,
         });
       } catch (error) {
-        if (error instanceof CopyHeld) setLaterAsk({ mode: 'copy', check: error.check });
-        else toast.error('Could not copy', { description: 'Select the text of the draft and copy it by hand.' });
+        if (error instanceof CopyHeld) {
+          setLaterAsk({ mode: 'copy', check: error.check });
+          if (error.check.state === 'later') void commsApi.laterAsked(item.id).catch(() => undefined);
+        } else toast.error('Could not copy', { description: 'Select the text of the draft and copy it by hand.' });
       } finally {
         setCopying(false);
       }
     },
-    [copying, later, draft.text, item.channel]
+    [copying, later, draft.text, item.id, item.channel]
   );
   const copyAnyway = useCallback(() => {
     if (laterAsk?.mode === 'copy' && laterAsk.check.state === 'later') answered.current = laterAsk.check.activity.messageId;

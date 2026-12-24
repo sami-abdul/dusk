@@ -1,4 +1,4 @@
-import { readDraftLaterActivity, type CommsAbout, type CommsItemResponse, type DraftLaterActivity } from '@dusk/shared';
+import { readDraftCheckAnswer, type CommsAbout, type CommsItemResponse, type DraftLaterActivity } from '@dusk/shared';
 import { apiFetch } from './api';
 
 /** What came of asking T3 about a draft before its text leaves the page. */
@@ -21,9 +21,11 @@ export const commsApi = {
 
   /** Whether something came after a draft in its thread. It changes nothing. */
   async laterActivity(id: string, signal?: AbortSignal): Promise<LaterCheck> {
-    const answer = await apiFetch<{ state?: unknown; laterActivity?: unknown }>(`/api/comms/${segment(id)}/later-activity`, { signal });
-    if (answer.state === 'clear' || answer.state === 'gone' || answer.state === 'sent') return { state: answer.state };
-    const activity = answer.state === 'later' ? readDraftLaterActivity(answer.laterActivity) : null;
-    return activity ? { state: 'later', activity } : { state: 'unknown' };
+    const answer = readDraftCheckAnswer(await apiFetch<unknown>(`/api/comms/${segment(id)}/later-activity`, { signal }));
+    if (answer?.laterActivity) return { state: 'later', activity: answer.laterActivity };
+    return { state: !answer || answer.state === 'later' ? 'unknown' : answer.state };
   },
+
+  /** Says that the question about it now stands on the screen, so no sync closes the draft before it is answered. */
+  laterAsked: (id: string) => apiFetch<unknown>(`/api/comms/${segment(id)}/later-activity?asked=1`),
 };

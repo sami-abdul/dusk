@@ -15,8 +15,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { question, usedUp } from '../lib/github.mjs';
 import { readResults } from '../mac-check/lib/results.mjs';
-import { JOBS, lines, setups, verdict } from './lib/jobs.mjs';
+import { lines, setupOf, verdict } from './lib/jobs.mjs';
 
 /** GitHub may not answer for this long before the command gives up. */
 const PATIENCE = 300_000;
@@ -27,52 +28,107 @@ const stop = (line) => {
   console.error(line);
   process.exit(2);
 };
-const tell = (line) => console.log(`${new Date().toTimeString().slice(0, 5)}  ${line}`);
+const clock = (at) => new Date(at).toTimeString().slice(0, 5);
+const tell = (line) => console.log(`${clock(Date.now())}  ${line}`);
 const run = (command, args) => spawnSync(command, args, { encoding: 'utf8' });
-const must = (command, args, problem) => {
-  const { status, stdout, stderr } = run(command, args);
-  if (status !== 0) stop(`${problem}\n${(stderr ?? '').trim()}`);
-  return stdout.trim();
-};
+
+/** Leaves GitHub alone until `at`, when it takes calls from this login again. */
+async function leaveUntil(at) {
+  tell(`GitHub takes no more calls from this login until ${clock(at)}. This goes on then.`);
+  await new Promise((resolve) => setTimeout(resolve, Math.max(0, at - Date.now()) + 10_000 + 10_000 * Math.random()));
+}
+
+/** The same after a command that GitHub refused. Its words do not name the time, but the answer to a plain call does. */
+async function refused() {
+  let at = Date.now() + 60_000;
+  try {
+    question('repos/{owner}/{repo}')();
+  } catch (error) {
+    at = error.until ?? at;
+  }
+  await leaveUntil(at);
+}
+
+/** What a command says. One that GitHub refused, as the calls are used up, did nothing and is given again. */
+async function must(command, args, problem) {
+  for (;;) {
+    const { status, stdout, stderr } = run(command, args);
+    if (status === 0) return stdout.trim();
+    if (!usedUp(stderr)) stop(`${problem}\n${(stderr ?? '').trim()}`);
+    await refused();
+  }
+}
 
 if (!(Number(opt.minutes) > 0)) stop('--minutes takes a number, such as 4.');
 // A job at GitHub ends after 30 minutes, and what comes before the watch takes some of them.
 if (Number(opt.minutes) > 20) stop('--minutes takes 20 at most.');
-if (run('gh', ['auth', 'status']).status !== 0) stop('This needs the GitHub CLI, signed in: gh auth login');
-const repository = must('gh', ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'], 'This is no folder of the repository.');
-const here = wanted === 'HEAD' ? must('git', ['rev-parse', 'HEAD'], 'This is no folder of the repository.') : wanted;
-const commit = must('gh', ['api', `repos/${repository}/commits/${encodeURIComponent(here)}`, '--jq', '.sha'], `GitHub does not have ${wanted}. Push it first.`);
-const said = must('gh', ['workflow', 'run', 't3.yml', '--ref', opt.with, '-f', `commit=${commit}`, '-f', `minutes=${opt.minutes}`], 'It did not start.');
+const repository = await must('gh', ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'], 'This needs the GitHub CLI, signed in, and a folder of the repository.');
+const here = wanted === 'HEAD' ? await must('git', ['rev-parse', 'HEAD'], 'This folder has no commit.') : wanted;
+const commit = await must('gh', ['api', `repos/${repository}/commits/${encodeURIComponent(here)}`, '--jq', '.sha'], `GitHub does not have ${wanted}. Push it first.`);
+// Asked now, so that a wrong name does not come out only after the wait for another check.
+await must('gh', ['api', `repos/${repository}/commits/${encodeURIComponent(opt.with)}`, '--jq', '.sha'], `GitHub does not have the branch ${opt.with}.`);
+
+/** Asks GitHub until `look` is content with the answer. One that does not come is asked for again, for a while. */
+async function until(path, look, problem) {
+  const ask = question(`repos/${repository}/actions/${path}`);
+  for (let heard = Date.now(); ;) {
+    try {
+      if (look(ask())) return;
+      heard = Date.now();
+    } catch (error) {
+      if (error.until) {
+        await leaveUntil(error.until);
+        heard = Date.now();
+        continue;
+      }
+      if (Date.now() - heard > PATIENCE) stop(`${problem}\n${error.message}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10_000 + 10_000 * Math.random()));
+  }
+}
+
+// A check takes eight of the twenty machines GitHub gives, and the tests of pull requests need the others.
+let waits = false;
+await until('workflows/t3.yml/runs?per_page=30', ({ workflow_runs: runs }) => {
+  const other = runs.find(({ status }) => status !== 'completed');
+  if (other && !waits) tell(`Another check runs. This one starts after it: ${other.html_url}`);
+  waits = Boolean(other);
+  return !other;
+}, 'GitHub does not say whether another check runs.');
+const said = await must('gh', ['workflow', 'run', 't3.yml', '--ref', opt.with, '-f', `commit=${commit}`, '-f', `minutes=${opt.minutes}`], 'It did not start.');
 const id = /\/runs\/(\d+)/.exec(said)?.[1];
 if (!id) stop('It has started, but this GitHub CLI is too old to say where. Update it, or look at the Actions page of the repository.');
 const url = `https://github.com/${repository}/actions/runs/${id}`;
 tell(`${commit.slice(0, 8)} is on its way: ${url}`);
 
+// The check can come from another branch than this command, so the run says itself which jobs it has.
+const jobsOf = question(`repos/${repository}/actions/runs/${id}/jobs?per_page=100`);
 const told = new Set();
-for (let heard = Date.now(); ;) {
-  await new Promise((resolve) => setTimeout(resolve, 10_000));
-  const { status, stdout, stderr } = run('gh', ['run', 'view', id, '--json', 'status,jobs']);
-  if (status !== 0) {
-    if (Date.now() - heard > PATIENCE) stop(`GitHub does not say how the run is going: ${stderr.trim()}\nIt goes on there: ${url}`);
-    continue;
-  }
-  heard = Date.now();
-  const now = JSON.parse(stdout);
-  for (const { name, status: state } of now.jobs) {
-    if (state !== 'completed' || told.has(name) || !JOBS.some((job) => job.name === name)) continue;
+let names = [];
+await until(`runs/${id}`, (now) => {
+  const jobs = jobsOf().jobs.filter(({ name }) => setupOf(name));
+  for (const { name, status } of jobs) {
+    if (status !== 'completed' || told.has(name)) continue;
     told.add(name);
     tell(`${name}: done`);
   }
-  if (now.status === 'completed') break;
-}
+  // Their names sort in the order of the check. GitHub lists them as it got machines for them.
+  names = jobs.map(({ name }) => name).sort();
+  return now.status === 'completed';
+}, `GitHub does not say how the run is going. It goes on there: ${url}`);
+if (names.length === 0) stop(`The run ended before it checked anything. Its page says why: ${url}`);
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 't3-check-'));
-for (let tries = 3; run('gh', ['run', 'download', id, '--dir', folder, '--pattern', 't3-*']).status !== 0;) {
-  if (--tries === 0) stop(`The results did not reach this computer. They are at the end of ${url}`);
+for (let tries = 3; ;) {
+  const { status, stderr } = run('gh', ['run', 'download', id, '--dir', folder, '--pattern', 't3-*']);
+  if (status === 0) break;
+  if (usedUp(stderr)) await refused();
+  else if (--tries === 0) stop(`The results did not reach this computer. They are at the end of ${url}`);
   // GitHub's command refuses to write over what the last try left.
   fs.rmSync(folder, { recursive: true, force: true });
 }
 
-const { results, failed } = readResults(folder, JOBS.map(({ name }) => name));
+const { results, failed } = readResults(folder, names);
+const setups = [...new Set(names.map(setupOf))];
 const word = (state) => ({ ok: 'ok', failed: 'FAILED', undefined: '' }[state] ?? state).padEnd(13);
 console.log(`\n${setups.map((setup) => setup.padEnd(13)).join('  ')}`);
 for (const [title, states] of lines(results)) console.log(`${setups.map((setup) => word(states[setup])).join('  ')}  ${title}`);

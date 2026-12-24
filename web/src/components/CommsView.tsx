@@ -20,6 +20,7 @@ import { useWholePeople } from '@/components/comms/useWholePeople';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { useBackLayer } from '@/hooks/useBackLayer';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
+import { useAgainWhenBack } from '@/lib/away';
 import { isPendingDraft } from '@/lib/comms';
 import { settleReplies } from '@/lib/comms-begun-replies';
 import {
@@ -176,6 +177,7 @@ export function CommsView({
   }, []);
   const asked = useAskedConversation({ jumpRequest, onJumpHandled, directory, ask: whole.ask, onFound, onPointLost });
   const { lost, clear: clearLost, askFor } = asked;
+  useAgainWhenBack(lost?.why === 'unread', asked.tryAgain);
   useEffect(() => {
     if (lost) setDetailOpen(true);
   }, [lost]);
@@ -359,6 +361,7 @@ export function CommsView({
 
   // ---- The panel ----
   const about = useShownAbout(lost ? null : view, stamp);
+  useAgainWhenBack(about.state === 'failed', about.retry);
   const facts = layout === 'wide' ? null : aboutLine(about.about);
   const labelOf = (id: string) => snapshot.workspaces.find((workspace) => workspace.id === id)?.label ?? null;
   const manyWorkspaces = snapshot.workspaces.length > 1;
@@ -391,10 +394,9 @@ export function CommsView({
           onTab={(key) => showList({ tab: key })}
           readAt={snapshot.syncedAt}
           nowMs={nowMs}
-          offline={offline}
           syncing={syncing}
           onSync={onSync}
-          stacked={phone}
+          stacked={!twoColumns}
         />
       )}
       {nobody ? (
@@ -482,7 +484,9 @@ export function CommsView({
                 // `clip` and not `hidden`: a focus or a jump must never scroll the column itself
                 className={cn(
                   'flex min-h-0 min-w-0 flex-col overflow-clip outline-none',
-                  phone ? 'fixed inset-x-0 top-0 z-40 h-dvh bg-[var(--surface)]' : 'relative flex-1'
+                  phone
+                    ? 'fixed inset-x-0 top-0 z-40 h-dvh bg-[var(--surface)] pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] [container:comms/size]'
+                    : 'relative flex-1'
                 )}
               >
                 {lost ? (

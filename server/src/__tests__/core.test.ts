@@ -34,6 +34,7 @@ import {
 import { loadConfig } from '../config.js';
 import { normalizeCommsChannel, Store } from '../db.js';
 import { createApp } from '../index.js';
+import { setPersonTimeZone } from '../person-time.js';
 import { validateAndComposeDecisions } from '../services/decisions.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { isTier1PushWorthy, isValidPushEndpoint } from '../services/push.js';
@@ -99,6 +100,37 @@ Default: wait
     expect(drafts[0].channel).toBe('WhatsApp');
     expect(drafts[0].body).toContain('fix is live on staging');
     expect(drafts[0].body).not.toContain('NEEDS YOU');
+  });
+
+  describe('where a draft ends', () => {
+    const WORDS = 'Hi Dana, the venue is booked for Friday.';
+    const HEAD = '**Draft for Dana Reyes, WhatsApp**\n\n';
+    const ASKS = 'Needs operator: none\nDefault: none';
+    const bodies = (text: string) => extractDraftBlocks(text).map((d) => d.body);
+
+    it.each(['NEEDS YOU', 'DONE', 'RUNNING', 'FAILED'])('is before the lines of %s, however they are written', (word) => {
+      for (const closing of [
+        word, `${word}\n${ASKS}`, `**${word}**\n**Needs operator:** none\n**Default:** none`, ` ${word} \r\n${ASKS}`,
+        `${word}\n\nI look again at 15:00.\n${ASKS}`, `${word}\nI look again at 15:00.`, `DONE\n${ASKS}\n\n${word}\n${ASKS}`, ASKS,
+      ]) expect(bodies(`Here it is.\n\n${HEAD}${WORDS}\n\n${closing}`), closing).toEqual([WORDS]);
+    });
+
+    it('holds for each draft before and after them, and nothing else is no draft', () => {
+      const mail = '**Draft for Dana Reyes, Email**\n\nHello Dana.';
+      expect(bodies(`${HEAD}${WORDS}\n\n${mail}\n\nRUNNING\n${ASKS}`)).toEqual([WORDS, 'Hello Dana.']);
+      expect(bodies(`${HEAD}${WORDS}\n\nRUNNING\n${ASKS}\n\n${mail}`)).toEqual([WORDS, 'Hello Dana.']);
+      expect(bodies(`${HEAD}RUNNING\n${ASKS}`)).toEqual([]);
+    });
+
+    it.each([
+      ['a line that starts with the word', 'FAILED payments are back.\nRUNNING costs stay the same.'],
+      ['a list with the word as its heading', 'The tests of today:\n\nPASSED\n- sign in\n\nFAILED\n- export\n\nMore tomorrow.'],
+      ['the word in a code block', 'The log says:\n\n```\nFAILED\n```'],
+    ])('is not at %s', (_name, words) => {
+      for (const closing of [`RUNNING\n${ASKS}`, 'RUNNING\nI look again at 15:00.', `DONE\n${ASKS}`, `Used: notes.md\n\nFAILED\n${ASKS}`]) {
+        expect(bodies(`${HEAD}${words}\n\n${closing}`), closing).toEqual([words]);
+      }
+    });
   });
 
   it('classifies auth grants and outbound drafts with proper priority', () => {
@@ -1695,8 +1727,13 @@ Summary intro paragraph for the weekly call.
   it('reuses a warm VoiceService worker across dictations, recovers after crash, and shuts down on idle', async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-voice-test-'));
     const mockWorker = path.join(tmpRoot, 'mock-worker.mjs');
-    const mockFfmpeg = path.join(tmpRoot, 'mock-ffmpeg.sh');
+    const venv = path.join(tmpRoot, 'voice', '.venv');
     try {
+      for (const name of ['av', 'ctranslate2', 'faster_whisper', 'numpy', 'onnxruntime']) {
+        fs.mkdirSync(path.join(venv, 'lib', 'python3', 'site-packages', name), { recursive: true });
+      }
+      fs.mkdirSync(path.join(venv, 'bin'));
+      fs.symlinkSync(process.execPath, path.join(venv, 'bin', 'python'));
       // Mock worker implementing the exact --worker JSON-lines protocol using Node (fast, zero Whisper download)
       fs.writeFileSync(
         mockWorker,
@@ -1710,34 +1747,19 @@ rl.on('line', (line) => {
     console.log(JSON.stringify({ shutdown: true }));
     process.exit(0);
   }
+  if (req.audio_path.endsWith('.ogg')) {
+    // A recording it cannot read, and it takes a while to say so.
+    setTimeout(() => console.log(JSON.stringify({ id: req.id, error: 'Invalid data found' })), 300);
+    return;
+  }
   count++;
   console.log(JSON.stringify({ id: req.id, text: 'hello #' + count + ' pid=' + process.pid, duration_seconds: 1.2, model: 'mock-base' }));
 });
 `
       );
-      // Mock ffmpeg writes a minimal WAV header, or fails when given an 'ogg' input to test ffmpeg error recovery
-      fs.writeFileSync(
-        mockFfmpeg,
-        `#!/bin/sh
-out=""
-for arg in "$@"; do
-  case "$arg" in
-    *.ogg)
-      sleep 0.3
-      exit 1
-      ;;
-  esac
-  out="$arg"
-done
-printf "RIFF0000WAVE" > "$out"
-`,
-        { mode: 0o700 }
-      );
 
       const voice = new VoiceService(tmpRoot, {
-        pythonBin: process.execPath,
         scriptPath: mockWorker,
-        ffmpegBin: mockFfmpeg,
         idleShutdownMs: 250,
         readyTimeoutMs: 5000,
         jobTimeoutMs: 5000,
@@ -1754,11 +1776,11 @@ printf "RIFF0000WAVE" > "$out"
       const second = await voice.transcribeBuffer(Buffer.alloc(256, 1), 'wav');
       expect(second.text).toBe(first.text.replace('#1', '#2'));
 
-      // A failing ffmpeg job spanning beyond idleShutdownMs must re-arm idle shutdown instead of leaking the warm worker
-      await expect(voice.transcribeBuffer(Buffer.alloc(256, 2), 'ogg')).rejects.toThrow();
+      // A failing job spanning beyond idleShutdownMs must re-arm idle shutdown instead of leaking the warm worker
+      await expect(voice.transcribeBuffer(Buffer.alloc(256, 2), 'ogg')).rejects.toThrow('Invalid data found');
       expect(voice.getStatus().warm).toBe(true);
 
-      // After idleShutdownMs elapses following the failed ffmpeg job, worker still shuts down cleanly
+      // After idleShutdownMs elapses following the failed job, worker still shuts down cleanly
       await new Promise((r) => setTimeout(r, 400));
       expect(voice.getStatus().warm).toBe(false);
 
@@ -1945,6 +1967,7 @@ printf "RIFF0000WAVE" > "$out"
 
   it('extracts multi-decision body blocks and inline lists without fabricating defaults, and parses PKT deadlines', () => {
     const anchor = '2026-12-18T11:00:00.000Z'; // 16:00 PKT on Friday 18 Dec 2026
+    setPersonTimeZone('Asia/Karachi');
     const bodyDoc = `
 Here are the three items waiting on your decision:
 

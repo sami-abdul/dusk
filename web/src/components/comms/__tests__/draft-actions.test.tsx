@@ -18,6 +18,7 @@ const newDraft = () => draft({ id: `draft-${(count += 1)}`, contact: 'Dana Reyes
 describe('a draft in the composer', () => {
   let writeText: Mock<(text: string) => Promise<void>>;
   let check: Mock<typeof commsApi.laterActivity>;
+  let asked: Mock<typeof commsApi.laterAsked>;
   let confirm: Mock<typeof api.confirmComms>;
 
   beforeEach(() => {
@@ -28,6 +29,7 @@ describe('a draft in the composer', () => {
     vi.spyOn(toast, 'error').mockReturnValue('error');
     vi.spyOn(toast, 'warning').mockReturnValue('warning');
     check = vi.spyOn(commsApi, 'laterActivity').mockResolvedValue({ state: 'clear' }) as unknown as typeof check;
+    asked = vi.spyOn(commsApi, 'laterAsked').mockResolvedValue({}) as unknown as typeof asked;
     confirm = vi.spyOn(api, 'confirmComms').mockResolvedValue({ ok: true, snapshot: snapshotOf([]) }) as unknown as typeof confirm;
   });
   afterEach(() => {
@@ -60,9 +62,12 @@ describe('a draft in the composer', () => {
   it('asks before it copies a draft that something came after, and remembers the answer', async () => {
     check.mockResolvedValue(later);
     const { now, item } = await open();
+    // A look alone does not tell the server that anybody was asked
+    expect(asked).not.toHaveBeenCalled();
     await act(() => now().copy());
     expect(writeText).not.toHaveBeenCalled();
     expect(now().laterAsk).toEqual({ mode: 'copy', check: later });
+    expect(asked.mock.calls).toEqual([[item.id]]);
 
     await act(async () => now().answerNo());
     expect(now().laterAsk).toBeNull();
@@ -108,15 +113,12 @@ describe('a draft in the composer', () => {
     expect(toast.success).toHaveBeenCalledWith('Draft copied', { description: expect.stringContaining('T3 could not be read') });
   });
 
-  it('claims nothing with a server that has no such check', async () => {
-    // The second is what the server says when it serves no page, as in development
-    for (const message of ['Not found', 'Not Found']) {
-      check.mockRejectedValue(new ApiError(message, 404));
-      const { now } = await open();
-      await act(() => now().copy());
-      expect(toast.success).toHaveBeenLastCalledWith('Draft copied', { description: 'Paste it into WhatsApp and send it yourself.' });
-    }
-    expect(writeText).toHaveBeenCalledTimes(2);
+  it('asks the same about a draft that the server does not have any more', async () => {
+    check.mockRejectedValue(new ApiError('Comms item not found', 404));
+    const { now } = await open();
+    await act(() => now().copy());
+    expect(now().laterAsk).toEqual({ mode: 'copy', check: { state: 'gone' } });
+    expect(writeText).not.toHaveBeenCalled();
   });
 
   it('keeps the changes to a new draft when only the note for the one before is taken over', async () => {
@@ -211,8 +213,8 @@ describe('a draft in the composer', () => {
 
 describe('what Copy does with an answer', () => {
   it('copies, copies unchecked, or asks', () => {
-    expect([null, { state: 'clear' } as const, { state: 'unknown' } as const, later, { state: 'gone' } as const, { state: 'sent' } as const].map(copyDecision))
-      .toEqual(['copy', 'copy', 'copy_unchecked', 'ask', 'ask', 'ask']);
+    expect([{ state: 'clear' } as const, { state: 'unknown' } as const, later, { state: 'gone' } as const, { state: 'sent' } as const].map(copyDecision))
+      .toEqual(['copy', 'copy_unchecked', 'ask', 'ask', 'ask']);
   });
 
   it('puts nothing on the clipboard when it has to ask, also in a browser that takes a promise', async () => {

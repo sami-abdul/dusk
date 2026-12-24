@@ -1,4 +1,5 @@
-import type { DashboardSnapshot, TimelineUpdatedEvent, WorkstreamsUpdatedEvent } from './types';
+import { watchDusk } from './away';
+import type { DashboardSnapshot, TimelineUpdatedEvent, WorkstreamSource, WorkstreamsUpdatedEvent } from './types';
 
 type TimelineListener = (event: TimelineUpdatedEvent) => void;
 type SnapshotListener = (snapshot: DashboardSnapshot) => void;
@@ -28,7 +29,7 @@ export function notifyWorkstreamsUpdated(raw: unknown): void {
     syncedAt: typeof syncedAt === 'string' ? syncedAt : null,
     ...(reload === true ? { reload: true } : {}),
     ...(Array.isArray(disconnected)
-      ? { disconnected: disconnected.filter((t): t is 'linear' | 'plane' => t === 'linear' || t === 'plane') }
+      ? { disconnected: disconnected.filter((t): t is WorkstreamSource => ['linear', 'plane', 'github'].includes(t as string)) }
       : {}),
   };
   for (const listener of workstreamsListeners) {
@@ -102,12 +103,23 @@ export interface ManagedSseStreamOptions {
   onActivity?: () => void;
 }
 
+export interface ManagedSseStream {
+  /**
+   * Connects now rather than at the next try. A connection that opened after `goneAt`, when Dusk was
+   * last found gone, and waits for its first event is left alone: that event holds everything, and
+   * takes its time on a slow phone. So is one that was started after `askedAt`, when the page asked
+   * for the sign of life that came now.
+   */
+  again: (goneAt: number, askedAt: number) => void;
+  stop: () => void;
+}
+
 /**
  * Manages the `/api/events` SSE `EventSource` with a ~35s heartbeat watchdog so silently
  * stalled streams are detected, surfaced as reconnecting, closed/reopened, and reconciled
  * with a fresh `/api/snapshot` fetch without discarding unsent drafts.
  */
-export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void {
+export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSseStream {
   const url = opts.url ?? '/api/events';
   const watchdogMs = opts.watchdogMs ?? SSE_HEARTBEAT_WATCHDOG_MS;
   const initialRetryDelayMs = opts.initialRetryDelayMs ?? 2_000;
@@ -119,6 +131,9 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
     opts.createEventSource ?? ((targetUrl: string) => new EventSource(targetUrl));
 
   let active = true;
+  let startedAt = 0;
+  /** When the connection opened, while its first event is still on its way. */
+  let fillingSince: number | null = null;
   let es: EventSourceLike | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
@@ -142,11 +157,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
     watchdogTimer = null;
     if (!active) return;
     opts.onDisconnectedChange(true);
-    clearReconnectTimer();
-    es?.close();
-    es = null;
-    connect();
-    void opts.onFetchSnapshot();
+    reconnect();
   };
 
   const armWatchdog = () => {
@@ -160,6 +171,8 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
     clearReconnectTimer();
     disarmWatchdog();
     es?.close();
+    fillingSince = null;
+    startedAt = Date.now();
     const source = createEventSource(url);
     es = source;
     armWatchdog();
@@ -167,6 +180,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
     const recordLiveActivity = () => {
       if (!active || es !== source) return;
       retryDelayMs = initialRetryDelayMs;
+      fillingSince = null;
       opts.onDisconnectedChange(false);
       opts.onActivity?.();
       armWatchdog();
@@ -174,6 +188,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
 
     source.onopen = () => {
       if (!active || es !== source) return;
+      fillingSince = Date.now();
       armWatchdog();
     };
 
@@ -213,6 +228,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
 
     source.onerror = () => {
       if (!active || es !== source) return;
+      fillingSince = null;
       opts.onDisconnectedChange(true);
       // Browsers permanently close EventSource on non-200 responses (e.g. HTTP 503); explicitly reconnect with backoff.
       if (source.readyState === closedReadyState) {
@@ -224,22 +240,51 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
         retryDelayMs = Math.min(maxRetryDelayMs, Math.round(retryDelayMs * 1.6));
         reconnectTimer = setTimeout(() => {
           reconnectTimer = null;
-          if (!active) return;
-          void opts.onFetchSnapshot();
-          connect();
+          reconnect();
         }, delay);
       }
     };
   };
 
+  const reconnect = () => {
+    if (!active) return;
+    void opts.onFetchSnapshot();
+    connect();
+  };
+
   connect();
 
+  return {
+    again: (goneAt, askedAt) => {
+      if (startedAt < askedAt && (fillingSince === null || fillingSince <= goneAt)) reconnect();
+    },
+    stop: () => {
+      active = false;
+      disarmWatchdog();
+      clearReconnectTimer();
+      es?.close();
+      es = null;
+    },
+  };
+}
+
+/** The live connection of an open page, with the watch that brings it back when Dusk was away. */
+export function followDusk(opts: ManagedSseStreamOptions): () => void {
+  const watch = watchDusk((goneAt, askedAt) => stream.again(goneAt, askedAt));
+  const stream = startManagedSseStream({
+    ...opts,
+    onDisconnectedChange: (disconnected) => {
+      opts.onDisconnectedChange(disconnected);
+      if (disconnected) watch.broken();
+    },
+    onActivity: () => {
+      opts.onActivity?.();
+      watch.alive();
+    },
+  });
   return () => {
-    active = false;
-    disarmWatchdog();
-    clearReconnectTimer();
-    es?.close();
-    es = null;
+    watch.stop();
+    stream.stop();
   };
 }
 
