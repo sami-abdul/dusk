@@ -50,6 +50,8 @@ const hide = async (id = 'harbor') => {
   await press(find(view.now(), (props) => 'onAct' in props && 'menu' in props), 'onAct', { kind: 'group', id, from: 'row' }, { do: 'hide' });
   await draw();
 };
+const pressed = (event: string, more: Record<string, unknown> = { key: 'Shift' }) =>
+  act(async () => void window.dispatchEvent(Object.assign(new Event(event), more)));
 /** The press in the note, which stays when the page is left. */
 const undo = async () => {
   await press({ ...vi.mocked(toast.success).mock.calls.at(-1)![1]!.action }, 'onAction');
@@ -102,12 +104,41 @@ it('goes back when the server refuses to hide the group', async () => {
   expect(filter).toBe('harbor');
 });
 
-it.each(['pointerdown', 'keydown', 'click'])('leaves the filter alone after a %s', async (event) => {
-  const pressed = () => act(async () => void window.dispatchEvent(Object.assign(new Event(event), { key: 'Shift' })));
+it('goes back also when it is taken back with a key', async () => {
+  await hide();
+  await arrives(true);
+  await pressed('keydown', { key: 'z', metaKey: true });
+  expect(api.undoWorkstreams).toHaveBeenCalledWith('token');
+  await arrives(false);
+  expect(filter).toBe('harbor');
+});
+
+it('stays on All when the person goes on before the server has answered', async () => {
+  let answered = (_: typeof list) => {};
+  vi.mocked(api.undoWorkstreams).mockReturnValue(new Promise((done) => { answered = done; }));
   await hide();
   await arrives(true);
   await undo();
-  await pressed();
+  await pressed('pointerdown');
+  await act(async () => answered(list));
+  await arrives(false);
+  expect(filter).toBe('all');
+
+  let refused = (_: Error) => {};
+  vi.mocked(api.changeWorkGroup).mockReturnValue(new Promise((_, fail) => { refused = fail; }));
+  await choose('harbor');
+  await hide();
+  await pressed('pointerdown');
+  await act(async () => refused(new Error('No answer')));
+  await draw();
+  expect(filter).toBe('all');
+});
+
+it.each(['pointerdown', 'keydown', 'click'])('leaves the filter alone after a %s', async (event) => {
+  await hide();
+  await arrives(true);
+  await undo();
+  await pressed(event);
   await arrives(false);
   expect(filter).toBe('all');
 
@@ -116,7 +147,7 @@ it.each(['pointerdown', 'keydown', 'click'])('leaves the filter alone after a %s
   await hide();
   await undo();
   expect(filter).toBe('harbor');
-  await pressed();
+  await pressed(event);
   await choose('all');
   expect(filter).toBe('all');
 });

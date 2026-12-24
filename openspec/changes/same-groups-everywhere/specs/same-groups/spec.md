@@ -73,7 +73,7 @@ The menu, the phone, Settings, Command-K, Comms, the connectors and the form for
 - **THEN** the menu and the phone show no filter, and the Inbox shows every card
 
 ### Requirement: A Filter Never Leads To An Empty Inbox
-A chosen filter whose group went into another group SHALL follow it there. When the group is gone without that, or is hidden, the filter SHALL go back to All. This SHALL also hold after a reload. When the person hides the chosen group on the Workstreams page and takes that back there, the filter SHALL be on it again as soon as it shows. It SHALL stay on All when they went to another group or page before that, or press anything while the group is still on its way. The card that is open SHALL stay open when it goes to another group, SHALL then name that group, and SHALL give way once the person goes on. Text typed for a card, a conversation or a new thread SHALL stay.
+A chosen filter whose group went into another group SHALL follow it there. When the group is gone without that, or is hidden, the filter SHALL go back to All. This SHALL also hold after a reload. When the person hides the chosen group on the Workstreams page, and takes that back there or the server refuses it, the filter SHALL be on it again as soon as it shows. It SHALL stay on All when they went to another group or page before that, or press anything while the answer is on its way. The card that is open SHALL stay open when it goes to another group, SHALL then name that group, and SHALL give way once the person goes on. Text typed for a card, a conversation or a new thread SHALL stay.
 
 #### Scenario: The chosen group is merged
 - **WHEN** the filter is on "Acme site" and all that is in it goes to "Acme"

@@ -441,6 +441,7 @@ export function WorkstreamsPage({
     void changes.make({
       ...hideGroup(own, hidden),
       ...going,
+      undoing: filterBack.undoing,
       undone: () => {
         going.undone?.();
         if (only) filterBack.takeBack(own.id);
