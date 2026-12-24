@@ -1,7 +1,7 @@
 import { listContexts } from '../../contexts/service.js';
 import type { WorkFacts } from './facts.js';
 import { foundKey } from './groups.js';
-import { isTracker, joinPlaces, type KeptWorkstream, type Things } from './kept.js';
+import { isTracker, joinPlaces, keysOf, without, type KeptWorkstream, type Things } from './kept.js';
 import { endsOf, lay, thingsOf, type Laid, type Overlay } from './lay.js';
 import type { Sight } from './look.js';
 import { mentions, type Mentions } from './mentions.js';
@@ -175,6 +175,8 @@ export interface Said {
   sorted: Sorted;
   /** What of a row the person changed. Two rows whose parts they chose are two things to them. */
   settled: (row: SortedWorkstream) => Settled | undefined;
+  /** What was in a row before they put more into it. That says which one of an older list it is. */
+  core: (row: SortedWorkstream) => Things;
   /** The groups that they named, by their keys: what they call each, and what it was called before that. */
   called: ReadonlyMap<string, { name: string; found: string }>;
   /** What they wrote about a row, and about a group by its key. */
@@ -205,7 +207,8 @@ export function asSaid(sight: Sight, known: Known): Said {
   };
   const isBare = ({ threads, places }: Things) => threads.length + places.length === 0;
   // One without anything in it says nothing, unless the person wrote about it.
-  const rows = new Map(listed.filter((laid) => !isBare(things.get(laid)!) || laid.one?.given?.context).map((laid) => [rowOf(laid), laid.one]));
+  const laidOf = new Map(listed.filter((laid) => !isBare(things.get(laid)!) || laid.one?.given?.context).map((laid) => [rowOf(laid), laid]));
+  const rows = new Map([...laidOf].map(([row, { one }]) => [row, one]));
 
   const loose = Map.groupBy([...heads].filter(([ref]) => !work.threads.get(ref)!.settled), ([, id]) => keyOf(id));
   const homesNow = new Map([...homes].map(([place, id]) => [place, keyOf(id)]));
@@ -225,6 +228,11 @@ export function asSaid(sight: Sight, known: Known): Said {
       // One of these that nothing is in yet is only what the person said of it.
       const all = one && { name: one.given?.name !== undefined || isBare(row), group: one.given?.group !== undefined || isBare(row), parts: made.has(one) };
       return all && isChanged(all) ? all : undefined;
+    },
+    core(row) {
+      const { one, row: found } = laidOf.get(row)!;
+      const [had, put] = [new Set(keysOf(found ?? one!)), new Set(keysOf({ threads: [], places: one?.given?.brought ?? [] }))];
+      return without(row, new Set(keysOf(row).filter((key) => !had.has(key) || put.has(key))));
     },
     called: new Map(known.groups.flatMap(({ id, givenName, foundName }) => {
       const key = sayings.get(id)?.key;

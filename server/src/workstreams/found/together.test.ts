@@ -31,9 +31,10 @@ async function restart() {
   found.stop();
   await start();
 }
-/** One row out of two, a row with another name, and a client with another one. */
+/** Twice one row out of two, a row with another name, a loose thread in a row, and a client with another name. */
 const better = (all: Ids) => but(all, [
-  { name: 'Patient app', group: all.group('Northwind'), has: all.rows('Patient app', 'Px mobile') }, { name: 'Online shop', group: all.group('Contoso'), has: [all.row('Shop')] },
+  { name: 'Bookings', group: all.group('Northwind'), has: all.rows('Patient app', 'Px mobile') }, { name: 'Office files', group: all.group('Northwind'), has: all.rows('Reports', 'Exports') },
+  { name: 'Online shop', group: all.group('Contoso'), has: [all.row('Shop')] }, { name: 'Taxes 2026', group: all.group('Personal'), has: [all.row('Taxes 2026'), all.thread('Why is my printer offline?')] },
 ], [{ id: all.group('Contoso'), name: 'Retail' }]);
 /** A new thread of the person's, and the look for it. */
 async function begin(...lines: Parameters<typeof thread>) {
@@ -51,7 +52,7 @@ async function ask(say: (ids: Ids) => unknown) {
 }
 
 beforeEach(async () => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: Date.parse('2026-12-24T09:00:00.000Z') });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'], now: Date.parse('2026-12-24T09:00:00.000Z') });
   [store, plan, from] = [new Store(':memory:'), new Plan(), source(busy())];
   await start();
   plan.now.answer(better);
@@ -85,21 +86,22 @@ const picture = () => {
   };
 };
 
-const SORTED = { Personal: ['Lisbon trip', 'Taxes 2026'], Northwind: ['Billing', 'Exports', 'Patient app', 'Reports'], Retail: ['Newsletter', 'Online shop'] };
+const SORTED = { Personal: ['Lisbon trip', 'Taxes 2026'], Northwind: ['Billing', 'Bookings', 'Office files'], Retail: ['Newsletter', 'Online shop'] };
 /** Each change of the person's, and what the list says after it. */
 const CHANGES: [what: string, change: () => WorkstreamsChanged, after: Record<string, string[]>][] = [
   ['a name for one that the plan named', () => found.change(id('Online shop'), { name: 'Storefront' }), { ...SORTED, Retail: ['Newsletter', 'Storefront'] }],
-  ['one that the plan named in another group', () => found.change(id('Online shop'), { groupId: group('Northwind') }), { ...SORTED, Northwind: ['Billing', 'Exports', 'Online shop', 'Patient app', 'Reports'], Retail: ['Newsletter'] }],
-  ['one that the plan put together in a new group', () => found.change(id('Patient app'), { newGroup: 'Health' }), { ...SORTED, Northwind: ['Billing', 'Exports', 'Reports'], Health: ['Patient app'] }],
-  ['one that is pinned', () => found.change(id('Patient app'), { pinned: true }), SORTED],
-  ['words about one', () => found.change(id('Patient app'), { context: 'For the doctors, on the phone and in the browser.', contextWas: null }), SORTED],
-  ['one that the plan put together as a duplicate', () => found.merge(id('Patient app'), id('Billing')), { ...SORTED, Northwind: ['Billing', 'Exports', 'Reports'] }],
-  ['a duplicate of one that the plan put together', () => found.merge(id('Billing'), id('Patient app')), { ...SORTED, Northwind: ['Exports', 'Patient app', 'Reports'] }],
-  ['one that the plan put together out of date', () => found.dismiss(id('Patient app'), { why: 'out_of_date' }), { ...SORTED, Northwind: ['Billing', 'Exports', 'Reports'] }],
-  ['one that the plan put together and that is wrong', () => found.dismiss(id('Patient app'), { why: 'wrong' }), { ...SORTED, Northwind: ['Billing', 'Exports', 'Reports'] }],
+  ['one that the plan named in another group', () => found.change(id('Online shop'), { groupId: group('Northwind') }), { ...SORTED, Northwind: ['Billing', 'Bookings', 'Office files', 'Online shop'], Retail: ['Newsletter'] }],
+  ['one that the plan put together in another group', () => found.change(id('Office files'), { groupId: group('Retail') }), { ...SORTED, Northwind: ['Billing', 'Bookings'], Retail: ['Newsletter', 'Office files', 'Online shop'] }],
+  ['one that the plan put a loose thread into in a new group', () => found.change(id('Taxes 2026'), { newGroup: 'Money' }), { ...SORTED, Personal: ['Lisbon trip'], Money: ['Taxes 2026'] }],
+  ['one that is pinned', () => found.change(id('Bookings'), { pinned: true }), SORTED],
+  ['words about one', () => found.change(id('Bookings'), { context: 'For the doctors, on the phone and in the browser.', contextWas: null }), SORTED],
+  ['one that the plan put together as a duplicate', () => found.merge(id('Office files'), id('Billing')), { ...SORTED, Northwind: ['Billing', 'Bookings'] }],
+  ['a duplicate of one that the plan put together', () => found.merge(id('Billing'), id('Office files')), { ...SORTED, Northwind: ['Bookings', 'Office files'] }],
+  ['one that the plan put together out of date', () => found.dismiss(id('Office files'), { why: 'out_of_date' }), { ...SORTED, Northwind: ['Billing', 'Bookings'] }],
+  ['one that the plan put together and that is wrong', () => found.dismiss(id('Office files'), { why: 'wrong' }), { ...SORTED, Northwind: ['Billing', 'Bookings'] }],
   ['one that the plan named and that is wrong', () => found.dismiss(id('Online shop'), { why: 'wrong' }), { ...SORTED, Retail: ['Newsletter'] }],
-  ['a repository out of one that the plan put together', () => found.move(PHONE, { workstreamId: id('Reports') }), SORTED],
-  ['a workstream made of such a repository', () => found.move(PHONE, { newName: 'Phone app', groupId: group('Northwind') }), { ...SORTED, Northwind: ['Billing', 'Exports', 'Patient app', 'Phone app', 'Reports'] }],
+  ['a repository out of one that the plan put together', () => found.move(PHONE, { workstreamId: id('Billing') }), SORTED],
+  ['a workstream made of such a repository', () => found.move(PHONE, { newName: 'Phone app', groupId: group('Northwind') }), { ...SORTED, Northwind: ['Billing', 'Bookings', 'Office files', 'Phone app'] }],
   ['a name for a group that the plan named', () => found.changeGroup(group('Retail'), { name: 'Shops' }), { Personal: SORTED.Personal, Northwind: SORTED.Northwind, Shops: SORTED.Retail }],
   ['a group that is hidden', () => found.changeGroup(group('Retail'), { hidden: true }), SORTED],
 ];
@@ -137,4 +139,106 @@ describe('what the person changes in a list that a plan sorted', () => {
     await restart();
     expect(picture()).toEqual(before);
   });
+});
+
+describe('what the plan said', () => {
+  it('lies beneath the name of the person, and stands again when they take that back', async () => {
+    const one = id('Online shop');
+    found.change(one, { name: 'Storefront' });
+    await ask((all) => but(all, [{ name: 'Web shop', group: all.group('Retail'), has: [all.row('Storefront')] }]));
+    expect(row('Storefront')).toMatchObject({ id: one, namedBy: 'person' });
+    await restart();
+    found.change(one, { name: null });
+    for (let i = 0; i < 3; i++) {
+      expect(row('Online shop')).toMatchObject({ id: one, namedBy: 'plan' });
+      await restart();
+    }
+  });
+
+  it('keeps its name for a workstream when the person takes the larger part out of that', async () => {
+    const { machines: [one] } = from.facts();
+    from.now({ machines: [{ ...one, threads: [...one.threads, ...['a', 'b', 'c', 'd', 'e'].map((letter) => thread('px', `Screen ${letter}`, { by: 'agent' }))] }] });
+    await restart();
+    const app = id('Bookings');
+    found.move(PHONE, { newName: 'Phone app', groupId: group('Northwind') });
+    for (let i = 0; i < 2; i++) {
+      expect([row('Bookings').id, row('Phone app').places.map((place) => place.id)]).toEqual([app, [PHONE]]);
+      await restart();
+    }
+  });
+
+  it('gives a group the name of the person and no other one, and what a title calls by any of its names goes there', async () => {
+    const shops = group('Retail');
+    found.changeGroup(shops, { name: 'Shops' });
+    await ask((all) => but(all, [], [{ id: all.group('Shops'), name: 'Commerce' }]));
+    expect(found.answer().groups.find(({ id: key }) => key === shops)).toMatchObject({ name: 'Shops' });
+    for (const title of ['Contoso / Gift cards', 'Retail / Garden', 'Retail / Kitchen']) await begin('home', title, { made: 1 });
+    expect(names().Shops).toEqual(['Garden', 'Gift cards', 'Kitchen', 'Newsletter', 'Online shop']);
+    expect(found.answer().groups.map(({ name }) => name).filter((name) => ['Contoso', 'Retail', 'Commerce'].includes(name))).toEqual([]);
+  });
+});
+
+describe('the question', () => {
+  /** What it says of one row. */
+  const sent = (name: string) => {
+    const { groups, list } = plan.now.ids.sent;
+    const one = list.find((other) => other.name === name);
+    return one && { group: groups.find(({ id: key }) => key === one.group)!.name, settled: one.settled, last: one.last, threads: Object.values(one.threads ?? {}) };
+  };
+
+  it('is about the list as the person has it when it goes out, and says what they settled', async () => {
+    await begin('home', 'Garden shed', { made: 1 });
+    // The look for that thread is over, and the plan is asked an hour after the last time.
+    found.change(id('Online shop'), { name: 'Storefront' });
+    found.merge(id('Billing'), id('Office files'));
+    found.change(id('Lisbon trip'), { groupId: group('Northwind') });
+    found.dismiss(id('Taxes 2026'), { why: 'out_of_date' });
+    found.changeGroup(group('Retail'), { name: 'Shops' });
+    expect(plan.questions).toHaveLength(1);
+    await pass(HOUR);
+    expect(plan.questions).toHaveLength(2);
+    expect(plan.now.ids.sent.groups.map(({ name }) => name).sort()).toEqual(['Northwind', 'Personal', 'Shops', 'Work']);
+    expect(plan.now.ids.sent.list.map(({ name }) => name).sort()).toEqual(['Bookings', 'Garden shed', 'Lisbon trip', 'Newsletter', 'Office files', 'Storefront']);
+    expect(sent('Storefront')).toEqual({ group: 'Shops', settled: true, last: undefined, threads: ['Contoso / Shop'] });
+    expect(sent('Office files')).toMatchObject({ group: 'Northwind', settled: true, threads: expect.arrayContaining(['Northwind: Billing', 'Northwind: Exports', 'Northwind: Reports']) });
+    expect(sent('Lisbon trip')).toMatchObject({ group: 'Northwind', settled: true });
+    expect(sent('Bookings')).toMatchObject({ group: 'Northwind', settled: undefined, last: true });
+  });
+
+  it('is answered over what the person changed meanwhile, and none of that is undone', async () => {
+    found.find();
+    await pass();
+    found.change(id('Online shop'), { name: 'Storefront', groupId: group('Northwind') });
+    found.merge(id('Office files'), id('Billing'));
+    found.dismiss(id('Lisbon trip'), { why: 'wrong' });
+    found.move(PHONE, { workstreamId: id('Newsletter') });
+    found.changeGroup(group('Retail'), { name: 'Shops' });
+    const now = picture();
+    // The plan knows nothing of all this.
+    plan.now.answer((all) => but(all, [
+      { name: 'Shop and news', group: all.group('Retail'), has: all.rows('Online shop', 'Newsletter') }, { name: 'Travel', group: all.group('Personal'), has: [all.row('Lisbon trip')] },
+      { name: 'Exports', group: all.group('Northwind'), has: [all.thread('Northwind: Exports')] }, { name: 'Health', group: all.group('Personal'), has: [all.row('Bookings')] },
+    ], [{ id: all.group('Retail'), name: 'Commerce' }]));
+    await pass();
+    const after = picture();
+    // It can still move what the person left alone.
+    const isFree = ({ name }: { name: string }) => name === 'Bookings';
+    const [was, is] = [now, after].map(({ workstreams }) => workstreams.filter((one) => !isFree(one)).map(({ namedBy: _by, ...one }) => one));
+    expect(is).toEqual(was);
+    expect([after.groups, after.dismissed, after.workstreams.filter(isFree)]).toMatchObject([now.groups, now.dismissed, [{ key: now.workstreams.find(isFree)!.key, name: 'Bookings', namedBy: 'plan' }]]);
+  });
+});
+
+it('counts what no plan has placed as it stands in the list, also when a change is taken back', async () => {
+  await begin('home', 'Garden shed', { made: 1 });
+  await begin('sw', 'Contoso / Gift cards', { made: 1 });
+  expect(found.answer().unsorted).toBe(2);
+  // The person said where it goes, so nothing of it waits.
+  for (const change of [() => found.merge(id('Garden shed'), id('Lisbon trip')), () => found.dismiss(id('Garden shed'), { why: 'out_of_date' }), () => found.changeGroup(group('Personal'), { hidden: true })]) {
+    const { unsorted, undo } = change();
+    expect([unsorted, found.undo(undo!).unsorted]).toEqual([1, 2]);
+  }
+  // One for whom no plan may sort waits for none.
+  plan.why = { reason: 'off', note: 'Tidying is off, so no plan sorts your work.' };
+  expect(found.answer().unsorted).toBe(0);
 });

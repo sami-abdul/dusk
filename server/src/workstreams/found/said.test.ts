@@ -190,11 +190,14 @@ describe('a look that cuts the rows in another way', () => {
 
   it('leaves what the person changed a row of its own when it makes one of it and another', () => {
     const now = first.then(say('Staff portal', { name: 'Shifts' })).then(say('Billing', { pinned: true }));
-    const later = now.then(undefined, joined('Platform', 'Billing', 'Staff portal'));
-    expect(later.names).toEqual(now.names);
-    for (const name of ['Billing', 'Shifts']) expect([name, later.row(name).id, later.row(name).threads.map(titleOf)]).toEqual([name, now.id(name), now.row(name).threads.map(titleOf)]);
+    const one = joined('Platform', 'Billing', 'Staff portal');
+    const later = now.then(undefined, one);
+    for (const all of [later, later.then(undefined, one).then(undefined, one)]) {
+      expect(all.names).toEqual(now.names);
+      for (const name of ['Billing', 'Shifts']) expect([name, all.row(name).id, all.row(name).threads.map(titleOf)]).toEqual([name, now.id(name), now.row(name).threads.map(titleOf)]);
+    }
     // What nobody changed becomes one, as the look has it.
-    const free = first.then(undefined, joined('Platform', 'Billing', 'Staff portal'));
+    const free = first.then(undefined, one);
     expect([free.names.length, free.row('Billing').threads.map(titleOf).sort()]).toEqual([first.names.length - 1, ['Northwind: Billing', 'Northwind: Staff portal']]);
   });
 

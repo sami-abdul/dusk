@@ -381,11 +381,14 @@ export class Answering {
     return !this.work.apart.has(group) && by !== 'firm' && !(by === 'word' && !this.stood && this.clients.has(group));
   }
 
-  /** Decides the group of an entry and drops what cannot be in it. */
-  private settle({ group: named, rows, things }: Entry): (Pick<Target, 'group' | 'home'> & { members: Asked[] }) | null {
+  /** Decides the group of an entry and drops what cannot be in it. `isOne` is not said when it put two together that the person changed. */
+  private settle({ group: named, rows, things }: Entry): (Pick<Target, 'group' | 'home'> & { members: Asked[]; isOne: boolean }) | null {
     // Two rows that the person changed are two things to them.
     const [first] = rows.filter(({ settled }) => isChanged(settled)).sort((a, b) => weigh(b) - weigh(a));
     const its = rows.filter((row) => row === first || !isChanged(row.settled));
+    const isOne = its.length === rows.length;
+    // Where the person moved one of the last list, all that they saw in it goes along.
+    if (this.stood && first?.settled.group) return { group: first.stream.group, home: first.stream.group, members: [...its, ...things], isOne };
     const tiesOf = (some: readonly Asked[]) => some.flatMap((one) => { const tie = this.ties.get(one); return tie ? [{ ...tie, weight: weigh(one) }] : []; });
     const mostly = (some: readonly Asked[]) => heaviest(some.map((one) => [groupOf(one), weigh(one)]));
     // Whose it is, whole rows say before what is taken out of another.
@@ -405,7 +408,7 @@ export class Answering {
     const lead = members.filter((one) => leading.includes(one));
     const home = mostly(lead.some((one) => this.ties.get(one)) ? lead.filter((one) => this.ties.get(one)) : lead);
     // A title can speak of a client whose group it is not in any more. Then it stays where it is, unless the answer brings it back.
-    return home === undefined ? null : { group: isFree || by === 'firm' ? to : home, home, members };
+    return home === undefined ? null : { group: isFree || by === 'firm' ? to : home, home, members, isOne };
   }
 
   /** Which entry has each row and each thing. */
@@ -415,10 +418,10 @@ export class Answering {
     for (const entry of this.answered) {
       const settled = this.settle(entry);
       if (!settled) continue;
-      const { group, home, members } = settled;
+      const { group, home, members, isOne } = settled;
       const its = members.filter(isRow);
       if (!this.stood && its.length > Math.max(TOGETHER, rows.size * NEARLY_ALL)) continue;
-      const target: Target = { making: new Making(), group, home, said: this.readName(entry.name, group), rows: its, at: Infinity };
+      const target: Target = { making: new Making(), group, home, said: isOne ? this.readName(entry.name, group) : null, rows: its, at: Infinity };
       for (const one of members) if (isRow(one)) rowTo.set(one, target); else thingTo.set(one, target);
     }
     for (const [row, its] of this.thingsOf) {
