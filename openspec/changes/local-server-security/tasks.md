@@ -28,4 +28,4 @@
 
 - [x] 5.1 Failing tests: messages whose marks stand thousands deep, a whole log, marks that never close, and an Inbox whose drawing fails
 - [x] 5.2 Keep an error inside its message, and show a text that is too much for Markdown as it was written
-- [ ] 5.3 Proof in Chrome with a made-up inbox full of long messages
+- [x] 5.3 Proof in Chrome with a made-up inbox full of long messages
