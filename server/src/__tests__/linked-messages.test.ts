@@ -133,12 +133,19 @@ describe('linked mail and chat', () => {
     // What was sent is the last word with them now. A saved draft is not.
     for (const { channel, linkedReply, id } of store.listComms()) {
       const { person, conversation } = findCommsPerson(sync.buildSnapshot().people!, id)!;
-      expect([linkedReply?.answer?.text, conversation?.next], channel).toEqual(channel === 'Outlook' ? [undefined, 'you'] : [reply, 'them']);
+      expect([linkedReply?.answer?.text, conversation?.next, conversation?.archived], channel)
+        .toEqual(channel === 'Outlook' ? [undefined, 'you', undefined] : [reply, 'them', undefined]);
       expect(person.lastLine).toEqual({ fromYou: true, text: 'Thursday <3 & Friday. Please confirm.', sender: null, unsent: false });
     }
     expect(store.listCards('open').filter(c => c.kind === 'linked_item').map(c => c.metadata.commsId)).toEqual([open[0].id]);
     expect((await submit('outlook-zoho', 'send', await review('outlook-zoho'))).statusCode).toBe(409);
     expect(posts).toHaveLength(3);
+    // Whoever was answered can still be put away, and stays away
+    const answered = store.listComms().find(c => c.channel === 'Slack')!;
+    const away = await instance.app.inject({ method: 'POST', url: `/api/comms/${encodeURIComponent(answered.id)}/confirm`, payload: { action: 'archive' } });
+    expect(away.statusCode).toBe(200);
+    await sync.syncNow(false);
+    expect(findCommsPerson(sync.buildSnapshot().people!, answered.id)?.conversation).toMatchObject({ next: 'them', archived: true });
   });
 
   it('follows Slack cursors and looks up the sender of a DM on a later page', async () => {
@@ -377,6 +384,47 @@ describe('linked mail and chat', () => {
     expect(result.statusCode).toBe(502);
     expect(result.body).not.toContain('fake-credential');
     expect(posts).toHaveLength(1);
+  });
+
+  it('keeps whoever I answered on the list when the clock of the account is ahead', async () => {
+    const { store, sync, submit, connect, review, read } = await fixture();
+    const ts = (Date.now() / 1000 + 90).toFixed(6);
+    read.mockImplementation(url => url.includes('channel=D1')
+      ? { status: 200, body: { ok: true, messages: [{ user: 'U2', text, ts }] } } : fakeRead(url));
+    await connect('slack');
+    await sync.syncNow(false);
+    const sent = await review('slack');
+    // The moment of an Archive stays too: an answer that comes after it must not look older
+    store.updateCommsState(sent.commsId, 'archived');
+    await sync.syncNow(false);
+    expect(Date.parse(store.getCommsById(sent.commsId)!.updatedAt)).toBeLessThanOrEqual(Date.now());
+    store.updateCommsState(sent.commsId, 'needs_reply');
+    expect((await submit('slack', 'send', sent)).json()).toMatchObject({ sent: true });
+    await sync.syncNow(false);
+    const { conversation } = findCommsPerson(sync.buildSnapshot().people!, sent.commsId)!;
+    expect([conversation?.next, conversation?.archived]).toEqual(['them', undefined]);
+  });
+
+  it.each([['with its words', reply], ['without its words', '']])('counts a reply that I found in the chat by hand as an answer, %s', async (_case, words) => {
+    const { store, sync, submit, connect, review, post } = await fixture();
+    await connect('slack');
+    await sync.syncNow(false);
+    const sent = await review('slack');
+    post.mockRejectedValueOnce(new Error('The connection broke'));
+    expect((await submit('slack', 'send', sent)).statusCode).toBe(502);
+    const arrived = (arrivedReply: { text: string; at: string }) => instance.app.inject({
+      method: 'POST', url: `/api/comms/${encodeURIComponent(sent.commsId)}/confirm`, payload: { action: 'archive', arrivedReply },
+    });
+    const { lastInboundAt } = store.getCommsById(sent.commsId)!;
+    // A browser whose clock is behind cannot put the answer before the question
+    expect((await arrived({ text: words, at: '2020-01-01T00:00:00.000Z' })).statusCode).toBe(200);
+    // Another tab says the same once more
+    expect((await arrived({ text: '', at: new Date().toISOString() })).statusCode).toBe(200);
+    await sync.syncNow(false);
+    const stored = store.getCommsById(sent.commsId)!;
+    expect([Date.parse(stored.linkedReply!.answer!.at), stored.linkedReply!.answer!.text]).toEqual([Date.parse(lastInboundAt!), words]);
+    const { person, conversation } = findCommsPerson(sync.buildSnapshot().people!, sent.commsId)!;
+    expect([conversation?.next, conversation?.archived, person.lastLine?.fromYou]).toEqual(['them', undefined, words !== '']);
   });
 
   it('keeps independent mentions through unrelated posts and clears only the thread I answered', async () => {

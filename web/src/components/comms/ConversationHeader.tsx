@@ -1,30 +1,30 @@
 import { useMemo, type ReactNode } from 'react';
-import { Archive, ArrowLeft, ChevronDown, ChevronRight, ChevronUp, ExternalLink, PanelRight, type LucideIcon, type LucideProps } from 'lucide-react';
+import { Archive, ArrowLeft, ChevronDown, ChevronRight, ChevronUp, ExternalLink, PanelRight } from 'lucide-react';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
-import { Button } from '@/components/ui/button';
-import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
-import { MenuItem } from '@/components/ui/menu-item';
-import { Tabs, TabsItem } from '@/components/ui/tabs';
+import { DropdownContent, DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
+import { Tabs } from '@/components/ui/tabs';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { timeOf, type CommsPerson, type CommsThread } from '@/lib/comms-people';
 import { shortAge, shortName, type Standing } from '@/lib/comms-words';
+import type { IconComponent } from '@/lib/icon-context';
 import { cn } from '@/lib/utils';
-import { channelIcon } from './channels';
+import { channelMark } from './channels';
+import { Button, Menu, MenuItem, TabsItem, useFingers, useTabSize } from './controls';
 import type { CommsLayout } from './useCommsLayout';
 
 /** The channel's mark with a dot when someone waits there. */
-const dotted = new Map<LucideIcon, LucideIcon>();
-function withDot(Icon: LucideIcon): LucideIcon {
+const dotted = new Map<IconComponent, IconComponent>();
+function withDot(Icon: IconComponent): IconComponent {
   let marked = dotted.get(Icon);
   if (!marked) {
-    marked = function WaitingIcon(props: LucideProps) {
+    marked = function WaitingIcon(props) {
       return (
         <span className="relative inline-flex">
           <Icon {...props} />
           <span data-waits className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-[var(--brand)] shadow-[0_0_0_1.5px_var(--surface)]" />
         </span>
       );
-    } as unknown as LucideIcon;
+    };
     dotted.set(Icon, marked);
   }
   return marked;
@@ -57,11 +57,11 @@ export interface ConversationHeaderProps {
 }
 
 /** One press archives. With a draft in the conversation it asks what goes. */
-function ArchiveButton({ archive, icon }: { archive: ArchiveAction; icon: 'icon' | 'icon-compact' }) {
+function ArchiveButton({ archive }: { archive: ArchiveAction }) {
   const button = (
     <Button
       type="button"
-      size={icon}
+      size="icon-compact"
       variant="ghost"
       aria-label="Archive this conversation"
       data-archive
@@ -74,43 +74,48 @@ function ArchiveButton({ archive, icon }: { archive: ArchiveAction; icon: 'icon'
   );
   if (!archive.onDrafts) return <Tooltip content="Archive this conversation">{button}</Tooltip>;
   return (
-    <DropdownMenu size="compact">
+    <Menu>
       <DropdownTrigger render={button} />
       <DropdownContent align="end" className="w-60" collisionPadding={12}>
         <MenuItem index={0} label="Archive with its draft" onSelect={archive.onAll} />
         <MenuItem index={1} label="Put only the draft away" onSelect={archive.onDrafts} />
       </DropdownContent>
-    </DropdownMenu>
+    </Menu>
   );
 }
 
-function PlaceLabel({ place, total }: { place: number; total: number }) {
+function PlaceLabel({ place, total, className }: { place: number; total: number; className?: string }) {
   if (total === 0 || place < 0) return null;
-  return <span data-place className="shrink-0 text-[12px] leading-[16px] tabular-nums text-[var(--ink-tertiary)]">{`${place + 1} of ${total}`}</span>;
+  return <span data-place className={cn('shrink-0 text-[12px] leading-[16px] tabular-nums text-[var(--ink-tertiary)]', className)}>{`${place + 1} of ${total}`}</span>;
 }
+
+/** On a tablet the buttons are wide. Where the row is short, the name comes before these words. */
+const YIELDS = '@max-[540px]:hidden';
 
 /** Who this is, where they stand in the list, and what can be done with the conversation. */
 export function ConversationHeader({
   person, workspaceLabel, facts, layout, place, total, canStep, onStep, onBack, onAbout, aboutOpen, threadLink, archive,
 }: ConversationHeaderProps) {
   const phone = layout === 'phone';
-  const icon = phone ? 'icon' : 'icon-compact';
+  const yields = useFingers() ? YIELDS : undefined;
   const href = safeT3Link(threadLink);
   const line = [workspaceLabel, person.kind === 'group' ? 'Group' : null, facts].filter(Boolean).join(' · ');
   const back = onBack && (
-    <Button type="button" size={icon} variant="ghost" aria-label="Back to the list" data-comms-back className={phone ? undefined : 'mt-px -ml-1.5'} onClick={onBack}>
+    <Button type="button" size="icon-compact" variant="ghost" aria-label="Back to the list" data-comms-back className={phone ? undefined : 'mt-px -ml-1.5'} onClick={onBack}>
       <ArrowLeft />
     </Button>
   );
+  // Four buttons share the row with the name
+  const narrow = phone ? 'w-10' : undefined;
   const steps = (
     <>
       <Tooltip content="Previous person" shortcut="K">
-        <Button type="button" size={icon} variant="ghost" aria-label="Previous person" data-step="prev" disabled={!canStep.prev} onClick={() => onStep(-1)}>
+        <Button type="button" size="icon-compact" variant="ghost" aria-label="Previous person" data-step="prev" className={narrow} disabled={!canStep.prev} onClick={() => onStep(-1)}>
           <ChevronUp />
         </Button>
       </Tooltip>
       <Tooltip content="Next person" shortcut="J">
-        <Button type="button" size={icon} variant="ghost" aria-label="Next person" data-step="next" disabled={!canStep.next} onClick={() => onStep(1)}>
+        <Button type="button" size="icon-compact" variant="ghost" aria-label="Next person" data-step="next" className={narrow} disabled={!canStep.next} onClick={() => onStep(1)}>
           <ChevronDown />
         </Button>
       </Tooltip>
@@ -120,7 +125,7 @@ export function ConversationHeader({
   if (phone) {
     // The name is the way to the panel, as in the messengers people know
     return (
-      <header data-conversation-header className="flex h-14 shrink-0 items-center gap-0.5 px-1.5">
+      <header data-conversation-header className="flex h-14 shrink-0 items-center gap-0.5 px-1.5 low:h-12 flat:hidden">
         {back}
         <button
           type="button"
@@ -143,14 +148,14 @@ export function ConversationHeader({
         </button>
         <TooltipGroup>
           {steps}
-          {archive && <ArchiveButton archive={archive} icon={icon} />}
+          {archive && <ArchiveButton archive={archive} />}
         </TooltipGroup>
       </header>
     );
   }
 
   return (
-    <header data-conversation-header className="flex shrink-0 items-start gap-2 px-5 pt-3.5 pb-1.5">
+    <header data-conversation-header className="@container flex shrink-0 items-start gap-2 px-5 pt-3.5 pb-1.5">
       {back}
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-baseline gap-2.5">
@@ -161,7 +166,7 @@ export function ConversationHeader({
           >
             {person.name}
           </h2>
-          <PlaceLabel place={place} total={total} />
+          <PlaceLabel place={place} total={total} className={yields} />
         </div>
         {line && <p className="truncate text-[12px] leading-[17px] text-[var(--ink-tertiary)]">{line}</p>}
       </div>
@@ -170,16 +175,16 @@ export function ConversationHeader({
           {steps}
           {href && (
             <Tooltip content="Open the thread in T3">
-              <Button asChild size={icon} variant="ghost" aria-label="Open the thread in T3">
+              <Button asChild size="icon-compact" variant="ghost" aria-label="Open the thread in T3">
                 <a href={href} target="_blank" rel="noopener noreferrer"><ExternalLink /></a>
               </Button>
             </Tooltip>
           )}
-          {archive && <ArchiveButton archive={archive} icon={icon} />}
+          {archive && <ArchiveButton archive={archive} />}
         </TooltipGroup>
         {onAbout && (
-          <Button type="button" size="compact" variant="ghost" leadingIcon={PanelRight} aria-haspopup="dialog" aria-expanded={aboutOpen} data-open-about onClick={onAbout}>
-            {`About ${shortName(person)}`}
+          <Button type="button" size="compact" variant="ghost" leadingIcon={PanelRight} aria-haspopup="dialog" aria-expanded={aboutOpen} aria-label={`About ${shortName(person)}`} data-open-about onClick={onAbout}>
+            About<span className={yields}>{` ${shortName(person)}`}</span>
           </Button>
         )}
       </div>
@@ -204,14 +209,16 @@ export function ChannelTabs({ threads, open, nowMs, onOpen, compact }: {
   }, [threads]);
   const at = channels.findIndex(({ list }) => list.some(({ key }) => key === open.key));
   const siblings = [...(channels[at]?.list ?? [])].sort(newestFirst);
+  const tabSize = useTabSize();
   if (channels.length < 2 && siblings.length < 2) return null;
 
   const nameOf = (thread: CommsThread) => thread.subject ?? (thread.entries.length === 0 ? 'New conversation' : 'No subject');
   return (
-    <div data-channel-tabs className={cn('flex shrink-0 items-center gap-2', compact ? 'scrollbar-hide overflow-x-auto px-3 pb-1' : 'px-4 pb-1 sm:px-5')}>
+    // The row scrolls sideways, so it cuts off what reaches past it: the room above is part of each tab's target
+    <div data-channel-tabs className={cn('flex shrink-0 items-center gap-2', compact ? 'scrollbar-hide -mt-1 overflow-x-auto px-3 pt-1 pb-1 low:-mt-0.5 low:sm:pr-0' : 'px-4 pb-1 sm:px-5')}>
       {channels.length > 1 && (
         <Tabs
-          size="compact"
+          size={tabSize}
           aria-label="Channels"
           idPrefix="comms-channel"
           selectedIndex={Math.max(0, at)}
@@ -228,16 +235,16 @@ export function ChannelTabs({ threads, open, nowMs, onOpen, compact }: {
               index={index}
               label={channel}
               data-channel={channel}
-              icon={list.some(({ next }) => next === 'you') ? withDot(channelIcon(channel)) : channelIcon(channel)}
+              icon={list.some(({ next }) => next === 'you') ? withDot(channelMark(channel)) : channelMark(channel)}
             />
           ))}
         </Tabs>
       )}
       {siblings.length > 1 && (
-        <DropdownMenu size="compact">
+        <Menu>
           <DropdownTrigger
             render={
-              <Button type="button" size="compact" variant="ghost" trailingIcon={ChevronDown} data-thread-menu={siblings.length} className="min-w-0 shrink">
+              <Button type="button" variant="ghost" trailingIcon={ChevronDown} data-thread-menu={siblings.length} className="min-w-0 shrink">
                 <span className="max-w-[260px] truncate">{nameOf(open)}</span>
               </Button>
             }
@@ -254,7 +261,7 @@ export function ChannelTabs({ threads, open, nowMs, onOpen, compact }: {
               />
             ))}
           </DropdownContent>
-        </DropdownMenu>
+        </Menu>
       )}
     </div>
   );
@@ -274,7 +281,7 @@ export function StatusLine({ standing, action, compact }: { standing: Standing; 
       data-standing={standing.turn}
       className={cn(
         'flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--hairline)] text-[13px] leading-[19px]',
-        compact ? 'px-3 pt-1 pb-2' : 'px-4 pt-1.5 pb-3 sm:px-5'
+        compact ? 'px-3 pt-1 pb-2 low:sm:flex-1 low:sm:border-b-0' : 'px-4 pt-1.5 pb-3 sm:px-5'
       )}
     >
       <p className="flex min-w-0 flex-1 items-start gap-2 text-[var(--ink-secondary)]">

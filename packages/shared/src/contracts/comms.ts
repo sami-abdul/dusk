@@ -37,7 +37,7 @@ export interface CommsPersonConversation {
   lastActivityAt: string | null;
   next: CommsNextMove;
   canSend: CommsSendWay;
-  /** It was put away. Said here because the snapshot's `comms` leaves older conversations out. */
+  /** The operator put it away; an answer from here does not. Said here because the snapshot's `comms` leaves older ones out. */
   archived?: true;
 }
 
