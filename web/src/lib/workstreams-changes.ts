@@ -100,6 +100,8 @@ export interface WorkChange {
   refused: string | null;
   /** Drawn together with the server's list. */
   arrived?: (changed: WorkstreamsChanged) => void;
+  /** The person takes it back, and the server has yet to answer that. */
+  undoing?: () => void;
   /** Goes back to where the person was, once it was refused or taken back. */
   undone?: () => void;
   /** Takes it back once a newer change has ended the server's own way to do that. */

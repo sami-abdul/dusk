@@ -61,7 +61,7 @@ export function* namesIn({ tasks, pulls }: Pick<Share, 'tasks' | 'pulls'>): Gene
 export function waitsIn({ tasks, pulls }: Pick<Share, 'tasks' | 'pulls'>, { me, people, today }: Now): WorkstreamWait[] {
   const waits: WorkstreamWait[] = [];
   for (const { shown, review, movedAt } of pulls) {
-    const about = { kind: 'review' as const, text: shown.title, ref: `#${shown.number}`, since: isoOf(movedAt), url: shown.url };
+    const about = { kind: 'review' as const, text: shown.title, ref: `#${shown.number}`, since: isoOf(movedAt), url: shown.url, about: null };
     if (review) waits.push({ on: 'you', ...about });
     for (const on of new Set(reviewersOf(shown).filter((name) => !isMe(name, me)).map((name) => people.call(name)))) waits.push({ on, ...about });
   }
@@ -69,7 +69,7 @@ export function waitsIn({ tasks, pulls }: Pick<Share, 'tasks' | 'pulls'>, { me, 
     // Nobody has it, so it waits on nobody.
     const [who] = issue.assigneeName?.split(', ') ?? [];
     if (!open || (!mine && !who)) continue;
-    const about = { on: mine ? 'you' : people.call(who), text: issue.title, ref: issue.issueKey, url: issue.url };
+    const about = { on: mine ? 'you' : people.call(who), text: issue.title, ref: issue.issueKey, url: issue.url, about: null };
     if (issue.dueDate && (issue.dueDate < today || (mine && issue.dueDate === today))) waits.push({ ...about, kind: issue.dueDate < today ? 'late' : 'due', since: issue.dueDate });
     else if (!mine && HELD_UP.test(issue.stateName)) waits.push({ ...about, kind: 'answer', since: issue.updatedAt });
   }
