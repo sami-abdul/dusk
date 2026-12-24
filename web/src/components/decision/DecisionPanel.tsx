@@ -19,7 +19,7 @@ import {
 import { spring } from '@/lib/springs';
 import { cn } from '@/lib/utils';
 import { DecisionRow } from './DecisionRow';
-import { PhoneSendRow } from './PhoneSendRow';
+import { DockSendRow } from './DockSendRow';
 import {
   canTakeAllDefaults,
   choicesFor,
@@ -62,11 +62,13 @@ export interface DecisionPanelProps {
   movingBack?: (index: number) => boolean;
   /** False while another surface owns the keyboard (batch select, the palette). */
   keysEnabled: boolean;
+  /** On a phone everything has the size of a thumb. */
+  phone?: boolean;
   /**
-   * On a phone the list stands in the conversation, under the question, at the size of a thumb.
+   * On a phone and in a narrow column the list stands in the conversation, under the question.
    * The row that sends goes into `sendSlot`, a place in the dock, so it is always in view.
    */
-  phone?: boolean;
+  inTalk?: boolean;
   sendSlot?: HTMLElement | null;
 }
 
@@ -99,6 +101,7 @@ export function DecisionPanel({
   movingBack,
   keysEnabled,
   phone = false,
+  inTalk = phone,
   sendSlot = null,
 }: DecisionPanelProps) {
   const { rows, draft, pending, staleRows, selections, problems, setChoice, setText, reopen, closeReopened, reviewLatest, selectSafe } = state;
@@ -106,9 +109,9 @@ export function DecisionPanel({
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const listId = useId();
-  // The list can fold away so the conversation gets the room. On a phone it is part of the conversation.
+  // The list can fold away so the conversation gets the room, unless it is part of the conversation.
   const [shut, setFolded] = useState(false);
-  const folded = shut && !phone;
+  const folded = shut && !inTalk;
   // Key hints are noise where there is no keyboard.
   const touch = useFinger();
   const rowRefs = useRef(new Map<number, HTMLDivElement>());
@@ -342,7 +345,7 @@ export function DecisionPanel({
           folded ? 'pb-0.5' : 'pb-2'
         )}
       >
-        {phone ? (
+        {inTalk ? (
           <span className="flex min-w-0 items-center gap-2">{name}</span>
         ) : (
           <button
@@ -409,7 +412,7 @@ export function DecisionPanel({
         data-decision-rows
         hidden={folded}
         className={cn(
-          phone
+          inTalk
             ? 'flex-col gap-2'
             // Without "relative" the hidden words of rows out of sight would make the whole card scroll
             : 'relative -mx-1 min-h-0 shrink flex-col gap-1.5 overflow-y-auto px-1 pb-1 max-h-[min(28dvh,320px)] sm:max-h-[min(30dvh,340px)] [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:shrink-0 [@media(max-height:500px)]:overflow-visible max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:shrink-0 max-sm:[@media(max-height:680px)]:overflow-visible',
@@ -470,21 +473,23 @@ export function DecisionPanel({
         })}
       </div>
 
-      {phone && sendSlot && createPortal(
+      {inTalk && sendSlot && createPortal(
         hasChoices && (
-          <PhoneSendRow
+          <DockSendRow
+            roomy={phone}
             outcome={outcome}
             sendLabel={sendLabel}
             previewText={previewText}
             canPreview={selections.length > 0}
             canSend={canSend}
+            keysEnabled={keysEnabled}
             onSend={onSend}
           />
         ),
         sendSlot
       )}
       <AnimatePresence initial={false}>
-        {hasChoices && !phone && (
+        {hasChoices && !inTalk && (
           <motion.div
             ref={footerRef}
             key="footer"

@@ -1,5 +1,5 @@
 import { THREAD_STATES } from '@dusk/shared';
-import { commsFullName, spelledForNames } from '@dusk/shared/comms-people';
+import { commsFullName, spelledForNames, withoutNumbers } from '@dusk/shared/comms-people';
 import { isHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
 import type { LiveThread } from '../t3-host/aggregator.js';
@@ -78,8 +78,12 @@ export class LinkedWork {
    * when it is one of the `known` names.
    */
   namesOf(own: readonly StoredRow[], known: ReadonlySet<string>): PersonNames {
-    const full = new Set(own.flatMap(({ row }) => (row.group ? [] : row.fullName ?? [])));
-    const mine = [...full].map((name) => ` ${name} `);
+    const named = own.filter(({ row }) => !row.group && row.fullName);
+    const full = new Set(named.map(({ row }) => row.fullName!));
+    // The number in the title of a call can be the meeting's own, as in "Dana Reyes #3".
+    if (named.every(({ row }) => row.kind === 'call')) for (const name of [...full]) full.add(withoutNumbers(name));
+    // A title can also hold the name as it is written there: "Building Site (North) (12): roof" and "Invoice Reyes, Dana".
+    const mine = [...[...full].map((name) => ` ${name} `), ...named.map(({ row }) => this.spell(row.name))];
     const longer = [...known].filter((name) => !full.has(name)).map((name) => ` ${name} `).filter((name) => mine.some((part) => name.includes(part)));
     return { full, isIn: (title) => mine.some((name) => title.includes(name)) && !longer.some((name) => title.includes(name)) };
   }

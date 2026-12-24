@@ -142,6 +142,18 @@ export interface InboxCard {
   askReadSince?: string;
 }
 
+/** Why the run of a card failed, as T3 says it. The server puts it in `metadata.failure`. */
+export interface RunFailure {
+  /** In T3's own words, or null when it gives none. */
+  reason: string | null;
+  /** When the limit of the plan that stopped the run is over. */
+  limitEndsAt?: string;
+  /** T3 has the agent go on by itself then. */
+  goesOn?: boolean;
+}
+/** How the card of a failed run begins when its agent left no word on it. */
+export const RUN_STOPPED = 'The run stopped';
+
 export interface OpenPullRequest {
   repository: string;
   number: number;

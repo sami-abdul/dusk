@@ -52,7 +52,7 @@ A line that the person types for an item SHALL count more than a button that the
 
 #### Scenario: A button and a line for the same item
 - **WHEN** the person presses Defer on the first of three items, types "1. Move to Tuesday next week." and a line for each of the other two, and sends both
-- **THEN** all three close at once, and the agent gets the three lines alone
+- **THEN** the first stays open under that Tuesday, the other two close at once, and the agent gets the three lines alone
 
 #### Scenario: A line that asks, beside a button
 - **WHEN** the person has chosen an answer for item 1 and types "1. which one is cheaper?"
@@ -107,6 +107,29 @@ An answer that waited for a connection SHALL NOT reach the agent after something
 #### Scenario: An older answer comes through
 - **WHEN** a phone without a connection keeps "yes, send it" for twenty minutes, and the person has written "wait until tomorrow" on their computer since
 - **THEN** the older answer is not sent, and the phone shows the newer words and asks the person to look again
+
+### Requirement: An Item Moved to Another Day
+When the person's words put an item off to a day that they name or that follows from their words, the item SHALL stay open under that day, with a time only when they named one. Its card SHALL stand in the list where that day puts it, and SHALL NOT look pressing because of what the item was before. An item that earlier words had settled SHALL open again under the day. The item SHALL say "Moved to" and the day, show the words and offer Undo, which gives it its old day back. It SHALL keep its buttons and count as open, and a press on all defaults SHALL leave it out.
+
+Of several days for one item the one that was written last SHALL count. An answer to the item SHALL take the day away, Hold SHALL leave it as it is, and "later" without a day SHALL change nothing. Neither the agent's closing words nor the word rules SHALL close a moved item, also when the agent is done before the plan has read the words. A newer ask of the agent for the same SHALL take its place.
+
+A day SHALL count only when the calendar has it, when it is no earlier than the words and no more than a year after them, and when the words that name it stand in the message. Without a plan an exact date in a line with the item's number SHALL count, and any other wording SHALL leave the item open as it was. Words that never reach the agent SHALL move nothing.
+
+#### Scenario: Next week
+- **WHEN** the person writes "1. Move to Tuesday next week." on a card with three items, and answers the other two
+- **THEN** these two close, and the first stays open and says "Moved to" with that Tuesday and the words
+
+#### Scenario: Back to the old day
+- **WHEN** the person presses Undo beside it
+- **THEN** the item has its old day again, and stays open
+
+#### Scenario: Another day since then
+- **WHEN** the person presses Undo beside a day, and later words have given the item another one by then
+- **THEN** the newer day stays, and the page says that nothing was moved back
+
+#### Scenario: Without a plan
+- **WHEN** no plan can read, and the person writes "1. Move to Tuesday next week."
+- **THEN** the item stays open under its old day, and nothing closes it
 
 ### Requirement: Nothing Moves Below a Hand
 While a finger, the pointer or the focus is at the list of items, an item that the words settle SHALL show a tick and keep its size and its place, and SHALL fold once they are elsewhere. An item that later words open again SHALL stay folded there and say that it is open again, and SHALL open once they are elsewhere, or when the person presses it. An item that the words move to another day SHALL show that day once they are elsewhere. A pointer that only rests there while the person types SHALL NOT hold it back, but while they type in the field of an item, no item of the list SHALL change its size.
