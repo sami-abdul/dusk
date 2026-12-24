@@ -28,7 +28,7 @@ Priority reads from a four-bar signal meter together with colour, never from col
 | Low | 1 | `#8A91A3` | `#7B8190` |
 | Done, healthy | none | `#2E8540` | `#6DCB84` |
 
-- An urgent row also carries a faint tint wash (`--u-urgent-wash`) and an `Urgent` badge.
+- An urgent row also carries a faint tint wash (`--u-urgent-wash`). One with a deadline stands under "Due" and has an `Urgent` badge as well. Under "Urgent" the heading says it.
 - Each level has a fill (`--u-*`), a text colour that passes on its own soft fill (`--u-*-ink`), a soft fill (`--u-*-soft`) and an edge (`--u-*-edge`).
 - `web/src/lib/__tests__/contrast.test.ts` holds every text and pill pair to WCAG AA, 4.5:1, in both themes. Add the pair there when adding a colour.
 
@@ -53,16 +53,20 @@ Use an installed component before writing a control by hand.
 - Headings and rows are one list. Whatever leaves fades at once and gives up its place, and all that stood below moves up together. Another tab, group or filter shows its list without motion.
 - The plate alone marks the open row, and it glides from row to row. Every headline has the same weight, so opening a card never changes the height of its row.
 - The list keeps its place. When the open card leaves, the next one below opens. The list scrolls only when the open row is out of sight.
+- A row says what sets its card apart, and nothing that would stand on every row: another machine than the computer the app runs on, a deadline when there is one, in Later when the card is back, in Closed how it was closed when that was not a plain Done. The time at the right is how long ago the question was asked, and in Closed how long ago the card was closed.
 
 ## Card canvas
 
 - A card is three stacked rows that never overlap: a 48px header with the action group, the conversation, and a docked decision list above the reply field.
 - The ask is always open, at full column width, with a soft urgency border. A card opens scrolled to its ask, with the message before it in view.
 - The reply field is always on screen and never takes focus by itself.
+- When the thread asks something newer while its older card is open, a strip under the header says what, and leads there. The words a person reads stay where they are on the screen.
 - Day pills ride the top of the conversation while the reader scrolls and fade once the view rests. A scroll the app makes, as when a card opens, does not raise them.
 - The jump-to-latest button sits in the right corner of the conversation, clear of the text.
 - Notices leave the work in view. On a computer they stand in the sidebar, right above its foot and as wide as its rows, so no row of the list, action of the card or reply field is covered. On a phone they stand top-centre, and under the head of an open card. The page stays still as one arrives: `gather` is off.
 - A notice says what happened and to which card. The card's name stands in quotes, by its headline, or by its thread where the headline is a state such as "Run failed", so it never reads as the result. It opens the card. Done, Snooze, Hide and Reopen go through `lib/card-moves.ts`, for one card or many: each has Undo in its notice, and `Z` takes them back one after the other, also once the notice is gone. The notice that `Z` takes back shows the key.
+- Hide asks nothing first. The card goes at once, and the notice offers the next step, `Always hide this thread`, as a second button below the words and `Undo`, as wide as the notice. One `Undo` then takes back the card and the rule. An offer names what it will do and stands only where a person may want it next.
+- A rule reads as a sentence with the name of its thread, such as “Cards from the thread “Nightly digest” are hidden.”, never as fields and IDs. `lib/rules.ts` writes it.
 - A failed action says what did not happen, why in plain words, and offers `Try again` where that can help. A card that somebody else changed first is no error: the notice says so, and the page shows it as it is now.
 - A draft for a person is copied and sent by the operator, then confirmed with the slider. The app never sends it.
 

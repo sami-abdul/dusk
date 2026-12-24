@@ -488,7 +488,7 @@ describe('putting the list right in setup', () => {
     places = ['menu group:g1', 'menu work:w3', 'back group:g2', 'back work:w2', 'away'];
     const screen = await openStep();
     await pick(screen, 'menu group:g2', { do: 'hide' });
-    expect(said(screen)).toBe('Studio is hidden. The work in it goes on.');
+    expect(said(screen)).toBe('Studio is hidden. So are its cards and conversations. The work in it goes on.');
     expect(rows(screen).map((one) => one[0])).toEqual(['Northwind']);
     expect(went.at(-1)).toBe('menu group:g1');
     await pick(screen, 'dismiss work:w2', { do: 'dismiss', how: { why: 'wrong' } });
