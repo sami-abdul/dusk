@@ -4016,10 +4016,11 @@ async function readTimelineBatch(
     const role: ThreadMessageItem['role'] =
       m.role === 'user' || m.role === 'assistant' ? m.role : 'system';
     // What a person wrote stands where the agent began with it, as in T3. It may have waited for that for a long time.
-    const begunAt = role !== 'user' ? undefined : (runsByUserMsgId.get(m.message_id) ?? [])
+    const begunAt = (runsByUserMsgId.get(m.message_id) ?? [])
       .flatMap((r) => nonEmptyString(r.started_at) ?? nonEmptyString(r.completed_at ?? r.payload_completed_at) ?? []).sort()[0];
+    // One that began a run anew was written after the start of that run.
     const createdAt = begunAt && begunAt > m.created_at ? begunAt : m.created_at;
-    if (!text || m.message_id === beforeId || !isHere({ createdAt, id: m.message_id })) continue;
+    if (!text || !isHere({ createdAt, id: m.message_id })) continue;
     const ti = turnItemByMsgId.get(m.message_id);
     const run = pickRunForMessage(m, ti);
     const runStatus = (run?.status ?? '').trim().toLowerCase();

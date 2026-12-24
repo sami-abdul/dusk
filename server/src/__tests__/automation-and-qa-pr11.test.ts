@@ -2647,6 +2647,9 @@ if (sql.includes("type = 'user_input_request'")) {
       beforeNotes(r8App);
       const pairEchoAt = new Date(Date.now() + 500).toISOString();
       const decReplyAt = new Date(Date.now() + 1_500).toISOString();
+      // The echo waits for the agent, which says something before it begins with the echo.
+      const noteAt = new Date(Date.now() + 700).toISOString();
+      const begunAt = new Date(Date.now() + 900).toISOString();
       // Answer unrelated decision card on same thread AFTER echo lands
       spy.mockResolvedValueOnce({ ok: true, stdout: JSON.stringify({ messageId: 'dec-msg' }), stderr: '' });
       expect((await r8App.app.inject({
@@ -2657,7 +2660,9 @@ if (sql.includes("type = 'user_input_request'")) {
         { message_id: 'ask-old', thread_id: 'th-r8-pair', role: 'assistant', created_by: 'assistant', created_at: tOld, text: 'Draft for Partner Pair: Old draft' },
         { message_id: 'echo-old', thread_id: 'th-r8-pair', role: 'user', created_by: 'user', created_at: tOld, text: 'Confirmed sent.' },
         { message_id: 'ask-pair', thread_id: 'th-r8-pair', role: 'assistant', created_by: 'assistant', created_at: t1, text: `Draft for Partner Pair: ${pairBody}` },
-        { message_id: 'echo-pair', thread_id: 'th-r8-pair', role: 'user', created_by: 'user', created_at: pairEchoAt, text: 'Confirmed sent.' },
+        { message_id: 'echo-pair', thread_id: 'th-r8-pair', role: 'user', created_by: 'user', created_at: pairEchoAt, text: 'Confirmed sent.',
+          run_id: 'run-pair', user_message_id: 'echo-pair', started_at: begunAt, status: 'completed' },
+        { message_id: 'note-pair', thread_id: 'th-r8-pair', role: 'assistant', created_by: 'assistant', created_at: noteAt, text: 'The list is nearly ready.' },
         { message_id: 'dec-msg', thread_id: 'th-r8-pair', role: 'user', created_by: 'user', created_at: decReplyAt, text: 'Use Postgres instead of MySQL' },
       ]));
       const dispatchesBeforeReconcile = spy.mock.calls.length;

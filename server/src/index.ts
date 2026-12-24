@@ -471,7 +471,7 @@ async function attributeTimelinePage(
   const exactIds = new Set(receipts.map((r) => r.messageId).filter(Boolean));
   const hashes = new Set(page.filter((m) => m.role === 'user' && m.createdBy === 'agent' && !exactIds.has(m.id))
     .map((m) => hashReplyText(m.text)));
-  const firstMs = Math.min(...page.map(writtenMs));
+  const firstMs = Date.parse(page[0].createdAt);
   const lastMs = Date.parse(page.at(-1)!.createdAt);
 
   // Include earlier messages from every overlapping match window, so a legacy

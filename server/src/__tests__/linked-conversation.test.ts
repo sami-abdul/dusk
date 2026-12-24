@@ -583,6 +583,9 @@ describe('The conversation of a thread on this computer', () => {
     runs.push({ id: 'run:launch:9', status: 'cancelled', startedAt: null, completedAt: at(8.25), userMessageId: 'blue' });
     messages.splice(-2, 0, { ...said('later', 'user', 'And then this.', 12.25), runId: 'run:launch:8' });
     runs.push({ id: 'run:launch:8', status: 'queued', startedAt: null, completedAt: null, userMessageId: 'later' });
+    // This one began the third run anew, which T3 names it for from then on.
+    messages.splice(messages.findIndex((m) => m.id === part(3, 3)), 0, { ...said('green', 'user', 'No, green.', 4.25), runId: 'run:launch:3' });
+    runs[2].userMessageId = 'green';
     const long = 'All of it. '.repeat(3000).trim();
     messages.find((m) => m.id === part(7, 2))!.text = long;
     const own = ownHistory();
@@ -612,6 +615,27 @@ describe('The conversation of a thread on this computer', () => {
     own.works();
     await d.environments.checkLocal();
     expect(await whole()).toEqual(read);
+    expect(t3.state.talk).toEqual([]);
+  });
+
+  it('shows what waited behind long work once and in its place on every page, and nothing without words', async () => {
+    const t3 = await anotherMachine();
+    const messages: Said[] = [{ ...said('u0', 'user', 'Build the site.', 0), runId: 'run:0' }];
+    const runs: Run[] = [{ id: 'run:0', status: 'completed', startedAt: at(0), completedAt: at(60.5), userMessageId: 'u0' }];
+    for (let k = 1; k <= 60; k++) messages.push({ ...said(part(0, k), 'assistant', `Part ${k}.`, k), runId: 'run:0' });
+    // Written one right after the other in the middle of that work. The agent began with each when it was through with the one before.
+    for (let i = 1; i <= 20; i++) {
+      const runId = `run:${i}`;
+      messages.push({ ...said(`u${i}`, 'user', i === 9 ? ' ' : `Wish ${i}.`, 30 + i / 100), runId }, { ...said(part(i, 1), 'assistant', `Wish ${i} is done.`, 60.5 + i), runId });
+      runs.push({ id: runId, status: 'completed', startedAt: at(60 + i), completedAt: at(60.7 + i), userMessageId: `u${i}` });
+    }
+    const own = ownHistory();
+    t3.hold(listed('launch', 'Launch the site'), messages);
+    own.hold(t3.rows.get('launch')!, messages, runs);
+    const d = await dusk(t3, database(), own.config);
+    await d.shows('Launch the site');
+    const { messages: shown } = await readBack(d, 'launch');
+    expect(texts(shown)).toEqual(texts(messages.filter((m) => m.id !== 'u9')));
     expect(t3.state.talk).toEqual([]);
   });
 
