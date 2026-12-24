@@ -224,10 +224,11 @@ export function buildUndoCardStatusGuard(
 ): {
   expectedStatus: InboxCard['status'];
   expectedResolutionNote?: string | null;
+  expectedSnoozedUntil?: string | null;
 } {
   const updated = snapshot.cards.find((c) => c.id === card.id);
   return updated
-    ? { expectedStatus: updated.status, expectedResolutionNote: updated.resolutionNote ?? null }
+    ? { expectedStatus: updated.status, expectedResolutionNote: updated.resolutionNote ?? null, expectedSnoozedUntil: updated.snoozedUntil ?? null }
     : { expectedStatus: expectedStatusFallback };
 }
 
