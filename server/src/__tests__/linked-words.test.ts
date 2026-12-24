@@ -777,26 +777,32 @@ describe('An ask that the person moves to another day', () => {
     await soon(() => expect(d.list()).toEqual([['ask-1', [3]]]));
   });
 
-  it('gives a newer ask only what both ask when it was closed here by hand, and Dusk on another computer sends an answer to it', async () => {
+  it('gets no answer that Dusk on another computer sends when a newer ask has the item in the line too, and neither does that one', async () => {
     const { t3, d } = asking({ withPlan: false });
-    t3.begins('run-2', 20);
-    t3.ends('ask-2', ASKS('Pick a colour', POINTS[0], 'Pick a day'), 21);
+    moves(t3);
+    t3.begins('run-3', 30);
+    t3.ends('ask-3', ASKS('Pick a colour', POINTS[0], 'Pick a day'), 31);
     await settled();
+    const sends = async (text: string, minute: number) => {
+      t3.says({ ...said(`from-there-${minute}`, 'user', text, minute), runId: `run-${minute}` });
+      t3.run({ id: `run-${minute}`, status: 'running', startedAt: at(minute), userMessageId: `from-there-${minute}` });
+      t3.lists();
+      await settled();
+    };
+    await sends(`[Re: ${POINTS[0]}]\n\n2. Done.`, 35);
+    const both = [['ask-1', [1, 2, 3]], ['ask-3', [1, 2, 3]]];
+    expect(d.list().sort()).toEqual(both);
+    // What they move stays in both, also when the agent says that it is done.
+    await sends(`[Re: ${POINTS[0]}]\n\n2. Move to Tuesday next week.`, 36);
+    t3.ends('done-2', DONE, 37, 'run-36');
+    await settled();
+    expect(d.list().sort()).toEqual(both);
     d.move(d.card('ask-1')!.id, 'done');
     // T3 no longer sends what it asked.
     t3.messages.splice(t3.messages.findIndex(({ id }) => id === 'ask-1'), 1);
     t3.shows();
-    const sends = async (message: string, line: string, minute: number) => {
-      t3.says({ ...said(message, 'user', `[Re: ${line}]\n\n1. Done.`, minute), runId: `run-${minute}` });
-      t3.run({ id: `run-${minute}`, status: 'running', startedAt: at(minute), userMessageId: message });
-      t3.lists();
-      await settled();
-    };
-    await sends('from-there', POINTS[0], 25);
-    expect(d.list()).toEqual([['ask-2', [1, 3]]]);
-    // Nobody here knows of this one.
-    await sends('from-there-2', 'Water the plants', 26);
-    expect(d.list()).toEqual([['ask-2', [1, 3]]]);
+    for (const [i, line] of [POINTS[0], POINTS[1], 'Water the plants'].entries()) await sends(`[Re: ${line}]\n\n2. Done.`, 40 + i);
+    expect(d.list()).toEqual([['ask-3', [1, 2, 3]]]);
   });
 
   it('stays next to a newer ask also when no plan can tell the day', async () => {
