@@ -7,6 +7,7 @@ import { BRAND } from '@dusk/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const { command } = await import(path.join(REPO, 'scripts/lib/product.mjs'));
 
 const cleanup: string[] = [];
 afterEach(() => {
@@ -357,6 +358,12 @@ describe('Keeping Dusk running', () => {
     expect(next(checkout, home)).toBe(`sh "${checkout}/scripts/keep-running.sh" install`);
     renameSync(checkout, path.join(home, 'dusk'));
     expect(next(path.join(home, 'dusk'), '/')).toBe('sh ~/dusk/scripts/keep-running.sh install');
+    // A shell reads the same folder in it, whatever its name, and the other scripts print it the same.
+    const odd = path.join(home, 'my $apps & "x"');
+    renameSync(path.join(home, 'dusk'), odd);
+    expect(next(odd, '/')).toBe(command(odd, 'keep-running.sh install'));
+    const typed = next(odd, '/')!.replace(/^sh (.+) install$/, 'printf %s $1');
+    expect(execFileSync('sh', ['-c', typed], { encoding: 'utf8' })).toBe(path.join(odd, 'scripts', 'keep-running.sh'));
   });
 
   it('asks for a build first, and refuses a name that is not plain', () => {

@@ -56,7 +56,7 @@ typed() {
     return
   fi
   case "$short" in
-    [!A-Za-z0-9_]* | *[!A-Za-z0-9_./-]*) echo "sh \"$ROOT/scripts/$1\"${2:+ $2}" ;;
+    [!A-Za-z0-9_]* | *[!A-Za-z0-9_./-]*) echo "sh \"$(printf '%s' "$ROOT/scripts/$1" | sed 's/[\\"$`]/\\&/g')\"${2:+ $2}" ;;
     *) echo "sh ~/$short/scripts/$1${2:+ $2}" ;;
   esac
 }
