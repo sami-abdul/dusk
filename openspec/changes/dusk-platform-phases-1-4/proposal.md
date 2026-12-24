@@ -31,7 +31,7 @@ Two features ship with the phases. The Workstreams tab repeated the threads that
 **Phase 4: connectors**
 
 - A catalog of trackers, code hosts, mail and chat, each connected only after the operator agrees, with read-only or confirm-before-send access. Dusk never searches the disk for accounts.
-- Three ways to connect: reuse an MCP server T3 already holds, link an account with OAuth, or add a remote MCP server.
+- Two ways to connect: link an account with OAuth, or add a remote MCP server.
 - A suggestion to connect a service that an open card mentions.
 
 **Tracker workstreams**
@@ -46,7 +46,7 @@ Two features ship with the phases. The Workstreams tab repeated the threads that
 
 **Joining the phases**
 
-- Setup reads live machines and T3 servers, applies its choices when it is committed, and marks the accounts it picked in Connectors.
+- Setup reads live machines and tools, connects them as Settings does, and applies its other choices when it is committed.
 - A fresh host stays quiet: no alert for a missing `t3-history` command or an unconfigured tracker.
 
 Nothing else here is a breaking change. Storage keys, the database, environment variables, the service unit and the existing settings folder keep their names.

@@ -90,6 +90,21 @@ Before an update switches versions, and before the inbox is replaced or removed,
 - **WHEN** the inbox is damaged, so a login service starts Dusk again and again, and the person runs `start-over.sh`
 - **THEN** Dusk runs with an empty inbox, and the damaged one is in `backups/`
 
+### Requirement: The Address For Other Devices
+`address.sh <address>` SHALL keep the address at which a phone or another computer opens Dusk in the settings, with everything else in them as it was, and SHALL start Dusk again in the way it runs. It SHALL take an address with or without `https://` and with a page after it. For anything a browser cannot open it SHALL change nothing, and say what an address looks like.
+
+#### Scenario: Tailscale's address
+- **WHEN** a person runs `address.sh` with the address that Tailscale printed
+- **THEN** Dusk answers a browser that opens it under that name, and its other settings are as they were
+
+#### Scenario: An address on the network while Dusk listens only here
+- **WHEN** they name the server's own port at this computer's address on the network, and Dusk listens only on 127.0.0.1
+- **THEN** the address is saved, and the command says that no other device can open it and which page says how to change that
+
+#### Scenario: Not an address
+- **WHEN** what they typed is no web address
+- **THEN** nothing is changed, and one line shows an example
+
 ### Requirement: Moving
 `move.sh <folder>` SHALL move Dusk with its inbox to another folder on the same computer, let a service that `keep-running.sh` wrote start it from there, and put it back when it does not answer from the new place. To another disk it SHALL copy the folder, and delete the old one only when Dusk answers from the new one. It SHALL refuse, before it changes anything, a folder that exists, one inside the folder that moves, one where the system lets no login service work, and a copy that a service made by hand starts.
 

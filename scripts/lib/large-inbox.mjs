@@ -145,11 +145,14 @@ export function makeThreads(now, size = LARGE) {
   return { threads, projects };
 }
 
+/** When message `m` of a thread was written. */
+const writtenAt = (thread, m) =>
+  thread.createdAt + Math.max(MINUTE, Math.floor((thread.updatedAt - thread.createdAt) / (thread.messages + 1))) * (m + 1);
+
 /** One thread's messages, oldest first, as T3 stores them. */
 export function threadMessages(thread) {
   const rng = random(thread.seed);
   const out = [];
-  const step = Math.max(MINUTE, Math.floor((thread.updatedAt - thread.createdAt) / (thread.messages + 1)));
   for (let m = 0; m < thread.messages; m++) {
     const user = m % 2 === 0;
     const fromEnd = thread.messages - 1 - m;
@@ -163,7 +166,7 @@ export function threadMessages(thread) {
     out.push({
       id: idOf('message', `${thread.id}/${m}`), threadId: thread.id, runId: run, role: user ? 'user' : 'assistant',
       createdBy: user && thread.own ? 'user' : 'agent', text, streaming: false,
-      createdAt: iso(thread.createdAt + step * (m + 1)), updatedAt: iso(thread.createdAt + step * (m + 1)),
+      createdAt: iso(writtenAt(thread, m)), updatedAt: iso(writtenAt(thread, m)),
     });
   }
   // Two asks in one thread stay open only when no message of the person's comes between them.
@@ -379,7 +382,9 @@ export function shellThread(t) {
     id: t.id, projectId: t.project.id, title: t.title, status: running ? 'running' : 'completed', providerInstanceId: providerOf(t),
     ...p, delegatedFrom: null, activeRunId: running ? idOf('run', `${t.id}/${(t.messages >> 1) - 1}`) : null,
     latestRunId: idOf('run', `${t.id}/${(t.messages >> 1) - 1}`), latestRunStartedAt: iso(t.updatedAt - MINUTE),
-    latestVisibleMessage: null, pendingRuntimeRequest: null, latestUserAuthoredMessageAt: iso(t.updatedAt - HOUR),
+    latestVisibleMessage: null, pendingRuntimeRequest: null,
+    // The person wrote before the agent's last message, or before its last two when each carries an ask.
+    latestUserAuthoredMessageAt: iso(writtenAt(t, t.messages - (t.asks > 1 ? 4 : 2))),
     itemCount: t.messages * 4, runningSubagentCount: 0, archivedAt: null, deletedAt: null, unsettledAt: null,
     createdAt: iso(t.createdAt), updatedAt: iso(t.updatedAt),
   };

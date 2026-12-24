@@ -83,8 +83,9 @@ import {
   normalizeRuntimeQuestions,
 } from './collectors/t3-runtime-requests.js';
 import { restoreTimelineLinks } from './collectors/t3-sign-in-links.js';
+import { unsortable } from './collectors/signed-in-trackers.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
-import { applyStartingWorkspaces, STARTING_WORKSPACES_KEY, isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileOnDisk, t3ProfileProblem } from './config.js';
+import { applyStartingWorkspaces, fallbackWorkspaceId, STARTING_WORKSPACES_KEY, isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileOnDisk, t3ProfileProblem } from './config.js';
 import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from './db.js';
@@ -140,6 +141,7 @@ import {
   registerConnectorRoutes,
   type CreateConnectorRuntimeOptions,
 } from './connectors/index.js';
+import { registerSignInRoutes, SIGN_IN_OPEN_ROUTE, SIGN_IN_RETURN_ROUTE } from './connectors/sign-in/index.js';
 import {
   createLinkedAccountsProvider, linkedItemWorkspace, ToolReads, type LinkedAccountsOptions, type LinkedAccountsProvider,
 } from './linked-accounts/index.js';
@@ -403,6 +405,10 @@ const OPEN_ROUTES: ReadonlySet<string> = new Set([
   'HEAD /api/health',
   // Takes a phone's one-time code or the access token, and limits wrong ones. Its answer names neither.
   'POST /api/auth/session',
+  // A browser opens these two by itself: from an app on a phone, whose browser holds no session, and
+  // on the way back from a company's page, which sends none. Each checks a secret of its own.
+  `GET ${SIGN_IN_OPEN_ROUTE}`,
+  `GET ${SIGN_IN_RETURN_ROUTE}`,
 ]);
 const OAUTH_CALLBACK_ROUTE = '/api/connectors/:id/oauth/callback';
 declare module 'fastify' {
@@ -505,6 +511,10 @@ function matchesDraftRecipient(
     (expectedChannel === undefined || draftChannelKey(draft.channel) === draftChannelKey(expectedChannel));
 }
 
+/** When a reply went out by the browser's clock: not before the message it answers, and not in the future. */
+const replySentAt = (at: string, item: CommsItem) =>
+  new Date(Math.min(Date.now(), Math.max(Date.parse(at), Date.parse(item.lastInboundAt ?? '') || 0))).toISOString();
+
 const uncertainConfirm = {
   error:
     'Previous T3 confirmation for this draft had an uncertain outcome. Check the thread, then use Retry T3 confirmation if the agent was not notified.',
@@ -604,7 +614,7 @@ export async function createApp(opts?: {
   connectors?: Partial<
     Pick<
       CreateConnectorRuntimeOptions,
-      'vaultDir' | 'masterKey' | 't3McpProvider' | 't3ApiBaseUrl' | 'oauthTransport' | 'probeTransport' | 'env' | 'now'
+      'vaultDir' | 'masterKey' | 'oauthTransport' | 'probeTransport' | 'signIn' | 'env' | 'now'
     >
   > & {
     /** Stand-ins for the scan's GitHub CLI and agent app files, and for this computer's name, for tests. */
@@ -1307,7 +1317,8 @@ export async function createApp(opts?: {
     const oauthCallbackId =
       req.method === 'GET' && route === OAUTH_CALLBACK_ROUTE ? (req.params as { id: string }).id : null;
     const isOAuthNavigateCallback =
-      oauthCallbackId !== null && String(req.headers['sec-fetch-mode'] ?? '').toLowerCase() === 'navigate';
+      (oauthCallbackId !== null || (req.method === 'GET' && route === SIGN_IN_RETURN_ROUTE)) &&
+      String(req.headers['sec-fetch-mode'] ?? '').toLowerCase() === 'navigate';
     if (secFetchSite === 'cross-site' && !isOAuthNavigateCallback) {
       return reply.code(403).send({ error: 'Cross-site API request rejected' });
     }
@@ -1393,6 +1404,11 @@ export async function createApp(opts?: {
     return state;
   });
   sync.subscribe(() => pages.changed());
+  // A page that says which state it has gets what changed since, in every answer that holds the state.
+  app.addHook('preSerialization', async (req, _reply, payload) => {
+    const has = req.headers['x-state'];
+    return has === undefined ? payload : pages.answer(payload, has);
+  });
   sync.subscribeTimeline((event) => pages.send('timeline_updated', event));
   /** The cards with an answer on its way. A card takes one at a time, whichever route brings it. */
   const inFlightCardMutations = new Set<string>();
@@ -2068,7 +2084,9 @@ export async function createApp(opts?: {
   app.get('/api/snapshot', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const { includeHidden } = req.query as { includeHidden?: string };
-    return sync.buildSnapshot({ includeHidden: includeHidden === '1' || includeHidden === 'true' });
+    if (includeHidden !== '1' && includeHidden !== 'true') return sync.buildSnapshot();
+    // Without a name, because no page shows these rows and nothing may lead on from here
+    return { ...sync.buildSnapshot({ includeHidden: true }), snapshotSeq: undefined };
   });
 
   registerContextRoutes(app, { contexts, sync });
@@ -2223,8 +2241,10 @@ export async function createApp(opts?: {
       return reply.code(429).send({ error: 'Too many active event streams' });
     }
     reply.hijack();
+    // A page from before an update of the server names nothing and gets whole states, as it knows them.
+    const { changes, since } = req.query as { changes?: unknown; since?: unknown };
     const { letInAs: mark } = req;
-    pages.open(req.raw, reply.raw, () => mark !== null && stillLetIn(mark) !== false);
+    pages.open(req.raw, reply.raw, { changes: changes === '1', since }, () => mark !== null && stillLetIn(mark) !== false);
     // A browser that connects or reconnects gets T3 read again, not answers kept from earlier.
     // A pass already running refuses the forced read, so what is kept is dropped first and the next
     // tick reads everything.
@@ -2729,15 +2749,18 @@ export async function createApp(opts?: {
         body.confirmSent
       );
       if (draftId) store.releaseDraft(draftId);
-      if (!keptOpen && (stillSameAsk || aboutSent)) {
+      if (!keptOpen && (stillSameAsk || draft?.id)) {
         try {
           store.transaction(() => {
-            // The agent knows about the draft now, also when the card moved on in the meantime.
             if (stillSameAsk) {
               store.updateCardStatus(card.id, 'done', {
                 resolutionNote: card.kind === 'auth_grant' ? 'operator_confirmed' : finalMessage.slice(0, 140),
                 resolvedAt: sentAt,
               });
+            } else if (draft?.id && sentAt) {
+              // The agent knows about the draft now, also when a sync closed the card in the meantime or
+              // gave it another draft.
+              store.answerDraft(draft.id, card.id, sentAt);
             }
             // Only approve the exact matching draft when explicitly confirmed via slide-to-confirm
             if (body.confirmSent && card.kind === 'outbound_draft' && card.threadId) {
@@ -4633,9 +4656,13 @@ export async function createApp(opts?: {
       store.releaseDraft(item.id);
 
       const nextState = body.action === 'approved_sent' ? 'approved' : 'archived';
+      const arrived = body.action === 'archive' && item.linkedReply ? body.arrivedReply : undefined;
       try {
         store.transaction(() => {
-          store.updateCommsState(item.id, nextState);
+          if (arrived) {
+            // Closed meanwhile, by the account or from another tab: nobody asked to put it away
+            if (item.state === 'needs_reply') store.markReplySent(item.id, arrived.text, replySentAt(arrived.at, item));
+          } else store.updateCommsState(item.id, nextState);
           if (body.action === 'approved_sent') store.closeDraftCards(item, 'confirmed_sent_in_comms', { resolvedAt: sentAt });
           else store.closeDraftCards(item, 'draft_archived_in_comms', { onlyAsk: true });
           if (confirmReceiptKeys.length > 0) {
@@ -4664,7 +4691,7 @@ export async function createApp(opts?: {
           action: `comms_${body.action}`,
           targetType: 'comms',
           targetId: item.id,
-          summary: `${body.action === 'approved_sent' ? 'Confirmed sent' : 'Archived'}: ${item.contact}`,
+          summary: `${body.action === 'approved_sent' ? 'Confirmed sent' : arrived ? 'Answered' : 'Archived'}: ${item.contact}`,
           detail: item.channel,
         });
       } catch (err) {
@@ -4948,6 +4975,8 @@ export async function createApp(opts?: {
   const refreshWorkstreams = (disconnected?: WorkstreamSource) => {
     trackerWorkstreams.refreshNow(disconnected).catch((err) => app.log.warn({ err }, 'Workstreams read after an account change failed'));
   };
+  // What the person does with an account is followed by a read of it at once, not at the next timed one.
+  const readsAtOnce = opts?.connectors?.syncOnConnect ?? !opts?.disableTimer;
   const toolReads = new ToolReads({
     generation: (id) => connectorRuntime.connectorStore.getGeneration(id),
     openFingerprints: (prefix) => store.listOpenFingerprints(prefix),
@@ -4963,27 +4992,42 @@ export async function createApp(opts?: {
           : path.join(dataDir, 'connectors'),
     allowedOrigins: ownAddress.origins,
     defaultOrigin: connectorDefaultOrigin,
+    localOrigin: `http://127.0.0.1:${config.port}`,
     masterKey: opts?.connectors?.masterKey,
-    t3McpProvider: opts?.connectors?.t3McpProvider,
-    t3ApiBaseUrl: opts?.connectors?.t3ApiBaseUrl,
     oauthTransport: opts?.connectors?.oauthTransport,
     probeTransport: opts?.connectors?.probeTransport,
+    signIn: opts?.connectors?.signIn,
     env: opts?.connectors?.env,
     now: opts?.connectors?.now,
+    defaultWorkspaceId: () => fallbackWorkspaceId(config),
     // What a disconnected account brought in leaves the inbox and Workstreams now, not at the next read.
     onDisconnected: (connectorId) => {
       void sync.accountChanged(connectorId);
       if (inWorkstreams(connectorId)) refreshWorkstreams(connectorId);
     },
-    // What waits in a tool comes in when it is connected, not at the next timed read.
     onConnected: (connectorId) => {
-      if (!(opts?.connectors?.syncOnConnect ?? !opts?.disableTimer)) return;
+      if (!readsAtOnce) return;
       void sync.accountChanged(connectorId);
       // The account may take over from another one, whose rows must not stay in open windows.
       if (inWorkstreams(connectorId)) refreshWorkstreams();
     },
+    // Messages move by themselves. Its other items move with the read, which files each where it fits.
+    onRouted: (connectorId) => {
+      try {
+        sync.accountRouted(connectorId);
+      } catch (err) {
+        app.log.warn({ err }, 'The messages of an account could not move to the workspace chosen for it. Its next read moves them');
+      }
+      if (readsAtOnce) void sync.accountChanged(connectorId);
+    },
+    onChecked: (connectorId) => {
+      if (!readsAtOnce) return;
+      toolReads.again(connectorId);
+      void sync.accountChanged(connectorId);
+    },
     setup: {
       read: (id) => toolReads.of(id),
+      noSignIn: (id) => unsortable(config, id),
       // Whether the file has a key, never the key: the connector keeps reading it from the file.
       settingsFileHasKey: (id) =>
         id === 'linear'
@@ -5024,6 +5068,7 @@ export async function createApp(opts?: {
     connectorRuntime.oauthManager.matchesCorrelation(connectorId, state, cookie);
   connectorRuntime.deliverReply = createReplyDelivery(store, connectorRuntime, opts?.linkedAccounts?.http);
   registerConnectorRoutes(app, connectorRuntime);
+  registerSignInRoutes(app, connectorRuntime.signIn);
   sync.toolReads = toolReads;
   // Linked accounts feed Needs You on each sync. Tests pass fake services; nothing else does.
   sync.linkedAccounts = createLinkedAccountsProvider(connectorRuntime, {
@@ -5103,6 +5148,7 @@ export async function createApp(opts?: {
     automation.close();
     await scheduledRun;
     await sync.close();
+    await connectorRuntime.signIn.sessions.close();
     voice.close();
     await mcpClient.close();
     store.close();

@@ -5,10 +5,11 @@ import { ChatThread } from '@/components/chat/ChatThread';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { SkeletonBone } from '@/components/LoadingSkeleton';
 import { RichContent } from '@/components/rich/RichContent';
-import { Button } from '@/components/ui/button';
 import { MessageScroller, MessageScrollerContent, useMessageScroller } from '@/components/ui/message-scroller';
 import { mediaIn } from '@/lib/comms-words';
 import { spring } from '@/lib/springs';
+import { cn } from '@/lib/utils';
+import { Button, useFingers } from './controls';
 
 /** How many messages stand on the page when a conversation opens, and how many join per step up. */
 const FIRST = 60;
@@ -159,17 +160,16 @@ function HistoryRows({
     <>
       <div ref={topRef} className="flex min-h-6 flex-col items-center justify-center pb-1">
         {start > 0 ? (
-          <Button type="button" size="compact" variant="ghost" leadingIcon={ArrowUp} data-show-earlier onClick={showEarlier}>
+          <Button type="button" variant="ghost" leadingIcon={ArrowUp} data-show-earlier onClick={showEarlier}>
             Show earlier messages
           </Button>
         ) : state === 'failed' ? (
-          <Button type="button" size="compact" variant="ghost" leadingIcon={RefreshCw} data-read-rest onClick={onRetry}>
+          <Button type="button" variant="ghost" leadingIcon={RefreshCw} data-read-rest onClick={onRetry}>
             Some messages could not be read. Try again
           </Button>
         ) : onReadEarlier || state === 'loading' ? (
           <Button
             type="button"
-            size="compact"
             variant="ghost"
             leadingIcon={ArrowUp}
             loading={state === 'loading'}
@@ -203,6 +203,7 @@ function HistoryRows({
 
 /** Back to the end. Named "New messages" when something came in while the reader was higher up. */
 function ToLatest({ messages }: { messages: ChatMessage[] }) {
+  const fingers = useFingers();
   const { atEnd, scrollToEnd } = useMessageScroller();
   const lastId = messages.at(-1)?.id ?? null;
   const readTo = useRef(lastId);
@@ -226,11 +227,13 @@ function ToLatest({ messages }: { messages: ChatMessage[] }) {
               data-new-messages={fresh || undefined}
               aria-label={fresh ? undefined : 'Go to the newest message'}
               onClick={scrollToEnd}
-              className={
+              className={cn(
+                'pointer-events-auto inline-flex items-center rounded-full outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)]',
                 fresh
-                  ? 'pointer-events-auto inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--brand)] pr-3 pl-2.5 text-[12px] text-[var(--on-brand)] shadow-[0_4px_16px_rgb(17_25_48/0.18)] outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)]'
-                  : 'pointer-events-auto inline-flex size-8 items-center justify-center rounded-full bg-[var(--surface-raised)] text-[var(--ink-secondary)] shadow-[0_0_0_1px_var(--hairline-strong),0_2px_8px_rgb(17_25_48/0.10)] outline-none hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)]'
-              }
+                  ? 'gap-1.5 bg-[var(--brand)] pr-3 pl-2.5 text-[12px] text-[var(--on-brand)] shadow-[0_4px_16px_rgb(17_25_48/0.18)]'
+                  : 'justify-center bg-[var(--surface-raised)] text-[var(--ink-secondary)] shadow-[0_0_0_1px_var(--hairline-strong),0_2px_8px_rgb(17_25_48/0.10)] hover:text-[var(--ink)]',
+                fingers ? 'h-11 min-w-11' : 'h-8 min-w-8'
+              )}
             >
               <ArrowDown className="size-3.5" aria-hidden />
               {fresh && 'New messages'}
@@ -273,7 +276,7 @@ export function ConversationHistory(props: ConversationHistoryProps) {
                 {state === 'failed' ? 'These messages could not be read.' : emptyLine}
               </p>
               {state === 'failed' && (
-                <Button type="button" size="compact" variant="secondary" leadingIcon={RefreshCw} onClick={onRetry}>
+                <Button type="button" variant="secondary" leadingIcon={RefreshCw} onClick={onRetry}>
                   Try again
                 </Button>
               )}

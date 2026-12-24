@@ -141,7 +141,7 @@ The icons of the app.
 
 ### All other packages
 
-An install fetches them from npm, and `uv sync` those of dictation from PyPI. Each names its licence in its own folder. The speech model of dictation comes from Hugging Face and is under the MIT License.
+An install fetches them from npm, and the command that sets dictation up fetches its own from PyPI. Each names its licence in its own folder. The speech model of dictation comes from Hugging Face and is under the MIT License.
 
 ## Made for this project
 
@@ -150,6 +150,12 @@ An install fetches them from npm, and `uv sync` those of dictation from PyPI. Ea
 `pnpm icons` draws them from the logo in `packages/shared/src/brand.ts`.
 
 - Files: `web/public/icon-192.png`, `web/public/icon-512.png`
+
+### The picture in the README
+
+`node scripts/readme-picture.mjs` takes it, with made-up people and projects.
+
+- Files: `docs/inbox.webp`
 
 ## Licence texts
 

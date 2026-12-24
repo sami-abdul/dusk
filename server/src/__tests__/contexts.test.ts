@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { stateName } from '@dusk/shared/state-changes';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../index.js';
 import { PushService } from '../services/push.js';
@@ -464,6 +465,8 @@ describe('tracker issues a hidden context claims', () => {
 
     // The hidden context still holds its own issue and card, ready for when it is shown.
     const everything = await snapshot('?includeHidden=1');
+    // No page can name it as the state it has, or these rows would stay on that page.
+    expect(stateName(everything)).toBeNull();
     expect(everything.trackers.map((t) => [t.issueKey, t.workspace]).sort()).toEqual([['INV-1', 'services'], ['WEB-1', 'alpha']]);
     expect(everything.cards.filter((c) => c.kind === 'tracker_triage').map((c) => c.workspace).sort()).toEqual(['alpha', 'services']);
   });

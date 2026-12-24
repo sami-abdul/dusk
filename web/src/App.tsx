@@ -62,6 +62,7 @@ import {
   SSE_HEARTBEAT_WATCHDOG_MS,
 } from '@/lib/live-events';
 import { FluidProvider } from '@/lib/fluid-provider';
+import { newestState, noteState } from '@/lib/known-state';
 import {
   sectionFromLocation, viewFromLocation, withoutParams, type SettingsSectionId, type ViewId,
 } from '@/lib/location-links';
@@ -272,10 +273,13 @@ export function App() {
   }, []);
   // Set when a card asks Settings to open on the tidying plan picker; cleared on leaving Settings.
   const [settingsFocus, setSettingsFocus] = useState<'tidying-plan' | null>(null);
+  // The tool a suggestion in the inbox named, for Settings to open at its row.
+  const [toolToConnect, setToolToConnect] = useState<string | null>(null);
   useEffect(() => {
     if (view !== 'settings') {
       setSettingsSection('general');
       setSettingsFocus(null);
+      setToolToConnect(null);
     }
   }, [view]);
   const openTidyingPlan = useCallback(() => {
@@ -283,8 +287,9 @@ export function App() {
     setSettingsFocus('tidying-plan');
     setView('settings');
   }, []);
-  const openConnectors = useCallback(() => {
+  const openConnectors = useCallback((toolId: string | null) => {
     setSettingsSection('connectors');
+    setToolToConnect(toolId);
     setView('settings');
   }, []);
   const [providerCatalog, setProviderCatalog] = useState<ProviderCatalogEntry[]>([]);
@@ -515,7 +520,6 @@ export function App() {
     let receivedValidSnapshot = hasSnapshotRef.current;
     let receivedSse = false;
     let bootStallTimer: number | null = null;
-    const snapshotController = new AbortController();
 
     setBootStalled(false);
     if (!receivedValidSnapshot) {
@@ -535,9 +539,9 @@ export function App() {
       setBootStalled(false);
     };
 
-    const loadSnapshot = (signal?: AbortSignal) =>
+    const loadSnapshot = (comes: () => void, signal: AbortSignal) =>
       api
-        .getSnapshot(signal)
+        .getSnapshot(signal, comes)
         .then((snap) => {
           if (active) {
             markSnapshotDelivered();
@@ -562,57 +566,49 @@ export function App() {
           }
         });
 
-    void loadSnapshot(snapshotController.signal);
-
     const stopSse = followDusk({
       url: '/api/events',
       watchdogMs: SSE_HEARTBEAT_WATCHDOG_MS,
-      onFetchSnapshot: () => loadSnapshot(),
+      knownState: newestState,
+      onFetchSnapshot: loadSnapshot,
       onDisconnectedChange: (disconnected) => {
         if (active) setSseDisconnected(disconnected);
       },
       onActivity: () => {
         receivedSse = true;
       },
-      onSnapshotData: (rawData) => {
-        try {
-          const parsed = JSON.parse(rawData) as unknown;
-          if (!active) return false;
-          if (!isValidDashboardSnapshot(parsed)) {
-            setSseDisconnected(true);
-            if (hasSnapshotRef.current) {
-              const now = Date.now();
-              if (now - lastBadSseNoticeMsRef.current > 8_000) {
-                lastBadSseNoticeMsRef.current = now;
-                toast.warning('Received an incomplete live update', {
-                  description: 'Kept the last valid view while reconnecting.',
-                });
-              }
+      onState: (next) => {
+        if (!active) return false;
+        if (!isValidDashboardSnapshot(next)) {
+          setSseDisconnected(true);
+          if (hasSnapshotRef.current) {
+            const now = Date.now();
+            if (now - lastBadSseNoticeMsRef.current > 8_000) {
+              lastBadSseNoticeMsRef.current = now;
+              toast.warning('Received an incomplete live update', {
+                description: 'Kept the last valid view while reconnecting.',
+              });
             }
-            return false;
           }
-          const next = parsed;
-          const firstSse = !receivedSse;
-          receivedSse = true;
-          markSnapshotDelivered();
-          takeSnapshot(next, true);
-          notifyLiveSnapshot(next);
-          setError(null);
-          const syncedAtChanged =
-            typeof next.syncedAt === 'string' &&
-            next.syncedAt !== lastCatalogSyncedAtRef.current;
-          if (syncedAtChanged) {
-            lastCatalogSyncedAtRef.current = next.syncedAt;
-          }
-          if (!firstSse) {
-            refreshProviderCatalog(syncedAtChanged);
-          }
-          return true;
-        } catch {
-          // ignore parse glitch without dropping existing snapshot
-          if (active) setSseDisconnected(true);
           return false;
         }
+        const firstSse = !receivedSse;
+        receivedSse = true;
+        markSnapshotDelivered();
+        noteState(next, true);
+        takeSnapshot(next, true);
+        notifyLiveSnapshot(next);
+        setError(null);
+        const syncedAtChanged =
+          typeof next.syncedAt === 'string' &&
+          next.syncedAt !== lastCatalogSyncedAtRef.current;
+        if (syncedAtChanged) {
+          lastCatalogSyncedAtRef.current = next.syncedAt;
+        }
+        if (!firstSse) {
+          refreshProviderCatalog(syncedAtChanged);
+        }
+        return true;
       },
       onTimelineUpdatedData: (rawData) => {
         try {
@@ -654,7 +650,6 @@ export function App() {
 
     return () => {
       active = false;
-      snapshotController.abort();
       if (bootStallTimer !== null) window.clearTimeout(bootStallTimer);
       stopSse();
     };
@@ -1182,7 +1177,7 @@ export function App() {
                   <WorkstreamsView
                     workspaceFilter={workspaceFilter}
                     contexts={snapshot.contextVisibility?.contexts}
-                    onOpenConnectors={openConnectors}
+                    onOpenConnectors={() => openConnectors(null)}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1203,7 +1198,7 @@ export function App() {
                     syncing={syncing}
                     onSync={() => void handleSync()}
                     onWorkspaceFilter={setWorkspaceFilter}
-                    onOpenConnectors={openConnectors}
+                    onOpenConnectors={() => openConnectors(null)}
                     onLeave={() => setView('inbox')}
                     onCover={setBarsCovered}
                   />
@@ -1230,6 +1225,7 @@ export function App() {
                     key={settingsSection}
                     initialSection={settingsSection}
                     focusTidyingPlan={settingsFocus === 'tidying-plan'}
+                    openTool={toolToConnect}
                     snapshot={snapshot}
                     providerCatalogProfile={providerCatalogProfile}
                     onRefreshCatalog={refreshProviderCatalog}

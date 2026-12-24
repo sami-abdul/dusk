@@ -1,4 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { stateName } from '@dusk/shared/state-changes';
+import { KnownStates } from './known-states.js';
 import type { DashboardSnapshot, TimelineUpdatedEvent, WorkstreamsUpdatedEvent } from './types.js';
 
 /** A change waits this long for others to join it. */
@@ -40,10 +42,24 @@ const JOIN: { [K in keyof LiveEvents]: (older: LiveEvents[K], newer: LiveEvents[
   catalog: (_older, newer) => newer,
 };
 
+/** What a page is sent so that it shows the state of this name. */
+interface StateMessage {
+  name: string | null;
+  bytes: Buffer;
+}
+
+/** What a page says when it connects. One loaded before an update of the server says nothing. */
+export interface PageKnows {
+  /** It can apply changes to the state it has. */
+  changes?: boolean;
+  /** The name of the state it has. */
+  since?: unknown;
+}
+
 /**
  * One open page. A connection that is slow, or a phone that went to sleep, holds back at most the
- * message on its way: what comes after is joined into one event of each kind, and the state is built
- * when the connection takes it.
+ * message on its way: what comes after is joined into one event of each kind, and what changed in
+ * the state is put together when the connection takes it.
  */
 class Page {
   /** The connection still holds something, and when it last took a part of it. */
@@ -52,9 +68,12 @@ class Page {
   private stateDue = false;
   private waiting: { [K in keyof LiveEvents]?: LiveEvents[K] } = {};
 
+  /** `has` names the state the page has. */
   constructor(
     private readonly raw: ServerResponse,
-    private readonly state: () => Buffer | null,
+    private readonly takesChanges: boolean,
+    private has: string | null,
+    private readonly state: (has: string | null) => StateMessage | null,
     /** Whether whoever opened the page would still be let in. */
     readonly mayStay: () => boolean
   ) {}
@@ -109,25 +128,28 @@ class Page {
   private next(): void {
     const messages: Buffer[] = Object.entries(this.waiting).map(([event, payload]) => asMessage(event, payload));
     this.waiting = {};
-    const state = this.stateDue ? this.state() : null;
-    if (state) {
+    const next = this.stateDue ? this.state(this.has) : null;
+    if (next) {
       this.stateDue = false;
-      messages.push(state);
+      if (this.takesChanges) this.has = next.name;
+      messages.push(next.bytes);
     }
     if (messages.length > 0) this.write(messages.length === 1 ? messages[0] : Buffer.concat(messages));
   }
 }
 
 /**
- * The pages that are open. Nothing is built while none is. A change reaches them within a moment,
- * changes that follow each other closely reach them as one, and every page gets the same bytes.
+ * The pages that are open. Nothing is built while none is. A page gets the state once and then what
+ * changed since the one it has. A change reaches it within a moment, and changes that follow each
+ * other closely reach it as one.
  */
 export class LivePages {
   private readonly pages = new Set<Page>();
   private timer: NodeJS.Timeout | null = null;
   private sentAt = -Infinity;
-  /** The state every page gets until something changes. */
-  private built: Buffer | null = null;
+  /** The state every page gets until something changes, and the bytes for each state that pages have. */
+  private built: { state: DashboardSnapshot; bytes: Map<string | null, Buffer> } | null = null;
+  private readonly states = new KnownStates();
   /** Called when a page opened or left. */
   onCount?: () => void;
 
@@ -138,17 +160,20 @@ export class LivePages {
   }
 
   /** `mayStay` is the rule in front of the API, asked again about whoever opened the page. */
-  open(req: IncomingMessage, raw: ServerResponse, mayStay: () => boolean = () => true): void {
+  open(
+    req: IncomingMessage, raw: ServerResponse, { changes = false, since }: PageKnows = {}, mayStay: () => boolean = () => true
+  ): void {
     raw.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
     });
-    const page = new Page(raw, this.state, mayStay);
+    const page = new Page(raw, changes, changes && typeof since === 'string' ? since : null, this.state, mayStay);
     const heartbeat = setInterval(() => (page.mayStay() ? page.heartbeat() : page.end()), HEARTBEAT_MS);
     const left = () => {
       clearInterval(heartbeat);
       if (!this.pages.delete(page)) return;
+      this.states.touch();
       page.end();
       this.onCount?.();
     };
@@ -164,6 +189,7 @@ export class LivePages {
   /** What the pages show may have changed. */
   changed(): void {
     this.built = null;
+    if (this.pages.size === 0) this.states.prune();
     if (this.pages.size === 0 || this.timer) return;
     this.timer = setTimeout(() => {
       this.timer = null;
@@ -175,6 +201,11 @@ export class LivePages {
 
   send<K extends keyof LiveEvents>(event: K, payload: LiveEvents[K]): void {
     for (const page of this.pages) page.send(event, payload);
+  }
+
+  /** An answer to a page that says which state it has: with only what changed in it since. */
+  answer(payload: unknown, has: unknown): unknown {
+    return this.states.answer(payload, has);
   }
 
   /** Ends the pages of everybody who would not be let in any more, such as a phone that was signed out. */
@@ -193,12 +224,22 @@ export class LivePages {
   }
 
   /** Nothing when it cannot be built: the pages stay, and get it with the next change or heartbeat. */
-  private readonly state = (): Buffer | null => {
+  private readonly state = (has: string | null): StateMessage | null => {
     try {
-      this.built ??= asMessage('snapshot', this.build());
+      // An answer brought a newer one since, and changes lead to the newest
+      if (this.built?.state !== this.states.latest) this.built = null;
+      this.built ??= { state: this.states.settle(this.build()), bytes: new Map() };
+      const { state, bytes } = this.built;
+      let message = bytes.get(has);
+      if (!message) {
+        const changes = this.states.since(has);
+        message = changes ? asMessage('changes', changes) : bytes.get(null) ?? asMessage('snapshot', state);
+        bytes.set(changes ? has : null, message);
+      }
+      return { name: stateName(state), bytes: message };
     } catch (err) {
       console.warn('[live] could not build the state for open pages:', err);
+      return null;
     }
-    return this.built;
   };
 }

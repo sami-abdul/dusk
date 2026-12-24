@@ -10,6 +10,7 @@ import { commsPersonSchema } from './contracts/comms.schema.js';
 import { contextVisibilityStateSchema } from './contracts/contexts.schema.js';
 import { alertRefusalSchema, alertSettingsSchema } from './contracts/onboarding.schema.js';
 import { workstreamsUpdatedEventSchema } from './contracts/workstreams.schema.js';
+import type { StateChanges } from './state-changes.js';
 import {
   HOST_CAPABILITY_NAMES,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState,
@@ -232,6 +233,7 @@ export const commsItemSchema = z.object({
   sourceMessageId: nullableText.optional(),
   lastInboundAt: nullableText.optional(),
   lastActivityAt: nullableText.optional(),
+  keyAt: z.string().optional(),
   waitReason: z.enum([
     'operator_replied', 'automated', 'acknowledged', 'call', 'unparsed',
     'archive_backfill', 'bridge_stub', 'handled_by_team', 'resolved_by_reconciler',
@@ -298,6 +300,7 @@ export const trackerItemSchema = z.object({
   url: nullableText,
   projectName: nullableText,
   updatedAt: z.string(),
+  readOnly: z.boolean().optional(),
 }) satisfies z.ZodType<TrackerItem>;
 
 export const preferenceRuleSchema = z.object({
@@ -426,9 +429,22 @@ export const timelineUpdatedEventSchema = z.object({
   updatedAt: z.string(),
 }) satisfies z.ZodType<TimelineUpdatedEvent>;
 
+export const stateChangesSchema = z.object({
+  from: z.string(),
+  to: z.string(),
+  fields: z.record(z.string(), z.unknown()).optional(),
+  gone: z.array(z.string()).optional(),
+  lists: z.record(z.string(), z.object({
+    put: z.array(z.tuple([z.number(), z.unknown()])),
+    gone: z.array(z.string()).optional(),
+    order: z.array(z.string()).optional(),
+  })).optional(),
+}) satisfies z.ZodType<StateChanges>;
+
 /** One schema per server-sent event on `GET /api/events`. */
 export const liveEventSchemas = {
   snapshot: dashboardSnapshotSchema,
+  changes: stateChangesSchema,
   timeline_updated: timelineUpdatedEventSchema,
   workstreams_updated: workstreamsUpdatedEventSchema,
   catalog: z.object({ providers: z.array(z.unknown()) }),
@@ -622,6 +638,11 @@ export const commsActionRequestSchema = z.object({
   confirmNotDelivered: z.boolean().optional().default(false),
   /** After a `later_activity` answer: the ID of the newest later message the person saw. */
   sendAnyway: t3Id.min(1).optional(),
+  /**
+   * With `archive`: a reply the person found in the conversation by hand. That one was answered, not put
+   * away. `text` is empty when the browser no longer has the words.
+   */
+  arrivedReply: z.object({ text: z.string().max(50_000), at: z.string().datetime() }).optional(),
 });
 
 export { LATER_ACTIVITY_CODE } from './later-activity.js';

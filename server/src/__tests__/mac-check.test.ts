@@ -20,11 +20,15 @@ describe('the README the Mac check types', () => {
   const text = readme(path.join(root, 'README.md'));
 
   it('has the sections and blocks the check follows', () => {
-    expect(text.commandsOf('Build and run on either system')[0]).toEqual(['pnpm install', 'pnpm build', 'pnpm start']);
-    const [tools, pnpm, unpack] = text.commandsOf('On a Mac');
-    expect(tools).toEqual(['node --version', 'pnpm --version']);
-    expect(pnpm.at(-1)).toBe('pnpm --version');
-    expect(unpack).toHaveLength(1);
+    const [install] = text.commandsOf('Install');
+    expect(install).toHaveLength(5);
+    // The check puts the pushed commit there.
+    expect(install[2]).toContain('refs/heads/main');
+    expect(install.at(-1)).toBe('sh scripts/install.sh');
+    expect(readme(path.join(root, 'docs', 'access.md')).commandsOf('An address of your own')).toEqual([['sh ~/dusk/scripts/address.sh https://dusk.example.com']]);
+    expect(text.commandsOf(`Start over, move or remove ${BRAND.name}`)).toEqual([
+      ['sh ~/dusk/scripts/start-over.sh'], ['sh ~/dusk/scripts/move.sh ~/dusk-moved'], ['sh ~/dusk/scripts/remove.sh'],
+    ]);
   });
 
   it('names what is gone when a section was renamed', () => {

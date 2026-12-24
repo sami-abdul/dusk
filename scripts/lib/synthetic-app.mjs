@@ -62,6 +62,7 @@ export function findChromeBin() {
 // Chrome over the DevTools protocol
 // ---------------------------------------------------------------------------
 
+/** The keys that write nothing, and the number Windows gives each. */
 const KEY_CODES = {
   Enter: 13,
   Escape: 27,
@@ -69,8 +70,20 @@ const KEY_CODES = {
   Backspace: 8,
   ArrowUp: 38,
   ArrowDown: 40,
-  ' ': 32,
 };
+/** The keys for digits and signs on a US keyboard, with that number and what each writes. */
+const SIGN_KEYS = Object.fromEntries([
+  ['Space', 32, ' '], ['Semicolon', 186, ';:'], ['Equal', 187, '=+'], ['Comma', 188, ',<'], ['Minus', 189, '-_'],
+  ['Period', 190, '.>'], ['Slash', 191, '/?'], ['Backquote', 192, '`~'], ['BracketLeft', 219, '[{'],
+  ['Backslash', 220, '\\|'], ['BracketRight', 221, ']}'], ['Quote', 222, '\'"'],
+  ...[...')!@#$%^&*('].map((sign, digit) => [`Digit${digit}`, 48 + digit, `${digit}${sign}`]),
+].flatMap(([code, number, signs]) => [...signs].map((sign) => [sign, { code, number }])));
+
+/** The key to press for `key`. Chrome goes by its number, and that of a sign is not its letter code: 46 is Delete, not a dot. */
+function keyOf(key) {
+  if (/^[a-z]$/i.test(key)) return { code: `Key${key.toUpperCase()}`, number: key.toUpperCase().charCodeAt(0) };
+  return SIGN_KEYS[key] ?? { code: key.length === 1 ? '' : key, number: KEY_CODES[key] ?? 0 };
+}
 
 export class CdpClient {
   constructor(wsUrl) {
@@ -250,19 +263,8 @@ export class CdpClient {
   async press(key, { shift = false, ctrl = false, meta = false } = {}) {
     const modifiers = (shift ? 8 : 0) | (ctrl ? 2 : 0) | (meta ? 4 : 0);
     const printable = key.length === 1;
-    const code = printable
-      ? /[a-z]/i.test(key)
-        ? `Key${key.toUpperCase()}`
-        : /\d/.test(key)
-          ? `Digit${key}`
-          : key === ' '
-            ? 'Space'
-            : key === '/'
-              ? 'Slash'
-              : ''
-      : key;
-    const keyCode = printable ? key.toUpperCase().charCodeAt(0) : (KEY_CODES[key] ?? 0);
-    const base = { key, code, modifiers, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode };
+    const { code, number } = keyOf(key);
+    const base = { key, code, modifiers, windowsVirtualKeyCode: number, nativeVirtualKeyCode: number };
     const sendsText = (printable && !ctrl && !meta) || key === 'Enter';
     await this.send('Input.dispatchKeyEvent', {
       ...base,
@@ -357,9 +359,6 @@ async function launchChrome(chromeBin, url) {
   }
 }
 
-/** What Comms asks before a draft is copied. This server has no such route yet, and the page goes on without it. */
-const isUnansweredCheck = ({ url, text }) => /\/api\/comms\/[^/]+\/later-activity$/.test(url ?? '') && /status of 404/.test(text ?? '');
-
 /**
  * Starts Chrome on a blank page and wires error capture before the app loads, so an exception
  * during boot is recorded too.
@@ -390,7 +389,7 @@ export async function openBrowser() {
     }
   });
   cdp.on('Log.entryAdded', (params) => {
-    if (params.entry?.level === 'error' && !isUnansweredCheck(params.entry)) {
+    if (params.entry?.level === 'error') {
       consoleErrors.push(`${params.entry.text}${params.entry.url ? ` (${params.entry.url})` : ''}`);
     }
   });

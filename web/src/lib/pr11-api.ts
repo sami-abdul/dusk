@@ -4,7 +4,9 @@ import {
   assertStartThreadResult,
   isValidDashboardSnapshot,
   notifyUnauthorized,
+  readAnswer,
 } from './api';
+import { namesState, newestState } from './known-state';
 import { reach } from './reach';
 import type {
   AutomationRunRecord,
@@ -19,11 +21,13 @@ import type { DashboardSnapshot } from './types';
 import type { TidyingPlans } from '@dusk/shared';
 
 async function pr11Fetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const known = newestState();
   const res = await reach(url, {
     credentials: 'same-origin',
     ...init,
     headers: {
       ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+      ...namesState(known),
       ...(init?.headers ?? {}),
     },
   });
@@ -72,11 +76,7 @@ async function pr11Fetch<T>(url: string, init?: RequestInit): Promise<T> {
       messageId
     );
   }
-  try {
-    return (await res.json()) as T;
-  } catch {
-    throw new ApiError('Incomplete or malformed response from server', res.status, false, false);
-  }
+  return readAnswer(res, known);
 }
 
 const VALID_RUN_STATUSES = new Set<AutomationRunStatus>([
