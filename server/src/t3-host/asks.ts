@@ -3,6 +3,7 @@ import { clipLine } from '@dusk/shared/comms-people';
 import { RUN_STOPPED, type RunFailure } from '@dusk/shared/types';
 import { isOver, isScheduledPrompt, parseClosingBlock } from '../collectors/t3.js';
 import type { Store } from '../db.js';
+import { readableText } from '../long-texts.js';
 import type { NeedsOperatorItem } from '../types.js';
 import type { Message } from './types.js';
 
@@ -661,7 +662,7 @@ export function markOf(message: Message): MessageMark {
   const human = message.role === 'user' && message.createdBy !== 'agent' && message.createdBy !== 'system' && !isScheduledPrompt(message.id);
   const finished = message.role === 'assistant' && !message.streaming;
   const writtenAt = message.createdAt ?? message.updatedAt;
-  const closing = finished ? parseClosingBlock(message.text, writtenAt) : null;
+  const closing = finished ? parseClosingBlock(readableText(message.text), writtenAt) : null;
   // A person's message counts from when it was written; an ask from when it was finished.
   return {
     id: message.id, updatedAt: message.updatedAt, writtenAt, finishedAt: message.updatedAt,

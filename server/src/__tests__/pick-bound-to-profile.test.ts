@@ -44,7 +44,7 @@ describe('a plan offered under one T3 profile is never picked under another', ()
   it('the offer names its profile, and is withdrawn once the folder names another', async () => {
     profile('A');
     const store = new Store(':memory:');
-    const auto = new AutomationService(store, config(), () => ({}) as never, { candidates: async () => ({ candidates: [candidate], notes: [] }) } as never);
+    const auto = new AutomationService(store, config(), () => ({}) as never, { candidates: async () => ({ candidates: [candidate], leftOut: [], notes: [] }) } as never);
     await auto.choosePlan();
     expect(auto.settings).toMatchObject({ profile: 'A', suggestedPlan: { provider: 'first', profile: 'A' } });
     profile('B');
@@ -181,7 +181,7 @@ describe('two T3 profiles on one computer each keep their own plan', () => {
   it('back on A, the note that B waits for a pick is not shown', async () => {
     const store = new Store(':memory:');
     profile('A');
-    const auto = service(store, { candidates: async () => ({ candidates: [candidate], notes: [] }) });
+    const auto = service(store, { candidates: async () => ({ candidates: [candidate], leftOut: [], notes: [] }) });
     auto.update({ provider: 'first', model: 'm' }, { profile: 'A' });
     profile('B');
     await auto.choosePlan();

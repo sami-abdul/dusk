@@ -6,10 +6,11 @@ import type { ChatMessage } from '@/components/chat/grouping';
 import { clearAllCardOutboxes, createQueuedMessageItem, markQueueItemFailed, setCardOutboxItems } from '@/components/composer/useMessageQueue';
 import { AlertCard } from '@/components/inbox/AlertCard';
 import { buildCardChat, CardDetail } from '@/components/inbox/CardDetail';
+import { HideCardForm } from '@/components/inbox/HideCardForm';
 import { clearThreadTimelineCache } from '@/components/inbox/useThreadTimeline';
 import { InboxView } from '@/components/InboxView';
 import * as toastModule from '@/components/liquid-glass/glass-toast';
-import { byAttr, call, click, findAll, json, mount, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
+import { byAttr, call, click, findAll, json, mount, press, stubWindow, target, unmountAll } from '@/components/onboarding/__tests__/harness';
 import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
 import { formatLocalTime } from '@/lib/api';
 import { sha256Hex } from '@/lib/draft-store';
@@ -391,6 +392,30 @@ describe('the card of a paired machine', () => {
     }
   });
 
+  it('has the keys of every card: E is done with it, P opens its priorities and X opens Hide', async () => {
+    const card = linkedCard();
+    const sent: string[] = [];
+    const talk = read;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (init?.method !== 'POST') return talk(url);
+      sent.push((JSON.parse(String(init.body)) as { status: string }).status);
+      return json({ ok: true, snapshot: snapshotOf([card]) });
+    });
+    vi.spyOn(toastModule, 'toast').mockReturnValue('toast-1');
+    const page = await open(card);
+    const type = async (key: string) => {
+      await press(window as unknown as ReturnType<typeof stubWindow>, 'keydown', { key, target: target('none') });
+      await settle();
+    };
+    const opened = () => findAll(page.view(), (el) => el.props.open === true && el.props.onOpenChange instanceof Function).length;
+    await type('p');
+    expect(opened()).toBe(1);
+    await type('x');
+    expect(findAll(page.view(), (el) => el.type === HideCardForm)).toHaveLength(1);
+    await type('e');
+    expect(sent).toEqual(['done']);
+  });
+
   it('changes by its own ID as it is shown, and Undo takes Done and Snooze back', async () => {
     const card = linkedCard();
     const sent: [string, unknown][] = [];
@@ -398,9 +423,9 @@ describe('the card of a paired machine', () => {
     const talk = read;
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
       if (init?.method !== 'POST') return talk(url);
-      const body = JSON.parse(String(init.body)) as { status: string };
+      const body = JSON.parse(String(init.body)) as { status?: string };
       sent.push([decodeURIComponent(url), body]);
-      return json({ ok: true, snapshot: after(body.status) });
+      return json({ ok: true, snapshot: after(body.status ?? 'open') });
     });
     const told = vi.spyOn(toastModule, 'toast').mockReturnValue('toast-1');
     const shown = vi.fn();
@@ -421,9 +446,9 @@ describe('the card of a paired machine', () => {
       expect(sent).toEqual([['/api/cards/card-1/status',
         expect.objectContaining({ status, expectedStatus: 'open', expectedUpdatedAt: card.updatedAt, expectedAskMessageId: 'message-ask' })]]);
       await undo();
-      // It takes back this press and nothing done since, whatever the agent asks by now.
-      expect(sent[1]).toEqual(['/api/cards/card-1/status',
-        { status: 'open', expectedStatus: status, expectedResolutionNote: 'as ' + status, expectedSnoozedUntil: null }]);
+      // It names no ask: the agent may have asked again by now, and the card then comes back with that ask.
+      expect(sent[1]).toEqual(['/api/cards/batch-restore', { entries: [{ id: card.id, status: 'open', snoozedUntil: null, resolvedAt: null, resolutionNote: null,
+        expectedStatus: status, expectedSnoozedUntil: null, expectedResolutionNote: 'as ' + status }] }]);
       expect(shown).toHaveBeenLastCalledWith(after('open'));
     }
   });
