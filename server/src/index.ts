@@ -100,6 +100,7 @@ import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './
 import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from './db.js';
 import { readableText } from './long-texts.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
+import { tidyingProblem } from './services/automation-llm.js';
 import { listTidyingPlans, MaintenancePlanner } from './services/maintenance-plans.js';
 import {
   extractDecisionProgress,
@@ -129,7 +130,6 @@ import { draftNote, namesItsAsk, needsReplyContext, withReplyContext } from './s
 import { ruleMatchesCard, ruleTargets } from './services/preferences.js';
 import {
   ProviderCatalogService,
-  resolveProviderHomePath,
   t3SettingsUnread,
   type ProviderCatalogEntry,
 } from './services/provider-catalog.js';
@@ -2362,7 +2362,7 @@ export async function createApp(opts?: {
     t3Connected: () => environments.localConnected(),
     settingsUnread: () => t3SettingsUnread(config),
     listSubscriptions: () => store.listSubscriptions(),
-    canRun: (id) => Boolean(resolveProviderHomePath(config, id)?.binaryPath),
+    problem: (id) => tidyingProblem(config, id),
     profileProblem: () => t3ProfileProblem(config),
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
