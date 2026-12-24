@@ -20,7 +20,7 @@ import { AnswerElsewhere } from '@/components/environments/EnvironmentCard';
 import { answeredElsewhere, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf } from '@/components/inbox/card-actions';
 import { NewerInThread, newerInThread } from '@/components/inbox/NewerInThread';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
-import { placeKeeper } from '@/components/inbox/place-keeper';
+import { fieldIn, fieldKeeper, footIn, placeKeeper } from '@/components/inbox/place-keeper';
 import {
   hasMultipleDecisionAsksInPlay,
   reconcileDecisionDraftAfterConflict,
@@ -150,10 +150,13 @@ export function buildCardChat(
     });
   }
 
+  // The ask stands on the page before the conversation is there, and a person may already type in its bubble.
+  const bubble = card.askMessageId ?? `ask:${card.id}`;
   if (askIndex !== -1) {
     const source = out[askIndex];
     out[askIndex] = {
       ...source,
+      bubble,
       variant: 'ask',
       text: askText(opts.askFullText ?? ((opts.linked && card.body?.trim()) || source.text)),
       truncated: opts.askFullText ? false : source.truncated,
@@ -161,6 +164,7 @@ export function buildCardChat(
   } else {
     const ask: ChatMessage = {
       id: `ask:${card.id}`,
+      bubble,
       side: 'in',
       sender: 'Agent',
       sentAt: card.askCreatedAt,
@@ -680,11 +684,15 @@ export function CardDetail({
 
   // ── Bring the ask on screen when the card opens and when its history arrives ──
   const askRef = useRef<HTMLDivElement | null>(null);
-  /** How high the conversation was when older messages were asked for. */
-  const prepend = useRef<number | null>(null);
+  /** The first message while earlier ones are on their way, and where it ends in the conversation. */
+  const prepend = useRef<{ first: Element; foot: number } | null>(null);
   // While the thread is still settling (history, images and tables arrive after the first
   // paint), the view is put back on the ask. The reader's first touch ends that.
   const settleUntil = useRef(0);
+  // A card laid out behind the list has no size to align in, so it finds its ask when it is first shown
+  const noSize = useRef(false);
+  /** Holds the field that a person types in, so that nothing takes it away from under their finger. */
+  const typing = useRef<ReturnType<typeof fieldKeeper> | null>(null);
 
   /** Show the end of the conversation, unless that would push the top of the ask out of view. */
   const alignAsk = useCallback(() => {
@@ -709,11 +717,17 @@ export function CardDetail({
     const row = askRef.current;
     const viewport = row?.closest<HTMLElement>('[role="region"]');
     if (!row || !viewport) return;
-    if (prepend.current !== null) {
-      // Older messages were added above: stay on the message the reader is on, also when they have read on since.
-      viewport.scrollTop += viewport.scrollHeight - prepend.current;
-      prepend.current = null;
+    noSize.current = viewport.clientHeight === 0;
+    const reader = prepend.current;
+    prepend.current = null;
+    if (typing.current?.joined()) {
       settleUntil.current = 0;
+      return;
+    }
+    if (reader) {
+      // Earlier messages joined above: stay on the message the reader is on, also when they have read on since.
+      settleUntil.current = 0;
+      if (reader.first.isConnected) viewport.scrollTop += footIn(viewport, reader.first) - reader.foot;
       return;
     }
     alignAsk();
@@ -725,45 +739,64 @@ export function CardDetail({
     const content = viewport?.querySelector<HTMLElement>('[role="log"]');
     if (!viewport || !content || typeof ResizeObserver === 'undefined') return;
     const place = phone ? placeKeeper(viewport, () => detailRef.current?.clientHeight ?? 0) : null;
-    // A card laid out behind the list has no size to align in, so it finds its ask when it is first shown
-    let unseen = viewport.clientHeight === 0;
+    const field = fieldKeeper(viewport);
+    field.note();
+    typing.current = field;
     const observer = new ResizeObserver(() => {
-      if (unseen && viewport.clientHeight > 0) {
-        unseen = false;
+      if (noSize.current && viewport.clientHeight > 0) {
+        noSize.current = false;
         settleUntil.current = performance.now() + 1500;
       }
-      const settling = performance.now() < settleUntil.current;
+      if (prepend.current) prepend.current.foot = footIn(viewport, prepend.current.first);
+      const settling = performance.now() < settleUntil.current && !fieldIn(viewport);
       if (settling) alignAsk();
+      else field.resized();
       place?.resized(!settling);
+      field.note();
     });
     observer.observe(content);
     observer.observe(viewport);
     const release = (event: Event) => {
       settleUntil.current = 0;
-      if (event.type === 'pointerdown') place?.pressed(event.target);
+      if (event.type !== 'pointerdown') return;
+      place?.pressed(event.target);
+      field.pressed(event.target);
     };
-    const onScroll = () => place?.note();
+    const onScroll = () => {
+      place?.note();
+      field.note();
+    };
     const options = { passive: true } as const;
     viewport.addEventListener('scroll', onScroll, options);
     viewport.addEventListener('wheel', release, options);
     viewport.addEventListener('touchstart', release, options);
     viewport.addEventListener('pointerdown', release, options);
     viewport.addEventListener('keydown', release);
+    viewport.addEventListener('focusin', field.used);
+    viewport.addEventListener('input', field.used);
     return () => {
+      typing.current = null;
       observer.disconnect();
       viewport.removeEventListener('scroll', onScroll);
       viewport.removeEventListener('wheel', release);
       viewport.removeEventListener('touchstart', release);
       viewport.removeEventListener('pointerdown', release);
       viewport.removeEventListener('keydown', release);
+      viewport.removeEventListener('focusin', field.used);
+      viewport.removeEventListener('input', field.used);
     };
-  }, [card.id, timeline.epoch, alignAsk, phone]);
+  }, [card.id, alignAsk, phone]);
 
   const loadEarlier = () => {
     const viewport = askRef.current?.closest<HTMLElement>('[role="region"]');
-    if (viewport) prepend.current = viewport.scrollHeight;
+    const first = viewport?.querySelector('[data-chat-row]');
+    if (viewport && first) prepend.current = { first, foot: footIn(viewport, first) };
     void timeline.loadEarlier();
   };
+  // When none came, the next question may come into sight by itself again.
+  useEffect(() => {
+    if (timeline.earlier !== 'loading') prepend.current = null;
+  }, [timeline.earlier]);
 
   // ── Card actions ──
   const [priorityOpen, setPriorityOpen] = useState(false);
@@ -1257,7 +1290,7 @@ export function CardDetail({
           )}
           <FilesOn value={source && !source.thisDevice ? source.environmentName : null}>
           <ChatThread
-            key={timeline.epoch}
+            epoch={timeline.epoch}
             messages={chat}
             nowMs={nowMs}
             askRef={askRef}

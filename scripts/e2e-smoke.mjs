@@ -125,6 +125,43 @@ async function main() {
   };
   const focusOn = (selector) =>
     js(`(() => { const el = document.querySelector(${q(selector)}); if (!el) return false; el.focus(); return document.activeElement === el; })()`);
+  /** Until the answer is called, the conversation of a card on a new page comes once the test lets it, as over a slow network. */
+  const holdConversations = async () => {
+    const { identifier } = await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `{
+      const { fetch } = window;
+      const asked = new Promise((resolve) => { window.letConversationIn = resolve; });
+      window.fetch = async (...request) => {
+        if (String(request[0]).startsWith('/api/threads/')) await asked;
+        return fetch(...request);
+      };
+    }` });
+    return () => cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  };
+  /** A person types on a phone, with the keyboard open, and the conversation of the card comes in the middle of it. */
+  const typeWhileItComes = async (field, before, after) => {
+    const loading = `Boolean(document.querySelector('[data-card-body] [aria-busy="true"]'))`;
+    const place = () => js(`new Promise((rest) => requestAnimationFrame(() => requestAnimationFrame(() =>
+      rest(Math.round(document.querySelector(${q(field)}).getBoundingClientRect().top)))))`);
+    await cdp.pointerClick(field);
+    await cdp.setViewport({ width: 390, height: 480, scale: 2, mobile: true });
+    await until(`document.querySelector('[data-card-detail]').clientHeight <= 480`, 'the card above the keyboard');
+    await cdp.type(before);
+    equal(await js(loading), true, 'the conversation is not there yet');
+    await js(`(window.askBefore = document.querySelector('[data-card-detail] [data-chat-variant="ask"]'), window.letConversationIn(), true)`);
+    await until(`!${loading}`, 'the conversation');
+    equal(await js(`(() => {
+      const field = document.querySelector(${q(field)});
+      const box = field.getBoundingClientRect();
+      return [document.activeElement === field, document.elementFromPoint(box.left + box.width / 2, box.top + 12) === field, window.askBefore.isConnected];
+    })()`), [true, true, true], `the caret stays in the field, the field on the screen, and the question is still the same one: ${field}`);
+    // Neither does a picture above it that takes its room only later push it away.
+    const stands = await place();
+    await js(`(window.askBefore.style.paddingTop = '300px', true)`);
+    equal(await place(), stands, `the field stays where it is when something above it grows: ${field}`);
+    await js(`(window.askBefore.style.paddingTop = '', true)`);
+    await cdp.type(after);
+    await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+  };
   /** Presses Escape. A window that has just opened listens for it only once the page has come to rest. */
   const closeWindow = async () => {
     await js(`new Promise((rest) => requestIdleCallback(rest, { timeout: 2000 }))`);
@@ -1381,13 +1418,27 @@ async function main() {
 
       // On a phone the same choices are there, and a finger reaches the button at the end.
       await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
-      await browser.navigate(synthetic.baseUrl);
-      if (!(await count(FORM))) await openCard(card.id);
-      await until(`Boolean(${button})`, 'the form on a phone');
+      const holdNoMore = await holdConversations();
+      const openAgain = async () => {
+        await browser.navigate(synthetic.baseUrl);
+        if (!(await count(FORM))) await openCard(card.id);
+        await until(`Boolean(${button})`, 'the form on a phone');
+      };
+      await openAgain();
+      // The conversation comes while the person is back in the list. Its question is in sight once the card is open again.
+      await cdp.click('[aria-label="Back to Needs you"]', 'back');
+      await js(`(window.letConversationIn(), true)`);
+      await until(`document.querySelectorAll('[data-card-detail] [data-chat-row]').length > 10`, 'the conversation behind the list');
+      // Longer than a card that has just opened goes on finding its place.
+      await sleep(1600);
+      await openCard(card.id);
+      await until(`document.querySelector(${q(FORM)}).getBoundingClientRect().top < 400`, 'the question in sight');
+
+      await openAgain();
+      await holdNoMore();
       equal(await js(`Array.from(document.querySelectorAll(${q(`${FORM} input:checked`)})).length`), 2, 'what was picked is still picked');
       await pick('Help');
-      await focusOn(`${FORM} textarea[aria-label^="Your answer"]`);
-      await cdp.type('Closed on Friday');
+      await typeWhileItComes(`${FORM} textarea[aria-label^="Your answer"]`, 'Closed', ' on Friday');
       await until(`!${button}.disabled`, 'the button is on once all is answered');
       await blurActive();
       const place = await js(`(() => {
@@ -1405,6 +1456,52 @@ async function main() {
       } }], 'one press sends the places of the picks and the own words, for the question that was shown');
       await until(`!document.querySelector('[data-queue-row][data-card-id="${card.id}"]')`, 'the card is answered');
       equal(synthetic.store.getCardById(card.id).metadata.t3Question.told.map(({ answer }) => answer), [['Large'], ['Home', 'Help'], ['Closed on Friday']], 'and keeps what the agent got');
+    });
+
+    // ── 17. More groups than a phone is wide: the chosen one can be seen ──
+    await section('phone: the chosen group is in sight, also after a reload', async () => {
+      const ROW = '[role="radiogroup"][aria-label="Groups"]';
+      const inSight = (name, label) => until(`(() => {
+        const one = document.querySelector(${q(`${ROW} [aria-checked="true"]`)});
+        const box = one?.getBoundingClientRect();
+        return one?.innerText.trim() === ${q(name)} && box.left >= 0 && box.right <= window.innerWidth;
+      })()`, label);
+      for (const name of ['Northwind website', 'Harbor studio', 'Spring fair']) {
+        equal(await js(`fetch('/api/workstreams/groups', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: ${q(JSON.stringify({ name }))} }).then((answer) => answer.status)`), 200, `a new group, ${name}`);
+      }
+      await until(`document.querySelectorAll(${q(`${ROW} [aria-checked]`)}).length === 6`, 'the new groups stand in the row');
+      check(await js(`document.querySelector(${q(ROW)}).scrollWidth > window.innerWidth`), 'the row is wider than the phone');
+      // Pressed where it stands, because `clickText` brings it into view by itself.
+      await js(`[...document.querySelectorAll(${q(`${ROW} [aria-checked]`)})].find((one) => one.innerText.trim() === 'Spring fair').click()`);
+      await inSight('Spring fair', 'the group that was tapped is in sight');
+      await browser.navigate(synthetic.baseUrl);
+      await inSight('Spring fair', 'and after a reload');
+      // Another window gives the first one a longer name, so all the others move on
+      const rename = async (name) => {
+        const id = await js(`fetch('/api/workstreams').then((answer) => answer.json()).then(({ groups }) => groups.find((one) => one.name.startsWith('Northwind')).id)`);
+        equal(await js(`fetch(${q(`/api/workstreams/groups/${id}`)}, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: ${q(JSON.stringify({ name }))} }).then((answer) => answer.status)`), 200, 'a group gets another name');
+        await until(`document.querySelector(${q(ROW)}).innerText.includes(${q(name)})`, name);
+      };
+      await rename('Northwind website and four shops');
+      await inSight('Spring fair', 'and when a group before it gets a longer name');
+      const row = `document.querySelector(${q(ROW)}).parentElement`;
+      await js(`(${row}.scrollTo({ left: 0, behavior: 'instant' }), true)`);
+      await rename('Northwind website, four shops and a warehouse');
+      equal(await js(`${row}.scrollLeft`), 0, 'a row that the person has moved stays where it is');
+      await cdp.clickText('All', ROW);
+      await inSight('All', 'and so is All');
+      await noOverflow('a phone with more groups than it is wide');
+    });
+
+    // ── 18. The other fields of a card keep the caret too: the draft in the conversation, and the reply box below it ──
+    await section('a conversation that comes late: a draft and a reply that a person types meanwhile', async () => {
+      await holdConversations();
+      for (const field of ['[data-draft-editor]', '[data-prompt-composer] textarea']) {
+        await browser.navigate(synthetic.baseUrl);
+        await openCard(CARD.draft);
+        await typeWhileItComes(field, 'Until', ' then');
+        check((await js(`document.querySelector(${q(field)}).value`)).includes('Until then'), `all that was typed is there: ${field}`);
+      }
     });
 
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');

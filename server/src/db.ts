@@ -33,6 +33,7 @@ import { extractDecisionProgress, hashDecisionItem, remainingDecisionSummary } f
 import type { LinkedReadFrom, OldLinkedCard } from './linked-accounts/types.js';
 import type {
   AuditEntry,
+  CardStateSnapshot,
   CardStatus,
   CommsItem,
   CommsWaitReason,
@@ -169,18 +170,6 @@ function archivedCard(card: InboxCard): InboxCard {
   const cut = archived.get(card) ?? { ...card, body: card.body.slice(0, 4000) + LIST_CUT };
   archived.set(card, cut);
   return cut;
-}
-
-export interface CardStateSnapshot {
-  id: string;
-  status: CardStatus;
-  snoozedUntil: string | null;
-  resolvedAt: string | null;
-  resolutionNote: string | null;
-  expectedStatus?: CardStatus;
-  expectedSnoozedUntil?: string | null;
-  expectedResolutionNote?: string | null;
-  expectedAskMessageId?: string | null;
 }
 
 /**
