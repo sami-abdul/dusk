@@ -2,9 +2,10 @@ import { BRAND } from '@dusk/shared/brand';
 import { localDayKey } from '@/components/chat/grouping';
 import { capital, sinceWords, whenWords } from './comms-words';
 import type {
-  DismissedWorkstream, FoundTask, FoundWorkstream, ReviewPill, WorkGroup, WorkPlace, WorkstreamsFinding, WorkstreamSource, WorkstreamStanding, WorkstreamWait,
+  DismissedWorkstream, FoundTask, FoundWorkstream, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace, WorkstreamsFinding, WorkstreamSource, WorkstreamStanding,
+  WorkstreamWait,
 } from './types';
-import { isLate } from './workstreams-list';
+import { isLate, pillsInOrder } from './workstreams-list';
 
 /** The sentences of the Workstreams page. One place, so the row, the panel and the phone agree. */
 
@@ -83,6 +84,40 @@ export const reviewersIn = ({ label }: ReviewPill) =>
   label.replace(/^PR open · /, '').replace(/^(Code review blocked on|Waits on|Blocked on)\s+/i, '').split(/,\s*/).filter(Boolean);
 export const pillWords = (pill: ReviewPill) =>
   pill.kind === 'blocked_on_reviewer' ? `Waits on ${namesInShort(reviewersIn(pill))}` : PILL_WORDS[pill.kind] ?? pill.label;
+
+// ---- A pull request, and what waits ----
+
+type Waits = readonly WorkstreamWait[];
+const reviewOf = (url: string, waits: Waits) => waits.filter((wait) => wait.kind === 'review' && wait.url === url);
+/** Everybody else whose review it waits for, called as they are in the rest of the page and not as GitHub has them. */
+export function reviewersOf({ url, pills }: TrackerPullRequest, waits: Waits): string[] {
+  const named = reviewOf(url, waits).filter(({ on }) => on !== 'you').map(({ on }) => on);
+  return named.length > 0 ? named : pills.filter(({ kind }) => kind === 'blocked_on_reviewer').flatMap(reviewersIn);
+}
+const PULL_WORDS: Record<Exclude<ReviewPill['kind'], 'blocked_on_reviewer'>, string> = {
+  review_by_you: 'waiting on your review', review_required: 'needs a review', changes_requested: 'changes asked for', checks_failing: 'tests failing',
+  conflicts: 'merge conflict', ready_to_merge: 'ready to merge', approved: 'approved', draft: 'draft', open: 'open',
+};
+/** How a pull request stands, what the person has to do first: "Waiting on your review, tests failing, last moved on Monday". */
+export function pullWords(pull: TrackerPullRequest, waits: Waits, nowMs: number): string {
+  const people = reviewersOf(pull, waits);
+  const by = people.length === 1 ? `${people[0]}'s review` : `reviews by ${namesInShort(people)}`;
+  const since = reviewOf(pull.url, waits)[0]?.since;
+  return capital([
+    ...pillsInOrder(pull.pills).map(({ kind }) => (kind === 'blocked_on_reviewer' ? `waiting on ${by}` : PULL_WORDS[kind])),
+    since && `last moved ${whenWords(since, nowMs)}`,
+  ].filter(Boolean).join(', ')) || 'Open';
+}
+
+/** How something stands that waits, under its title. Its tool only says when it last moved. */
+export function waitLineWords({ on, kind, since }: WorkstreamWait, nowMs: number): string {
+  if (kind === 'late' || kind === 'due') return `${kind === 'late' ? 'Was due' : 'Due'} ${whenWords(since, nowMs)}`.trim();
+  const whose = on === 'you' ? 'you' : on;
+  return `Waiting on ${kind === 'review' ? (on === 'you' ? 'your review' : `${on}'s review`) : whose}${since ? `, last moved ${whenWords(since, nowMs)}` : ''}`;
+}
+/** The same in few words beside its title, for what waits on the person. */
+export const briefWaitWords = (wait: WorkstreamWait, nowMs: number): string =>
+  wait.kind === 'late' || wait.kind === 'due' ? waitLineWords(wait, nowMs) : `Your ${wait.kind === 'review' ? 'review' : 'answer'}${wait.since ? `, moved ${whenWords(wait.since, nowMs)}` : ''}`;
 
 /** What moving a place does to the others that hold it, said before the press. */
 export const SHARED_PLACE = 'Other workstreams use it too. Once you move it, it belongs to one alone.';
