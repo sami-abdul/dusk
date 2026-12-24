@@ -14,6 +14,7 @@
  *   --serve             measure nothing: keep the made-up inbox running, to look at it in a browser
  *   --day-passes <n>    how many passes stand in for a day of use (400)
  *   --profile <folder>  write a processor profile of each stretch there
+ *   --node <flags>      start the server with these flags of Node.js, such as --max-old-space-size=512
  *   --out <file>        write the numbers as JSON
  *
  * Processor time is read from Linux's /proc and counts the programs the server starts. 100% is one
@@ -38,7 +39,7 @@ const { values: options } = parseArgs({
     reader: { type: 'string' }, root: { type: 'string', default: REPO_ROOT }, template: { type: 'string' },
     seconds: { type: 'string', default: '60' }, only: { type: 'string', default: 'idle,busy,page,day' },
     'day-passes': { type: 'string', default: '400' }, profile: { type: 'string' }, out: { type: 'string' },
-    serve: { type: 'boolean', default: false },
+    serve: { type: 'boolean', default: false }, node: { type: 'string', default: '' },
   },
 });
 const SECONDS = Number(options.seconds);
@@ -73,7 +74,8 @@ function residentBytes(pid) {
 
 /** Starts the server under test and waits until it listens. `cleanups` ends it, from its first moment on. */
 async function startServer(settingsFile, home, line, cleanups) {
-  const child = spawn(process.execPath, [path.join(import.meta.dirname, 'lib', 'large-inbox-server.mjs'), settingsFile], {
+  const flags = options.node.split(' ').filter(Boolean);
+  const child = spawn(process.execPath, [...flags, path.join(import.meta.dirname, 'lib', 'large-inbox-server.mjs'), settingsFile], {
     env: { HOME: home, PATH: path.join(home, 'bin'), COMMAND_INBOX_CONFIG: path.join(home, 'none.json'), TZ: 'UTC' },
     // After a kill of this script it still writes to its folder for a moment, so it holds the line too.
     stdio: ['ignore', 'pipe', 'pipe', 'ipc', line], cwd: home,
@@ -471,6 +473,7 @@ async function measurePage(baseUrl, work, server, cleanups) {
 async function measureDay(baseUrl, server, standIn, work) {
   const passes = Number(options['day-passes']);
   const samples = [];
+  const before = processorSeconds(server.pid);
   const stuck = listen(baseUrl, { stall: true });
   for (let i = 0; i < 20; i++) {
     const page = listen(baseUrl);
@@ -484,8 +487,9 @@ async function measureDay(baseUrl, server, standIn, work) {
     samples.push(mb(residentBytes(server.pid).now));
   }
   stuck.close();
+  const after = processorSeconds(server.pid);
   const { heapUsed, external, arrayBuffers } = await server.ask('memory', { collect: true });
-  note('a day of use, memory MB', { samples, peak: mb(residentBytes(server.pid).peak), 'in use': mb(heapUsed), 'outside the heap': mb(external + arrayBuffers) });
+  note('a day of use, memory MB', { samples, peak: mb(residentBytes(server.pid).peak), 'in use': mb(heapUsed), 'outside the heap': mb(external + arrayBuffers), 'server s': round(after.own - before.own) });
 }
 
 await main();
