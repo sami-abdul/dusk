@@ -425,6 +425,40 @@ describe('A question an agent asks in plain words', () => {
     expect([store.listCards('open').length, next.told]).toEqual([4, [['one', ['page-0']], ['one', ['page-1']]]]);
   });
 
+  it('stays next to a card that the person opened again also when the thread was archived, until T3 asks for the same approval once more', () => {
+    const { store, machines, list, row, read, asks } = byHand();
+    const approval = { ...FORM, id: 'approval', kind: 'command' };
+    const page = ran('page', 'New start page', { says: [NEEDS('Choose the logo')] }, { by: BY_ITSELF[0][1], says: [QUESTION] });
+    const shop = ran('shop', 'New shop', ASKED, { by: BY_ITSELF[0][1], status: 'running' });
+    const waits = { ...shop[0], pendingRuntimeRequest: approval, updatedAt: approval.createdAt };
+    const arrive = () => {
+      list(page[0], waits);
+      read(page);
+      read(shop, [approval]);
+    };
+    arrive();
+    expect(asks()).toEqual({ 'page/page-1-1': 'open', 'page/page-2-1': 'behind_another_ask', 'shop/approval': 'open', 'shop/shop-1-1': 'behind_another_ask' });
+    const ids = store.listCards('open').map(({ id }) => id);
+    for (const status of ['done', 'open'] as const) {
+      for (const id of ids) store.updateCardStatus(id, status);
+      store.movedByHand(ids);
+      machines.check();
+    }
+    const all = { 'page/page-1-1': 'open', 'page/page-2-1': 'open', 'shop/approval': 'open', 'shop/shop-1-1': 'open' };
+    expect([asks(), store.listCards('open').length]).toEqual([all, 4]);
+    list();
+    expect(store.listCards('open')).toEqual([]);
+    arrive();
+    expect([asks(), store.listCards('open').length]).toEqual([all, 4]);
+    // The approval is given, and the agent needs it for its next step too.
+    row({ ...shop[0], updatedAt: at(5) });
+    read(shop);
+    expect([asks()['shop/shop-1-1'], store.listCards('open').length]).toEqual(['open', 3]);
+    row({ ...waits, updatedAt: at(6) });
+    read(shop, [approval]);
+    expect([asks(), store.listCards('open').length]).toEqual([{ ...all, 'shop/shop-1-1': 'behind_another_ask' }, 3]);
+  });
+
   it('leaves it to the closing lines where a message has them, whatever else it asks', async () => {
     const t3 = await anotherMachine();
     t3.hold(...stopped('done', 'Done', `Should the page have a footer? I added one.\n\n${DONE}`));

@@ -105,6 +105,7 @@ export interface StoredAsk {
    * then. Only what they write after that closes it.
    */
   reopenedAt: string | null;
+  /** When this inbox first saw it, by its own clock. For an approval that T3 needs once more, when it saw that. */
   createdAt: string;
   updatedAt: string;
 }
@@ -286,6 +287,8 @@ export class EnvironmentAskStore {
    * stays resolved: a new message or request is a new ask with its own ID. One that closed only with
    * its thread opens again, since T3 shows that the thread is back and waits on it. So does a request
    * that T3 names as pending again, and a failed run that had recovered, which then counts as failing now.
+   * T3 takes the ID of an approval once more when the agent needs a yes to its next step. The time that T3
+   * gives it is a new one then, so it counts as a new ask, whatever became of the one before.
    * With `reopen`, given only for a full read from T3 that shows the ask still open, an ask closed by
    * inference opens again, and so does one whose only answer was a person's message in `listedFirst`:
    * messages of the ask's own moment that the read lists before it.
@@ -295,6 +298,7 @@ export class EnvironmentAskStore {
     const existing = this.get(ask.id);
     const now = new Date().toISOString();
     const content = JSON.stringify(ask.content);
+    const isAnew = existing !== null && ask.kind === 'request' && time(ask.askAt) > time(existing.askAt);
     if (!existing) {
       this.db.prepare(
         `INSERT INTO environment_asks (id, environment_id, native_thread_id, ask_id, kind, status, ask_at, content_json,
@@ -303,17 +307,20 @@ export class EnvironmentAskStore {
       return 'created';
     }
     if (existing.status === 'done') {
-      if (!UNTIL_NAMED.has(existing.resolutionNote ?? '') && !(reopen && reopenable(existing, listedFirst))) return 'resolved';
+      if (!isAnew && !UNTIL_NAMED.has(existing.resolutionNote ?? '') && !(reopen && reopenable(existing, listedFirst))) return 'resolved';
       this.db.prepare(
         `UPDATE environment_asks SET status = 'open', kind = ?, resolved_at = NULL, resolution_note = NULL, closure_json = NULL,
-           ask_at = ?, content_json = ?, updated_at = ? WHERE id = ? AND status = 'done'`
-      ).run(ask.kind, existing.resolutionNote === RECOVERED ? ask.askAt : existing.askAt, content, now, ask.id);
+           ask_at = ?, content_json = ?, created_at = ?, updated_at = ? WHERE id = ? AND status = 'done'`
+      ).run(ask.kind, isAnew || existing.resolutionNote === RECOVERED ? ask.askAt : existing.askAt, content,
+        isAnew ? now : existing.createdAt, now, ask.id);
       return 'reopened';
     }
     // One message can be both kinds in turn: T3 calls the run of a finished report failed, or the message is changed.
-    if (existing.kind === ask.kind && JSON.stringify(existing.content) === content) return 'unchanged';
+    if (!isAnew && existing.kind === ask.kind && JSON.stringify(existing.content) === content) return 'unchanged';
     this.db.prepare('UPDATE environment_asks SET kind = ?, content_json = ?, updated_at = ? WHERE id = ? AND status = ?')
       .run(ask.kind, content, now, ask.id, 'open');
+    // Nothing said here that the one before was over, for example because the connection was gone.
+    if (isAnew) this.db.prepare('UPDATE environment_asks SET ask_at = ?, created_at = ?, card_due = 1 WHERE id = ?').run(ask.askAt, now, ask.id);
     return 'updated';
   }
 

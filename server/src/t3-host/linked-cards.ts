@@ -209,8 +209,9 @@ export class LinkedCards {
       if (left > 0) return left;
     }
     const words = this.words(ask, threadId, card);
-    // T3 waits once more on a question that was answered.
-    let askedAgain = ask.kind === 'request' && card?.status === 'done' && wasAnswered(card);
+    let askedAgain = card !== null && isAskedAnew(ask, card);
+    // It alerts like a new one, although T3 calls it like the one before.
+    if (card && askedAgain) this.store.releasePush([askPushAlias(card, this.config.t3EnvironmentId)!], card.id);
     if (!card) {
       card = this.store.getCardByFingerprint(words.fingerprint);
       // The clocks of two machines are never compared: what counts is when this inbox first saw the ask.
@@ -307,14 +308,15 @@ export class LinkedCards {
   /**
    * Whether the other asks of a thread wait behind the card of this one, which itself still stands. They do until a
    * person, or a rule of theirs, puts the card away. When the person opens it again, they stay next to it. An answer to
-   * a question of T3 does not put it away: T3 says that it is over, or waits on it once more.
+   * a question of T3 does not put it away: T3 says that it is over, or waits on it once more. What T3 asks once more is
+   * in front again.
    */
   isInFront(id: string): boolean {
     const ask = this.asks.get(id);
     if (!ask?.cardId) return true;
     const card = this.store.getCardById(ask.cardId);
     if (!card || card.status === 'hidden' || ask.reopenedAt || card.reopenedAt) return false;
-    return card.status !== 'done' || this.comesBack(card) || (ask.kind === 'request' && wasAnswered(card));
+    return card.status !== 'done' || this.comesBack(card) !== null || isAskedAnew(ask, card);
   }
 
   /** Whether the history reader brings the asks of this one's machine: it is this computer's, and nothing says the reader fails. */
@@ -446,6 +448,10 @@ function shows(card: InboxCard, ask: StoredAsk): boolean {
 
 /** Whether a question of T3 was answered on its card, here or in T3. One that may stay open can go out without any answer to tell. */
 const wasAnswered = (card: InboxCard) => Boolean(questionOf(card)?.told?.length) || card.resolutionNote === 'answered_in_dusk';
+
+/** Whether T3 waits once more on a question or an approval of this card: after an answer, or since the card was closed. */
+const isAskedAnew = (ask: StoredAsk, card: InboxCard) => ask.kind === 'request' && card.status === 'done' &&
+  (wasAnswered(card) || (ask.cardId === card.id && card.resolvedAt !== null && time(ask.createdAt) >= time(card.resolvedAt)));
 
 /** An ask without closing lines: a question or an approval T3 waits on, or a run that failed without a report. */
 function unread(ask: StoredAsk, summary: string): ClosingAsk {
