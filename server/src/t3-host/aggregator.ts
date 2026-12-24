@@ -1164,13 +1164,18 @@ export class EnvironmentAggregator {
 
   /**
    * On how many threads of linked machines an agent wrote something since the person's last message that cannot be
-   * read, so that a question may be missing. The history reader counts the threads of this computer itself.
+   * read, so that a question may be missing. The history reader counts the threads of this computer itself. That the
+   * person wrote can stand in T3's list alone, when so much followed that no read holds their message.
    */
-  private threadsUnread(): number {
+  private threadsUnread(hiddenWorkspaceIds: ReadonlySet<string>): number {
     const own = localHistoryState(this.config) === 'readable' ? this.config.t3EnvironmentId : null;
     return [...this.hosts].filter(([id, { adapter }]) => id !== own && adapter.host.enabled)
       .flatMap(([, { threads }]) => [...threads.values()])
-      .filter(({ evidence: { marks } }) => marks.findLastIndex((m) => m.unread) > marks.findLastIndex((m) => m.human)).length;
+      .filter(({ row, evidence: { marks, humanAt } }) => {
+        const last = marks.findLastIndex((m) => m.unread);
+        return last >= 0 && last > marks.findLastIndex((m) => m.human) && marks[last].at >= humanAt &&
+          !isWorkspaceHidden(classifyWorkspace(this.config, row.title), hiddenWorkspaceIds);
+      }).length;
   }
 
   /**
@@ -1254,7 +1259,7 @@ export class EnvironmentAggregator {
     // The history reader lists the projects of this computer alone, and a thread starts in those through the `t3` command.
     const projects = [...(active && !local?.startsThreads ? base.projects : []),
       ...filterItemsByVisibleWorkspaces(this.projects(), hiddenWorkspaceIds)];
-    const threadsUnread = this.threadsUnread();
+    const threadsUnread = this.threadsUnread(hiddenWorkspaceIds);
     const read = base.t3Coverage ?? { threadsScanned: 0, threadsOmitted: 0, messageWindowsTruncated: 0, asksOmitted: 0 };
     const t3Coverage = threadsUnread
       ? { ...read, incomplete: true, threadsUnread: threadsUnread + (base.t3Coverage?.threadsUnread ?? 0) } : base.t3Coverage;

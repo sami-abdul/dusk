@@ -1,6 +1,6 @@
 import type { Store } from '../db.js';
 import type { InboxCard } from '../types.js';
-import { classifyDefaultAction } from '../collectors/t3.js';
+import { classifyDefaultAction, tellUnread } from '../collectors/t3.js';
 import { keeping, withoutLongBlanks } from '../long-texts.js';
 
 type Candidate = Omit<InboxCard, 'id' | 'updatedAt'>;
@@ -580,7 +580,15 @@ export function cardResolutions<T extends Candidate>(
 }
 
 export function reconcileCards(store: Store, snapshots?: ReadonlyMap<string, PullRequestState[]>): number {
-  const decisions = [...cardResolutions(store.listCards('open'), snapshots)].filter(([card]) => !card.reopenedAt);
+  const decisions = groupedCards(store.listCards('open')).flatMap((cards) => {
+    try {
+      return [...cardResolutions(cards, snapshots)].filter(([card]) => !card.reopenedAt);
+    } catch (error) {
+      // A rule failed on a card of this thread. Its cards stay, and those of the other threads are compared as always.
+      tellUnread(`a card of thread ${cards[0].threadId}`, error);
+      return [];
+    }
+  });
   for (const [card, reason] of decisions) {
     store.updateCardStatus(card.id, 'done', { resolutionNote: reason });
   }

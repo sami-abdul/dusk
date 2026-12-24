@@ -77,6 +77,7 @@ Dusk reads dates and numbers that other programs keep in their files. A date tha
 - **WHEN** something in one thread makes the reading of it fail
 - **THEN** the questions in all other threads are listed as always
 - **AND** the open cards of that thread stay, and the inbox says that some threads were read only in part
+- **AND** an answer to one of them is not sent, and the page says to answer in T3
 
 #### Scenario: A message on a linked machine that cannot be read
 
@@ -84,3 +85,4 @@ Dusk reads dates and numbers that other programs keep in their files. A date tha
 - **THEN** the connection to that machine stays, and its other threads are listed as always
 - **AND** no question of that thread closes or opens again because of it
 - **AND** until the person writes there, the inbox says that some threads were read only in part
+- **AND** a bare yes to an earlier question of that thread is not sent, because the message may ask something else

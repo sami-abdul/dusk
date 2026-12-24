@@ -4322,12 +4322,12 @@ export interface T3CollectionResult {
   /** Human reply timestamp on threads where the agent already moved past the reply into a later closing block (e.g. RUNNING). */
   latestProgressAfterReplyByThread: Map<string, string>;
   latestDoneAtByThread: Map<string, string>;
-  finishedDraftIds?: ReadonlySet<string>;
+  finishedDraftIds?: Set<string>;
   threadEvalInputsByThread?: Map<string, ThreadEvalInput>;
   recoveredReplyIds?: string[];
   omittedAskFingerprintsByThread?: Map<string, string[]>;
   /** The threads longer than one read whose every open ask this read saw, in this pass or one before it. */
-  readWhole?: ReadonlySet<string>;
+  readWhole?: Set<string>;
   metadataUnavailable?: boolean;
   t3Error: string | null;
 }

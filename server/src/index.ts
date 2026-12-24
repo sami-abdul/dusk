@@ -79,6 +79,7 @@ import {
   markOperatorMessages,
   parseClosingBlock,
   runT3Sql,
+  tellUnread,
 } from './collectors/t3.js';
 import {
   computeQuestionsHash,
@@ -1114,10 +1115,21 @@ export async function createApp(opts?: {
     historySeen ||= hasHistorySource();
     if (!historySeen) return false;
     const storedDispatches = store.getRecentDispatchedReplies(14).get(card.threadId);
-    const live = await checkLiveT3ThreadAskState(config, card.threadId, card.askMessageId, storedDispatches, {
-      doneRuleFrom: store.doneRuleFrom(),
-      cardMarks: store.cardMarks(store.listClosedT3Asks(card.threadId)).get(card.threadId),
-    });
+    let live: Awaited<ReturnType<typeof checkLiveT3ThreadAskState>>;
+    try {
+      live = await checkLiveT3ThreadAskState(config, card.threadId, card.askMessageId, storedDispatches, {
+        doneRuleFrom: store.doneRuleFrom(),
+        cardMarks: store.cardMarks(store.listClosedT3Asks(card.threadId)).get(card.threadId),
+      });
+    } catch (error) {
+      tellUnread(`thread ${card.threadId}`, error);
+      reply.code(409).send({
+        error: `${BRAND.name} cannot read this thread any more, so it cannot tell whether the question still waits. Nothing was sent. Answer it in T3.`,
+        dispatchFailedBeforeDelivery: true,
+        retryable: false,
+      });
+      return true;
+    }
     if (live.status === 'unavailable') {
       reply.code(503).send({
         error:

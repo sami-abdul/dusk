@@ -1032,10 +1032,14 @@ export class SyncEngine {
               metadataUnavailable: evalInput.metadataUnavailable,
             });
           } catch (error) {
-            // A rule failed on a card from before what was read. The cards of this thread stay as they are.
+            // A rule failed on a card from before what was read. The cards and drafts of this thread stay as they are,
+            // and the next pass reads it whole again, since what is older was not weighed.
             tellUnread(`thread ${tid}`, error);
             t3Res.coverage.threadsUnread = (t3Res.coverage.threadsUnread ?? 0) + 1;
             threadEvalInputs.delete(tid);
+            t3Res.latestDoneAtByThread.delete(tid);
+            for (const id of evalInput.evalResult?.finishedDraftIds ?? []) t3Res.finishedDraftIds?.delete(id);
+            t3Res.readWhole?.delete(tid);
             continue;
           }
           if (hasNewDispatches) {

@@ -1,7 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { closedIn } from '../t3-host/asks.js';
+import type { Store } from '../db.js';
+import { closedIn, emptyEvidence, MAX_MARKS, noteWindow } from '../t3-host/asks.js';
 import { createHarness, minsAgo } from './fixtures/inbox-harness.js';
-import { anotherMachine, at, cleanUp, DONE, dusk, listed, said } from './fixtures/linked-machine.js';
+import { anotherMachine, at, cleanUp, database, DONE, dusk, listed, ownHistory, said } from './fixtures/linked-machine.js';
 
 vi.mock('../collectors/health.js', async () => (await import('./fixtures/quiet-sources.js')).quietHealth());
 vi.mock('../collectors/trackers.js', async () => (await import('./fixtures/quiet-sources.js')).quietTrackers('2026-12-20'));
@@ -120,6 +122,37 @@ describe('a thread on this computer with something in it that cannot be read', (
     await h.syncEngine.syncNow(false);
     expect(waiting()).toEqual({ ...EVERY, odd: old, last: 'Pick a font for the last page' });
     expect(coverage()).toMatchObject({ incomplete: true, threadsUnread: 1 });
+    // What is older was not weighed, so the next pass reads it again.
+    expect(JSON.parse(h.store.getMeta('t3_read_until')!)).not.toHaveProperty('odd');
+  });
+
+  it('still closes the older of two cards of another thread that ask the same', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await h.syncEngine.syncNow(false);
+    const [card] = h.store.listCards('open');
+    const pair = (threadId: string, more = {}) => [20, 5].map((minutes) => ({
+      ...card, id: `${threadId}-${minutes}`, threadId, askCreatedAt: minsAgo(minutes), ...more }));
+    const cards = [...pair('odd', { items: null }), ...pair('last')];
+    const closed: string[] = [];
+    const store = { listCards: () => cards, updateCardStatus: (id: string) => closed.push(id), reconcileWorkstreamsFromOpenCards() {} };
+    // Loaded last, or T3's reader would load before the stand-in for this one.
+    const { reconcileCards } = await import('../services/card-dedup.js');
+    expect([reconcileCards(store as unknown as Store), closed]).toEqual([1, ['last-20']]);
+  });
+
+  it('sends no answer into it, and says where to answer', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const history = ownHistory();
+    const messages = [said('ask-odd', 'assistant', asks(EVERY.odd), 1)];
+    history.hold(listed('odd', 'Alpha odd'), messages);
+    const inbox = await dusk(null, database(), history.config);
+    await inbox.sync.syncNow(false);
+    const card = (await inbox.board())['Alpha odd'];
+    history.hold(listed('odd', 'Alpha odd', { updatedAt: at(5) }), [...messages, said('ask-odd-2', 'assistant', asks(`Pick a font ${UNREADABLE}`), 5)]);
+    const sent = await inbox.call('POST', `/cards/${encodeURIComponent(card.id)}/reply`, {
+      message: 'Blue', clientRequestId: randomUUID(), expectedAskMessageId: card.askMessageId });
+    expect(sent).toMatchObject({ status: 409, body: { dispatchFailedBeforeDelivery: true, retryable: false } });
+    expect(sent.body.error).toContain('Nothing was sent. Answer it in T3.');
   });
 });
 
@@ -169,8 +202,17 @@ describe('a thread on a linked machine', () => {
     const odd = { ...second, text: asks(`Pick a font ${UNREADABLE}`), updatedAt: at(6) };
     await says(6, [first, odd]);
     await shows({ 'odd/ask-1': 'superseded_in_t3', 'odd/ask-2': 'open' }, 1);
-    await says(7, [first, odd, said('u-odd', 'user', 'The blue one', 7)], { latestUserAuthoredMessageAt: at(7) });
-    await shows({ 'odd/ask-1': 'superseded_in_t3', 'odd/ask-2': 'answered_in_t3' });
+    const { t3Coverage: _, ...base } = inbox.sync.buildSnapshot();
+    expect(inbox.sync.environmentFeed!(base, new Set([base.workstreams[0].workspace])).t3Coverage).toBeUndefined();
+    // The person writes, which T3's list alone says at first. Then the agent asks once more, and they write again.
+    await says(7, [first, odd], { latestUserAuthoredMessageAt: at(7) });
+    const answered = { 'odd/ask-1': 'superseded_in_t3', 'odd/ask-2': 'answered_in_t3' };
+    await shows(answered);
+    const again = { ...odd, id: 'ask-3', createdAt: at(8), updatedAt: at(8) };
+    await says(8, [first, odd, again], { latestUserAuthoredMessageAt: at(7) });
+    await shows(answered, 1);
+    await says(9, [first, odd, again, said('u-odd', 'user', 'The blue one', 9)], { latestUserAuthoredMessageAt: at(7) });
+    await shows(answered);
   });
 
   it('takes the answer to a question that cannot be read any more, as long as its words are the same', () => {
@@ -178,6 +220,23 @@ describe('a thread on a linked machine', () => {
     const { id: askId, updatedAt: askAt, ...odd } = said('ask-odd', 'assistant', asks(`Pick a font ${UNREADABLE}`), 5);
     const refusal = (body: string) => closedIn({ kind: 'closing', askId, askAt, content: { body } }, [{ ...odd, id: askId, updatedAt: askAt }]);
     expect([refusal(odd.text), refusal(asks('Pick a font'))]).toEqual([null, 'reworded_in_t3']);
+  });
+
+  it('takes no bare yes to a question with a message after it that cannot be read, which may ask something else', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const first = said('ask-1', 'assistant', asks(EVERY.first), 1);
+    const read = [first, said('ask-odd', 'assistant', asks(`Pick a font ${UNREADABLE}`), 5)];
+    const refusal = (bare: boolean) => closedIn(
+      { kind: 'closing', askId: first.id, askAt: first.updatedAt, content: { body: first.text } }, read, [], emptyEvidence(), [], bare);
+    expect([refusal(false), refusal(true)]).toEqual([null, 'maybe_asked_since']);
+  });
+
+  it('still knows of a message that cannot be read, however much the agent wrote after it', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const evidence = emptyEvidence();
+    noteWindow(evidence, [said('ask-odd', 'assistant', asks(`Pick a font ${UNREADABLE}`), 5),
+      ...Array.from({ length: MAX_MARKS + 5 }, (_, i) => said(`step-${i}`, 'assistant', 'Going on.', 6 + i))]);
+    expect(evidence.marks.filter((m) => m.unread).map((m) => m.id)).toEqual(['ask-odd']);
   });
 
   it('is read when T3 names a writer in it whom Dusk does not know', async () => {

@@ -714,6 +714,7 @@ function chronological(marks: readonly MessageMark[]): MessageMark[] {
  * block, as if it answered it. All this holds for the latest block that asks for something too, which a
  * later one can leave open. What `settles` looks at stays with it: the first DONE after it, the first
  * message that the agent did not write, and the last one of a person, which the next DONE may answer.
+ * And it holds for the latest message that cannot be read, which may have replaced an ask before it.
  */
 function keepLatest(evidence: ThreadEvidence, limit = MAX_MARKS): void {
   const { marks } = evidence;
@@ -721,7 +722,7 @@ function keepLatest(evidence: ThreadEvidence, limit = MAX_MARKS): void {
   const cut = marks.length - limit;
   const pinned = new Set<MessageMark | undefined>();
   const latest = (which: (m: MessageMark) => unknown) => marks.findLastIndex((m) => !m.streaming && which(m));
-  for (const closing of new Set([latest((m) => m.closing), latest((m) => asksForSomething(m.closing))])) {
+  for (const closing of new Set([latest((m) => m.closing), latest((m) => asksForSomething(m.closing)), latest((m) => m.unread)])) {
     if (closing < 0) continue;
     for (let i = closing - 1; i >= 0 && marks[i].at === marks[closing].at; i--) if (marks[i].human) pinned.add(marks[i]);
     if (closing >= cut) continue;
@@ -1133,7 +1134,8 @@ export const REWORDED = 'reworded_in_t3';
  * run list of the same read, says when the ask's run started.
  *
  * An ask older than the messages of the read takes no `bare` answer, one that does not say itself what it is
- * for: a yes would go to whatever the agent waits for by now. For other answers it still stands when the last
+ * for: a yes would go to whatever the agent waits for by now. Nor does one with a message after it that cannot be
+ * read, since that may ask something else. For other answers it still stands when the last
  * message the agent was sent came before it. When another agent sent that one, only T3's list says whether a
  * person wrote since, and only once it is as new as that message: `known` is what this inbox holds of the
  * thread. `asides` are our own messages there that answered nothing.
@@ -1147,7 +1149,10 @@ export function closedIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { co
   const closed = closureOf({ ...ask, kind: ask.kind }, withAsides(evidence, asides), true, runs);
   if (closed) return closed.note;
   const own = evidence.marks.find((m) => m.id === ask.askId);
-  if (own) return ask.content?.body === undefined || own.text === ask.content.body ? null : REWORDED;
+  if (own) {
+    if (ask.content?.body !== undefined && own.text !== ask.content.body) return REWORDED;
+    return bare && evidence.marks.slice(evidence.marks.indexOf(own) + 1).some((m) => m.unread) ? MAYBE_ASKED_SINCE : null;
+  }
   if (ask.kind === 'failed') return null;
   if (bare) return MAYBE_ASKED_SINCE;
   // One that waits for its run stands last in the list, however old it is.
