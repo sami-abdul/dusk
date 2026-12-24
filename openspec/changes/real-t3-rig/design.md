@@ -6,7 +6,7 @@
 
 `server/src/__tests__/t3-contract.ts` is a list of checks that run against any T3 server. The part `contract` of the check runs them against both T3 servers of the rig, so a new T3 that answers differently is found there first. The stand-in that the tests talk to, `stand-in-t3.ts`, has to pass the same list, so it cannot be kinder than T3 is. The list imports nothing of the repository, so Node runs it as it is.
 
-The stand-in also reads each row, thread, event and change of the settings it sends with the list's own shapes, and refuses to send what T3 never sends: a state no turn has, a failed thread that names no turn, or messages in another order than before. A test that wants such a thing fails at that line, or when the thread is read next. What a test leaves out, the stand-in fills in as T3 does. It does not check linked machines and what T3 says of itself, because tests also give Dusk broken ones and old versions there.
+The stand-in also reads each row, thread, event and change of the settings it sends with the list's own shapes, and refuses to send what T3 never sends: a state no turn has, a failed thread that names no turn, a row that tells of an older turn, or messages in another order than before. A test that wants such a thing fails at that line, or when the thread is read next. What a test leaves out, the stand-in fills in as T3 does. It does not check linked machines and what T3 says of itself, because tests also give Dusk broken ones and old versions there.
 
 Rejected: a stand-in made from T3's own code, because that code is not ours to hand out. Rejected: recorded answers of a real T3, because they cannot refuse a request that nobody recorded.
 
@@ -48,7 +48,7 @@ Asked of 0.1.17 and 0.1.18-nightly.20261223, which gave the same answers. Where 
 - `subscribeShell` sends the whole list once. After that come `thread.updated`, `thread.removed`, `project.updated` and `project.removed`.
 - Later messages of the kind `snapshot` bring `resolvedRepositoryIdentityRoots` and **no threads**. T3 sends one to everybody when any client opens the list more than a minute after it last read the repositories. A client that takes them for the whole list loses every thread.
 - Archiving and deleting both arrive as `thread.removed`.
-- A row's `status` is the one of its latest turn, or `idle` when there was none. `latestRunId` names that turn, and `latestRunStartedAt` is empty only when it never started.
+- A row's `status` is the one of its latest turn, or `idle` when there was none. `latestRunId` names that turn, and `latestRunStartedAt` is empty only when it never started. While a message waits behind a turn that runs, the row says `queued`, and only `activeRunId` names the one that runs.
 - `latestVisibleMessage` is always `null`. A thread's own messages come from reading the thread.
 - `pendingRuntimeRequest` holds one request at most.
 

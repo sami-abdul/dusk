@@ -322,12 +322,14 @@ describe('Authenticated RPC and environment routes', () => {
   it('streams messages, runs, queued work, requests and model changes without a history reader', async () => {
     const { host, call, pair, sync } = await fixture();
     await pair();
-    const active = { ...row, status: 'running', activeRunId: 'run-1' };
+    // While a message waits, the list tells of the turn that it will start, and names the one that runs.
+    const later = '2026-01-01T00:05:00.000Z';
     host.state.runs = [{ id: 'run-1', status: 'running', startedAt: date }, { id: 'queued-1', status: 'queued' }];
-    host.update('orchestration.subscribeShell', { kind: 'thread.updated', thread: active });
+    host.update('orchestration.subscribeShell', { kind: 'thread.updated',
+      thread: { ...row, status: 'queued', latestRunId: 'queued-1', activeRunId: 'run-1', updatedAt: later } });
     const feed = async () => (await call('GET', '/feed')).body;
     await vi.waitFor(async () => expect((await feed()).threads[0].queuedRuns).toEqual(['queued-1']));
-    expect((await feed()).activeRuns[0]).toMatchObject({ environmentId: host.id, runId: 'run-1' });
+    expect((await feed()).activeRuns).toMatchObject([{ environmentId: host.id, runId: 'run-1', status: 'running', startedAt: date }]);
     const event = (type: string, payload: object) => ({ kind: 'event', event: { type, payload } });
     host.update('orchestration.subscribeThread',
       event('run.updated', { id: 'run-1', status: 'completed' }),
@@ -1199,9 +1201,7 @@ describe('Paired-machine asks are stored and reconciled', () => {
       expect(await cards(first.call)).toEqual([]);
       expect((await first.reply(cardOf('failed-report'))).status).toBe(409);
 
-      // Restart. The list still says run 1 failed, and the read holds the report but not the reply.
-      host.state.shell = failedRow;
-      host.state.messages = [older, report];
+      // The run that the reply started goes on through a restart, and neither card comes back.
       const second = await boot();
       expect(await cards(second.call)).toEqual([]);
       for (const id of [cardOf('failed-report'), cardOf('failed:run-1')]) expect((await second.reply(id)).status).toBe(409);

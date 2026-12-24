@@ -38,14 +38,15 @@ describe('The stand-in answers as T3 does', () => {
     cleanup.push(() => rmSync(root, { recursive: true, force: true }));
     const [command, runsOut] = [path.join(root, 't3'), when === 'its time is up'];
     installCommand(t3, command, path.join(root, 'args'));
-    const given = t3.signIn(['orchestration:read'], runsOut ? 1 : 3600);
+    // Long enough to open the socket and ask on it, on a busy computer too.
+    const given = t3.signIn(['orchestration:read'], runsOut ? 3 : 3600);
     await onLine(t3, given.token, async (line) => {
       await line.value('server.getConfig');
       if (!runsOut) execFileSync(command, ['auth', 'session', 'revoke', given.sessionId]);
       await line.until('the end of the socket', () => line.closed);
     });
     expect(t3.knows(given)).toBe(false);
-  });
+  }, 20_000);
 });
 
 describe('The stand-in sends nothing that T3 never sends', () => {

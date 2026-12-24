@@ -347,6 +347,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       const known = held.runs.find((one) => one.id === id) ?? { startedAt: ['preparing', 'queued'].includes(status) ? null : updatedAt };
       held.runs = put(held.runs, { id, status, startedAt: latestRunStartedAt !== undefined ? latestRunStartedAt : known.startedAt ?? null,
         completedAt: latestRunCompletedAt ?? (isLive(status) ? null : known.completedAt ?? updatedAt) });
+      const newest = held.runs.at(-1)!.id;
+      if (newest !== id) throw new Error(`T3's list tells of the newest turn, which is ${newest} and not ${id}`);
     }
     const sent = rowOf(held);
     fits(listRow, sent, 'a thread in the list');

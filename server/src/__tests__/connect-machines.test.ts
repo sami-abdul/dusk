@@ -984,7 +984,6 @@ describe('The routes of one machine', () => {
   it('take over from each other one by one, and the best comes back', async () => {
     const d = await desk();
     const studio = await d.link('studio', [TAILSCALE, LAN, CONNECT]);
-    studio.state.sessionSeconds = 3600;
     const dusk = await d.open();
     await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
     await dusk.press('laptop', 'studio');
