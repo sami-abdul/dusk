@@ -12,4 +12,4 @@
 ## 3. Checks
 
 - [x] 3.1 Tests: each case of the notice, two runs at once, "Undo" and the next run, a part that fails
-- [ ] 3.2 Pictures at 1440x900, 1100x760 and 390x844, light and dark
+- [x] 3.2 Pictures at 1440x900, 1100x760 and 390x844, light and dark

@@ -956,7 +956,7 @@ export function App() {
       <span className="flex size-6 shrink-0 items-center justify-center">
         <DuskLogo />
       </span>
-      <span className={cn('truncate text-[14px] leading-none text-[var(--ink)]', reconnecting && 'max-sm:hidden')} style={{ fontVariationSettings: '"wght" 620' }}>
+      <span className={cn('truncate text-[14px] leading-none text-[var(--ink)] max-[339px]:hidden', reconnecting && 'max-sm:hidden')} style={{ fontVariationSettings: '"wght" 620' }}>
         {BRAND.name}
       </span>
       {reconnecting && (
@@ -977,7 +977,8 @@ export function App() {
     <TooltipGroup>
       {!authRequired && (
         <>
-          {!isDesktop && <TidyNowButton {...tidyNowButton} iconOnly variant="ghost" data-tidy-now />}
+          {/* A narrow phone has no room for it next to "Reconnecting", and no run starts then. */}
+          {!isDesktop && <TidyNowButton {...tidyNowButton} iconOnly variant="ghost" className={cn(reconnecting && 'max-[379px]:hidden')} data-tidy-now />}
           <Tooltip content="Recent activity">
             <Button type="button" size="icon-compact" variant="ghost" aria-label="Recent activity" onClick={() => setActivityOpen(true)}>
               <History />
