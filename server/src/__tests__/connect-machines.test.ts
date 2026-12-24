@@ -1905,7 +1905,11 @@ describe('A machine that T3 links to and that was left out', () => {
     await look(d, dusk, 'unreachable');
     expect(offers(dusk)).toEqual([['open', null]]);
 
+    // Connected from Connections instead, while the card was put off.
     await look(d, dusk, 'reachable');
+    const later = await dusk.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(card.id)}/status`,
+      payload: { status: 'snoozed', snoozedUntil: new Date(Date.now() + 3_600_000).toISOString() } });
+    expect([later.statusCode, offers(dusk)[0][0]]).toEqual([200, 'snoozed']);
     await dusk.press('studio');
     await vi.waitFor(() => expect(offers(dusk)).toEqual([['done', 'machine_connected']]), PATIENT);
     expect((await dusk.stands('studio'))?.state).toBe('connected');
