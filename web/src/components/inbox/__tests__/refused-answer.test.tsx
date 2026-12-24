@@ -258,6 +258,7 @@ describe('the defaults, taken at one press', () => {
   });
 
   it('chooses Done with the D key on a task row, and chooses nothing on a plain question', async () => {
+    vi.stubGlobal('requestAnimationFrame', () => 0);
     const events = new EventTarget();
     Object.assign(window, {
       addEventListener: events.addEventListener.bind(events),
