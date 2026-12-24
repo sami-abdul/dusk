@@ -25,7 +25,7 @@ import {
   OnboardingConflictError,
   OnboardingStore,
 } from '../onboarding/store.js';
-import { defaultOnboardingPreferences, onboardingStatePatchSchema, upgradeStoredMaintenance } from '../onboarding/types.js';
+import { defaultOnboardingPreferences, LAST_SAVED_STEP, onboardingStatePatchSchema, savedStep, upgradeStoredMaintenance } from '../onboarding/types.js';
 import { rankPlans, T3_NO_ANSWER } from '../services/maintenance-plans.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
 import type { MachineThreadList } from '../t3-host/aggregator.js';
@@ -257,6 +257,23 @@ describe('onboarding store: draft, commit, replay', () => {
     store.close();
   });
 
+  it('keeps the number of every screen over a restart, whatever its place, and finishes on the last screen', () => {
+    const dbPath = file('places.sqlite');
+    for (let step = 1; step <= LAST_SAVED_STEP; step++) {
+      const store = new Store(dbPath);
+      const onboarding = new OnboardingStore(store);
+      onboarding.patch({ currentStep: step, expectedVersion: onboarding.read().version });
+      store.close();
+      const restarted = new Store(dbPath);
+      expect(new OnboardingStore(restarted).read()).toMatchObject({ status: 'in_progress', currentStep: step });
+      restarted.close();
+    }
+    const store = new Store(dbPath);
+    const onboarding = new OnboardingStore(store);
+    expect(onboarding.complete({ expectedVersion: onboarding.read().version }).record).toMatchObject({ status: 'completed', currentStep: savedStep('alerts') });
+    store.close();
+  });
+
   it('dismissing the mobile nudge alone does not start onboarding', () => {
     const { store, onboarding } = clockStore();
     const after = onboarding.patch({ mobileNudgeDismissed: true });
@@ -378,7 +395,7 @@ describe('onboarding store: draft, commit, replay', () => {
     const bad = [
       { quietHours: { start: '24:00' } },
       { quietHours: { timezone: 'Mars/Olympus' } },
-      { currentStep: 7 },
+      { currentStep: LAST_SAVED_STEP + 1 },
       { maintenanceModel: { providerInstanceId: 'x y', model: 'm', effort: null } },
       { connectorIntents: { oauth: ['github'] } },
       { unknownField: true },

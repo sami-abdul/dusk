@@ -4,7 +4,10 @@ import {
   mergePreferences,
   onboardingStepNumber,
   ONBOARDING_STEP_COUNT,
+  ONBOARDING_STEPS,
   samePlan,
+  savedStep,
+  stepSavedAs,
   type MaintenanceConsent,
   type MaintenanceModelCandidate,
   type MaintenanceModelConfig,
@@ -19,6 +22,8 @@ import {
 export const TIDYING_STEP = onboardingStepNumber('tidying');
 /** The screen that connects tools. */
 export const TOOLS_STEP = onboardingStepNumber('connectors');
+/** The screen that shows what came in from T3. */
+export const WORK_STEP = onboardingStepNumber('workstreams');
 
 /** The flow's state: where the operator is, the choices so far, the scan and the final save. */
 export interface FlowState {
@@ -65,8 +70,11 @@ export function clampStep(step: number): number {
 
 /** A first run picks up at the saved screen; a replay always starts at the sample inbox. */
 export function startStep(state: OnboardingStateDto | null, firstRun: boolean): number {
-  return firstRun && state?.status === 'in_progress' ? clampStep(state.currentStep) : 1;
+  return firstRun && state?.status === 'in_progress' ? onboardingStepNumber(stepSavedAs(state.currentStep)) : 1;
 }
+
+/** The number to save for the screen at this place. */
+export const savedPlace = (step: number): number => savedStep(ONBOARDING_STEPS[clampStep(step) - 1].id);
 
 /**
  * How setup opens. Only a setup picked up in the middle shows the plan the person agreed to in it as
