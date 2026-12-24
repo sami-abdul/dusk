@@ -459,6 +459,7 @@ export const dashboardSnapshotSchema = z.object({
   people: z.array(commsPersonSchema).optional(),
   health: z.array(healthCheckSchema),
   t3: t3HealthSchema.optional(),
+  unconnected: z.enum(['not_opened', 'not_installed']).optional(),
   tidyingFault: tidyingFaultSchema.optional(),
   tidyingUpdatedAt: nullableText.optional(),
   tidying: z.literal(true).optional(),
