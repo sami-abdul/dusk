@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api } from '@/lib/api';
 import { isPendingDraft } from '@/lib/comms';
-import { itemsToArchive, waitingDrafts } from '@/lib/comms-people';
+import { endDraft, keptDrafts } from '@/lib/comms-held-drafts';
+import { hasClosedDraft, itemsToArchive, waitingDrafts } from '@/lib/comms-people';
 import { clearUncertainCommsRevision } from '@/lib/comms-revision';
 import { forgetTyped } from '@/lib/comms-typed';
 import { errorWords, shortName } from '@/lib/comms-words';
@@ -39,13 +40,15 @@ export function useArchive({ view, onSnapshot, onArchived }: {
           expectedLastInboundAt: item.lastInboundAt ?? item.lastActivityAt ?? item.createdAt ?? null,
         });
         clearUncertainCommsRevision(item.workspace, item.id);
-        if (isPendingDraft(item)) forgetTyped(item, waitingDrafts(view.person));
+        if (isPendingDraft(item)) forgetTyped(item, keptDrafts(waitingDrafts(view.person)));
+        endDraft(item.id);
         done += 1;
         after = res.snapshot;
         onSnapshot(after);
       }
-      // Another channel, a call, or older messages that nobody saw on this page
-      const stays = after?.people?.find(({ id }) => id === view.person.id)?.conversations.some(({ archived }) => !archived);
+      // Another channel, a call, older messages that nobody saw on this page, or a draft that still asks
+      const stays = hasClosedDraft(view.thread) ||
+        after?.people?.find(({ id }) => id === view.person.id)?.conversations.some(({ archived }) => !archived);
       if (items.every(isPendingDraft)) toast('Draft put away', { description: `Nothing was sent to ${name}.` });
       else toast('Archived', { description: stays ? `Everything else with ${name} stays under All.` : `${name} comes back with the next message.` });
       onArchived();
