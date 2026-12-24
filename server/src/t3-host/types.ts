@@ -42,7 +42,11 @@ export const MACHINE_SCOPES = [...BASE_SCOPES, 'relay:read'] as const;
 export const LOCAL_SCOPES = [...BASE_SCOPES, 'access:read'] as const;
 export type Descriptor = z.infer<typeof descriptor>;
 const token = z.string().min(1).max(16384).regex(/^[!-~]+$/);
-export const authSession = z.object({ token, expiresAt: z.number(), scopes: z.array(z.string()) });
+export const authSession = z.object({
+  token, expiresAt: z.number(), scopes: z.array(z.string()),
+  /** What T3 lists it by, for the day a person has to find it there. This computer can have another name by then. An earlier version kept none. */
+  name: z.string().optional(),
+});
 export type AuthSession = z.infer<typeof authSession>;
 export const ticket = z.object({ ticket: token });
 export const dispatchPayload = z.object({

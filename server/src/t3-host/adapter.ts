@@ -10,6 +10,7 @@ import { T3_COMMAND_MISSING, configuredCommandMissing, t3InstallState, t3NotAnsw
 import { localHistoryReadable } from '../adapters/t3-history.js';
 import { checkThreadExclusionStatus, getThreadTimelineMessagesWithMeta, runT3Sql } from '../collectors/t3.js';
 import { isExcludedThreadTitle, isOperatorRootThread, t3ProfileProblem, t3ProfileState, type ThreadOrigin } from '../config.js';
+import { clientName } from '../this-computer.js';
 import type { RuntimeConfig } from '../types.js';
 import { usableTargets } from './address.js';
 import { inOrder } from './asks.js';
@@ -88,7 +89,7 @@ export async function localCredential(config: RuntimeConfig, signal: AbortSignal
   const base = t3BaseDir(config.t3DataDir)!;
   const { stdout } = await promisify(execFile)(config.t3CliBin, [
     'auth', 'pairing', 'create', '--base-dir', base, ...scopes.flatMap((scope) => ['--scope', scope]),
-    '--ttl', '5m', '--label', BRAND.name, '--json',
+    '--ttl', '5m', '--label', clientName(), '--json',
   ], { timeout: CREDENTIAL_MS, maxBuffer: 16384, signal });
   return z.object({ credential: pairingCredential }).parse(JSON.parse(stdout)).credential;
 }

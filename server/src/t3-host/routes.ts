@@ -13,7 +13,7 @@ import { checkLocalHistory, t3WrittenAt } from '../collectors/t3.js';
 import { readEnvironmentId, t3ProfileProblem, t3ProfileState } from '../config.js';
 import type { Store } from '../db.js';
 import type { SyncEngine } from '../sync.js';
-import { computerName } from '../this-computer.js';
+import { clientName, computerName } from '../this-computer.js';
 import type { RuntimeConfig } from '../types.js';
 import { T3HostAdapter, cannotAnswer, discoverLocal, localCredential, localCredentialProblem, readLinked, type Linked } from './adapter.js';
 import { EnvironmentAggregator, listState } from './aggregator.js';
@@ -571,9 +571,15 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     return done;
   }
 
-  /** No T3 lets a session end itself, and none ends one on another machine. There the operator does it. */
-  function whereToRevoke(machine: string) {
-    return `To end ${BRAND.name}'s access there too, open Settings, Sharing & access in T3 on ${machine} and revoke ${BRAND.name}, or Inbox from an earlier version.`;
+  /**
+   * No T3 lets a session end itself, and none ends one on another machine. There the operator does it, and finds it by the
+   * name it was made with, `undefined` for one from an earlier version. An entry left by an earlier pairing says the same.
+   */
+  function whereToRevoke(machine: string, names: readonly (string | undefined)[]) {
+    const entries = names.includes(undefined)
+      ? `${BRAND.name}. It may stand there as Inbox, or under the name of the link it was connected with, such as t3 pair.`
+      : `every entry that says ${[...new Set(names)].join(' or ')}.`;
+    return `To end ${BRAND.name}'s access there too, open Settings, Sharing & access in T3 on ${machine} and revoke ${entries}`;
   }
 
   /** What a pairing answers. A pairing code gives what the person chose for it in T3, which may be reading alone. */
@@ -658,15 +664,15 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const disconnected = (disconnectOf.get(disconnectKey(id)) ?? 0) > began || (auto && (sessions.removed(id) || placeholderRemoved()));
       if (!disconnected && askerStillIn()) return;
       const why = !disconnected ? SIGNED_OUT_UNSAVED : own ? 'This device was disconnected.' : 'That machine was disconnected.';
-      throw new HostError(session && !own ? `${why} ${whereToRevoke(info?.label ?? 'that machine')}` : why, 409);
+      throw new HostError(session && !own ? `${why} ${whereToRevoke(info?.label ?? 'that machine', [session.name])}` : why, 409);
     };
     // Only T3's answer names the session it made, so a disconnect stops this before it begins and not in between.
-    const trade = (at: Target, code: string, scopes: readonly string[]) => {
+    const trade = (at: Target, code: string, scopes: readonly string[], theirs?: boolean) => {
       stay();
-      return exchange(at, code, time, scopes);
+      return exchange(at, code, time, scopes, theirs);
     };
     if (to && credentials) {
-      session = await trade(to, credentials.credential, to.kind === 'local' ? BASE_SCOPES : MACHINE_SCOPES);
+      session = await trade(to, credentials.credential, to.kind === 'local' ? BASE_SCOPES : MACHINE_SCOPES, true);
     } else if (to) {
       // This device's own T3 also lets this app read where the machines it links to can be reached.
       // A T3 that will not allow that leaves it out of the session it gives.
@@ -998,10 +1004,14 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       aggregate.remove(id);
       offerMachines();
       publish(id);
-      if (!here) return { disconnected: true, note: alive.length || cutOff ? whereToRevoke(name) : null };
+      const names = alive.map((session) => session.name);
+      if (!here) {
+        if (cutOff) names.push(clientName());
+        return { disconnected: true, note: names.length ? whereToRevoke(name, names) : null };
+      }
       const waited = new Promise<boolean[]>((resolve) => { setTimeout(resolve, LEAVING_MS, [false]).unref(); });
       const all = await Promise.race([Promise.all(alive.map(leave)), waited]);
-      return { disconnected: true, note: all.every(Boolean) ? null : whereToRevoke('this device') };
+      return { disconnected: true, note: all.every(Boolean) ? null : whereToRevoke('this device', names) };
     });
     api.post('/probe-all', async () => {
       await Promise.allSettled([...hosts.values()].map((a) => a.retry()));
