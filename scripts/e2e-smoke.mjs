@@ -1195,6 +1195,50 @@ async function main() {
       await until(QUEUE_ON_SCREEN, 'the queue is back');
     });
 
+    // ── 15. After an update an open page takes the version that runs ──
+    await section('update: an open page waits with a half typed reply, and comes back to it with one press', async () => {
+      cdp.on('Fetch.requestPaused', ({ requestId }) => cdp.send('Fetch.fulfillRequest', {
+        requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
+        body: Buffer.from('<script type="module" src="/assets/index-other.js"></script>').toString('base64'),
+      }));
+      const offline = (on) => cdp.send('Network.emulateNetworkConditions', { offline: on, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      /** The server is away for a moment, and then gives out a page that is made of other files. */
+      const update = async () => {
+        const errors = browser.consoleErrors.length;
+        await js('(window.olderPage = true)');
+        await cdp.send('Fetch.enable', { patterns: [{ urlPattern: `${synthetic.baseUrl}/`, resourceType: 'Fetch' }] });
+        await offline(true);
+        await sleep(200);
+        await offline(false);
+        await until(`document.querySelector('[data-away-strip]')?.innerText.includes('runs another version now')`, 'one line says that another version runs');
+        await cdp.send('Fetch.disable');
+        // The browser reports each request that fails while the server is away.
+        browser.consoleErrors.splice(errors);
+      };
+      const reload = async (place, label) => {
+        await cdp.clickText('Reload now', '[data-away-strip]');
+        await until(`!window.olderPage && (${place})`, label);
+        await waitText(`${BRAND.name} runs `, 'the version that runs');
+        equal(await js(`document.querySelector('[data-away-strip]')`), null, 'and no line any more');
+      };
+      const name = `document.querySelector('[data-conversation-header] h2')?.innerText`;
+      const field = `document.querySelector('[data-composer-field]')`;
+      await goTo('comms');
+      await cdp.click('[data-comms-row]', 'a person');
+      await until(`Boolean(${field})`, 'a conversation with a reply field');
+      check(await focusOn('[data-composer-field]'), 'the reply field takes the focus');
+      await cdp.type('On Friday');
+      const person = await js(name);
+      await update();
+      await reload(`${name} === ${q(person)} && ${field}?.value === 'On Friday'`, 'the new page shows the same conversation, with what was typed');
+      equal(await js('location.search'), '', 'the way back leaves nothing in the address');
+
+      await goTo('settings');
+      await cdp.pointerClick('[data-settings-tab="connectors"]', 'Connectors');
+      await update();
+      await reload(`document.querySelector('[data-settings-tab][aria-selected="true"]')?.dataset.settingsTab === 'connectors'`, 'the new page shows the same section of Settings');
+    });
+
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');
     equal(browser.pageErrors, [], 'no uncaught page errors');
     equal(browser.consoleErrors, [], 'no console errors');
