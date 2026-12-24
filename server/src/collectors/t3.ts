@@ -7331,6 +7331,8 @@ const toldUnread = new Set<string>();
 /** Says once in the log that a rule failed on something of T3's: which one it is and how it failed, and no word of it. */
 export function tellUnread(what: string, error: unknown): void {
   if (!toldUnread.has(what)) console.warn(`[t3] ${what} could not be read:`, (error as Error).name);
+  // A linked machine names its messages itself, so this list must not grow without end.
+  if (toldUnread.size >= 1000) toldUnread.clear();
   toldUnread.add(what);
 }
 
@@ -7994,7 +7996,6 @@ async function readT3History(
 
     // Only flag a truncated message window when older messages were cut off WITHOUT a closing DONE
     // boundary inside the scanned window, so finished long threads do not cause false warnings.
-    for (const id of evalResult.finishedDraftIds) finishedDraftIds.add(id);
     if (hasOlderUnscanned && !latestDoneAtByThread.has(th.thread_id) && !evalResult.hadDoneToNote) {
       coverage.messageWindowsTruncated++;
     }
@@ -8278,6 +8279,8 @@ async function readT3History(
             ? 'waiting_others'
             : 'idle';
 
+    // Only now that the whole thread was read: these drafts close, with their cards.
+    for (const id of evalResult.finishedDraftIds) finishedDraftIds.add(id);
     workstreams.push({
       id: `ws_${th.thread_id}`,
       workspace,

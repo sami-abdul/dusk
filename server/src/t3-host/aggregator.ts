@@ -774,7 +774,9 @@ export class EnvironmentAggregator {
         // placeholder, once its report replaced it, never opens again. An ask a person answered opens
         // again only when all the answer was is a message of the ask's own moment that reached this
         // inbox after the ask, and the read lists that very message before it.
-        const reopen = fresh && (ask.kind === 'closing' || (ask.kind === 'failed' && !isPlaceholder(ask)));
+        // One with a message after it that cannot be read stays closed: that message may have replaced it.
+        const reopen = fresh && (ask.kind === 'closing' || (ask.kind === 'failed' && !isPlaceholder(ask))) &&
+          !state.evidence.marks.some((m) => m.unread && m.at >= time(ask.askAt));
         this.asks.record(ask, reopen, first(ask.askId));
       }
       const current = new Set(live.map((ask) => ask.id));
@@ -1161,6 +1163,17 @@ export class EnvironmentAggregator {
   }
 
   /**
+   * On how many threads of linked machines an agent wrote something since the person's last message that cannot be
+   * read, so that a question may be missing. The history reader counts the threads of this computer itself.
+   */
+  private threadsUnread(): number {
+    const own = localHistoryState(this.config) === 'readable' ? this.config.t3EnvironmentId : null;
+    return [...this.hosts].filter(([id, { adapter }]) => id !== own && adapter.host.enabled)
+      .flatMap(([, { threads }]) => [...threads.values()])
+      .filter(({ evidence: { marks } }) => marks.findLastIndex((m) => m.unread) > marks.findLastIndex((m) => m.human)).length;
+  }
+
+  /**
    * Adds what every machine reports to a snapshot of the local store. `base` already leaves hidden
    * workspaces out, so the live rows leave them out too. Otherwise a hidden thread would pass for one
    * the store has not read yet, and come straight back.
@@ -1241,9 +1254,13 @@ export class EnvironmentAggregator {
     // The history reader lists the projects of this computer alone, and a thread starts in those through the `t3` command.
     const projects = [...(active && !local?.startsThreads ? base.projects : []),
       ...filterItemsByVisibleWorkspaces(this.projects(), hiddenWorkspaceIds)];
+    const threadsUnread = this.threadsUnread();
+    const read = base.t3Coverage ?? { threadsScanned: 0, threadsOmitted: 0, messageWindowsTruncated: 0, asksOmitted: 0 };
+    const t3Coverage = threadsUnread
+      ? { ...read, incomplete: true, threadsUnread: threadsUnread + (base.t3Coverage?.threadsUnread ?? 0) } : base.t3Coverage;
     // The machines' lists ride along for the browser. They are not part of the stored snapshot type.
     const result = {
-      ...base, counts, contextVisibility, cards: [...cards, ...added], workstreams: [...workstreams, ...streams],
+      ...base, t3Coverage, counts, contextVisibility, cards: [...cards, ...added], workstreams: [...workstreams, ...streams],
       activeRunsByThread, projects,
       environments: feed.environments, environmentProviders: feed.providers, environmentSubscriptions: feed.subscriptions,
     };

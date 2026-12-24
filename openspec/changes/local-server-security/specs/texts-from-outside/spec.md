@@ -82,3 +82,5 @@ Dusk reads dates and numbers that other programs keep in their files. A date tha
 
 - **WHEN** an agent on a linked machine writes a message on which a rule fails
 - **THEN** the connection to that machine stays, and its other threads are listed as always
+- **AND** no question of that thread closes or opens again because of it
+- **AND** until the person writes there, the inbox says that some threads were read only in part

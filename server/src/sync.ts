@@ -31,6 +31,7 @@ import {
   T3_KEPT_READ_MAX_AGE_MS,
   T3_MARK_TO_COME,
   T3_WATCHED_ROWS_MAX,
+  tellUnread,
   type T3WatchedRows,
   withT3KeptReads,
   type CardMark,
@@ -1018,16 +1019,25 @@ export class SyncEngine {
             resolvedCardIds.set(cardId, resolvedAt);
           }
         } else {
-          const evalResult = await evaluateT3ThreadAsksAsync({
-            threadId: tid,
-            threadTitle: cards[0]?.threadTitle ?? tid,
-            messages: evalInput.messages,
-            dispatches: mergedDispatches,
-            storedCards: cards,
-            doneRuleFrom: evalInput.doneRuleFrom,
-            cardMarks: evalInput.cardMarks,
-            metadataUnavailable: evalInput.metadataUnavailable,
-          });
+          let evalResult: ThreadAskEvalResult;
+          try {
+            evalResult = await evaluateT3ThreadAsksAsync({
+              threadId: tid,
+              threadTitle: cards[0]?.threadTitle ?? tid,
+              messages: evalInput.messages,
+              dispatches: mergedDispatches,
+              storedCards: cards,
+              doneRuleFrom: evalInput.doneRuleFrom,
+              cardMarks: evalInput.cardMarks,
+              metadataUnavailable: evalInput.metadataUnavailable,
+            });
+          } catch (error) {
+            // A rule failed on a card from before what was read. The cards of this thread stay as they are.
+            tellUnread(`thread ${tid}`, error);
+            t3Res.coverage.threadsUnread = (t3Res.coverage.threadsUnread ?? 0) + 1;
+            threadEvalInputs.delete(tid);
+            continue;
+          }
           if (hasNewDispatches) {
             refreshedEvalByThread.set(tid, evalResult);
           }

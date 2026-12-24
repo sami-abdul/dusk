@@ -586,7 +586,9 @@ export interface MessageMark {
   agent: boolean;
   streaming: boolean;
   closing: ReturnType<typeof parseClosingBlock>;
-  /** The text of a message with a closing block, which a card shows. */
+  /** A rule failed on it, so nobody knows whether it asks something. It closes no ask, and none before it opens again. */
+  unread?: boolean;
+  /** The text of a message with a closing block, which a card shows, or of one that cannot be read. */
   text: string | null;
   /** A card may come from it, or close by it. Most of what an agent writes only tells how it gets on. */
   forCards: boolean;
@@ -653,12 +655,12 @@ export function emptyEvidence(): ThreadEvidence {
 }
 
 /** What a finished message asks. One on which a rule fails asks nothing, so it keeps no other thread of its machine away. */
-function closingOf({ id, text }: Message, writtenAt: string): MessageMark['closing'] {
+function closingOf({ id, text }: Message, writtenAt: string): Pick<MessageMark, 'closing' | 'unread'> {
   try {
-    return parseClosingBlock(readableText(text), writtenAt);
+    return { closing: parseClosingBlock(readableText(text), writtenAt) };
   } catch (error) {
     tellUnread(`message ${id}`, error);
-    return null;
+    return { closing: null, unread: true };
   }
 }
 
@@ -666,12 +668,13 @@ export function markOf(message: Message): MessageMark {
   const human = message.role === 'user' && message.createdBy !== 'agent' && message.createdBy !== 'system' && !isScheduledPrompt(message.id);
   const finished = message.role === 'assistant' && !message.streaming;
   const writtenAt = message.createdAt ?? message.updatedAt;
-  const closing = finished ? closingOf(message, writtenAt) : null;
+  const read: Pick<MessageMark, 'closing' | 'unread'> = finished ? closingOf(message, writtenAt) : { closing: null };
   // A person's message counts from when it was written; an ask from when it was finished.
   return {
     id: message.id, updatedAt: message.updatedAt, writtenAt, finishedAt: message.updatedAt,
     at: time(human ? writtenAt : message.updatedAt),
-    human, agent: message.role === 'assistant', streaming: Boolean(message.streaming), closing, text: closing ? message.text : null,
+    human, agent: message.role === 'assistant', streaming: Boolean(message.streaming), ...read,
+    text: read.closing || read.unread ? message.text : null,
     forCards: message.role !== 'assistant' || (finished && FOR_CARDS.test(message.text)), runId: message.runId ?? null,
   };
 }
@@ -1076,8 +1079,8 @@ export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed =
     return null;
   }
   if (own) {
-    // The ask message itself was edited into something else.
-    if (!own.streaming && !asksForSomething(own.closing)) return { note: 'superseded_in_t3' };
+    // The ask message itself was edited into something else. One that cannot be read now does not show that.
+    if (!own.streaming && !own.unread && !asksForSomething(own.closing)) return { note: 'superseded_in_t3' };
     for (let at = index + 1; at < marks.length; at++) {
       const later = marks[at];
       if (answers(later, at)) return answered(later, askAt, null);
