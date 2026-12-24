@@ -1154,7 +1154,7 @@ describe('a DONE that answers a note', { timeout: 60_000 }, () => {
     expect((await confirm(em)).statusCode).toBe(200);
     await sayNow('m-done', DONE);
     await sync();
-    expect(state(wa)).toBe('pending_review');
+    expect([state(wa), cardOf(wa).status]).toEqual(['pending_review', 'open']);
   });
 
   it('finishes the drafts that were answered in other words on their cards while another waits', async () => {

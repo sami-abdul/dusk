@@ -39,4 +39,4 @@ This replaces one rule of `draft-later-activity-question`: a draft that a sync o
 - `server/src/index.ts`, `server/src/db.ts`, `server/src/sync.ts`, `server/src/collectors/t3.ts`, `server/src/actions/t3-dispatch.ts`, `server/src/t3-host/routes.ts`, `server/src/t3-host/adapter.ts`.
 - `packages/shared/src/reply-context.ts`, `packages/shared/src/later-activity.ts`, `packages/shared/src/schemas.ts`.
 - `web/src/lib/comms-api.ts`, `web/src/components/comms/useDraftActions.ts`: one request when the question before Copy shows. Nothing looks different.
-- Three new columns on `dispatched_replies`.
+- Four new columns on `dispatched_replies`.

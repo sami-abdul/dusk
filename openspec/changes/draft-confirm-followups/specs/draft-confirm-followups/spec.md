@@ -92,7 +92,7 @@ When the operator archives a draft in Comms, the Inbox card that shows it SHALL 
 - **THEN** the card stays closed
 
 ### Requirement: Done Counts For The Draft It Answers
-A DONE from the agent that answers a note about a draft SHALL leave open every draft of the thread that the operator has not answered, and its card. A note answers a draft, and so does a reply in other words that closed its Inbox card. A reply that leaves the card open does not. The DONE SHALL close the other asks and the answered drafts, and no version from before such a draft SHALL wait again. A DONE that answers a reply to one of several asks SHALL close the drafts that were answered on their cards, and nothing else. A DONE that answers any other message SHALL close them all, as before.
+A DONE from the agent that answers a note about a draft SHALL leave open every draft of the thread that the operator has not answered, and its card. A note answers a draft, and so does a reply in other words that closed its Inbox card, for the draft the card showed then and until the operator opens the card again. A reply that leaves the card open does not. The DONE SHALL close the other asks and the answered drafts. A sync SHALL NOT file an older version that such a draft replaced, either with the same ask or because its message says to discard the earlier draft. An older version kept for a question SHALL close when its time is over. A DONE that answers a reply to one of several asks SHALL close the drafts that were answered on their cards, and nothing else. A DONE that answers any other message SHALL close them all, as before.
 
 #### Scenario: One of two confirmed
 - **WHEN** the operator confirms one of two drafts and the agent answers DONE
@@ -114,6 +114,10 @@ A DONE from the agent that answers a note about a draft SHALL leave open every d
 - **WHEN** the operator answers the card of a draft with "Make it shorter", confirms the new version, which has another ask, and the agent answers DONE
 - **THEN** neither version waits in Comms or in the Inbox
 
+#### Scenario: The card shows another draft by then
+- **WHEN** the operator answers the card of a draft in other words, the agent writes one for someone else with the same ask, the operator confirms that one, and the agent answers DONE
+- **THEN** neither draft waits in Comms or in the Inbox
+
 #### Scenario: Two of three answered in other words
 - **WHEN** three drafts wait, the operator answers the cards of two in other words, and the agent answers DONE
 - **THEN** these two close, and the third and its card still wait
@@ -121,6 +125,14 @@ A DONE from the agent that answers a note about a draft SHALL leave open every d
 #### Scenario: A question back
 - **WHEN** the operator asks something back on the card of a draft, confirms another draft, and the agent answers DONE
 - **THEN** the first draft and its card still wait
+
+#### Scenario: Opened again after the answer
+- **WHEN** the operator answers the card of a draft in other words, opens the card again, confirms another draft, and the agent answers DONE
+- **THEN** the first draft and its card still wait
+
+#### Scenario: An older draft with another ask
+- **WHEN** two drafts with different asks wait for one person and channel, the operator confirms the newer one, and the agent answers DONE
+- **THEN** the older one still waits, also when a sync can no longer read its message
 
 #### Scenario: Written twice before a sync
 - **WHEN** a sync reads a draft together with its newer version, the operator confirms the newer one, and the agent answers DONE
