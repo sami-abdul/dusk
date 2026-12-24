@@ -6,6 +6,7 @@ import { APP } from '../../lib/product.mjs';
 import { installBrowsers, openPage, walkScreens, walkSetup } from '../lib/browsers.mjs';
 import { ADDRESS, answers, api, BASE, job, listener } from '../lib/app.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
+import { typeLines } from '../lib/outside.mjs';
 import { readme } from '../lib/readme.mjs';
 import { check } from '../lib/report.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
@@ -38,9 +39,7 @@ export default async function run(report, { repo, out, home, temp }) {
   const typeBlock = async (section, index = 0) => {
     const block = text.commandsOf(section)[index];
     check(block, `The README's section "${section}" has no block ${index + 1}.`);
-    const seen = [];
-    for (const command of block) seen.push(await type(command.replace('refs/heads/main', commit)));
-    return seen.join('\n');
+    return (await typeLines(type, block.map((command) => command.replace('refs/heads/main', commit)))).join('\n');
   };
 
   await report.point('Node.js from the installer on its site', () => installNodeFromItsSite(temp));

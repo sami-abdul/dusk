@@ -73,7 +73,31 @@ export interface WorkstreamWait {
   /** When it last moved, or the day it was due. */
   since: string | null;
   url: string | null;
+  /** The task or the build that waits, as `WorkMessage.about` names it. Null when nobody knows. */
+  about: string | null;
 }
+
+/**
+ * How far something is. Only tasks of a tracker count, and never a cancelled one. A task that has steps counts through
+ * its steps, so modules add up to their workstream. What is in neither of the last three is not begun.
+ */
+export interface WorkProgress {
+  all: number;
+  done: number;
+  review: number;
+  moving: number;
+}
+
+/**
+ * Where a build stands, the first that fits. `landed`: it is merged. `held`: something stops it and no agent of its own
+ * works on it. `running`: an agent works on it now. `review`: it waits for a review. `ready`: it can land. `idle`: it is
+ * open, nobody works on it and nobody was asked. Here they are in the order to show them.
+ */
+export const WORK_BUILD_STAGES = ['running', 'held', 'review', 'ready', 'idle', 'landed'] as const;
+export type WorkBuildStage = (typeof WORK_BUILD_STAGES)[number];
+/** How many builds are in each stage. `landed` counts those of the last 30 days. */
+export type WorkBuildCounts = Record<WorkBuildStage, number>;
+export const NO_BUILDS: Readonly<WorkBuildCounts> = { running: 0, held: 0, review: 0, ready: 0, idle: 0, landed: 0 };
 
 /** One thing the person is working on. */
 export interface FoundWorkstream {
@@ -106,6 +130,9 @@ export interface FoundWorkstream {
   /** The cards of those asks, the most urgent first, so that a press on the number can open them there. */
   askCards: string[];
   counts: { threads: number; tasks: number; pullRequests: number };
+  /** Null without a tracker, and when one was read only in part: then no number would be right. */
+  progress: WorkProgress | null;
+  stages: WorkBuildCounts;
   places: WorkPlace[];
   /** When anything last moved in it. */
   movedAt: string | null;
@@ -188,15 +215,175 @@ export interface WorkstreamsChanged extends WorkstreamsAnswer {
 export interface FoundTask extends TrackerIssue {
   /** Whether it is the person's own, as in the Inbox. */
   mine: boolean;
+  /** The ID of the `WorkModule` it is in. */
+  module: string | null;
+  parent: string | null;
+  createdAt: string | null;
+  startedAt: string | null;
+  doneAt: string | null;
 }
 
 /** `GET /api/workstreams/:id`, read when one is opened. */
-export interface FoundWorkstreamDetail extends FoundWorkstream {
+export interface FoundWorkstreamDetail extends FoundWorkstream, WorkBuildsAnswer {
   /** What waits, the person's own first. */
   waits: WorkstreamWait[];
   tasks: FoundTask[];
   /** All of them, those that belong to a task too. */
   pullRequests: TrackerPullRequest[];
+  /** The smaller builds inside it. */
+  modules: WorkModule[];
+}
+
+// ---- Builds: a pull request with the threads that work on it, or a thread at work that has no pull request yet ----
+
+/**
+ * What stops a build. `ask`: its agent waits for an answer in the Inbox. `task`: its task is held up in the tracker.
+ * GitHub's tests are `checks`.
+ */
+export const WORK_HOLD_KINDS = ['review', 'changes', 'checks', 'conflict', 'ask', 'task'] as const;
+
+/** One thing that holds a build back. A build can have several, whatever its stage. */
+export interface WorkHold {
+  kind: (typeof WORK_HOLD_KINDS)[number];
+  /** `you` or a first name, as in `WorkstreamWait`. Null when it waits on nobody in particular. */
+  on: string | null;
+  since: string | null;
+  url: string | null;
+  /** The card of an ask, which opens in the Inbox. */
+  card: string | null;
+}
+
+/** What one reviewer said. */
+export interface WorkReview {
+  /** The first name, or what a reviewer that is no person is called. */
+  by: string;
+  agent: boolean;
+  /** `rounds`: an agent looked several times, and wrote into the pull request what came of it. */
+  said: 'approved' | 'changes' | 'commented' | 'rounds';
+  at: string | null;
+  url: string | null;
+  /** Null for every other `said`. */
+  rounds: { count: number; found: number; fixed: number } | null;
+}
+
+/** A thread that works on a build. One that only hands out work or reviews is none. */
+export interface WorkAgent {
+  /** `<environmentId>:<threadId>` */
+  ref: string;
+  title: string;
+  /** `t3-thread://v2/<environmentId>/<threadId>`, as on a card. `useOpenInT3` makes a link of it. */
+  link: string;
+  machine: string;
+  /** As a person says it, such as "Opus 5.6". */
+  model: string | null;
+  running: boolean;
+  ranAt: string | null;
+}
+
+export interface WorkBuild {
+  /** As `pullBuild` or `threadBuild` makes it. */
+  id: string;
+  title: string;
+  stage: WorkBuildStage;
+  /** All of them, the one to deal with first is first. */
+  holds: WorkHold[];
+  pull: { repository: string; number: number; url: string; draft: boolean; author: string | null } | null;
+  checks: 'passing' | 'failing' | 'running' | null;
+  /** The newest first. */
+  reviews: WorkReview[];
+  /** Who was asked and has not answered yet. */
+  reviewers: string[];
+  /** Its own thread first. */
+  agents: WorkAgent[];
+  /** The `issueKey` of its task. */
+  task: string | null;
+  /** How that is known: the tool says so, its key stands in a name, or the person said it. */
+  taskBy: 'tool' | 'name' | 'person' | null;
+  /** The ID of the `WorkModule` it is in. */
+  module: string | null;
+  startedAt: string | null;
+  movedAt: string | null;
+  landedAt: string | null;
+}
+
+/** A smaller build inside a workstream. `task` is one with steps, and `thread` one of the person's own that leads others. */
+export interface WorkModule {
+  id: string;
+  kind: 'task' | 'milestone' | 'module' | 'thread';
+  name: string;
+  /** The `issueKey` of that task. */
+  ref: string | null;
+  url: string | null;
+  /** Null for a thread. */
+  progress: WorkProgress | null;
+  stages: WorkBuildCounts;
+}
+
+/** `GET /api/workstreams/:id/builds?before=<date>`: those that landed before that date, the newest first. */
+export interface WorkBuildsAnswer {
+  /** In the detail: every open one, and those that landed in the last 30 days, 40 of these at most. */
+  builds: WorkBuild[];
+  /** How many more have landed, and the date to ask for them with. Null when these are all. */
+  older: { landed: number; before: string } | null;
+}
+
+/**
+ * `PATCH /api/workstreams/builds/:id`: the task or the module it belongs to, or none. It holds at every later look, until
+ * `asFound` leaves it to Dusk again.
+ */
+export type WorkBuildChange = { task: string | null } | { module: string | null } | { asFound: true };
+
+/** The ID of a pull request's build: its address in small letters, without what stands behind its number. */
+export const pullBuild = (url: string) => `pull:${url.toLowerCase().replace(/(\/(?:pull|pulls|merge_requests|pull-requests)\/\d+)(?!\d).*$/u, '$1')}`;
+/** The ID of the build of a thread that has no pull request yet. `ref` is that of a `WorkAgent`. */
+export const threadBuild = (ref: string) => `thread:${ref}`;
+/** How `about` names a task. */
+export const aboutTask = (issueKey: string) => `task:${issueKey}`;
+
+// ---- What was said about a matter ----
+
+/** One message about a task or a build, over whichever channel. It is somebody's own text, and leaves Dusk nowhere. */
+export interface WorkMessage {
+  id: string;
+  /** A task as `aboutTask` names it, the ID of a build, or `workstream` for all of it. */
+  about: string;
+  /** As Comms names it. */
+  channel: string;
+  direction: 'in' | 'out';
+  /** Whom it is from, or to when the person or an agent of theirs wrote it. */
+  person: string | null;
+  /** One line, without Markdown. */
+  text: string;
+  at: string;
+  /** Opens it in Comms. Null when Dusk does not hold it any more. */
+  conversation: string | null;
+  /** In its own tool. */
+  url: string | null;
+  /** `proposed` until the person says that it is about this. */
+  link: 'certain' | 'proposed' | 'confirmed';
+  /** Why it stands here, such as "Written by Checkout: invoices" or "Names NW-131". */
+  why: string;
+}
+
+/** `GET /api/workstreams/:id/messages`, the newest first. */
+export interface WorkMessagesAnswer {
+  messages: WorkMessage[];
+}
+
+/** `PATCH /api/workstreams/messages/:id`. What the person says here is never asked again. */
+export type WorkMessageChange = { about: string } | { link: 'confirmed' | 'not_about_it' };
+
+/** `POST /api/workstreams/:id/reminders`: writes a draft to one of those that a matter waits on. */
+export interface WorkReminderMake {
+  about: string;
+  /** The person, as `WorkstreamWait.on` or `WorkHold.on` names them. */
+  to: string;
+}
+
+/** The draft of a reminder. Only the person sends it. */
+export interface WorkReminderMade {
+  /** Opens it in Comms, as with a message. */
+  conversation: string;
 }
 
 /** `GET /api/workstreams/groups/:id`: what `loose` counts, read when that is opened. */

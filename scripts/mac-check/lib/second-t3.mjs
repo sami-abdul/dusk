@@ -119,8 +119,8 @@ export async function openBothT3({ home, temp, out, route }) {
     const second = await studio.start();
     await laptop.run(['environment', 'name', 'Laptop']);
     await studio.run(['environment', 'name', 'Studio']);
-    studio.id = (await studio.identity()).environmentId;
-    check(studio.id !== (await laptop.identity()).environmentId, 'Both are the same T3.');
+    for (const one of [laptop, studio]) one.id = (await one.identity()).environmentId;
+    check(studio.id !== laptop.id, 'Both are the same T3.');
     return { laptop, studio, words: `This Mac's T3 answered after ${first.toFixed(1)} s, the second one after ${second.toFixed(1)} s, at ${studio.url}.` };
   } catch (err) {
     // The caller has neither of them yet, so nobody else would close what is open.
