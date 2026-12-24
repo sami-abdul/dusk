@@ -671,12 +671,12 @@ describe('A machine that cannot be connected says why', () => {
       const dusk = await d.open();
       await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
       expect(await dusk.stands('studio')).toEqual(says(
-        'Studio is reached over Tailscale. Install it from tailscale.com/download and sign in as on Studio. After that, T3 Connect works too, if it is on there.'));
+        'To connect Studio, install Tailscale from tailscale.com/download and sign in with the same account as on Studio. After that, T3 Connect works too, if it is on there.'));
     });
 
     it.each([
-      ['/usr/bin/tailscale', 'Turn on Tailscale on this device to reach My studio.'],
-      [null, 'My studio is reached over Tailscale. Install it from tailscale.com/download and sign in as on My studio.'],
+      ['/usr/bin/tailscale', 'Tailscale is off on this device. Turn it on to connect again.'],
+      [null, 'Tailscale is not on this device. Install it from tailscale.com/download to connect again.'],
     ])('says the same of one that was connected before, and promises nothing more (%s)', async (command, reason) => {
       const d = await desk();
       const studio = await d.link('studio', [TAILSCALE], { status: 'unreachable' });
@@ -1066,7 +1066,7 @@ describe('A machine that was paired before', () => {
     d.net.shut(TAILSCALE);
     await dusk.call('POST', '/studio/probe');
     await vi.waitFor(async () => expect(await dusk.stands('studio')).toEqual(
-      { state: 'asleep', route: null, reason: 'Asleep or offline. Wake it, then try again.', fix: 'press' }), PATIENT);
+      { state: 'asleep', route: null, reason: ASLEEP, fix: 'press' }), PATIENT);
   }, 15_000);
 
   it('says that a press got no answer from a machine that can be read all the same, and does not call it asleep', async () => {

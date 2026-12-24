@@ -21,6 +21,8 @@ import { AuthError, HostError, MACHINE_SCOPES, routeOrder, type AuthSession, typ
 export const SAY = {
   asleep: 'Asleep or offline. Wake it, then try again.',
   asleepOnTailscale: 'Asleep, offline, or Tailscale is off there. Check it, then try again.',
+  tailscaleOff: 'Tailscale is off on this device. Turn it on to connect again.',
+  tailscaleMissing: 'Tailscale is not on this device. Install it from tailscale.com/download to connect again.',
   readOnly: 'It can be read, but not answered.',
   standard: 'It can be read, but not answered. In its T3, create a pairing link with Standard permissions.',
   ended: 'Its T3 ended this connection.',
@@ -66,11 +68,15 @@ function asleep(kinds: ReadonlySet<RouteKind>, name: string, paired: boolean): F
   return { state: 'asleep', reason, fix: 'press' };
 }
 
-/** What to do about Tailscale on this device to reach a machine. Once connected, the machine says itself whether T3 Connect is on there. */
+/** What to do about Tailscale on this device to reach a machine. */
 function withoutTailscale(name: string, paired: boolean): string {
-  const after = paired ? '' : ' After that, T3 Connect works too, if it is on there.';
-  if (!tailscaleBin()) return `${name} is reached over Tailscale. Install it from tailscale.com/download and sign in as on ${name}.${after}`;
-  return paired ? `Turn on Tailscale on this device to reach ${name}.` : `Turn on Tailscale once to connect ${name}.${after}`;
+  const missing = !tailscaleBin();
+  // Health says one cause of several machines once, so this names none.
+  if (paired) return missing ? SAY.tailscaleMissing : SAY.tailscaleOff;
+  const first = missing ? `To connect ${name}, install Tailscale from tailscale.com/download and sign in with the same account as on ${name}.`
+    : `Turn on Tailscale once to connect ${name}.`;
+  // T3 here does not know whether it is on there. The machine says so itself once it is connected.
+  return `${first} After that, T3 Connect works too, if it is on there.`;
 }
 
 type Failure = Pick<MachineConnection, 'state' | 'reason' | 'fix'>;
