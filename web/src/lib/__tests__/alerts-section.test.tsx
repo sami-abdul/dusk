@@ -252,6 +252,16 @@ describe('alerts in this browser', () => {
     expect(subscribe).not.toHaveBeenCalled();
   });
 
+  it('names the card on which a Mac asks about an app of its own, since no browser asks there', async () => {
+    Object.assign(navigator, { userAgent: AGENTS.mac });
+    Object.assign(window, { matchMedia: () => ({ matches: true }) });
+    askLater();
+    await mount();
+    await flip('browser-alerts', true);
+    expect(text()).toContain('Your Mac asks you now in the top right corner of the screen. Press Options there and choose Allow.');
+    expect(text()).not.toContain('Your browser asks');
+  });
+
   it('goes on by itself when the person allows it after the browser gave up asking', async () => {
     browser.answer = 'default';
     await mount();

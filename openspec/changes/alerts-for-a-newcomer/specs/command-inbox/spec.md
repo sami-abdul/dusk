@@ -12,6 +12,10 @@ In setup, in Settings and on a phone, one press SHALL lead to the browser's own 
 - **WHEN** the test alert reached Chrome, Edge or Firefox on a Mac, and macOS asks whether that browser may show notifications
 - **THEN** the page says that this question stands in the top right corner of the screen, and how to answer it
 
+#### Scenario: An app of its own on a Mac
+- **WHEN** a person turns alerts on in Dusk as an app of its own on a Mac, installed by Chrome or added to the Dock by Safari, where macOS asks and the browser does not
+- **THEN** the page names the card in the top right corner of the screen and how to answer it, while it waits for the answer
+
 #### Scenario: The first sign-up takes long
 - **WHEN** the browser takes half a minute to sign up with its push service, as a new one can
 - **THEN** the page says that the browser signs up and that the first time takes long

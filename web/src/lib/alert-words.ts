@@ -81,7 +81,13 @@ function signOfTheQuestion(): string | null {
   return browser === 'edge' || browser === 'chrome' ? 'crossed-out bell' : browser === 'firefox' ? 'speech bubble' : null;
 }
 
+/** macOS asks for itself about a program that shows alerts, on a card that does not look like a question. */
+const MAC_CARD = 'in the top right corner of the screen. Press Options there and choose Allow. You also find this in System Settings, under Notifications';
+
 export function asks(): AlertMessage {
+  const { device, browser } = thisDevice();
+  // About an app of its own, as Chrome installs one or Safari adds it to the Dock, nobody else asks.
+  if (device === 'mac' && browser === 'home') return ok(`Your Mac asks you now ${MAC_CARD}.`);
   const sign = signOfTheQuestion();
   return ok(`Your browser asks you now. Choose Allow.${sign ? ` If you see no question, press the ${sign} beside the address.` : ''}`);
 }
@@ -136,8 +142,7 @@ export function testCame(): AlertMessage {
     where = browser === 'safari'
       // macOS lists the page itself, by the name that Safari's question has.
       ? `allow notifications from “${window.location.hostname}” in System Settings, under Notifications`
-      // The first time a program shows an alert, macOS asks for itself, on a card that does not look like a question.
-      : `your Mac may ask about ${from} in the top right corner of the screen. Press Options there and choose Allow. You also find this in System Settings, under Notifications`;
+      : `your Mac may ask about ${from} ${MAC_CARD}`;
   }
   return ok(`The test alert reached this browser. If you did not see it, ${where}. ${quiet} hides alerts too.`);
 }

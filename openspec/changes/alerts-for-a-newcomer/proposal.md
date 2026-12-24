@@ -7,7 +7,7 @@ The first stranger left setup sure that alerts were on. They were off.
 - Runs with real browsers showed one more fault. Google answers 410, "unsubscribed or expired", for the first seconds after a sign-up, also in plain Chrome. Dusk then forgets the browser, so an alert right after the press ends alerts for good.
 - Edge asked with a crossed-out bell beside the address and nothing else, and told the page after ten seconds that nobody had answered.
 - Firefox on a Mac gave no answer for three minutes when the page asked, right after Firefox had started, what it was signed up with. The page stood at "Checking this browser" with no button.
-- The first alert of Chrome or Firefox does not show on a Mac. macOS asks whether the browser may show notifications, on a card in the top right corner that does not look like a question.
+- Until a person answers macOS, no alert of Chrome, Edge or Firefox shows on a Mac. macOS asks about each browser once, on a card in the top right corner that does not look like a question. For an app of its own, as Chrome installs one or Safari adds it to the Dock, that card is the only question.
 - A second alert with the tag of one that still stands replaces it in silence on a Mac and on Windows. A person who missed the first test sees nothing of the second.
 
 ## What Changes
