@@ -18,6 +18,7 @@ import {
   rowDefaultAction,
   rowRevision,
   selectSafeDefaults,
+  storedDraft,
   typedText,
   type AskChangedMark,
   type DecisionDraft,
@@ -45,16 +46,17 @@ function readStored(cardId: string, askMessageId: string | null, questionsHash: 
 /** What is typed for a card now, as one text, in whichever view of it. */
 export const keptText = (card: InboxCard): string => typedText(readStored(card.id, card.askMessageId ?? null), card.items);
 
-function writeStored(cardId: string, draft: DecisionDraft): void {
-  writeCardDraft(draftStorageKey(cardId), isDraftEmpty(draft) ? null : JSON.stringify(draft));
+/** Keeps what is typed for a card, for the next look at it. `items` are the ones it was typed for. */
+export function writeStored(cardId: string, draft: DecisionDraft, items: InboxCard['items']): void {
+  writeCardDraft(draftStorageKey(cardId), isDraftEmpty(draft) ? null : storedDraft(draft, items));
 }
 
 /**
  * The operator's work in progress on one card: a choice and an override text per item, the
  * composer's note, and which answered items were opened again. It is kept in session storage
  * under `ci.draft.<cardId>`, so moving through the queue and back loses nothing. When the agent
- * asks again its answers are thrown away, since they do not fit the new ask; the note is kept
- * and marked `askChanged`, so the composer can say the ask changed.
+ * asks again its choices are thrown away, since they do not fit the new ask; everything typed is
+ * kept as the note, marked `askChanged`, so the composer can say the ask changed.
  */
 export function useDecisionDraft(card: InboxCard | null) {
   const cardId = card?.id ?? null;
@@ -71,8 +73,12 @@ export function useDecisionDraft(card: InboxCard | null) {
     setDraft(cardId ? readStored(cardId, askMessageId, getNativeUserInputQuestionsHash(card)) : emptyDraft(null));
   }
 
+  const itemsRef = useRef<InboxCard['items']>([]);
+  itemsRef.current = card?.items ?? [];
+  const askRef = useRef(askMessageId);
+  askRef.current = askMessageId;
   useLayoutEffect(() => {
-    if (cardId) writeStored(cardId, draft);
+    if (cardId) writeStored(cardId, draft, itemsRef.current);
   }, [cardId, draft]);
 
   const rows: RowModel[] = useMemo(() => (card ? buildRowModels(card) : []), [card]);
@@ -376,16 +382,17 @@ export function useDecisionDraft(card: InboxCard | null) {
   const replaceDraft = useCallback(
     (nextDraft: DecisionDraft) => {
       setDraft(nextDraft);
-      if (cardId) writeStored(cardId, nextDraft);
+      if (cardId) writeStored(cardId, nextDraft, itemsRef.current);
     },
     [cardId]
   );
 
   const clear = useCallback(() => {
-    const empty = emptyDraft(askMessageId);
+    // The answer that is through set out before the ask that the card may show by now.
+    const empty = emptyDraft(askRef.current);
     setDraft(empty);
-    if (cardId) writeStored(cardId, empty);
-  }, [cardId, askMessageId]);
+    if (cardId) writeStored(cardId, empty, []);
+  }, [cardId]);
 
   return {
     draft,
