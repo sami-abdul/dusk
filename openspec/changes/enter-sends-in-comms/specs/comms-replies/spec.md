@@ -28,7 +28,7 @@ The server SHALL keep a reply for five seconds before it hands it to the service
 
 #### Scenario: Undo while Dusk does not answer
 - **WHEN** the person presses Undo while Dusk is restarting or briefly unreachable
-- **THEN** the conversation says "Taking it back", repeats Undo every second once Dusk answers, and puts the words back into the box (or says it was too late)
+- **THEN** the conversation says "Taking it back" and asks the person to keep the page open until Dusk answers, repeats Undo every second once Dusk answers, and puts the words back into the box (or says it was too late)
 
 #### Scenario: Too late
 - **WHEN** the person presses Undo after the reply was handed over

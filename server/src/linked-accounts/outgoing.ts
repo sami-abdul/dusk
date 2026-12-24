@@ -15,6 +15,8 @@ import { changed as movedOn, unknown, type Answerable, type createReplyDelivery,
 
 /** A reply that is later than this does not go out by itself any more: nobody expects it then. */
 const LATE_MS = 30_000;
+/** A timer later than this means the computer slept or the server stalled, so the reply gets its five seconds again. */
+const STALL_MS = 1_500;
 /** A service that has not said by then whether it has a reply never does. */
 const ANSWER_MS = REQUEST_TIMEOUT_MS + 5_000;
 /** After this a reply is looked at again whose state could not be stored, as when the database is locked. */
@@ -105,6 +107,8 @@ export function createOutgoingReplies({ store, delivery, changed, now = Date.now
     // Never longer than that, also when the clock was set back since
     inAMoment(item.id, Math.min(undoMs, Math.max(0, Date.parse(reply.goesAt) - now())), () => {
       const wasLate = isLate(reply);
+      // After a short sleep or a stall nobody could press Undo in time, so give it five seconds again.
+      if (!wasLate && now() - Date.parse(reply.goesAt) > STALL_MS) return goOn(item.id);
       const sending = (underWay.get(talk) ?? Promise.resolve())
         .then(() => send(item, reply, wasLate))
         .catch((err) => lookAgain(item.id, err))

@@ -9,7 +9,7 @@ import { api } from '@/lib/api';
 import { isOnItsWay } from '@/lib/comms';
 import type { SentReply } from '@/lib/comms-people';
 import { isTakenBack, readReplyLock, readSentWords, sentWordsMark, subscribeReplyLocks, unlockReply } from '@/lib/comms-reply-lock';
-import { recipientOf, saveInOutlook, sendReply, takeBack } from '@/lib/comms-sending';
+import { recipientOf, saveInOutlook, sendReply, takeBack, takeFocusReply } from '@/lib/comms-sending';
 import { isReplyByAgent, readReply, writeReply } from '@/lib/comms-typed';
 import { errorWords, whenWords } from '@/lib/comms-words';
 import { sha256Hex } from '@/lib/draft-store';
@@ -71,7 +71,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
 
   // A press changed what stands here. The keys go on with it, not with the page behind
   const sliderRef = useRef<HTMLDivElement>(null);
-  const goTo = useRef<'field' | 'slider' | null>(null);
+  const goTo = useRef<'field' | 'slider' | null>(takeFocusReply(item.id) ? 'field' : null);
   // Once a reply is settled, its words are gone from here, or back
   const isOpen = lock !== null || own !== null;
   const inFrame = isLeaving || maybeOut !== null || outgoing?.state === 'back';
@@ -82,6 +82,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
       setBodyState(readReply(item));
       setByAgent(isReplyByAgent(item));
       setReadingOver(false);
+      takeFocusReply(item.id);
       goTo.current = 'field';
     }
     wasOpen.current = isOpen;
@@ -94,7 +95,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
     goTo.current = null;
     // Unless the operator went on somewhere else meanwhile
     const at = document.activeElement;
-    if (!at || at === document.body || next.closest('[data-composer]')?.contains(at)) next.focus({ preventScroll: true });
+    if (!at || at === document.body || at.closest?.('[data-glass-toast]') || next.closest('[data-composer]')?.contains(at)) next.focus({ preventScroll: true });
   });
 
   const unsaved = body.trim().length > 0 && !isLeaving;
@@ -194,7 +195,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
         to={to}
         menu={menu}
         hint={isGoing ? `${item.channel} gets it now.`
-          : isBack ? `${BRAND.name} has not answered yet. It takes the reply back as soon as it does, unless that is out by then.`
+          : isBack ? `${BRAND.name} has not answered yet. It takes the reply back as soon as it does, unless that is out by then. Keep this page open until then.`
           : isHeld ? `${BRAND.name} has not answered yet. Your reply goes out once or not at all, and this will say which.`
           : 'It goes out in a moment, also when you close this page.'}
         right={!isGoing && (

@@ -525,6 +525,37 @@ describe('a stop while a reply waits', () => {
     expect(handed).toEqual([]);
   });
 
+  it('gives a reply its five seconds again after a short sleep, and still sends it once unless undone', async () => {
+    const { replies, state } = start();
+    press(replies);
+    setClock(20_000);
+    await pass(5_000);
+    expect(handed).toEqual([]);
+    expect(state()).toMatchObject({ state: 'waiting', at: new Date(PRESSED).toISOString(), goesAt: new Date(PRESSED + 30_000).toISOString() });
+    await pass(4_900);
+    expect(handed).toEqual([]);
+    await pass(100);
+    expect(handed).toEqual(['Thursday.']);
+    expect(state()?.state).toBe('sent');
+  });
+
+  it('keeps an older closed row in listComms while its reply did not go out', async () => {
+    const { store, replies, state } = start();
+    answer = { status: 403, error: 'Sign in again.' };
+    press(replies);
+    await pass(5_000);
+    expect(state()?.state).toBe('back');
+    store.updateCommsState(asks.id, 'waiting');
+    for (let i = 0; i < 85; i += 1) {
+      const newerAt = new Date(PRESSED + (i + 10) * 60_000).toISOString();
+      store.upsertCommsItem({
+        ...asks, id: `linked:slack:closed-${i}`, state: 'waiting', direction: 'waiting_external', linkedReply: undefined,
+        createdAt: newerAt, updatedAt: newerAt,
+      });
+    }
+    expect(store.listComms().some(({ id }) => id === asks.id)).toBe(true);
+  });
+
   it('never sends one again that was going out when it stopped', async () => {
     answer = new Promise(() => {});
     const before = start();

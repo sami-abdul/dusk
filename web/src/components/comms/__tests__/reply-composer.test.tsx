@@ -374,6 +374,10 @@ describe('a reply in a linked account', () => {
     fate = noAnswer;
     await press(button(view, 'data-undo-reply'));
     expect([chip(view), button(view, 'data-undo-reply')!.disabled, undos().length]).toEqual(['Taking it back', true, 1]);
+    expect(wordsOf(frame(view).hint)).toContain('Keep this page open until then.');
+    expect(toast.warning).toHaveBeenLastCalledWith('No answer from Dusk yet', expect.objectContaining({
+      description: expect.stringContaining('Keep this page open until then.'),
+    }));
     await act(() => vi.advanceTimersByTimeAsync(1_000));
     expect(undos()).toHaveLength(2);
     await act(() => vi.advanceTimersByTimeAsync(1_000));

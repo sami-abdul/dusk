@@ -50,6 +50,13 @@ let openConversation: (commsId: string) => void = () => undefined;
 export function openConversationsWith(open: (commsId: string) => void): void {
   openConversation = open;
 }
+/** A conversation that Undo just led back to, so its box takes the cursor when it mounts. */
+let focusReplyId: string | null = null;
+export function takeFocusReply(itemId: string): boolean {
+  if (focusReplyId !== itemId) return false;
+  focusReplyId = null;
+  return true;
+}
 
 /** Who gets it, as the list names them. In a Slack channel that is everybody there. */
 export const recipientOf = (item: CommsItem): string =>
@@ -242,7 +249,7 @@ export async function takeBack(item: CommsItem, replyId: string, didNotArrive = 
   if (busy.has(item.id)) return;
   const answer = await drop(item, replyId, didNotArrive);
   if (!answer) {
-    noAnswer(replyId, 'It takes the reply back as soon as it answers, unless that is out by then.');
+    noAnswer(replyId, 'It takes the reply back as soon as it answers, unless that is out by then. Keep this page open until then.');
     return lookSoon();
   }
   const hasWords = settle(item, replyId, answer);
@@ -250,6 +257,7 @@ export async function takeBack(item: CommsItem, replyId: string, didNotArrive = 
   if (answer.fate !== 'undone') return void tooLate(item, replyId, answer.fate);
   if (hasWords) {
     toast.dismiss(noteOf(replyId).id);
+    focusReplyId = item.id;
     openConversation(item.id);
   } else {
     notSent(item, replyId, false);
@@ -281,8 +289,10 @@ async function askAgain(item: CommsItem, replyId: string): Promise<void> {
   const now = readReplyLock(item.id);
   const isUndo = wasUndo || undoing.has(replyId) || (now?.replyId === replyId && now.step === 'back');
   const mine = isMine || undoing.has(replyId);
+  const seen = asked.get(replyId);
+  const leftMs = seen && Date.now() - seen.first >= HURRY_MS ? SELDOM_MS + LEFT_MS : LEFT_MS;
   // The window that pressed hears the same, and has the words
-  if (!mine && (now?.replyId !== replyId || (isUndo && ageOf(now.at) < LEFT_MS))) return;
+  if (!mine && (now?.replyId !== replyId || (isUndo && ageOf(now.at) < leftMs))) return;
   const hasWords = settle(item, replyId, answer);
   if (answer.fate !== 'undone') {
     if (isUndo) {
@@ -406,6 +416,7 @@ export function followReplies(comms: readonly CommsItem[]): () => void {
     isFollowing = false;
     latest = [];
     asked.clear();
+    focusReplyId = null;
     clearTimeout(timer);
     unsubscribe();
   };
