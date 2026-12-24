@@ -1201,6 +1201,7 @@ describe('This computer, while its history reader stops and comes back', () => {
     const dbPath = database();
     pair(dbPath, { local: parts.t3 });
     const d = await dusk(null, dbPath, parts.history.config);
+    await vi.waitFor(async () => expect((await d.feed()).environments).toMatchObject([{ status: 'online' }]), { timeout: 5000 });
     await check(d);
     let over = () => {};
     parts.t3.state.says = new Promise((resolve) => { over = resolve; });
