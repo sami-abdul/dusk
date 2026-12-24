@@ -138,6 +138,8 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
       : <div className="max-w-prose whitespace-pre-wrap break-words leading-relaxed">{card.body}</div>}
     {!source.signIn && !source.request && card.status === 'open' && <>
       {source.stale ? <p>Replies are paused until this machine reconnects.</p>
+        : source.readOnly ? <p data-read-only>{source.environmentName} can be read, but not answered from here.{' '}
+          <a className="text-brand-ink" href="?view=settings&tab=connections">Allow replies in Connections</a></p>
         : state === 'sent' ? <p role="status">Reply sent to {source.environmentName}.</p>
         : state === 'uncertain' ? <p role="alert">{reply?.error} Check the thread in T3 before sending again.</p>
         : <div className="mt-auto space-y-3">
