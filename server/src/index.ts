@@ -5409,6 +5409,7 @@ export async function createApp(opts?: {
   });
 
   app.addHook('onClose', async () => {
+    ownAddress.close();
     automation.close();
     await scheduledRun;
     await sync.close();

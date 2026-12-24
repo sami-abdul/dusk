@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BRAND, type PhoneAddressProblem, type PhoneCodeFate, type PhoneCodeResponse } from '@dusk/shared';
-import { byType, call, comeBack, mount, settle, stubWindow, unmountAll, type Mounted } from '@/components/onboarding/__tests__/harness';
+import { byType, call, comeBack, findAll, mount, settle, stubWindow, unmountAll, type Mounted } from '@/components/onboarding/__tests__/harness';
 import { notifyLiveSnapshot } from '@/lib/live-events';
 import type { DashboardSnapshot } from '@/lib/types';
 import { HomeScreenSteps, OnThisPhone } from '../HomeScreenSteps';
@@ -15,11 +15,12 @@ const QR = ['1110111', '1010001', '0000000', '1111110'];
 const ready = (more: Partial<NonNullable<PhoneCodeResponse['code']>> = {}): PhoneCodeResponse => ({
   code: { id: 'code-1', address: 'https://studio.example.ts.net', typed: 'ABCD-EFGH', secondsLeft: 581, qr: QR, ...more }, missing: null,
 });
-const missing = (problem: PhoneAddressProblem, command: string | null = null): PhoneCodeResponse => ({ code: null, missing: { problem, command } });
+const missing = (problem: PhoneAddressProblem, command: string | null = null, more: object = {}): PhoneCodeResponse =>
+  ({ code: null, missing: { problem, command, ...more } });
 
-let answers: { code: PhoneCodeResponse | 'nothing'; fate: PhoneCodeFate };
+let answers: { code: PhoneCodeResponse | 'nothing'; fate: PhoneCodeFate; setUp: PhoneCodeResponse | Promise<PhoneCodeResponse> };
 const http = vi.fn<typeof fetch>(async (url) => {
-  const answer = url === '/api/access/code' ? answers.code : answers.fate;
+  const answer = url === '/api/access/code' ? answers.code : url === '/api/access/address' ? await answers.setUp : answers.fate;
   if (answer === 'nothing') throw new TypeError('Failed to fetch');
   return Response.json(answer);
 });
@@ -33,7 +34,7 @@ beforeEach(() => {
   vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false }));
   win = stubWindow({ location: { protocol: 'https:', href: 'https://studio.example.ts.net/' } });
   onDevice('mac');
-  answers = { code: ready(), fate: { works: true, usedBy: null } };
+  answers = { code: ready(), fate: { works: true, usedBy: null }, setUp: ready() };
 });
 afterEach(async () => {
   await unmountAll();
@@ -142,7 +143,7 @@ describe('The code for a phone', () => {
   it.each([
     ['tailscale', null, 'Install it here and on the phone'],
     ['connection', null, 'it does not answer or is signed out'],
-    ['forward', 'tailscale serve --bg 8470', 'Run this command on the computer that runs'],
+    ['forward', 'tailscale serve --bg 8470', 'That runs this command on the computer that runs'],
     ['private', 'tailscale serve --bg 8470', 'to the whole internet'],
   ] as const)('says what is missing and offers no code: %s', async (problem, command, sentence) => {
     answers.code = missing(problem, command);
@@ -156,6 +157,85 @@ describe('The code for a phone', () => {
     answers.code = ready();
     await comesBack();
     expect(reads(screen)).toContain('ABCD-EFGH');
+  });
+
+  describe('when Tailscale is one command away from leading a phone here', () => {
+    const command = 'tailscale serve --bg 8470';
+    const page = 'https://login.tailscale.com/f/serve?node=n1CNTRL';
+    const setUp = async (screen: Mounted) => {
+      // The button is two components further in, and neither of them has a state.
+      const inside = (view: unknown) => {
+        const [part] = findAll(view, (el) => el.props.setUp !== undefined);
+        return (part.type as (props: object) => React.ReactNode)(part.props);
+      };
+      const [button] = findAll(inside(inside(screen.view())), (el) => el.props.children === 'Set up the address');
+      return button.props as { onClick: () => void; loading: boolean };
+    };
+    beforeEach(() => { answers.code = missing('forward', command); });
+
+    it('runs it on a press and shows the code', async () => {
+      let done = (_: PhoneCodeResponse) => {};
+      answers.setUp = new Promise((resolve) => { done = resolve; });
+      const screen = await open();
+      await call((await setUp(screen)).onClick);
+      expect((await setUp(screen)).loading).toBe(true);
+      // Somebody who looks at another window meanwhile still gets the answer to the press.
+      await comesBack();
+      expect(asked('/api/access/code')).toBe(1);
+      await act(async () => done(ready()));
+      await settle();
+      expect(reads(screen)).toContain('ABCD-EFGH');
+      expect(asked('/api/access/address')).toBe(1);
+    });
+
+    it('leads to the page where https has to be allowed, and shows the code by itself after that', async () => {
+      answers.setUp = answers.code = missing('forward', command, { allowAt: page });
+      const screen = await open();
+      expect(reads(screen)).toContain('Tailscale wants you to allow https first.');
+      expect(screen.markup()).toContain(`href="${page}"`);
+      expect(reads(screen)).not.toContain('Set up the address');
+      await wait(3_000);
+      expect(asked('/api/access/code')).toBe(2);
+      Object.assign(document, { hidden: true });
+      await wait(9_000);
+      expect(asked('/api/access/code')).toBe(2);
+      Object.assign(document, { hidden: false });
+      answers.code = ready();
+      await wait(3_000);
+      expect(reads(screen)).toContain('ABCD-EFGH');
+      await wait(9_000);
+      expect(asked('/api/access/code')).toBe(3);
+    });
+
+    it('says why Tailscale refused, and what an administrator can run', async () => {
+      answers.setUp = missing('forward', `sudo ${command}`, { refused: 'Access denied: serve config denied' });
+      const screen = await open();
+      await call((await setUp(screen)).onClick);
+      await settle();
+      expect(reads(screen)).toContain('Tailscale did not set the address up. It says: Access denied: serve config denied');
+      expect(reads(screen)).toContain(`sudo ${command}`);
+      await press(screen, 'Check again');
+      expect(reads(screen)).toContain('Set up the address');
+    });
+
+    it('keeps the command for an administrator until something changed', async () => {
+      answers.setUp = missing('forward', `sudo ${command}`, { refused: 'Access denied: serve config denied' });
+      const screen = await open();
+      await call((await setUp(screen)).onClick);
+      await settle();
+      // They look at a terminal and come back.
+      await comesBack();
+      expect(asked('/api/access/code')).toBe(2);
+      expect(reads(screen)).toContain(`sudo ${command}`);
+      // Something else uses that port now, so the old command would take its place.
+      answers.code = missing('forward', 'tailscale serve --bg --https=8443 8470');
+      await comesBack();
+      expect(reads(screen)).not.toContain('sudo');
+      expect(reads(screen)).toContain('--https=8443');
+      answers.code = ready();
+      await comesBack();
+      expect(reads(screen)).toContain('ABCD-EFGH');
+    });
   });
 
   it('sends people to a heading that the README has', () => {

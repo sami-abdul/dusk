@@ -1,9 +1,12 @@
 import type { PhoneCodeResponse } from '@dusk/shared/types';
-import { servedAt, type ServedAt } from '../adapters/tailscale-serve.js';
+import { servedAt, ServeSetUp, type ServedAt } from '../adapters/tailscale-serve.js';
+import { askerStillIn } from './asker.js';
 
 /** A visitor who asks for a name nobody knows makes Dusk ask Tailscale no more often than this. */
 const RETRY_MS = 5_000;
 const LOOPBACK = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])$/;
+type ForPhone = { address: string } | { missing: NonNullable<PhoneCodeResponse['missing']> };
+
 /** Names of the computer itself, or of all its addresses at once. A phone can open none of them. */
 const nowhere = (host: string) => LOOPBACK.test(host) || host.endsWith('.localhost') || host === '0.0.0.0' || host === '[::]';
 
@@ -32,6 +35,7 @@ export class OwnAddress {
   private found: URL[] = [];
   private asking: Promise<ServedAt> | null = null;
   private askedAt = -Infinity;
+  private readonly serve = new ServeSetUp();
 
   constructor(
     private readonly port: number,
@@ -67,7 +71,7 @@ export class OwnAddress {
   }
 
   /** Where a phone opens this copy, or what is missing. Asks Tailscale each time. */
-  async forPhone(): Promise<{ address: string } | { missing: NonNullable<PhoneCodeResponse['missing']> }> {
+  async forPhone(): Promise<ForPhone> {
     const set = this.inSettings;
     /** One that Tailscale carries. */
     const carried = set?.protocol === 'https:' && set.hostname.endsWith('.ts.net');
@@ -82,9 +86,32 @@ export class OwnAddress {
       case 'missing': return { missing: { problem: 'tailscale', command: null } };
       case 'offline':
       case 'silent': return { missing: { problem: 'connection', command: null } };
-      case 'nowhere': return { missing: { problem: 'forward', command: served.command } };
+      case 'nowhere': return { missing: { problem: 'forward', command: served.command, ...(this.serve.page && { allowAt: this.serve.page }) } };
       case 'public': return { missing: { problem: 'private', command: served.command } };
     }
+  }
+
+  /**
+   * Has Tailscale lead an address here with the command the screen shows, when it leads none here yet.
+   * Never one that is open to the internet, and never in place of something else. Then the same as
+   * `forPhone`, with what Tailscale said when it did not do it.
+   */
+  async setUp(): Promise<ForPhone> {
+    const before = await this.look();
+    const came = before.state === 'nowhere' && askerStillIn() ? await this.serve.start(before.args) : null;
+    // A question that somebody asked while the command ran may miss what it did.
+    await this.asking;
+    const now = await this.forPhone();
+    if (!came || !('missing' in now) || now.missing.problem !== 'forward') return now;
+    if (came.is === 'asks') return { missing: { ...now.missing, allowAt: came.page } };
+    const refused = came.is === 'refused' ? came.words : '';
+    // Where Tailscale takes such orders only from an administrator, its own words say so.
+    return { missing: { problem: 'forward', command: `${/\bsudo\b/.test(refused) ? 'sudo ' : ''}${now.missing.command}`, refused } };
+  }
+
+  /** Ends a command that still waits for a person. */
+  close(): void {
+    this.serve.stop();
   }
 
   private look(): Promise<ServedAt> {

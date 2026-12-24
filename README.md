@@ -43,13 +43,13 @@ Dusk begins with a sample inbox to try. Then choose **Set up mine**. Dusk connec
 
 You can open Dusk on your phone and on your other computers. [Tailscale](https://tailscale.com/download) connects them to each other, and nobody else gets in.
 
-Install Tailscale on this computer and on the phone, and sign in on both with the same account. Then run this here:
+Install Tailscale on this computer and on the phone, and sign in on both with the same account. In Dusk, open **Settings**, go to **Phones and browsers** and press **Add a phone**. The first time, press **Set up the address**, which runs this command for you:
 
 ```bash
 tailscale serve --bg 8470
 ```
 
-Dusk finds the address by itself. Open **Settings**, go to **Phones and browsers** and press **Add a phone**. Point the phone's camera at the code, and one press signs the phone in. It then shows how to put Dusk on its Home Screen.
+Then point the phone's camera at the code, and one press signs the phone in. It shows how to put Dusk on its Home Screen.
 
 [More about access](docs/access.md) covers a lost phone, other people, Tailscale's command on a Mac, an address of your own, and an access token for a network without Tailscale.
 

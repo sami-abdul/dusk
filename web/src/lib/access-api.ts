@@ -42,6 +42,8 @@ export const accessApi = {
   state: (signal?: AbortSignal) => ask<AccessState>('/api/access', { signal }),
   /** A code for a phone, or what is missing before one can work. */
   code: () => ask<PhoneCodeResponse>('/api/access/code', { method: 'POST' }),
+  /** The same, after Tailscale was told to lead an address to this copy. */
+  setUp: () => ask<PhoneCodeResponse>('/api/access/address', { method: 'POST' }),
   /** What became of a code. */
   fate: (id: string) => ask<PhoneCodeFate>(`/api/access/code/${encodeURIComponent(id)}`),
   signOut: (id: string) => ask<AccessState>(`/api/access/sign-ins/${encodeURIComponent(id)}`, { method: 'DELETE' }),

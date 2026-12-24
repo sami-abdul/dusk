@@ -62,7 +62,7 @@ A wrong token in the `Authorization` header counts per visitor too. Otherwise th
 
 The row goes. `LivePages` ends every open page that the rule would not let in now, alerts stop because the same rule is asked before each one, and the next request gets 401.
 
-Dusk asks the rule again right before a request acts: once the whole request is here, before it makes a code, before anything goes to an agent or a tracker, and before it stores something that it had to wait for, such as a file, a key or a machine. The question travels with the answer to the request (`access/asker.ts`), and the few places that send or store something ask it there. So a new route that sends something cannot forget it. One that stores something after a wait has to ask by itself. What Dusk does by itself has nobody to ask about and goes on, and so does what is left running once a request has its answer, such as a press that connects a machine. A request has five minutes to arrive.
+Dusk asks the rule again right before a request acts: once the whole request is here, before it makes a code or has Tailscale lead an address here, before anything goes to an agent or a tracker, and before it stores something that it had to wait for, such as a file, a key or a machine. The question travels with the answer to the request (`access/asker.ts`), and the few places that send or store something ask it there. So a new route that sends something cannot forget it. One that stores something after a wait has to ask by itself. What Dusk does by itself has nobody to ask about and goes on, and so does what is left running once a request has its answer, such as a press that connects a machine. A request has five minutes to arrive.
 
 The pages that sign Dusk in to a tool ask for no sign-in to Dusk, because a phone may open them in another browser than its Home Screen. Their link is a secret that a signed-in page was given. So signing somebody out ends all of these that are under way, also one that just came back, as it does with a code nobody used yet. Nothing is stored for it, and whoever wants to go on presses again.
 
@@ -89,7 +89,15 @@ A phone that is off or away from the network learns of its sign-out only when it
 
 ## One press for Tailscale
 
-When Tailscale is there and carries nothing for Dusk, the screen offers a button that runs the command shown under it. It takes the first https port that serves nothing yet, never changes an address that is in use, and never opens one to the internet. When Tailscale answers with a link to allow https first, the screen shows that link. This is the second pull request of this change.
+When Tailscale is there and carries nothing for Dusk, the screen offers a button that runs the command shown under it, `tailscale serve --bg`. It takes the first https port that serves nothing yet, never changes an address that is in use, and never opens one to the internet.
+
+- What Tailscale serves is in its own settings. A web server that listens on the computer without Tailscale is not, and `tailscale serve` would take its place at the Tailscale address. So Dusk asks at the port first, only at an address of the computer itself.
+- Dusk reads Tailscale's settings again at the press. The command is made from that answer, so an address that came up since the screen opened is used and not set up twice.
+- Where https has to be allowed for the tailnet first, the command prints a link and waits. It goes on by itself once that is done. Dusk lets it wait for ten minutes, shows the link on every screen that opens meanwhile, and looks every three seconds whether the address is there. One command runs at a time, and it ends with Dusk.
+- On Linux only an administrator may change what Tailscale serves, unless somebody allowed a user to. The command then says so, with the words that allow it, and the screen shows them.
+- An address that is open to the internet gets no button. What to do about it may concern more than Dusk, so a person runs that command.
+
+This is the second pull request of this change.
 
 ## What stays open
 

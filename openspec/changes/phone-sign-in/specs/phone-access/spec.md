@@ -101,7 +101,7 @@ Settings SHALL list every signed-in phone and browser with a plain name, when it
 
 #### Scenario: The rule is asked again
 
-- **WHEN** a request would make a code, answer an agent, change something in a tracker, or store a file, a key, a machine or a sign-in to a tool, and its phone is signed out by then
+- **WHEN** a request would make a code, have Tailscale lead an address here, answer an agent, change something in a tracker, or store a file, a key, a machine or a sign-in to a tool, and its phone is signed out by then
 - **THEN** nothing is made, sent or stored, and the same can still be done from somewhere else
 
 #### Scenario: A sign-in to a tool is under way
@@ -233,14 +233,35 @@ The page SHALL take a code or the access token in one field, and SHALL say where
 
 ### Requirement: One press sets Tailscale up
 
-When Tailscale is there and does not carry Dusk, the screen SHALL offer a button that runs the shown command, and SHALL keep the command under it. The button SHALL take an https port that serves nothing yet, SHALL NOT change or replace an address that serves something, and SHALL NOT open an address to the internet. When Tailscale answers with a link to allow https first, the screen SHALL show that link.
+When Tailscale is there and does not carry Dusk, the screen SHALL offer a button that runs the shown command, and SHALL keep the command under it. The button SHALL take an https port that serves nothing yet, SHALL NOT change or replace an address that serves something, and SHALL NOT open an address to the internet. A port counts as used when Tailscale has something there, and also when another program answers there at the computer's Tailscale address. When Tailscale answers with a link to allow https first, the screen SHALL show that link, and SHALL show the code by itself once that is done. Only somebody who is let in SHALL be able to press the button, and who gets in at the new address SHALL be decided as for any other request.
+
+#### Scenario: One press
+
+- **WHEN** Tailscale leads nothing to Dusk and the person presses the button
+- **THEN** the screen shows the code for the new address, with nothing to set and no restart
 
 #### Scenario: The port is taken
 
 - **WHEN** another service already answers at the machine's https address
 - **THEN** Dusk gets another https port, and the other service stays as it was
 
+#### Scenario: Another program uses the port without Tailscale
+
+- **WHEN** a web server on the computer answers at port 443 of its Tailscale address, and Tailscale knows nothing of it
+- **THEN** the button and the shown command take another https port
+
+#### Scenario: Https has to be allowed first
+
+- **WHEN** Tailscale answers with a link where the person has to allow https
+- **THEN** the screen leads to that page, and shows the code without another press after the person allowed it
+
 #### Scenario: Tailscale refuses
 
 - **WHEN** Tailscale does not let Dusk change its settings
-- **THEN** the screen says so in plain words and shows the command to type
+- **THEN** the screen says why, in Tailscale's own words, and shows the command to type, for an administrator where Tailscale asks for one
+- **AND** both stay there while the person goes to a terminal and comes back, until something changed or they press "Check again"
+
+#### Scenario: Open to the internet
+
+- **WHEN** Tailscale opens Dusk to the internet
+- **THEN** there is no button, and the screen shows the command that ends that

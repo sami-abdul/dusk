@@ -40,25 +40,49 @@ export function useSignInChanges(onChange: () => void): void {
   }, []);
 }
 
+/** Whether what Tailscale said to a press still holds: the same is missing, and the same command would help. */
+const stillRefused = (now: ShownCode, next: ShownCode): boolean =>
+  now.is === 'missing' && next.is === 'missing' && now.missing.refused !== undefined
+  && next.missing.problem === 'forward' && !next.missing.allowAt
+  && (now.missing.command ?? '').endsWith(next.missing.command ?? ' ');
+
+/** How often to look whether somebody has allowed https at Tailscale's page by now. */
+const ALLOWED_YET_MS = 3_000;
+
 /** The code for a phone to scan or type, what became of it, or what is missing before one can work. */
-export function usePhoneCode(): { shown: ShownCode; make: () => void } {
+export function usePhoneCode(): {
+  shown: ShownCode;
+  make: () => void;
+  /** Has Tailscale lead an address to this copy, when that is all that is missing. */
+  setUp: () => void;
+  settingUp: boolean;
+} {
   const [shown, setShown] = useState<ShownCode>({ is: 'loading' });
+  const [settingUp, setSettingUp] = useState(false);
   /** The newest question to the server. An answer to an older one says nothing any more. */
   const asked = useRef(0);
 
-  const ask = useCallback(async () => {
+  const ask = useCallback(async (how: () => Promise<PhoneCodeResponse> = accessApi.code, unasked = false) => {
     const own = ++asked.current;
-    const next = await accessApi.code().then(
+    const next = await how().then(
       ({ code, missing }): ShownCode =>
         code ? { is: 'ready', code, until: Date.now() + code.secondsLeft * 1000 }
           : missing ? { is: 'missing', missing } : { is: 'failed', message: failedWords(null) },
       (err): ShownCode => ({ is: 'failed', message: failedWords(err) })
     );
-    if (own === asked.current) setShown(next);
+    if (own !== asked.current) return;
+    // Somebody who comes back from a terminal still needs the words and the command they went there with.
+    setShown((now) => (unasked && stillRefused(now, next) ? now : next));
   }, []);
   const make = useCallback(() => {
     setShown({ is: 'loading' });
     void ask();
+  }, [ask]);
+
+  const setUp = useCallback(async () => {
+    setSettingUp(true);
+    await ask(accessApi.setUp);
+    setSettingUp(false);
   }, [ask]);
 
   useEffect(() => {
@@ -77,8 +101,10 @@ export function usePhoneCode(): { shown: ShownCode; make: () => void } {
   }, [until]);
 
   const look = () => {
+    // The answer to a press says what comes next.
+    if (settingUp) return;
     // Somebody who comes back from setting Tailscale up finds the code without pressing anything.
-    if (shown.is === 'missing' || shown.is === 'failed') void ask();
+    if (shown.is === 'missing' || shown.is === 'failed') void ask(accessApi.code, true);
     if (shown.is !== 'ready') return;
     const own = ++asked.current;
     accessApi.fate(shown.code.id).then(({ works, usedBy }) => {
@@ -93,7 +119,15 @@ export function usePhoneCode(): { shown: ShownCode; make: () => void } {
   // A code does not outlive a restart of the server.
   useAgainWhenBack([shown.is], look);
 
-  return { shown, make };
+  // Tailscale goes on by itself as soon as https is allowed.
+  const allowing = shown.is === 'missing' && shown.missing.allowAt !== undefined;
+  useEffect(() => {
+    if (!allowing) return;
+    const timer = setInterval(() => { if (!document.hidden) void ask(); }, ALLOWED_YET_MS);
+    return () => clearInterval(timer);
+  }, [allowing, ask]);
+
+  return { shown, make, setUp: () => void setUp(), settingUp };
 }
 
 /** The time left as `9:41`, counted down on this device's own clock. */
