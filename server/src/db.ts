@@ -2357,14 +2357,13 @@ export class Store {
   /**
    * The person closed or reopened these cards by hand. Their drafts go with them. What is open again keeps
    * the time: from now on only an answer or something newer from the agent closes it, so each step of a
-   * sync that closes a card looks at this time.
+   * sync that closes a card looks at this time. `since` is an earlier one, for words that turned out to leave it open.
    */
-  movedByHand(cardIds: readonly string[]): void {
+  movedByHand(cardIds: readonly string[], since = new Date().toISOString()): void {
     this.moveDraftsWithCards(cardIds);
-    const now = new Date().toISOString();
-    const note = this.db.prepare("UPDATE cards SET reopened_at = ? WHERE id = ? AND status IN ('open', 'snoozed')");
+    const note = this.db.prepare("UPDATE cards SET reopened_at = MAX(COALESCE(reopened_at, ''), ?) WHERE id = ? AND status IN ('open', 'snoozed')");
     for (const id of cardIds) {
-      const draftId = note.run(now, id).changes ? this.getCardById(id)!.metadata.draftId : null;
+      const draftId = note.run(since, id).changes ? this.getCardById(id)!.metadata.draftId : null;
       // A sync that is reading now does not know of it yet.
       if (typeof draftId === 'string') this.holdDraft(draftId, SYNC_READS_MS);
     }

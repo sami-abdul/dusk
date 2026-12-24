@@ -4298,7 +4298,7 @@ export interface ThreadReadingRules {
   /** T3's data on the runs could not be read, so nothing here tells what people wrote. */
   metadataUnavailable?: boolean;
   /** Tells what the person's own words settle. Where it has read them, the rules on words pass over them. */
-  answers?: Pick<AnswerReader, 'look'>;
+  answers?: Pick<AnswerReader, 'look' | 'isGone'>;
   /** The context of the thread, which says whether a plan may read it. */
   workspace?: InboxCard['workspace'];
   /** What the person sent and T3 still holds back from the agent. `own` went out from a card of this inbox. */
@@ -4438,7 +4438,7 @@ export interface CollectFromT3Options {
   /** Brings what can be read when the reader runs out of time for a part. Without this such a pass brings nothing. */
   insists?: boolean;
   /** Reads the person's own words. It also hears which of them never reached the agent. */
-  answers?: Pick<AnswerReader, 'look' | 'gone'>;
+  answers?: Pick<AnswerReader, 'look' | 'gone' | 'isGone'>;
 }
 
 export interface DispatchedReplyRecord {
@@ -5600,7 +5600,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   };
   /**
    * The person's words that count for an ask, oldest first: those written after it, and those that the agent had not read
-   * when it wrote the ask. An answer from a card is left out when it was sent after the ask, for its card knows of it.
+   * when it wrote the ask. An answer from a card is left out when it was sent after the ask, for its card knows of it, unless
+   * T3 brings it to the agent after it had seemed lost.
    */
   const wordsFor = (ask: EvaluatedThreadAsk): PersonsWords[] => {
     const isBeforeOpening = (ms: number) => ask.openedAtMs !== undefined && !(ms > ask.openedAtMs);
@@ -5608,7 +5609,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       const ms = Date.parse(messages[i].created_at);
       if (!operatorTurn(i) || !messages[i].text?.trim() || isBeforeOpening(ms)) return false;
       // T3 may date a message by when its run began, and this inbox knows when it was sent.
-      if (canResolve(ask, i, ms)) return !dispatches.has(i) || dispatches.get(i)!.createdAtMs < ask.createdAtMs;
+      if (canResolve(ask, i, ms)) return !dispatches.has(i) || dispatches.get(i)!.createdAtMs < ask.createdAtMs || answers!.isGone(threadId, messages[i].message_id);
       return i < ask.msgIdx && !hadRead(i, ask.msgIdx);
     });
     const held = waiting.filter(({ at, own }) => !isBeforeOpening(Date.parse(at)) && !(own && Date.parse(at) > ask.createdAtMs));
@@ -8155,10 +8156,11 @@ async function readT3History(
     // Evaluate per-ask resolution using the shared pure evaluator so cold import and warm sync
     // produce identical results for both single-ask and multi-ask threads.
     const apart = setApart.get(th.thread_id) ?? [];
-    for (const { reach, message_id: id } of apart) if (reach === 'never') options?.answers?.gone(th.thread_id, id);
+    // A card that such words had closed is open again, and was marked as closed before this.
+    const openAgain = new Set(apart.flatMap(({ reach, message_id: id }) => (reach === 'never' ? options?.answers?.gone(th.thread_id, id) ?? [] : [])));
     const reading: ThreadReadingRules = {
       doneRuleFrom,
-      cardMarks: options?.cardMarksByThread?.get(th.thread_id),
+      cardMarks: options?.cardMarksByThread?.get(th.thread_id)?.filter(({ open, askMessageId }) => open || !openAgain.has(askMessageId ?? '')),
       metadataUnavailable: filterMeta.metadataUnavailable || filterMeta.metadataUnavailableThreads.has(th.thread_id),
       answers: options?.answers,
       workspace,

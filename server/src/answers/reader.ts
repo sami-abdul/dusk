@@ -1,7 +1,7 @@
 import { sha1Hex, type ClosedByWords, type StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
 import type { Store } from '../db.js';
 import { extractDecisionProgress } from '../services/decisions.js';
-import { closedByThread, linkedSource } from '../t3-host/linked-source.js';
+import { closedByThread } from '../t3-host/linked-source.js';
 import type { InboxCard } from '../types.js';
 import { answerQuestion, beginning, checked, itemsOf, ownWords, safeWords, type AnswerQuestion, type AnswerReading, type AskItem } from './question.js';
 import { AnswerReadings, type Reading, type Verdict } from './readings.js';
@@ -313,18 +313,26 @@ export class AnswerReader {
     return { words: how, ...this.sum(ask, read) };
   }
 
-  /** The message was taken out of T3's queue, or its run ended before the agent had it. What it settled is open again. */
-  gone(threadId: string, messageId: string): void {
+  /**
+   * The message was taken out of T3's queue, or its run ended before the agent had it. What it settled is open again. Returns
+   * the asks it is open in, for a reader of T3 that took them for closed a moment ago.
+   */
+  gone(threadId: string, messageId: string): string[] {
     for (const one of this.going) if (one.threadId === threadId && one.messageId === messageId) this.end(one);
     const read = this.readings.ofMessage(threadId, messageId).filter((reading) => reading.state === 'read');
-    if (!read.length) return;
+    if (!read.length) return [];
     this.readings.mark(threadId, messageId, 'gone');
-    let changed = false;
-    for (const { askMessageId } of read) {
+    const open = read.map(({ askMessageId }) => askMessageId).filter((askMessageId) => {
       const card = this.cardOf(threadId, askMessageId);
-      if (card) changed = this.withdraw(card, messageId, true) || changed;
-    }
-    if (changed) this.tell(threadId);
+      return card !== null && this.withdraw(card, messageId, true);
+    });
+    if (open.length) this.tell(threadId);
+    return open;
+  }
+
+  /** Whether the agent never got this message, as a reader of T3 said last. */
+  isGone(threadId: string, messageId: string): boolean {
+    return this.readings.has(threadId, messageId) && this.readings.ofMessage(threadId, messageId).some(({ state }) => state === 'gone');
   }
 
   /**
@@ -530,10 +538,12 @@ export class AnswerReader {
     const isMore = rule !== null && card.status === 'done';
     const items = itemsOf(ask).filter(({ index, mark }) => !known[mark] && (!progress[index] || (isMore && progress[index].by === 'words')));
     const written = Date.parse(at);
-    const before = (this.lastWords.get(threadId) ?? []).filter((one) => one.id !== messageId && !one.isPress && one.at <= written).map((one) => one.text);
+    let before = (this.lastWords.get(threadId) ?? []).filter((one) => one.id !== messageId && !one.isPress && one.at <= written).map((one) => one.text);
+    // After a start of this server the card still has what had settled it.
+    if (isMore && !before.length) before = [...new Set([...items.map(({ index }) => progress[index]?.text), closedByWords(card)?.words])].filter((text) => text !== undefined);
     // Words that Dusk sends were written on this very card. In T3 they can be for what the agent asked last.
     const later = rule ? [] : this.deps.store.asksAfter(card, at);
-    const question = answerQuestion(items, ask.body, before, ownWords(text), later);
+    const question = answerQuestion(items, ask.body, before, ownWords(text), { later, isMore });
     if (!question || !this.hasRoom(threadId)) return null;
     const one: Going = {
       threadId, messageId, text, wordsHash: hashOf(text), writtenAt: at, sentAt: at, since: new Date().toISOString(), asks: new Map([[askMessageId, ask]]),
@@ -635,7 +645,8 @@ export class AnswerReader {
   /** Whether the word rules, here or in a reader of T3, closed this card by the very words that are read. */
   private isClosedByRule(one: Said, card: InboxCard): boolean {
     if (card.status !== 'done') return false;
-    if (one.byRule?.done) return true;
+    // The person may have closed it by hand before the rules came to it, and then it has another time.
+    if (one.byRule?.done && card.resolvedAt === one.sentAt) return true;
     return card.resolutionNote === 'answered_in_t3' || closedByThread(card)?.note === 'answered_in_t3';
   }
 
@@ -682,7 +693,7 @@ export class AnswerReader {
         this.readings.put({ ...reading, items: Object.fromEntries(items) });
         store.replyLeavesOpen(reading.threadId, reading.messageId, card.askMessageId!);
       }
-      this.openAgain(card);
+      this.openAgain(card, one.sentAt);
       store.updateCardMetadata(card.id, { ...metadata, ...(card.items.length ? { answeredDecisions: progress } : {}) });
       store.reconcileWorkstreamsFromOpenCards();
     });
@@ -711,7 +722,7 @@ export class AnswerReader {
           resolutionNote: card.kind === 'auth_grant' ? 'operator_confirmed' : words.slice(0, 140), resolvedAt: one.sentAt,
         });
       }
-      if (then === 'open') this.openAgain(card);
+      if (then === 'open') this.openAgain(card, one.sentAt);
       store.updateCardMetadata(card.id, {
         ...metadata, ...(card.items.length && settled.length ? { answeredDecisions: progress } : {}),
         ...(then === 'close' ? { closedByWords: { at: new Date().toISOString(), words, said: messageId } satisfies ClosedByWords } : {}),
@@ -730,11 +741,13 @@ export class AnswerReader {
     if (then === 'close') this.deps.answered(card);
   }
 
-  /** The card of a paired link comes back with its ask, once the link has weighed the thread anew. */
-  private openAgain(card: InboxCard) {
-    if (linkedSource(card)) return;
+  /**
+   * `after` is when the words went out that left the card open: what is newer can close it, and nothing else. It is null for
+   * words that did not get to the agent, since T3 may bring them after all. A paired link opens the ask with its card.
+   */
+  private openAgain(card: InboxCard, after: string | null) {
     this.deps.store.updateCardStatus(card.id, 'open', { resolutionNote: null });
-    this.deps.store.movedByHand([card.id]);
+    if (after) this.deps.store.movedByHand([card.id], after);
   }
 
   /** Takes what one message settled off a card. Returns whether it had settled something there. */
@@ -742,15 +755,17 @@ export class AnswerReader {
     const { store } = this.deps;
     const progress = extractDecisionProgress(card);
     const mine = Object.keys(progress.items).filter((index) => progress.items[index].by === 'words' && progress.items[index].said === messageId);
-    const closed = card.status === 'done' && closedByWords(card)?.said === messageId;
+    const { closedByWords: by, ...metadata } = card.metadata;
+    const last = closedByWords(card)?.said;
+    // Another message or a press may have closed it with the last item, and this one is open again too.
+    const closed = card.status === 'done' && (last === messageId || (mine.length > 0 && itemsOf(card).every(({ index }) => progress.items[index])));
     for (const index of mine) {
       delete progress.items[index];
       delete progress.revisions[index];
     }
-    const { closedByWords: by, ...metadata } = card.metadata;
     store.transaction(() => {
-      store.replyLeavesOpen(card.threadId!, messageId, card.askMessageId ?? null);
-      if (opens && closed) this.openAgain(card);
+      for (const id of new Set([messageId, closed && last ? last : messageId])) store.replyLeavesOpen(card.threadId!, id, card.askMessageId ?? null);
+      if (opens && closed) this.openAgain(card, null);
       if (mine.length || closed) {
         store.updateCardMetadata(card.id, {
           ...metadata, ...(closed || !by ? {} : { closedByWords: by }), ...(mine.length ? { answeredDecisions: progress } : {}),

@@ -242,6 +242,18 @@ describe('an ask that the agent repeats before it has the answer', { timeout: 60
       expect(shown()).toEqual(UNSETTLED);
     });
 
+  it.each(WAYS)('leaves the list once more when T3 brings what the person wrote %s to the agent after all', async (_where, write) => {
+    settles.set('accept on all', FIVE);
+    const { waiting } = await meanwhile(write);
+    expect(shown()).toEqual([]);
+    await queue.fails(waiting);
+    await sync();
+    expect(shown()).toEqual(UNSETTLED);
+    await queue.begins(waiting);
+    await sync();
+    expect(shown()).toEqual([]);
+  });
+
   it.each(WAYS)('is open again on the newer card too when what the person wrote %s is taken out of the queue', async (_where, write) => {
     const { waiting, repeats } = await meanwhile(write);
     await repeats();
@@ -395,5 +407,20 @@ describe('an ask with one item that the agent repeats before it has the answer',
     await queue.begins(waiting);
     await sync();
     expect(open()).toHaveLength(1);
+  });
+
+  it('closes with the second message in T3 while the plan still reads that the first one leaves it open', async () => {
+    settles.set('Dim the lights in the hall.', []).set('The mill, please.', [VENUE]);
+    await start([VENUE]);
+    let go = () => {};
+    hold = new Promise((resolve) => { go = resolve; });
+    await sends('Dim the lights in the hall.', { waits: true });
+    await server.sync.syncNow(true);
+    await sends('The mill, please.', { waits: true });
+    await now();
+    go();
+    await vi.waitFor(() => expect(open()).toHaveLength(1), { timeout: 5_000 });
+    await sync();
+    expect(open()).toEqual([]);
   });
 });
