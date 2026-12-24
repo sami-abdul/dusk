@@ -226,6 +226,24 @@ describe('Words typed in the T3 of another machine', () => {
     expect(d.asked).toHaveLength(3);
   });
 
+  it('leave the card closed that they settled one after the other, also when a question back opened it in between', async () => {
+    const { t3, d } = waiting(ASKS(...FIVE.slice(0, 3)));
+    t3.queues('words-1', 'all of it', 5, 'run-3');
+    d.says({ 1: 'all of it', 2: 'all of it', 3: 'all of it' });
+    await soon(() => expect(d.list()).toEqual([]));
+    t3.queues('words-2', 'wait, what does the first one cost?', 6, 'run-4');
+    d.says({}, { again: [1] });
+    await soon(() => expect(d.list()).toEqual([['ask-1', [1]]]));
+    t3.queues('words-3', 'fine, accept on all', 7, 'run-5');
+    d.says({ 1: 'accept on all' });
+    await soon(() => expect(d.list()).toEqual([]));
+    t3.lists();
+    t3.shows();
+    await settled();
+    expect(d.list()).toEqual([]);
+    expect(d.ask('ask-1')).toMatch(/^answered/);
+  });
+
   it('are read for the ask that was there first when both come at once, after the machine was away', async () => {
     const { t3, d } = waiting(ASKS('Accept A, B and C', 'Pick a colour'));
     t3.away(() => {
