@@ -502,7 +502,8 @@ export class Store {
         user_agent TEXT,
         created_at TEXT NOT NULL,
         let_in_kind TEXT,
-        let_in_value TEXT
+        let_in_value TEXT,
+        sound INTEGER NOT NULL DEFAULT 0
       );
 
       CREATE TABLE IF NOT EXISTS push_sent_log (
@@ -701,6 +702,7 @@ export class Store {
     for (const column of ['let_in_kind', 'let_in_value']) {
       if (!pushCols.some((c) => c.name === column)) this.db.exec(`ALTER TABLE push_subscriptions ADD COLUMN ${column} TEXT`);
     }
+    if (!pushCols.some((c) => c.name === 'sound')) this.db.exec('ALTER TABLE push_subscriptions ADD COLUMN sound INTEGER NOT NULL DEFAULT 0');
     const subCols = this.db.prepare('PRAGMA table_info(subscriptions)').all() as { name: string }[];
     if (!subCols.some((c) => c.name === 'quota_exhausted')) {
       this.db.exec('ALTER TABLE subscriptions ADD COLUMN quota_exhausted INTEGER NOT NULL DEFAULT 0');
@@ -4401,19 +4403,21 @@ export class Store {
     userAgent?: string | null;
     /** Asked about again before each alert. */
     letInAs: LetInAs | null;
+    /** Whether alerts may ring there. Left out, that stays as it was, and a new browser is silent. */
+    sound?: boolean;
   }): boolean {
     const res = this.db
       .prepare(
-        `INSERT INTO push_subscriptions (endpoint, p256dh, auth, user_agent, created_at, let_in_kind, let_in_value)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO push_subscriptions (endpoint, p256dh, auth, user_agent, created_at, let_in_kind, let_in_value, sound)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, COALESCE(?8, 0))
          ON CONFLICT(endpoint) DO UPDATE
            SET p256dh = excluded.p256dh, auth = excluded.auth, user_agent = excluded.user_agent,
-             let_in_kind = excluded.let_in_kind, let_in_value = excluded.let_in_value
-           WHERE (p256dh, auth, user_agent, let_in_kind, let_in_value)
-             IS NOT (excluded.p256dh, excluded.auth, excluded.user_agent, excluded.let_in_kind, excluded.let_in_value)`
+             let_in_kind = excluded.let_in_kind, let_in_value = excluded.let_in_value, sound = COALESCE(?8, sound)
+           WHERE (p256dh, auth, user_agent, let_in_kind, let_in_value, sound)
+             IS NOT (excluded.p256dh, excluded.auth, excluded.user_agent, excluded.let_in_kind, excluded.let_in_value, COALESCE(?8, sound))`
       )
       .run(sub.endpoint, sub.p256dh, sub.auth, sub.userAgent ?? null, new Date().toISOString(),
-        sub.letInAs?.kind ?? null, sub.letInAs?.value ?? null);
+        sub.letInAs?.kind ?? null, sub.letInAs?.value ?? null, sub.sound === undefined ? null : Number(sub.sound));
     return Number(res.changes) > 0;
   }
 
@@ -4422,18 +4426,21 @@ export class Store {
   }
 
   /** Every subscription. `letInAs` is null for one from before that was kept. */
-  listPushSubscriptions(): { endpoint: string; keys: { p256dh: string; auth: string }; createdAt: string; letInAs: LetInAs | null }[] {
+  listPushSubscriptions(): {
+    endpoint: string; keys: { p256dh: string; auth: string }; createdAt: string; letInAs: LetInAs | null; sound: boolean;
+  }[] {
     const rows = this.db
-      .prepare('SELECT endpoint, p256dh, auth, created_at, let_in_kind, let_in_value FROM push_subscriptions')
+      .prepare('SELECT endpoint, p256dh, auth, created_at, let_in_kind, let_in_value, sound FROM push_subscriptions')
       .all() as {
         endpoint: string; p256dh: string; auth: string; created_at: string;
-        let_in_kind: LetInAs['kind'] | null; let_in_value: string | null;
+        let_in_kind: LetInAs['kind'] | null; let_in_value: string | null; sound: number;
       }[];
     return rows.map((r) => ({
       endpoint: r.endpoint,
       keys: { p256dh: r.p256dh, auth: r.auth },
       createdAt: r.created_at,
       letInAs: r.let_in_kind && { kind: r.let_in_kind, value: r.let_in_value ?? '' },
+      sound: r.sound === 1,
     }));
   }
 
