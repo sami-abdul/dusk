@@ -12,7 +12,7 @@ Finished work SHALL be a piece of work that the person ordered in one of their o
 - **THEN** nothing is finished for the person
 
 ### Requirement: Facts Before The Plan
-When a plan has read the newest message of an agent, its word SHALL decide whether something is finished, what it is and how to look at it. Until then, and without a plan, a piece SHALL count as finished when all of these hold: the newest message ends with the state `DONE` and names nothing that the agent needs from the person, the person has written in that thread at least once and nothing since the report, and there is something to look at. Something to look at SHALL be a file that T3 saw change, a pull request that the agent opened or linked, or a page, a pull request or a file that the report itself links or shows. Who began the last run SHALL make no difference, and neither SHALL a look at the files that T3 could not take. A report SHALL count with all that changed since the last words of the person and since the report before it. When there is nothing to look at in the newest report, the one before it SHALL count. No rule SHALL guess from other words. A message that asks the person for something SHALL be an ask and no finished work.
+When a plan has read the newest message of an agent, its word SHALL decide whether something is finished, what it is and how to look at it. Until then, and without a plan, a piece SHALL count as finished when all of these hold: the newest message ends with the state `DONE`, names nothing that the agent needs from the person and nothing that the agent does next by itself, the person has written in that thread at least once and nothing since the report, and there is something to look at. Something to look at SHALL be a file that T3 saw change, a pull request that the agent opened or linked, or a page, a pull request or a file that the report itself links or shows. Who began the last run SHALL make no difference, and neither SHALL a look at the files that T3 could not take. A report SHALL count with all that changed since the last words of the person and since the report before it. When there is nothing to look at in the newest report, the one before it SHALL count. What the agent does next SHALL be read from the default in its closing block, where "none", "wait" and no default at all name nothing. No rule SHALL guess from other words. A message that asks the person for something SHALL be an ask and no finished work.
 
 #### Scenario: Without a plan
 - **WHEN** no plan is picked, and an agent answers a question of the person with `DONE` at the end, changes nothing and links nothing
@@ -21,6 +21,10 @@ When a plan has read the newest message of an agent, its word SHALL decide wheth
 #### Scenario: Work in another folder
 - **WHEN** an agent works in a folder that T3 does not look at, and its report ends with `DONE` and links the pull request
 - **THEN** the workstream has a finished piece that leads to the pull request
+
+#### Scenario: The agent goes on
+- **WHEN** a report ends with `DONE`, needs nothing, and has the default "I look at the live page at 12:00 tomorrow and open the next part"
+- **THEN** nothing is finished yet
 
 #### Scenario: Other agents write in the thread
 - **WHEN** the person orders something, messages of other agents begin the next runs, and the last of them ends with `DONE` and a change

@@ -50,6 +50,8 @@ export interface ParsedClosingBlock {
   state: 'NEEDS YOU' | 'DONE' | 'RUNNING' | 'FAILED';
   items: NeedsOperatorItem[];
   hadExplicitAskLine: boolean;
+  /** In a block that asks for nothing: its default names something that the agent does next, and not only "none" or that it waits. */
+  goesOn?: boolean;
 }
 
 export function classifyDefaultAction(
@@ -129,6 +131,10 @@ function defaultNote(rawDef: string | null | undefined): Pick<NeedsOperatorItem,
   // The mark tells `ownDefault` that a part is missing, which can hold a step.
   return { defaultNote: text.length > 500 ? `${text.slice(0, 499)}…` : text };
 }
+
+/** Whether the agent does something by this default. With "none", "-", "wait" and "none, because main is red" nothing happens. */
+const namesStep = (rawDef: string): boolean => !/^(?:no\b)?[^\p{L}\p{N}]*$/iu.test(rawDef) &&
+  (Boolean(proposedDefaultAction(rawDef)) || ownDefault({ defaultAction: '', defaultNote: rawDef })?.rests === false);
 
 function splitInlineNumbered(text: string): string[] | null {
   const trimmed = text.trim();
@@ -2388,6 +2394,7 @@ export function parseClosingBlock(
   let currentAsk: string | null = null;
   let currentDef: string | null = null;
   let hadExplicitAskLine = false;
+  let goesOn = false;
 
   const pushAskWithDefault = (rawAsk: string, rawDef: string | null) => {
     const ask = resolveDeicticAskText(rawAsk, text, fallbackGrantContext);
@@ -2432,6 +2439,7 @@ export function parseClosingBlock(
     const defMatch = line.match(/^Default:\s*(.+)$/i);
     if (defMatch) {
       const defText = defMatch[1].trim();
+      goesOn ||= namesStep(defText);
       if (currentAsk) {
         currentDef = currentDef ? `${currentDef} ${defText}` : defText;
       }
@@ -2506,7 +2514,7 @@ export function parseClosingBlock(
     }
   }
 
-  return { state, items, hadExplicitAskLine };
+  return { state, items, hadExplicitAskLine, ...(goesOn && !items.length ? { goesOn } : {}) };
 }
 
 const STATE_LINE = /^\s*(\*\*)?(?:NEEDS YOU|DONE|RUNNING|FAILED)\1\s*$/;
