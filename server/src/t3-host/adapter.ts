@@ -164,7 +164,7 @@ export class T3HostAdapter {
   private learning?: Promise<void>;
   private learnAgain = false;
   private connectReadAt = -Infinity;
-  /** Whether the server advertises peer links. Asking one that does not closes the socket. */
+  /** Whether the server advertises peer links. One that does not refuses every question about them. */
   private peerLinks = false;
   private links: Linked[] = [];
   /** T3 gave addresses with its links, not names alone. */
