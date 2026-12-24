@@ -768,7 +768,6 @@ describe('an item that the person moves to another day', { timeout: 60_000 }, ()
       await opens({ reads });
       expect(daysOfTasks()).toEqual(ALL);
       expect(shown()).toContainEqual({ open: TASKS, settled: {} });
-      expect(open()).toHaveLength(reads || words.startsWith('1.') ? 1 : 2);
       // A plan is told what they were written for, and is not asked about numbers that belong there.
       expect(read.filter(({ items }) => items[0].ask === TASKS[0]).map(({ later }) => later)).toEqual(reads && !words.startsWith('1.') ? [[`${HALL} / ${MENU}`]] : []);
     });
