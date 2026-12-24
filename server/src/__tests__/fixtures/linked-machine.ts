@@ -260,13 +260,14 @@ function folder(name: string) {
 /** A place for an inbox database, removed after the test. */
 export const database = () => path.join(folder('linked-threads-'), 'inbox.sqlite');
 
-/** A reader that runs each query on T3's database, read-only, as the real one does, until a file says it is broken. */
+/** A reader that runs each query on T3's database, read-only, as the real one does, until a file says for which it is broken. */
 const READER = `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
+const broken = path.join(__dirname, 'broken');
 fs.appendFileSync(path.join(__dirname, 'starts'), '.');
-if (fs.existsSync(path.join(__dirname, 'broken'))) {
+if (fs.existsSync(broken) && process.argv.at(-1).includes(fs.readFileSync(broken, 'utf8'))) {
   process.stderr.write('t3-history: SQLite: database is locked');
   process.exit(2);
 }
@@ -320,8 +321,8 @@ export function ownHistory(id = 'studio') {
     },
     /** Changes T3's database itself, as another version of T3 does. */
     change: (sql: string) => db.exec(sql),
-    /** The reader stops reading, or reads again. */
-    breaks: () => writeFileSync(path.join(dir, 'broken'), ''),
+    /** The reader stops reading, or only queries that hold these words, or reads again. */
+    breaks: (words = '') => writeFileSync(path.join(dir, 'broken'), words),
     works: () => rmSync(path.join(dir, 'broken'), { force: true }),
     /** How often the reader was started. */
     starts: () => statSync(path.join(dir, 'starts'), { throwIfNoEntry: false })?.size ?? 0,
@@ -357,9 +358,10 @@ export function pair(dbPath: string, by: { local?: Machine; lan?: Machine }, add
 
 /**
  * Dusk, with the other machine paired. Alerts go to `alerts` in place of a push service. `config` says
- * which T3 this computer has: without it, none, and no history reader either.
+ * which T3 this computer has: without it, none, and no history reader either. Nothing runs by the clock,
+ * except the quick watch of this computer's T3 when `watchMs` says how often.
  */
-export async function dusk(t3: Machine | null, dbPath = database(), config: Partial<RuntimeConfig> = {}) {
+export async function dusk(t3: Machine | null, dbPath = database(), config: Partial<RuntimeConfig> = {}, watchMs?: number) {
   if (t3) pair(dbPath, { local: t3 });
   const alerts: string[] = [];
   vi.spyOn(webpush, 'sendNotification').mockImplementation(async (_device, payload) => {
@@ -367,7 +369,7 @@ export async function dusk(t3: Machine | null, dbPath = database(), config: Part
     return { statusCode: 201, body: '', headers: {} };
   });
   const none = path.join(path.dirname(dbPath), 'none');
-  const { app, store, sync, environments } = await createApp({ dbPath, disableTimer: true, configOverride: {
+  const { app, store, sync, environments } = await createApp({ dbPath, disableTimer: true, fastWatchIntervalMs: watchMs, configOverride: {
     t3EnvironmentId: 'this-device', t3DataDir: none, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
     vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none, quietHours: { enabled: false, start: '22:00', end: '08:00', timezone: null }, ...config,
   } });

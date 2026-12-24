@@ -3,7 +3,7 @@ import { isValidThreadId } from '../actions/t3-dispatch.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
 import type { InboxCard, NeedsOperatorItem, RuntimeConfig } from '../types.js';
-import { buildSqlExclusionClauses, cardDeadline, itemDeadline, runT3Sql, SETTLED_THREAD_SQL, withT3KeptReads } from './t3.js';
+import { buildSqlExclusionClauses, cardDeadline, itemDeadline, listedThreadSql, runT3Sql, SETTLED_THREAD_SQL, withT3KeptReads } from './t3.js';
 import { eligibleThread, restoreThreadLinks, safeRequestUrl } from './t3-sign-in-links.js';
 
 export { unmaskThreadLinksViaCli } from './t3-sign-in-links.js';
@@ -53,7 +53,8 @@ export interface RuntimeCollection {
   error: string | null;
 }
 
-const PAGE_SIZE = 200;
+/** With this many rows of its own it fits in one start of the reader with the other reads of a pass. */
+const PAGE_SIZE = 150;
 const REQUEST_TYPES = "('secret_request', 'user_input_request', 'approval_request')";
 const ACTIVE_STATES = "('waiting', 'pending', 'in_progress')";
 
@@ -230,9 +231,7 @@ export async function collectT3RuntimeRequests(config: RuntimeConfig): Promise<R
         AND json_extract(t.payload_json, '$.createdBy') = 'user'
         AND json_extract(t.payload_json, '$.parentThreadId') IS NULL
         AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
-        AND t.thread_id NOT LIKE 'thread:project:%'
-        AND t.thread_id NOT LIKE 'thread:delegated-task:%'
-        AND t.thread_id NOT LIKE 'thread:subagent:%'
+        AND ${listedThreadSql('t.thread_id')}
         ${exclusions}
         AND i.type IN ${REQUEST_TYPES}
         AND i.status IN ${ACTIVE_STATES}

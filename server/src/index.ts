@@ -1457,6 +1457,7 @@ export async function createApp(opts?: {
   const fastWatchMs = Math.max(50, Math.floor(opts?.fastWatchIntervalMs ?? FAST_T3_WATCH_INTERVAL_MS));
   const updateFastWatchLoop = () => {
     if (!fastWatchEnabled) return;
+    sync.lookEveryMs = pages.size > 0 ? fastWatchMs : null;
     if (pages.size > 0) {
       if (!fastWatchInterval) {
         fastWatchInterval = setInterval(() => {

@@ -387,7 +387,12 @@ export class RpcClient {
         const { id, thread, left } = this.row(item.thread);
         if (!id) return this.unread();
         if (left || item.location === 'archive') return this.remove(id);
-        if (!thread) return this.follow(id, true);
+        if (!thread) {
+          this.follow(id, true);
+          // A row that cannot be read of a thread that nobody here knows either. It may ask for something.
+          if (!this.options.held?.().has(id)) this.options.onEvent({ type: 'conversation.updated', threadId: id });
+          return;
+        }
         this.options.onEvent({ type: 'thread.updated', thread, sequence: item.sequence });
         return this.track(thread);
       }
