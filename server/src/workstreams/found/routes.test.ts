@@ -93,6 +93,11 @@ describe('the calls for found workstreams', () => {
     expect(told).toHaveLength(2);
     await news([machine('Studio', 'offline', true)]);
     expect(told).toHaveLength(2);
+    // A read of the tools can end after the store closed.
+    found.stop();
+    await news([]);
+    expect(told).toHaveLength(2);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('adds, renames and hides a group, keeps it over a restart and tells the other windows', async () => {

@@ -210,6 +210,12 @@ describe('tracker tab', () => {
     expect(waits({ unavailable: ['linear', 'github'] })).toContain('Could not refresh GitHub.');
     expect(waits({ ...onlyGitHub, unavailable: ['github'], signedOut: ['github'] }))
       .toContain(`${BRAND.name} can no longer read GitHub. Connect it again in Settings, Connectors. Its pull requests here may be out of date.`);
+    // They stand under the issues of the other tools too.
+    const github = (workstream: TrackerWorkstream) => waits({ unavailable: ['github'], signedOut: ['github'], workstreams: [workstream] });
+    for (const workstream of [{ ...row, unmatchedPrs: [] }, { ...sibling, unmatchedPrs: [other] }]) {
+      expect(github(workstream)).toContain('Its pull requests here may be out of date.');
+    }
+    expect(github(sibling)).not.toContain('out of date');
     expect(waits({}, contextsHiding('one', 'care'))).toContain('No matching workstreams');
     // Disconnecting it takes the line off at once, before the next read.
     expect(waits(withoutSources({ ...data, unavailable: ['linear'], signedOut: ['linear'] }, ['linear']))).not.toMatch(/can no longer read|Payments/);

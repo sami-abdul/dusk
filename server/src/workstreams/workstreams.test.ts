@@ -570,6 +570,41 @@ describe('a connected GitHub account', () => {
     expect(listed(stale.workstreams)).toEqual([['northwind/shop', [1]]]);
   });
 
+  it('lets the other tools and the GitHub CLI go on while the account waits for a new sign-in', async () => {
+    let now = Date.parse(timestamp);
+    const [page] = JSON.parse(githubPages());
+    const { nodes } = page.data.repository.pullRequests;
+    const merged = found(2, askedOf({ login: 'dana-reyes' }), 'studio/core');
+    nodes.push({ ...nodes[0], ...merged });
+    let down = false;
+    const runGh = async () => {
+      if (down) throw new Error('Private detail');
+      return JSON.stringify([page]);
+    };
+    const { get, held, access, account } = connected(
+      answers([found(1, { ...askedOf({ login: 'dana-reyes' }), title: pr.title }, 'studio/core'), merged, found(3)]),
+      { ...besideTrackers, runGh, now: () => now },
+    );
+    const pills = async (force = true) => (await get(force)).workstreams
+      .flatMap(row => [...row.unmatchedPrs, ...row.issues.flatMap(issue => issue.pullRequests)])
+      .map(({ number, pills: said }) => [number, said[0].kind]).sort();
+    expect(await pills()).toEqual([[1, 'review_by_you'], [2, 'review_by_you'], [3, 'review_by_you']]);
+
+    // Said at once, although the last read still counts.
+    access.github = { generation: account.generation, route: account.route };
+    for (const read of [held(), await get()]) {
+      expect(read).toMatchObject({ signedOut: ['github'], unavailable: ['github'], syncedAt: timestamp });
+      expect(read.workstreams.length).toBeGreaterThan(0);
+    }
+    // The person reviewed the first and merged the second, which the GitHub CLI sees.
+    nodes.splice(0, 2, { ...nodes[0], reviewDecision: 'APPROVED', reviewRequests: { nodes: [] } });
+    now += CACHE_MS;
+    expect(await pills()).toEqual([[1, 'approved'], [3, 'review_by_you']]);
+    expect(held().syncedAt).toBe(new Date(now).toISOString());
+    down = true;
+    expect(await pills()).toEqual([[1, 'review_by_you'], [2, 'review_by_you'], [3, 'review_by_you']]);
+  });
+
   it('shows nothing, and no fault, when the account is the GitHub CLI’s and that is gone', async () => {
     const { get } = connected(async () => null);
     expect(await get()).toMatchObject({ configured: ['github'], unavailable: [], workstreams: [] });
@@ -1160,11 +1195,15 @@ describe('Workstreams after a failed read', () => {
     const onRead = vi.fn();
     const request = vi.fn<typeof fetch>(linearFetch);
     let generation = 3;
+    let waiting = false;
     const service = createTrackerWorkstreamsService({
       config, readKey: () => null, request, runGh: async () => noPrs(), onRead,
-      linkedAccess: () => ({ linear: { authorization: 'fixture', generation }, plane: null }),
+      linkedAccess: () => ({ linear: waiting ? { waiting, generation } : { authorization: 'fixture', generation }, plane: null }),
     });
     expect(service.held()).toEqual({ configured: ['linear'], unavailable: [], workstreams: [], syncedAt: null });
+    waiting = true;
+    expect(service.held()).toEqual({ configured: ['linear'], unavailable: ['linear'], signedOut: ['linear'], workstreams: [], syncedAt: null });
+    waiting = false;
     expect(request).not.toHaveBeenCalled();
     const read = await service.get();
     expect(service.held()).toBe(read);
@@ -1172,6 +1211,13 @@ describe('Workstreams after a failed read', () => {
     // What another account brought is never held for this one.
     generation = 4;
     expect(service.held()).toMatchObject({ configured: ['linear'], workstreams: [], syncedAt: null });
+    // A read that gives up because the account keeps changing took that list away too.
+    request.mockImplementation(async (url, init) => {
+      generation++;
+      return linearFetch(url, init);
+    });
+    expect(await service.get()).toMatchObject({ unavailable: ['linear'], workstreams: [] });
+    expect(onRead).toHaveBeenCalledTimes(2);
   });
 
   it('keeps the full cache time when the failed source still shows its last good rows', async () => {

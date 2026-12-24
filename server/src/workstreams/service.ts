@@ -4,7 +4,7 @@ import type { SignedInTracker } from '../collectors/signed-in-trackers.js';
 import type { LinkedTrackerAccess } from '../collectors/trackers.js';
 import type { LinkedGitHub } from '../linked-accounts/types.js';
 import type { Tracker, TrackerSnapshot, WorkstreamSource } from '../types.js';
-import { attachReviews, readGitHub, readWaiting, type Gh, type GitHubPr } from './github.js';
+import { attachReviews, readGitHub, readWaiting, repoKey, type Gh, type GitHubPr } from './github.js';
 import {
   readLinear, readPlane, readSignedIn, TrackerReadError, type PlaneReadOptions, type SourceWorkstream, type TrackerConfig,
 } from './sources.js';
@@ -27,7 +27,7 @@ export interface TrackerDependencies {
   warn?: (message: string, details: Record<string, unknown>) => void;
   /** Called when a source failed with nothing cached, with the time until it should be read again. */
   retrySoon?: (delayMs: number) => void;
-  /** Called after each read of the trackers. */
+  /** Called after each read of the trackers, also one that gave up. */
   onRead?: () => void;
 }
 
@@ -202,7 +202,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     const workstreams: SourceWorkstream[] = [];
     const waiting: GitHubPr[] = [];
     const unreadable: Partial<Record<WorkstreamSource, number>> = {};
-    const times: number[] = [];
+    const readAt = new Map<WorkstreamSource, number>();
     let cold = false;
     let asked = 0;
     results.forEach((result, index) => {
@@ -227,7 +227,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       }
       const cached = previous.get(tracker);
       if (cached) {
-        times.push(cached.at);
+        readAt.set(tracker, cached.at);
         workstreams.push(...structuredClone(cached.rows));
         waiting.push(...cached.prs ?? []);
         if (cached.unreadable) unreadable[tracker] = cached.unreadable;
@@ -238,12 +238,17 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     // One that both name is listed once, as the account knows it. Only the GitHub CLI has the names of its teams.
     const prs = new Map(github.prs.map(pr => [pr.url, pr]));
     for (const pr of waiting) {
+      // What an account brought before it began to wait is old, and the GitHub CLI has just read this repository.
+      if (signedOut.has('github') && github.whole.has(repoKey(pr.repository))) continue;
       const teams = prs.get(pr.url)?.reviewRequests?.filter(({ teamName }) => teamName);
       prs.set(pr.url, { ...pr, reviewRequests: pr.reviewRequests?.flatMap(one => one.teamName && teams?.length ? teams : one) });
     }
     attachReviews(workstreams, [...prs.values()], config, deps.workspaceForRepo,
       repository => account ? deps.workspaceForAccount?.(repository, account.route) : undefined);
     workstreams.sort((a, b) => a.workspaceLabel.localeCompare(b.workspaceLabel) || a.title.localeCompare(b.title));
+    // One that waits for the person is not read any more. Its age would stand for all while the others go on.
+    const going = [...readAt].filter(([tracker]) => !signedOut.has(tracker));
+    const times = (going.length ? going : [...readAt]).map(([, at]) => at);
     return {
       result: {
         configured, unavailable, workstreams, ...(signedOut.size ? { signedOut: [...signedOut] } : {}),
@@ -262,20 +267,42 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
   /** The accounts the snapshot was read with, and the reload it belongs to. */
   let snapshotAccounts = '';
   let snapshotGeneration = -1;
-  const accountsKey = () => JSON.stringify([...chooseKeys().accounts].sort());
-  /** A snapshot read with accounts that are no longer the ones in use is never served. */
-  const snapshotCurrent = () => Boolean(snapshot) && snapshotGeneration === generation && snapshotAccounts === accountsKey();
+  const keyOf = (accounts: Map<WorkstreamSource, string>) => JSON.stringify([...accounts].sort());
+  /**
+   * The last read, unless the accounts it was read with are no longer the ones in use. One that began to wait
+   * for a new sign-in since is named at once, and not at the next read.
+   */
+  function current(): SourceSnapshot | undefined {
+    if (!snapshot || snapshotGeneration !== generation) return undefined;
+    const { accounts, signedOut } = chooseKeys();
+    if (snapshotAccounts !== keyOf(accounts)) return undefined;
+    const { signedOut: known = [], unavailable } = snapshot;
+    const since = [...signedOut].filter(tracker => !known.includes(tracker));
+    return since.length
+      ? { ...snapshot, signedOut: [...known, ...since], unavailable: [...new Set([...unavailable, ...since])] }
+      : snapshot;
+  }
+  /** What can be said without a read: what is connected, and which of it waits for a new sign-in. */
+  function unread(): SourceSnapshot {
+    const { accounts, signedOut } = chooseKeys();
+    const waiting = [...signedOut];
+    return {
+      configured: [...accounts.keys()], workstreams: [], syncedAt: null, unavailable: waiting,
+      ...(waiting.length ? { signedOut: waiting } : {}),
+    };
+  }
 
   function get(force = false) {
     if (pending) return pending;
-    if (!force && snapshot && now() < expiresAt && snapshotCurrent()) return Promise.resolve(snapshot);
+    const kept = !force && now() < expiresAt ? current() : undefined;
+    if (kept) return Promise.resolve(kept);
     pending = (async () => {
       // A read whose keys changed before it finished is thrown away and read again, so neither the
       // cache nor anyone waiting on this read gets the old account's rows. After a few changes in a
       // row it answers with nothing rather than keep reading.
       for (let attempt = 0; attempt < MAX_READS_PER_GET; attempt++) {
         const startedIn = generation;
-        const startedWith = accountsKey();
+        const startedWith = keyOf(chooseKeys().accounts);
         const { result, cold, retryMs, stale } = await refresh();
         if (stale || startedIn !== generation) continue;
         snapshot = result;
@@ -290,6 +317,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       // Whatever was kept belongs to accounts that changed since, so it goes too.
       snapshot = undefined;
       expiresAt = 0;
+      deps.onRead?.();
       const configured = [...chooseKeys().accounts.keys()];
       return { configured, workstreams: [], syncedAt: null, unavailable: configured };
     })().finally(() => { pending = undefined; });
@@ -308,7 +336,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     // The running read sees the new generation and reads again itself, so its answer is used as it is
     // unless it finished before the bump.
     return running.then(
-      (result) => (snapshotGeneration === generation && snapshotCurrent() ? result : get(true)),
+      (result) => (current() ? result : get(true)),
       () => get(true)
     );
   }
@@ -317,10 +345,9 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     get,
     reload,
     /** The last read, however old. Asks the trackers only when there has been none. */
-    latest: () => snapshot && snapshotCurrent() ? Promise.resolve(snapshot) : get(),
-    /** The same without asking. Before the first read it says only what is connected. */
-    held: (): SourceSnapshot => snapshot && snapshotCurrent() ? snapshot
-      : { configured: [...chooseKeys().accounts.keys()], workstreams: [], syncedAt: null, unavailable: [] },
+    latest: async () => current() ?? get(),
+    /** The same without asking. */
+    held: () => current() ?? unread(),
     /**
      * Whether a source that failed with nothing cached is still waiting out its retry. Only a
      * person's refresh asks the trackers before then; the server's own schedule waits.

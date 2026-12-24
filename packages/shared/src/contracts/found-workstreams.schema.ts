@@ -24,7 +24,10 @@ export const workPlaceSchema = z.object({
   kind: z.enum(WORK_PLACE_KINDS),
   name: z.string(),
   url: z.string().nullable(),
-  part: z.object({ by: z.enum(['start', 'name', 'chosen']), text: z.string().nullable() }).nullable(),
+  part: z.union([
+    z.object({ by: z.enum(['start', 'name']), text: z.string().trim().min(1) }),
+    z.object({ by: z.literal('chosen'), text: z.null() }),
+  ]).nullable(),
   shared: z.boolean(),
 }) satisfies z.ZodType<WorkPlace>;
 

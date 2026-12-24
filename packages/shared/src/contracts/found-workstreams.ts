@@ -29,12 +29,9 @@ export type WorkPlaceKind = (typeof WORK_PLACE_KINDS)[number];
 /**
  * Which tasks of a project belong to a workstream when several workstreams share that project. `start`: those
  * whose title begins with the text and a colon. `name`: those whose title says the text anywhere. `chosen`:
- * those that the plan or the person picked one by one, without a text.
+ * those that the plan or the person picked one by one.
  */
-export interface WorkPlacePart {
-  by: 'start' | 'name' | 'chosen';
-  text: string | null;
-}
+export type WorkPlacePart = { by: 'start' | 'name'; text: string } | { by: 'chosen'; text: null };
 
 /** Where a workstream lives. Threads are never listed as places. */
 export interface WorkPlace {

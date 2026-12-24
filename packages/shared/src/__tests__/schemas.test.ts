@@ -73,6 +73,17 @@ describe('schemas and types', () => {
   });
 });
 
+describe('found workstreams', () => {
+  it.each([
+    [null, true], [{ by: 'start', text: 'Billing' }, true], [{ by: 'chosen', text: null }, true],
+    // Without a text, these would pick every task of the project or none.
+    [{ by: 'start', text: '' }, false], [{ by: 'name', text: null }, false], [{ by: 'chosen', text: 'Billing' }, false],
+  ])('knows which part of a project %j is', (part, right) => {
+    const place = { id: 'place', kind: 'linear', name: 'Shop', url: null, part, shared: true };
+    expect(schemas.workPlaceSchema.safeParse(place).success).toBe(right);
+  });
+});
+
 const route = (patch: Partial<EnvironmentRoute> = {}): EnvironmentRoute => ({
   kind: 'lan', origin: 'http://192.168.1.20:3773', health: 'healthy', latencyMs: 4, checkedAt: null, lastSuccessAt: null,
   successes: 3, mode: 'rpc', ...patch,

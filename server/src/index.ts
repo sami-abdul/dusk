@@ -2236,7 +2236,6 @@ export async function createApp(opts?: {
   });
   registerFoundWorkstreamsRoutes(app, foundWorkstreams);
   sync.subscribe(() => foundWorkstreams.noticed());
-  app.addHook('onClose', async () => foundWorkstreams.stop());
 
   // Full live snapshot. `?includeHidden=1` returns the rows of hidden contexts too.
   app.get('/api/snapshot', async (req, reply) => {
@@ -5409,6 +5408,7 @@ export async function createApp(opts?: {
   app.addHook('preClose', async () => {
     // The pass running ends after its T3 read, and every history reader this server started stops now.
     sync.halt();
+    foundWorkstreams.stop();
     stopReaders(config);
     pages.close();
     if (syncInterval) clearInterval(syncInterval);

@@ -251,6 +251,9 @@ export async function readWaiting(ask: NonNullable<LinkedGitHub['ask']>, config:
 }
 
 const repoName = /^[\w.-]+\/[\w.-]+$/;
+/** One name for a repository, which the settings files and GitHub may write differently. */
+export const repoKey = normalize;
+/** `whole` holds the repositories whose open pull requests are all here. */
 export async function readGitHub(config: TrackerConfig, run: Gh = gh, previous: GitHubPr[] = []) {
   const repos = new Set(config.workspaces.flatMap(w => w.githubRepos ?? []).map(normalize).filter(s => repoName.test(s)));
   const orgs = new Set(config.workspaces.flatMap(w => w.githubOrgs ?? []).map(normalize).filter(s => /^[\w-]+$/.test(s)));
@@ -276,16 +279,19 @@ export async function readGitHub(config: TrackerConfig, run: Gh = gh, previous: 
     }
   });
   if (partial) for (const pr of previous) repos.add(pr.repository);
+  const whole = new Set<string>();
   const results = await mapLimited([...repos].sort(), 4, async repo => {
     try {
-      return await fetchRepo(repo, run);
+      const open = await fetchRepo(repo, run);
+      whole.add(repoKey(repo));
+      return open;
     } catch (err) {
       if (isMissing(err)) return [];
       partial = true;
       return previous.filter(pr => pr.repository === repo);
     }
   });
-  return { prs: results.flat(), partial };
+  return { prs: results.flat(), partial, whole };
 }
 
 function repoOwner(workspaces: TrackerWorkspace[], repository: string) {

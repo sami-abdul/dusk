@@ -44,6 +44,7 @@ export class FoundWorkstreams {
   /** The list as open windows last heard of it, to tell them only of a change. */
   private told = '';
   private looking?: NodeJS.Timeout;
+  private stopped = false;
 
   constructor(private readonly deps: FoundDependencies) {
     this.saved = new FoundStore(deps.store);
@@ -120,13 +121,16 @@ export class FoundWorkstreams {
 
   /** To call on any news from the machines, the Inbox or the tools. Open windows hear of it when it changed the list. */
   noticed(): void {
+    if (this.stopped) return;
     this.looking ??= setTimeout(() => {
       this.looking = undefined;
       if (JSON.stringify(this.answer()) !== this.told) this.announce();
     }, LOOK_AGAIN_MS).unref();
   }
 
+  /** To call before the store closes. A read of the tools may still end after it. */
   stop(): void {
+    this.stopped = true;
     clearTimeout(this.looking);
   }
 
