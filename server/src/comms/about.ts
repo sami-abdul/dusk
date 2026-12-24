@@ -1,9 +1,11 @@
 import { BRAND } from '@dusk/shared/brand';
 import { clipLine, commsDisplayName, draftWords, isRelayAddress, isSlackChannel } from '@dusk/shared/comms-people';
+import { plainWords } from '@dusk/shared/markdown';
 import {
   askingParts, openQuestions, speaksAbout, teamBesides, teamOrMachine, withoutLinkMarks, withoutSmallTalk,
 } from '../collectors/comms.js';
 import type { Store } from '../db.js';
+import { cutText } from '../long-texts.js';
 import type {
   CommsAbout, CommsCall, CommsFact, CommsItem, CommsMessage, CommsOpenPoint, CommsPerson, CommsSummary, RuntimeConfig,
 } from '../types.js';
@@ -62,11 +64,19 @@ export function clipAsk(text: string, max: number): string {
   return `…${tail.slice(tail.indexOf(' ') + 1)}`;
 }
 
+const plain = (text: string) => plainWords(cutText(text, 2_000));
+
+/** Cuts a text to one line of `max` characters, without its marks, keeping the question when there is one. */
+function shownAsk(text: string, max: number): string {
+  const part = text.length > 2_000 ? askingParts(text).join(' ') || text : text;
+  return clipAsk(plain(part), max);
+}
+
 /** What one conversation leaves open, one point for each thing. */
 function toPoints(itemId: string, said: Said[], senderOf: (message: CommsMessage) => string | null): FoundPoint[] {
   const points: FoundPoint[] = [];
   const add = (from: CommsMessage, text: string, { part = 0, all = [from], asks = true } = {}) => points.push({
-    id: [itemId, from.id, part].join('/'), text: clipAsk(text, POINT_CHARS), at: from.sentAt, itemId, messageId: from.id || null,
+    id: [itemId, from.id, part].join('/'), text: shownAsk(text, POINT_CHARS), at: from.sentAt, itemId, messageId: from.id || null,
     sender: senderOf(from), whole: text, asks, sources: all.map(({ id }) => messageKey(itemId, id)),
   });
   let lead: CommsMessage[] = [];
@@ -220,7 +230,7 @@ export function aboutPerson(id: string, { store, people, summaries, linkedWork, 
     itemId: draftItem.id,
     state: wasSentBack(store, draftItem.id) ? DRAFT_SENT_BACK : DRAFT_READY,
     madeAt: draftItem.updatedAt,
-    line: clipLine(draftWords(draftItem.fullText || draftItem.preview), LINE_CHARS),
+    line: clipLine(plain(draftWords(draftItem.fullText || draftItem.preview)), LINE_CHARS),
   } : null;
   const calls = linkedWork.callsOf(found);
   const kept = summaries.about(found, calls, (itemId) => items.get(itemId));
@@ -346,5 +356,5 @@ function factsOf(
 function lastCall(store: Store, calls: readonly StoredRow[]): CommsCall | null {
   const [call] = calls.toSorted((a, b) => b.row.time - a.row.time);
   const item = call && store.getCommsById(call.row.itemId);
-  return item ? { itemId: item.id, title: call.row.name, at: call.firstAt, line: clipLine(item.preview, LINE_CHARS) || null } : null;
+  return item ? { itemId: item.id, title: call.row.name, at: call.firstAt, line: clipLine(plain(item.preview), LINE_CHARS) || null } : null;
 }

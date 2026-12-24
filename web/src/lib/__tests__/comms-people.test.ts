@@ -169,6 +169,14 @@ describe('search', () => {
     expect(find('jose export')[0]!.found!.text).toContain('export button');
     expect(find('jose holiday')).toEqual([]);
   });
+
+  it('finds words inside Markdown marks and shows the matching line without marks', () => {
+    const omar = chat({ id: 'omar', contact: 'Omar Lindqvist', lines: [[DAY, 'them', 'Can you approve **the** *new* `price` list today?'], [5, 'them', 'Ok']] });
+    const directory = directoryOf([omar]);
+    const hits = searchPeople(directory.people, 'new price list', directory.items);
+    expect(hits).toHaveLength(1);
+    expect(hits[0]!.found!.text).toBe('Can you approve the new price list today?');
+  });
 });
 
 describe('the conversations of a person', () => {

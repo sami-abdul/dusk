@@ -1,5 +1,7 @@
+import { plainWords } from '@dusk/shared/markdown';
 import { useRef, type ReactNode } from 'react';
 import { ArrowUpRight } from 'lucide-react';
+import { InlineMarkdown } from '@/components/MarkdownText';
 import type { RegisterLine } from '@/components/side-panel';
 import { useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { whenCut } from '@/lib/cut-text';
@@ -22,11 +24,12 @@ export interface WorkLineProps {
 /** One thing that waits in a workstream: its mark, what it is, how it stands, and at the end what its tool calls it. The whole line leads there. */
 export function WorkLine({ mark, title, says, bad = false, out: { label, href }, index, register, ...data }: WorkLineProps & { [key: `data-${string}`]: string | undefined }) {
   const ref = useRef<HTMLDivElement>(null);
+  const label = plainWords(title);
   useRegisterFluidHoverItem(href ? register : NOTHING, index, ref);
   return (
     <div ref={ref} className="work-line" {...data}>
       <span className="work-line-mark">{mark}</span>
-      {href ? <a className="work-line-name" href={href} {...tab} {...whenCut(title)}>{title}</a> : <span className="work-line-name" {...whenCut(title)}>{title}</span>}
+      {href ? <a className="work-line-name" href={href} {...tab} {...whenCut(label)}><InlineMarkdown plainLinks text={title} /></a> : <span className="work-line-name" {...whenCut(label)}><InlineMarkdown plainLinks text={title} /></span>}
       <span className="work-line-out"><span>{label}</span>{href && <ArrowUpRight strokeWidth={1.8} aria-hidden />}</span>
       {says && <span className="work-line-says" data-bad={bad ? '' : undefined}>{says}</span>}
     </div>

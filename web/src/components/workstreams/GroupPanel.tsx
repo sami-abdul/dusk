@@ -3,6 +3,7 @@ import { GitPullRequest } from 'lucide-react';
 import { Button, TabsItem, useTabSize } from '@/components/comms/controls';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { SkeletonBone } from '@/components/LoadingSkeleton';
+import { InlineMarkdown } from '@/components/MarkdownText';
 import { SideLine, SideSection } from '@/components/side-panel';
 import { Tabs } from '@/components/ui/tabs';
 import { useFluidHover } from '@/hooks/use-fluid-hover';
@@ -10,7 +11,7 @@ import { safeHttpUrl } from '@/lib/api';
 import { fullMoment, shortAge } from '@/lib/comms-words';
 import type { FoundPullRequest, FoundTask, WorkGroup, WorkGroupDetail } from '@/lib/types';
 import { contentsOf, pullsWith, tasksWith } from '@/lib/workstreams-list';
-import { pullWords, taskState, todayKey, waitWords } from '@/lib/workstreams-words';
+import { pullWords, taskState, todayKey, waitLead, waitWords } from '@/lib/workstreams-words';
 import { MORE_IN_PANEL, PanelFailed } from './PanelFailed';
 import { SearchField } from './SearchField';
 import { TaskMark } from './WorkMarks';
@@ -105,7 +106,7 @@ export function GroupPanel({ group, title, context, detail, failed, onRetry, now
           register={hover.registerItem}
           lead={<span className="mt-px" title={one.stateName}><TaskMark {...one} /></span>}
           data-loose-task={one.issueKey}
-          text={one.title}
+          text={<InlineMarkdown plainLinks text={one.title} />}
           meta={[one.issueKey, state.text, who, shortAge(one.updatedAt, nowMs)].filter(Boolean).join(' · ')}
           metaTitle={one.updatedAt ? `Last moved ${fullMoment(one.updatedAt)}` : undefined}
           late={state.tone === 'late'}
@@ -120,7 +121,7 @@ export function GroupPanel({ group, title, context, detail, failed, onRetry, now
         register={hover.registerItem}
         icon={GitPullRequest}
         data-loose-pull={String(one.number)}
-        text={one.title}
+        text={<InlineMarkdown plainLinks text={one.title} />}
         meta={`${one.repository} #${one.number} · ${pullWords(one, detail?.waits ?? [], nowMs)}`}
         metaTitle={fullMoment(one.movedAt)}
         href={safeHttpUrl(one.url)}
@@ -179,9 +180,9 @@ export function GroupPanel({ group, title, context, detail, failed, onRetry, now
         {mine.length > 0 && !searched && (
           <SideSection title="Waits on you" count={mine.length}>
             {mine.map((one, at) => {
-              const { title, meta, late } = waitWords(one, nowMs);
+              const { meta, late } = waitWords(one, nowMs);
               return (
-                <SideLine key={`${one.ref}:${at}`} index={index++} register={hover.registerItem} icon={WAIT_ICON[one.kind]} data-work-wait="you" text={title} meta={meta} metaTitle={fullMoment(one.since)} late={late} href={safeHttpUrl(one.url)} />
+                <SideLine key={`${one.ref}:${at}`} index={index++} register={hover.registerItem} icon={WAIT_ICON[one.kind]} data-work-wait="you" text={<>{waitLead(one)}<InlineMarkdown plainLinks text={one.text} /></>} meta={meta} metaTitle={fullMoment(one.since)} late={late} href={safeHttpUrl(one.url)} />
               );
             })}
           </SideSection>

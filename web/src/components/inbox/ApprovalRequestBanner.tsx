@@ -1,4 +1,6 @@
 import { ExternalLink, ShieldAlert } from 'lucide-react';
+import { plainWords } from '@dusk/shared/markdown';
+import { InlineMarkdown, MarkdownText } from '@/components/MarkdownText';
 import { Button } from '@/components/ui/button';
 import { InTheBrowser } from '@/components/inbox/InTheBrowser';
 import { ToneBadge } from '@/components/ToneBadge';
@@ -73,7 +75,7 @@ export function ApprovalRequestBanner({
   return (
     <section
       data-runtime-request="approval_request"
-      aria-label={request.title}
+      aria-label={plainWords(request.title)}
       className="rounded-2xl border border-[var(--u-urgent-edge)] bg-[var(--surface-raised)] p-3.5 shadow-[0_1px_2px_rgb(17_25_48/0.04)] dark:shadow-none"
     >
       <div className="flex items-start gap-3">
@@ -86,13 +88,13 @@ export function ApprovalRequestBanner({
               className="text-[13.5px] leading-[19px] text-[var(--ink)]"
               style={{ fontVariationSettings: '"wght" 600' }}
             >
-              {request.title}
+              <InlineMarkdown plainLinks text={request.title} />
             </h3>
             <ToneBadge tone="urgent">Native T3 approval</ToneBadge>
           </div>
           {request.reason && (
             <p className="mt-1 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
-              {request.reason}
+              <InlineMarkdown plainLinks text={request.reason} />
             </p>
           )}
           {request.command && (
@@ -101,9 +103,9 @@ export function ApprovalRequestBanner({
             </pre>
           )}
           {request.detail && (
-            <p className="mt-1.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-[12px] leading-[17px] text-[var(--ink-tertiary)]">
-              {request.detail}
-            </p>
+            <div className="mt-1.5 max-h-40 overflow-y-auto break-words text-[12px] leading-[17px] text-[var(--ink-tertiary)]">
+              <MarkdownText content={request.detail} />
+            </div>
           )}
           <p className="mt-2 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
             Native T3 permission approvals cannot be submitted through pending-question tools or chat messages. Approve or deny this prompt directly in T3.

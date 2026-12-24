@@ -1,4 +1,5 @@
 import { groupsOf } from '@dusk/shared/groups';
+import { plainWords } from '@dusk/shared/markdown';
 import { KIND_META } from './card-kinds';
 import { groupNamer } from './groups';
 import type { DashboardSnapshot, InboxCard, PreferenceRule } from './types';
@@ -40,7 +41,7 @@ export const ruleThatHides = (rules: PreferenceRule[], { matchField, matchValue,
     rule.matchValue === matchValue && (matchField === 'thread_id' || rule.workspace == null || rule.workspace === workspace));
 
 /** "from GitHub in Northwind", for a target that goes by the sender. */
-export const fromWhom = (target: HideTarget, page: Page): string => `from ${target.matchValue}${inItsGroup(target, page)}`;
+export const fromWhom = (target: HideTarget, page: Page): string => `from ${plainWords(target.matchValue)}${inItsGroup(target, page)}`;
 
 /** What a rule does, as a sentence. */
 export function ruleSentence(rule: PreferenceRule, page: Page & Pick<DashboardSnapshot, 'cards'>): string {
@@ -49,9 +50,9 @@ export function ruleSentence(rule: PreferenceRule, page: Page & Pick<DashboardSn
   // The name of today, while there is a card that has it.
   const thread = page.cards.find((card) => card.threadId === value)?.threadTitle ?? rule.matchName;
   const which = {
-    thread_id: thread ? `from the thread “${thread}”` : 'from a thread that is gone',
+    thread_id: thread ? `from the thread “${plainWords(thread)}”` : 'from a thread that is gone',
     // One of an earlier version goes by a part of the name.
-    sender: rule.matchName ? `from ${value}` : `from senders like “${value}”`,
+    sender: rule.matchName ? `from ${plainWords(value)}` : `from senders like “${value}”`,
     source: `from the source “${value}”`,
     keyword: `with the ${/\s/.test(value) ? 'words' : 'word'} “${value}”`,
     kind: `of the kind “${KIND_META[value as InboxCard['kind']]?.label ?? value}”`,

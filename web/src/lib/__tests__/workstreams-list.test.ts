@@ -81,6 +81,12 @@ describe('a search', () => {
     expect(found('214')).toEqual([['shop', '#214']]);
     expect(found('shop checkout')).toEqual([['shop', '#214']]);
     expect(found('northwind/prices')).toEqual([['prices', 'northwind/prices']]);
+    const marked = (id: string) => (id === 'shop' ? {
+      tasks: [task('NW-132', 'Show **the** *new* `price` list')],
+      pullRequests: [pull(215, 'See [the **plan**](https://plan.northwind.example) for *May*')],
+    } : undefined);
+    expect(list({ query: 'new price', inside: marked }).flatMap(({ rows: hits }) => hits.map((h) => [h.row.id, h.found?.ref]))).toEqual([['shop', 'NW-132']]);
+    expect(list({ query: 'plan may', inside: marked }).flatMap(({ rows: hits }) => hits.map((h) => [h.row.id, h.found?.ref]))).toEqual([['shop', '#215']]);
   });
 
   it('finds somebody who has something to do there, and says what, whether the row names them or not', () => {

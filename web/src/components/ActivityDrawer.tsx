@@ -16,6 +16,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { InlineMarkdown } from '@/components/MarkdownText';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { formatLocalTime, formatRelativeTime } from '@/lib/api';
 import { spring } from '@/lib/springs';
@@ -146,10 +147,12 @@ export function ActivityDrawer({
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="line-clamp-2 text-[13px] leading-[18px] font-medium break-words text-[var(--ink)]">
-                            {entry.summary}
+                            <InlineMarkdown plainLinks text={entry.summary} />
                           </span>
                           {more && (
-                            <span className="mt-0.5 line-clamp-2 text-xs break-words text-[var(--ink-secondary)]">{more}</span>
+                            <span className="mt-0.5 line-clamp-2 text-xs break-words text-[var(--ink-secondary)]">
+                              <InlineMarkdown plainLinks text={more} />
+                            </span>
                           )}
                           <span className="mt-1 block text-xs tabular-nums text-[var(--ink-tertiary)]">
                             {formatRelativeTime(entry.createdAt)} · {formatLocalTime(entry.createdAt)}

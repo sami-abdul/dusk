@@ -1,4 +1,5 @@
 import { BRAND } from '@dusk/shared/brand';
+import { plainWords } from '@dusk/shared/markdown';
 import { localDayKey } from '@/components/chat/grouping';
 import { capital, sinceWords, whenWords } from './comms-words';
 import type {
@@ -113,11 +114,13 @@ export function partWords({ part, shared, kind }: WorkPlace): string | null {
   return kind === 'repository' || kind === 't3_project' ? 'Other workstreams use it too' : 'Shared with other workstreams';
 }
 
+/** Who waits or what kind of wait it is, before the title of the task or pull request. */
+export const waitLead = ({ on, kind }: Pick<WorkstreamWait, 'on' | 'kind'>): string =>
+  on === 'you' ? (kind === 'review' ? 'Review: ' : '') : `${on}${kind === 'review' ? ' reviews' : ''}: `;
+
 /** One thing that waits, as the panel says it. */
 export function waitWords({ on, kind, text, ref, since }: WorkstreamWait, nowMs: number): { title: string; meta: string; late: boolean } {
-  const title = on === 'you'
-    ? (kind === 'review' ? `Review: ${text}` : text)
-    : `${on}${kind === 'review' ? ' reviews' : ''}: ${text}`;
+  const title = `${waitLead({ on, kind })}${plainWords(text)}`;
   const day = kind === 'late' ? 'was due ' : 'due ';
   const when = !since ? '' : kind === 'late' || kind === 'due' ? `${day}${whenWords(since, nowMs)}` : `last moved ${whenWords(since, nowMs)}`;
   return { title, meta: capital([ref, when].filter(Boolean).join(' · ')), late: kind === 'late' };

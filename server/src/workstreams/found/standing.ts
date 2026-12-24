@@ -1,4 +1,6 @@
+import { plainWords } from '@dusk/shared/markdown';
 import { aboutTask, pullBuild } from '@dusk/shared/types';
+import { cutText } from '../../long-texts.js';
 import type { FoundWorkstream, TrackerPullRequest, WorkstreamStep, WorkstreamWait } from '../../types.js';
 import { YOUR_TURN } from '../github.js';
 import { DAY, isMe, type Pull, type Task, type WorkFacts } from './facts.js';
@@ -136,17 +138,8 @@ function statusOf({ tasks, pullRequests }: FoundWorkstream['counts'], waits: rea
   return parts.length ? sentence([`${listed(parts)} ${tasks + pullRequests === 1 ? 'is' : 'are'} open`]) : null;
 }
 
-/** What a line of Markdown says: a link by its label, and none of the marks around the words. In code, as in `*.log`, nothing is a mark. */
-function wordsOf(line: string): string {
-  const code: string[] = [];
-  return line.replace(/`([^`]+)`/gu, (_all, its: string) => `\0${code.push(its) - 1}\0`)
-    .replace(/\[([^[\]]+)\]\((?:[^)\s\]]|\](?!\())+\)/gu, '$1')
-    .replace(/^(?:#+|[-*>])\s+|\*\*|`/gu, '')
-    .replace(/(?<![\p{L}\p{N}*])\*(\S(?:[^*]*\S)?)\*(?![\p{L}\p{N}*])/gu, '$1')
-    .replace(/\0(\d+)\0/gu, (_all, at: string) => code[Number(at)] ?? '');
-}
 const cut = (text: string, most = STEP_CHARS) => {
-  const line = wordsOf(text.trim().split('\n')[0]);
+  const line = plainWords(cutText(text.trim().split('\n')[0], 2_000));
   return line.length > most ? `${line.slice(0, most).replace(/\s+\S*$/u, '')}…` : line;
 };
 

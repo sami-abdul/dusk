@@ -1,9 +1,9 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { BRAND } from '@dusk/shared';
+import { plainWords } from '@dusk/shared/markdown';
 import { CardGlassToaster } from '@/components/CardGlassToaster';
 import { newerInThread } from '@/components/inbox/NewerInThread';
 import { createToaster, toast } from '@/components/liquid-glass/glass-toast';
-import { InlineMarkdown } from '@/components/MarkdownText';
 import { usePageAlerts } from '@/hooks/usePageAlerts';
 import { chosenAlerts } from '@/lib/alert-choice';
 import { onSoundAllowed, playSound, soundAllowed } from '@/lib/alert-sound';
@@ -34,9 +34,10 @@ export function newCardWords(cards: InboxCard[], groupOf: ReturnType<typeof grou
     return { title: `${cards.length} new cards need you`, from: more > 0 ? `${sources.slice(0, 3).join(', ')} and ${more} more` : sources.join(', ') };
   }
   const source = cardSource(card);
-  const title = cardToastRef(card).cardTitle ?? source;
+  const rawTitle = cardToastRef(card).cardTitle;
+  const title = rawTitle ? plainWords(rawTitle) : source;
   // Where the thread names the card, its headline is only a state, such as "Run failed".
-  const from = [title === source ? cardHeadline(card) : source, groupOf(card)];
+  const from = [title === source ? plainWords(cardHeadline(card)) : source, groupOf(card)];
   return { title, from: from.filter((words) => words && words !== title).join(' · ') };
 }
 
@@ -84,7 +85,7 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
     if (next !== said.current) {
       said.current = next;
       if (words) {
-        queue(<span className="line-clamp-2"><InlineMarkdown plainLinks text={words.title} /></span>, {
+        queue(<span className="line-clamp-2">{words.title}</span>, {
           id: NEW_CARDS,
           duration: STAYS_MS,
           description: words.from && <span className="line-clamp-2">{words.from}</span>,

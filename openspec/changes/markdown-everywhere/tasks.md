@@ -13,10 +13,10 @@
 
 ## 3. Everywhere else
 
-- [ ] 3.1 Comms: the rows, About, and what is written to a person
-- [ ] 3.2 Workstreams: the rows, the panel and the page of a group
-- [ ] 3.3 Search finds words that stand in marks, and shows them without
-- [ ] 3.4 Recent activity, Health and Settings
+- [x] 3.1 Comms: the rows, About, and what is written to a person
+- [x] 3.2 Workstreams: the rows, the panel and the page of a group
+- [x] 3.3 Search finds words that stand in marks, and shows them without
+- [x] 3.4 Recent activity, Health and Settings
 
 ## 4. Checks
 

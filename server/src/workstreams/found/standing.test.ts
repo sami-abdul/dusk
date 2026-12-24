@@ -56,6 +56,8 @@ describe('how a workstream stands', () => {
     expect(next(`## ${'Is this right? '.repeat(9)}`)).toBe(`Answer: ${'Is this right? '.repeat(7)}Is this right?…`);
     expect(stand([['NW-1', 'Rename `cart` to **basket**', { by: 'Dana Reyes' }]]).next!.text).toBe('Rename cart to basket');
     expect(next('Delete `*.log`, `tmp/*` and **`**/old`**?')).toBe('Answer: Delete *.log, tmp/* and **/old?');
+    expect(next('Approve ~~old~~ **the new pri…')).toBe('Answer: Approve old the new pri…');
+    expect(next('Keep `**bold**` as written')).toBe('Answer: Keep **bold** as written');
   });
 
   const omars = (title: string, more: Issues[number][2] = {}): Issues[number] => ['NW-1', title, { by: 'Omar Haddad', moved: 4, ...more }];

@@ -2,6 +2,7 @@ import { WORK_NAME_MAX } from '@dusk/shared';
 import { Fragment, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ChevronRight, CircleDashed, NotebookPen } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
+import { InlineMarkdown } from '@/components/MarkdownText';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useHold } from '@/hooks/useHold';
 import { whenCut } from '@/lib/cut-text';
@@ -169,7 +170,7 @@ export function WorkList({
                 data-work-chosen={is(chosen, 'group', id) && pressed === 'loose' ? '' : undefined}
                 onPress={() => openGroup('loose', looseFound?.words)(id)}
               >
-                <b>{looseLine(loose)}</b>&ensp;without a workstream{looseFound && <>&ensp;·&ensp;{looseFound.first.ref} {looseFound.first.text}</>}
+                <b>{looseLine(loose)}</b>&ensp;without a workstream{looseFound && <>&ensp;·&ensp;{looseFound.first.ref} <InlineMarkdown plainLinks text={looseFound.first.text} /></>}
               </FoldLine>
             )}
           </section>
