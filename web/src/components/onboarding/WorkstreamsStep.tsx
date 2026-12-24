@@ -63,6 +63,8 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   const [lit, setLit] = useState<Key | null>(null);
   const [unfolded, setUnfolded] = useState(false);
   const [starting, setStarting] = useState(false);
+  /** The press under way began on the button of the open menu. It closes that, so its click opens nothing. */
+  const closing = useRef(false);
   /** Where the keyboard goes on, the first of these places that is there. */
   const goesTo = useRef<string[]>([]);
   const menuNow = useRef(menu);
@@ -140,11 +142,12 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
     const marks = goesTo.current;
     if (marks.length === 0 || typeof document === 'undefined') return;
     const at = document.activeElement;
+    const inMenu = Boolean(at?.closest?.('[role="menu"]'));
     // A menu takes the keyboard a moment after it opens, and gives it up a frame after it closes.
-    if (!menuClosed && (menuNow.current || at?.closest?.('[role="menu"]'))) return;
+    if (!menuClosed && (menuNow.current || inMenu)) return;
     goesTo.current = [];
-    // Somebody who went on to something else meanwhile stays there.
-    if (!menuClosed && at && at !== document.body) return;
+    // Somebody who went on to something else meanwhile stays there, as after a press beside the menu.
+    if (at && at !== document.body && !inMenu) return;
     const next = marks.map((mark) => document.querySelector<HTMLElement>(`[data-work-at="${CSS.escape(mark)}"]`)).find(Boolean);
     if (!next) return;
     next.focus({ preventScroll: true });
@@ -280,6 +283,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   /** The cross opens the menu at the reasons to dismiss, the dots open all of it. */
   const menuButton = (one: One, page: 'all' | 'dismiss') => {
     const dismiss = page === 'dismiss';
+    const open = menu !== null && menu.page === page && `${menu.kind}:${menu.id}` === keyOf(one);
     return live && (
       <button
         type="button"
@@ -288,8 +292,12 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
         title={dismiss ? 'Dismiss' : 'Change'}
         aria-label={`${dismiss ? 'Dismiss' : 'Change'} ${one.name}`}
         aria-haspopup="menu"
-        aria-expanded={menu !== null && menu.page === page && `${menu.kind}:${menu.id}` === keyOf(one)}
-        onClick={(event) => openMenu(one, page, event.currentTarget)}
+        aria-expanded={open}
+        onPointerDown={() => { closing.current = open; }}
+        onClick={(event) => {
+          if (!closing.current || event.detail === 0) openMenu(one, page, event.currentTarget);
+          closing.current = false;
+        }}
       >
         {dismiss ? <X aria-hidden="true" /> : <Ellipsis aria-hidden="true" />}
       </button>
