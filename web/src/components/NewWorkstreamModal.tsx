@@ -645,7 +645,10 @@ export function NewWorkstreamModal({
   onSnapshot: (snap: DashboardSnapshot) => void;
   onStarted?: () => void;
 }) {
-  const projects = snapshot.projects ?? [];
+  // The form, and the text in it, stays while the app names no project for a moment.
+  const projectsRef = useRef<NonNullable<DashboardSnapshot['projects']>>([]);
+  if (snapshot.projects?.length) projectsRef.current = snapshot.projects;
+  const projects = projectsRef.current;
   const dialogRef = useRef<HTMLDivElement>(null);
   useFocusTrap(open, dialogRef, { autoFocus: false });
   const wsLabelMap = useMemo(() => {
