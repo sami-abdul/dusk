@@ -84,7 +84,7 @@ export function PhoneCardHead({
   return (
     <header
       data-card-header
-      className="flex min-h-14 shrink-0 items-center gap-1.5 border-b border-[var(--hairline)] py-1 pr-1.5 pl-1 pt-[max(4px,env(safe-area-inset-top))]"
+      className="flex min-h-14 shrink-0 items-center gap-1.5 border-b border-[var(--hairline)] py-1 pr-1.5 pl-1 pt-[max(4px,var(--edge-top,env(safe-area-inset-top)))]"
     >
       {onBack && (
         <Button type="button" size="icon" variant="ghost" aria-label="Back to Needs you" className="size-11 shrink-0" onClick={onBack}>

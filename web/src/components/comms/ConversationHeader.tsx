@@ -1,6 +1,7 @@
 import { useMemo, type ReactNode } from 'react';
 import { Archive, ArrowLeft, ChevronDown, ChevronRight, ChevronUp, ExternalLink, PanelRight } from 'lucide-react';
-import { DropdownContent, DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
+import { MenuContent } from '@/components/Menu';
+import { DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
 import { Tabs } from '@/components/ui/tabs';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { hasClosedDraft, timeOf, type CommsPerson, type CommsThread } from '@/lib/comms-people';
@@ -76,10 +77,10 @@ function ArchiveButton({ archive }: { archive: ArchiveAction }) {
   return (
     <Menu>
       <DropdownTrigger render={button} />
-      <DropdownContent align="end" className="w-60" collisionPadding={12}>
+      <MenuContent align="end" className="w-60" collisionPadding={12}>
         <MenuItem index={0} label="Archive with its draft" onSelect={archive.onAll} />
         <MenuItem index={1} label="Put only the draft away" onSelect={archive.onDrafts} />
-      </DropdownContent>
+      </MenuContent>
     </Menu>
   );
 }
@@ -250,7 +251,7 @@ export function ChannelTabs({ threads, open, nowMs, onOpen, compact }: {
               </Button>
             }
           />
-          <DropdownContent align="start" className="w-80 max-w-[calc(100vw-24px)]" collisionPadding={12} checkedIndex={siblings.findIndex(({ key }) => key === open.key)}>
+          <MenuContent align="start" className="w-80 max-w-[calc(100vw-24px)]" collisionPadding={12} checkedIndex={siblings.findIndex(({ key }) => key === open.key)}>
             <DropdownLabel>{`${siblings.length} conversations`}</DropdownLabel>
             {siblings.map((thread, index) => (
               <MenuItem
@@ -261,7 +262,7 @@ export function ChannelTabs({ threads, open, nowMs, onOpen, compact }: {
                 onSelect={() => onOpen(thread)}
               />
             ))}
-          </DropdownContent>
+          </MenuContent>
         </Menu>
       )}
     </div>

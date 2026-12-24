@@ -3267,13 +3267,13 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
     expect(csvHtml).toContain('data-chunk-retry');
     expect(csvHtml).toContain('data-chunk-reload');
     expect(csvHtml).toContain('<pre data-chunk-raw-fallback="csv"><code>day,signups\nMon,120\nTue,141</code></pre>');
-    expect(csvHtml).not.toContain('fixed right-4 bottom-4');
+    expect(csvHtml).not.toMatch(/\bfixed\b/);
     expect(csvHtml).not.toContain('deadbeef.js');
 
     const htmlFallback = renderFailedPreview('HTML preview', 'html', '<section><h1>Weekly report</h1></section>');
     expect(htmlFallback).toContain('data-chunk-error-flow');
     expect(htmlFallback).toContain('&lt;section&gt;&lt;h1&gt;Weekly report&lt;/h1&gt;&lt;/section&gt;');
-    expect(htmlFallback).not.toContain('fixed right-4 bottom-4');
+    expect(htmlFallback).not.toMatch(/\bfixed\b/);
   });
 
   it('7. preserves settlement errors and successful snapshots outside the tracker view', async () => {

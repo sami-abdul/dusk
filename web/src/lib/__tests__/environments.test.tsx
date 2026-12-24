@@ -1,11 +1,11 @@
 import { act, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { REPLY_MAX_CHARS, type PairRequest, type SetupMapMachine } from '@dusk/shared';
+import { REPLY_MAX_CHARS, type MachineConnection, type PairRequest, type SetupMapMachine } from '@dusk/shared';
 import { AddEnvironmentModal } from '@/components/environments/AddEnvironmentModal';
 import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
 import { EnvironmentsListView, MachineButton, type Controls } from '@/components/environments/EnvironmentsListView';
-import { EnvironmentsMapView } from '@/components/environments/EnvironmentsMapView';
+import { EnvironmentsMapView, placeCards } from '@/components/environments/EnvironmentsMapView';
 import { draftStorageKey } from '@/components/decision/logic';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import * as toastModule from '@/components/liquid-glass/glass-toast';
@@ -26,8 +26,10 @@ import { t3State } from './t3-state';
 
 const route = { health: 'healthy', mode: 'rpc', successes: 3, latencyMs: 12, checkedAt: null, lastSuccessAt: null } as const;
 const connected = { state: 'connected', route: 'tailscale', reason: null, fix: null } as const;
+/** The person prefers LAN, which does not answer now. */
+const overTailscale = { ...connected, better: 'lan' } as const;
 const studio: Machine = {
-  id: 'env-studio', name: 'Studio', enabled: true, status: 'online', connection: connected, kind: 'desktop',
+  id: 'env-studio', name: 'Studio', enabled: true, status: 'online', connection: overTailscale, kind: 'desktop',
   activeRoute: 'tailscale', preferredRoute: 'lan', localFallback: false, linkOut: 'app', addedAt: '',
   t3Version: null, switchedAt: 0, lastSyncedAt: null, linkedEnvironments: [], thisDevice: false, routes: [
     { ...route, kind: 'tailscale', origin: 'https://studio.example.ts.net' },
@@ -39,7 +41,7 @@ const laptop: Machine = {
   connection: { ...connected, route: 'local' }, routes: [{ ...route, kind: 'local', origin: 'http://127.0.0.1:3773' }],
 };
 const here = machine();
-const paired = machine({ environmentId: 'env-studio', label: 'Studio', source: 'paired', connection: connected });
+const paired = machine({ environmentId: 'env-studio', label: 'Studio', source: 'paired', connection: overTailscale });
 const attic = linkedMachine('Attic');
 const asleep = linkedMachine('Barn', { state: 'asleep', reason: 'Asleep or offline. Wake it, then try again.' });
 
@@ -98,7 +100,8 @@ describe('Connections', () => {
   it('maps every machine with how it stands, and only the routes some machine has', async () => {
     const html = (await open()).markup();
     for (const text of ['Your T3 machines', '2 of 4 connected', 'Laptop', 'This device', 'Studio', 'Connected over Tailscale',
-      'Attic', 'Not connected yet', 'Barn', 'Asleep or offline. Wake it, then try again.', 'A green line is the route in use.']) {
+      'Attic', 'Connects over Tailscale. After that, T3 Connect works too, if it is on there.', 'Barn',
+      'Asleep or offline. Wake it, then try again.', 'A green line is the route in use.']) {
       expect(html).toContain(text);
     }
     expect(html).toContain('aria-label="Connect, Attic"');
@@ -106,7 +109,7 @@ describe('Connections', () => {
     expect(html).toMatch(/env-route" data-active="true"[^>]*>.*?Tailscale/);
     expect(html).toMatch(/env-route" data-active="false"[^>]*><svg[^>]*>(?:(?!<\/svg>).)*<\/svg>LAN/);
     // No machine has T3 Connect, so the map does not draw it. The machines not connected have no line.
-    expect(html).not.toContain('T3 Connect');
+    expect(html).not.toContain('T3 Connect</div>');
     expect(html.match(/data-loose="true"/g)).toHaveLength(2);
   });
 
@@ -195,7 +198,7 @@ describe('Connections', () => {
 
   it('shows the routes, the settings and what each does in the list', async () => {
     const html = (await open('list')).markup();
-    for (const text of ['Tailscale · in use · 12 ms', 'LAN · no answer', 'Uses Tailscale until LAN answers steadily.', 'The best that answers',
+    for (const text of ['Connected over Tailscale. Switches to LAN when that answers.', 'Tailscale · in use · 12 ms', 'LAN · no answer', 'The best that answers',
       'Use this machine. Turned off, its threads leave the inbox and nothing is sent to it.', 'Test replies', 'Check now',
       'Add another address', 'aria-label="Disconnect Studio"']) {
       expect(html).toContain(text);
@@ -209,6 +212,32 @@ describe('Connections', () => {
     const elsewhere = render(<EnvironmentsListView rows={[{ machine: near, view: other }]} controls={controls()} />);
     expect(elsewhere).toContain('Local address · in use');
     expect(elsewhere).not.toContain('Keep showing its threads');
+  });
+
+  it('names the route in reserve, in the line of the machine and beside its address', () => {
+    const connection = { ...connected, reserve: ['t3_connect' as const] };
+    const view: Machine = { ...studio, connection, preferredRoute: null,
+      routes: [studio.routes[0], { ...route, kind: 't3_connect', origin: 'https://prod-0a1b.t3coderelay.com', latencyMs: 80 }] };
+    const html = render(<EnvironmentsListView rows={[{ machine: { ...paired, connection }, view }]} controls={controls()} />);
+    expect(html).toContain('Connected over Tailscale. T3 Connect takes over if that stops.');
+    expect(html).toContain('T3 Connect · in reserve · 80 ms');
+  });
+
+  it('says how a machine is reached that can be read and not answered, beside that it cannot be', () => {
+    const connection: MachineConnection = { ...overTailscale, state: 'read_only', reason: 'It can be read, but not answered.', fix: 'press' };
+    const html = render(<EnvironmentsListView rows={[{ machine: { ...paired, connection }, view: { ...studio, connection } }]} controls={controls()} />);
+    expect(html).toContain('>It can be read, but not answered.<');
+    expect(html).toContain('<p>Read over Tailscale. Switches to LAN when that answers.</p>');
+  });
+
+  it('gives each card of the map the room it is drawn with, in a map that is never low', () => {
+    expect(placeCards([60])).toEqual({ height: 350, middles: [175] });
+    const heights = [60, 190, 76, 449, 92];
+    const { height, middles } = placeCards(heights);
+    const cards = heights.map((own, i) => ({ top: middles[i] - own / 2, bottom: middles[i] + own / 2 }));
+    expect(new Set(cards.slice(1).map((card, i) => card.top - cards[i].bottom))).toEqual(new Set([36]));
+    expect(cards[0].top).toBe(height - cards[4].bottom);
+    expect(cards[0].top).toBeGreaterThan(20);
   });
 
   it('says what the server says about this device, and when it does not say how the machines stand', async () => {
