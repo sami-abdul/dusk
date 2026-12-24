@@ -104,6 +104,21 @@ describe('a search', () => {
     expect(list({ query: 'roasters', tab: 'moving' }, shownWork({ groups: told, workstreams: rows }))).toEqual([]);
   });
 
+  it('finds what belongs to no workstream, names the newest of it, and counts only what has the words', () => {
+    const big = [group('north', 'Northwind', { loose: { tasks: 3, pullRequests: 1 } }), groups[1]];
+    const without = (id: string) => (id === 'north' ? {
+      tasks: [task('NW-140', 'Renew the certificate'), task('NW-90', 'Old certificate'), task('NW-12', 'Clean up')], pullRequests: [pull(41, 'Certificate from a file')],
+    } : undefined);
+    const looseOf = (query: string, tab: ListedWork['tab'] = 'all') => list({ query, without, tab }, shownWork({ groups: big, workstreams: rows }))
+      .filter(({ loose }) => loose).map(({ id, loose, looseFound }) => [id, loose, looseFound]);
+    const first = { kind: 'task', ref: 'NW-140', text: 'Renew the certificate' };
+    expect(looseOf('certificate')).toEqual([['north', { tasks: 2, pullRequests: 1 }, { first, words: 'certificate' }]]);
+    // The name of the group narrows it down, and finds nothing by itself
+    expect(looseOf('northwind 41')).toEqual([['north', { tasks: 0, pullRequests: 1 }, { first: { kind: 'pull_request', ref: '#41', text: 'Certificate from a file' }, words: '41' }]]);
+    expect(looseOf('northwind')).toEqual([]);
+    expect(looseOf('certificate', 'moving')).toEqual([]);
+  });
+
   it('cuts a long text before the words that it was found by, whatever their accents', () => {
     expect(partWith(['cafe'], 'Alles über das Café')).toBe('Alles über das Café');
     expect(partWith(['billing'], 'One two three four five six seven eight nine billing and the rest')).toBe('… five six seven eight nine billing and the rest');

@@ -46,25 +46,33 @@ export interface GroupPanelProps {
   failed: boolean;
   onRetry: () => void;
   nowMs: number;
+  /** What a search on the page found here. Its words go on in the search of this list. */
+  sought?: { words: string } | null;
 }
 
 /** What a group is about, and what belongs to it and to none of its workstreams, the newest first. */
-export function GroupPanel({ group, title, context, detail, failed, onRetry, nowMs }: GroupPanelProps) {
+export function GroupPanel({ group, title, context, detail, failed, onRetry, nowMs, sought = null }: GroupPanelProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(listRef, { axis: 'y' });
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(sought?.words ?? '');
   const [reach, setReach] = useState(STEP);
+  useEffect(() => {
+    if (!sought) return;
+    setQuery(sought.words);
+    setReach(STEP);
+  }, [sought]);
   const words = useDeferredValue(query);
   const { tasks, pullRequests: pulls } = contentsOf(detail ?? { tasks: [], pullRequests: [] }, todayKey(nowMs), 'newest');
   const few = tasks.length + pulls.length <= GLANCE;
   /** Once the list got short its field is gone, and what was typed there narrows nothing any more. */
   const searched = few ? '' : words.trim();
   const both = !few && tasks.length > 0 && pulls.length > 0;
-  const [picked, setPicked] = useState<'tasks' | 'pulls'>('tasks');
-  const side = both ? picked : tasks.length > 0 ? 'tasks' : 'pulls';
+  /** Until the person picks one, the tab that has something. */
+  const [picked, setPicked] = useState<'tasks' | 'pulls' | null>(null);
+  const [foundTasks, foundPulls] = [tasksWith(words, tasks), pullsWith(words, pulls)];
+  const side = (both && picked) || (foundTasks.length > 0 || foundPulls.length === 0 && tasks.length > 0 ? 'tasks' : 'pulls');
   const tabSize = useTabSize();
-  const found: readonly (FoundTask | TrackerPullRequest)[] = few ? [...tasks, ...pulls]
-    : side === 'tasks' ? tasksWith(words, tasks) : pullsWith(words, pulls);
+  const found: readonly (FoundTask | TrackerPullRequest)[] = few ? [...tasks, ...pulls] : side === 'tasks' ? foundTasks : foundPulls;
   const mine = (detail?.waits ?? []).filter(({ on }) => on === 'you');
   /** Everything in the group belongs to a workstream, and the line above says so. */
   const none = group.loose.tasks + group.loose.pullRequests === 0 && tasks.length + pulls.length === 0;
@@ -142,8 +150,8 @@ export function GroupPanel({ group, title, context, detail, failed, onRetry, now
                   setReach(STEP);
                 }}
               >
-                <TabsItem index={0} label={`Tasks ${tasksWith(words, tasks).length}`} />
-                <TabsItem index={1} label={`Pull requests ${pullsWith(words, pulls).length}`} />
+                <TabsItem index={0} label={`Tasks ${foundTasks.length}`} />
+                <TabsItem index={1} label={`Pull requests ${foundPulls.length}`} />
               </Tabs>
             </div>
           )}

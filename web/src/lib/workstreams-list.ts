@@ -32,8 +32,10 @@ export interface WorkSection {
   rows: WorkHit[];
   /** Those that one line stands for until it is pressed. */
   quiet: WorkHit[];
-  /** What belongs to the group and to none of its workstreams. */
+  /** What belongs to the group and to none of its workstreams. In a search, how much of that has the words. */
   loose: WorkGroup['loose'] | null;
+  /** The newest of those that a search found, and the words that it found them by. */
+  looseFound: { first: WorkFound; words: string } | null;
   /** The words of a search, where the person wrote them about the group. */
   found: string | null;
 }
@@ -94,6 +96,8 @@ export function partWith(words: readonly string[], text: string): string {
 
 const taskTexts = (task: FoundTask) => [task.issueKey, task.title, task.assigneeName, ...task.labels];
 const pullTexts = ({ title, repository, number, reviewers }: TrackerPullRequest) => [title, repository, `#${number}`, ...reviewers];
+const taskFound = ({ issueKey, title }: FoundTask): WorkFound => ({ kind: 'task', ref: issueKey, text: title });
+const pullFound = ({ number, title }: TrackerPullRequest): WorkFound => ({ kind: 'pull_request', ref: `#${number}`, text: title });
 
 /** A search among the tasks and pull requests of one list. */
 export const tasksWith = (query: string, tasks: readonly FoundTask[]) => tasks.filter((task) => holds(searchWords(query), taskTexts(task)));
@@ -115,11 +119,23 @@ function hitFor(row: FoundWorkstream, groupName: string, words: readonly string[
   const missing = words.filter((word) => !holds([word], seen));
   if (row.context && holds(missing, [row.context])) return { row, found: { kind: 'context', ref: null, text: partWith(missing, row.context) } };
   const task = tasks.find((one) => holds(missing, taskTexts(one)));
-  if (task) return { row, found: { kind: 'task', ref: task.issueKey, text: task.title } };
+  if (task) return { row, found: taskFound(task) };
   const pull = pulls.find((one) => holds(missing, pullTexts(one)));
-  if (pull) return { row, found: { kind: 'pull_request', ref: `#${pull.number}`, text: pull.title } };
+  if (pull) return { row, found: pullFound(pull) };
   const place = row.places.find(({ name }) => holds(missing, [name]));
   return { row, found: place ? { kind: 'place', ref: null, text: place.name } : null };
+}
+
+/** What a search finds among the work of a group that belongs to no workstream. Words of the group's name find nothing by themselves. */
+function looseWith(words: readonly string[], groupName: string, inside: WorkInside | undefined): Pick<WorkSection, 'loose' | 'looseFound'> {
+  const rest = words.filter((word) => !holds([word], [groupName])).join(' ');
+  const tasks = rest ? tasksWith(rest, inside?.tasks ?? []) : [];
+  const pulls = rest ? pullsWith(rest, inside?.pullRequests ?? []) : [];
+  if (tasks.length + pulls.length === 0) return { loose: null, looseFound: null };
+  return {
+    loose: { tasks: tasks.length, pullRequests: pulls.length },
+    looseFound: { first: tasks[0] ? taskFound(tasks[0]) : pullFound(pulls[0]), words: rest },
+  };
 }
 
 export interface ListedWork {
@@ -127,10 +143,12 @@ export interface ListedWork {
   query: string;
   /** The tasks and pull requests of a workstream, as far as they are read. */
   inside?: (id: string) => WorkInside | undefined;
+  /** Those of a group that belong to none of its workstreams, the newest first. */
+  without?: (groupId: string) => WorkInside | undefined;
 }
 
 /** The parts of the page in their order. */
-export function listWork({ groups, rows }: ShownWork, { tab, query, inside }: ListedWork): WorkSection[] {
+export function listWork({ groups, rows }: ShownWork, { tab, query, inside, without }: ListedWork): WorkSection[] {
   const words = searchWords(query);
   const names = new Map(groups.map(({ id, name }) => [id, name]));
   const hits = rows
@@ -142,12 +160,14 @@ export function listWork({ groups, rows }: ShownWork, { tab, query, inside }: Li
 
   const sections = groups.flatMap((group): WorkSection[] => {
     const own = hits.filter(({ row }) => row.groupId === group.id && !row.pinned).sort(byStanding);
-    const loose = whole && (group.loose.tasks > 0 || group.loose.pullRequests > 0) ? group.loose : null;
-    const found = words.length > 0 && tab === 'all' && group.context && holds(words, [group.context]) ? partWith(words, group.context) : null;
+    const searched = tab === 'all' && words.length > 0;
+    const { loose, looseFound } = searched ? looseWith(words, group.name, without?.(group.id))
+      : { loose: whole && group.loose.tasks + group.loose.pullRequests > 0 ? group.loose : null, looseFound: null };
+    const found = searched && group.context && holds(words, [group.context]) ? partWith(words, group.context) : null;
     if (own.length === 0 && !loose && !found) return [];
     const quiet = folds ? own.filter(({ row }) => row.standing === 'quiet') : [];
     return [{
-      id: group.id, name: group.name, pinned: false, count: own.length, rows: own.filter((hit) => !quiet.includes(hit)), quiet, loose, found,
+      id: group.id, name: group.name, pinned: false, count: own.length, rows: own.filter((hit) => !quiet.includes(hit)), quiet, loose, looseFound, found,
     }];
   });
   const best = ({ rows: shown, quiet }: WorkSection) =>
@@ -156,7 +176,7 @@ export function listWork({ groups, rows }: ShownWork, { tab, query, inside }: Li
 
   const pinned = hits.filter(({ row }) => row.pinned).sort(byStanding);
   return pinned.length === 0 ? sections : [
-    { id: PINNED, name: 'Pinned', pinned: true, count: pinned.length, rows: pinned, quiet: [], loose: null, found: null }, ...sections,
+    { id: PINNED, name: 'Pinned', pinned: true, count: pinned.length, rows: pinned, quiet: [], loose: null, looseFound: null, found: null }, ...sections,
   ];
 }
 

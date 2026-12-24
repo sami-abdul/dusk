@@ -274,4 +274,9 @@ it('shows what belongs to no workstream in steps, in the order of the server, wi
   expect(text(html)).toMatch(/Tasks 120.*Pull requests 125/);
   expect(text(html)).toContain('|Waits on you|1|Review: Build tools|');
   expect(html).toContain('Search what belongs to no workstream in Northwind');
+
+  // What the page's search found goes on here, on the tab that has it
+  const sought = text(renderToStaticMarkup(<GroupPanel group={of} detail={detail} failed={false} onRetry={vi.fn()} nowMs={NOW} sought={{ words: 'change 124' }} />));
+  expect(sought).toMatch(/\|Tasks 0\|.*\|Pull requests 1\|/);
+  expect(sought).toContain('|Found|1|Change 124|');
 });

@@ -18,8 +18,8 @@ import { cn } from '@/lib/utils';
 import {
   describeWork, dismissWork, hideGroup, mergeWork, movePlaceInto, moveWork, moveWorkToNewGroup, pinWork, placeAlone, renameWork, restoreWork, type WorkChange,
 } from '@/lib/workstreams-changes';
-import { WORK_TABS, countWork, firstToShow, listWork, pickedGroup, rowsInOrder, shownWork, type WorkTab } from '@/lib/workstreams-list';
-import { counted, lookingWords } from '@/lib/workstreams-words';
+import { WORK_TABS, contentsOf, countWork, firstToShow, listWork, pickedGroup, rowsInOrder, shownWork, type WorkTab } from '@/lib/workstreams-list';
+import { counted, lookingWords, todayKey } from '@/lib/workstreams-words';
 import { DismissedList, HiddenGroups } from './AwayList';
 import { ContextField } from './ContextField';
 import { GroupPanel } from './GroupPanel';
@@ -142,8 +142,12 @@ export function WorkstreamsPage({
   const counts = useMemo(() => countWork(shown.rows), [shown]);
   const searched = words.trim() !== '';
   const inside = searched ? details.work : undefined;
-  const sections = useMemo(() => listWork(shown, { tab, query: words, inside }), [shown, tab, words, inside]);
-  const ids = useMemo(() => shown.rows.map(({ id }) => id), [shown]);
+  const today = todayKey(nowMs);
+  const without = useMemo(() => (searched ? (id: string) => {
+    const held = details.group(id);
+    return held && contentsOf(held, today, 'newest');
+  } : undefined), [searched, details, today]);
+  const sections = useMemo(() => listWork(shown, { tab, query: words, inside, without }), [shown, tab, words, inside, without]);
   const names = useMemo(() => new Map(answer.groups.map(({ id, name }) => [id, name])), [answer]);
   const groupName = (id: string) => names.get(id) ?? '';
   const workOf = (id: string | null | undefined) => answer.workstreams.find((one) => one.id === id);
@@ -186,14 +190,21 @@ export function WorkstreamsPage({
   useEffect(() => {
     if (open && !phone) ask({ kind: 'work', id: open });
   }, [ask, open, phone, round]);
+  /** Everything that a search reads. */
+  const every = useMemo<Chosen[]>(() => [
+    ...shown.rows.map(({ id }) => ({ kind: 'work' as const, id })),
+    ...shown.groups.filter(({ loose }) => loose.tasks + loose.pullRequests > 0).map(({ id }) => ({ kind: 'group' as const, id })),
+  ], [shown]);
+  const toRead = useRef(every);
+  toRead.current = every;
   // Once as a search begins, and not with every answer that comes in meanwhile
-  const every = ids.join('\n');
+  const everyId = every.map(({ kind, id }) => `${kind}:${id}`).join();
   useEffect(() => {
-    if (searched) askAll(every ? every.split('\n') : []);
-  }, [askAll, every, searched]);
-  const unread = searched ? details.missing(ids) : 0;
+    if (searched) askAll(toRead.current);
+  }, [askAll, everyId, searched]);
+  const unread = searched ? details.missing(every) : 0;
   /** What a search knows nothing of, because it could not be read. */
-  const lost = searched ? ids.filter((id) => !details.work(id) && details.failed({ kind: 'work', id })).length : 0;
+  const lost = searched ? every.filter((one) => !details[one.kind](one.id) && details.failed(one)).length : 0;
 
   // ---- Nothing moves under the mouse ----
   const holding = useRef(0);
@@ -291,8 +302,11 @@ export function WorkstreamsPage({
       setOpen((now) => (now === id ? null : id));
     });
   }, [steady]);
-  const openGroup = (id: string) => {
+  /** What the search found in the group that was pressed there. */
+  const [sought, setSought] = useState<{ words: string } | null>(null);
+  const openGroup = (id: string, words?: string) => {
     setChosen({ kind: 'group', id });
+    setSought(words ? { words } : null);
     if (!wide) showSide();
   };
   const resting = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -592,6 +606,7 @@ export function WorkstreamsPage({
       failed={details.failed(current)}
       onRetry={retry}
       nowMs={nowMs}
+      sought={sought}
     />
   ) : panelRow && (
     <WorkPanel
@@ -624,8 +639,8 @@ export function WorkstreamsPage({
       return unread > 0 ? (
         <CenterState data-work-empty="searching" icon={ListChecks} tone="quiet" title="Looking in every workstream" line="The tasks and pull requests are being read." />
       ) : lost > 0 ? (
-        <CenterState data-work-empty="search-lost" icon={ListChecks} tone="care" title={`Nothing found for “${words.trim()}” so far`} line={`The tasks of ${counted(lost, 'workstream')} could not be read.`}>
-          <Button type="button" size="default" variant="secondary" leadingIcon={RefreshCw} onClick={() => askAll(ids)}>Try again</Button>
+        <CenterState data-work-empty="search-lost" icon={ListChecks} tone="care" title={`Nothing found for “${words.trim()}” so far`} line="Some tasks and pull requests could not be read.">
+          <Button type="button" size="default" variant="secondary" leadingIcon={RefreshCw} onClick={() => askAll(every)}>Try again</Button>
           <Button type="button" size="default" variant="secondary" onClick={() => setQuery('')}>Clear the search</Button>
         </CenterState>
       ) : (
@@ -781,12 +796,12 @@ export function WorkstreamsPage({
             </WorkList>
           )}
           {!nothing && sections.length > 0 && unread > 0 && (
-            <p role="status" className="px-3 pt-3 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">{`Looking in the tasks of ${counted(unread, 'more workstream')}.`}</p>
+            <p role="status" className="px-3 pt-3 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">Looking in more tasks and pull requests.</p>
           )}
           {!nothing && sections.length > 0 && unread === 0 && lost > 0 && (
             <p role="status" data-work-search-lost={lost} className="px-3 pt-3 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">
-              {`The tasks of ${counted(lost, 'more workstream')} could not be read.`}
-              <Button type="button" variant="ghost" className="ml-0.5 text-[var(--brand-ink)]" onClick={() => askAll(ids)}>Try again</Button>
+              Some tasks and pull requests could not be read.
+              <Button type="button" variant="ghost" className="ml-0.5 text-[var(--brand-ink)]" onClick={() => askAll(every)}>Try again</Button>
             </p>
           )}
           {foot}
