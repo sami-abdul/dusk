@@ -8,9 +8,11 @@ import {
   type MaintenanceModelConfig,
   type TidyingPlans,
 } from '@dusk/shared';
+import { CheckLine, useChecks } from '@/components/tidying/CheckLine';
+import { LeftOutPlans } from '@/components/tidying/LeftOutPlans';
 import { NoPlans } from '@/components/tidying/NoPlans';
 import { PlanCards } from '@/components/tidying/PlanCards';
-import { fitPick, planOffer, planOnScreen, type PlanOffer } from '@/components/tidying/plans';
+import { fitPick, LEFT_OUT_TITLE, planOffer, planOnScreen, type PlanOffer } from '@/components/tidying/plans';
 import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { useAgainWhenBack } from '@/lib/away';
@@ -40,8 +42,10 @@ function planOf(settings: AutomationSettingsState): MaintenanceModelConfig | nul
  */
 function missingText(offer: PlanOffer, inUse: MaintenanceModelConfig | null): string | null {
   if (!inUse) return null;
-  if (offer.kind === 'none') return 'The plan you picked before is no longer in T3.';
   if (offer.kind === 'unread') return 'Tidying stays on the plan you picked before.';
+  const left = (offer.kind === 'none' ? offer : offer.plans).leftOut?.find((c) => c.providerInstanceId === inUse.providerInstanceId);
+  if (left) return `Tidying cannot use ${left.displayName}, the plan you picked. The reason is below.`;
+  if (offer.kind === 'none') return 'The plan you picked before is no longer in T3.';
   const old = offer.plans.notes.length > 0;
   const plan = offer.plans.candidates.find((c) => c.providerInstanceId === inUse.providerInstanceId);
   if (!plan) {
@@ -147,18 +151,29 @@ export function TidyingPlanSection({
   // While tidying is paused the server gives the reason here and in place of the cards. Once is enough.
   const why = offer?.kind === 'unread' ? offer.why : null;
   const ran = why ? settings.providerNote?.replace(why, '').trim() : settings.providerNote;
-  // The server's note may already say that the plan or its model is gone, or why nothing could be read.
-  // Any other note leaves the missing plan to be said here.
-  const told = Boolean(ran) && (offer?.kind === 'unread' || ran!.includes('no longer'));
+  // The server's note may already say that the plan or its model is gone, or that it cannot tidy, or why
+  // nothing could be read. Any other note leaves the missing plan to be said here.
+  const told = Boolean(ran) && (offer?.kind === 'unread' || /no longer|cannot tidy/.test(ran!));
   // A list read before the plan in use was picked says nothing about it while a newer one is on its way.
   const older = reading && plans !== null && !samePlan(inUse, plans.inUse);
   const missing = offer && !told && !older ? missingText(offer, inUse) : null;
   const notes = [ran, missing, ...(list?.notes ?? [])].filter((note): note is string => Boolean(note));
 
+  const checks = useChecks(reading);
+  const busy = reading || checks.checking;
   const checkAgain = () => {
+    if (busy) return;
+    checks.press();
     void read(true);
     onReload();
   };
+  // Not disabled while T3 is checked: the keyboard would lose its place on it.
+  const checkButton = (variant: 'secondary' | 'tertiary') => (
+    <Button type="button" size="compact" variant={variant} leadingIcon={RefreshCw} aria-disabled={busy || undefined}
+      className="aria-disabled:cursor-default aria-disabled:opacity-60" data-check-plans onClick={checkAgain}>
+      Check again
+    </Button>
+  );
   const save = () => {
     if (!change) return;
     const { plan, profile } = change.consent;
@@ -175,9 +190,10 @@ export function TidyingPlanSection({
           Tidying plan
         </h3>
         {list && (
-          <Button type="button" size="compact" variant="tertiary" leadingIcon={RefreshCw} loading={reading} data-check-plans onClick={checkAgain}>
-            Check again
-          </Button>
+          <div className="plan-check">
+            <CheckLine checking={checks.checking} at={checks.at} />
+            {checkButton('tertiary')}
+          </div>
         )}
       </div>
       <p id={ASK_ID} className="mb-3 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
@@ -195,15 +211,12 @@ export function TidyingPlanSection({
         </div>
       )}
       {list && (
-        <PlanCards plans={list} pick={shown} onPick={setPick} labelledBy={ASK_ID} disabled={saving} wide />
+        <>
+          <PlanCards plans={list} pick={shown} onPick={setPick} labelledBy={ASK_ID} disabled={saving} wide />
+          <LeftOutPlans plans={list.leftOut} title={LEFT_OUT_TITLE} />
+        </>
       )}
-      {offer && offer.kind !== 'plans' && (
-        <NoPlans offer={offer}>
-          <Button type="button" size="compact" variant="secondary" leadingIcon={RefreshCw} loading={reading} data-check-plans onClick={checkAgain}>
-            Check again
-          </Button>
-        </NoPlans>
-      )}
+      {offer && offer.kind !== 'plans' && <NoPlans offer={offer} checks={checks}>{checkButton('secondary')}</NoPlans>}
 
       <div className="mt-3 flex flex-col sm:flex-row sm:items-center sm:justify-between sm:gap-3">
         <p data-tidy-disclosure className="text-[12px] leading-[17px] text-[var(--ink-secondary)]">

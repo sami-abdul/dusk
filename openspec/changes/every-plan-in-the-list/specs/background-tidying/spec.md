@@ -1,0 +1,54 @@
+## ADDED Requirements
+
+### Requirement: Every Plan Is In The List
+Every plan that is on in T3 SHALL be in the list where the person picks the plan for tidying. A plan that tidying can use SHALL have a card. Any other SHALL stand in a row below the cards, with its logo, its name, the reason in a few words, and what to do when something helps. A row SHALL NOT be pickable. Without any card, the rows SHALL also name the Claude and Codex plans that are turned off in T3 or whose program T3 cannot find.
+
+While the plan the person picked stands in such a row, Dusk SHALL say that it cannot tidy, and SHALL NOT say that it is gone from T3. Tidying SHALL use another plan that can run, or raise the Needs You card with the reason when none can. The list SHALL hold no email address, no folder and no value of a variable.
+
+#### Scenario: Only T3 is signed in
+- **WHEN** the only plan in T3 is a ChatGPT account connected in T3 itself
+- **THEN** its row says that T3 keeps this sign-in to itself, and that signing in to Codex itself, under Settings and Providers in T3, helps
+
+#### Scenario: Another agent
+- **WHEN** Codex and Cursor are on in T3
+- **THEN** Codex has a card, and the row of Cursor below it says that tidying runs on Claude and Codex plans only
+
+#### Scenario: Nothing set up
+- **WHEN** Claude is turned off in T3 and T3 cannot find the program of Codex
+- **THEN** the step says "No plan to pick yet", and a row for each says which of the two it is and what to do
+
+#### Scenario: Picked plan cannot tidy any more
+- **WHEN** tidying runs on "Studio Max" and Dusk no longer finds its program, while another plan has room
+- **THEN** the next pass uses the other plan, and Settings says that "Studio Max" cannot tidy, with the reason in its row
+
+### Requirement: A Run Uses The Account T3 Uses
+Tidying SHALL start a plan's program with the folder, the program and the variables that T3's settings name for that plan. Where T3 names no folder, the program's own usual folder SHALL serve, also for a plan the person added. Where Dusk cannot do the same as T3, the plan SHALL be listed with the reason and SHALL NOT run:
+
+- T3 keeps the sign-in to itself.
+- T3 keeps a variable secret that says who signs in or where requests go, by its name.
+- The folder lies outside the person's home folder and T3's own.
+- The launch arguments in T3 name settings, a profile or an address.
+- Its Codex sends requests to a provider or address that tidying cannot use, or a company sets the tools of it.
+- Dusk cannot find the program.
+
+A secret variable for something else, such as a key for a tool, SHALL NOT count, because a run has no tools. Dusk SHALL NOT read a secret of T3's, and SHALL NOT show or log the value of any variable.
+
+#### Scenario: Address in a variable
+- **WHEN** a Claude plan has the variable `ANTHROPIC_BASE_URL` in T3 as plain text
+- **THEN** a run sends its request to that address, as T3 does
+
+#### Scenario: Secret key
+- **WHEN** a Claude plan has the variable `ANTHROPIC_API_KEY` in T3 and T3 keeps it secret
+- **THEN** no run starts on that plan, and its row says that only T3 can read this variable
+
+#### Scenario: Secret for a tool
+- **WHEN** a plan has the secret variable `GITHUB_TOKEN` in T3
+- **THEN** the plan has a card, and a run starts without that variable
+
+#### Scenario: Plan added without a folder
+- **WHEN** the person added Codex once more in T3 and named no folder
+- **THEN** the plan has a card, and a run uses Codex as it is signed in on this computer
+
+#### Scenario: Program not found
+- **WHEN** Dusk cannot find the program of a plan
+- **THEN** its row says so and that T3 takes the full path as "Binary path", and no run starts on it

@@ -11,7 +11,7 @@ import type { Tools, ToolsApi } from '../../connectors/useTools';
 import { whatsappPlace } from '../../connectors/whatsapp-slot';
 import { WhatsAppSetupRow } from '../../whatsapp/WhatsAppSetupRow';
 import { ConnectorsStep, PREVIEW_TEXT } from '../ConnectorsStep';
-import { flowReducer, initialFlowState, type FlowState } from '../flow-state';
+import { flowReducer, initialFlowState, type FlowAction, type FlowState } from '../flow-state';
 import { ImportPreviewStep } from '../ImportPreviewStep';
 import { idleScan, type ScanState } from '../import-plan';
 import {
@@ -247,15 +247,17 @@ describe('the plan for tidying', () => {
   /** The step with the flow's own state behind it. */
   async function mountTidying(patch: Partial<FlowState> = {}, touch = false) {
     const box: { flow: FlowState } = { flow: { ...initialFlowState(defaultOnboardingPreferences(), 4), scan: scanned(), ...patch } };
+    let read: (action: FlowAction) => void = () => undefined;
     const screen = await mount(() => {
       const [flow, setFlow] = useState(box.flow);
       box.flow = flow;
+      read = (action) => setFlow((current) => flowReducer(current, action));
       return TidyingStep({
         flow, touch, onCheckAgain, onContinue, onBack: vi.fn(),
         onPick: (pick) => setFlow((current) => flowReducer(current, { type: 'pick', pick })),
       });
     });
-    return { screen, box };
+    return { screen, box, read: (action: FlowAction) => read(action) };
   }
   const button = (screen: Mounted) => byAttr(screen.view(), 'data-onb-continue', true);
   const foot = (screen: Mounted) => byAttr(screen.view(), 'data-onb-tidy-foot')['data-onb-tidy-foot'];
@@ -320,7 +322,7 @@ describe('the plan for tidying', () => {
     const html = screen.markup();
     expect(screen.markup()).toContain('data-no-plan="none"');
     expect(html).toContain('No plan to pick yet');
-    expect(html).toContain('Add one or turn one on there, then press Check again.');
+    expect(html).toContain('Set one up in T3, under Settings, Providers. Then press Check again.');
     expect(html).toContain('asks you in Needs You as soon as there is a plan.');
     expect(html).toContain('Pick a plan later');
     expect(html).not.toContain(TIDYING_DISCLOSURE.slice(0, 20));
@@ -331,6 +333,54 @@ describe('the plan for tidying', () => {
     expect(onCheckAgain).toHaveBeenCalledTimes(1);
     await click(button(screen));
     expect(onContinue).toHaveBeenCalledTimes(1);
+  });
+
+  const chat = {
+    providerInstanceId: 'chat', displayName: 'ChatGPT', shortBadge: 'CH', accentColor: null, driver: 'codex',
+    reason: 'T3 keeps this sign-in to itself.', advice: 'To use this account, sign in to Codex itself.',
+  };
+
+  it('names the plans that cannot tidy with the reason, below the cards or in their place', async () => {
+    const said = 'T3 keeps this sign-in to itself. To use this account, sign in to Codex itself.';
+    const beside = (await mountTidying({ scan: plans({ leftOut: [chat] }) })).screen.markup();
+    expect(beside).toMatch(new RegExp(`role="radiogroup".*These plans cannot tidy.*data-provider-logo="codex".*ChatGPT.*${said}`, 's'));
+    const alone = (await mountTidying({ scan: plans({ candidates: [], leftOut: [chat] }) })).screen.markup();
+    expect(alone).toMatch(new RegExp(`No plan to pick yet.*ChatGPT.*${said}`, 's'));
+    expect(alone).not.toContain('These plans cannot tidy');
+    expect((await mountTidying()).screen.markup()).not.toContain('These plans cannot tidy');
+  });
+
+  it('shows that "Check again" looks, and what came of it, with the text and the rows still there', async () => {
+    vi.useFakeTimers({ now: Date.parse('2026-12-24T09:00:00.000Z') });
+    const none = plans({ candidates: [], leftOut: [chat] });
+    const { screen, read } = await mountTidying({ scan: { ...none, result: { ...none.result!, scannedAt: '2026-12-24T08:57:00.000Z' } } });
+    expect(screen.markup()).toContain('Last checked 3 min ago. T3 has no plan that can tidy yet.');
+    onCheckAgain.mockImplementation(() => read({ type: 'scan-start' }));
+    const again = () => byAttr(screen.view(), 'data-onb-check-again', true);
+    await click(again());
+    const looks = () => {
+      const html = screen.markup();
+      expect(html).toMatch(/No plan to pick yet.*ChatGPT/s);
+      expect(html).not.toContain('onb-skeleton');
+      return /data-plan-checked[^>]*>([^<]*)</.exec(html)![1];
+    };
+    expect(looks()).toBe('Checking T3…');
+    // A second press while it looks asks nothing more. The button keeps the keyboard's place.
+    expect(again()).toMatchObject({ 'aria-disabled': true });
+    expect(again().disabled).toBeUndefined();
+    await click(again());
+    expect(onCheckAgain).toHaveBeenCalledTimes(1);
+    await act(async () => read({ type: 'scan-done', result: none.result! }));
+    expect(looks()).toBe('Checking T3…');
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(looks()).toBe('Last checked just now. T3 has no plan that can tidy yet.');
+    expect(again()['aria-disabled']).toBeUndefined();
+
+    // A plan that came in takes the place of that text right away.
+    await click(again());
+    await act(async () => read({ type: 'scan-done', result: scanResult() }));
+    expect(screen.markup()).toMatch(/Checking T3….*role="radiogroup"/s);
+    expect(screen.markup()).not.toContain('No plan to pick yet');
   });
 
   it('says why the plans could not be read, in the server\'s words when it gave some', async () => {

@@ -1,7 +1,11 @@
+import { useRef } from 'react';
 import { ArrowLeft, RefreshCw } from 'lucide-react';
 import { BRAND, TIDYING_ASK, TIDYING_DISCLOSURE } from '@dusk/shared';
+import { CheckLine, useChecks } from '../tidying/CheckLine';
+import { LeftOutPlans } from '../tidying/LeftOutPlans';
 import { NoPlans } from '../tidying/NoPlans';
 import { PlanCards } from '../tidying/PlanCards';
+import { LEFT_OUT_TITLE } from '../tidying/plans';
 import { tidyingAnswer, tidyingOffer, TIDYING_STEP, type FlowState, type TidyingAnswer, type TidyingOffer } from './flow-state';
 import type { MaintenanceModelConfig } from './onboarding-types';
 import { StepLayout } from './StepLayout';
@@ -74,7 +78,17 @@ export function TidyingStep({
   const offer = tidyingOffer(flow.scan);
   const answer = tidyingAnswer(flow);
   const reading = offer.kind === 'reading';
-  const missing = offer.kind === 'none' || offer.kind === 'unread' ? offer : null;
+  const checks = useChecks(reading, flow.scan.result?.scannedAt ?? null);
+  // What stands in the place of the cards stays there while T3 is checked again.
+  const settled = useRef(offer);
+  if (!reading) settled.current = offer;
+  const missing = settled.current.kind === 'none' || settled.current.kind === 'unread' ? settled.current : null;
+  const busy = reading || checks.checking;
+  const checkAgain = () => {
+    if (busy) return;
+    checks.press();
+    onCheckAgain();
+  };
   const elsewhere = elsewhereText(flow.elsewhere, offer, answer);
   const label = buttonLabel(answer, reading);
   const said = footText(answer, flow.scan);
@@ -86,9 +100,12 @@ export function TidyingStep({
       copy={<span id={ASK_ID} data-onb-tidy-ask>{TIDYING_ASK}</span>}
       extra={
         missing ? undefined : (
-          <button type="button" className="onb-link" data-onb-check-again aria-disabled={reading || undefined} onClick={() => !reading && onCheckAgain()}>
-            <RefreshCw className="size-3" aria-hidden="true" /> Check again
-          </button>
+          <>
+            <button type="button" className="onb-link" data-onb-check-again aria-disabled={busy || undefined} onClick={checkAgain}>
+              <RefreshCw className="size-3" aria-hidden="true" /> Check again
+            </button>
+            <CheckLine checking={checks.checking} at={checks.at} />
+          </>
         )
       }
       foot={
@@ -108,7 +125,7 @@ export function TidyingStep({
             <p key={note} className="onb-tidy-note" role="status" data-onb-list-note>{note}</p>
           ))}
 
-          {reading && (
+          {reading && !missing && (
             <div className="flex flex-col gap-2 py-2" role="status" aria-label="Reading your plans">
               {[0, 1, 2].map((i) => (
                 <div key={i} className="onb-skeleton" style={{ height: 92, borderRadius: 14 }} />
@@ -119,12 +136,13 @@ export function TidyingStep({
           {offer.kind === 'plans' && (
             <div className="py-2">
               <PlanCards plans={offer.plans} pick={flow.pick} onPick={onPick} labelledBy={ASK_ID} />
+              <LeftOutPlans plans={offer.plans.leftOut} title={LEFT_OUT_TITLE} />
             </div>
           )}
 
           {missing && (
-            <NoPlans offer={missing}>
-              <button type="button" className="onb-btn" data-size="xs" data-onb-check-again onClick={onCheckAgain}>
+            <NoPlans offer={missing} checks={checks}>
+              <button type="button" className="onb-btn" data-size="xs" data-onb-check-again aria-disabled={busy || undefined} onClick={checkAgain}>
                 <RefreshCw aria-hidden="true" /> Check again
               </button>
             </NoPlans>

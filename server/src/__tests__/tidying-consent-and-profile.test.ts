@@ -71,7 +71,7 @@ describe('tidying waits for the person to pick a plan', () => {
       getCatalog: async () => ({ live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku'), entry('codex-main', 'codex', 'gpt-mini')] }),
       t3Limits: async () => [limits('claude-main', 70), limits('codex-main', 20)],
       listSubscriptions: () => [],
-      canRun: () => true,
+      problem: () => null,
       t3TtlMs: 0,
     });
     const automation = new AutomationService(store, config(), () => ({}) as never, planner);
@@ -116,11 +116,14 @@ describe('tidying keeps to the bound T3 profile', () => {
     fakeProvider();
     const cfg = config({ t3BoundEnvironmentId: 'profile-a' });
     profile('profile-a');
-    expect(resolveProviderHomePath(cfg, 'claude-main')?.binaryPath).toBe(file('provider.cjs'));
+    expect(resolveProviderHomePath(cfg, 'claude-main')).toMatchObject({ binaryPath: file('provider.cjs') });
+    expect(llm.tidyingProblem(cfg, 'claude-main')).toBeNull();
+    const refused = { reason: T3_PROFILE_MISMATCH, advice: null };
     profile('profile-b');
-    expect(resolveProviderHomePath(cfg, 'claude-main')).toBeNull();
+    expect(resolveProviderHomePath(cfg, 'claude-main')).toEqual(refused);
+    expect(llm.tidyingProblem(cfg, 'claude-main')).toEqual(refused);
     fs.rmSync(file('environment-id'));
-    expect(resolveProviderHomePath(cfg, 'claude-main')).toBeNull();
+    expect(resolveProviderHomePath(cfg, 'claude-main')).toEqual(refused);
   });
 
   it('checks again when the model is about to run, and starts no provider', async () => {
@@ -144,21 +147,21 @@ describe('tidying keeps to the bound T3 profile', () => {
       getCatalog: async () => ({ live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku')] }),
       t3Limits: async () => [limits('claude-main', 10)],
       listSubscriptions: () => [],
-      canRun: (id) => Boolean(resolveProviderHomePath(cfg, id)?.binaryPath),
+      problem: (id) => llm.tidyingProblem(cfg, id),
       profileProblem: () => null,
       t3TtlMs: 0,
     });
-    // The planner's own guard, even when canRun would still say yes.
+    // The planner's own guard, even when nothing else speaks against the plan.
     const guarded = new MaintenancePlanner({
       getCatalog: async () => ({ live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku')] }),
       t3Limits: async () => [limits('claude-main', 10)],
       listSubscriptions: () => [],
-      canRun: () => true,
+      problem: () => null,
       profileProblem: () => T3_PROFILE_MISMATCH,
       t3TtlMs: 0,
     });
-    expect((await guarded.candidates()).candidates).toEqual([]);
-    expect((await planner.candidates()).candidates.every((c) => !c.quota.healthy)).toBe(true);
+    expect(await guarded.candidates()).toMatchObject({ candidates: [], leftOut: [], notes: [T3_PROFILE_MISMATCH] });
+    expect(await planner.candidates()).toMatchObject({ candidates: [], leftOut: [{ providerInstanceId: 'claude-main', reason: T3_PROFILE_MISMATCH }] });
 
     const automation = new AutomationService(store, cfg, () => ({}) as never, guarded);
     automation.update({ provider: 'claude-main', model: 'small-haiku' }, { profile: t3ProfileOnDisk(cfg) });

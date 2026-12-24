@@ -223,7 +223,7 @@ describe('the tidying step', () => {
     // A new read hides the old list, so nobody picks from a list about to change.
     expect(tidyingOffer({ status: 'loading', result: scanResult(), error: null })).toEqual({ kind: 'reading' });
     expect(tidyingOffer(ready())).toEqual({ kind: 'plans', plans: scanResult().maintenance });
-    expect(tidyingOffer(noPlans())).toEqual({ kind: 'none' });
+    expect(tidyingOffer(noPlans())).toEqual({ kind: 'none', leftOut: [] });
     expect(tidyingOffer(noPlans(['T3 did not send its list of plans.']))).toEqual({ kind: 'unread', why: 'T3 did not send its list of plans.' });
     expect(tidyingOffer(failed)).toEqual({ kind: 'unread', why: null });
     // Setup gave up waiting for a machine's threads. The plans it read stand.

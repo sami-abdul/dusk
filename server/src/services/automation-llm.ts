@@ -1,13 +1,16 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { z } from 'zod';
+import { BRAND } from '@dusk/shared/brand';
+import type { PlanProblem } from '@dusk/shared/types';
 import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
 import { commandPath } from '../adapters/files.js';
 import type { AutomationSettingsState, RuntimeConfig } from '../types.js';
-import { t3ProfileProblem } from '../config.js';
-import { resolveProviderHomePath } from './provider-catalog.js';
+import { isExecutableFile, t3ProfileProblem } from '../config.js';
+import { OTHER_AGENT, resolveProviderHomePath } from './provider-catalog.js';
 
 export const EFFORT_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
 
@@ -23,8 +26,9 @@ export type LlmResult<T> = { ok: true; data: T } | { ok: false; error: string; r
 export const INTERRUPTED = 'Tidying was stopped before it was done.';
 export const NO_ANSWER = 'The plan gave no answer in time, or its program stopped with an error.';
 export const UNREADABLE = 'The answer of the plan could not be read.';
-/** Nothing went out: T3 does not name a program for the plan, or it is not where T3 says. */
-export const NOT_STARTED = 'Tidying could not start this plan. Check it in T3, or pick another plan.';
+const NO_START = 'Tidying could not start this plan. ';
+/** Nothing went out: the program of the plan did not start. */
+export const NOT_STARTED = NO_START + 'Check it in T3, or pick another plan.';
 /** Nothing went out either, and no other plan would do better. */
 const NO_ROOM = 'Tidying could not start on this computer. Its disk may be full, or too many programs may be running.';
 const CROWDED: ReadonlySet<unknown> = new Set(['EAGAIN', 'EMFILE', 'ENFILE', 'ENOMEM']);
@@ -91,13 +95,13 @@ const CODEX_SYSTEM_SETTINGS: [file: string, words: RegExp][] = [
   [`/Library/Managed Preferences/${process.env.USER ?? ''}/com.openai.codex.plist`, /_toml_base64/],
 ];
 
-const managedTools = (name: string) =>
-  `A company sets the tools of this ${name}, and tidying cannot switch them off. Pick another plan.`;
+const managedTools = (name: string) => `A company sets the tools of this ${name}, and tidying cannot switch them off.`;
+const PICK_ANOTHER = ' Pick another plan.';
 
 /** What to tell the person about a program that would not start with these options, or null. Its own words stay out of it. */
 function whyItRefused(stderr: string, name: string): string | null {
   if (UNKNOWN_OPTION.test(stderr)) return `Tidying needs a newer ${name}. Update it, then try again.`;
-  return MANAGED_TOOLS.test(stderr) ? managedTools(name) : null;
+  return MANAGED_TOOLS.test(stderr) ? managedTools(name) + PICK_ANOTHER : null;
 }
 
 const CODEX_ROUTING = /\b(model_provider|openai_base_url|chatgpt_base_url|cli_auth_credentials_store)\b["']?\s*=/;
@@ -138,16 +142,67 @@ export function codexRouting(settings: string): string[] | null {
   return args;
 }
 
-/** Codex settings that are there and cannot be read: nobody knows where a request would go. */
-class UnknownSettings extends Error {}
-
-async function codexSettings(file: string): Promise<string> {
+/** A file of Codex settings, empty when there is none. One that is there and cannot be read throws. */
+function codexSettings(file: string): string {
   try {
-    return await readFile(file, 'utf8');
+    return readFileSync(file, 'utf8');
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return '';
-    throw new UnknownSettings();
+    throw err;
   }
+}
+
+/** What only a Codex plan needs: the settings a run passes on to it, or why it cannot run. */
+function codexSetup(homePath: string): string[] | PlanProblem {
+  try {
+    if (CODEX_SYSTEM_SETTINGS.some(([file, words]) => words.test(codexSettings(file)))) return { reason: managedTools('Codex'), advice: null };
+    return codexRouting(codexSettings(path.join(homePath, 'config.toml'))) ??
+      { reason: 'Its Codex uses a model provider or address that tidying cannot use.', advice: null };
+  } catch {
+    // Nobody knows where a request would go.
+    return { reason: 'Its Codex settings could not be read.', advice: 'Look at config.toml in its folder.' };
+  }
+}
+
+interface PlanStart {
+  codex: boolean;
+  program: string;
+  env: NodeJS.ProcessEnv;
+  /** Codex settings of the person that a run needs. */
+  routing: string[];
+}
+
+/**
+ * How tidying starts a plan's own program: as T3 does, with the same folder and the same variables. Or why it
+ * cannot. The list of plans and each run ask here, so a plan with a card is one that a run can start.
+ */
+function planStart(config: Parameters<typeof resolveProviderHomePath>[0], providerInstanceId: string): PlanStart | PlanProblem {
+  const home = resolveProviderHomePath(config, providerInstanceId);
+  if ('reason' in home) return home;
+  const { driver, homePath, namedHome, binaryPath: program, variables } = home;
+  // T3 manages the program of any other agent itself.
+  if (!program) return OTHER_AGENT;
+  const { HOME, USER, LANG, TMPDIR } = process.env;
+  const env: NodeJS.ProcessEnv = { HOME, USER, LANG, TMPDIR, ...variables, PATH: commandPath({ ...process.env, ...variables }) };
+  const places = path.isAbsolute(program) ? [program] : env.PATH!.split(path.delimiter).map((folder) => path.join(folder, program));
+  if (!places.some(isExecutableFile)) {
+    // Only the name of the program: a path may hold the name of a person.
+    return {
+      reason: `${BRAND.name} cannot find its program, ${path.basename(program)}.`,
+      advice: 'Enter its full path in T3 as Binary path, or install it.',
+    };
+  }
+  const codex = driver === 'codex';
+  if (namedHome) env[codex ? 'CODEX_HOME' : 'CLAUDE_CONFIG_DIR'] = namedHome;
+  if (!codex) return { codex, program, env: { ...env, ENABLE_CLAUDEAI_MCP_SERVERS: 'false' }, routing: [] };
+  const routing = codexSetup(homePath);
+  return 'reason' in routing ? routing : { codex, program, env, routing };
+}
+
+/** Why tidying cannot use a plan on this computer, or null when a run can start it. */
+export function tidyingProblem(...plan: Parameters<typeof planStart>): PlanProblem | null {
+  const start = planStart(...plan);
+  return 'reason' in start ? start : null;
 }
 
 /** How long an answer may take. A larger model on medium effort reads a full question and thinks before it writes. */
@@ -184,39 +239,23 @@ export async function runStructuredLlm<T>(
   // since the plan was picked, and that profile's account must not read this inbox's conversations.
   const refused = t3ProfileProblem(config) ?? allow?.() ?? null;
   if (refused) return { ok: false, error: refused, refused: true };
-  const profile = resolveProviderHomePath(config, provider);
-  if (!profile?.binaryPath || !['claudeAgent', 'claude', 'codex'].includes(profile.driver)) {
-    return { ok: false, error: NOT_STARTED };
-  }
+  const start = planStart(config, provider);
+  if ('reason' in start) return { ok: false, error: NO_START + start.reason + PICK_ANOTHER };
 
-  const codex = profile.driver === 'codex';
+  const { codex } = start;
   let directory: string | undefined;
   try {
     const schemaJson = JSON.stringify(schema);
-    const env: NodeJS.ProcessEnv = {
-      PATH: commandPath(), HOME: process.env.HOME, USER: process.env.USER, LANG: process.env.LANG,
-      TMPDIR: process.env.TMPDIR,
-    };
     // Holds the schema and the empty folder the program works in, so no project's settings reach it.
     directory = await mkdtemp(path.join(tmpdir(), 'inbox-tidying-'));
     const cwd = await mkdtemp(path.join(directory, 'run-'));
     let args: string[];
     if (codex) {
-      for (const [file, words] of CODEX_SYSTEM_SETTINGS) {
-        if (words.test(await codexSettings(file))) return { ok: false, error: managedTools('Codex') };
-      }
-      const routing = codexRouting(await codexSettings(path.join(profile.homePath, 'config.toml')));
-      if (!routing) {
-        return { ok: false, error: 'This Codex uses a model provider or address that tidying cannot use. Pick another plan.' };
-      }
       const file = path.join(directory, 'schema.json');
       await writeFile(file, schemaJson, { mode: 0o600 });
-      if (profile.namedHome) env.CODEX_HOME = profile.namedHome;
-      args = ['exec', ...CODEX_ANSWER_ONLY, ...routing, '--model', model,
+      args = ['exec', ...CODEX_ANSWER_ONLY, ...start.routing, '--model', model,
         ...(effort ? ['-c', 'model_reasoning_effort=' + effort] : []), '--output-schema', file, '-'];
     } else {
-      if (profile.namedHome) env.CLAUDE_CONFIG_DIR = profile.namedHome;
-      env.ENABLE_CLAUDEAI_MCP_SERVERS = 'false';
       args = ['--print', '--output-format', 'json', '--json-schema', schemaJson,
         ...CLAUDE_ANSWER_ONLY, '--model', model, ...(effort ? ['--effort', effort] : [])];
     }
@@ -224,7 +263,7 @@ export async function runStructuredLlm<T>(
     // have been replaced while the schema was written, then the caller's own check runs.
     const late = (signal?.aborted ? INTERRUPTED : null) ?? t3ProfileProblem(config) ?? allow?.() ?? null;
     if (late) return { ok: false, error: late, refused: true };
-    const run = await execute(profile.binaryPath, args, cwd, env, prompt, signal);
+    const run = await execute(start.program, args, cwd, start.env, prompt, signal);
     if (!run.ok) {
       const why = signal?.aborted ? null : whyItRefused(run.stderr, codex ? 'Codex' : 'Claude Code');
       const error = signal?.aborted ? INTERRUPTED : why ?? (run.started ? NO_ANSWER : CROWDED.has(run.code) ? NO_ROOM : NOT_STARTED);
@@ -242,9 +281,9 @@ export async function runStructuredLlm<T>(
       // Invalid or non-JSON results fail closed.
     }
     return { ok: false, error: UNREADABLE, sent: true, ...(answered ? { unusable: true } : {}) };
-  } catch (error) {
+  } catch {
     // Only what comes before the start can throw to here.
-    return { ok: false, error: signal?.aborted ? INTERRUPTED : error instanceof UnknownSettings ? NOT_STARTED : NO_ROOM };
+    return { ok: false, error: signal?.aborted ? INTERRUPTED : NO_ROOM };
   } finally {
     if (directory) await rm(directory, { recursive: true, force: true });
   }

@@ -4,12 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { BRAND } from '@dusk/shared/brand';
 import type { MaintenanceModelConfig } from '@dusk/shared/types';
 import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
-import { AutomationService, PICK_CARD_ID, PLAN_CARD_ID } from '../services/automation.js';
-import { runStructuredLlm } from '../services/automation-llm.js';
+import { AutomationService, NONE_NOTE, PICK_CARD_ID, PLAN_CARD_ID } from '../services/automation.js';
+import { runStructuredLlm, tidyingProblem } from '../services/automation-llm.js';
 import {
   buildMaintenanceCandidates, MaintenancePlanner, T3_NO_ANSWER, T3_NOT_CONNECTED, T3_SETTINGS_UNREAD,
 } from '../services/maintenance-plans.js';
@@ -24,6 +25,14 @@ const file = (...parts: string[]) => path.join(root, ...parts);
 const config = () => ({ t3DataDir: file('t3') });
 const settings = (value: unknown) =>
   fs.writeFileSync(file('t3', 'settings.json'), typeof value === 'string' ? value : JSON.stringify(value));
+/** Stands in for Codex or Claude Code. It writes down the variables it was started with, then answers. */
+const program = (name: string, folder = 'bin') => fs.writeFileSync(file(folder, name), [
+  `#!${process.execPath}`,
+  "const fs = require('node:fs');",
+  "fs.readFileSync(0, 'utf8');",
+  "fs.writeFileSync(__dirname + '/started.json', JSON.stringify(process.env));",
+  `process.stdout.write('${name === 'codex' ? '{"ids":[]}' : '{"structured_output":{"ids":[]}}'}');`,
+].join('\n'), { mode: 0o700 });
 
 beforeEach(() => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-own-plans-')));
@@ -32,6 +41,10 @@ beforeEach(() => {
   fs.writeFileSync(file('t3', 'environment-id'), 'A');
   vi.stubEnv('COMMAND_INBOX_CONFIG', file('missing.json'));
   vi.stubEnv('HOME', file('home'));
+  // The server looks for each program itself, and not every computer that runs these tests has them.
+  fs.mkdirSync(file('bin'));
+  for (const name of ['codex', 'claude']) program(name);
+  vi.stubEnv('PATH', file('bin') + path.delimiter + process.env.PATH);
 });
 
 afterEach(() => {
@@ -79,13 +92,15 @@ const noSubscriptions = { listSubscriptions: () => [] };
 /** When T3 read the usage above. */
 const AT = Date.parse(codex.usageLimits.checkedAt);
 const catalog = () => new ProviderCatalogService(config(), null);
-const canRun = (id: string) => Boolean(resolveProviderHomePath(config(), id)?.binaryPath);
+const problem = (id: string) => tidyingProblem(config(), id);
 /** The plans as setup lists them, with the server's own lookup deciding which can run. */
-function plansWhile(inUse: MaintenanceModelConfig | null, ...providers: object[]) {
+function listWhile(inUse: MaintenanceModelConfig | null, ...providers: object[]) {
   const t3 = t3Says(...providers);
-  return buildMaintenanceCandidates({ providers: catalog().fromT3(noSubscriptions, t3), t3, subscriptions: [], canRun, inUse, now: AT });
+  return buildMaintenanceCandidates({ providers: catalog().fromT3(noSubscriptions, t3), t3, subscriptions: [], problem, inUse, now: AT });
 }
+const plansWhile = (...read: Parameters<typeof listWhile>) => listWhile(...read).candidates;
 const plans = (...providers: object[]) => plansWhile(null, ...providers);
+const leftOut = (...providers: object[]) => listWhile(null, ...providers).leftOut;
 /** The catalog as the server reads it: from T3's answer, or from its files without one. */
 const readCatalog = async (_fresh: boolean, answer: readonly T3ProviderLimits[] | null) => answer
   ? { providers: catalog().fromT3(noSubscriptions, answer), live: true }
@@ -185,7 +200,7 @@ describe('the plans T3 has by itself', () => {
     const ids = async (value = answer) => {
       const service = new ProviderCatalogService(config(), { callTool: async () => ({ ok: true, data: value }) } as never);
       const { providers } = await service.getCatalog(noSubscriptions);
-      return buildMaintenanceCandidates({ providers, t3: null, subscriptions: [], canRun: () => true }).map((p) => p.providerInstanceId);
+      return buildMaintenanceCandidates({ providers, t3: null, subscriptions: [], problem }).candidates.map((p) => p.providerInstanceId);
     };
     expect(await ids()).toEqual(['codex']);
     // Only the first of the two reasons: T3 has not looked yet.
@@ -206,6 +221,10 @@ describe('the plans T3 has by itself', () => {
       studioSettings(written);
       const answer = [{ ...claude, instanceId: 'studio', ...said }, { ...codex, ...off }];
       expect(plans(...answer)).toEqual([]);
+      // With nothing to pick, each is named with what to do. Cursor would not help.
+      const turnedOff = { reason: 'It is turned off in T3.', advice: 'Turn it on there.' };
+      expect(leftOut(...answer)).toMatchObject([{ displayName: 'Studio Max', ...turnedOff }, { displayName: 'Codex', ...turnedOff }]);
+      expect(leftOut(...answer, claude)).toEqual([]);
       const [plan, ...more] = plansWhile({ providerInstanceId: 'studio', model: 'claude-haiku-5-5', effort: 'low' }, ...answer);
       expect(more).toEqual([]);
       expect(plan).toMatchObject({ displayName: 'Studio Max', status: 'limited', quota: { healthy: false, note: 'Turned off in T3' } });
@@ -214,54 +233,167 @@ describe('the plans T3 has by itself', () => {
   });
 });
 
+describe('a plan in T3 that tidying cannot use', () => {
+  const secret = (name: string) => ({ name, value: '', sensitive: true, valueRedacted: true });
+  /** The row of the plan "Studio Max" with these settings, or null when it has a card. */
+  const row = (instance: { driver: string } & Record<string, unknown>, more: object = {}, id = 'studio') => {
+    settings({ providerInstances: { [id]: { displayName: 'Studio Max', ...instance } }, ...more });
+    const said = instance.driver === 'codex' ? codex : { ...claude, driver: instance.driver };
+    const { candidates, leftOut: [left, ...none] } = listWhile(null, { ...said, instanceId: id });
+    expect(none).toEqual([]);
+    expect(candidates).toHaveLength(left ? 0 : 1);
+    // Neither the email address and the key in T3's word nor a folder leaves this computer.
+    expect(JSON.stringify([left, candidates])).not.toMatch(/example\.test|inbox-own-plans/);
+    return left ? [left.displayName, left.reason, left.advice] : null;
+  };
+
+  it.each<[string, { driver: string } & Record<string, unknown>, RegExp, RegExp]>([
+    ['another agent', { driver: 'cursor' }, /^Tidying runs on Claude and Codex plans only\.$/, /^$/],
+    ['a ChatGPT account that only T3 is signed in to', { driver: 'codex', config: { setupMode: 'managed' } },
+      /^T3 keeps this sign-in to itself\.$/, /sign in to Codex itself\. In T3 that is under Settings, Providers, Codex\.$/],
+    ['a key that T3 keeps secret', { driver: 'claudeAgent', environment: [secret('GITHUB_TOKEN'), secret('ANTHROPIC_API_KEY')] },
+      /^Only T3 can read its secret variable ANTHROPIC_API_KEY\.$/, /signs in without it/],
+    ['an address that T3 keeps secret', { driver: 'codex', environment: [secret('HTTPS_PROXY')] }, /secret variable HTTPS_PROXY\.$/, /without it/],
+    ['settings in its launch arguments', { driver: 'claudeAgent', config: { launchArgs: '--verbose --settings ~/office.json' } }, /launch arguments/, /without them/],
+    ['a profile in its launch arguments', { driver: 'codex', config: { launchArgs: '-p office' } }, /launch arguments/, /without them/],
+    ['a folder of someone else', { driver: 'claudeAgent', config: { homePath: '/srv/office' } }, /folder has to be inside your home folder/, /full path/],
+    ['the same in a variable', { driver: 'codex', environment: [{ name: 'CODEX_HOME', value: '/srv/office' }] }, /folder has to be inside/, /full path/],
+    ['a program named by half a path', { driver: 'claudeAgent', config: { binaryPath: './claude' } }, /Binary path in T3 is no full path/, /full path there/],
+    ['a program that is not there', { driver: 'claudeAgent', config: { binaryPath: '~/tools/claude-beta' } },
+      /^\S+ cannot find its program, claude-beta\.$/, /full path in T3 as Binary path, or install it/],
+  ])('says why and what to do: %s', (_what, instance, reason, advice) => {
+    const [name, why, help] = row(instance) ?? [];
+    expect(name).toBe('Studio Max');
+    expect(why).toMatch(reason);
+    expect(help ?? '').toMatch(advice);
+  });
+
+  it.each<[string, { driver: string } & Record<string, unknown>]>([
+    ['one the person added without a folder of its own', { driver: 'codex' }],
+    ['one with a secret for a tool, since a run has none', { driver: 'claudeAgent', environment: [secret('GITHUB_TOKEN')] }],
+    ['one with an address anybody may read', { driver: 'claudeAgent', environment: [{ name: 'ANTHROPIC_BASE_URL', value: 'https://gateway.example.test' }] }],
+    ['one that starts with arguments of another kind', { driver: 'codex', config: { launchArgs: '--profiler -c model_verbosity=low', setupMode: 'existing' } }],
+  ])('has a card all the same: %s', (_what, instance) => {
+    expect(row(instance)).toBeNull();
+  });
+
+  it('is told apart from Codex itself when that is what T3 signed in to', () => {
+    expect(row({ driver: 'codex', config: { setupMode: 'managed' } }, {}, 'codex')?.[2]).toMatch(/add Codex once more in T3, under Settings, Providers/);
+  });
+
+  it('says when its models are all hidden in T3', () => {
+    const hidden = claude.models.map((m) => m.slug);
+    fs.writeFileSync(file('t3', 'model-manifest.json'), JSON.stringify({ providers: { claudeAgent: { models: hidden } } }));
+    expect(row({ driver: 'claudeAgent' }, { providerModelPreferences: { studio: { hiddenModels: hidden } } }))
+      .toEqual(['Studio Max', 'T3 shows no model for it.', 'Show one of its models there.']);
+  });
+
+  it('says so when its Codex sends requests elsewhere or its settings cannot be read', () => {
+    fs.mkdirSync(file('home', '.codex'));
+    fs.writeFileSync(file('home', '.codex', 'config.toml'), 'model_provider = "office"\n');
+    expect(row({ driver: 'codex' })?.[1]).toBe('Its Codex uses a model provider or address that tidying cannot use.');
+    fs.rmSync(file('home', '.codex', 'config.toml'));
+    fs.mkdirSync(file('home', '.codex', 'config.toml'));
+    expect(row({ driver: 'codex' })?.[1]).toBe('Its Codex settings could not be read.');
+  });
+
+  it('stands below the plans to pick, in T3\'s order, and one nobody set up is named only when there is none', () => {
+    settings({ providerInstances: { chat: { driver: 'codex', displayName: 'ChatGPT', config: { setupMode: 'managed' } } } });
+    const chat = { ...codex, instanceId: 'chat' };
+    const missing = { reason: 'T3 cannot find its program on this computer.', advice: 'Install it in T3, under Settings, Providers.' };
+    const ids = (...providers: object[]) => leftOut(...providers).map((plan) => plan.providerInstanceId);
+    expect(ids(chat, claude, { ...codex, ...notFound })).toEqual(['chat']);
+    expect(ids(chat, { ...claude, ...off }, { ...codex, ...notFound })).toEqual(['chat', 'claudeAgent', 'codex']);
+    expect(leftOut({ ...codex, ...notFound })[1]).toMatchObject({ displayName: 'Codex', ...missing });
+    // The one tidying runs on never goes without a word, whatever else there is.
+    const list = listWhile({ providerInstanceId: 'codex', model: 'gpt-5.6', effort: null }, claude, { ...codex, ...notFound });
+    expect(list.candidates).toHaveLength(1);
+    expect(list.leftOut.map((plan) => [plan.providerInstanceId, plan.reason])).toEqual([['chat', expect.any(String)], ['codex', missing.reason]]);
+  });
+});
+
 describe('where a run on such a plan starts', () => {
+  const unclear = { reason: "T3's settings do not say how it starts.", advice: 'Restart T3, then check again.' };
   const home = (id = 'codex') => resolveProviderHomePath(config(), id);
 
   it('is the program and the sign-in folder T3 uses, with and without a settings file', () => {
-    expect(home()).toEqual({ driver: 'codex', homePath: file('home', '.codex'), namedHome: null, binaryPath: 'codex' });
+    expect(home()).toEqual({ driver: 'codex', homePath: file('home', '.codex'), namedHome: null, binaryPath: 'codex', variables: {} });
     expect(home('claudeAgent')).toMatchObject({ homePath: file('home', '.claude'), namedHome: null, binaryPath: 'claude' });
     settings({ providerInstances: { studio: { driver: 'claudeAgent' } }, telemetryTier: 'off' });
     expect(home()).toMatchObject({ homePath: file('home', '.codex') });
     // The drivers T3 leaves off until the person turns them on are no plans of its own.
-    expect(home('antigravity')).toBeNull();
-    expect(home('studio-two')).toBeNull();
+    for (const id of ['antigravity', 'studio-two']) expect(home(id)).toEqual(unclear);
+  });
+
+  it('is the folder and the program that the plan\'s variables in T3 name', () => {
+    const variables = (named: Record<string, string>, driver = 'codex', more: object = {}) => settings({ providerInstances: { studio: {
+      driver, environment: Object.entries(named).map(([name, value]) => ({ name, value })), config: more } } });
+    variables({ CODEX_HOME: '~/office' });
+    expect(home('studio')).toMatchObject({ homePath: file('home', 'office'), namedHome: file('home', 'office') });
+    // What T3 has in the plan's own field comes first, and a new home folder has the usual one in it.
+    variables({ CODEX_HOME: '~/office' }, 'codex', { homePath: '~/own' });
+    expect(home('studio')).toMatchObject({ namedHome: file('home', 'own') });
+    variables({ HOME: file('home', 'office') }, 'claudeAgent');
+    expect(home('studio')).toMatchObject({ homePath: file('home', 'office', '.claude'), namedHome: null });
+    // A program that only the plan's own PATH has is found there.
+    settings({ providerInstances: { studio: { driver: 'codex', config: { binaryPath: 'codex-office' }, environment: [{ name: 'PATH', value: file('office') }] } } });
+    expect(problem('studio')?.reason).toMatch(/cannot find its program, codex-office\.$/);
+    fs.mkdirSync(file('office'));
+    program('codex-office', 'office');
+    expect(problem('studio')).toBeNull();
   });
 
   it('is nowhere when the settings may say something else, so no other account is used', () => {
-    for (const unclear of [
+    for (const written of [
       '{ "providerInstances": ', // cut off while it was written
       { providerInstances: { codex: { enabled: true } } }, // no driver
       { providerInstances: [] },
       { providers: { codex: { homePath: '~/elsewhere' } } }, // the layout T3 rewrites when it starts
       { providerInstances: { codex: { driver: 'codex', enabled: false } } },
     ]) {
-      settings(unclear);
-      expect(home(), JSON.stringify(unclear)).toBeNull();
+      settings(written);
+      expect(home(), JSON.stringify(written)).toEqual({ reason: expect.any(String), advice: expect.any(String) });
     }
     fs.rmSync(file('t3', 'settings.json'));
     fs.symlinkSync(file('elsewhere.json'), file('t3', 'settings.json'));
-    expect(home()).toBeNull();
+    expect(home()).toMatchObject({ reason: "T3's settings file could not be read." });
     fs.unlinkSync(file('t3', 'settings.json')); // rmSync of Node.js 24.0 leaves a link to nothing.
-    expect(home()).not.toBeNull();
+    expect(home()).toMatchObject({ binaryPath: 'codex' });
     // A folder T3 has not started in says nothing about T3.
     fs.rmSync(file('t3', 'environment-id'));
-    expect(home()).toBeNull();
+    expect(home()).toEqual(unclear);
   });
 
-  it('starts Codex as the person\'s own, naming no folder', async () => {
-    fs.mkdirSync(file('bin'));
-    fs.writeFileSync(file('bin', 'codex'), [
-      '#!/usr/bin/env node',
-      "const fs = require('node:fs');",
-      "fs.readFileSync(0, 'utf8');",
-      "fs.writeFileSync(__dirname + '/started.json', JSON.stringify({ home: process.env.HOME, named: process.env.CODEX_HOME ?? null }));",
-      "process.stdout.write('{\"ids\":[]}');",
-    ].join('\n'), { mode: 0o700 });
-    vi.stubEnv('PATH', file('bin') + path.delimiter + process.env.PATH);
-    const run = await runStructuredLlm(config(), { provider: 'codex', model: 'gpt-5.6-mini', effort: 'low' }, 'made-up text',
+  const run = async (provider: string) => {
+    const answer = await runStructuredLlm(config(), { provider, model: 'made-up-model', effort: 'low' }, 'made-up text',
       { type: 'object' }, z.object({ ids: z.array(z.string()) }));
-    expect(run).toEqual({ ok: true, data: { ids: [] } });
-    expect(JSON.parse(fs.readFileSync(file('bin', 'started.json'), 'utf8'))).toEqual({ home: file('home'), named: null });
+    return { answer, started: () => JSON.parse(fs.readFileSync(file('bin', 'started.json'), 'utf8')) as Record<string, string> };
+  };
+
+  it('starts Codex as the person\'s own, naming no folder', async () => {
+    const { answer, started } = await run('codex');
+    expect(answer).toEqual({ ok: true, data: { ids: [] } });
+    expect(started().HOME).toBe(file('home'));
+    expect(started()).not.toHaveProperty('CODEX_HOME');
+  });
+
+  it('starts with the variables the plan has in T3, and without the ones T3 keeps secret', async () => {
+    vi.stubEnv('ANTHROPIC_BASE_URL', 'https://another-shell.example.test');
+    settings({ providerInstances: { studio: { driver: 'claudeAgent', environment: [
+      { name: 'ANTHROPIC_BASE_URL', value: 'https://gateway.example.test' }, { name: 'CLAUDE_CONFIG_DIR', value: '~/office' },
+      { name: 'GITHUB_TOKEN', value: '', sensitive: true, valueRedacted: true }, { name: 'not a name', value: 'x' },
+    ] } } });
+    const { answer, started } = await run('studio');
+    expect(answer).toEqual({ ok: true, data: { ids: [] } });
+    expect(started()).toMatchObject({ ANTHROPIC_BASE_URL: 'https://gateway.example.test', CLAUDE_CONFIG_DIR: file('home', 'office'), HOME: file('home') });
+    for (const name of ['GITHUB_TOKEN', 'not a name']) expect(started()).not.toHaveProperty(name);
+  });
+
+  it('starts nothing on a plan that only T3 can use, and says why', async () => {
+    settings({ providerInstances: { chat: { driver: 'codex', config: { setupMode: 'managed' } } } });
+    const { answer } = await run('chat');
+    expect(answer).toEqual({ ok: false, error: 'Tidying could not start this plan. T3 keeps this sign-in to itself. Pick another plan.' });
+    expect(fs.existsSync(file('bin', 'started.json'))).toBe(false);
   });
 });
 
@@ -319,6 +451,24 @@ describe('a first setup with a T3 that nobody changed', () => {
       expect(asked).toHaveLength(1);
       await read('?fresh=1');
       expect(asked).toHaveLength(2);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('sends each plan that tidying cannot use along with the reason, and nothing else of it', async () => {
+    settings({ providerInstances: { chat: { driver: 'codex', displayName: 'ChatGPT', accentColor: '#3f5f9a', config: { setupMode: 'managed' } } } });
+    const { app, plansOnScreen } = await setup(t3Says({ ...codex, instanceId: 'chat', displayName: 'ChatGPT' }, { ...codex, ...notFound }), true);
+    try {
+      const listed = await plansOnScreen();
+      expect(listed).toMatchObject({ candidates: [], notes: [] });
+      expect(listed.leftOut).toEqual([
+        { providerInstanceId: 'chat', displayName: 'ChatGPT', shortBadge: 'CH', accentColor: '#3f5f9a', driver: 'codex',
+          reason: 'T3 keeps this sign-in to itself.', advice: expect.stringContaining('sign in to Codex itself') },
+        { providerInstanceId: 'codex', displayName: 'Codex', shortBadge: 'CO', accentColor: null, driver: 'codex',
+          reason: 'T3 cannot find its program on this computer.', advice: 'Install it in T3, under Settings, Providers.' },
+      ]);
+      expect((await app.inject({ method: 'GET', url: '/api/automation/plans' })).json().plans).toEqual(listed);
     } finally {
       await app.close();
     }
@@ -386,7 +536,7 @@ describe('reading the plans', () => {
     const asked: unknown[] = [];
     const planner = new MaintenancePlanner({
       getCatalog: async (fresh, answer) => { asked.push([fresh, answer]); return { live: true, providers: [entry] }; },
-      t3Limits: async () => t3, canRun: () => true,
+      t3Limits: async () => t3, problem: () => null,
       listSubscriptions: () => [{ providerId: 'studio', quotaExhausted: true, fiveHourPct: null, sevenDayPct: null, state: 'limited' } as never],
     });
     const { candidates: [plan] } = await planner.candidates({ fresh: true });
@@ -404,7 +554,7 @@ describe('reading the plans', () => {
     let profile = 'A';
     let t3: T3ProviderLimits[] | null = t3Says(fullUntilNoon, { ...claude, instanceId: 'studio', auth: { status: 'unauthenticated' } });
     const planner = new MaintenancePlanner({
-      getCatalog: readCatalog, t3Limits: async () => t3, t3Connected: () => true, canRun, listSubscriptions: () => [], now: () => now, profile: () => profile,
+      getCatalog: readCatalog, t3Limits: async () => t3, t3Connected: () => true, problem, listSubscriptions: () => [], now: () => now, profile: () => profile,
     });
     const read = async (at: string, fresh: boolean) => {
       now = Date.parse(at);
@@ -437,7 +587,7 @@ describe('reading the plans', () => {
     let t3: T3ProviderLimits[] | null = t3Says(codex);
     let asked = 0;
     const start = () => new MaintenancePlanner({
-      getCatalog: readCatalog, t3Limits: async () => { asked += 1; return t3; }, t3Connected: () => true, canRun, listSubscriptions: () => [], now: () => AT,
+      getCatalog: readCatalog, t3Limits: async () => { asked += 1; return t3; }, t3Connected: () => true, problem, listSubscriptions: () => [], now: () => AT,
     });
     let planner = start();
     const rooms = async () => Object.fromEntries((await planner.candidates()).candidates.map((c) => [c.providerInstanceId, c.quota.note ?? c.quota.headroomPct]));
@@ -469,7 +619,7 @@ describe('reading the plans', () => {
     let another = true;
     const planner = new MaintenancePlanner({
       getCatalog: async (fresh, answer) => !answer && another ? { live: true, providers: [entry] } : readCatalog(fresh, answer),
-      t3Limits: async () => t3, t3Connected: () => t3 !== null, canRun: () => true, listSubscriptions: () => [],
+      t3Limits: async () => t3, t3Connected: () => t3 !== null, problem: () => null, listSubscriptions: () => [],
     });
     const read = async () => {
       const { candidates, notes, live } = await planner.candidates({ fresh: true });
@@ -513,7 +663,7 @@ describe('a run while T3 is not there to name its plans', () => {
     const runtime = { ...loadConfig(), t3DataDir: file('t3') };
     let t3: T3ProviderLimits[] | null = null;
     const planner = new MaintenancePlanner({
-      getCatalog: readCatalog, t3Limits: async () => t3, t3TtlMs: 0, listSubscriptions: () => [], canRun,
+      getCatalog: readCatalog, t3Limits: async () => t3, t3TtlMs: 0, listSubscriptions: () => [], problem,
       now: () => Date.parse('2026-08-01T10:00:00.000Z'),
     });
     const automation = new AutomationService(store, runtime, () => ({}) as never, planner);
@@ -559,6 +709,48 @@ describe('a run while T3 is not there to name its plans', () => {
     answers(t3Says({ ...claude, instanceId: 'studio' }, codex));
     expect(await automation.choosePlan()).toMatchObject({ provider: 'studio' });
     expect(automation.settings.providerNote).toBeNull();
+  });
+
+  it('never starts the picked plan once tidying cannot use it, and says why until another one can', async () => {
+    const pick = { provider: 'studio', model: 'claude-haiku-5-5', effort: 'low' };
+    const { automation, store, answers } = tidying(pick);
+    const studio = { ...claude, instanceId: 'studio' };
+    studioSettings({ config: { binaryPath: file('gone', 'claude-beta') } });
+    answers(t3Says(studio, codex));
+    expect(await automation.choosePlan()).toMatchObject({ provider: 'codex' });
+    expect(automation.settings.providerNote)
+      .toBe('Studio Max cannot tidy, so tidying used Codex this time. It goes back once the saved plan can serve.');
+    expect(store.getCardById(PLAN_CARD_ID)).toBeNull();
+
+    const none = { provider: '', model: '', effort: null };
+    const why = `Studio Max: ${BRAND.name} cannot find its program, claude-beta.`;
+    // With another plan that cannot, with none at all, and while T3 is not there to say anything.
+    for (const [said, summary] of [
+      [t3Says(studio, { ...codex, ...signedOut }), `None of your plans can tidy right now: Codex is signed out in T3. ${why}`],
+      [t3Says(studio), `None of your plans can tidy right now. ${why}`],
+      [null, `None of your plans can tidy right now. ${why}`],
+    ] as const) {
+      answers(said);
+      expect(await automation.choosePlan()).toEqual(none);
+      const card = store.getCardById(PLAN_CARD_ID);
+      expect(card).toMatchObject({ status: 'open', summary });
+      expect(card?.body).toContain('Enter its full path in T3 as Binary path, or install it.');
+      expect(card?.body.includes('wait until one has room again')).toBe(said?.some((p) => p.instanceId === 'codex') ?? false);
+      expect(automation.settings.providerNote).toBe(NONE_NOTE);
+    }
+
+    studioSettings();
+    answers(t3Says(studio));
+    expect(await automation.choosePlan()).toMatchObject(pick);
+    expect(store.getCardById(PLAN_CARD_ID)?.status).toBe('done');
+    expect(automation.settings.providerNote).toBeNull();
+  });
+
+  it('says that T3\'s own plan cannot tidy, not that it is gone, once T3 cannot find its program', async () => {
+    const { automation, answers } = tidying(codexPick);
+    answers(t3Says({ ...claude, instanceId: 'studio' }, { ...codex, ...notFound }));
+    expect(await automation.choosePlan()).toMatchObject({ provider: 'studio' });
+    expect(automation.settings.providerNote).toMatch(/^Codex cannot tidy, so tidying used Studio Max this time\./);
   });
 
   it('offers the plan T3 named last, without telling how much was left on it then', async () => {
