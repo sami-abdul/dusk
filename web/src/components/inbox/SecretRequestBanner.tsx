@@ -11,6 +11,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { InTheBrowser } from '@/components/inbox/InTheBrowser';
 import { ToneBadge } from '@/components/ToneBadge';
 import { ApiError, formatRelativeTime, safeHttpUrl } from '@/lib/api';
 import type { IconComponent } from '@/lib/icon-context';
@@ -22,7 +23,7 @@ import {
   subscribeDraftMigrations,
   writeScopedDraft,
 } from '@/lib/draft-store';
-import { useOpenInT3 } from '@/lib/open-in-t3';
+import { threadWords, useOpenInT3 } from '@/lib/open-in-t3';
 import type {
   T3ApprovalRequest,
   T3RuntimeRequest,
@@ -35,10 +36,11 @@ import { cn } from '@/lib/utils';
 
 const Sending: IconComponent = (props) => <Loader2 {...props} className="motion-safe:animate-spin" />;
 
-/** The way to a request in T3: the address it came with, or its thread when that is no address. */
-function useT3Link(t3Url: string | null | undefined, threadLink: string | null | undefined) {
+/** The ways to a request in T3: the address it came with, or its thread when that is no address. */
+function useT3Links(t3Url: string | null | undefined, threadLink: string | null | undefined) {
   const open = useOpenInT3();
-  return open(t3Url).link ?? open(threadLink).link;
+  const own = open(t3Url);
+  return own.link ? own : open(threadLink);
 }
 
 function normalizeUserInputOption(raw: unknown, idx: number): T3UserInputOption | null {
@@ -287,7 +289,7 @@ function SecretRequestCard({
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const signInUrl = safeHttpUrl(request.url);
-  const t3Link = useT3Link(request.t3Url, threadLink);
+  const { link: t3Link, inBrowser } = useT3Links(request.t3Url, threadLink);
 
   const copyCode = useCallback(async () => {
     if (!request.deviceCode) return;
@@ -389,6 +391,7 @@ function SecretRequestCard({
                 </a>
               </Button>
             )}
+            <InTheBrowser link={inBrowser} size="compact" />
           </div>
         </div>
       </div>
@@ -459,7 +462,7 @@ function UserInputRequestCard({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [stillPending, setStillPending] = useState(initial.stillPending);
   const userTouchedRef = useRef(false);
-  const t3Link = useT3Link(request.t3Url, threadLink);
+  const { link: t3Link, inBrowser } = useT3Links(request.t3Url, threadLink);
 
   // Hydrate drafts migrated across a retired workspace boundary after parent layout effects run.
   useEffect(() => {
@@ -730,10 +733,11 @@ function UserInputRequestCard({
                   {t3Link && (
                     <Button asChild size="compact" variant="secondary" trailingIcon={ExternalLink}>
                       <a {...t3Link} data-open-t3-input>
-                        Open in T3
+                        {threadWords(inBrowser)}
                       </a>
                     </Button>
                   )}
+                  <InTheBrowser link={inBrowser} size="compact" />
                 </>
               ) : (
                 <>
@@ -744,6 +748,7 @@ function UserInputRequestCard({
                       </a>
                     </Button>
                   )}
+                  <InTheBrowser link={inBrowser} size="compact" />
                   {(onInsertIntoComposer || onSendReply) && (
                     <Button
                       type="button"
@@ -775,7 +780,7 @@ function ApprovalRequestCard({
   request: T3ApprovalRequest;
   threadLink?: string | null;
 }) {
-  const t3Link = useT3Link(request.t3Url, threadLink);
+  const { link: t3Link, inBrowser } = useT3Links(request.t3Url, threadLink);
 
   return (
     <section
@@ -823,6 +828,7 @@ function ApprovalRequestCard({
                 </a>
               </Button>
             )}
+            <InTheBrowser link={inBrowser} size="compact" />
           </div>
         </div>
       </div>

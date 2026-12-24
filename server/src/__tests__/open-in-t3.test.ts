@@ -62,7 +62,8 @@ async function dusk({ linked = true, studioAt = [['tailscale', STUDIO]] as Addre
   const [t3, none] = [path.join(dir, 'userdata'), path.join(dir, 'none')];
   mkdirSync(t3);
   writeFileSync(path.join(t3, 'environment-id'), laptop.id);
-  writeFileSync(path.join(t3, 'server-runtime.json'), JSON.stringify({ port: laptop.port }));
+  const runs = ({ port }: StandIn) => writeFileSync(path.join(t3, 'server-runtime.json'), JSON.stringify({ port }));
+  runs(laptop);
   const { app, environments } = await createApp({ dbPath, disableTimer: true, onboardingAutoStart: false, configOverride: {
     t3EnvironmentId: 'laptop', t3DataDir: t3, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
     vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none,
@@ -79,6 +80,7 @@ async function dusk({ linked = true, studioAt = [['tailscale', STUDIO]] as Addre
   /** What setup shows. T3 is asked for its links again for that. */
   const setupMap = () => app.inject({ method: 'GET', url: '/api/environments/setup-map' });
   const patch = (id: string, payload: object) => app.inject({ method: 'PATCH', url: `/api/environments/${id}`, payload });
+  const disconnect = (id: string) => app.inject({ method: 'DELETE', url: `/api/environments/${id}` });
   /** The look at every address of a machine that a person asks for. `check` is the server's own, which no timer runs here. */
   const probe = (id: string) => app.inject({ method: 'POST', url: `/api/environments/${id}/probe` });
   await vi.waitFor(async () => {
@@ -86,7 +88,7 @@ async function dusk({ linked = true, studioAt = [['tailscale', STUDIO]] as Addre
     expect([machines.laptop.pages.length, machines.studio.pages.length, machines.studio.linked])
       .toEqual([paired ? 4 : 1, studioAt.filter(([kind]) => kind !== 't3_connect').length, paired && linked]);
   }, PATIENT);
-  return { laptop, studio, network, health, openIn, machine, setupMap, patch, probe, check: environments.checkLocal };
+  return { laptop, studio, network, runs, health, openIn, machine, setupMap, patch, disconnect, probe, check: environments.checkLocal };
 }
 
 describe('Where threads open in a browser', () => {
@@ -119,6 +121,9 @@ describe('Where threads open in a browser', () => {
     expect((await d.openIn()).machines.studio.linkOut).toBe('web');
     await d.patch('studio', { enabled: false });
     expect(Object.keys((await d.openIn()).machines)).toEqual(['laptop']);
+    // Its closed cards stay, and T3 here still shows their threads.
+    await d.disconnect('studio');
+    expect((await d.openIn()).machines.studio).toEqual({ linkOut: 'app', linked: true, pages: [] });
   });
 
   it('knows a machine that T3 here has no link to, and gives no address of T3 Connect, which is for T3\'s programs', async () => {
@@ -181,6 +186,18 @@ describe('Where threads open in a browser', () => {
       await d.check();
       expect((await d.openIn()).machines.laptop.pages, `${later} ms later`).toHaveLength(left);
     }
+  });
+
+  it('gives the new address at once when the T3 on this computer comes back on another port', async () => {
+    const d = await dusk();
+    await d.laptop.close();
+    await vi.waitFor(async () => expect((await d.machine('laptop')).status).not.toBe('online'), PATIENT);
+    const again = await standInT3('laptop', cleanup);
+    d.runs(again);
+    await d.check();
+    const origins = (await d.openIn()).machines.laptop.pages.map(({ origin }) => origin);
+    expect(origins[0]).toBe(again.origin);
+    expect(origins).not.toContain(d.laptop.origin);
   });
 
   it('keeps the address of a T3 that starts again, and drops it once that T3 has been away for a minute', async () => {

@@ -1,10 +1,11 @@
 import { useRef, useState } from 'react';
-import { ExternalLink, Globe, Send } from 'lucide-react';
+import { ExternalLink, Send } from 'lucide-react';
 import { askTextHash, REPLY_MAX_CHARS } from '@dusk/shared';
 import { AskChangedLine } from '@/components/composer/AskChangedLine';
 import { buildExpectedReplyItems } from '@/components/composer/useCardReply';
 import { typedText, withTypedText } from '@/components/decision/logic';
 import { keptText, type useDecisionDraft } from '@/components/decision/useDecisionDraft';
+import { InTheBrowser } from '@/components/inbox/InTheBrowser';
 import { Banner, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { useCardKeys } from '@/hooks/useCardKeys';
@@ -12,7 +13,7 @@ import { api, ApiError, replyFailure } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { readCardDraft, writeCardDraft } from '@/lib/draft-store';
 import { askKey, type Source } from '@/lib/environments-api';
-import { IN_THE_BROWSER, threadWords, useOpenInT3 } from '@/lib/open-in-t3';
+import { threadWords, useOpenInT3 } from '@/lib/open-in-t3';
 import type { DashboardSnapshot, InboxCard, ReplyFailure } from '@/lib/types';
 
 // crypto.randomUUID is unavailable on an HTTP LAN origin.
@@ -145,9 +146,7 @@ export function LinkedReply({ card, keysEnabled, decision, onSnapshot }: {
       {thread.link && <Button asChild variant="secondary" trailingIcon={ExternalLink}>
         <a {...thread.link}>{threadWords(thread.inBrowser)}</a>
       </Button>}
-      {thread.inBrowser && <Button asChild variant="secondary" trailingIcon={Globe}>
-        <a {...thread.inBrowser}>{IN_THE_BROWSER}</a>
-      </Button>}
+      <InTheBrowser link={thread.inBrowser} />
     </div>
       : source.readOnly && !text ? <p data-read-only>{source.environmentName} can be read, but not answered from here.{' '}
         <a className="text-brand-ink" href="?view=settings&tab=connections">Allow replies in Connections</a></p>

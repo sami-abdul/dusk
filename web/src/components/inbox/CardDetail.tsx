@@ -25,6 +25,7 @@ import {
   type DecisionDraft,
 } from '@/components/decision/logic';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
+import { InTheBrowser } from '@/components/inbox/InTheBrowser';
 import { parseT3RuntimeRequest, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
 import { WaitsBelow, waitsBelow } from '@/components/inbox/WaitsBelow';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
@@ -396,16 +397,15 @@ export function CardDetail({
     const submittedDecisions = failedConflict.payload.decisions ?? [];
     const submittedNote = failedConflict.text;
     const submittedFiles = failedConflict.payload.files ?? [];
-    const detailMessage =
-      failedConflict.errorMessage && !/^HTTP 409$/i.test(failedConflict.errorMessage)
-        ? failedConflict.errorMessage
-        : 'One or more items were answered or changed meanwhile.';
+    const said =
+      failedConflict.errorMessage && !/^HTTP 409$/i.test(failedConflict.errorMessage) ? failedConflict.errorMessage : null;
+    const detailMessage = said ?? 'One or more items were answered or changed meanwhile.';
 
     const isNonRetryable = failedConflict.nonRetryable === true;
     setDecisionConflict({
       cardId: conflictCardId,
       askMessageId: conflictAskId,
-      message: detailMessage,
+      message: said ?? 'Check your answers, then send again.',
       keptUnansweredCount: 0,
       keptNote: false,
       nonRetryable: isNonRetryable,
@@ -1002,8 +1002,9 @@ export function CardDetail({
       runtimeRequest.questionsHash
   );
   const where = threadPlace && `In ${threadPlace}`;
-  const about = [KIND_META[card.kind].label, workspaceLabel, environmentName];
-  const meta = [...about, formatLocalTime(card.askCreatedAt), where].filter(Boolean).join(' · ');
+  // First, because a narrow line loses its end, and nothing else says it.
+  const about = [where, KIND_META[card.kind].label, workspaceLabel, environmentName];
+  const meta = [...about, formatLocalTime(card.askCreatedAt)].filter(Boolean).join(' · ');
   const closed = closedReason(card.resolutionNote);
   // The agent no longer waits for this one, so an opened card would close again at once.
   const over = card.status === 'done' && (card.metadata.closedByThread as { note?: string } | undefined)?.note === card.resolutionNote;
@@ -1085,7 +1086,7 @@ export function CardDetail({
         {phone ? (
           <PhoneCardHead
             title={cardSource(card)}
-            meta={[...about, where].filter(Boolean).join(' · ')}
+            meta={about.filter(Boolean).join(' · ')}
             stale={stale}
             headline={cardHeadline(card)}
             level={level}
@@ -1159,14 +1160,14 @@ export function CardDetail({
             {(threadLink || open) && (
               <div data-card-actions className="ml-auto flex max-w-full shrink-0 items-center gap-1.5">
                 {threadLink && (
-                  <Button asChild size="icon-compact" variant="ghost" aria-label={threadWords(threadInBrowser)} className="shrink-0">
+                  <Button asChild size="icon-compact" variant="ghost" aria-label={threadWords(threadInBrowser)} title={threadWords(threadInBrowser)} className="shrink-0">
                     <a {...threadLink}>
                       <ExternalLink />
                     </a>
                   </Button>
                 )}
                 {threadInBrowser && (
-                  <Button asChild size="icon-compact" variant="ghost" aria-label={IN_THE_BROWSER} className="shrink-0">
+                  <Button asChild size="icon-compact" variant="ghost" aria-label={IN_THE_BROWSER} title={IN_THE_BROWSER} className="shrink-0">
                     <a {...threadInBrowser}>
                       <Globe />
                     </a>
@@ -1628,6 +1629,7 @@ export function CardDetail({
                     </a>
                   </Button>
                 )}
+                <InTheBrowser link={threadInBrowser} size="compact" variant="ghost" />
                 <Button
                   type="button"
                   size="compact"

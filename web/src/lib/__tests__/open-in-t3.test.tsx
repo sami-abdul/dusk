@@ -2,11 +2,11 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { BRAND } from '@dusk/shared/brand';
 import { SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
 import { FluidProvider } from '@/lib/fluid-provider';
-import { openThread, T3State, useOpenInT3 } from '@/lib/open-in-t3';
+import { IN_THE_BROWSER, openThread, T3State, useOpenInT3 } from '@/lib/open-in-t3';
 import { pages, t3State } from './t3-state';
 
 const HERE = 't3-thread://v2/laptop/one';
@@ -168,6 +168,24 @@ describe('Every button that opens a thread', () => {
       const banner = show(<SecretRequestBanner request={{ kind: 'approval_request', title: 'Wants to run a command', t3Url }} threadLink={HERE} />);
       expect(banner, String(t3Url)).toMatch(/<a[^>]*data-open-t3-approval[^>]*>/);
       expect(banner, String(t3Url)).toContain(`href="${openThread(HERE, t3State()).link!.href}"`);
+    }
+  });
+
+  it('stands beside one for T3\'s own page wherever a card asks for something in T3 whose app may not know the machine', () => {
+    vi.stubGlobal('window', { location: { hostname: '127.0.0.1' } });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const t3 = t3State({ app: true });
+    t3.openIn!.machines.studio!.linked = false;
+    const { link, inBrowser } = openThread(STUDIO, t3);
+    const asked = { id: 'q', question: 'Which one?', options: [{ value: 'a', label: 'A' }] };
+    for (const request of [
+      { kind: 'approval_request' as const, title: 'Wants to run a command' }, { kind: 'secret_request' as const, title: 'Sign in to Northwind' },
+      { kind: 'user_input_request' as const, title: 'Pick one', questions: [asked] },
+      { kind: 'user_input_request' as const, title: 'Pick one', questions: [asked], requestId: 'r1', questionsHash: 'h1' },
+    ]) {
+      const banner = show(<SecretRequestBanner request={request} threadLink={STUDIO} />, t3);
+      expect(banner, request.kind).toContain(`href="${link!.href}"`);
+      expect(banner, request.kind).toMatch(new RegExp(`<a href="${inBrowser!.href}"[^>]*>(?:(?!</a>).)*${IN_THE_BROWSER}`));
     }
   });
 

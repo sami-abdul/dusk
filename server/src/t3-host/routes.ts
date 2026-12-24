@@ -299,13 +299,16 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     // T3's command lists them again only while Connections is open. A machine that slept then may be awake since.
     const old = Date.now() - Math.max(listedAt, streamed?.detailed ? streamed.at : -Infinity) >= UNREACHED_MS;
     const linked = new Set(links().filter(({ status }) => status !== 'expired' && (old || status !== 'unreachable')).map((link) => link.environmentId));
-    const found: RouteHint[] = hereAt ? [{ kind: 'local', origin: hereAt.origin }] : [];
-    const machines: OpenInT3['machines'] = { [config.t3EnvironmentId]: { linkOut: 'app', pages: found, linked: false } };
+    // T3 may be back on another port than the one where this app was last connected to it.
+    const own = (pages: RouteHint[]): RouteHint[] => (
+      hereAt ? [{ kind: 'local', origin: hereAt.origin }, ...pages.filter(({ kind }) => kind !== 'local')] : pages);
+    const machines: OpenInT3['machines'] = { [config.t3EnvironmentId]: { linkOut: 'app', linked: false, pages: own([]) } };
     for (const { host, pages } of hosts.values()) {
       if (!host.enabled) continue;
-      machines[host.id] = { linkOut: host.linkOut, linked: linked.has(host.id),
-        pages: host.id === config.t3EnvironmentId && !pages.length ? found : pages };
+      machines[host.id] = { linkOut: host.linkOut, linked: linked.has(host.id), pages: host.id === config.t3EnvironmentId ? own(pages) : pages };
     }
+    // T3 here still shows the threads of a machine that the person took out of Connections. Its closed cards lead there.
+    for (const id of linked) if (!hosts.has(id)) machines[id] = { linkOut: 'app', linked: true, pages: [] };
     return { here: config.t3EnvironmentId, app: hasApp, machines };
   }
 
