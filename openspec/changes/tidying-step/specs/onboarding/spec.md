@@ -150,6 +150,13 @@ With more than one machine, the import step SHALL list each one with its name an
 - **WHEN** the threads come from the machines' live lists, which hold no messages
 - **THEN** the step shows the numbers of threads and workspaces, and none for buried asks
 
+### Requirement: A Setup Card Ends With Its Content
+A part of setup that scrolls SHALL end with the last thing a person can see in it. Text that only a screen reader reads SHALL scroll with the part it stands in, and SHALL NOT make anything around that part scroll.
+
+#### Scenario: Text for screen readers at the end of a long card
+- **WHEN** a step's card holds more than fits, with text for screen readers at its end, and the person turns the wheel over the card's title
+- **THEN** nothing moves, and over the middle of the card the wheel scrolls up to its last line
+
 ## MODIFIED Requirements
 
 ### Requirement: Plain Words on Screens One and Three
