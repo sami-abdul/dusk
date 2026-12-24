@@ -145,8 +145,6 @@ function useIsDesktop(): boolean {
   return desktop;
 }
 
-/** How many notices have room above each other in the sidebar once a person opens the pile. */
-const noticesThatFit = () => Math.min(3, Math.max(1, Math.floor(window.innerHeight / 180) - 1));
 const onResize = (reader: () => void) => {
   window.addEventListener('resize', reader);
   return () => window.removeEventListener('resize', reader);
@@ -858,7 +856,10 @@ export function App() {
   const phone = usePhoneLayout();
   const [sidebarFoot, sidebarFootHeight] = useElementHeight();
   const [notice, noticeHeight] = useElementHeight();
-  const noticesAtOnce = useSyncExternalStore(onResize, noticesThatFit);
+  // What a pile of notices takes up once a person opens it: 54 px for its two buttons, and 34 px of
+  // edges and gap with each notice.
+  const windowHeight = useSyncExternalStore(onResize, () => window.innerHeight);
+  const noticesThatFit = Math.floor((windowHeight - sidebarFootHeight - 54) / (noticeHeight + 34));
   const NAV_ITEMS: {
     id: ViewId;
     label: string;
@@ -956,7 +957,7 @@ export function App() {
             // own rule for a popover would hold them at the top. The sidebar is as wide with a larger
             // font, so they are too.
             className={phone ? undefined : 'top-auto! start-[10px]! w-[216px]!'}
-            maxVisible={phone ? undefined : noticesAtOnce}
+            maxVisible={phone ? undefined : Math.min(3, Math.max(1, noticesThatFit))}
             frontRef={notice}
             onJumpToCard={handleJumpToCard}
           />
@@ -986,67 +987,71 @@ export function App() {
                   <KeyCaps keys="⌘K" />
                 </button>
 
-                <nav aria-label="Primary navigation" className="mt-3">
-                  <div ref={navRef} {...navHover.handlers} className="relative flex flex-col gap-0.5">
-                    <FluidHoverHighlight hover={navHover} className="rounded-lg" />
-                    {navItems('row')}
-                  </div>
-                </nav>
+                {/* With enough room only the workspaces scroll. In a low window all of these rows do, so a
+                    notice covers none of them. */}
+                <div data-sidebar-rows className="mt-3 flex min-h-10 grow shrink-[99] flex-col overflow-y-auto">
+                  <nav aria-label="Primary navigation" className="shrink-0">
+                    <div ref={navRef} {...navHover.handlers} className="relative flex flex-col gap-0.5">
+                      <FluidHoverHighlight hover={navHover} className="rounded-lg" />
+                      {navItems('row')}
+                    </div>
+                  </nav>
 
-                <div className="mt-5 min-h-0 grow basis-16 overflow-y-auto">
-                  <div className="px-2 pb-1 text-[11px] leading-[16px] text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 560' }}>
-                    Workspace
-                  </div>
-                  <div role="radiogroup" aria-label="Workspace filter" className="flex flex-col gap-0.5">
-                    {workspaceTabs.map((tab) => {
-                      const on = workspaceFilter === tab.value;
-                      return (
-                        <button
-                          key={tab.value}
-                          type="button"
-                          role="radio"
-                          aria-checked={on}
-                          data-workspace={tab.value}
-                          onClick={() => setWorkspaceFilter(tab.value)}
-                          className={`flex h-[30px] w-full items-center gap-2.5 rounded-lg px-2 text-left text-[13px] outline-none transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--brand)] ${
-                            on ? 'bg-[var(--selected)] text-[var(--ink)]' : 'text-[var(--ink-secondary)] hover:bg-[var(--hover)] hover:text-[var(--ink)]'
-                          }`}
-                        >
-                          <span
-                            aria-hidden
-                            className="flex size-4 shrink-0 items-center justify-center"
+                  <div className="mt-5 min-h-16 grow basis-16 overflow-y-auto">
+                    <div className="px-2 pb-1 text-[11px] leading-[16px] text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 560' }}>
+                      Workspace
+                    </div>
+                    <div role="radiogroup" aria-label="Workspace filter" className="flex flex-col gap-0.5">
+                      {workspaceTabs.map((tab) => {
+                        const on = workspaceFilter === tab.value;
+                        return (
+                          <button
+                            key={tab.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={on}
+                            data-workspace={tab.value}
+                            onClick={() => setWorkspaceFilter(tab.value)}
+                            className={`flex h-[30px] w-full items-center gap-2.5 rounded-lg px-2 text-left text-[13px] outline-none transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--brand)] ${
+                              on ? 'bg-[var(--selected)] text-[var(--ink)]' : 'text-[var(--ink-secondary)] hover:bg-[var(--hover)] hover:text-[var(--ink)]'
+                            }`}
                           >
                             <span
-                              className="size-1.5 rounded-full transition-colors"
-                              style={{ backgroundColor: on ? 'var(--brand)' : 'var(--hairline-strong)' }}
-                            />
-                          </span>
-                          <span className="min-w-0 flex-1 truncate">
-                            <FluidLabel active={on}>{tab.label}</FluidLabel>
-                          </span>
-                        </button>
-                      );
-                    })}
-                    {!snapshot && (
-                      <div aria-hidden="true" className="space-y-0.5 pt-0.5">
-                        {[72, 58].map((w) => (
-                          <div key={w} className="flex h-[30px] items-center gap-2.5 px-2">
-                            <span className="flex size-4 shrink-0 items-center justify-center">
-                              <SkeletonBone className="size-1.5 rounded-full" />
+                              aria-hidden
+                              className="flex size-4 shrink-0 items-center justify-center"
+                            >
+                              <span
+                                className="size-1.5 rounded-full transition-colors"
+                                style={{ backgroundColor: on ? 'var(--brand)' : 'var(--hairline-strong)' }}
+                              />
                             </span>
-                            <SkeletonBone className="h-3" style={{ width: `${w}%` }} />
-                          </div>
-                        ))}
-                      </div>
-                    )}
+                            <span className="min-w-0 flex-1 truncate">
+                              <FluidLabel active={on}>{tab.label}</FluidLabel>
+                            </span>
+                          </button>
+                        );
+                      })}
+                      {!snapshot && (
+                        <div aria-hidden="true" className="space-y-0.5 pt-0.5">
+                          {[72, 58].map((w) => (
+                            <div key={w} className="flex h-[30px] items-center gap-2.5 px-2">
+                              <span className="flex size-4 shrink-0 items-center justify-center">
+                                <SkeletonBone className="size-1.5 rounded-full" />
+                              </span>
+                              <SkeletonBone className="h-3" style={{ width: `${w}%` }} />
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
               </>
             )}
 
-            {/* A long list ends above a notice, so its last workspace can still be reached. 54 px are the
-                notice's own edges, two older ones behind it and a gap. In a low window the list and this
-                room both give way, so the foot stays in view. */}
+            {/* The rows end above a notice, so each can still be reached. 54 px are the notice's own edges,
+                two older ones behind it and a gap. Once the rows are down to one, this room gives way too,
+                so the foot stays in view. */}
             {!phone && noticeHeight > 0 && <div aria-hidden style={{ flexBasis: noticeHeight + 54 }} />}
 
             <div ref={sidebarFoot} className="mt-auto pt-3">

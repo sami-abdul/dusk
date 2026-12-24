@@ -515,7 +515,10 @@ async function main() {
       await cdp.press('e');
       await until(isOpen(ids[3]), 'the next card in the list opens after Done, with its row in view');
       await waitText('Undo', 'undo offer');
-      check(await js(`document.querySelector('[data-sidebar] [aria-label="Recent activity"]').getBoundingClientRect().bottom <= innerHeight`), "the sidebar's foot stays in view beside a notice");
+      await until(`(() => {
+        const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+        return box('[data-sidebar-rows]').bottom <= box('[data-glass-toast]').top && box('[data-sidebar] [aria-label="Recent activity"]').bottom <= innerHeight;
+      })()`, 'the notice covers no row of the sidebar, and its foot stays in view');
       await cdp.clickText('Undo');
       await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'queue restored');
       await cdp.selectTab('Closed', '[data-inbox-queue]');
