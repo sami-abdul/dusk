@@ -2284,6 +2284,7 @@ export class SyncEngine {
         refusal: this.push.lastRefusal?.() ?? null,
       },
       voiceStatus: this.adapters.voice.getStatus(),
+      ...(this.adapters.lanes.isAvailable() ? { lanes: true } : {}),
     };
     return this.environmentFeed?.(snapshot, hidden) ?? snapshot;
   }

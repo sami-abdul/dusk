@@ -565,7 +565,8 @@ export function AutomationSettingsView({
   return (
     <div
       data-settings-view
-      className="ci-view-reveal h-full overflow-y-auto px-5 py-6 sm:px-8"
+      // While the note below stays at the top, what the keyboard moves to stops under it, not behind it.
+      className={cn('ci-view-reveal h-full overflow-y-auto px-5 py-6 sm:px-8', notice?.retry && 'scroll-pt-52 sm:scroll-pt-40')}
     >
       <div className="mx-auto max-w-4xl space-y-6 pb-10">
         {/* Header */}
@@ -662,10 +663,12 @@ export function AutomationSettingsView({
           <div
             role="alert"
             className={cn(
-              'flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-5 py-4 text-[13px]',
+              'flex flex-wrap items-center justify-between gap-3 rounded-2xl border bg-[var(--surface)] px-5 py-4 text-[13px]',
+              // What failed may have been pressed far below, so the note stays in sight until it is settled.
+              notice.retry && 'sticky top-3 z-[var(--z-sticky)]',
               settings
-                ? 'border-[var(--u-high-edge)] bg-[var(--u-high-soft)] text-[var(--u-high-ink)]'
-                : 'border-[var(--u-urgent-edge)] bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)]'
+                ? 'border-[var(--u-high-edge)] bg-[image:linear-gradient(var(--u-high-soft),var(--u-high-soft))] text-[var(--u-high-ink)]'
+                : 'border-[var(--u-urgent-edge)] bg-[image:linear-gradient(var(--u-urgent-soft),var(--u-urgent-soft))] text-[var(--u-urgent-ink)]'
             )}
           >
             <div className="flex items-center gap-2.5">
