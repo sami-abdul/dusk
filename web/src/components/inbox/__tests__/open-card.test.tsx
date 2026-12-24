@@ -245,6 +245,23 @@ describe('which card opens', () => {
     expect(openCard()).toBe('b');
   });
 
+  it('has the card that returns first at the top of Later, and the one closed last at the top of Closed', async () => {
+    const back = (snoozedUntil: string | null): Partial<InboxCard> => ({ status: 'snoozed', snoozedUntil });
+    const closed = (status: CardStatus, resolvedAt: string | null, updatedAt: string): Partial<InboxCard> => ({ status, resolvedAt, updatedAt });
+    await mount(cards(
+      ['tomorrow', back('2026-01-02T09:00:00.000Z')], ['no time', back(null)], ['tonight', back('2026-01-01T19:00:00.000Z')],
+      // It was closed first, and the server has written it anew since.
+      ['first', closed('done', '2026-01-01T06:00:00.000Z', '2026-01-01T09:00:00.000Z')],
+      ['last', closed('hidden', '2026-01-01T08:00:00.000Z', '2026-01-01T08:00:00.000Z')],
+      ['between', closed('done', null, '2026-01-01T07:00:00.000Z')]
+    ));
+    const shown = () => queue().cards.map((card) => card.id);
+    await tab('later');
+    expect(shown()).toEqual(['tonight', 'tomorrow', 'no time']);
+    await tab('closed');
+    expect(shown()).toEqual(['last', 'between', 'first']);
+  });
+
   it('leaves the open card alone while a filter is typed, and goes to the next hit when it is done', async () => {
     const list = cards(['a'], ['b', { title: 'photos' }], ['c'], ['d', { title: 'photos' }]);
     await mount(list);

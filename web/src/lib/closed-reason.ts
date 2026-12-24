@@ -1,3 +1,6 @@
+import { capital } from '@/lib/comms-words';
+import type { InboxCard } from '@/lib/types';
+
 /** Why a card closed, by the note the server keeps of it, in a person's words. */
 const REASONS: Record<string, string> = {
   answered_in_dusk: 'answered here',
@@ -10,12 +13,35 @@ const REASONS: Record<string, string> = {
   settled_in_t3: 'its thread left the list in T3',
   machine_removed: 'its machine was taken out of Connections',
   suppressed_by_rule: 'one of your rules hides it',
+  operator_confirmed: 'you said that it is done',
+  confirmed_sent_in_comms: 'you said that it was sent',
+  comms_closed: 'closed in Comms',
+  no_operator_action_needed: 'it needed nothing from you',
+  superseded_duplicate: 'a newer card took its place',
+  pr_merged: 'its pull request was merged',
+  pr_closed: 'its pull request was closed',
+  cleared_at_source: 'settled where it came from',
+  all_due_items_cleared: 'nothing on it is due any more',
 };
 /** Notes of a button a person pressed, which "Done" or "Hidden" says already. */
 const OWN_DOING = ['marked_done_in_inbox', 'batch_done_in_inbox', 'hidden_by_operator', 'batch_hidden_in_inbox'];
+/** A note of the server's own. Any other is what the person answered. */
+const isCode = (note: string) => /^[a-z0-9]+(_[a-z0-9]+)+$/.test(note);
 
 /** What to say after "Done" or "Hidden", or null when there is nothing to add. What a person answered stays as they wrote it. */
 export function closedReason(note: string | null): string | null {
   if (!note || OWN_DOING.includes(note)) return null;
-  return REASONS[note] ?? (/^[a-z0-9]+(_[a-z0-9]+)+$/.test(note) ? note.replaceAll('_', ' ') : note);
+  const said = REASONS[note.startsWith('t3_request_') ? 't3_request_completed' : note];
+  return said ?? (isCode(note) ? note.replaceAll('_', ' ') : note);
 }
+
+/** How a card came to be in Closed, in a few words for its row. Null after a plain Done, as most of them are. */
+export function howClosed({ status, resolutionNote: note }: Pick<InboxCard, 'status' | 'resolutionNote'>): string | null {
+  if (status === 'hidden') return note === 'suppressed_by_rule' ? 'Hidden by a rule' : 'Hidden';
+  const reason = closedReason(note);
+  if (!note || !reason) return null;
+  return isCode(note) || note.startsWith('default: ') ? capital(reason) : `“${reason}”`;
+}
+
+/** When a card was closed. For one without that time it is when it last changed. */
+export const closedAt = (card: Pick<InboxCard, 'resolvedAt' | 'updatedAt'>): string => card.resolvedAt ?? card.updatedAt;

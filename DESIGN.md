@@ -28,7 +28,7 @@ Priority reads from a four-bar signal meter together with colour, never from col
 | Low | 1 | `#8A91A3` | `#7B8190` |
 | Done, healthy | none | `#2E8540` | `#6DCB84` |
 
-- An urgent row also carries a faint tint wash (`--u-urgent-wash`) and an `Urgent` badge.
+- An urgent row also carries a faint tint wash (`--u-urgent-wash`). One with a deadline stands under "Due" and has an `Urgent` badge as well. Under "Urgent" the heading says it.
 - Each level has a fill (`--u-*`), a text colour that passes on its own soft fill (`--u-*-ink`), a soft fill (`--u-*-soft`) and an edge (`--u-*-edge`).
 - `web/src/lib/__tests__/contrast.test.ts` holds every text and pill pair to WCAG AA, 4.5:1, in both themes. Add the pair there when adding a colour.
 
@@ -53,6 +53,7 @@ Use an installed component before writing a control by hand.
 - Headings and rows are one list. Whatever leaves fades at once and gives up its place, and all that stood below moves up together. Another tab, workspace or filter shows its list without motion.
 - The plate alone marks the open row, and it glides from row to row. Every headline has the same weight, so opening a card never changes the height of its row.
 - The list keeps its place. When the open card leaves, the next one below opens. The list scrolls only when the open row is out of sight.
+- A row says what sets its card apart, and nothing that would stand on every row: another machine than the computer the app runs on, a deadline when there is one, in Later when the card is back, in Closed how it was closed when that was not a plain Done. The time at the right is how long ago the question was asked, and in Closed how long ago the card was closed.
 
 ## Card canvas
 

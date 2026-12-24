@@ -26,6 +26,7 @@ import {
   persistChunkReloadCardId,
   setActiveChunkRecoveryCardId,
 } from '@/lib/chunk-recovery';
+import { closedAt } from '@/lib/closed-reason';
 import type { Source } from '@/lib/environments-api';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
@@ -397,7 +398,11 @@ export function InboxView({
       if (statusTab === 'later') return c.status === 'snoozed';
       return c.status === 'done' || c.status === 'hidden';
     });
-    return statusTab === 'open' ? sortOpenCards(matches, nowMs) : matches;
+    if (statusTab === 'open') return sortOpenCards(matches, nowMs);
+    // By the time that a row shows: the one that comes back first, and the one that was closed last.
+    return statusTab === 'later'
+      ? matches.sort((a, b) => (a.snoozedUntil ?? '9').localeCompare(b.snoozedUntil ?? '9'))
+      : matches.sort((a, b) => closedAt(b).localeCompare(closedAt(a)));
   }, [snapshot.cards, statusTab, workspaceFilter, nowMs]);
 
   const threadCardCounts = useMemo(() => {
@@ -672,6 +677,7 @@ export function InboxView({
         nowMs={nowMs}
         // An alert is about what every workspace runs on, so it names none.
         workspaceLabelFor={showWorkspace ? (card) => (isHostAlert(card) ? null : wsLabelMap.get(card.workspace) ?? card.workspace) : null}
+        ownMachineId={snapshot.t3?.machines.find((machine) => machine.thisDevice)?.id ?? null}
         selectMode={selectMode}
         selectedIds={selectedIds}
         selectedCount={selectedVisibleIds.length}
