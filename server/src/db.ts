@@ -21,6 +21,7 @@ import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3
 import { classifyWorkspace } from './config.js';
 import { KeptRows, keepStatements } from './kept-rows.js';
 import type { LetInAs } from './own-devices.js';
+import { latestTime } from './person-time.js';
 import { closedByThread, linkedSource } from './t3-host/linked-source.js';
 import {
   parseStoredGroups, storedGroups, trackerItemWorkspace, trackerOwners, isScoped, type TrackerGroup,
@@ -74,7 +75,11 @@ const commsEventAt = (item: CommsItem) => item.keyAt ?? commsShownAt(item);
 
 /** Whether a conversation as its source has it now is an older copy of what is stored. */
 function isOlderCopy(item: CommsItem, stored: CommsItem): boolean {
-  const older = (at: typeof commsShownAt) => Date.parse(at(item) ?? '') < Date.parse(at(stored) ?? '');
+  const older = (at: typeof commsShownAt) => {
+    const before = Date.parse(at(stored) ?? '');
+    // A stored time that is still to come was a broken one. It would keep every later copy out until then.
+    return before <= latestTime() && Date.parse(at(item) ?? '') < before;
+  };
   if (older(commsEventAt) === older(commsShownAt)) return older(commsShownAt);
   // The person's zone moved one of the times. The messages tell: an older copy ends with one that has others behind it.
   return item.sourceMessageId !== stored.sourceMessageId &&

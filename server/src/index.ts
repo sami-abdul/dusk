@@ -1647,12 +1647,14 @@ export async function createApp(opts?: {
     if (sent) store.finalizeDispatchedReply(sent.id, null);
     const card = store.getCardById(cardId);
     const keptOpen = card?.status === 'open';
+    const askSuperseded = Boolean(card && sent && (itemsChanged || (card.askMessageId ?? null) !== sent.askMessageId));
     if (!wentOut(key) && reserveRequest(key, { retryUncertain: true })) {
       recordOutcome(key, 'confirmed');
       // The earlier try never heard that T3 took it, so nothing has told of it yet.
       store.recordAudit({
         action: { reply: 't3_reply', decide: 'card_decide', default: 'take_default' }[kind], targetType: 'card', targetId: cardId,
-        summary: sentFrom[kind](card),
+        // A card that is open or shows another ask by now has the title of that one, which nobody answered.
+        summary: sentFrom[askSuperseded || keptOpen ? 'reply' : kind](card),
         detail: card?.kind === 'auth_grant' ? null : message.slice(0, 240),
       });
       if (sent) sync.emitTimelineUpdated({ threadIds: [sent.threadId], dbChanged: true, updatedAt: new Date().toISOString() });
@@ -1661,7 +1663,7 @@ export async function createApp(opts?: {
       ok: true,
       keptOpen,
       allResolved: !keptOpen,
-      askSuperseded: Boolean(card && sent && (itemsChanged || (card.askMessageId ?? null) !== sent.askMessageId)),
+      askSuperseded,
       dispatchedMessage: message,
       messageId: sent?.messageId ?? messageId,
       snapshot: sync.emitSnapshot(),
@@ -3291,7 +3293,7 @@ export async function createApp(opts?: {
         action: 'card_decide',
         targetType: 'card',
         targetId: card.id,
-        summary: stillSameAsk && !resolvedNow ? `Answered in part: ${card.title}` : sentFrom.decide(card),
+        summary: resolvedNow || (!stillSameAsk && composed.allResolved) ? sentFrom.decide(card) : `Answered in part: ${card.title}`,
         detail: composed.message.slice(0, 280),
       });
 
@@ -3854,6 +3856,9 @@ export async function createApp(opts?: {
 
   // ---- Thread Start, Inspect, Configure (Subscription/Model switch) & Lane ----
 
+  /** What Recent activity calls a thread. */
+  const threadName = (threadId: string) => store.listWorkstreams().find((w) => w.threadId === threadId)?.title ?? 'a thread';
+
   /** The machine a list of plans is asked for, or null for this computer as its files and its `t3` command describe it. */
   function planMachine(query: unknown) {
     const { environment } = z.object({ environment: environmentIdSchema.optional() }).parse(query);
@@ -4238,7 +4243,7 @@ export async function createApp(opts?: {
       if (!result.ok) return reply.code(result.timedOut ? 504 : 502).send({ error: result.error });
       try {
         store.recordAudit({
-          action: 'settle_thread', targetType: 'thread', targetId: threadId, summary: 'Settled thread in T3', detail: null,
+          action: 'settle_thread', targetType: 'thread', targetId: threadId, summary: `Settled in T3: ${threadName(threadId)}`, detail: null,
         });
       } catch {
         console.warn('[threads/settle] Could not record settlement in the audit log');
@@ -4253,8 +4258,13 @@ export async function createApp(opts?: {
     }
   });
 
+  /** A paired machine takes answers from here, and what its threads run on is set in its own T3. */
+  const setInItsT3 = (reply: FastifyReply, threadId: string, what: string) => threadId.startsWith('@') &&
+    reply.code(409).send({ error: `${what} set in T3, on the computer that runs it. Nothing was changed.` });
+
   app.post('/api/threads/:threadId/configure', async (req, reply) => {
     const { threadId } = req.params as { threadId: string };
+    if (setInItsT3(reply, threadId, 'The plan and model of this thread are')) return reply;
     if (!isValidThreadId(threadId)) {
       return reply.code(400).send({ error: 'Invalid thread identifier' });
     }
@@ -4297,7 +4307,7 @@ export async function createApp(opts?: {
       action: 'switch_subscription',
       targetType: 'thread',
       targetId: threadId,
-      summary: `Model set for ${store.listWorkstreams().find((w) => w.threadId === threadId)?.title ?? 'a thread'}`,
+      summary: `Model set for ${threadName(threadId)}`,
       detail: planWords(catalogService.getCachedCatalog(store), body),
     });
     const snapshot = body.skipSync ? sync.emitSnapshot() : await sync.syncNow(false, { accounts: false });
@@ -4306,6 +4316,7 @@ export async function createApp(opts?: {
 
   app.post('/api/threads/:threadId/lane', async (req, reply) => {
     const { threadId } = req.params as { threadId: string };
+    if (setInItsT3(reply, threadId, 'The lane of this thread is')) return reply;
     if (!isValidThreadId(threadId)) {
       return reply.code(400).send({ error: 'Invalid thread identifier' });
     }
@@ -4346,7 +4357,7 @@ export async function createApp(opts?: {
       action: 'switch_lane',
       targetType: 'thread',
       targetId: threadId,
-      summary: `Switched thread lane to ${body.lane}`,
+      summary: `Lane set to ${body.lane} for ${threadName(threadId)}`,
       detail: null,
     });
     const snapshot = await sync.syncNow(false, { accounts: false });
@@ -5238,7 +5249,7 @@ export async function createApp(opts?: {
         close: z.boolean().optional(),
         dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       })
-      .refine((v) => v.close !== undefined || v.dueDate !== undefined, {
+      .refine((v) => v.close || v.dueDate !== undefined, {
         message: 'Must provide close or dueDate',
       })
       .parse(req.body);
@@ -5265,7 +5276,7 @@ export async function createApp(opts?: {
 
     if (res.changed) {
       // A read with the account now in use replaces the item, so the next try can go through.
-      void sync.accountChanged(item.source);
+      void sync.checkAgain(`linked:${item.source}`);
       return reply.code(409).send({ error: res.detail });
     }
     if (!res.ok) {
@@ -5514,7 +5525,7 @@ export async function createApp(opts?: {
     onChecked: (connectorId) => {
       if (!readsAtOnce) return;
       toolReads.again(connectorId);
-      void sync.accountChanged(connectorId);
+      void sync.checkAgain(`linked:${connectorId}`);
     },
     // Every tool in the old file now asks to be connected again, so all are looked at together.
     onNewFile: () => {

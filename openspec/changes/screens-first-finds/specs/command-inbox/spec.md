@@ -48,7 +48,7 @@ Recent activity SHALL begin each entry with what the person did, in the words of
 - **THEN** Recent activity closes and that card opens
 
 ### Requirement: The Keyboard's Place Shows
-Every control that the keyboard can reach SHALL show a ring while the keyboard is on it, except where the control marks that by itself in another way. A press with the mouse SHALL show none.
+Every control that the keyboard can reach SHALL show a ring while the keyboard is on it, except where the control marks that by itself in another way. A press with the mouse SHALL show none, except on a field to type in, where it shows that the next key goes there.
 
 #### Scenario: Through the side bar by Tab
 - **WHEN** the person moves through the side bar with Tab

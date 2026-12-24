@@ -98,6 +98,9 @@ it('names an issue that was moved to another day or closed', async () => {
   expect(told()).toEqual([`Due 7 Jan: ${issueKey} ${title}`, null]);
   await post(`/api/trackers/${encodeURIComponent(id)}/mutate`, { close: true });
   expect(told()).toEqual([`Closed: ${issueKey} ${title}`, null]);
+  // Nothing was asked for, so no entry may say that the issue was closed.
+  const refused = await bench.app.inject({ method: 'POST', url: `/api/trackers/${encodeURIComponent(id)}/mutate`, payload: { close: false } });
+  expect(refused.statusCode).toBe(400);
 });
 
 it('puts what an earlier version stored into the same words', () => {
@@ -107,11 +110,16 @@ it('puts what an earlier version stored into the same words', () => {
     ['card_hidden', 'Marked "Choose the header" as hidden', 'hidden_by_operator', ['Hidden: Choose the header', null]],
     ['card_snoozed', 'Marked "Choose the header" as snoozed', MONDAY, ['Snoozed: Choose the header', MONDAY]],
     ['batch_card_done', 'Updated 3 cards to done', 'batch_done_in_inbox', ['Done: 3 cards', null]],
+    ['batch_card_undo', 'Put "Choose the header" back in Closed', null, ['Back in Closed: Choose the header', null]],
+    ['batch_card_undo', 'Put 2 cards back where they were', null, ['Put 2 cards back where they were', null]],
     // What a person wrote stays as it is, also when it looks like a name.
     ['t3_reply', 'Replied to Nightly billing', 'use_main', ['Replied to Nightly billing', 'use_main']],
+    ['card_hidden', 'Marked "Choose the header" as hidden', 'flaky_export_test', ['Hidden: Choose the header', 'flaky_export_test']],
   ];
   for (const [action, summary, detail, shown] of stored) {
     bench.store.recordAudit({ action, targetType: 'card', targetId: 'card-1', summary, detail });
     expect(told()).toEqual(shown);
   }
+  // The page opens the card of an entry only when its name does not begin with `batch`.
+  expect(bench.store.listRecentAudit(20).filter(({ action }) => action === 'card_undo')).toHaveLength(1);
 });

@@ -676,6 +676,14 @@ describe('connecting on the spot', () => {
     expect(runtime.tokenStore.hasToken('linear')).toBe(false);
   });
 
+  it('does not blame the key when the service has had too many requests', async () => {
+    const body = JSON.stringify({ message: 'API rate limit exceeded for user ID 1.' });
+    const { app, runtime } = setup({ probe: async () => ({ status: 403, ok: false, body }) });
+    const res = await app.inject({ method: 'POST', url: '/api/connectors/github/connect', payload: { method: 'api_key', values: { apiKey: SECRET } } });
+    expect([res.statusCode, res.json().error]).toEqual([400, 'GitHub asks to be read less often for a while. Try again later.']);
+    expect(runtime.tokenStore.hasToken('github')).toBe(false);
+  });
+
   it('checks typed fields before any request', () => {
     expect(() => readApiKeyValues('plane', { apiKey: 'k' })).toThrow('Enter the workspace slug.');
     expect(() => readApiKeyValues('gitlab', { apiKey: 'k', baseUrl: 'http://gitlab.example' })).toThrow('https://');

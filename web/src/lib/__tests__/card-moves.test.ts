@@ -3,6 +3,7 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import type { CardStateSnapshot } from '@/lib/api';
 import { moveCards, noticesWithRoom, openCardsWith, prioritizeCard, takeBackLast, takesBackNext } from '@/lib/card-moves';
 import { extractCardToastData } from '@/lib/cardToast';
+import { change, send, take } from '@/lib/outgoing';
 import type { CardStatus, DashboardSnapshot, InboxCard } from '@/lib/types';
 
 const card = (id: string, change: Partial<InboxCard> = {}): InboxCard => ({
@@ -365,6 +366,31 @@ describe('several cards', () => {
     await moveCards([card('a'), card('b')], 'done', { show });
     expect(notices()).toEqual(['Some of these cards have just changed | You see them as they are now.']);
     expect(dusk.card('a').status).toBe('open');
+  });
+});
+
+describe('a card that a reply is on its way to', () => {
+  it('stays open until that is through, alone and among others', async () => {
+    const dusk = serve(card('a'), card('b'), card('c'));
+    const reply = send({ cardId: 'a', title: '', machine: 'Studio', ask: 'ask-a', text: 'Teal.', draft: '{}',
+      request: { to: 'reply', message: 'Teal.', options: { expectedAskMessageId: 'ask-a' } } });
+    await moveCards([card('a')], 'done', { show });
+    expect(notices()).toEqual(['Your reply is still on its way | Pick a colour for a | This card stays open until it is through. Remove the reply to put the card away now.']);
+    expect(dusk.asked).toEqual([]);
+
+    const moved = vi.fn();
+    await moveCards([card('a'), card('b'), card('c')], 'hidden', { show, onMoved: moved });
+    expect(dusk.asked.map(({ ids }) => ids)).toEqual([['b', 'c']]);
+    expect(moved).toHaveBeenCalledExactlyOnceWith(['b', 'c']);
+    expect(notices()[0]).toBe('2 of 3 cards hidden | The rest stays open until your replies are through. | Undo');
+    await press();
+    expect(notices()[0]).toBe('2 cards back in Open');
+
+    // One that stopped goes out only when the person says so.
+    change(reply, (message) => ({ ...message, stopped: true }));
+    await moveCards([card('a')], 'done', { show });
+    expect(dusk.card('a').status).toBe('done');
+    take(reply);
   });
 });
 
