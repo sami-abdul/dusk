@@ -21,10 +21,10 @@ describe('the README the Mac check types', () => {
 
   it('has the sections and blocks the check follows', () => {
     const [install] = text.commandsOf('Install');
-    expect(install).toHaveLength(5);
+    expect(install).toHaveLength(4);
     // The check puts the pushed commit there.
     expect(install[2]).toContain('refs/heads/main');
-    expect(install.at(-1)).toBe('sh scripts/install.sh');
+    expect(install.at(-1)).toBe('sh ~/dusk/scripts/install.sh');
     expect(readme(path.join(root, 'docs', 'access.md')).commandsOf('An address of your own')).toEqual([['sh ~/dusk/scripts/address.sh https://dusk.example.com']]);
     expect(text.commandsOf(`Start over, move or remove ${BRAND.name}`)).toEqual([
       ['sh ~/dusk/scripts/start-over.sh'], ['sh ~/dusk/scripts/move.sh ~/dusk-moved'], ['sh ~/dusk/scripts/remove.sh'],

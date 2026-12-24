@@ -22,7 +22,7 @@ function scratch(built = true, waitSeconds = 30) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'keep-running-'));
   cleanup.push(dir);
   const checkout = path.join(dir, 'check out');
-  for (const file of ['scripts/keep-running.sh', 'packages/shared/src/brand.ts']) {
+  for (const file of ['package.json', 'scripts/keep-running.sh', 'scripts/lib/run.sh', 'packages/shared/src/brand.ts']) {
     mkdirSync(path.dirname(path.join(checkout, file)), { recursive: true });
     copyFileSync(path.join(REPO, file), path.join(checkout, file));
   }
@@ -32,6 +32,8 @@ function scratch(built = true, waitSeconds = 30) {
   }
   const home = path.join(dir, 'home');
   mkdirSync(home);
+  // First on PATH once a test makes it, and with every character that a service file writes in its own way.
+  const tools = path.join(dir, 'R&D "100%" \\ $x');
   const bin = path.join(dir, 'bin');
   mkdirSync(bin);
   const log = path.join(dir, 'calls.log');
@@ -81,7 +83,7 @@ function scratch(built = true, waitSeconds = 30) {
         stdio: ['ignore', 'pipe', 'pipe'],
         env: {
           HOME: homeDir,
-          PATH: [path.dirname(process.execPath), bin, '/usr/bin', '/bin'].join(':'),
+          PATH: [...(existsSync(tools) ? [tools] : []), path.dirname(process.execPath), bin, '/usr/bin', '/bin'].join(':'),
           KEEP_RUNNING_OS: os,
           KEEP_RUNNING_SYSTEMCTL: path.join(bin, 'systemctl'),
           KEEP_RUNNING_LAUNCHCTL: path.join(bin, 'launchctl'),
@@ -95,7 +97,7 @@ function scratch(built = true, waitSeconds = 30) {
     }
   };
   const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []);
-  return { checkout, home, run, runIn, calls, loaded, more, bootoutFails, printFails, bootoutCode, lingers, notReady, state };
+  return { checkout, home, tools, run, runIn, calls, loaded, more, bootoutFails, printFails, bootoutCode, lingers, notReady, state };
 }
 
 describe('Keeping Dusk running', () => {
@@ -167,6 +169,31 @@ describe('Keeping Dusk running', () => {
     // In a file someone else wrote the program can be anything, and install would refuse it.
     writeFileSync(plist, body.replace('Written by scripts/keep-running.sh', 'Written by hand'));
     expect(status()).toContain('The second-copy service is loaded');
+  });
+
+  it.each(['Linux', 'Darwin'] as const)('says on %s when the Node.js of the service or of the terminal does not start', (os) => {
+    const s = scratch();
+    mkdirSync(s.tools);
+    const node = path.join(s.tools, 'node');
+    const is = (script: string) => writeFileSync(node, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    is(`exec '${process.execPath}' "$@"`);
+    expect(s.run(os, 'install').code).toBe(0);
+    expect(s.run(os, 'status').out).not.toContain('Node.js');
+
+    is('echo it lacks something >&2; exit 127');
+    const again = `/scripts/keep-running.sh" install\n`;
+    expect(s.run(os, 'status').out).toMatch(/ cannot start again: the Node\.js of the command-inbox service at /);
+    expect(s.run(os, 'status').out).toContain(`service at ${node} does not start. Run: sh "`);
+    expect(s.run(os, 'status').out).toContain(again);
+    const before = s.calls().length;
+    expect(s.run(os, 'install')).toEqual({ code: 1, out: expect.stringContaining(`The Node.js at ${node} does not start. It says:\n  it lacks something\n`) });
+    // Nothing was stopped or started for it.
+    expect(s.calls().slice(before).filter((call) => !call.startsWith('launchctl print'))).toEqual([]);
+
+    rmSync(node);
+    expect(s.run(os, 'status').out).toContain(`service is gone from ${node}. Run: sh "`);
+    expect(s.run(os, 'install').code).toBe(0);
+    expect(s.run(os, 'status').out).not.toContain('Node.js');
   });
 
   it('never stops a launchd job it did not load, even when its own plist does not exist', () => {

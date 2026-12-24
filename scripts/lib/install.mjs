@@ -79,7 +79,8 @@ async function install(p, given) {
     '  1. fetch its packages and build it, which takes a few minutes and about 400 MB',
     service ? '  2. start it now, and again whenever you log in' : '  2. say how to start it in this terminal', '',
     `Your inbox will be in ${p.data}.`,
-    `Outside this folder ${service ? 'it adds one file, which starts it at login, and ' : ''}pnpm keeps the packages it fetches for the next time.`, '',
+    `Outside this folder it ${service ? 'adds one file, which starts it at login, and ' : ''}keeps the packages it fetches, so the next update is quicker.`,
+    `When you remove ${APP}, it says where they are.`, '',
   );
   if (!(await agree('Go on?', given.yes))) return say('Nothing was changed.');
 

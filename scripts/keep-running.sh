@@ -173,14 +173,18 @@ load_mac() {
   done
 }
 
-find_node() {
-  local node
-  node="$(command -v node || true)"
-  if [ -z "$node" ]; then
-    echo "Node.js was not found on PATH. Install Node.js 24 or newer, then run this again." >&2
-    exit 1
+# The Node.js that the service will start with, or in words what is wrong with it.
+find_node() { sh "$ROOT/scripts/lib/run.sh" --which; }
+
+# Why the service cannot start again with the Node.js in its file, or nothing. $1 is that Node.js, and
+# empty when the file does not say it.
+node_problem() {
+  if [ -z "$1" ] || [ -n "$(exec 2>/dev/null; "$1" -v | head -n 1)" ]; then return 0; fi
+  if [ -x "$1" ]; then
+    echo "the Node.js of the $NAME service at $1 does not start. Run: $INSTALL"
+  else
+    echo "the Node.js of the $NAME service is gone from $1. Run: $INSTALL"
   fi
-  printf '%s\n' "$node"
 }
 
 need_build() {
@@ -285,14 +289,22 @@ uninstall_linux() {
   echo "Removed the $NAME service. $APP no longer starts on its own."
 }
 
+# The Node.js that a unit of this script starts, the other way round from systemd_quote.
+linux_node() {
+  grep -q "$MARK" "$1" || return 0
+  sed -n 's/^ExecStart="\(.*\)" ".*"$/\1/p' "$1" | sed -e 's/\$\$/$/g' -e 's/%%/%/g' -e 's/\\\(.\)/\1/g'
+}
+
 status_linux() {
-  local unit
+  local unit why
   unit="$(linux_unit)"
   if [ ! -e "$unit" ]; then
     echo "No $NAME service is installed. Run: $INSTALL"
     return 0
   fi
   "$SYSTEMCTL" --user --no-pager status "$NAME.service" || true
+  why="$(node_problem "$(linux_node "$unit")")"
+  [ -z "$why" ] || echo "$APP cannot start again: $why"
 }
 
 install_mac() {
@@ -373,7 +385,7 @@ mac_node() {
 }
 
 status_mac() {
-  local plist node gone job="" code=0
+  local plist why job="" code=0
   plist="$(mac_plist)"
   if [ ! -e "$plist" ]; then
     echo "No $NAME service is installed. Run: $INSTALL"
@@ -381,16 +393,15 @@ status_mac() {
   fi
   # 113 says that launchd has no such job. Any other failure says nothing about it.
   job="$("$LAUNCHCTL" print "gui/$(id -u)/$NAME" 2>/dev/null)" || code=$?
-  node="$(mac_node "$plist")"
-  if [ -n "$node" ] && [ ! -x "$node" ]; then
-    gone="the Node.js of the $NAME service is gone from $node. Run: $INSTALL"
+  why="$(node_problem "$(mac_node "$plist")")"
+  if [ -n "$why" ]; then
     # What runs goes on without the file it was started from, until it is started again.
     if grep -Eq '^[[:space:]]*state = running' <<<"$job"; then
-      echo "$APP still runs, but it cannot start again: $gone"
+      echo "$APP still runs, but it cannot start again: $why"
     elif [ "$code" -eq 0 ] || [ "$code" -eq 113 ]; then
-      echo "$APP cannot start: $gone"
+      echo "$APP cannot start: $why"
     else
-      echo "launchctl could not say whether $APP still runs (exit $code), and it cannot start again: $gone"
+      echo "launchctl could not say whether $APP still runs (exit $code), and it cannot start again: $why"
     fi
     echo "Logs: $(mac_log)"
   elif [ "$code" -eq 0 ]; then

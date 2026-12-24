@@ -23,3 +23,8 @@
 
 - [x] 5.1 A README for a newcomer, with the rest in `docs/`
 - [x] 5.2 Every command in it run word for word in a clean container
+
+## 6. What the first stranger found
+
+- [x] 6.1 A Node.js that is there and does not start is told in plain words, with the command that helps on that system
+- [ ] 6.2 The README answers what a person still asks after reading it once

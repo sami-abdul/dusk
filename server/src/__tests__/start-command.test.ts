@@ -1,4 +1,4 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,6 +32,60 @@ function run(...args: string[]): Promise<{ code: number; out: string }> {
   });
 }
 const start = () => run('scripts/start.mjs');
+
+describe('A command in a terminal whose Node.js', () => {
+  const MISSING = 'node: error while loading shared libraries: libatomic.so.1: cannot open shared object file: No such file or directory';
+  let bin: string;
+
+  /** A PATH with the few tools that every system has. */
+  beforeEach(() => {
+    bin = path.join(path.dirname(root), 'bin');
+    fs.mkdirSync(bin);
+    for (const tool of ['dirname', 'head', 'sed', 'sh']) fs.symlinkSync(execFileSync('/bin/sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).trim(), path.join(bin, tool));
+  });
+  const program = (name: string, script: string) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  /** A Node.js that only says this. */
+  const broken = (words: string) => program('node', `printf '%s\\n' '${words.replaceAll("'", `'\\''`)}' >&2\nexit 127`);
+  /** What a command says, and the code it ends with. */
+  const type = (name: string) => new Promise<string>((resolve) => {
+    execFile('/bin/sh', [path.join('scripts', name)], { cwd: root, env: { PATH: bin, HOME: path.dirname(root) } }, (err, stdout, stderr) => resolve(`${stdout}${stderr}(${err ? err.code : 0})`));
+  });
+
+  it('is missing or too old names the one it needs', async () => {
+    expect(await type('install.sh')).toBe(`${BRAND.name} needs Node.js 24 or newer, and there is none on this computer. Get it from https://nodejs.org, then run this again.\n(1)`);
+    program('node', 'echo v22.21.1');
+    expect(await type('install.sh')).toBe(`${BRAND.name} needs Node.js 24 or newer, and this is Node.js 22.21.1. Get the new one from https://nodejs.org, then run this again.\n(1)`);
+  });
+
+  it('does not start says why, and what to type on this system', async () => {
+    broken(MISSING);
+    program('apt', '');
+    const commands = fs.readdirSync(path.join(root, 'scripts')).filter((name) => name.endsWith('.sh') && name !== 'keep-running.sh');
+    expect(commands).toContain('update.sh');
+    for (const name of commands) {
+      expect(await type(name), name).toBe(`The Node.js at ${bin}/node does not start. It says:\n  ${MISSING}\nRun this first, then your command again:\n  sudo apt install libatomic1\n(1)`);
+    }
+  });
+
+  it.each([
+    ['with another package manager', MISSING, '  sudo dnf install libatomic'],
+    ['after Homebrew replaced a library', 'dyld[4711]: Library not loaded: /opt/homebrew/opt/llhttp/lib/libllhttp.9.3.dylib\n  Referenced from: <2A5C> /opt/homebrew/Cellar/node@24/24.9.0/bin/node\n  Reason: tried: nothing', '  brew reinstall node@24'],
+    ['on a system that is too old', "node: /lib/libc.so.6: version `GLIBC_2.28' not found (required by node)", 'It is made for a newer system than this one. Update the system, then run this again.'],
+    ['for a reason that only its own words tell', 'node: --fast is not allowed in NODE_OPTIONS', 'Put that right, or get one made for this computer from https://nodejs.org. When node --version prints a number, run this again.'],
+    ['without a word', '', 'Put that right, or get one made for this computer from https://nodejs.org. When node --version prints a number, run this again.'],
+  ])('does not start %s says what helps', async (_, words, help) => {
+    broken(words);
+    program('dnf', '');
+    const said = (await type('install.sh')).split('\n');
+    expect(said[1]).toBe(`  ${words.split('\n')[0] || 'nothing'}`);
+    expect(said.at(-2)).toBe(help);
+  });
+
+  it('says more than its number is used all the same', async () => {
+    program('node', `[ "$1" != -v ] || echo 'A new release is out'\nexec '${process.execPath}' "$@"`);
+    expect(await type('start.sh')).toBe(`${BRAND.name} is not built yet. Run: sh scripts/install.sh\n(1)`);
+  });
+});
 
 describe('pnpm start', () => {
   it('tells the server which process started it, and ends with its code', async () => {
