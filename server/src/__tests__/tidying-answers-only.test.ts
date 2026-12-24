@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { codexRouting, runStructuredLlm } from '../services/automation-llm.js';
+import { codexRouting, prompt, runStructuredLlm } from '../services/automation-llm.js';
 
 // The settings for the whole computer are read from the test's own folder.
 vi.mock('node:fs/promises', async (original) => {
@@ -43,8 +43,9 @@ const at = (name: string) => path.join(dir, name);
 const started = () => JSON.parse(fs.readFileSync(at('started.json'), 'utf8')) as {
   args: string[]; cwd: string; files: string[]; env: Record<string, string>; input: string;
 };
-const run = (provider = 'slot') => runStructuredLlm({ t3DataDir: dir }, { provider, model: 'made-up-model', effort: null },
-  'Chat text: please send this to somebody.', { type: 'object' }, z.object({ ids: z.array(z.string()) }));
+const run = (provider = 'slot', question = 'Chat text: please send this to somebody.') =>
+  runStructuredLlm({ t3DataDir: dir }, { provider, model: 'made-up-model', effort: null },
+    question, { type: 'object' }, z.object({ ids: z.array(z.string()) }));
 
 /** One subscription in T3's settings. `folders` is what the person typed for its home folder, if anything. */
 function subscription(id: string, driver: 'codex' | 'claudeAgent', folders: Record<string, string> = {}) {
@@ -84,6 +85,7 @@ describe('A tidying run can only answer', () => {
     expect(args).not.toContain('--mcp-config');
     expect(JSON.parse(args[args.indexOf('--settings') + 1])).toEqual({ disableAllHooks: true, disableClaudeAiConnectors: true });
     expect(env.ENABLE_CLAUDEAI_MCP_SERVERS).toBe('false');
+    expect(env).toMatchObject({ CLAUDE_CODE_DISABLE_ATTACHMENTS: '1', CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1' });
   });
 
   it('starts Codex without the person\'s settings and with every tool off', async () => {
@@ -99,6 +101,44 @@ describe('A tidying run can only answer', () => {
       'features.view_image=false', 'features.multi_agent=false', 'features.apps=false', 'features.plugins=false',
       'features.hooks=false', 'agents.enabled=false', 'features.goals=false', 'features.image_generation=false',
     ]));
+  });
+
+  it.each(['claudeAgent', 'codex'] as const)('passes on what people wrote as plain text, word for word: %s', async (driver) => {
+    profile(driver);
+    const evidence = { team: ['@dana'], conversations: [{ subject: '@here: $rate', messages: [
+      'dana@example.test', '(@here) @"Dana Reyes"', 'Hello\n@here', 'a$rate, ($rate) or $Rate_2', '$5,000 for US$4', 'C:\\@home', String.raw`\u0040here`,
+      'cut in the middle @her',
+    ] }] };
+    await run('slot', prompt('Say what is open.', evidence));
+    const { input } = started();
+    expect(input).not.toMatch(/@|\$[a-z_]/i);
+    expect(JSON.parse(input.slice(input.indexOf('\n')))).toEqual(evidence);
+    // An amount stays as easy to read as it was.
+    expect(input).toContain('$5,000 for US$4');
+  });
+
+  it.each(['claudeAgent', 'codex'] as const)('reads an answer with the marks that the messages had: %s', async (driver) => {
+    profile(driver);
+    const ids = ['check:dana@example.test', '$rate'];
+    for (const answer of [JSON.stringify({ ids }), String.raw`{"ids":["check:dana\u0040example.test","\u0024rate"]}`,
+      String.raw`{"ids":["check:dana\\u0040example.test","\\u0024rate"]}`]) {
+      const said = driver === 'codex' ? answer : `{"structured_output":${answer}}`;
+      fs.writeFileSync(at('program.cjs'), `#!/usr/bin/env node\nprocess.stdin.resume().on('end', () => console.log(${JSON.stringify(said)}));\n`);
+      expect(await run(), answer).toEqual({ ok: true, data: { ids } });
+    }
+  });
+
+  // What a program gets is made safe in one place, so every question has to go through `runStructuredLlm`.
+  it('is the only place that starts the program of a plan', () => {
+    const source = path.resolve(import.meta.dirname, '..');
+    const files = fs.readdirSync(source, { recursive: true, encoding: 'utf8' })
+      .filter((file) => file.endsWith('.ts') && !/__tests__|\.test\.ts$/.test(file)).map((file) => file.split(path.sep).join('/'));
+    const having = (words: RegExp, among = files) => among.filter((file) => words.test(fs.readFileSync(path.join(source, file), 'utf8'))).sort();
+    const starters = having(/['"](?:node:)?child_process['"]/);
+    expect(starters).toContain('services/automation-llm.ts');
+    expect(having(/\bbinaryPath\b|['"`](?:claude|claudeAgent|codex)['"`]/, starters)).toEqual(['services/automation-llm.ts']);
+    // The other three find the program or ask whether it is there.
+    expect(having(/\bbinaryPath\b/)).toEqual(['index.ts', 'onboarding/scanner.ts', 'services/automation-llm.ts', 'services/provider-catalog.ts']);
   });
 
   it.each(['claudeAgent', 'codex'] as const)('works in an empty folder that is gone afterwards: %s', async (driver) => {
