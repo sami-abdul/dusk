@@ -55,4 +55,4 @@
 - [x] 8.3 A machine that setup went on without, or that was linked later, gets one quiet card with the press that connects it, and none after a no
 - [x] 8.4 This computer goes by the name its person gave it on every screen
 - [x] 8.5 A step opens at its top on a phone
-- [ ] 8.6 The card and the refused link on two linked T3 servers
+- [x] 8.6 The card and the refused link on two linked T3 servers
