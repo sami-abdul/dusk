@@ -1069,9 +1069,12 @@ async function main() {
       await cdp.waitFor(`document.querySelector('[data-toast-offer]')?.innerText === 'Always hide this thread'`, 'the card is hidden, and its notice offers the rule');
       await cdp.waitFor(`!document.querySelector('[data-phone-sheet]')`, 'sheet closed');
       await sleep(400);
-      // The round X and the name of the card look smaller, and reach further for a finger
-      const tall = await js(`Array.from(document.querySelectorAll('[data-glass-toast][data-front] button:not([data-toast-open-card])')).filter((n) => n.innerText.trim()).map((n) => [n.innerText.trim(), n.getBoundingClientRect().height >= 43.5])`);
-      equal(tall, [['Undo', true], ['Always hide this thread', true]], 'the buttons of the notice are at least 44px high');
+      // The round X and the name of the card look smaller, and reach further for a finger, but not over a button
+      const tall = await js(`Array.from(document.querySelectorAll('[data-glass-toast][data-front] button:not([data-toast-open-card])')).filter((n) => n.innerText.trim()).map((n) => {
+        const { x, y, width, height } = n.getBoundingClientRect();
+        return [n.innerText.trim(), height >= 43.5, n.contains(document.elementFromPoint(x + width / 2, y + 2))];
+      })`);
+      equal(tall, [['Undo', true, true], ['Always hide this thread', true, true]], 'the buttons of the notice are at least 44px high, up to their top edge');
       await noOverflow('phone notice with an offer');
       await cdp.click('[data-toast-offer]', 'Always hide this thread');
       await waitText('Hidden from now on', 'the rule is saved');
