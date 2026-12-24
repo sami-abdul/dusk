@@ -44,9 +44,9 @@ type Thread = {
    * requests. T3 sends a row of its list a moment later, so one with a lower number is older news of both.
    */
   said: { run: number; requests: number };
-  /** Runs that its row called over, whose last messages may not be here yet. They come with the next read. */
+  /** Runs that its row called over, whose last messages may not be here yet, and '' while nothing of it is. They come with the next read. */
   behind: Set<string>;
-  /** The ask whose card a question in plain words waits behind, until a person puts that card away, or null. */
+  /** The ask whose card others of the thread can wait behind, until a person puts that card away, or null. */
   waitsBehind: string | null;
   /** Another number each time T3 said something that the thread's conversation may show. */
   news: number;
@@ -204,6 +204,8 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   const behind = existing?.behind ?? new Set<string>();
   const isNews = !existing || !isDeepStrictEqual(runOf(existing.row), runOf(row));
   if (isNews && !active.has(row.status) && !row.latestVisibleMessage) behind.add(row.latestRunId || '');
+  // The stream of one whose agent works begins with all that T3 holds of it.
+  if (!existing && active.has(row.status)) behind.add('');
   const state: Thread = {
     row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
     queue: existing?.queue ?? new Set<string>(), evidence, runStarts: existing?.runStarts ?? new Map(),
@@ -360,8 +362,8 @@ function runStatus(state: Thread, mark: MessageMark): string | undefined {
   return isLatest ? state.row.status : state.runStates.get(id) ?? (atWork(state) ? 'running' : undefined);
 }
 
-/** The asks a thread waits on now, from what T3 has sent. */
-function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
+/** The asks a thread waits on now, from what T3 has sent. `isPutAway` says of an ask whether the person put its card away. */
+function liveAsks(adapter: T3HostAdapter, state: Thread, isPutAway: (id: string) => boolean): AskInput[] {
   const { row } = state;
   const environmentId = adapter.host.id;
   const make = (kind: AskInput['kind'], askId: string, askAt: string, content: Omit<AskContent, 'threadTitle' | 'title'>) => ({
@@ -374,8 +376,9 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
       cardKind: 'decision', summary, body: summary, items: [], priority: 'high',
     });
   });
-  // While T3 asks something itself, closing lines and a failed run wait. `settle` says whether a question in plain words does.
-  const closing = asks.length ? null : openClosingAsk(state.evidence);
+  // Closing lines and a failed run wait while what T3 asks itself has a card. `settle` says what a question in plain words waits for.
+  const isAsking = asks.some(({ id }) => !isPutAway(id));
+  const closing = isAsking ? null : openClosingAsk(state.evidence);
   const last = latestClosing(state.evidence);
   const run = latestRun(state);
   // The run that began last. While a message waits, the latest run is the one it will begin.
@@ -399,7 +402,7 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
   }
   // The agent went on after a question it left open, and a later run failed: that is news of its own.
   const wentOn = closing && closing !== last && !onRun(closing, run);
-  if (row.status === 'failed' && (!asks.length || wentOn)) {
+  if (row.status === 'failed' && !isAsking && (asks.length === state.requests.size || wentOn)) {
     // The agent's own FAILED report on this run is the card this device's reader files, under the
     // message's ID. Using that ID here lets this device's store recognise the same ask in any state.
     // A report is on the run when both name it, or else when it was written since the run started,
@@ -649,7 +652,7 @@ export class EnvironmentAggregator {
     // The kit is gone, so what its agents asked since counts, also in a thread that T3 says nothing new of.
     if (this.leftToKit && !leftToKit) for (const host of this.hosts.values()) this.settle(host, [...host.threads.keys()], null);
     this.leftToKit = leftToKit;
-    // Somebody put the card away that a question waits behind, so that one has its turn.
+    // Somebody put the card away that another ask of its thread waits behind, so that one has its turn.
     for (const host of this.hosts.values()) {
       const free = [...host.threads].filter(([, { waitsBehind }]) => waitsBehind && this.cards.isPutAway(waitsBehind)).map(([id]) => id);
       this.settle(host, free, null);
@@ -774,7 +777,8 @@ export class EnvironmentAggregator {
       // A question the agent went on after before a person connected this machine is an old one, read by the old rule.
       const atFirst = { ...state.evidence, doneRuleFrom: Math.max(doneRuleFrom, time(host.adapter.host.addedAt)) };
       const passed = (ask: AskInput) => ask.kind === 'closing' && !this.asks.get(ask.id) && openClosingAsk(atFirst)?.id !== ask.askId;
-      const found = liveAsks(host.adapter, state).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
+      const isPutAway = (id: string) => this.cards.isPutAway(id);
+      const found = liveAsks(host.adapter, state, isPutAway).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
         // T3 called this report's run failed and no longer does, so the failure it told of is over.
         if (ask.kind === 'closing' && tellsOfFailure(ask) && this.asks.get(ask.id)?.kind === 'failed') return [];
         if (ask.kind !== 'failed') return [ask];
@@ -867,14 +871,16 @@ export class EnvironmentAggregator {
       const others = [...found.filter((ask) => ask.kind !== 'plain' && !answers.has(ask)),
         ...open.filter((ask) => ask.kind === 'closing' && (ask.status === 'open' || (fresh && isNewest(ask))))];
       const asked = question && (state.evidence.marks.find((m) => m.id === question.askId) ?? { runId: null, at: time(question.askAt) });
-      // One card for one stop. A run that failed later is a stop of its own, so the question stays next to it. What that
-      // run asked itself is on its card, and an offer can wait. What asks something is in front only while its card is.
+      // One card for one stop, for as long as that card is on the list. A run that failed later is a stop of its own, so
+      // the question stays next to it. What that run asked itself is on its card. An offer waits until a run got through.
       const onlyFailed = (ask: AskInput) => ask.kind === 'failed' || (tellsOfFailure(ask) && !ask.content.items.length);
-      const inFront = question ? others.filter((ask) => (onlyFailed(ask)
-        ? question.content.offer || onRun(asked!, ask.kind === 'failed' ? latest : resolveRun(failedRunOf(ask), runs))
-        : !stored.some((s) => s.id === ask.id && s.reopenedAt) && !this.cards.isPutAway(ask.id))) : [];
-      const isUp = !inFront.length;
-      held.waitsBehind = inFront.find((ask) => !onlyFailed(ask))?.id ?? null;
+      const isLaterFailure = (ask: AskInput) => onlyFailed(ask) && !onRun(asked!, ask.kind === 'failed' ? latest : resolveRun(failedRunOf(ask), runs));
+      const holds = question?.content.offer && others.some(onlyFailed);
+      const inFront = question ? others.filter((ask) =>
+        !isLaterFailure(ask) && !stored.some((s) => s.id === ask.id && s.reopenedAt) && !isPutAway(ask.id)) : [];
+      const isUp = !holds && !inFront.length;
+      // What T3 asks itself is in front of closing lines too.
+      held.waitsBehind = (inFront[0] ?? found.find((ask) => ask.kind === 'request' && !isPutAway(ask.id)))?.id ?? null;
       const live = found.filter((ask) => (ask.kind === 'plain' ? isUp && ask.id === question?.id : others.includes(ask)));
       for (const ask of live) {
         // A full read may open again an ask that an inference closed: a closing block, or the
