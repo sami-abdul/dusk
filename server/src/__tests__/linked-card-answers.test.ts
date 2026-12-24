@@ -366,7 +366,9 @@ describe('The card of a linked machine', () => {
     await vi.waitFor(() => expect(cardOf(t3, inbox).buriedTurns).toBe(1), { timeout: 5000 });
     // Asked again after that, it is a question of its own.
     for (let times = 1; times <= 2; times++) expect(await ask('And on a phone?')).toMatchObject({ status: 200, ok: true });
-    expect(t3.answers()).toEqual(['What does it look like now?', 'And on a phone?', expect.stringMatching(/Pick a colour[\s\S]*And on a phone\?$/)]);
+    // Both times it says what it is about, because the agent began a run for the first question since its ask.
+    const phone = expect.stringMatching(/Pick a colour[\s\S]*And on a phone\?$/);
+    expect(t3.answers()).toEqual(['What does it look like now?', phone, phone]);
     expect(cardOf(t3, inbox).status).toBe('open');
   });
 
@@ -897,6 +899,7 @@ describe('A read of a thread that does not hold the ask', () => {
     ['is out of sight while T3 has not shown the question back that it may speak of', OUT_OF_SIGHT, [...newest, note], held(12), [aside('back', null)]],
     ['waits when it speaks of one that T3 has shown, whatever became of another', null, [...newest, note], held(12), [aside('lost', null), aside('back', 12)]],
     ['waits when nobody wrote since, whatever became of a question back', null, [...newest, note], held(9), [aside('lost', null)]],
+    ['is answered when a person did after it, whatever from before it still waits behind the rest', 'answered_in_t3', [...newest, note, begin], held(12)],
     ['is out of sight when the read names nothing the agent was sent', OUT_OF_SIGHT, newest, held(1)],
   ])('%s', (_what, result, read, before, asides) => {
     expect(closedIn({ kind: 'closing', askId: 'ask', askAt: at(10) }, read, [], before, asides)).toBe(result);
