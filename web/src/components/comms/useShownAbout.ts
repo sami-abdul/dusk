@@ -1,6 +1,7 @@
 import type { CommsAbout } from '@dusk/shared';
 import { useEffect, useMemo, useState } from 'react';
 import { aboutFromPage, withClosedDraft } from '@/lib/comms-about';
+import { isClosedDraft } from '@/lib/comms-people';
 import { useCommsAbout, type AboutRead } from './useCommsAbout';
 import type { OpenView } from './useOpenConversation';
 
@@ -8,8 +9,11 @@ import type { OpenView } from './useOpenConversation';
 const GRACE_MS = 400;
 
 /** Changes with everything that can change what is known about them. */
-const stampOf = ({ person }: OpenView, synced: string) =>
-  [synced, person.next, person.lastActivityAt, ...person.conversations.map(({ itemId, next }) => `${itemId}=${next}`)].join('|');
+const stampOf = ({ person, status }: OpenView, synced: string) =>
+  [
+    synced, status, person.next, person.lastActivityAt,
+    ...person.conversations.map((entry) => `${entry.itemId}=${isClosedDraft(entry) ? 'closed' : entry.next}`),
+  ].join('|');
 
 /**
  * What the panel shows of the open person: the server's answer, or what the page knows when that

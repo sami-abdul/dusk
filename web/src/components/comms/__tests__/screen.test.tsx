@@ -194,6 +194,35 @@ describe('the Comms screen', () => {
       await screen.unmount();
       vi.useRealTimers();
     });
+
+    it('asks the server about them again when the draft closes and when it is over, also between two syncs', async () => {
+      vi.useFakeTimers();
+      installBrowser();
+      const ready = 'A draft for them is ready to check. Nothing has been sent.';
+      const server: CommsAbout = {
+        ...aboutFromPage(directoryOf([copied]).people[0]!, []), status: { line: ready, since: null, tone: 'attention' },
+        draft: { itemId: copied.id, state: 'Ready to check', madeAt: copied.updatedAt, line: copied.fullText },
+      };
+      const fetched = vi.fn(async (url: string) => (url.endsWith('/about') ? Response.json(server) : Response.error()));
+      vi.stubGlobal('fetch', fetched);
+      const show = (items: CommsItem[]) => () =>
+        CommsView({ snapshot: snapshotOf(items), workspaceFilter: 'all', initialTab: 'drafts', selectedId: copied.id, onSnapshot: () => {}, nowMs: NOW });
+      const screen = await mount(show([copied]));
+      const said = async () => {
+        await act(async () => vi.advanceTimersByTimeAsync(100));
+        const { about } = find(screen.now(), (_, kind) => kind === AboutPanel) as unknown as { about: CommsAbout };
+        return [about.status.line, about.draft?.line];
+      };
+      copy();
+      expect(await said()).toEqual([ready, copied.fullText]);
+      fetched.mockImplementation(async () => Response.json({ error: 'This person is no longer in Comms.' }, { status: 404 }));
+      await screen.again(show([]));
+      expect(await said()).toEqual(['A draft closed. Say in the conversation whether you sent it.', undefined]);
+      await act(async () => endDraft(copied.id));
+      expect(await said()).toEqual(['Closed. This is how it last looked.', undefined]);
+      await screen.unmount();
+      vi.useRealTimers();
+    });
   });
 
   it('draws three hundred people at once in little markup', () => {
