@@ -47,7 +47,8 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { keys: ['J', '↓'], label: 'Next workstream' },
       { keys: ['K', '↑'], label: 'Previous workstream' },
-      { keys: ['↵'], label: 'Show its tasks and pull requests' },
+      { keys: ['↵'], label: 'Show what needs you there' },
+      { keys: ['→', '←'], label: 'Show its tasks, or fold them' },
       { keys: ['C'], label: 'Write what it is about' },
       { keys: ['R'], label: 'Rename it' },
       { keys: ['P'], label: 'Pin it to the top' },

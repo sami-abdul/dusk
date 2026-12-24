@@ -30,7 +30,8 @@ C and R work on a group too, once a press on its name has chosen it.
 |---|---|
 | `J` `↓` | Next workstream |
 | `K` `↑` | Previous workstream |
-| `↵` | Show its tasks and pull requests |
+| `↵` | Show what needs you there |
+| `→` `←` | Show its tasks, or fold them |
 | `C` | Write what it is about |
 | `R` | Rename it |
 | `P` | Pin it to the top |
