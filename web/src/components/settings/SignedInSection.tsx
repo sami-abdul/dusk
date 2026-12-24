@@ -19,6 +19,47 @@ function lastUsed(iso: string): string {
   return `on ${formatLocalTime(iso).split(',')[0]}`;
 }
 
+/** One row of the list. Its button asks once before it does what it says. */
+interface Row {
+  id: string;
+  name: string;
+  /** The browser this page is open in. */
+  current: boolean;
+  says: string;
+  /** What the person reads before they say yes. */
+  warns: string;
+  button: string;
+  label?: string;
+  no: string;
+  yes: string;
+  end: () => Promise<AccessState>;
+}
+
+const signInRow = (signIn: SignIn, tailscaleOpens: boolean): Row => {
+  const { id, current, signedInAt, usedAt } = signIn;
+  const name = signInName(signIn);
+  return {
+    id, name, current,
+    says: `Signed in ${formatLocalTime(signedInAt)}. Last used ${lastUsed(usedAt)}.`,
+    warns: current
+      ? 'You sign out the browser you are using now. It may need a new code to get back in.'
+      : `It gets no more alerts. As soon as it reaches ${BRAND.name} again, it drops everything it holds and asks for a code.${
+          tailscaleOpens ? ' If it is lost, remove it in Tailscale too.' : ''}`,
+    button: 'Sign out', label: `Sign out ${name}`, no: 'Keep it', yes: 'Sign it out',
+    end: () => accessApi.signOut(id),
+  };
+};
+
+const oldAlertsRow = (count: number): Row => ({
+  id: 'old-alerts', name: 'Alerts from before the update', current: false,
+  says: count === 1
+    ? 'A browser that signed in before the update still gets alerts. Once it signs in again, this list shows it by name.'
+    : `${count} browsers that signed in before the update still get alerts. Once one signs in again, this list shows it by name.`,
+  warns: `${count === 1 ? 'It gets' : 'They get'} no more alerts until ${count === 1 ? 'it signs' : 'they sign'} in again.`,
+  button: 'End these alerts', no: 'Keep them', yes: 'End them',
+  end: accessApi.endOldAlerts,
+});
+
 /** The phones and browsers that are signed in, with a way to add one and to sign each of them out. */
 export function SignedInSection() {
   const [state, setState] = useState<AccessState | null>(null);
@@ -44,21 +85,28 @@ export function SignedInSection() {
   useEffect(load, [load]);
   useSignInChanges(load);
   useAgainWhenBack(failed !== null, load);
+  // A browser that signs in again takes its alerts along a moment later, and nothing tells this page.
+  const showsOld = Boolean(state?.oldAlerts);
+  useEffect(() => {
+    if (!showsOld) return;
+    const timer = setInterval(load, 10_000);
+    return () => clearInterval(timer);
+  }, [showsOld, load]);
 
-  const signOut = async ({ id, current }: SignIn) => {
-    setAsked({ id, sent: true });
-    const answer = accessApi.signOut(id);
+  const end = async (row: Row) => {
+    setAsked({ id: row.id, sent: true });
+    const answer = row.end();
     try {
       await answer;
     } catch (err) {
       // The phone may be lost, so the question stays and says why, whatever the list is asked meanwhile.
-      setAsked({ id, sent: false, failed: failedWords(err) });
+      setAsked({ id: row.id, sent: false, failed: failedWords(err) });
       return;
     }
     await show(answer);
     setAsked(null);
     // This browser is signed out itself now. The next question to the server says what that means here.
-    if (current) load();
+    if (row.current) load();
   };
 
   return (
@@ -112,33 +160,29 @@ export function SignedInSection() {
 
       {state && (
         <ul className="divide-y divide-[var(--hairline)] border-t border-[var(--hairline)]">
-          {state.signIns.map((row) => {
-            const name = signInName(row);
+          {state.signIns.length === 0 && <li className="px-5 py-3.5">No phone or browser has signed in yet.</li>}
+          {[
+            ...state.signIns.map((signIn) => signInRow(signIn, state.tailscaleOpens)),
+            ...(state.oldAlerts > 0 ? [oldAlertsRow(state.oldAlerts)] : []),
+          ].map((row) => {
             const mine = asked?.id === row.id ? asked : null;
             return (
               <li key={row.id} data-sign-in-row className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-5 py-3.5">
                 <div className="min-w-0 flex-[1_1_14rem]">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <h3 className="text-[13.5px] leading-[20px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 560' }}>
-                      {name}
+                      {row.name}
                     </h3>
                     {row.current && <ToneBadge>This one</ToneBadge>}
                   </div>
-                  <p className="mt-0.5">
-                    {mine
-                      ? row.current
-                        ? 'You sign out the browser you are using now. It may need a new code to get back in.'
-                        : `It gets no more alerts. As soon as it reaches ${BRAND.name} again, it drops everything it holds and asks for a code.${
-                            state.tailscaleOpens ? ' If it is lost, remove it in Tailscale too.' : ''}`
-                      : `Signed in ${formatLocalTime(row.signedInAt)}. Last used ${lastUsed(row.usedAt)}.`}
-                  </p>
+                  <p className="mt-0.5">{mine ? row.warns : row.says}</p>
                   {mine?.failed && <p role="alert" className="mt-1 text-[var(--u-urgent-ink)]">{mine.failed}</p>}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   {mine ? (
                     <>
                       <Button type="button" size="compact" variant="ghost" className={TOUCH} disabled={mine.sent} onClick={() => setAsked(null)}>
-                        Keep it
+                        {row.no}
                       </Button>
                       <Button
                         type="button"
@@ -148,9 +192,9 @@ export function SignedInSection() {
                         className={`${TOUCH} text-red-800 dark:text-[var(--u-urgent-ink)]`}
                         loading={mine.sent}
                         disabled={mine.sent}
-                        onClick={() => void signOut(row)}
+                        onClick={() => void end(row)}
                       >
-                        Sign it out
+                        {row.yes}
                       </Button>
                     </>
                   ) : (
@@ -159,18 +203,17 @@ export function SignedInSection() {
                       size="compact"
                       variant="tertiary"
                       className={TOUCH}
-                      aria-label={`Sign out ${name}`}
+                      aria-label={row.label}
                       disabled={asked?.sent}
                       onClick={() => setAsked({ id: row.id, sent: false })}
                     >
-                      Sign out
+                      {row.button}
                     </Button>
                   )}
                 </div>
               </li>
             );
           })}
-          {state.signIns.length === 0 && <li className="px-5 py-3.5">No phone or browser has signed in yet.</li>}
           {state.tailscaleOpens && (
             <li className="px-5 py-3.5">
               Devices of your own Tailscale account open {BRAND.name} without a code, and those are not listed here. Remove a lost

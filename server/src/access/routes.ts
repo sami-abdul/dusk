@@ -1,12 +1,14 @@
 import { isPhone, signInName, type AccessState, type PhoneCodeFate, type PhoneCodeResponse } from '@dusk/shared/types';
 import { signInRequestSchema } from '@dusk/shared/schemas';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { tailscaleBin } from '../adapters/tailscale.js';
 import type { Store } from '../db.js';
 import type { LivePages } from '../live-pages.js';
 import type { OnboardingStore } from '../onboarding/index.js';
 import type { LetInAs } from '../own-devices.js';
+import type { PushService } from '../services/push.js';
 import type { SyncEngine } from '../sync.js';
+import { askerStillIn } from './asker.js';
 import type { OwnAddress } from './own-address.js';
 import { PhoneCode, sameText } from './phone-code.js';
 import { encodeQr, qrRows } from './qr.js';
@@ -19,6 +21,9 @@ export interface AccessRouteDeps {
   apiToken: string | null;
   /** Whom a request would be let in as without a sign-in, on a copy that has no access token. */
   withoutSignIn: (req: FastifyRequest) => Promise<LetInAs | null>;
+  /** Answers a browser that is not let in, or no more. */
+  refuse: (req: FastifyRequest, reply: FastifyReply) => Promise<FastifyReply>;
+  push: Pick<PushService, 'oldAlerts' | 'endOldAlerts'>;
   store: Pick<Store, 'recordAudit'>;
   onboarding: Pick<OnboardingStore, 'phoneSignedIn'>;
   pages: Pick<LivePages, 'letGo'>;
@@ -27,12 +32,13 @@ export interface AccessRouteDeps {
 
 /** How a phone or another browser signs in, and the list of those that did. */
 export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps): void {
-  const { signIns, address, apiToken, withoutSignIn, store, onboarding, pages, sync } = deps;
+  const { signIns, address, apiToken, withoutSignIn, refuse, push, store, onboarding, pages, sync } = deps;
   const code = new PhoneCode();
   const wrong = new WrongTries(true);
 
   const state = (req: FastifyRequest): AccessState => ({
     signIns: signIns.list(signIns.accepts(req)),
+    oldAlerts: push.oldAlerts,
     tailscaleOpens: !apiToken && tailscaleBin() !== null,
   });
 
@@ -83,8 +89,10 @@ export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps
 
   app.get('/api/access', async (req) => state(req));
 
-  app.post('/api/access/code', async (): Promise<PhoneCodeResponse> => {
+  app.post('/api/access/code', async (req, reply): Promise<PhoneCodeResponse | FastifyReply> => {
     const found = await address.forPhone();
+    // That can take seconds, so the rule is asked again before the code is handed out.
+    if (!askerStillIn()) return refuse(req, reply);
     if ('missing' in found) return { code: null, missing: found.missing };
     const { id, link, letters, until } = code.show();
     return {
@@ -108,6 +116,18 @@ export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps
       // Alerts ask the same rule before each one, so there is nothing to clear for them.
       pages.letGo();
       store.recordAudit({ action: 'signed_out', targetType: 'sign_in', targetId: id, summary: `${signInName(ended)} signed out`, detail: null });
+      sync.announce();
+    }
+    return state(req);
+  });
+
+  // The browsers behind these are in no list, so they cannot be signed out one by one.
+  app.delete('/api/access/old-alerts', async (req) => {
+    if (push.endOldAlerts()) {
+      store.recordAudit({
+        action: 'old_alerts_ended', targetType: 'sign_in', targetId: 'before-the-update', summary: 'Ended the alerts from before the update',
+        detail: null,
+      });
       sync.announce();
     }
     return state(req);

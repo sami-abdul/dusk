@@ -45,6 +45,8 @@ export const accessApi = {
   /** What became of a code. */
   fate: (id: string) => ask<PhoneCodeFate>(`/api/access/code/${encodeURIComponent(id)}`),
   signOut: (id: string) => ask<AccessState>(`/api/access/sign-ins/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  /** Ends the alerts of browsers that signed in before the update. */
+  endOldAlerts: () => ask<AccessState>('/api/access/old-alerts', { method: 'DELETE' }),
 };
 
 /** A random name for one try to sign in. `crypto.randomUUID` is missing on a page without https. */

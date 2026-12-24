@@ -6,6 +6,7 @@
 - [x] 1.4 One route signs in with a code or the token; wrong tries are limited and cannot lock the owner out
 - [x] 1.5 The list and signing out, which ends streams and alerts and keeps the device out
 - [x] 1.6 The phone's code as a link, or what is missing; the old phone routes are gone
+- [x] 1.7 The rule is asked again right before a request acts, and a request has five minutes to arrive
 
 ## 2. Pages
 
@@ -16,6 +17,7 @@
 - [x] 2.5 Settings: signed-in phones and browsers, sign out, add a phone
 - [x] 2.6 The reminder in the side bar opens the same
 - [x] 2.7 README: how a phone gets in
+- [x] 2.8 Settings: the alerts from before the update, and a button that ends them
 
 ## 3. Checks
 

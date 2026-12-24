@@ -91,13 +91,24 @@ A sign-in SHALL last while it is used and SHALL end after 90 days without use. I
 
 ### Requirement: Signed-in devices are listed and can be signed out
 
-Settings SHALL list every signed-in phone and browser with a plain name, when it signed in and when it was last used, and SHALL mark the one in use. Signing one out SHALL refuse its next request, close its live updates and stop its alerts at once. On a copy without an access token it SHALL also keep out the Tailscale device of that sign-in, until it signs in with a new code. Where Tailscale lets the owner's devices in, the question before it SHALL say to remove a lost phone in Tailscale too. The list SHALL hold no text that a browser sent.
+Settings SHALL list every signed-in phone and browser with a plain name, when it signed in and when it was last used, and SHALL mark the one in use. Signing one out SHALL refuse its next request, close its live updates and stop its alerts at once. On a copy without an access token it SHALL also keep out the Tailscale device of that sign-in, until it signs in with a new code. Where Tailscale lets the owner's devices in, the question before it SHALL say to remove a lost phone in Tailscale too. The list SHALL hold no text that a browser sent. The server SHALL ask the rule again right before a request acts, and a request SHALL have five minutes to arrive. Browsers that signed up for alerts before they had a sign-in of their own SHALL go on getting them, and the list SHALL say how many there are, with a button that ends those alerts.
 
 #### Scenario: A lost phone
 
 - **WHEN** the person signs a phone out on the computer
 - **THEN** its open page stops getting updates and shows the sign-in, and it gets no more alerts
 - **AND** a code that this phone showed before does not let it in again
+
+#### Scenario: The rule is asked again
+
+- **WHEN** a request would make a code, answer an agent or change something in a tracker, and its phone is signed out by then
+- **THEN** nothing is made and nothing is sent, and the same answer can still be sent from somewhere else
+
+#### Scenario: Alerts from before the update
+
+- **WHEN** two browsers signed up for alerts before the update and one of them signs in again
+- **THEN** both get alerts, the list shows the one by its name and says that there is one more
+- **AND** a press and a yes end the alerts of that one
 
 #### Scenario: A lost phone on the owner's own Tailscale account
 
@@ -130,7 +141,7 @@ At the first refusal the page SHALL drop cards, conversations and typed text fro
 
 #### Scenario: Tailscale does not answer
 
-- **WHEN** the server refuses a device only because Tailscale does not answer
+- **WHEN** the server refuses a device only because Tailscale does not answer, or because its command is away while it is updated
 - **THEN** the page keeps what was typed, and it is there again once the device is let in, without a press
 
 #### Scenario: The access token changes

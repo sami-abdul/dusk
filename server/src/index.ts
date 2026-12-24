@@ -106,6 +106,7 @@ import {
   saveUploadedFile,
   UPLOAD_RETENTION_DAYS,
 } from './services/media.js';
+import { answerFor } from './access/asker.js';
 import { OwnAddress } from './access/own-address.js';
 import { sameText } from './access/phone-code.js';
 import { registerAccessRoutes } from './access/routes.js';
@@ -1237,8 +1238,17 @@ export async function createApp(opts?: {
     }
     return [KEEP_NOTHING_HEADER, '1'];
   };
+  const refuse = async (req: FastifyRequest, reply: FastifyReply) => {
+    const header = await refusalHeader(req);
+    if (header) reply.header(...header);
+    return reply.code(401).send({ error: 'Not signed in' });
+  };
 
-  const app = Fastify({ logger: { level: 'warn' }, routerOptions: { maxParamLength: 1400 } });
+  const app = Fastify({
+    logger: { level: 'warn' }, routerOptions: { maxParamLength: 1400 },
+    // How long a request may take to arrive, also a voice note on a weak line. Node's own limit, which Fastify turns off.
+    requestTimeout: 5 * 60_000,
+  });
   await app.register(cors, {
     origin: (origin, cb) => {
       // Allow same-origin / non-browser requests with no Origin header, or explicit allowlist
@@ -1329,11 +1339,20 @@ export async function createApp(opts?: {
         typeof state === 'string' ? state : undefined,
         parseCookieHeader(req.headers.cookie)[oauthCorrelationCookieName(oauthCallbackId)]
       );
-    if (!correlated) {
-      const header = await refusalHeader(req);
-      if (header) reply.header(...header);
-      return reply.code(401).send({ error: 'Not signed in' });
-    }
+    if (!correlated) return refuse(req, reply);
+  });
+
+  // The rule is asked again once the whole request is here, and then by whatever sends or hands out
+  // something, right before it does.
+  app.addHook('preHandler', (req, reply, done) => {
+    const mark = req.letInAs;
+    if (!mark) return done();
+    const stillIn = () => stillLetIn(mark) !== false;
+    if (!stillIn()) void refuse(req, reply).catch(done);
+    // The live stream ends by itself, and what it started for everybody goes on.
+    else if (req.method === 'GET' || req.method === 'HEAD') done();
+    // So does what is left running once the answer is out, such as a connection to another machine.
+    else answerFor(() => reply.raw.writableEnded || stillIn(), done);
   });
 
   app.setErrorHandler((err, _req, reply) => {
@@ -2032,7 +2051,7 @@ export async function createApp(opts?: {
 
   registerRestartRoutes(app, createRestarter({ close: () => app.close(), root: REPO_ROOT, ...opts?.restart }));
 
-  registerAccessRoutes(app, { signIns, address: ownAddress, apiToken: config.apiToken, withoutSignIn, store, onboarding, pages, sync });
+  registerAccessRoutes(app, { signIns, address: ownAddress, apiToken: config.apiToken, withoutSignIn, refuse, push, store, onboarding, pages, sync });
 
   const trackerWorkstreams = registerTrackerWorkstreamsRoutes(app, {
     config, contexts, workspaceForRepo: repo => matchWorkspace(config, repo),

@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
+import { askerStillIn, SIGNED_OUT } from '../access/asker.js';
 import { isFile } from '../adapters/files.js';
 import { t3BaseDir } from '../adapters/t3-cli.js';
 import { T3_COMMAND_MISSING, configuredCommandMissing, t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
@@ -615,6 +616,7 @@ export class T3HostAdapter {
     if (live.runtimeRequests.some((r) => r.status === 'pending')) {
       throw new HostError('Answer the pending request in T3 first.', 409);
     }
+    if (!askerStillIn()) throw new HostError(SIGNED_OUT, 409);
     const busy = live.runs.some((r) => ['preparing', 'starting', 'running', 'waiting', 'queued'].includes(r.status));
     return client.dispatch(data, busy, messageId);
   }

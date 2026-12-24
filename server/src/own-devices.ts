@@ -54,6 +54,8 @@ const STRANGER: Visitor = { as: null, login: null };
 export class OwnDevices {
   /** Tailscale's last answer. Null until it was asked. */
   private known: { at: number; tailnet: TailnetPeople } | null = null;
+  /** There was no `tailscale` command at the last look. */
+  private gone = false;
   private asking: Promise<void> | null = null;
   private askedAt = -Infinity;
   private readonly named: ReadonlySet<string>;
@@ -76,7 +78,10 @@ export class OwnDevices {
     if (found.as && this.age() < FRESH_MS) return found;
     await this.refresh();
     const asked = this.look(address);
-    return asked.as || this.age() < FRESH_MS ? asked : { ...asked, unsure: true };
+    // A request with headers of Tailscale's own came through it. When its command is not there all the
+    // same, as while Tailscale is updated, nobody can say now whose device that is.
+    const updating = this.gone && passedOn.some((name) => name.startsWith('tailscale-'));
+    return asked.as || (this.age() < FRESH_MS && !updating) ? asked : { ...asked, unsure: true };
   }
 
   /** Whether a device that was let in still is, by Tailscale's last answer. Null until it was asked. */
@@ -109,6 +114,7 @@ export class OwnDevices {
     if (since(this.askedAt) < RETRY_MS) return Promise.resolve();
     this.asking = this.ask().then((tailnet) => {
       this.askedAt = Date.now();
+      this.gone = tailnet === 'missing';
       if (tailnet && tailnet !== 'missing') this.known = { at: this.askedAt, tailnet };
       // Without Tailscale on this computer nobody comes through it, and that is an answer. Its silence is none.
       else if (this.age() >= KEEP_MS) this.known = { at: tailnet ? this.askedAt : -Infinity, tailnet: NOBODY };

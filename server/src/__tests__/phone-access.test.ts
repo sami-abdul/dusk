@@ -1,11 +1,15 @@
 import crypto from 'node:crypto';
+import { once } from 'node:events';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import webpush from 'web-push';
 import { KEEP_NOTHING_HEADER, type AccessState, type PhoneCodeFate, type PhoneCodeResponse, type SignInRequest } from '@dusk/shared/types';
+import { SIGNED_OUT } from '../access/asker.js';
 import { createApp } from '../index.js';
+import type { RuntimeConfig } from '../types.js';
 import { readQr } from './qr-reader.js';
 
 const NAME = 'laptop.example.ts.net';
@@ -58,7 +62,7 @@ const COLLEAGUES_PHONE = via('100.64.0.3');
 
 type Headers = Record<string, string>;
 const app = () => made!.app;
-async function start(config: { apiToken?: string; tailscaleUsers?: string[]; tailscaleUrl?: string } = {}) {
+async function start(config: Partial<RuntimeConfig> = {}) {
   await made?.app.close();
   made = await createApp({
     dbPath: at('dusk.sqlite'), disableTimer: true, webDistDir: at('no-page'),
@@ -106,11 +110,12 @@ beforeEach(() => {
   now = Date.parse('2026-06-01T10:00:00.000Z');
   vi.spyOn(Date, 'now').mockImplementation(() => now);
   fs.writeFileSync(at('asked'), '');
+  const unlessHeld = `while [ -e '${at('hold')}' ]; do sleep 0.02; done;`;
   // Stands in for the `tailscale` command.
   fs.writeFileSync(at('tailscale'), [
     '#!/bin/sh', `case "$1 $2" in`,
     `"status --json") cat '${at('status.json')}' ;;`,
-    `"serve status") printf . >> '${at('asked')}'; cat '${at('serve.json')}' ;;`,
+    `"serve status") printf . >> '${at('asked')}'; ${unlessHeld} cat '${at('serve.json')}' ;;`,
     '*) exit 2 ;;', 'esac',
   ].join('\n'), { mode: 0o700 });
   tailnet();
@@ -424,15 +429,17 @@ describe('A phone stays signed in until it is signed out', () => {
   });
 });
 
+/** Where a real connection to this copy leads. */
+async function connection(path: string, headers: Headers) {
+  const address = app().server.address() ?? (await app().listen({ port: 0, host: '127.0.0.1' }), app().server.address());
+  return { host: '127.0.0.1', port: (address as { port: number }).port, path, headers };
+}
 /** Opens a live stream on a real connection, as a page does. */
 async function listen(url: string, headers: Headers) {
-  const http = await import('node:http');
-  const address = app().server.address() ?? (await app().listen({ port: 0, host: '127.0.0.1' }), app().server.address());
-  const port = (address as { port: number }).port;
   let ended = false;
   let text = '';
-  const req = http.get({ host: '127.0.0.1', port, path: url, headers });
-  const res = await new Promise<import('node:http').IncomingMessage>((resolve, reject) => { req.once('response', resolve); req.once('error', reject); });
+  const req = http.get(await connection(url, headers));
+  const res = await new Promise<http.IncomingMessage>((resolve, reject) => { req.once('response', resolve); req.once('error', reject); });
   res.on('data', (part: Buffer) => { text += part.toString(); });
   res.on('close', () => { ended = true; });
   return {
@@ -599,6 +606,145 @@ describe('Signing out', () => {
   });
 });
 
+describe('Alerts of a browser that signed in before the update', () => {
+  it('go on and are counted until it signs in again, or until the person ends them', async () => {
+    const sent: string[] = [];
+    vi.spyOn(webpush, 'sendNotification').mockImplementation(async ({ endpoint }) => {
+      sent.push(endpoint.split('/').at(-1)!);
+      return { statusCode: 201, body: '', headers: {} };
+    });
+    const alerted = async () => {
+      sent.length = 0;
+      await post('/api/push/test', {}, withToken);
+      return [...sent].sort();
+    };
+    const signUp = (name: string, headers: Headers) =>
+      post('/api/push/subscribe', { endpoint: `https://fcm.googleapis.com/fcm/send/${name}`, keys: { p256dh: 'k', auth: 'a' } }, headers);
+    await start({ apiToken: TOKEN });
+    // The token was all they brought then.
+    for (const name of ['one', 'two', 'three']) await signUp(name, withToken);
+    expect((await state(withToken)).oldAlerts).toBe(3);
+    expect(await alerted()).toEqual(['one', 'three', 'two']);
+    const phone = await phoneIn(COLLEAGUES_PHONE, {}, withToken);
+    await signUp('one', phone);
+    expect((await state(withToken)).oldAlerts).toBe(2);
+    const ended = await app().inject({ method: 'DELETE', url: '/api/access/old-alerts', headers: withToken });
+    expect(ended.json()).toMatchObject({ oldAlerts: 0, signIns: [{ device: 'iphone' }] });
+    expect(await alerted()).toEqual(['one']);
+    const { recentAudit } = (await get('/api/snapshot', withToken)).json();
+    expect(recentAudit[0].summary).toBe('Ended the alerts from before the update');
+  });
+});
+
+describe('The rule is asked again right before a request acts', () => {
+  const COPIES: [string, Partial<RuntimeConfig>, Headers, Headers][] = [
+    ['with an access token', { apiToken: TOKEN }, COLLEAGUES_PHONE, withToken],
+    ['that lets the owner\'s Tailscale devices in', {}, OWNERS_PHONE, HERE],
+  ];
+  /** Sends the head of a request, which Dusk lets in. The call sends the rest. */
+  async function begin(url: string, payload: object, headers: Headers) {
+    const body = JSON.stringify(payload);
+    const req = http.request({
+      ...await connection(url, { ...headers, 'content-type': 'application/json', 'content-length': `${body.length}`, expect: '100-continue' }),
+      method: 'POST',
+    });
+    const answer = once(req, 'response') as Promise<[http.IncomingMessage]>;
+    req.flushHeaders();
+    await once(req, 'continue');
+    return async () => {
+      req.end(body);
+      const [res] = await answer;
+      let text = '';
+      for await (const part of res) text += part;
+      return { statusCode: res.statusCode, headers: res.headers, json: () => JSON.parse(text) };
+    };
+  }
+  const isRefused = ({ statusCode, headers, json }: { statusCode?: number; headers: object; json: () => unknown }) => {
+    expect({ statusCode, answer: json() }).toEqual({ statusCode: 401, answer: { error: 'Not signed in' } });
+    expect(headers).toHaveProperty(KEEP_NOTHING_HEADER);
+  };
+  /** While it is held, neither the `tailscale` command nor the reader of T3's history answers. */
+  const hold = () => fs.writeFileSync(at('hold'), '');
+  const letGo = () => fs.rmSync(at('hold'));
+
+  it.each(COPIES)('before a code is made, once the request is here, on a copy %s', async (_which, config, phone, computer) => {
+    await start(config);
+    const lost = await phoneIn(phone, {}, computer);
+    const finish = await begin('/api/access/code', {}, lost);
+    await signOut(computer);
+    isRefused(await finish());
+    // The same request before the sign-out does get one.
+    const other = await phoneIn(phone, {}, computer);
+    expect((await (await begin('/api/access/code', {}, other))()).json().code).toHaveProperty('typed');
+  });
+
+  it.each(COPIES)('before a code is made, after the wait for Tailscale, on a copy %s', async (_which, config, phone, computer) => {
+    await start(config);
+    const lost = await phoneIn(phone, {}, computer);
+    const asked = askedWhere();
+    hold();
+    const waiting = post('/api/access/code', {}, lost);
+    await vi.waitFor(() => expect(askedWhere()).toBe(asked + 1));
+    await signOut(computer);
+    letGo();
+    isRefused(await waiting);
+  });
+
+  it('and a request has five minutes to arrive', async () => {
+    await start();
+    expect(app().server.requestTimeout).toBe(5 * MINUTE);
+  });
+
+  /** A copy with a card, a `t3` command and a reader of T3's history that both stand in for the real ones. */
+  async function withCard() {
+    const lines = (file: string) => (fs.existsSync(at(file)) ? fs.readFileSync(at(file), 'utf8').trimEnd().split('\n') : []);
+    fs.writeFileSync(at('t3'), `#!/bin/sh\n{ cat; echo; } >> '${at('sent')}'; echo '{"messageId":"message-1"}'\n`, { mode: 0o700 });
+    fs.writeFileSync(at('reader'), `#!/bin/sh\necho read >> '${at('read')}'; while [ -e '${at('hold')}' ]; do sleep 0.02; done; echo '[]'\n`, { mode: 0o700 });
+    await start({
+      apiToken: TOKEN, t3DataDir: at('userdata'), t3CliBin: at('t3'), t3HistoryBin: at('reader'), excludeThreadTitlePatterns: ['a title nobody uses'],
+    });
+    const { card } = made!.store.upsertCard({
+      fingerprint: 'colour', kind: 'decision', workspace: 'work', priority: 'normal', basePriority: 'normal', score: 50, status: 'open',
+      title: 'Pick a colour', summary: 'Pick a colour', body: 'Pick a colour', recommendedDefault: null, defaultDeadlinePkt: null,
+      reversibleDefault: false, items: [], threadId: 'thread-1', threadTitle: 'Header', threadLink: null, sourceRef: null, sender: null,
+      channel: null, buriedTurns: 0, askCreatedAt: new Date(now).toISOString(), snoozedUntil: null, resolvedAt: null, resolutionNote: null,
+      appliedRuleIds: [], askMessageId: 'ask-1', metadata: {},
+    });
+    const lost = await phoneIn(COLLEAGUES_PHONE, {}, withToken);
+    return {
+      url: `/api/cards/${card.id}/reply`, answer: { message: 'The blue one', clientRequestId: 'answer-1' }, lost,
+      sent: () => lines('sent'), reads: () => lines('read').length,
+    };
+  }
+  /** Nothing went to T3, and the same answer from another phone still can. */
+  async function isStillOpen({ url, answer, sent }: Awaited<ReturnType<typeof withCard>>) {
+    expect(sent()).toEqual([]);
+    const other = await phoneIn(COLLEAGUES_PHONE, { device: 'android' }, withToken);
+    expect((await post(url, answer, other)).json()).toMatchObject({ ok: true });
+    expect(sent()).toEqual(['The blue one']);
+  }
+
+  it('before a card is answered, once the request is here', async () => {
+    const copy = await withCard();
+    const finish = await begin(copy.url, copy.answer, copy.lost);
+    await signOut(withToken);
+    isRefused(await finish());
+    await isStillOpen(copy);
+  });
+
+  it('before a card is answered, after the wait for T3', async () => {
+    const copy = await withCard();
+    const reads = copy.reads();
+    hold();
+    const waiting = post(copy.url, copy.answer, copy.lost);
+    await vi.waitFor(() => expect(copy.reads()).toBeGreaterThan(reads));
+    await signOut(withToken);
+    letGo();
+    expect((await waiting).json()).toMatchObject({ error: SIGNED_OUT, dispatchFailedBeforeDelivery: true });
+    await isStillOpen(copy);
+  });
+});
+
 describe('Who is refused and keeps what was typed', () => {
   const told = async (headers: Headers) => {
     const refused = await get('/api/snapshot', headers);
@@ -628,6 +774,27 @@ describe('Who is refused and keeps what was typed', () => {
     fs.rmSync(at('tailscale'));
     await start({ tailscaleUrl: 'https://dusk.example.test' });
     expect(await told(via('203.0.113.9', 'dusk.example.test'))).toBe('to keep nothing');
+  });
+
+  it('is a device that comes through Tailscale while its command is away, as during an update of it', async () => {
+    const byServe = (phone: Headers) => ({ ...phone, 'tailscale-user-login': 'dana@example.com', 'tailscale-headers-info': 'https://tailscale.com/s/serve-headers' });
+    const command = fs.readFileSync(at('tailscale'));
+    const away = () => fs.rmSync(at('tailscale'));
+    const back = () => { fs.writeFileSync(at('tailscale'), command, { mode: 0o700 }); now += 6 * SECOND; };
+    away();
+    await start({ tailscaleUrl: `https://${NAME}` });
+    expect(await told(byServe(OWNERS_PHONE))).toBe('to ask again');
+    back();
+    expect(await opens(byServe(OWNERS_PHONE))).toBe(200);
+    expect(await told(byServe(COLLEAGUES_PHONE))).toBe('to keep nothing');
+    // The last answer counts for an hour, and then nobody can say.
+    away();
+    now += 30 * MINUTE;
+    expect(await opens(byServe(OWNERS_PHONE))).toBe(200);
+    now += 31 * MINUTE;
+    expect(await told(byServe(OWNERS_PHONE))).toBe('to ask again');
+    back();
+    expect(await opens(byServe(OWNERS_PHONE))).toBe(200);
   });
 
   it('is a browser on this computer when the access token was set or changed, and no phone', async () => {

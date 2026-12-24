@@ -6,6 +6,7 @@ import {
   planeModuleClaimed, planeModuleIssueId, planeModuleRefs, planeProjectWanted, selectorsUse, trackerItemWorkspace,
   type TrackerEntity, type TrackerGroup,
 } from './tracker-ownership.js';
+import { askerStillIn, SIGNED_OUT } from '../access/asker.js';
 import { personToday } from '../person-time.js';
 import type { Priority, RuntimeConfig, TrackerItem } from '../types.js';
 
@@ -963,6 +964,7 @@ export async function mutateLinearIssue(
     const input: Record<string, unknown> = {};
     if (mutation.dueDate) input.dueDate = mutation.dueDate;
     if (stateId) input.stateId = stateId;
+    if (!askerStillIn()) return { ok: false, detail: SIGNED_OUT };
 
     const res = await fetch('https://api.linear.app/graphql', {
       method: 'POST',
@@ -1025,6 +1027,7 @@ export async function mutatePlaneIssue(
       }
       if (!patch.state) return { ok: false, detail: 'Could not resolve Plane completed state' };
     }
+    if (!askerStillIn()) return { ok: false, detail: SIGNED_OUT };
 
     const res = await fetch(`${base}/issues/${issueId}/`, {
       method: 'PATCH',

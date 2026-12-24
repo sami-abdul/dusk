@@ -62,7 +62,13 @@ A wrong token in the `Authorization` header counts per visitor too. Otherwise th
 
 The row goes. `LivePages` ends every open page that the rule would not let in now, alerts stop because the same rule is asked before each one, and the next request gets 401.
 
+Dusk asks the rule again right before a request acts: once the whole request is here, before it makes a code, and before anything goes to an agent or a tracker. The question travels with the answer to the request (`access/asker.ts`), and the few places that send something ask it there. So a new route cannot forget it. What Dusk does by itself has nobody to ask about and goes on. A request has five minutes to arrive.
+
 On a copy without an access token the owner's Tailscale devices need no code. A signed-out phone would walk back in through that door. So signing out also keeps the Tailscale device out that used the sign-in, until it signs in with a new code. Dusk notes the device with each request. When Tailscale was silent all that time, the phone still brings the cookie of the sign-in that was ended, and that gives it away once Tailscale names it. A phone whose cookies were cleared by then gets in as any other device of the owner's. So the question in Settings says to remove a lost phone in Tailscale too. Devices that never signed in with a code are not in the list, and Settings says the same about them.
+
+## Alerts from before the update
+
+Before this update a browser signed up for alerts with the access token alone. Those alerts go on, so that the owner misses no question. Such a browser is in no list, so Settings has one row for all of them, with their number and a button that ends their alerts. One that signs in again gets a row of its own and leaves that one.
 
 ## Nothing stays on the phone
 
@@ -70,7 +76,7 @@ At the first refusal the page forgets what it holds: the storage of the tab and 
 
 The page does this only when the server says so, with `x-keep-nothing` on its 401. The server says it to every stranger, and always to a browser that brings the cookie of a sign-in that the person ended. So when such a browser gets in another way, the server takes the old cookie from it. Four refusals carry no such mark, because they are no signing out, and typed text has to survive them:
 
-- Tailscale did not answer, so nobody knows whose device it is. This 401 carries `Retry-After`. The page asks again by itself and opens as soon as it is let in.
+- Tailscale did not answer, so nobody knows whose device it is. This 401 carries `Retry-After`. The page asks again by itself and opens as soon as it is let in. A `tailscale` command that is away counts as no answer when the request carries Tailscale's own headers, because it came through Tailscale then. That happens while Tailscale is updated.
 - The browser still brings the cookie from before this update.
 - The browser is on the computer that Dusk runs on, where the access token was set or changed. That ends every sign-in, and a phone keeps nothing then.
 - Another proxy in front of Dusk answered in its place.

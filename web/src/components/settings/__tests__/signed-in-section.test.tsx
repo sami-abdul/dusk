@@ -16,7 +16,10 @@ const row = (id: string, more: Partial<SignIn> = {}): SignIn =>
 let state: AccessState;
 const http = vi.fn<typeof fetch>();
 const serves: typeof fetch = async (url, init) => {
-  if (init?.method === 'DELETE') state = { ...state, signIns: state.signIns.filter(({ id }) => !String(url).endsWith(`/${id}`)) };
+  if (init?.method === 'DELETE') {
+    state = { ...state, signIns: state.signIns.filter(({ id }) => !String(url).endsWith(`/${id}`)) };
+    if (String(url).endsWith('/old-alerts')) state.oldAlerts = 0;
+  }
   return Response.json(state);
 };
 const calls = () => http.mock.calls.map(([url, init]) => `${init?.method ?? 'GET'} ${String(url)}`);
@@ -28,7 +31,7 @@ beforeEach(() => {
   vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false }));
   stubWindow();
   http.mockReset().mockImplementation(serves);
-  state = { signIns: [row('mine', { device: 'mac', current: true }), row('phone')], tailscaleOpens: false };
+  state = { signIns: [row('mine', { device: 'mac', current: true }), row('phone')], oldAlerts: 0, tailscaleOpens: false };
 });
 afterEach(async () => {
   await unmountAll();
@@ -159,6 +162,34 @@ describe('Phones and browsers in Settings', () => {
     await act(async () => late(Response.json(before)));
     await settle();
     expect(reads(screen)).toContain('Android, Chrome');
+  });
+
+  it('ends the alerts of browsers from before the update after asking once', async () => {
+    expect(reads(await open())).not.toContain('before the update');
+    state.oldAlerts = 2;
+    const screen = await open();
+    expect(reads(screen)).toContain('Alerts from before the update 2 browsers that signed in before the update still get alerts.');
+    await press(screen, 'old-alerts', 'End these alerts');
+    expect(reads(screen)).toContain('They get no more alerts until they sign in again.');
+    http.mockImplementationOnce(async () => { throw new TypeError('Failed to fetch'); });
+    await press(screen, 'old-alerts', 'End them');
+    expect(reads(screen)).toContain('Dusk does not answer. Try again in a moment.');
+    await press(screen, 'old-alerts', 'End them');
+    expect(calls().at(-1)).toBe('DELETE /api/access/old-alerts');
+    expect(reads(screen)).not.toContain('before the update');
+    expect(reads(screen)).toContain('iPhone, Safari');
+  });
+
+  it('drops that row by itself once the last of them signed in again', async () => {
+    state.oldAlerts = 1;
+    const screen = await open();
+    expect(reads(screen)).toContain('A browser that signed in before the update still gets alerts. Once it signs in again, this list shows it by name.');
+    state.oldAlerts = 0;
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(reads(screen)).not.toContain('before the update');
+    const asked = calls().length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(calls()).toHaveLength(asked);
   });
 
   it('opens the code for another phone', async () => {

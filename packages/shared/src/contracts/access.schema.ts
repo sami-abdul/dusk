@@ -34,6 +34,7 @@ export const signInSchema = z.object({
 
 export const accessStateSchema = z.object({
   signIns: z.array(signInSchema),
+  oldAlerts: z.number().int().nonnegative(),
   tailscaleOpens: z.boolean(),
 }) satisfies z.ZodType<AccessState>;
 

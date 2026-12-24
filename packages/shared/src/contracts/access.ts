@@ -61,6 +61,8 @@ export interface SignIn {
 export interface AccessState {
   /** The one that asks comes first, then the one used last. */
   signIns: SignIn[];
+  /** How many browsers that signed in before the update still get alerts. They are not in the list. */
+  oldAlerts: number;
   /** Devices of the owner's Tailscale account get in without a code. They are not in the list. */
   tailscaleOpens: boolean;
 }
