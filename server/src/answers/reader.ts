@@ -13,6 +13,8 @@ export interface PersonsWords {
   messageId: string;
   text: string;
   at: string;
+  /** What the agent had asked last by then, when it has asked again since. The numbers in these words are the ones of that ask. */
+  to?: OpenAsk;
 }
 
 /** The ask as `closingCard` files it, in both readers of T3. */
@@ -362,7 +364,8 @@ export class AnswerReader {
       const { messageId } = found;
       this.remember(ask, found);
       // What was read counts, also while no plan can be asked, such as right after a start.
-      const mayAsk = this.isAnswerable(ask) && Date.parse(found.at) >= this.from && (this.isReadable(ask) || this.numberedOf(ask, found, null) !== null);
+      const mayAsk = this.isAnswerable(ask) && ((Date.parse(found.at) >= this.from && this.isReadable(ask)) || this.numberedOf(ask, found, null) !== null ||
+        (found.to !== undefined && this.numberedOf(found.to, found, null) !== null));
       if (!this.isAnswerable(ask) || !(mayAsk || this.readings.has(ask.threadId!, messageId))) {
         if (ask.said) this.openByRule(ask, found);
         how.set(messageId, 'rules');
@@ -371,7 +374,7 @@ export class AnswerReader {
       const before = this.readOf(ask, found);
       const one = { ...found, at: this.writtenAt(ask.threadId!, found, before) };
       const isFromBefore = this.isFromBefore(ask, found.at, one.at);
-      const reading = this.known(ask, one, before, isFromBefore);
+      const reading = this.known(ask, one, before, isFromBefore) ?? (isFromBefore ? this.carried(ask, one) : null);
       if (reading) {
         read.push(reading);
         // With one item the word rules had their say already, and an unsure plan does not take it back.
@@ -404,6 +407,14 @@ export class AnswerReader {
     if (open.length) this.tell(threadId);
     this.askNext(threadId);
     return open;
+  }
+
+  /**
+   * Whether an answer from a card says something of this ask that nobody has read: a version before this one sent it, and left
+   * its lines with the numbers of the items to the agent.
+   */
+  isMissed(ask: OpenAsk, words: PersonsWords): boolean {
+    return this.isAnswerable(ask) && !this.readings.has(ask.threadId!, words.messageId) && !this.goingOf(ask.threadId!, words).length && this.numberedOf(ask, words, null) !== null;
   }
 
   /** Whether the agent never got this message, as a reader of T3 said last. */
@@ -477,9 +488,18 @@ export class AnswerReader {
     const reading = without({
       threadId, messageId, askMessageId, wordsHash: hashOf(words.text), writtenAt: words.at, state: 'read',
       items: Object.fromEntries(marks.map((mark) => [mark, said[mark] ?? NOTHING])), asksBack: read.some((one) => one.asksBack),
-    }, card && this.overruled(card, words.at));
+    }, card && this.overruled(card, words.at, messageId));
     this.readings.put(reading);
     return reading;
+  }
+
+  /** What lines with the numbers of an earlier ask say of this one, where it repeats the items of that. */
+  private carried(ask: OpenAsk, words: PersonsWords): Reading | null {
+    const { to, messageId } = words;
+    const threadId = ask.threadId!;
+    if (!to || this.readings.has(threadId, messageId) || this.goingOf(threadId, words).length || !this.numberedOf(to, words, null)) return null;
+    this.start(to, words, null);
+    return this.known(ask, words, this.readings.ofMessage(threadId, messageId), true);
   }
 
   /** What a message says of the items of all asks it was read for, or was pressed on. */
@@ -600,8 +620,11 @@ export class AnswerReader {
     }
     const name = nameOf(threadId, words.messageId, askMessageId) + hashOf(words.text);
     if (this.leftToRules.has(name)) return 'rules';
-    if (Date.now() - Date.parse(words.at) > OLDEST_MS) return 'rules';
     const card = this.cardOf(ask);
+    // Lines with the numbers of the items say the same whenever they are read, and whoever reads them.
+    const isPlain = this.numberedOf(ask, words, null)?.isWhole === true;
+    if (!isPlain && Date.now() - Date.parse(words.at) > OLDEST_MS) return 'rules';
+    if (!card && isPlain) return this.start(ask, words, null) ? 'wait' : 'rules';
     if (!card) return itemsOf(ask).length > 1 && this.waitsForCard(threadId, askMessageId) ? 'wait' : 'rules';
     this.unfiled.delete(nameOf(threadId, askMessageId));
     // Nobody waits for it on a card that is off the list, unless their words closed it a moment ago.
@@ -652,7 +675,7 @@ export class AnswerReader {
   private start(ask: OpenAsk, { messageId, text, at }: { messageId: string | null; text: string; at: string }, rule: WordRule | null): Going | null {
     const threadId = ask.threadId!;
     const numbered = this.numberedOf(ask, { text, at }, rule);
-    const mayAsk = !numbered?.isWhole && this.isReadable(ask);
+    const mayAsk = !numbered?.isWhole && (rule !== null || Date.parse(at) >= this.from) && this.isReadable(ask);
     if (!numbered && !mayAsk) return null;
     const one: Going = {
       threadId, messageId, text, wordsHash: hashOf(text), writtenAt: at, sentAt: at, since: new Date().toISOString(), ask, asks: new Map([[ask.askMessageId!, ask]]),
@@ -703,7 +726,7 @@ export class AnswerReader {
       if (!by || !isBefore(by.answeredAt)) return [{ ...item, settledBy: closedWith }];
       return by.by === 'words' ? [{ ...item, settledBy: by.text }] : [];
     });
-    const isOver = this.overruled(card, writtenAt);
+    const isOver = this.overruled(card, writtenAt, messageId);
     if (items.every(({ mark }) => isOver(mark))) return 'nothing';
     // What they wrote about something else that this agent had asked says nothing here.
     const before = (this.lastWords.get(threadId) ?? []).filter(({ id, isPress, at, asks }) => id !== messageId && !isPress && at <= written && asks.has(ask.askMessageId!))
@@ -835,7 +858,7 @@ export class AnswerReader {
         const reading = without({
           threadId, messageId, askMessageId, wordsHash: one.wordsHash, writtenAt, state, asksBack: ended.asksBack,
           items: Object.fromEntries(marksOf(ask).map((mark) => [mark, said[mark] ?? NOTHING])),
-        }, card && this.overruled(card, writtenAt));
+        }, card && this.overruled(card, writtenAt, messageId));
         this.readings.put(reading);
         if (card && state === 'read') this.settle(card, one, reading.items);
       }
@@ -846,12 +869,15 @@ export class AnswerReader {
 
   /**
    * Which items of a card, by their mark, words from `writtenAt` say nothing of any more: what the person pressed on since, also
-   * to put it on Hold, what later words opened again, and what a later message was read for and left open.
+   * to put it on Hold, what later words opened again, and what a later message was read for and left open. What they pressed
+   * together with these words, in one message, is no later than they are.
    */
-  private overruled(card: InboxCard, writtenAt: string): (mark: string) => boolean {
-    const isLater = (at: string | undefined) => Date.parse(at ?? '') > Date.parse(writtenAt);
+  private overruled(card: InboxCard, writtenAt: string, messageId: string | null): (mark: string) => boolean {
+    const sentAt = messageId ? this.deps.store.replyByMessage(card.threadId!, messageId)?.sentAt : undefined;
+    const isLater = (at: string | undefined, than = Date.parse(writtenAt)) => Date.parse(at ?? '') > than;
     const { items, revisions } = extractDecisionProgress(card);
-    const moved = new Set(itemsOf(card).filter(({ index }) => items[index]?.by !== 'words' && isLater(revisions[index])).map(({ mark }) => mark));
+    const pressedBy = Math.max(Date.parse(writtenAt), Date.parse(sentAt ?? '') || 0);
+    const moved = new Set(itemsOf(card).filter(({ index }) => items[index]?.by !== 'words' && isLater(revisions[index], pressedBy)).map(({ mark }) => mark));
     const later = this.readings.ofAsk(card.threadId!, card.askMessageId!).filter((one) => one.state === 'read' && isLater(one.writtenAt));
     return (mark) => moved.has(mark) || later.some(({ items: { [mark]: verdict }, asksBack }) =>
       verdict?.settled === 'no' || verdict?.settled === 'again' || (asksBack && verdict?.settled === 'unsure'));
@@ -870,7 +896,7 @@ export class AnswerReader {
   /** Counts a reading once more, as far as the person has not gone on from it since. */
   private settleAgain(before: Reading): Reading {
     const card = this.cardOf(before);
-    const reading = without({ ...before, state: 'read' }, card && this.overruled(card, before.writtenAt));
+    const reading = without({ ...before, state: 'read' }, card && this.overruled(card, before.writtenAt, before.messageId));
     this.readings.put(reading);
     const { threadId, messageId, items, writtenAt } = reading;
     const text = this.lastWords.get(threadId)?.find((one) => one.id === messageId)?.text ?? quotesOf(items);

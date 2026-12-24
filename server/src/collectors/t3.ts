@@ -4322,7 +4322,7 @@ export interface ThreadReadingRules {
   /** T3's data on the runs could not be read, so nothing here tells what people wrote. */
   metadataUnavailable?: boolean;
   /** Tells what the person's own words settle. Where it has read them, the rules on words pass over them. */
-  answers?: Pick<AnswerReader, 'look' | 'isGone'>;
+  answers?: Pick<AnswerReader, 'isGone' | 'isMissed' | 'look'>;
   /** The context of the thread, which says whether a plan may read it. */
   workspace?: InboxCard['workspace'];
   /** What the person sent and T3 still holds back from the agent. `own` went out from a card of this inbox. */
@@ -5687,16 +5687,27 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     const sentMs = at === created_at ? dispatches.get(i)?.createdAtMs ?? NaN : NaN;
     return { messageId, text: text ?? '', at: sentMs < Date.parse(at) ? new Date(sentMs).toISOString() : at };
   };
+  const finishedAt = (i: number): string => messages[i].msg_updated_at ?? messages[i].created_at;
+  /** These words together with what the agent had asked last by then, when that is not this ask. */
+  const withTheirAsk = (words: PersonsWords, ask: EvaluatedThreadAsk): PersonsWords => {
+    const ms = Date.parse(words.at);
+    if (ask.msgIdx < 0 || !(ms < Date.parse(finishedAt(ask.msgIdx)))) return words;
+    const [i, said] = [...saidByIdx].filter(([at]) => at !== ask.msgIdx && Date.parse(finishedAt(at)) <= ms)
+      .sort(([a], [b]) => Date.parse(finishedAt(a)) - Date.parse(finishedAt(b))).at(-1) ?? [];
+    if (i === undefined || !said) return words;
+    const { message_id: messageId, created_at: createdAt, text } = messages[i];
+    return { ...words, to: { ...closingCard(said, { threadId, threadTitle, threadLink: null, workspace, text: text ?? '', messageId, createdAt, buriedTurns: 0 }), finishedAt: finishedAt(i) } };
+  };
   /** Whether a plan has read what the person typed for this ask, or reads it now. The rules on words pass over it then. */
   const isLeftToPlan = (ask: EvaluatedThreadAsk, i: number): boolean => {
     if (!answers || dispatches.has(i) || !messages[i].text?.trim()) return false;
-    const how = answers.look(asShown(ask), [wordsAt(i)]).words.get(messages[i].message_id);
+    const how = answers.look(asShown(ask), [withTheirAsk(wordsAt(i), ask)]).words.get(messages[i].message_id);
     return how === 'read' || how === 'wait';
   };
   /**
    * The person's words that count for an ask, oldest first: those written after it, and those that the agent had not read
    * when it wrote the ask. An answer from a card is left out when it was sent after the ask, for its card knows of it, unless
-   * T3 brings it to the agent after it had seemed lost.
+   * T3 brings it to the agent after it had seemed lost, or a version that could not read it had sent it.
    */
   const wordsFor = (ask: EvaluatedThreadAsk): PersonsWords[] => {
     const isBeforeOpening = (ms: number) => ask.openedAtMs !== undefined && !(ms > ask.openedAtMs);
@@ -5704,12 +5715,14 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       const ms = Date.parse(messages[i].created_at);
       if (!operatorTurn(i) || !messages[i].text?.trim() || isBeforeOpening(ms)) return false;
       // T3 may date a message by when its run began, and this inbox knows when it was sent.
-      if (canResolve(ask, i, ms)) return !dispatches.has(i) || dispatches.get(i)!.createdAtMs < ask.createdAtMs || answers!.isGone(threadId, messages[i].message_id);
+      if (canResolve(ask, i, ms)) {
+        return !dispatches.has(i) || dispatches.get(i)!.createdAtMs < ask.createdAtMs || answers!.isGone(threadId, messages[i].message_id) || answers!.isMissed(asShown(ask), wordsAt(i));
+      }
       return i < ask.msgIdx && !hadRead(i, ask.msgIdx);
     });
-    const held = waiting.filter(({ at, own }) => !isBeforeOpening(Date.parse(at)) && !(own && Date.parse(at) > ask.createdAtMs));
+    const held = waiting.filter((one) => !isBeforeOpening(Date.parse(one.at)) && !(one.own && Date.parse(one.at) > ask.createdAtMs && !answers!.isMissed(asShown(ask), one)));
     return [...read.map(wordsAt), ...held.map(({ messageId, text, at }) => ({ messageId, text, at }))]
-      .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+      .sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).map((one) => withTheirAsk(one, ask));
   };
 
   /**
