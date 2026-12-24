@@ -141,6 +141,7 @@ function sends(): string[][] {
 /** From here on, the fingerprint keeps the answer it gives on its next read. */
 async function freezeFingerprint() {
   fs.writeFileSync(file('freeze-mark'), '');
+  bumpDbMtime();
   await server!.sync.syncNow(true, { cached: true });
   fs.rmSync(file('freeze-mark'));
   expect(fs.existsSync(file('frozen-mark.json'))).toBe(true);
@@ -445,12 +446,70 @@ describe('reads of T3 history while threads run', () => {
     expect(reads.filter((query) => !isMark(query)).length).toBeGreaterThan(4);
   });
 
-  it('reads everything again on the 30-second sync after five minutes, even with no change at all', async () => {
+  it('reads everything again on the 30-second sync after five minutes, once T3 wrote anything', async () => {
     seedOpenAsks();
     await startServer();
     moveClocks(5 * 60_000 + 1_000, 5 * 60_000 + 1_000);
+    busyThreadWrite();
     const reads = await readsDuring(() => server!.sync.syncNow(true, { cached: true }));
     expect(reads.filter((query) => !isMark(query)).length).toBeGreaterThan(4);
+  });
+
+  // The same files give the same answers, so a laptop where no agent works starts no reader. An hour
+  // is the limit, for what a file's time and size could miss. What counts the last 24 hours moves on
+  // every five minutes, with one read for the subagents and one for the runs.
+  it('starts no reader on the 30-second sync while T3 writes nothing, for up to an hour', async () => {
+    const hour = Math.ceil(Date.now() / 3_600_000) * 3_600_000;
+    vi.spyOn(Date, 'now').mockReturnValue(hour);
+    seedOpenAsks();
+    await startServer();
+    const sync = () => server!.sync.syncNow(true, { cached: true });
+    expect(await readsDuring(sync)).toEqual([]);
+    expect(openCardThreads()).toEqual(new Set(['th-ask', 'th-approve', 'th-question']));
+    vi.spyOn(Date, 'now').mockReturnValue(hour + 5 * 60_000);
+    expect(await readsDuring(sync)).toHaveLength(2);
+    expect(await readsDuring(sync)).toEqual([]);
+    moveClocks(0, 61 * 60_000);
+    const reads = await readsDuring(sync);
+    expect(reads.filter((query) => !isMark(query)).length).toBeGreaterThan(4);
+  });
+
+  it('reads on the next 30-second sync after T3 wrote something an ask depends on', async () => {
+    seedOpenAsks();
+    await startServer();
+    setStatus('turn_items', 'req-approve', 'completed');
+    bumpDbMtime();
+    await server!.sync.syncNow(true, { cached: true });
+    expect(openCardThreads()).toEqual(new Set(['th-ask', 'th-question']));
+  });
+
+  // SQLite writes a change to the file a moment before readers see it. A read in that moment gets the
+  // old answer, and afterwards the file looks the same.
+  it('reads once more after a write so new that the last read may have missed it', async () => {
+    seedOpenAsks();
+    bumpDbMtime(0);
+    const written = fs.statSync(file('statev2.sqlite')).mtimeMs;
+    vi.spyOn(Date, 'now').mockReturnValue(written + 500);
+    await startServer();
+    setStatus('turn_items', 'req-approve', 'completed');
+    fs.utimesSync(file('statev2.sqlite'), new Date(written), new Date(written));
+    await server!.sync.syncNow(true, { cached: true });
+    expect(openCardThreads()).toEqual(new Set(['th-ask', 'th-question']));
+  });
+
+  it('reads the fingerprint once more when T3 stops writing, and not on every 30-second sync after that', async () => {
+    seedOpenAsks();
+    const hour = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+    fs.utimesSync(file('statev2.sqlite'), new Date(hour), new Date(hour));
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(hour + 500);
+    await startServer();
+    clock.mockReturnValue(hour + 30_000);
+    const sync = () => server!.sync.syncNow(true, { cached: true });
+    expect((await readsDuring(sync)).map(isMark)).toEqual([true]);
+    expect(await readsDuring(sync)).toEqual([]);
+    // What was read while T3 wrote still counts for five minutes, and not for an hour.
+    moveClocks(0, 6 * 60_000);
+    expect((await readsDuring(sync)).length).toBeGreaterThan(4);
   });
 
   it('reads everything on the first pass of a new server', async () => {

@@ -24,4 +24,4 @@ Control plane and decision inbox sitting over stock T3 Code servers, host health
 
 ## Merge Policy
 
-Agents may merge their own pull requests into `main` in this repository once `pnpm typecheck`, `pnpm test`, `pnpm build` and `pnpm test:ui` pass on exactly the commit that lands, as `dusk/tests` on GitHub says, and the PR review loop completes with zero unfixed critical or high findings. After merging, fast-forward local `main`, rebuild if needed, and restart `command-inbox.service`.
+Agents may merge their own pull requests into `main` in this repository once `pnpm typecheck`, `pnpm test`, `pnpm build` and `pnpm test:ui` pass on exactly the commit that lands, as `dusk/tests` on GitHub says, and the PR review loop completes with zero unfixed critical or high findings. A pull request that changes a file listed in `.github/workflows/commands.yml` also needs a green `dusk/commands` from after the last change to those files, main's included. GitHub starts it when a push changes one of them, and on request: `gh workflow run commands.yml --ref <branch>`. After merging, fast-forward local `main`, rebuild if needed, and restart `command-inbox.service`.
