@@ -3,8 +3,8 @@ import { SkeletonBone } from '@/components/LoadingSkeleton';
 import { safeHttpUrl } from '@/lib/api';
 import { whenCut } from '@/lib/cut-text';
 import type { FoundWorkstreamDetail } from '@/lib/types';
-import { contentsOf, pullTurn } from '@/lib/workstreams-list';
-import { pullWords, reviewersOf, todayKey } from '@/lib/workstreams-words';
+import { contentsOf, pullTurn, reviewersOf } from '@/lib/workstreams-list';
+import { pullWords, todayKey } from '@/lib/workstreams-words';
 import { PanelFailed } from './PanelFailed';
 import { PullMark } from './WorkMarks';
 
@@ -38,8 +38,10 @@ export function WorkPulls({ detail, count, failed, onRetry, nowMs, beside }: Wor
   }
   const { pullRequests } = contentsOf(detail, todayKey(nowMs));
   const taskOf = (url: string) => detail.tasks.find(({ pullRequests }) => pullRequests.some((pull) => pull.url === url));
-  /** Two repositories can both have a #12. */
-  const several = new Set(pullRequests.map(({ repository }) => repository)).size > 1;
+  /** Two repositories can both have a #12, and two owners can each have a repository of that name. */
+  const repositories = [...new Set(pullRequests.map(({ repository }) => repository))];
+  const short = (repository: string) => repository.split('/').at(-1)!;
+  const called = (repository: string) => (repositories.some((one) => one !== repository && short(one) === short(repository)) ? repository : short(repository));
   return (
     <>
       {pullRequests.length === 0 && <p className="px-2 pt-3 text-[13px] leading-[19px] text-[var(--ink-tertiary)]">No pull request is open any more.</p>}
@@ -56,7 +58,7 @@ export function WorkPulls({ detail, count, failed, onRetry, nowMs, beside }: Wor
                 <div className="work-pull-top">
                   {href ? <a className="work-line-name" href={href} {...tab} {...whenCut(pull.title)}>{pull.title}</a> : <span className="work-line-name" {...whenCut(pull.title)}>{pull.title}</span>}
                   <span className="work-line-out">
-                    {several && <span className="work-pull-of">{pull.repository.split('/').at(-1)}</span>}
+                    {repositories.length > 1 && <span className="work-pull-of">{called(pull.repository)}</span>}
                     #{pull.number}
                     {href && <ArrowUpRight strokeWidth={1.8} aria-hidden />}
                   </span>

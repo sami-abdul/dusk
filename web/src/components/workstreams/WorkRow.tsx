@@ -110,7 +110,7 @@ export const WorkRow = memo(function WorkRow({
             type="button"
             className="work-arrow"
             aria-expanded={open}
-            aria-label={`${counted(row.counts.tasks, 'task')} of ${row.name}`}
+            aria-label={`${row.counts.tasks > 0 ? counted(row.counts.tasks, 'task') : 'Tasks'} of ${row.name}`}
             title={open ? 'Fold the tasks' : `Show ${counted(row.counts.tasks, 'task')}`}
             onClick={(event) => {
               event.stopPropagation();

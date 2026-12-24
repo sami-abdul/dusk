@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { FoundWorkstream } from '@/lib/types';
 import {
-  contentsOf, countWork, firstToShow, groupsNamed, listWork, orderOf, otherPlaces, otherWork, partShown, partsOf, partWith, pillsInOrder, placesInOrder, pullTurn, rowsInOrder,
-  shownWork, type ListedWork, type WorkSection,
+  contentsOf, countWork, firstToShow, groupsNamed, listWork, orderOf, otherPlaces, otherWork, partShown, partsOf, partWith, pillsInOrder, placesInOrder, pullsWith,
+  pullTurn, rowsInOrder, shownWork, type ListedWork, type WorkSection,
 } from '@/lib/workstreams-list';
 import { group, pill, place, pull, row, task, waitsOn } from './work-builders';
 
@@ -133,6 +133,21 @@ describe('a search', () => {
     expect(by('checkout')).toEqual([{ kind: 'pull_request', ref: '#214', text: 'Checkout in one step' }]);
   });
 
+  it('names of several things the one with the other words too, and none where the row says all of them already', () => {
+    const wait = (on: string, text: string) => ({ on, kind: 'late' as const, text, ref: 'NW-1', since: null, url: null, about: null });
+    const waits = [wait('Theo', 'Return policy page'), wait('Theo', 'Checkout in one step'), wait("O'Brien", 'Gift cards'), wait('Mira', 'Pictures')];
+    const by = (query: string, only = waits, next = 'Review the checkout') => {
+      const shop = row('shop', 'north', { name: 'Online shop', next: { text: next, url: null }, places: [] });
+      return list({ query, inside: () => ({ tasks: [], pullRequests: [], waits: only }) }, shownWork({ groups, workstreams: [shop] })).flatMap(({ rows: hits }) => hits.map((hit) => hit.found?.text ?? null));
+    };
+    expect([by('theo checkout'), by('the checkout'), by("o'brien"), by('brien gift')]).toEqual([['Theo: Checkout in one step'], ['Theo: Checkout in one step'], ["O'Brien: Gift cards"], ["O'Brien: Gift cards"]]);
+    expect(by('the checkout', waits.slice(0, 1))).toEqual([null]);
+    // One thing for each of them, so the first has to do
+    expect(by('theo mira')).toEqual(['Theo: Return policy page']);
+    // Letters from the middle of a name are not somebody
+    expect(by('heo')).toEqual([]);
+  });
+
   it('finds a workstream by what it is about without a line for it, and nothing for other words', () => {
     expect(found('1998')).toEqual([['archive', null]]);
     expect(found('zebra')).toEqual([]);
@@ -161,6 +176,14 @@ describe('a search', () => {
     const first = { kind: 'task', ref: 'NW-140', text: 'Renew the certificate' };
     expect(looseOf('certificate')).toEqual([['north', { tasks: 2, pullRequests: 1 }, { first, words: 'certificate' }]]);
     expect(looseOf('certificate', 'moving')).toEqual([]);
+  });
+
+  it('finds a pull request by the name that the page gives to its reviewer, and not only by the one of GitHub', () => {
+    const cards = { ...pull(209, 'Gift cards'), reviewers: ['tlindqvist'] };
+    const waits = [{ on: 'Theo', kind: 'review' as const, text: cards.title, ref: '#209', since: null, url: cards.url, about: null }];
+    expect([pullsWith('theo', [cards, pull(1, 'x')], waits), pullsWith('lindqvist', [cards], waits), pullsWith('theo', [cards])]).toEqual([[cards], [cards], []]);
+    const loose = list({ query: 'theo', without: () => ({ tasks: [], pullRequests: [cards], waits }) }, shownWork({ groups: [group('north', 'Northwind', { loose: { tasks: 0, pullRequests: 1 } })], workstreams: [] }));
+    expect(loose.map(({ looseFound }) => looseFound?.first.ref)).toEqual(['#209']);
   });
 
   it('lets the name of a group narrow down what belongs to no workstream, and finds by that name only what has it too', () => {

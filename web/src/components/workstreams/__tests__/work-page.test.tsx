@@ -58,7 +58,7 @@ describe('the list', () => {
     expect(line({ tasks: 7, pullRequests: 1 }, null)).not.toContain('work-arrow');
     expect(line({ tasks: 0, pullRequests: 0 })).not.toMatch(/work-arrow|data-work-pulls/);
     // Once the last task is done, an open row can still be folded
-    expect(line({ tasks: 0, pullRequests: 0 }, true)).toMatch(/class="work-arrow" aria-expanded="true"/);
+    expect(line({ tasks: 0, pullRequests: 0 }, true)).toMatch(/class="work-arrow" aria-expanded="true" aria-label="Tasks of Online shop"/);
   });
 
   it('folds the quiet ones behind one line, and holds many loose things in another', () => {
@@ -280,8 +280,10 @@ describe('the panel', () => {
     expect(text(html)).toContain("|Newer library|#88|Tests failing, last moved 2 hours ago|Th|Gift cards|#209|Waiting on Theo's review, last moved on Monday.|For NW-138|New texts|#58|Ready to merge|");
     expect(html.match(/<a [^>]*href=/g)).toHaveLength(3);
     // Only where the numbers of two repositories stand beside each other does each say which one it is of
-    const both = panelOf({ row: busy, detail: { ...detail, pullRequests: [cards, pull(12, 'Sums', [pill('open')], 'northwind/shop-api')] }, part: 'pulls' });
-    expect(text(both)).toMatch(/\|Gift cards\|shop-web\|#209\|.*\|Sums\|shop-api\|#12\|/);
+    const of = (...repositories: string[]) => text(panelOf({ row: busy, detail: { ...detail, pullRequests: [cards, ...repositories.map((name, at) => pull(12 + at, `Sums ${at}`, [pill('open')], name))] }, part: 'pulls' }));
+    expect(of('northwind/shop-api')).toMatch(/\|Gift cards\|shop-web\|#209\|.*\|Sums 0\|shop-api\|#12\|/);
+    // And two owners can each have one of the same name
+    expect(of('northwind/shop-api', 'lumen/shop-web')).toMatch(/\|Gift cards\|northwind\/shop-web\|#209\|.*\|Sums 0\|shop-api\|#12\|.*\|Sums 1\|lumen\/shop-web\|#13\|/);
     // As many bones as there will be lines, up to a screen of them
     expect(panelOf({ row: busy, detail: undefined, part: 'pulls' }).match(/data-skeleton-bone/g)).toHaveLength(12);
     expect(text(panelOf({ row: busy, detail: undefined, failed: true, part: 'pulls' }))).toContain('|The pull requests could not be read.|Try again|');

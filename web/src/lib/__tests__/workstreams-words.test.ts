@@ -72,9 +72,9 @@ describe('the words of a task and a pull request', () => {
     const own = { ...pull(209, 'Gift cards', [waitsOn('theolindqvist'), pill('checks_failing'), pill('review_by_you')]), movedAt: ago(72) };
     const wait = { kind: 'review' as const, text: own.title, ref: '#209', since: ago(72), url: own.url, about: null };
     expect(pullWords(own, [{ ...wait, on: 'you' }, { ...wait, on: 'Theo' }], NOW)).toBe("Waiting on your review, waiting on Theo's review, tests failing, last moved on Monday");
-    // Nothing that waits says a name, so the one from GitHub has to do
-    expect(pullWords({ ...own, movedAt: null }, [], NOW)).toBe("Waiting on your review, waiting on theolindqvist's review, tests failing");
-    expect(pullWords(pull(1, 'x', [waitsOn('Theo', 'Mira', 'Dana')]), [], NOW)).toBe('Waiting on reviews by Theo and 2 others');
+    expect(pullWords({ ...own, movedAt: null }, ['Theo', 'Mira', 'Dana'].map((on) => ({ ...wait, on })), NOW)).toBe('Waiting on your review, waiting on reviews by Theo and 2 others, tests failing');
+    // The one that GitHub names is the person, so it waits on nobody else
+    expect([own, pull(1, 'x', [waitsOn('Dana Reyes')])].map((one) => pullWords({ ...one, movedAt: null }, [{ ...wait, on: 'you' }], NOW))).toEqual(['Waiting on your review, tests failing', 'Needs a review']);
     expect(pullWords({ ...pull(1, 'x', []), movedAt: ago(2) }, [], NOW)).toBe('Open, last moved 2 hours ago');
     expect([[pill('ready_to_merge')], [pill('changes_requested'), pill('conflicts')], [pill('open')], []].map((pills) => pullWords(pull(1, 'x', pills), [], NOW)))
       .toEqual(['Ready to merge', 'Changes asked for, merge conflict', 'Open', 'Open']);
