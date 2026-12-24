@@ -721,8 +721,8 @@ describe('What an agent does after its question', () => {
     const before = await dusk(t3, ruleSince(0));
     await vi.waitFor(() => expect(before.asks()).toEqual({ 'page/page-1-1': 'open', 'page/page-2-1': 'behind_another_ask' }), { timeout: 5000 });
     await before.close();
-    // The agent goes on by itself for so long that a read holds neither of the two.
-    const [row, messages, runs] = ran('page', 'New start page', ...asked, { by, says: ['All links work.'] });
+    // The agent goes on by itself for so long that a read holds neither of the two, and offers more at the end.
+    const [row, messages, runs] = ran('page', 'New start page', ...asked, { by, says: [OFFER] });
     hold(t3, [row, messages.slice(-2), runs.slice(-1)]);
     const d = await dusk(t3, before.dbPath);
     await d.shows('New start page');

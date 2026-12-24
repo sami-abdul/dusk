@@ -280,15 +280,11 @@ export class LinkedCards {
     return { status: 'open', snoozedUntil: null };
   }
 
-  /**
-   * Whether the card of an ask is off the list because a person, or a rule of theirs, put it there. The ask itself
-   * still stands. One that they answered here is not put away: as soon as T3 shows the answer, it is for all that
-   * was asked before it.
-   */
+  /** Whether the card of an ask is off the list because a person, or a rule of theirs, put it there. The ask itself still stands. */
   isPutAway(id: string): boolean {
-    const ask = this.asks.get(id);
-    if (!ask?.cardId || ask.closure?.answered) return false;
-    const card = this.store.getCardById(ask.cardId);
+    const cardId = this.asks.get(id)?.cardId;
+    if (!cardId) return false;
+    const card = this.store.getCardById(cardId);
     return !card || card.status === 'hidden' || (card.status === 'done' && !this.comesBack(card));
   }
 

@@ -982,7 +982,7 @@ export class EnvironmentAggregator {
       // What T3 asks itself is in front of closing lines too.
       held.waitsBehind = (inFront[0] ?? found.find((ask) => ask.kind === 'request' && !isPutAway(ask.id)))?.id ?? null;
       // A run whose last messages are not here yet may have dealt with a question that has no card.
-      const isSure = !held.behind.size || known?.status === 'open';
+      const isSure = !held.behind.size;
       const live = found.filter((ask) => (ask.kind === 'plain' ? isUp && isSure && ask.id === question?.id : others.includes(ask)));
       if (question && isSure && (isUp ? live.includes(question) : !known)) {
         record(question);
@@ -1019,7 +1019,7 @@ export class EnvironmentAggregator {
             if (ask.status === 'open' || (fresh && ask.resolutionNote === LEFT_LIST)) this.asks.resolve(ask.id, BEHIND);
           } else if (ask.kind === 'plain' && ask.status === 'done') {
             // Only a full read says what became of a question while its thread was not in the list.
-            if (fresh || (ask.resolutionNote === BEHIND && !held.behind.size)) this.asks.restore(ask.id);
+            if (fresh || (ask.resolutionNote === BEHIND && isSure)) this.asks.restore(ask.id);
           }
           // A closing block that closed with its thread, and a full read shows nothing that dealt with
           // it. It stands, as it would had the thread stayed, unless a later one stored here replaced it.
