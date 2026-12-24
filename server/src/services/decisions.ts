@@ -406,10 +406,11 @@ export function validateAndComposeDecisions(
       return { ok: false, status: 400, error: `The answer to question ${itemNum} reaches somebody else or cannot be taken back, so it needs a second press.` };
     }
     if (d.awaitOperator) {
-      // This sends a fixed wait instruction, never a grant or an outbound default. A page that shows the agent's own
-      // words for what it does later says which ones it showed.
+      // This sends a fixed wait instruction, never a grant or an outbound default. The page says which words of the agent it
+      // showed for what happens next, and an older one says nothing of them.
       const shown = d.expectedDefaultAction?.trim();
-      if (!requiresOperator || d.choice !== 'approve' || (shown !== '' && (!own || shown !== own.text)) ||
+      const words = hasRealDefault ? item.defaultAction.trim() : own?.text;
+      if (!requiresOperator || d.choice !== 'approve' || (shown !== '' && (shown === undefined || shown !== words)) ||
           payload.expectedAskMessageId === undefined) {
         return { ok: false, status: 409, error: `Question ${itemNum} is about a step of your own. Look at it again before you send.` };
       }

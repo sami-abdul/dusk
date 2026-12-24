@@ -835,9 +835,7 @@ export function selectionFor(row: RowModel, answer: Answer, draft: DecisionDraft
   }
   if (choice === 'done') return { index, choice, ...seen };
   const proposal = (entry?.choice === choice ? entry.baseDefaultAction : undefined) ?? rowDefaultAction(row, choice);
-  return choice === 'approve' && row.sensitive
-    ? { index, choice, awaitOperator: true, expectedDefaultAction: isOwnPlan(row) ? proposal : '', ...seen }
-    : { index, choice, expectedDefaultAction: proposal, ...seen };
+  return { index, choice, ...(choice === 'approve' && row.sensitive && { awaitOperator: true }), expectedDefaultAction: proposal, ...seen };
 }
 
 /** The decisions to send, from the draft. A choice the row does not offer is dropped: it can only come from a stale draft. */
