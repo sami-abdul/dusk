@@ -153,6 +153,7 @@ export function ConversationColumn({
           <SteadyBox key={`${person.workspace}:${thread.key}`}>
             <Composer
               person={person}
+              threads={view.threads}
               thread={thread}
               status={status}
               wanted={wanted}

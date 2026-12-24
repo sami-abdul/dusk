@@ -12,6 +12,8 @@ export {
   mergePreferences,
   onboardingStepNumber,
   samePlan,
+  savedStep,
+  stepSavedAs,
 } from '@dusk/shared';
 export type {
   AlertPreferences,
@@ -33,9 +35,9 @@ export type {
 const STEP_CRUMBS: Record<OnboardingStepId, string> = {
   sample: 'Sample inbox',
   connect: 'Connect T3',
-  import: 'Import threads',
   tidying: 'Tidying plan',
   connectors: 'Connectors',
+  workstreams: 'Import threads',
   alerts: 'Alerts and phone',
 };
 
