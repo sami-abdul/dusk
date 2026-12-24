@@ -1,6 +1,6 @@
 import type { WorkPlacePart } from '../../types.js';
 import { DAY, gather, GONE_MS, mayHold, ownerOf, type Place, type Pull, type Task, type Thread, type Work, type WorkFacts } from './facts.js';
-import { Groups, likeness, type SortedGroup, type Speaker, type Votes } from './groups.js';
+import { Groups, likeness, withoutGroup, type SortedGroup, type Speaker, type Votes } from './groups.js';
 import { groupNamed } from './named.js';
 import { after, headOf, inside, isFolder, isHead, isKind, isName, isPeriod, keyWords, nameKey, partsOf, says, shown, slugWords, spell, telling, withoutVerb } from './names.js';
 import { isOneOwner, Owners, saysWhen, type Things } from './owners.js';
@@ -125,8 +125,8 @@ class Sorter {
   private readonly unsure: Saying[] = [];
   private readonly heads = new Map<string, string[]>();
   private readonly groupOf = new Map<Piece, string>();
-  /** The groups of each known owner, the best first: those that are called like them, and then the one that holds most of their work. */
-  private groupsOf: ReadonlyMap<string, readonly string[]> = new Map();
+  /** The groups of each owner that was asked about, the best first. */
+  private readonly groupsOf = new Map<string, readonly string[]>();
   private readonly naming = new Map<Piece, Map<string, string[]>>();
   private byTask = new Map<string, Piece[]>();
   /** What is read of a place stays the same once the groups are known. */
@@ -266,7 +266,9 @@ class Sorter {
 
   /** "Acme: Patient app" and "Acme patient app" are about "Patient app", when Acme is known to be a group. */
   private about(title: string): About {
-    const { area, name } = partsOf(title);
+    // "Acme:Patient app" is divided too, since Acme is known. Another colon without a space can stand in a name.
+    const [, start, rest] = /^([^:]{2,40}):(?=\p{L})(.+)$/u.exec(title) ?? [];
+    const { area, name } = partsOf(start && this.groups.named(start) ? `${start}: ${rest}` : title);
     const whole = area && this.groups.named(`${area} ${name}`);
     if (whole && this.groups.isName(keyWords(`${area} ${name}`), whole.key)) return { group: whole.key, text: whole.name, full: whole.name, words: whole.words };
     const isGroup = area !== null && this.groups.knows(area);
@@ -869,31 +871,41 @@ class Sorter {
     });
   }
 
-  /**
-   * What is all of one owner stands with the rest of their work, unless somebody filed it elsewhere. Where the person
-   * works for one owner only, the groups that names of places made say more than that owner does.
-   */
+  /** What is all of one owner and in no group is in theirs, and a group of the tracker that is called like them is no other one. */
   private gatherOwned() {
-    const byOwner = [...Map.groupBy(this.pieces, (piece) => this.owners.ownerOf(piece))].flatMap(([owner, pieces]) => {
-      if (owner === null) return [];
-      const names = this.owners.namesOf(owner);
-      // As long as nobody knows the person's own account, it can be this one, and their work has no group in common.
-      const [most] = this.facts.me.isUnsure ? [] : [...Map.groupBy(pieces, ({ group }) => group)]
-        .find(([key, { length }]) => key !== null && length > 1 && length * 2 > pieces.length && !saysWhen(this.groups.all.get(key)!.name)) ?? [];
-      return [{ owner, pieces, names: names.map(keyWords), groups: [...names.flatMap((name) => this.groups.named(name)?.key ?? []), ...(most ? [most] : [])] }];
-    });
-    this.groupsOf = new Map(byOwner.map(({ owner, groups }) => [owner, groups]));
-    // A word before one title is no client yet.
-    const isSeveral = byOwner.filter(({ owner, groups }) => groups.length > 0 || this.owners.isAccount(owner)).length > 1;
-    for (const { pieces, names, groups: [home] } of byOwner) {
-      if (!home) continue;
-      const isAway = ({ group: key, votes }: Piece) => {
-        const group = this.groups.all.get(key ?? '');
-        // What the person made keeps what is in it, also where only a name put it there. A tool's group that is called like the owner is no other one.
-        return !group || (isSeveral && key !== home && !(group.firm && (group.made || group.said)) && (!votes.isFiled || names.some((name) => isOneOwner(name, group.words))));
-      };
-      for (const piece of pieces) if (isAway(piece) && this.canStandIn(home, piece)) piece.votes.move(home);
+    const owned = [...Map.groupBy(this.pieces, (piece) => this.owners.ownerOf(piece))].flatMap(([owner, pieces]) => (owner === null ? [] : [{ owner, pieces }]));
+    for (const { owner, pieces } of owned) this.groupsOf.set(owner, this.readGroupsOf(owner, pieces));
+    for (const { owner, pieces } of owned) {
+      const [home] = this.groupsFor(owner);
+      for (const piece of pieces) if (home && piece.group === null && this.canStandIn(home, piece)) piece.votes.move(home);
     }
+    for (const { key, words, made, said } of this.groups.all.values()) {
+      if (made || said) continue;
+      const theirs = new Map(owned.filter(({ owner }) => this.owners.namesOf(owner).some((name) => isOneOwner(keyWords(name), words))).map(({ owner }) => [owner, this.groupsFor(owner)[0]] as const));
+      const home = [...theirs.values()][0];
+      if (!home || home === key || new Set(theirs.values()).size > 1) continue;
+      // What nobody can be named for goes along. The rest of the group would be too small for the list without the others.
+      const isTheirs = (piece: Piece) => { const owner = this.owners.ownerOf(piece); return owner === null || theirs.has(owner); };
+      for (const piece of this.pieces) if (piece.group === key && isTheirs(piece) && this.canStandIn(home, piece)) piece.votes.move(home);
+    }
+  }
+
+  /**
+   * The groups of an owner: those that are called like them, then those of a word that can be a product of theirs too, and
+   * then the one that holds most of their work. As long as nobody knows the person's own account, it can be this one, and
+   * their work has no group in common.
+   */
+  private readGroupsOf(owner: string, pieces: readonly Piece[]): string[] {
+    const named = [...this.owners.namesOf(owner), ...this.owners.productsOf(owner)].flatMap((name) => this.groups.named(name)?.key ?? []);
+    const [most] = this.facts.me.isUnsure ? [] : [...Map.groupBy(pieces, ({ group }) => group)]
+      .find(([key, { length }]) => key !== null && length > 1 && length * 2 > pieces.length && !saysWhen(this.groups.all.get(key)!.name)) ?? [];
+    return [...new Set([...named, ...(most ? [most] : [])])];
+  }
+
+  /** The same for one of whom no row is for sure too. */
+  private groupsFor(owner: string): readonly string[] {
+    if (!this.groupsOf.has(owner)) this.groupsOf.set(owner, this.readGroupsOf(owner, []));
+    return this.groupsOf.get(owner)!;
   }
 
   /** Whether nothing among these is kept apart from a group. */
@@ -903,7 +915,60 @@ class Sorter {
 
   /** The group in the list that has the other work of the owner of these. */
   private homeOf(things: Things, isShown: (group: string) => boolean): string | undefined {
-    return this.groupsOf.get(this.owners.ownerOf(things) ?? '')?.find((key) => isShown(key) && this.canStandIn(key, things));
+    const owner = this.owners.ownerOf(things);
+    return owner === null ? undefined : this.groupsFor(owner).find((key) => isShown(key) && this.canStandIn(key, things));
+  }
+
+  /** Whether the person works for several of these. A word before one title is no client yet, nor is an account that can be their own. Two with one group are one. */
+  private areClients(owners: Iterable<string | null>): boolean {
+    const clients = [...owners].filter((owner) => owner !== null && (this.groupsFor(owner).length > 0 || (!this.facts.me.isUnsure && this.owners.isAccount(owner)))) as string[];
+    const homeOf = (owner: string) => this.groupsFor(owner)[0] ?? owner;
+    return clients.some((one) => clients.some((other) => homeOf(one) !== homeOf(other) && !isOneOwner(keyWords(one), keyWords(other))));
+  }
+
+  /**
+   * Whether the list has a group once these rows went to others, and maybe when it gets some more. One that Dusk found
+   * holds several pieces of work. A few alone, or one that nothing files, are with the rest.
+   */
+  private listing(going: ReadonlyMap<Piece, string>): (key: string | null, more?: number) => boolean {
+    const sizes = new Map<string | null, number>();
+    for (const piece of this.pieces) { const key = going.get(piece) ?? piece.group; sizes.set(key, (sizes.get(key) ?? 0) + 1); }
+    return (key, more = 0) => {
+      const group = this.groups.all.get(key ?? '');
+      return group !== undefined && (group.made || (sizes.get(key) ?? 0) + more >= GROUP_SIZE + (group.said ? 0 : 1));
+    };
+  }
+
+  /**
+   * Where the rows go that stand elsewhere than the rest of their owner's work, unless somebody filed them there. Where the
+   * person works for one owner only, the groups that names of places made say more than that owner does. None goes where no
+   * group comes of it, and none leaves others behind who have no group without it.
+   */
+  private goingHome(): Map<Piece, string> {
+    const going = new Map<Piece, string>();
+    const was = this.listing(going);
+    const free = this.pieces.filter(({ places }) => !this.settingOf(places.map(({ id }) => id)));
+    const owned = Map.groupBy(free, (piece) => this.owners.ownerOf(piece));
+    const isSeveral = this.areClients(owned.keys());
+    const isFiled = ({ group: key, votes }: Piece) => { const { firm, made, said } = this.groups.all.get(key!)!; return votes.isFiled || (firm && (made || said)); };
+    for (const [owner, pieces] of owned) {
+      const leaving = pieces.filter((piece) => !was(piece.group) || (isSeveral && !isFiled(piece)));
+      const to = (home: string) => leaving.filter((piece) => piece.group !== home && this.canStandIn(home, piece));
+      const home = owner === null ? undefined : this.groupsFor(owner).find((key) => was(key, to(key).length));
+      if (home) for (const piece of to(home)) going.set(piece, home);
+    }
+    for (let before = -1; before !== going.size;) {
+      before = going.size;
+      const [is, left] = [this.listing(going), new Set(this.pieces.filter((piece) => !going.has(piece)).map(({ group }) => group))];
+      for (const [piece, home] of [...going]) if (!is(home) || (was(piece.group) && !is(piece.group) && left.has(piece.group))) going.delete(piece);
+    }
+    // What is in none of these is with the rest of its owner's work, and never with the person's own while the owner has a group.
+    const is = this.listing(going);
+    for (const piece of free) {
+      const home = going.has(piece) || is(piece.group) ? undefined : this.homeOf(piece, is);
+      if (home) going.set(piece, home);
+    }
+    return going;
   }
 
   private *chooseGroups(): Slices<void> {
@@ -913,23 +978,13 @@ class Sorter {
     for (const piece of this.pieces) piece.leave(({ id }) => !mayHold(this.work, piece.group, id));
     yield;
     yield* this.leaveOutOld();
-    // A group that Dusk found holds several pieces of work. A few alone, or one that nothing files, are with the rest.
-    const sizes = new Map<string, number>();
-    for (const { group } of this.pieces) if (group) sizes.set(group, (sizes.get(group) ?? 0) + 1);
-    const isShown = (key: string | null) => {
-      const group = this.groups.all.get(key ?? '');
-      return group !== undefined && (group.made || sizes.get(group.key)! >= GROUP_SIZE + (group.said ? 0 : 1));
-    };
-    const rest = this.groups.rest([...sizes.keys()].some((key) => isShown(key) && this.groups.all.get(key)!.configured === null));
-    const settingOf = ({ places }: Piece) => this.settingOf(places.map(({ id }) => id));
-    // What is in none of these is with the rest of its owner's work, and never with the person's own while the owner has a group.
-    for (const piece of this.pieces) {
-      const home = isShown(piece.group) || settingOf(piece) ? undefined : this.homeOf(piece, isShown);
-      if (home) piece.votes.move(home);
-    }
-    this.join((piece) => (isShown(piece.group) ? piece.group! : settingOf(piece) ?? rest),
-      // Two owners can each have a "Website". They stay two rows, also when neither is a group of the list.
-      (piece, group) => (group === rest ? piece.group ?? rest : group));
+    const going = this.goingHome();
+    const isShown = this.listing(going);
+    const groupOf = (piece: Piece) => going.get(piece) ?? piece.group;
+    const rest = this.groups.rest(this.pieces.some((piece) => isShown(groupOf(piece)) && this.groups.all.get(groupOf(piece)!)!.configured === null));
+    this.join((piece) => (isShown(groupOf(piece)) ? groupOf(piece)! : this.settingOf(piece.places.map(({ id }) => id)) ?? rest),
+      // Two owners can each have a "Website", and so can two products of one. They stay two rows, also when none of these is a group of the list.
+      (piece, group) => (group === rest || going.has(piece) ? piece.group ?? rest : group));
   }
 
   /** Whether the person picked the group of a place, or the settings file names this very one. */
@@ -1020,42 +1075,48 @@ class Sorter {
   }
 
   /** Names that tell a workstream from another one of its name: by its owner, or by where it is when only a tracker has it. */
-  private tellings({ piece, names: [name], short, whose }: { piece: Piece; names: string[]; short: string; whose: string | null }): string[] {
+  private tellings({ piece, group, names: [name], whose }: { piece: Piece; group: SortedGroup; names: string[]; whose: string | null }): string[] {
     const places = piece.places.map(({ id }) => this.work.places.get(id)!);
     const isTracked = !piece.threads.size && places.every(({ scope }) => scope !== null);
     const areas = places.flatMap(({ over }) => [...over]).filter((one) => this.isArea(one, name)).map(shown);
-    return [whose, ...(isTracked ? areas : [])].flatMap((one) => (one ? [`${one} ${inside(name)}`] : [])).concat(isTracked ? places.map(({ kind }) => `${name} in ${shown(kind)}`) : [], `${short} ${inside(name)}`);
+    // "Fabrikam website" under "Fabrikam" would say it twice.
+    return [whose, ...(isTracked ? areas : [])].flatMap((one) => (one && !this.groups.isName(keyWords(one), group.key) ? [`${one} ${inside(name)}`] : [])).concat(isTracked ? places.map(({ kind }) => `${name} in ${shown(kind)}`) : []);
   }
 
   private result(): Sorted {
-    const taken = new Set<string>();
     const workstreams = this.pieces.map((piece) => {
       const group = this.groups.all.get(this.groupOf.get(piece)!)!;
-      // Without its group in the list, the name has to say it.
+      // Without its group in the list, the name has to say it. The one that is in the list says it for all of its names.
       const isAway = piece.group !== null && piece.group !== group.key;
-      const names = piece.names.map(({ text, full }) => shown(isAway ? full : text)).filter((name, i, all) => all.findIndex((one) => nameKey(one) === nameKey(name)) === i);
-      const { short } = isAway ? this.groups.all.get(piece.group!) ?? group : group;
-      return { piece, group, names: names.length ? names : [spell(piece.words)], name: '', short, whose: piece.group === null ? this.owners.nameOf(piece) : short };
+      const names = piece.names.map(({ text, full }) => withoutGroup(shown(isAway ? full : text), group.name)).filter((name, i, all) => all.findIndex((one) => nameKey(one) === nameKey(name)) === i);
+      return { piece, group, names: names.length ? names : [spell(piece.words)], name: '', whose: isAway ? this.groups.all.get(piece.group!)!.short : this.owners.nameOf(piece) };
     });
-    // Where two share a name, the one keeps it that the person calls so, then one under its own group, and then one that nobody can be named for. The other says whose it is, or has another name.
+    const rest = this.groups.rest(workstreams.some(({ group }) => group.configured === null));
+    // Where two in a group share a name, the one keeps it that the person calls so, then one under its own group, and then one that nobody can be named for. The other says whose it is, or has another name.
     const rank = ({ piece, group, whose }: (typeof workstreams)[number]) => (piece.names[0]?.by ?? 9) * 3 + (piece.group === group.key ? 0 : whose === null ? 1 : 2);
     const signOf = ({ piece, whose }: (typeof workstreams)[number]) => `${whose ?? ''}\n${[...piece.threads, ...piece.places.map(({ id }) => id)].sort()[0] ?? ''}`;
-    for (const one of [...workstreams].sort((a, b) => rank(a) - rank(b) || (signOf(a) < signOf(b) ? -1 : 1))) {
-      one.name = [...one.names, ...this.tellings(one)].find((name) => !taken.has(nameKey(name))) ?? `${one.names[0]} ${workstreams.filter(({ name }) => nameKey(name) === nameKey(one.names[0])).length + 1}`;
-      taken.add(nameKey(one.name));
+    // The group of a client or a product says whose something is. That for the rest does not, so a name in it differs from those of the others too, where anything tells it from them.
+    const isAnybodys = ({ key, name }: SortedGroup) => key === rest || saysWhen(name);
+    const everywhere = new Set<string>();
+    for (const [group, its] of [...Map.groupBy(workstreams, (one) => one.group)].sort(([a], [b]) => Number(isAnybodys(a)) - Number(isAnybodys(b)))) {
+      const here = new Set<string>();
+      for (const one of its.sort((a, b) => rank(a) - rank(b) || (signOf(a) < signOf(b) ? -1 : 1))) {
+        const free = [...one.names, ...this.tellings(one)].filter((name) => !here.has(nameKey(name)));
+        one.name = (isAnybodys(group) ? free.find((name) => !everywhere.has(nameKey(name))) : undefined) ?? free[0] ?? `${one.names[0]} ${its.filter(({ name }) => nameKey(name) === nameKey(one.names[0])).length + 1}`;
+        for (const all of [here, everywhere]) all.add(nameKey(one.name));
+      }
     }
     const homes = this.homes();
     const { threads } = this.work;
     const placed = this.byThread();
-    const rest = this.groups.rest(workstreams.some(({ group }) => group.configured === null));
     const holds = (key: string) => workstreams.some(({ group }) => group.key === key);
-    const homeOf = (ref: string) => { const { place } = threads.get(ref)!; return this.settingOf([place]) ?? this.homeOf({ threads: [ref], places: place ? [{ id: place, part: null }] : [] }, holds) ?? rest; };
+    const homeOf = (ref: string) => { const { place } = threads.get(ref)!; return this.settingOf([place]) === null ? this.homeOf({ threads: [ref], places: place ? [{ id: place, part: null }] : [] }, holds) : undefined; };
     // A group that only names speak of is none of the list without a workstream in it, so its main thread is with the rest too.
     for (const [key, refs] of [...this.heads]) {
       if (this.groups.all.get(key)!.made || holds(key)) continue;
       this.heads.delete(key);
       for (const ref of refs) {
-        const to = homeOf(ref);
+        const to = this.settingOf([threads.get(ref)!.place]) ?? homeOf(ref) ?? rest;
         this.heads.set(to, [...(this.heads.get(to) ?? []), ref]);
       }
     }
@@ -1066,7 +1127,9 @@ class Sorter {
       // Whose the place is, is a guess. When all work there is in one group, the thread is too.
       const isSaid = SAID.has(by) || (by === 'pattern' && !this.facts.ownWorkspaces) || this.isNamed(place);
       const [worked, another] = isSaid ? [] : new Set(groupsAt.get(place ?? '')?.map(({ key }) => key));
-      const key = worked && !another ? worked : known && (known.configured !== null || holds(known.key)) ? known.key : this.settingOf([place]) ?? (known?.made ? known.key : homeOf(ref));
+      // What stands with the rest there says nothing of whose this one is.
+      const key = worked && !another ? (worked === rest ? homeOf(ref) : undefined) ?? worked
+        : known && (known.configured !== null || holds(known.key)) ? known.key : this.settingOf([place]) ?? (known?.made ? known.key : homeOf(ref) ?? rest);
       if (!placed.has(ref) && !this.heads.get(key)?.includes(ref)) this.heads.set(key, [...(this.heads.get(key) ?? []), ref]);
     }
     const used = new Set([...workstreams.map(({ group }) => group.key), ...homes.values(), ...this.heads.keys()]);

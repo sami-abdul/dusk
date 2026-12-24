@@ -13,12 +13,12 @@ function list(given: WorkFacts) {
     .filter(([, names]) => names.length));
 }
 
-/** What is in one workstream, or in a group and in none of its workstreams. */
-function inside(given: WorkFacts, name: string) {
+/** What is in one workstream, or in a group and in none of its workstreams. Two groups can have one of a name. */
+function inside(given: WorkFacts, name: string, under?: string) {
   const work = gather(given);
   const { groups, workstreams, homes } = sortByRules(given);
   const { of, loose } = shareOut(work, workstreams, homes);
-  const found = workstreams.find((one) => one.name === name);
+  const found = workstreams.find((one) => one.name === name && (under === undefined || groups.find(({ key }) => key === one.group)!.name === under));
   const share = found ? of.get(found) : loose.get(groups.find((one) => one.name === name)!.key);
   return {
     threads: share?.threads.length ?? 0, tasks: share?.tasks.filter(({ open }) => open).map(({ issue }) => issue.issueKey) ?? [], pulls: share?.pulls.map(({ shown }) => shown.number) ?? [],
@@ -150,7 +150,7 @@ describe('a crowded life', () => {
   it('has a row for each thing somebody works on, and none for a group, a date or what is over', () => {
     expect(list(crowded())).toEqual({
       Acme: ['Boiler shop', 'Checkout rewrite', 'Garden', 'Health', 'Knowledge base', 'Newsletter', 'Orbit', 'Reporting', 'Security', 'Studio', 'Trade fair'],
-      'Acme: Launch': ['Launch security', 'Rocket'],
+      'Acme: Launch': ['Rocket', 'Security'],
       'Globex Clinic': ['Booking', 'Doctor notes'],
       Personal: ['Marathon training', 'Podcast', 'Taxes 2026'],
     });
@@ -168,9 +168,9 @@ describe('a crowded life', () => {
   });
 
   it('takes no task for a word that many titles have', () => {
-    expect(inside(crowded(), 'Security')).toMatchObject({ tasks: ['SEC-1', 'SEC-2'], places: ['Compliance', 'acme/platform'] });
+    expect(inside(crowded(), 'Security', 'Acme')).toMatchObject({ tasks: ['SEC-1', 'SEC-2'], places: ['Compliance', 'acme/platform'] });
     expect(inside(crowded(), 'Health').tasks).toEqual([]);
-    expect(inside(crowded(), 'Launch security').places).toEqual(['acme/rocket']);
+    expect(inside(crowded(), 'Security', 'Acme: Launch').places).toEqual(['acme/rocket']);
   });
 
   it('gives a project whole to the only thread that works on it', () => {
@@ -293,8 +293,7 @@ describe('two owners who call their things alike', () => {
 
   it('have the same with a settings file that says whose is whose', () => {
     expect(list(clients({ own: true }))).toEqual({
-      Fabrikam: ['API', 'Agents', 'Booking', 'Security', 'Website', 'Wiki'], Launch: ['Launch security', 'Launch website', 'Rocket'],
-      'Boiler Shop': ['Boiler Shop API', 'Boiler Shop agents', 'Boiler Shop security', 'Boiler Shop website', 'Designs'],
+      Fabrikam: ['API', 'Agents', 'Booking', 'Security', 'Website', 'Wiki'], Launch: ['Rocket', 'Security', 'Website'], 'Boiler Shop': ['API', 'Agents', 'Designs', 'Security', 'Website'],
     });
   });
 
@@ -408,8 +407,8 @@ describe('two owners who call their things alike', () => {
         ['AU-1', 'Lamps: brighter ones'], ['AU-2', 'Lamps: a new switch'], ['AU-3', 'Doors: a new lock'], ['AU-4', 'Doors: paint them'], ['AU-5', 'Booking: by phone'], ['AU-6', 'Booking: in groups'],
       ])],
     });
-    expect(inside(given, 'Lamps')).toMatchObject({ threads: 1, tasks: [], places: ['boiler-shop/core'] });
-    expect(inside(given, 'Fabrikam lamps')).toMatchObject({ threads: 0, tasks: ['AU-1', 'AU-2'], places: ['Autumn by start Lamps'] });
+    expect(inside(given, 'Lamps', 'Personal')).toMatchObject({ threads: 1, tasks: [], places: ['boiler-shop/core'] });
+    expect(inside(given, 'Lamps', 'Fabrikam')).toMatchObject({ threads: 0, tasks: ['AU-1', 'AU-2'], places: ['Autumn by start Lamps'] });
     expect(inside(given, 'Doors').tasks).toEqual(['AU-3', 'AU-4']);
     expect(inside(given, 'Booking').tasks).toEqual(['BOOK-1', 'AU-5', 'AU-6']);
   });
@@ -583,9 +582,9 @@ describe('groups', () => {
         thread('n', 'Globex HQ', { made: 40, pinned: true }),
       ])],
     });
-    expect(list(clients)).toEqual({ Acme: ['Newsletter', 'Website'], Globex: ['Ads', 'Globex website'] });
-    expect(inside(clients, 'Website').places).toEqual(['studio-dana/acme-website']);
-    expect(inside(clients, 'Globex website').places).toEqual(['studio-dana/globex-website']);
+    expect(list(clients)).toEqual({ Acme: ['Newsletter', 'Website'], Globex: ['Ads', 'Website'] });
+    expect(inside(clients, 'Website', 'Acme').places).toEqual(['studio-dana/acme-website']);
+    expect(inside(clients, 'Website', 'Globex').places).toEqual(['studio-dana/globex-website']);
   });
 
   it('come from the groups that the person made in T3', () => {

@@ -4,7 +4,7 @@ import { DAY, isMe, type Place, type Thread, type Work, type WorkFacts } from '.
 import { likeness } from './groups.js';
 import { keysOf } from './kept.js';
 import { keyWords } from './names.js';
-import { Owners, type Things } from './owners.js';
+import { Owners, type OwnerFacts, type Things } from './owners.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 import { sharing, type PlaceShare, type Share } from './shares.js';
 import type { Slices } from './slices.js';
@@ -252,7 +252,8 @@ class Asking {
   private readonly hiddenAccounts: ReadonlySet<string>;
   private readonly placeNames = new Map<string, string>();
 
-  constructor({ now, me }: Pick<WorkFacts, 'now' | 'me'>, private readonly work: Work, private readonly asked: Asked) {
+  constructor(facts: Pick<WorkFacts, 'now'> & OwnerFacts, private readonly work: Work, private readonly asked: Asked) {
+    const { now, me } = facts;
     this.now = now;
     const places = [...work.places.values()];
     this.codes = new Set(places.flatMap(({ codes }) => [...codes]));
@@ -264,7 +265,7 @@ class Asking {
     this.isHidden = hiding(work, asked);
     this.isHiddenName = namingHidden(asked);
     this.me = me;
-    this.whose = new Owners({ me }, work);
+    this.whose = new Owners(facts, work);
     const { sorted: { homes }, hidden } = asked;
     const repositories = places.filter(({ kind }) => kind === 'repository').map((place) => ({ ...place, host: place.id.split(/[:/]/)[1], account: place.name.toLowerCase().split('/')[0] }));
     // Where a repository stands that no row has is a guess, so it shows nothing of whose it is.
@@ -501,4 +502,4 @@ class Asking {
   }
 }
 
-export const asking = (facts: Pick<WorkFacts, 'now' | 'me'>, work: Work, asked: Asked, limit = QUESTION_CHARS): Slices<Question> => new Asking(facts, work, asked).question(limit);
+export const asking = (facts: Pick<WorkFacts, 'now'> & OwnerFacts, work: Work, asked: Asked, limit = QUESTION_CHARS): Slices<Question> => new Asking(facts, work, asked).question(limit);

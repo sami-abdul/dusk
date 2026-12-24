@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { FoundWorkstream } from '../../types.js';
 import { DAY, gathering, type Work, type WorkFacts } from './facts.js';
-import { Groups } from './groups.js';
+import { Groups, withoutGroup } from './groups.js';
 import { newId, type KeptWorkstream, type Things } from './kept.js';
 import { endsOf, type Laid, type Overlay } from './lay.js';
-import { inside, nameKey, plainKey } from './names.js';
+import { nameKey, plainKey } from './names.js';
 import { People } from './people.js';
 import { sorting, type Sorted } from './rules.js';
 import { placing, type Known } from './said.js';
@@ -99,27 +99,28 @@ interface Naming {
   /** The person brought it back, so nobody else gets its name meanwhile. */
   isFirst: boolean;
   names: readonly string[];
-  prefix: string;
 }
 
-/** Keeps the names that the person knows, and gives no name twice. One that they gave can be another thing in another group. */
+/** Keeps the names that the person knows, and gives no name twice in a group. In another one it can be another thing. */
 function namesFor(all: readonly Naming[]): Map<Naming, string> {
-  const given = new Set(all.flatMap((one) => (one.given ? [`${one.group} ${nameKey(one.given)}`] : [])));
-  const taken = new Set<string>();
+  const keyIn = ({ group }: Naming, name: string) => `${group} ${nameKey(name)}`;
+  // "Website 2" is another name than "Website" only where the person knows it, or where nothing else is left.
+  const plainIn = ({ group }: Naming, name: string) => `${group} ${plainKey(name)}`;
+  const isGiven = new Set(all.flatMap((one) => (one.given ? [keyIn(one, one.given)] : [])));
+  const [taken, called] = [new Set<string>(), new Set(all.flatMap((one) => (one.given ? [plainIn(one, one.given)] : [])))];
   const names = new Map<Naming, string>();
-  const isFree = (name: string, { group }: Naming) => !taken.has(nameKey(name)) && !given.has(`${group} ${nameKey(name)}`);
   const give = (one: Naming, name: string) => {
     names.set(one, name);
-    taken.add(nameKey(name));
+    taken.add(keyIn(one, name));
+    called.add(plainIn(one, name));
   };
   // Nobody sees the found name of one that the person named, until they take theirs back.
   for (const one of all) if (one.given) names.set(one, one.known ?? one.names[0]);
-  for (const one of [...all].sort((a, b) => Number(b.isFirst) - Number(a.isFirst))) if (!one.given && one.known && isFree(one.known, one)) give(one, one.known);
+  for (const one of [...all].sort((a, b) => Number(b.isFirst) - Number(a.isFirst))) if (!one.given && one.known && !isGiven.has(keyIn(one, one.known)) && !called.has(plainIn(one, one.known))) give(one, one.known);
   for (const one of all) {
     if (names.has(one)) continue;
-    const longer = `${one.prefix} ${inside(one.names[0])}`;
-    let name = [...one.names, longer].find((other) => isFree(other, one));
-    for (let count = 2; !name; count++) if (isFree(`${longer} ${count}`, one)) name = `${longer} ${count}`;
+    let name = one.names.find((other) => !taken.has(keyIn(one, other)) && !isGiven.has(keyIn(one, other)));
+    for (let count = 2; !name; count++) if (!called.has(plainIn(one, `${one.names[0]} ${count}`))) name = `${one.names[0]} ${count}`;
     give(one, name);
   }
   return names;
@@ -141,19 +142,20 @@ export function listOf(sight: Sight, { kept, groups: stored, rows: were, away, a
     return [laid, givenOf(laid, overlay, isTaken)];
   }));
 
-  const nameOf = (key: string) => sorted.groups.find((group) => group.key === key)!.name;
+  const sayings = ids.sayings();
   const naming = new Map(listed.map((laid): [Laid, Naming] => {
     const { one, row } = laid;
+    const group = groups.get(laid)!;
+    // Whatever found it, and wherever the person put it, a name does not say its group again. What they call it themselves stays.
+    const bare = (name: string) => withoutGroup(name, sayings.get(group)?.name ?? '');
+    const was = bare(one?.name ?? '');
     // A plan got the names that the person gave, and none of those was found.
     const own = nameKey(one?.given?.name ?? '');
-    const found = row ? [row.name, ...row.others].filter((name) => nameKey(name) !== own) : [];
+    const found = row ? [row.name, ...row.others].filter((name) => nameKey(name) !== own).map(bare) : [];
     // As long as anything still calls it so, a workstream keeps the name that the person knows. One that a plan gave wins over that, and stays by itself.
-    const isKnown = one && (!row || (!asked && (one.given?.own || [row.name, ...row.others].some((name) => nameKey(name) === nameKey(one.name)))));
-    const known = row?.namedBy === 'plan' && found.length ? found[0] : isKnown ? one.name : undefined;
-    return [laid, {
-      group: groups.get(laid)!, isFirst: one?.given?.own !== undefined, given: given.get(laid)?.name, known, names: found.length ? found : [one?.name ?? row!.name],
-      prefix: row ? nameOf(row.group) : stored.map(({ id, givenName, foundName }) => (id === groups.get(laid) ? givenName ?? foundName : null)).find(Boolean) ?? 'Other',
-    }];
+    const isKnown = one && (!row || (!asked && (one.given?.own || [row.name, ...row.others].some((name) => nameKey(bare(name)) === nameKey(was)))));
+    const known = row?.namedBy === 'plan' && found.length ? found[0] : isKnown ? was : undefined;
+    return [laid, { group, isFirst: one?.given?.own !== undefined, given: given.get(laid)?.name, known, names: found.length ? found : [was || bare(row!.name)] }];
   }));
   const names = namesFor([...naming.values()]);
 

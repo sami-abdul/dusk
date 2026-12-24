@@ -4,7 +4,7 @@ import { listContexts } from '../../contexts/service.js';
 import type { WorkspaceDefinition } from '../../types.js';
 import { repoOwner } from '../github.js';
 import type { Place, WorkFacts } from './facts.js';
-import { keyWords, nameKey, partsOf, says, shown, tidy } from './names.js';
+import { isFolder, keyWords, nameKey, numberIn, partsOf, says, shown, tidy, withoutStart } from './names.js';
 
 export interface SortedGroup {
   key: string;
@@ -44,6 +44,22 @@ export function likeness(a: readonly string[], b: readonly string[]): number {
   if (text === long.join('')) return 2;
   const starts = says(long.slice(0, short.length), short) && (text.length > 4 || long.slice(short.length).every((word) => SUFFIX.has(word)));
   return starts || (text.length > 4 && long.length === 1 && long[0].startsWith(text)) ? 1 : 0;
+}
+
+/**
+ * A name in a group without that of the group in front of it, whatever divides the two: "Acme website" and "Acme: Website"
+ * are the website under "Acme". Before a mark a part of the group's name is enough, as in "Launch: Website" under
+ * "Acme: Launch" and "Northwind: Website" under "Northwind Labs". "Personal" and "Work" are nobody's name.
+ */
+export function withoutGroup(name: string, group: string): string {
+  const [its, { area, name: last }] = [keyWords(group), partsOf(group)];
+  if (!its.length || isFolder(group)) return name;
+  const isPart = (words: readonly string[]) => [area, last].some((part) => part && nameKey(part) === words.join(' '))
+    || (words.length > its.length ? says(words.slice(0, its.length), its) && words.slice(its.length).every((word) => SUFFIX.has(word)) : likeness(words, its) > 0 || says(its.slice(0, words.length), words));
+  return withoutStart(name, (start, isMarked) => {
+    const words = keyWords(start);
+    return numberIn(start) === numberIn(group) && (words.join('') === its.join('') || (isMarked && isPart(words)));
+  });
 }
 
 /**

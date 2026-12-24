@@ -12,6 +12,8 @@ import type { PlaceShare } from './shares.js';
  */
 
 type Words = readonly string[];
+/** What tells who owns something, beside the work itself. */
+export type OwnerFacts = Pick<WorkFacts, 'me' | 'workspaces' | 'ownWorkspaces'>;
 
 /** What can be one piece of work with something else. */
 export interface Things {
@@ -24,8 +26,14 @@ interface Label {
   text: string;
   words: Words;
   accounts: readonly string[];
-  /** Whether it can be the person's word for an account that is called otherwise. A kind of work is nobody, and a group of T3 can have a part of the work only. */
-  isWord: boolean;
+  /**
+   * Whether it can be the person's word for an account that is called otherwise: `all` when it stands before the work in
+   * several places there, and `part` when that is one place, which a product of theirs can have too. A kind of work is
+   * nobody, and a group of T3 can have a part of the work only.
+   */
+  means: 'all' | 'part' | null;
+  /** Only one title says it. */
+  isOnce: boolean;
 }
 
 /** What is known of the owner of some things. */
@@ -113,7 +121,7 @@ export class Owners {
   private readonly found = new Map<string, string | null>();
   private readonly held = new Map<string, Whose>();
 
-  constructor({ me, workspaces, ownWorkspaces }: Pick<WorkFacts, 'me' | 'workspaces' | 'ownWorkspaces'>, private readonly work: Work) {
+  constructor({ me, workspaces, ownWorkspaces }: OwnerFacts, private readonly work: Work) {
     this.isUnsure = me.isUnsure === true;
     this.groupNames = new Map(ownWorkspaces ? listContexts(workspaces).map(({ id, label }) => [id, keyWords(label)]) : []);
     const places = [...work.places.values()];
@@ -164,21 +172,31 @@ export class Owners {
     };
     const own = [...threads].flatMap((ref) => this.work.threads.get(ref) ?? []).filter((thread) => thread.own && !thread.settled);
     const owner = only([...[...places].flatMap(({ id }) => surely(id)), ...own.flatMap((thread) => {
-      const labels = labelsOf(thread).flatMap((text) => this.labels.get(nameKey(text)) ?? []);
-      return labels.length ? labels.flatMap(({ accounts, words }) => (accounts.length ? accounts : [words.join(' ')])) : this.placesOf(thread).flat().flatMap(surely);
+      const at = this.placesOf(thread).flat().flatMap(surely);
+      // A word before one title alone is nobody else where the thread works for somebody.
+      const labels = labelsOf(thread).flatMap((text) => this.labels.get(nameKey(text)) ?? []).filter(({ accounts, isOnce }) => accounts.length || !isOnce || !at.length);
+      return labels.length ? labels.flatMap(({ accounts, words }) => (accounts.length ? accounts : [words.join(' ')])) : at;
     })]);
     return owner === NOBODY ? null : owner ?? null;
   }
 
   /**
    * What an owner of `ownerOf` is called, the best first: as the person writes it before their titles, and as its account.
-   * A word that is not like the account comes after one that is, since it can be a product of theirs, and is no name when others have it too.
+   * A word that is not like the account comes after one that is, and is no name when others have it too.
    */
   namesOf(owner: string): string[] {
     const its = [...this.labels.values()].filter(({ words, accounts }) => accounts.includes(owner) || words.join(' ') === owner);
     const like = its.filter(({ words }) => isOneOwner(words, keyWords(owner)));
-    const others = this.isUnsure ? [] : its.filter((label) => !like.includes(label) && label.isWord && label.accounts.length === 1);
-    return [...[...like, ...others].map(({ text }) => text), owner];
+    return [...[...like, ...this.wordsFor(owner, 'all').filter((label) => !like.includes(label))].map(({ text }) => text), owner];
+  }
+
+  /** What can be a name of an owner, or only of a product of theirs. */
+  productsOf(owner: string): string[] {
+    return this.wordsFor(owner, 'part').filter(({ words }) => !isOneOwner(words, keyWords(owner))).map(({ text }) => text);
+  }
+
+  private wordsFor(owner: string, means: Label['means']): Label[] {
+    return this.isUnsure ? [] : [...this.labels.values()].filter((label) => label.means === means && label.accounts.length === 1 && label.accounts[0] === owner);
   }
 
   /** Whether an owner of `ownerOf` is an account, and not only a word before a title. */
@@ -329,9 +347,18 @@ export class Owners {
       // An account is the one's that nearly all titles there begin with. A kind of work can be done for many.
       const accounts = this.accounts.filter((one) => isLike(one) || ((at.get(one) ?? 0) > 1 && at.get(one)! >= labelled.get(one)! * NEARLY_ALL && (!kind || at.get(one)! * 2 > all.length)));
       if (kind && !accounts.length && all.filter(({ accounts: its }) => its.length).length * 2 > all.length) continue;
-      const isSaid = all.some(({ thread }) => nameKey(partsOf(thread.title).area ?? '') === key);
-      this.labels.set(key, { text: shown(text), words, accounts, isWord: isSaid && !isKind(text) });
+      const isWord = !isKind(text) && all.some(({ thread }) => nameKey(partsOf(thread.title).area ?? '') === key);
+      this.labels.set(key, {
+        text: shown(text), words, accounts, means: isWord ? (this.worksInSeveral(all.map(({ thread }) => thread), accounts) ? 'all' : 'part') : null,
+        isOnce: new Set(all.map(({ thread }) => nameKey(partsOf(thread.title).name))).size < 2,
+      });
     }
+  }
+
+  /** Whether threads work in more than one repository of these accounts, or on more than one of their projects. */
+  private worksInSeveral(threads: readonly Thread[], accounts: readonly string[]): boolean {
+    const at = [...new Set(threads.flatMap((thread) => this.placesOf(thread).flat()))].filter((id) => accounts.includes(this.accountOf(id) ?? ''));
+    return [...Map.groupBy(at, (id) => this.work.places.get(id)!.scope === null).values()].some(({ length }) => length > 1);
   }
 
   /** Where a thread works: its own place, then those of its pull requests, and then the projects whose tasks it names. */

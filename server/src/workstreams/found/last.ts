@@ -1,10 +1,10 @@
 import { Answering, follows, type PlanAnswer } from './answer.js';
 import type { Thread, Work, WorkFacts } from './facts.js';
-import { likeness } from './groups.js';
+import { Groups, likeness } from './groups.js';
 import { keysOf, placeKey, without } from './kept.js';
 import { thingsOf } from './lay.js';
 import { areAlike, keyWords, nameKey, partsOf } from './names.js';
-import { Owners } from './owners.js';
+import { Owners, type OwnerFacts } from './owners.js';
 import { isOpen, numbering, overTwo, owning, singly, type Asked, type AskedRow, type Numbered } from './question.js';
 import type { PlanAsked } from './plan.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
@@ -87,7 +87,7 @@ class Placed {
 export const unsentOf = (first: Unasked, work: Work, question: Pick<Numbered, 'rows' | 'groups'>, last: LastList | null): string[] => new Placed(work, last).left(first, question);
 
 /** What to keep of a list for the next look. */
-export function keeping(facts: Pick<WorkFacts, 'me'>, work: Work, { groups, workstreams }: Sorted, unsent: readonly string[]): LastList {
+export function keeping(facts: OwnerFacts, work: Work, { groups, workstreams }: Sorted, unsent: readonly string[]): LastList {
   const isOver = overTwo(new Owners(facts, work), work, workstreams);
   return {
     unsent, byOwner: true,
@@ -189,7 +189,7 @@ function underOneName(sorted: Sorted, last: LastList, { hidden, called }: { hidd
  * The rules' list, with what came since then to a part of a row over two owners in a row of its own when it is not the
  * other owner's. A tie let in only what was there, and nothing else that the rules have together with that by now.
  */
-function besideTies(facts: Pick<WorkFacts, 'me'>, work: Work, sorted: Sorted, last: LastList, matching: Matching): Sorted {
+function besideTies(facts: OwnerFacts, work: Work, sorted: Sorted, last: LastList, matching: Matching): Sorted {
   if (!last.workstreams.some(({ isOver }) => isOver)) return sorted;
   const [owners, isOwn, wasOwn] = [new Owners(facts, work), owning(sorted.workstreams), owning(last.workstreams)];
   return {
@@ -205,6 +205,21 @@ function besideTies(facts: Pick<WorkFacts, 'me'>, work: Work, sorted: Sorted, la
       return [{ ...row, ...left }, { ...row, ...without(row, new Set(keysOf(left))) }];
     }),
   };
+}
+
+/**
+ * Where the last list has the work that the rules put into a group now that it did not have. Old work stays there, so what
+ * is new in such a group goes along, or one client would stand in two. The group for the rest is nobody's, so none goes there.
+ */
+function groupsThen(facts: WorkFacts, { groups }: Sorted, last: LastList, was: ReadonlyMap<AskedRow, LastRow>, { hidden, called }: { hidden: ReadonlySet<string>; called: ReadonlyMap<string, string> }): Map<string, string> {
+  const not = new Set([...last.groups.map(({ key }) => key), ...called.keys()]);
+  const all = new Groups(facts);
+  const rests = [true, false].map((hasOthers) => all.rest(hasOthers));
+  return new Map(groups.filter(({ key, configured }) => !configured && !not.has(key)).flatMap(({ key }) => {
+    const then = [...was].flatMap(([{ stream }, { group }]) => (stream.group === key ? group : []));
+    const [most] = [...Map.groupBy(then, (group) => group)].find(([, { length }]) => length * 2 > then.length) ?? [];
+    return most !== undefined && most !== key && !rests.includes(most) && hidden.has(most) === hidden.has(key) ? [[key, most] as const] : [];
+  }));
 }
 
 export interface LaidOver {
@@ -260,6 +275,9 @@ export function* layOver(facts: WorkFacts, work: Work, { sorted: found, hidden, 
   }
   const ids = new Map([...asked.groups].map(([id, key]) => [key, id]));
   const idOf = (key: string) => ids.get(key) ?? `new ${key}`;
+  // What the person filed under a group since then makes that the right one for the rest of it too.
+  const goesTo = groupsThen(facts, sorted, last, was, { hidden, called: new Map([...called, ...[...refiled].map(({ stream: { group } }) => [group, group] as const)]) });
+  const came = [...asked.rows.values()].filter((row) => !was.has(row) && !refiled.has(row) && goesTo.has(row.stream.group));
   const now = Map.groupBy(was, ([, row]) => row);
   /** One that has its name from the rules follows them, unless several rows are one now, or none of them is in it. */
   const nameOf = (row: LastRow) => {
@@ -269,10 +287,13 @@ export function* layOver(facts: WorkFacts, work: Work, { sorted: found, hidden, 
   const answer: PlanAnswer = {
     groups: last.groups.map(({ key, name }) => ({ id: idOf(key), name })),
     // Of two that have one name the first keeps it, and what the person took out of the list stands last.
-    workstreams: last.workstreams.flatMap((row) => { const its = has.get(row); return its ? [{ name: nameOf(row), group: idOf(row.group), has: its, ...(row.isOver ? { letIn: new Set(keysOf(row)) } : {}) }] : []; }),
+    workstreams: [
+      ...last.workstreams.flatMap((row) => { const its = has.get(row); return its ? [{ name: nameOf(row), group: idOf(row.group), has: its, ...(row.isOver ? { letIn: new Set(keysOf(row)) } : {}) }] : []; }),
+      ...came.map(({ id, stream }) => ({ name: '', group: idOf(goesTo.get(stream.group)!), has: [id] })),
+    ],
   };
   const stood = new Map(last.groups.map(({ key }) => [idOf(key), key]));
-  const { sorted: laid, said, apart } = yield* new Answering(facts, work, sorted, asked, answer, { groups: [...last.groups, ...given], stood, hidden, given: new Set(called.keys()) }).result();
+  const { sorted: laid, said, apart, from } = yield* new Answering(facts, work, sorted, asked, answer, { groups: [...last.groups, ...given], stood, hidden, given: new Set(called.keys()) }).result();
   const isOwnNow = owning(laid.workstreams);
   const still = new Set(laid.workstreams.filter((row) => {
     const best = row.namedBy === 'plan' ? matching.best(row, isOwnNow) : null;
@@ -281,6 +302,8 @@ export function* layOver(facts: WorkFacts, work: Work, { sorted: found, hidden, 
   const placed = new Placed(work, last);
   // A plan that was asked without a word about owners gets what it put together wrongly once more. After that it stays apart.
   const parted = last.byOwner ? new Set<string>() : apart;
-  const fresh = new Set([...laid.groups.flatMap(({ threads }) => placed.loose(threads, parted)), ...laid.workstreams.flatMap((row) => placed.fresh(row, said.has(row), isOwnNow, parted))]);
+  const isNew = new Set(came.map(({ stream }) => stream));
+  const isSaid = (row: SortedWorkstream) => said.has(row) && !from.get(row)!.every((one) => isNew.has(one));
+  const fresh = new Set([...laid.groups.flatMap(({ threads }) => placed.loose(threads, parted)), ...laid.workstreams.flatMap((row) => placed.fresh(row, isSaid(row), isOwnNow, parted))]);
   return { sorted: laid, still, fresh };
 }
