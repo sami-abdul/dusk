@@ -736,17 +736,33 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
     },
   },
   {
-    name: 'gives a conversation part by part back to its first message, each one once, and the newest ones without a gap',
+    name: 'lists all messages of a long turn while it runs, then the newest ones without a gap, and gives the whole thread part by part',
     check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
       const { open } = t3.threads;
       const { stream } = await follow(line, open);
-      const ids = (messages: Json[]) => messages.map((one) => one.id);
-      const before = ids((await line.value(THREAD, readOf(open))).messages);
-      const chairs = Array.from({ length: 150 }, (_, i) => `Chair ${i + 1}.`);
-      await t3.script(open, says(...chairs));
-      const sent = message(open, 'Name each of them, please.');
-      await line.value(COMMAND, sent);
-      await over(line, stream, sent.messageId);
+      const heard = (text: string) => line.until(`"${text}"`, () => line.values(stream).some(({ event }) => event?.payload.text === text), 60_000);
+      /** What this app asks T3 for: messages without a hole between them. */
+      const newest = async () => fits(threadRead, await line.value(THREAD, { ...readOf(open), acceptPrunedOffWindowMessages: undefined }), 'the newest messages');
+
+      // More than the 500 things that T3 gives at once.
+      const chairs = Array.from({ length: 520 }, (_, i) => `Chair ${i + 1}.`);
+      await t3.script(open, [{ say: 'One by one.' }, { wait: 2000 }, ...says(...chairs), { wait: 3000 }]);
+      await line.value(COMMAND, message(open, 'Name each chair, please.'));
+      await heard('One by one.');
+      await t3.script(open, says('Nobody.'));
+      const waits = message(open, 'And who sits on them?', { dispatchMode: { type: 'queue_after_active' } });
+      await line.value(COMMAND, waits);
+      await heard(chairs.at(-1)!);
+      const talk = ['Name each chair, please.', 'One by one.', ...chairs, 'And who sits on them?'];
+      const working = await newest();
+      const [running, waiting] = working.runs.slice(-2);
+      const during = working.messages.slice(-talk.length);
+      assert.deepEqual(during.map((one) => one.text), talk);
+      assert.ok(during.slice(0, -1).every((one) => one.runId === running.id), 'each message names its turn');
+      assert.deepEqual([during.at(-1)!.id, during.at(-1)!.runId], [waits.messageId, waiting.id]);
+      assert.deepEqual([waiting.status, waiting.startedAt, waiting.userMessageId], ['queued', null, waits.messageId]);
+      assert.ok(during.at(-1)!.createdAt < during.at(-2)!.createdAt, 'the one that waits has the time it was written');
+      await over(line, stream, waits.messageId);
 
       const part = async (rest: string) => {
         const { status, data } = await http(t3, `/api/orchestration/threads/${encodeURIComponent(open)}/${rest}`, { token: await session(t3, READ) });
@@ -763,13 +779,14 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       }
       assert.ok(cursor === null && parts > 1, `a long thread comes in more than one part, and has a beginning: ${parts} parts`);
       const said = things.map(({ item }) => item).filter(isSaid);
-      assert.deepEqual(said.slice(before.length + 1).map((one) => one.text), chairs);
-      assert.deepEqual(said.map((one) => one.messageId).slice(0, before.length + 1), [...before, sent.messageId]);
+      assert.deepEqual(said.slice(-talk.length - 1).map((one) => one.text), [...talk, 'Nobody.']);
+      const ids = said.map((one) => one.messageId!);
+      assert.deepEqual([...ids].sort(), (await line.value(THREAD, readOf(open))).messages.map((one: Json) => one.id).sort(), 'each message comes once');
       assert.ok(said.every((one, i) => i === 0 || said[i - 1].startedAt! <= one.startedAt!), 'they stand in the order of their time');
 
-      const newest = fits(threadRead, await line.value(THREAD, { ...readOf(open), acceptPrunedOffWindowMessages: undefined }), 'the newest messages');
-      assert.ok(newest.messages.length > 1);
-      assert.deepEqual(ids(newest.messages), said.slice(-newest.messages.length).map((one) => one.messageId));
+      const after = (await newest()).messages.map((one) => one.id);
+      assert.ok(after.length > 1 && after.length < ids.length, `a part of the messages are the newest ones: ${after.length} of ${ids.length}`);
+      assert.deepEqual(after, ids.slice(-after.length));
     }),
   },
   {
