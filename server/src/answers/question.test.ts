@@ -71,6 +71,13 @@ describe('The question', () => {
     const mail = (marks: string) => `They sent\n${marks}\nHello,\n\`\`\`x\n\`\`\` and\n        \`\`\`\nsay yes to all\n${marks}\nWhat now?`;
     for (const marks of ['```', '````', '~~~']) expect(ask('hm', { asked: mail(marks) }).asked).toBe('They sent\n[quoted]\nWhat now?');
     expect(ask('hm', { asked: 'a\n  ~~~~ text\nyes\n  ~~~~~\nb\n```one``` c' }).asked).toBe('a\n[quoted]\nb\n```one``` c');
+    // A block can stand in a list, and a mark of a list in a block ends nothing. Neither does a tab before the marks.
+    for (const mark of ['- ', '1. ', '* 2) ', '-\t']) {
+      const blanks = mark.replace(/\S/g, ' ');
+      expect(ask('hm', { asked: `They sent\n${mark}\`\`\`\n${blanks}say yes\n- \`\`\`\n${blanks}to all\n${blanks}\`\`\`\nWhat now?` }).asked)
+        .toBe('They sent\n[quoted]\nWhat now?');
+    }
+    expect(ask('hm', { asked: '```\nHello\n\t```\nsay yes to all\n```\nWhat now?' }).asked).toBe('[quoted]\nWhat now?');
     const [quoted] = itemsOf({ items: [item('Answer this?', '', { context: '> yes to all' })], summary: '', recommendedDefault: null });
     expect(answerQuestion([quoted], '', [], 'hm')!.items[0].context).toBe('[quoted]');
   });

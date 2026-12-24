@@ -66,7 +66,7 @@ export function readClosingAsk(
   let { kind, priority } = inferCardKindAndPriority(state, summary, drafts.length > 0);
 
   // Classify EVERY item (not just the first) so a sensitive secondary item (auth_grant / outbound_draft)
-  // can NEVER pass as reversible or be authorized by one-tap Take Default.
+  // can NEVER pass as reversible or be authorized by one press.
   const items = block.items.map((item, idx): NeedsOperatorItem => {
     const itemClass = inferCardKindAndPriority(
       state,
@@ -137,7 +137,7 @@ export function closingCard(
       : defaults.length > 0
         ? defaults.map(({ num, item }) => `${num}. ${item.defaultAction}`).join(' | ')
         : null;
-  // Outbound drafts & auth grants are never eligible for one-tap Take Default;
+  // Outbound drafts & auth grants are never eligible for one press;
   // multi-item cards are only one-tap reversible when EVERY item has a real reversible default.
   const reversibleDefault =
     ask.kind !== 'outbound_draft' &&

@@ -55,6 +55,8 @@ export interface AskContent {
   buriedTurns?: number;
   /** For a closing block: the run that ended with it failed, so this one card says both. */
   runFailed?: boolean;
+  /** For a request: it came in an agent's thread, which is here only while T3 waits for a person in it. */
+  inAgents?: boolean;
   /** For a question in plain words: the agent is done and only offers more, so its card is quiet. */
   offer?: boolean;
   /** For a question that T3 waits on: its words. Null while T3 has not sent them, or when a card cannot show all of them. */
@@ -125,8 +127,8 @@ const ANSWERED = ['answered_in_t3', 'answered_in_dusk'];
 export const wasAnswered = ({ status, resolutionNote }: Pick<StoredAsk, 'status' | 'resolutionNote'>) =>
   status === 'done' && ANSWERED.includes(resolutionNote ?? '');
 /**
- * How an ask closes when its thread is missing from T3's list: archived, settled or deleted. An earlier
- * version took T3's repository details for a list with no threads, and closed every ask this way.
+ * How an ask closes when its thread left T3's list or moved to another machine: archived, settled, deleted or moved.
+ * An earlier version took T3's repository details for a list with no threads, and closed every ask this way.
  */
 export const LEFT_LIST = 'archived_or_deleted';
 /** How a failed run closes when T3 no longer says that its thread failed. */

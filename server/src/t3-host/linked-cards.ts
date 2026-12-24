@@ -45,7 +45,7 @@ export function whyClosed(note: string | null, machine: string): string {
   switch (note) {
     case 'answered_in_t3': return 'This was already answered in T3.';
     case 'answered_in_dusk': return 'This was already answered.';
-    case LEFT_LIST: return 'This thread was archived, settled or deleted in T3.';
+    case LEFT_LIST: return 'This thread was archived, settled, deleted or moved to another machine in T3.';
     case NOT_PENDING: return 'T3 no longer waits for this.';
     case SIGN_IN_ENDS.saved: return 'This was already saved in T3.';
     case SIGN_IN_ENDS.linked: return 'This machine was already connected in T3.';

@@ -126,7 +126,7 @@ export function useDecisionDraft(card: InboxCard | null) {
   const setChoice = useCallback((index: number, choice: DecisionChoice | null) => {
     const currentRow = rowsRef.current.find((r) => r.index === index);
     const prior = currentRow ? rowRevision(currentRow) : null;
-    const currentDefault = currentRow ? rowDefaultAction(currentRow) : '';
+    const currentDefault = currentRow ? rowDefaultAction(currentRow, choice) : '';
     const currentAsk = currentRow ? rowAskText(currentRow) : '';
     const currentContext = currentRow ? rowContextText(currentRow) : '';
     setDraft((before) => {
@@ -299,7 +299,7 @@ export function useDecisionDraft(card: InboxCard | null) {
               explicitBase !== undefined
                 ? explicitBase
                 : sel.awaitOperator
-                  ? (rowModel ? rowDefaultAction(rowModel) : undefined)
+                  ? (rowModel ? rowDefaultAction(rowModel, sel.choice) : undefined)
                   : sel.expectedDefaultAction;
             if (baseDefault !== undefined) {
               restored.baseDefaultAction = baseDefault;

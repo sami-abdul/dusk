@@ -51,7 +51,11 @@ export function watchCard(cardId: string, atIt: AtIt): () => void {
   };
 }
 
-/** The person is done with a card that words closed, whatever they still have in it. */
+/** The cards that words closed and this window still shows open. */
+let kept: ReadonlySet<string> = new Set();
+export const isKept = (cardId: string): boolean => kept.has(cardId);
+
+/** The person is done with a card that is kept, whatever they still have in it. */
 export function letGo(cardId: string): void {
   parts.delete(cardId);
   mayGo();
@@ -115,11 +119,10 @@ export function answeredSince(before: DashboardSnapshot, now: DashboardSnapshot,
 /** What the page shows of the server's state, and a notice with Undo for each card that the person's words closed. */
 export function useStillOpen(snapshot: DashboardSnapshot | null, show: (snapshot: DashboardSnapshot) => void): DashboardSnapshot | null {
   const before = useRef<DashboardSnapshot | null>(null);
-  const held = useRef<ReadonlySet<string>>(new Set());
   const [looks, lookAgain] = useReducer((count: number) => count + 1, 0);
   useEffect(() => {
     const reader = () => {
-      if (![...held.current].every(isAtIt)) lookAgain();
+      if (![...kept].every(isAtIt)) lookAgain();
     };
     readers.add(reader);
     return () => void readers.delete(reader);
@@ -127,9 +130,9 @@ export function useStillOpen(snapshot: DashboardSnapshot | null, show: (snapshot
   const shown = useMemo(() => snapshot && withOpenOnes(before.current, snapshot), [snapshot, looks]);
   useLayoutEffect(() => {
     const was = before.current;
-    const stayed = held.current;
+    const stayed = kept;
     before.current = shown;
-    held.current = new Set(shown === snapshot ? [] : shown?.cards.filter((card, index) => card !== snapshot?.cards[index]).map(({ id }) => id));
+    kept = new Set(shown === snapshot ? [] : shown?.cards.filter((card, index) => card !== snapshot?.cards[index]).map(({ id }) => id));
     if (!was || !shown) return;
     const closed = answeredSince(was, shown, stayed);
     if (closed.length > 0) sayAnswered(closed, show, closed.some(({ card }) => hasDraft(card)));

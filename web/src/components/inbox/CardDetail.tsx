@@ -70,7 +70,7 @@ import { IN_THE_BROWSER, threadWords, useOpenInT3 } from '@/lib/open-in-t3';
 import { nextOf, useArrived } from '@/lib/outgoing';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { useCanReach } from '@/lib/reach';
-import { letGo, useReading, useStaysFor } from '@/lib/still-open';
+import { isKept, letGo, useReading, useStaysFor } from '@/lib/still-open';
 import type { DashboardSnapshot, InboxCard, Priority, ThreadMessageItem, TrackerItem } from '@/lib/types';
 import { getUrgencyLevel } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
@@ -812,7 +812,7 @@ export function CardDetail({
 
   const markDone = useCallback(
     // The person's own words closed it already, and it only stayed for what they have in it.
-    () => (card.metadata.closedByWords ? letGo(card.id) : actions.runAction('header:done', 'done', () => moveCards([card], 'done', { show: onSnapshot }))),
+    () => (isKept(card.id) ? letGo(card.id) : actions.runAction('header:done', 'done', () => moveCards([card], 'done', { show: onSnapshot }))),
     [actions, card, onSnapshot]
   );
   const setPriority = (priority: Priority) => {

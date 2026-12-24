@@ -7,7 +7,7 @@ import type { DecisionChoice } from '@/lib/api';
 import { fieldTouchClass } from '@/lib/type-scale';
 import { cn } from '@/lib/utils';
 import {
-  CHOICE_LABELS,
+  choiceLabel,
   choicesFor,
   proposalLine,
   rowDue,
@@ -23,7 +23,7 @@ const wordsOf = ({ by, text }: StoredAnswer): string | null => (by === 'words' &
 function answerSummary(answer: StoredAnswer): string {
   switch (answer.choice) {
     case 'default':
-      return 'Default taken';
+      return 'Default approved';
     case 'approve':
       return 'Approved';
     case 'override':
@@ -273,7 +273,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                   disabled={disabled || sending}
                   onClick={() => onChoice(choice)}
                 >
-                  {choice === 'approve' && row.hasDefault && !row.sensitive ? 'Approve default' : CHOICE_LABELS[choice]}
+                  {choiceLabel(choice, row)}
                 </Button>
               );
             })}
@@ -333,9 +333,9 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               </Button>
             </div>
           )}
-          {row.sensitive && !row.requiresAnswer && (
+          {row.sensitive && choices.includes('approve') && (
             <p className="mt-1.5 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
-              Approve stages a reply. This ask stays open until you complete the step.
+              {choiceLabel('approve', row)} stages a reply. This ask stays open until you complete the step.
             </p>
           )}
         </div>
