@@ -3,7 +3,7 @@ import { AlertCircle } from 'lucide-react';
 import { inGroup, isHostAlert, onlyClosesByItself } from '@dusk/shared';
 import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
 import { AlertCard } from '@/components/inbox/AlertCard';
-import { nextAskOf, type CameAs } from '@/components/inbox/card-actions';
+import { hasEditedDraft, nextAskOf, type CameAs } from '@/components/inbox/card-actions';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import { EmptyInbox } from '@/components/inbox/EmptyInbox';
 import { emptyWords } from '@/components/inbox/empty-words';
@@ -34,7 +34,6 @@ import {
 } from '@/lib/chunk-recovery';
 import { byClosing, byReturn, endedHere, isOver } from '@/lib/closed-reason';
 import { useAwaitsWords } from '@/lib/dictation';
-import { readScopedDraft, scopedDraftKey } from '@/lib/draft-store';
 import type { Source } from '@/lib/environments-api';
 import { groupNamer, resolveFilter } from '@/lib/groups';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
@@ -529,7 +528,7 @@ export function InboxView({
   const speaks = useAwaitsWords(here?.id ?? '');
   const staysClosed = (card: InboxCard, stayed: boolean) => {
     const theirs = isPutAway(card);
-    if (!theirs && (speaks || readScopedDraft(scopedDraftKey(card.workspace, 'card-draft', card.id), ''))) return true;
+    if (!theirs && (speaks || hasEditedDraft(card))) return true;
     return !nextAskOf(card, snapshot.cards) && (stayed || (!theirs && unsentOn(card.id) !== null));
   };
   const closedCard = here && before && statusTab === 'open' && here.status !== 'open' && staysClosed(here, before.stays) ? here : null;

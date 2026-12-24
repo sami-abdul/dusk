@@ -152,8 +152,8 @@ export function take(id: string, withLater = false): Outgoing[] {
   const { cardId, ask, at } = message;
   const taken = withLater ? outgoing().filter((one) => one.cardId === cardId && one.ask === ask && one.at >= at) : [message];
   if (taken.some((one) => underWay(one))) return [];
-  // One of them that no longer waits for the one before it would go out in the middle of this.
-  asOne(() => { for (const one of taken) drop(one.id); });
+  // Drop newest first so another window never sees a held message after the stopped one before it is gone.
+  asOne(() => { for (const one of [...taken].reverse()) drop(one.id); });
   // The window that made a try can be gone, and then nobody heard what became of it.
   return taken.map((one) => (one.since === undefined ? one : unheard(one)));
 }

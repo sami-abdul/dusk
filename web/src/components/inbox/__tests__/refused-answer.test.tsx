@@ -7,13 +7,14 @@ import { DraftConfirmBar } from '@/components/composer/DraftConfirmBar';
 import { LaterActivityNotice } from '@/components/composer/LaterActivityNotice';
 import { PromptComposer } from '@/components/composer/PromptComposer';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
+import { hasDraft } from '@/components/decision/useDecisionDraft';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import { byAttr, findAll, hasAttr } from '@/components/onboarding/__tests__/harness';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { CopyAction } from '@/components/rich/CopyAction';
 import { api, ApiError } from '@/lib/api';
 import { cardToast } from '@/lib/cardToast';
-import { clearAllScopedDrafts, setStagedCardAttachments } from '@/lib/draft-store';
+import { clearAllScopedDrafts, scopedDraftKey, setStagedCardAttachments, writeScopedDraft } from '@/lib/draft-store';
 import { change, outgoing, take } from '@/lib/outgoing';
 import { startSending } from '@/lib/sending';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
@@ -165,12 +166,22 @@ describe('a card that closed before its text was sent', () => {
     expect(hasAttr(view, 'data-reopen-bar')).toBe(false);
     await act(async () => show(closed()));
     expect(bar()).toEqual(['Your text was not sent.', '2. Keep the old logo.\nAnd tell Dana.']);
-    // A card that is put off has a box again when its time comes.
-    await act(async () => show(closed({ status: 'snoozed', resolutionNote: null })));
+    // A card that is put off keeps its choices and note, also when the note is edited while snoozed.
+    const snoozed = asked('ask-a', undefined, { status: 'snoozed', resolutionNote: null });
+    await act(async () => show(snapshotOf(snoozed)));
     expect(bar()).toEqual([null, null]);
-    // Its answers stand by their questions again when it is opened.
+    expect([composer().askChangedLine, hasDraft(snoozed)]).toEqual([null, true]);
+    await act(async () => composer().setNote('And tell Dana today.'));
+    // Its answers stand by their questions again when it is opened, without claiming the ask changed.
     await act(async () => show(snapshotOf(asked('ask-a'))));
-    expect(box()).toEqual({ note: 'And tell Dana.', rows: { 1: expect.objectContaining({ text: 'Keep the old logo.' }) }, line: null });
+    expect(box()).toEqual({ note: 'And tell Dana today.', rows: { 1: expect.objectContaining({ text: 'Keep the old logo.' }) }, line: null });
+  });
+
+  it('says so and offers Copy when an outbound draft was edited before closing', async () => {
+    const draftCard = asked('ask-a', [], { kind: 'outbound_draft', metadata: { draftBody: 'Thursday works.', draftContact: 'Dana Reyes', draftChannel: 'email' } });
+    writeScopedDraft(scopedDraftKey(draftCard.workspace, 'card-draft', draftCard.id), 'Friday works instead.', 'old');
+    await open({ ...draftCard, status: 'done', resolutionNote: 'comms_closed' });
+    expect(bar()).toEqual(['Your changes to this draft are still here.', 'Friday works instead.']);
   });
 
   it('says when it may have arrived all the same, and names files', async () => {

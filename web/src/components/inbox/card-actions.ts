@@ -1,6 +1,7 @@
-import { isHostAlert } from '@dusk/shared';
+import { draftIdsOf, isCut, isHostAlert } from '@dusk/shared';
 import { asksInT3 } from '@/components/inbox/T3Question';
 import { tomorrowMorningIso } from '@/lib/api';
+import { readScopedDraft, scopedDraftKey, simpleTextHash } from '@/lib/draft-store';
 import type { Source } from '@/lib/environments-api';
 import type { InboxCard, Priority, TrackerItem } from '@/lib/types';
 
@@ -50,19 +51,47 @@ const GAVE_WAY = ['superseded_in_t3', 'superseded_duplicate'];
 /** The clocks of two computers can differ by this much. */
 const CLOCKS_MS = 60_000;
 
+/** Whether this card shows a single editable draft whose text was changed here. */
+export function hasEditedDraft(card: InboxCard): boolean {
+  if (card.kind !== 'outbound_draft') return false;
+  const original = typeof card.metadata.draftBody === 'string' ? card.metadata.draftBody.trim() : '';
+  if (card.metadata.environment || draftIdsOf(card.metadata).length > 1 || isCut(original)) return false;
+  const saved = readScopedDraft(scopedDraftKey(card.workspace, 'card-draft', card.id), simpleTextHash(original));
+  return saved !== null && saved.value !== original;
+}
+
 /**
  * The open card that took the place of a closed one, which is where words for the closed one go. Null when the agent
  * went on without another question, when somebody answered, and when the newer card takes no words.
  */
-export function nextAskOf(card: InboxCard, cards: readonly InboxCard[]): InboxCard | null {
-  if (card.status !== 'done' || !card.threadId || !GAVE_WAY.includes(card.resolutionNote ?? '')) return null;
+export function nextAskOf(card: InboxCard, cards: readonly InboxCard[], seen: ReadonlySet<string> = new Set()): InboxCard | null {
+  if (card.status !== 'done' || !card.threadId || !GAVE_WAY.includes(card.resolutionNote ?? '') || seen.has(card.id)) return null;
+  const visited = new Set(seen);
+  visited.add(card.id);
   const askedAt = (one: InboxCard) => Date.parse(one.askCreatedAt);
+  const resolvedAt = (one: InboxCard) => Date.parse(one.resolvedAt ?? '');
+  const cardAsked = askedAt(card);
+  const cardResolved = resolvedAt(card);
   // What the agent asked only later has nothing to do with this one any more.
-  const until = Date.parse(card.resolvedAt ?? '') + CLOCKS_MS;
+  const until = cardResolved + CLOCKS_MS;
+  const sameAsk = card.resolutionNote === 'superseded_duplicate';
+  const sameMessage = (one: InboxCard) => (card.askMessageId && one.askMessageId === card.askMessageId ? 0 : 1);
   const [next] = cards
-    .filter((one) => one.threadId === card.threadId && askedAt(one) > askedAt(card) && askedAt(one) <= until)
-    .sort((a, b) => askedAt(a) - askedAt(b));
+    .filter((one) => {
+      if (one.id === card.id || visited.has(one.id) || one.threadId !== card.threadId) return false;
+      const t = askedAt(one);
+      if (!(t <= until)) return false;
+      if (t > cardAsked) return true;
+      // An ask edited in place closes the old card as superseded_duplicate and opens a new card with the same askCreatedAt.
+      return sameAsk && t === cardAsked && (one.status === 'open' || resolvedAt(one) >= cardResolved);
+    })
+    .sort((a, b) =>
+      askedAt(a) - askedAt(b) ||
+      sameMessage(a) - sameMessage(b) ||
+      (a.status === 'open' ? 1 : 0) - (b.status === 'open' ? 1 : 0) ||
+      (resolvedAt(a) || 0) - (resolvedAt(b) || 0)
+    );
   if (!next) return null;
-  if (next.status !== 'open') return nextAskOf(next, cards);
+  if (next.status !== 'open') return nextAskOf(next, cards, visited);
   return isHostAlert(next) || asksInT3(next) ? null : next;
 }

@@ -1,9 +1,10 @@
 import { useCallback, useLayoutEffect, useMemo, useReducer, useSyncExternalStore } from 'react';
-import { titleIn, typedIn, withNote } from '@/components/decision/logic';
-import { changeDraft } from '@/components/decision/useDecisionDraft';
+import { carriedIn, titleIn, typedIn, withNote } from '@/components/decision/logic';
+import { changeDraft, wordsAsked } from '@/components/decision/useDecisionDraft';
 import { isPutAway } from '@/lib/card-moves';
 import { cardSource } from '@/lib/card-kinds';
 import { cardToastRef } from '@/lib/cardToast';
+import { putAwayByPerson } from '@/lib/closed-reason';
 import { awaitsWords, subscribeDictation } from '@/lib/dictation';
 import {
   cardsWithInput,
@@ -18,7 +19,7 @@ import {
   type UploadState,
 } from '@/lib/draft-store';
 import { asOne, share } from '@/lib/every-window';
-import { change, filesOf, isHeld, outgoing, putBack, subscribeOutgoing, take, type Outgoing } from '@/lib/outgoing';
+import { change, filesOf, isHeld, outgoing, putBack, subscribeOutgoing, take, underWay, type Outgoing } from '@/lib/outgoing';
 import type { InboxCard } from '@/lib/types';
 import { nextAskOf } from './card-actions';
 
@@ -70,11 +71,13 @@ export function deleteUnsent(cardId: string): () => void {
   const key = draftStorageKey(cardId);
   const draft = draftOf(cardId);
   const staged = getStagedCardAttachments(cardId);
-  // As one, or a message would go out as soon as the one that holds it back is gone.
+  // As one, and newest first, so neither this window nor another sees a held message without the stopped one before it.
   const messages = asOne(() => {
     writeCardDraft(key, null);
     setStagedCardAttachments(cardId, null);
-    return waitingOn(cardId).flatMap(({ id }) => take(id));
+    const waiting = waitingOn(cardId);
+    const takeable = waiting.filter((one) => !waiting.some((other) => other.ask === one.ask && underWay(other)));
+    return takeable.reverse().flatMap(({ id }) => take(id)).reverse();
   });
   // Text that an earlier version kept shows again once nothing covers it.
   const left = draftOf(cardId);
@@ -90,15 +93,32 @@ const heardOf = (uploads: Record<string, UploadState>): Record<string, UploadSta
   Object.fromEntries(Object.entries(uploads).map(([key, upload]) =>
     [key, upload.status === 'uploading' ? { status: 'error', message: 'The upload was stopped' } : upload]));
 
+/** Whether `next` is a single edit of `prev` (typed, deleted, or overwritten at one spot), not unrelated late text. */
+function isEditOf(prev: string, next: string): boolean {
+  let start = 0;
+  const limit = Math.min(prev.length, next.length);
+  while (start < limit && prev[start] === next[start]) start += 1;
+  let end = 0;
+  while (end < limit - start && prev[prev.length - 1 - end] === next[next.length - 1 - end]) end += 1;
+  return limit > 0 && (start + end >= limit || (limit >= 3 && start + end >= limit - 1));
+}
+
 function takeText(from: string, next: InboxCard): boolean {
-  const { note, askChanged } = typedIn(draftOf(from));
+  const rawFrom = draftOf(from);
+  const { note, askChanged } = typedIn(rawFrom);
   if (note.trim()) {
+    const carried = carriedIn(draftOf(next.id));
+    const prev = carried[from];
     changeDraft(next, (current) => {
       // Another window can have been quicker.
       if (current.note === note || current.note.endsWith(`\n\n${note}`)) return current;
       const mark = [askChanged, current.askChanged].some((one) => one === 'reply' || one === 'again') ? 'reply' : 'text';
+      // A window that still showed the closed card open can write one more keystroke to it; update the moved tail instead of doubling it.
+      if (prev && isEditOf(prev, note) && (current.note === prev || current.note.endsWith(`\n\n${prev}`))) {
+        return withNote(current, `${current.note.slice(0, current.note.length - prev.length)}${note}`, mark);
+      }
       return withNote(current, current.note.trim() ? `${current.note}\n\n${note}` : note, mark);
-    });
+    }, wordsAsked(next), { ...carriedIn(rawFrom), ...carried, [from]: note });
   }
   if (draftOf(from) === null) return false;
   writeCardDraft(draftStorageKey(from), null);
@@ -123,8 +143,16 @@ function takeFiles(from: string, next: InboxCard): boolean {
 
 function takeMessages(from: string, next: InboxCard): boolean {
   const messages = waitingOn(from);
-  for (const { id } of messages) change(id, (one) => ({ ...one, cardId: next.id, title: cardToastRef(next).cardTitle ?? '' }));
-  return messages.length > 0;
+  if (messages.length === 0) return false;
+  const title = cardToastRef(next).cardTitle ?? '';
+  // Stop trailing held messages on their own while the group moves, so another window never sees one unheld on either card.
+  const held = messages.filter((one) => !one.stopped);
+  for (const { id } of held) change(id, (one) => ({ ...one, stopped: true }));
+  for (const { id } of messages) change(id, (one) => ({ ...one, cardId: next.id, title }));
+  const stillHeld = (one: Outgoing) =>
+    outgoing().some((other) => other.cardId === next.id && other.id !== one.id && other.stopped && other.ask === one.ask && other.at < one.at);
+  for (const { id } of held) change(id, (one) => (stillHeld(one) ? { ...one, stopped: undefined } : one));
+  return true;
 }
 
 let following = false;
@@ -178,6 +206,8 @@ export function useFollowAsks(cards: readonly InboxCard[]): number {
     for (const card of cards) {
       if ((card.status !== 'done' && card.status !== 'hidden') || isPutAway(card) || awaitsWords(card.id)) continue;
       if (getStagedCardAttachments(card.id)?.files.length === 0) setStagedCardAttachments(card.id, null);
+      // A card the person put away in another window can still be undone there, which brings its choices back.
+      if (putAwayByPerson(card)) continue;
       const draft = draftOf(card.id);
       if (draft !== null && !typedIn(draft).note.trim()) writeCardDraft(draftStorageKey(card.id), null);
     }

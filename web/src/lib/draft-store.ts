@@ -355,8 +355,15 @@ function earlierDraft(key: string): string | null {
 export const readCardDraft = (key: string): string | null => readShared(key) ?? earlierDraft(key);
 
 export function writeCardDraft(key: string, value: string | null): void {
-  // One that another text hides stays where it is, and shows once that one is sent.
-  if (readShared(key) === null && earlierDraft(key) !== null) window.sessionStorage.removeItem(key);
+  // A pre-upgrade per-tab draft in sessionStorage that a shared draft covers was never sent, so it stays hidden until
+  // the shared draft is cleared and then surfaces so nothing typed is lost.
+  if (readShared(key) === null && earlierDraft(key) !== null) {
+    try {
+      window.sessionStorage.removeItem(key);
+    } catch {
+      // ignore storage errors
+    }
+  }
   share(key, value);
 }
 

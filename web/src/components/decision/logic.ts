@@ -937,8 +937,18 @@ export function sendSummary(answers: number, hasNote: boolean, files: number): s
  * A draft for storage, with the numbers of its questions: once the ask has changed, the card no longer has them. With
  * a `title` too, for the day when the card itself is gone.
  */
-export const storedDraft = (draft: DecisionDraft, items: InboxCard['items'], title?: string): string =>
-  JSON.stringify({ ...draft, ...(items.length > 1 && { numbers: items.map((item, index) => item.itemNumber ?? index + 1) }), title });
+export const storedDraft = (
+  draft: DecisionDraft,
+  items: InboxCard['items'],
+  title?: string,
+  carried?: Record<string, string>
+): string =>
+  JSON.stringify({
+    ...draft,
+    ...(items.length > 1 && { numbers: items.map((item, index) => item.itemNumber ?? index + 1) }),
+    title,
+    ...(carried && Object.keys(carried).length > 0 && { carried }),
+  });
 
 /** The questions a stored draft was written for, as far as `typedText` needs them. */
 export const questionsOf = ({ numbers }: { numbers?: unknown }): { itemNumber?: number }[] =>
@@ -1014,6 +1024,17 @@ export const titleIn = (raw: string | null): string | null => {
     return typeof title === 'string' ? title : null;
   } catch {
     return null;
+  }
+};
+
+/** Text already moved into a stored box from earlier cards, by their ID, so a slower window updates it instead of doubling it. */
+export const carriedIn = (raw: string | null): Record<string, string> => {
+  try {
+    const value = (JSON.parse(raw ?? 'null') as { carried?: unknown } | null)?.carried;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+  } catch {
+    return {};
   }
 };
 

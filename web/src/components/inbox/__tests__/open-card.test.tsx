@@ -644,11 +644,21 @@ describe('a card that closes with something written for it', () => {
   });
 
   it('stays with a changed draft for somebody else, which has no place on the next card', async () => {
-    await mount(five);
+    const withDraft = (list: InboxCard[]) =>
+      list.map((one) => (one.id === 'c' ? { ...one, kind: 'outbound_draft' as const, metadata: { draftBody: 'Hi Alex' } } : one));
+    await mount(withDraft(five));
     await press('c');
     await act(async () => writeScopedDraft(scopedDraftKey(WS.studio, 'card-draft', 'c'), 'Dear Alex', ''));
-    await receive(asked);
+    await receive(withDraft(asked));
     expect(openCard()).toBe('c');
+    // A record that matches the original draft, or sits on a non-draft card, does not pin a closed card.
+    await unmount();
+    clearAllScopedDrafts();
+    await mount(withDraft(five));
+    await press('c');
+    await act(async () => writeScopedDraft(scopedDraftKey(WS.studio, 'card-draft', 'c'), 'Hi Alex', 'old-hash'));
+    await receive(withDraft(asked));
+    expect(openCard()).toBe('next');
   });
 
   it('opens from "Not sent" in the Open tab, and is an open card again once it is reopened', async () => {

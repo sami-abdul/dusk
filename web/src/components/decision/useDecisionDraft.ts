@@ -35,24 +35,35 @@ import {
 export const wordsAsked = (card: InboxCard | null): string | null =>
   card?.status === 'open' && card.metadata?.environment ? askTextHash(card) : null;
 
-/** What stands in the box of a card. One that is not open shows no questions, so there everything typed is one text. */
-const inBox = (raw: string | null, askMessageId: string | null, question: string | null, open: boolean): DecisionDraft =>
-  open ? parseStoredDraft(raw, askMessageId, question) : { ...emptyDraft(askMessageId), ...typedIn(raw) };
+/** Open and snoozed cards keep their full box (choices and note); closed cards show no questions, so there everything typed is one text. */
+const keepsBox = (card: InboxCard | null): boolean => card?.status === 'open' || card?.status === 'snoozed';
+
+/** What stands in the box of a card. A closed one shows no questions, so there everything typed is one text. */
+const inBox = (raw: string | null, askMessageId: string | null, question: string | null, keeps: boolean): DecisionDraft =>
+  keeps ? parseStoredDraft(raw, askMessageId, question) : { ...emptyDraft(askMessageId), ...typedIn(raw) };
 
 const readStored = (card: InboxCard, question: string | null): DecisionDraft =>
-  inBox(readCardDraft(draftStorageKey(card.id)), card.askMessageId ?? null, question, card.status === 'open');
+  inBox(readCardDraft(draftStorageKey(card.id)), card.askMessageId ?? null, question, keepsBox(card));
 
 /** Whether something is typed or chosen for a card, open or not, that was not sent. */
 export const hasDraft = (card: InboxCard): boolean => !isDraftEmpty(readStored(card, wordsAsked(card)));
 
 /** Changes what stands in the box of a card, starting from what is there now: another window or spoken words can have changed it. */
-export function changeDraft(card: InboxCard, to: (current: DecisionDraft) => DecisionDraft, question = wordsAsked(card)): void {
+export function changeDraft(
+  card: InboxCard,
+  to: (current: DecisionDraft) => DecisionDraft,
+  question = wordsAsked(card),
+  carried?: Record<string, string>
+): void {
   const current = readStored(card, question);
   const next = to(current);
   if (next === current) return;
   // A blank alone counts as nothing, but it stays, or nobody could begin with one.
   const isEmpty = next.note === '' && isDraftEmpty(next);
-  writeCardDraft(draftStorageKey(card.id), isEmpty ? null : storedDraft(question ? { ...next, question } : next, card.items, cardSource(card)));
+  writeCardDraft(
+    draftStorageKey(card.id),
+    isEmpty ? null : storedDraft(question ? { ...next, question } : next, card.items, cardSource(card), carried)
+  );
 }
 
 /**
@@ -68,11 +79,11 @@ export function changeDraft(card: InboxCard, to: (current: DecisionDraft) => Dec
 export function useDecisionDraft(card: InboxCard | null) {
   const askMessageId = card?.askMessageId ?? null;
   const question = useMemo(() => wordsAsked(card), [card]);
-  const open = card?.status === 'open';
+  const keeps = keepsBox(card);
   const key = card ? draftStorageKey(card.id) : null;
   const read = () => (key === null ? null : readCardDraft(key));
   const stored = useSyncExternalStore(subscribeCardDrafts, read, read);
-  const draft = useMemo(() => inBox(stored, askMessageId, question, open), [stored, askMessageId, question, open]);
+  const draft = useMemo(() => inBox(stored, askMessageId, question, keeps), [stored, askMessageId, question, keeps]);
 
   const rows: RowModel[] = useMemo(() => (card ? buildRowModels(card) : []), [card]);
   const rowsRef = useRef<RowModel[]>(rows);

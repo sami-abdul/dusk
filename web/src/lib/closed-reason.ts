@@ -50,6 +50,9 @@ export const doneLabel = (note: string | null): 'Done' | 'Closed' => (note && BY
 
 /** Notes of a button a person pressed, which "Done" or "Hidden" says already. */
 const OWN_DOING = ['marked_done_in_inbox', 'batch_done_in_inbox', 'hidden_by_operator', 'batch_hidden_in_inbox'];
+/** Whether a person put this card away in the Inbox, in whichever window, so Undo there may still bring it back. */
+export const putAwayByPerson = ({ resolutionNote }: Pick<InboxCard, 'resolutionNote'>): boolean =>
+  Boolean(resolutionNote && OWN_DOING.includes(resolutionNote));
 /** A note of the server's own. Any other is what the person answered. */
 const isCode = (note: string) => /^[a-z0-9]+(_[a-z0-9]+)+$/.test(note);
 /** Codes for what else a person does in the app. */

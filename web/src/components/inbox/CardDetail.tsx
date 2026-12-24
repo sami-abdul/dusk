@@ -786,7 +786,8 @@ export function CardDetail({
   });
 
   // Work that would be lost by leaving the view: files, a staged lane, an edited draft.
-  const busy = reply.files.length > 0 || reply.lane !== null || (isDraftCard && !listed && draftText !== originalDraft);
+  const draftEdited = isDraftCard && !listed && draftText !== originalDraft;
+  const busy = reply.files.length > 0 || reply.lane !== null || draftEdited;
   useEffect(() => {
     onBusyChange?.(busy);
   }, [busy, onBusyChange]);
@@ -810,7 +811,8 @@ export function CardDetail({
   /** What stands in the box of a card that takes no more replies. A snoozed one keeps it for when it is back. */
   const notSent = open || card.status === 'snoozed' ? null
     : reply.hasNote ? (decision.draft.askChanged === 'reply' ? 'Your text may already have reached the agent.' : 'Your text was not sent.')
-    : reply.files.length > 0 ? `Your ${reply.files.length === 1 ? 'file was' : 'files were'} not sent.` : null;
+    : reply.files.length > 0 ? `Your ${reply.files.length === 1 ? 'file was' : 'files were'} not sent.`
+    : draftEdited ? 'Your changes to this draft are still here.' : null;
   const headerDoneBusy = actions.isBusy('header:done');
   const headerSnoozeBusy = actions.isBusy('header:snooze');
   const headerPriorityBusy = actions.isBusy('header:priority');
@@ -1352,7 +1354,9 @@ export function CardDetail({
                 {notSent && <span data-not-sent-here className="block text-[var(--ink)]">{notSent}</span>}
               </span>
               <span className="flex flex-wrap items-center gap-1">
-                {notSent && reply.hasNote && <CopyAction label="Copy" getText={() => reply.note} />}
+                {notSent && (reply.hasNote || draftEdited) && (
+                  <CopyAction label="Copy" getText={() => (reply.hasNote ? reply.note : draftText)} />
+                )}
                 {!over && (
                   <Button
                     type="button"

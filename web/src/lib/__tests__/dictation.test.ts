@@ -190,6 +190,21 @@ describe('a recording that is written down', () => {
     await pass(60_000);
     expect(recordings).toBe(0);
   });
+
+  it('causes no unhandled rejection when thrown away while the request is in flight', async () => {
+    answer = silence;
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const { words, now } = await start();
+      await act(async () => now()!.discard());
+      expect(await words).toBeNull();
+      await pass(10);
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
 });
 
 describe('the microphone', () => {

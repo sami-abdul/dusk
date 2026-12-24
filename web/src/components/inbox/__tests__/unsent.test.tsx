@@ -64,6 +64,16 @@ describe('the ask that took the place of a closed card', () => {
   it.each<[string, InboxCard, InboxCard[], string | null]>([
     ['is the next one of its thread', closed(first), [asks('third', 5), second], 'second'],
     ['comes with the same question again', closed(first, 'superseded_duplicate'), [second], 'second'],
+    ['was edited in place with the same timestamp', closed(first, 'superseded_duplicate'), [asks('edited', 1, { askMessageId: first.askMessageId })], 'edited'],
+    ['was edited in place twice, skipping an earlier closed card at that timestamp', closed(first, 'superseded_duplicate', 5), [
+      closed(asks('older', 1, { askMessageId: 'ask-older' }), 'answered_in_t3', 4),
+      closed(asks('mid', 1, { askMessageId: first.askMessageId }), 'superseded_duplicate', 6),
+      asks('edited', 1, { askMessageId: first.askMessageId }),
+    ], 'edited'],
+    ['does not cycle on two superseded duplicates with the same timestamp', closed(first, 'superseded_duplicate', 5), [
+      closed(asks('twin', 1, { askMessageId: first.askMessageId }), 'superseded_duplicate', 5),
+    ], null],
+    ['does not match the same timestamp when the agent moved on', closed(first, 'superseded_in_t3'), [asks('same', 1)], null],
     ['can have closed as well', closed(first), [closed(second, 'superseded_in_t3', 6), asks('third', 6)], 'third'],
     ['can be a little younger than the end of the first one, by the clock of another computer', closed(first), [later(6)], 'later'],
     ['is not one that came long after', closed(first), [later(7)], null],
@@ -102,6 +112,12 @@ describe('what was written for a card', () => {
     // A window that was slower still had it.
     await on(() => window.localStorage.setItem(draftStorageKey('first'), before));
     expect([box('first'), box('second')]).toEqual([null, together]);
+    // And if the person typed one more letter there before it heard the card closed, the moved tail updates rather than doubling.
+    await write(first, 'Blue!');
+    expect([box('first'), box('second')]).toEqual([null, ['Blue is what I thought\n\nBlue!', 'text']]);
+    // Unrelated late text (such as dictation written to the now-empty old box) still joins rather than replacing it.
+    await write(first, 'And bold');
+    expect([box('first'), box('second')]).toEqual([null, ['Blue is what I thought\n\nBlue!\n\nAnd bold', 'text']]);
   });
 
   it('takes files, their uploads and the lane along', async () => {
@@ -148,9 +164,14 @@ describe('what was written for a card', () => {
     const red = mail(first, 'Red');
     mail(first, 'And bold');
     await stop(red);
-    // Whoever sends hears of each change at once.
+    // Whoever sends hears of each change at once, and another window can read localStorage after every single write.
     const loose: string[] = [];
-    const end = subscribeOutgoing(() => { for (const id of ['first', 'second']) loose.push(...(nextOf(id) ? [nextOf(id)!.text] : [])); });
+    const check = () => { for (const id of ['first', 'second']) loose.push(...(nextOf(id) ? [nextOf(id)!.text] : [])); };
+    const end = subscribeOutgoing(check);
+    const set = window.localStorage.setItem.bind(window.localStorage);
+    const remove = window.localStorage.removeItem.bind(window.localStorage);
+    const setSpy = vi.spyOn(window.localStorage, 'setItem').mockImplementation((k, v) => { set(k, v); check(); });
+    const removeSpy = vi.spyOn(window.localStorage, 'removeItem').mockImplementation((k) => { remove(k); check(); });
     await show(closed(first), second);
     expect(words('second')).toEqual(['Red', 'And bold']);
     let undo!: () => void;
@@ -159,6 +180,8 @@ describe('what was written for a card', () => {
     await on(() => undo());
     expect(words('second')).toEqual(['Red', 'And bold']);
     await on(() => { take(red, true); });
+    setSpy.mockRestore();
+    removeSpy.mockRestore();
     end();
     expect([outgoing(), loose]).toEqual([[], []]);
   });
@@ -204,6 +227,10 @@ describe('what was written for a card', () => {
     await show(closed(first, 'answered_in_t3'), closed(second, 'answered_in_t3'));
     // Neither has a use on a closed card. A lane would hold back a new version of the page, and the browser keep a choice for good.
     expect([notSent, getStagedCardAttachments('second'), box('first')]).toEqual([[], null, null]);
+    // When the person put a card away in another window, its choices stay so Undo there brings them back.
+    await write(first, '', { rows: { 0: { choice: 'default', text: '' } } });
+    await show(closed(first, 'marked_done_in_inbox'));
+    expect(readCardDraft(draftStorageKey('first'))).not.toBeNull();
   });
 
   it('is named in the notice when the person puts its card away', async () => {

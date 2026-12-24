@@ -99,7 +99,12 @@ export async function writeDown(recording: Blob, place: string): Promise<string 
   const thrownAway = new Promise<null>((done) => stopped.signal.addEventListener('abort', () => done(null)));
   put(place, { waits: false, discard });
   try {
-    return await Promise.race([thrownAway, sendUntilWritten(recording, stopped.signal, say)]);
+    // Discard resolves the race at once; swallow the abort rejection that follows from the in-flight request.
+    const written = sendUntilWritten(recording, stopped.signal, say).catch((error) => {
+      if (stopped.signal.aborted) return null;
+      throw error;
+    });
+    return await Promise.race([thrownAway, written]);
   } finally {
     if (isHere()) put(place, null);
   }
