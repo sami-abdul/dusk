@@ -91,12 +91,13 @@ async function desk() {
     cleanup.push(close);
     /** Every code and session any of these T3s gave out. None may be in an answer to the page. */
     const secrets: string[][] = [laptop.secrets];
-    const call = async (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: object) => {
-      const res = await app.inject({ method, url: '/api/environments' + url, payload });
+    const ask = async (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: object) => {
+      const res = await app.inject({ method, url, payload });
       for (const secret of secrets.flat()) expect(res.body.includes(secret)).toBe(false);
       expect(res.body).not.toContain('cli-token');
       return { status: res.statusCode, body: res.json() };
     };
+    const call = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: object) => ask(method, '/api/environments' + url, payload);
     const map = async () => (await call('GET', '/setup-map')).body as SetupMap;
     const machine = async (id: string): Promise<SetupMapMachine | undefined> => (await map()).machines.find((m) => m.environmentId === id);
     const stands = async (id: string) => (await machine(id))?.connection;
@@ -109,7 +110,8 @@ async function desk() {
     const reply = async (id: string) => {
       await vi.waitFor(async () => expect((await call('GET', '/feed')).body.cards.map((c: MachineCard) => c.environmentId)).toContain(id), PATIENT);
       const card = (await call('GET', '/feed')).body.cards.find((c: MachineCard) => c.environmentId === id);
-      return call('POST', '/' + id + '/reply', { environmentId: id, cardId: card.id, threadId: row.id, requestId: randomUUID(), text: 'Blue', confirmed: true });
+      return ask('POST', `/api/cards/${encodeURIComponent(card.id)}/reply`,
+        { message: 'Blue', expectedAskMessageId: card.askMessageId, clientRequestId: randomUUID(), markDone: true });
     };
     return { app, store, environments, close, secrets, call, map, machine, stands, press, until, environment, reply };
   };
@@ -561,8 +563,8 @@ describe('A machine that was paired before', () => {
     const dusk = await d.open();
     await dusk.until('studio', 'read_only');
     expect(await dusk.stands('studio')).toEqual({ state: 'read_only', route: 'tailscale', reason: 'It can be read, but not answered.', fix: 'press' });
-    expect(await dusk.reply('studio')).toEqual({ status: 403,
-      body: { error: 'This machine can be read, but not answered. Open Settings, Connections to allow replies.' } });
+    expect(await dusk.reply('studio')).toMatchObject({ status: 403,
+      body: { error: 'My studio can be read, but not answered. Open Settings, Connections to allow replies.' } });
     expect(studio.state.sent).toEqual([]);
 
     await dusk.press('studio');
