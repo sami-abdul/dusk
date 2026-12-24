@@ -49,7 +49,7 @@ function mediaNode(path: string, kind: LocalMediaKind, label?: string): MdNode {
   if (kind === 'image') return { type: 'image', url: pathToUrl(path), alt: label || fileNameOf(path) };
   return {
     type: 'localFile',
-    data: { hName: 'local-file', hProperties: { dataPath: path, dataKind: kind } },
+    data: { hName: 'local-file', hProperties: { dataPath: path, dataKind: kind, dataLabel: label } },
   };
 }
 
@@ -124,10 +124,16 @@ function convertInline(parent: MdNode): void {
   parent.children = next;
 }
 
+/**
+ * The most files of one message that become a card. A card of a table or a page asks for its file at
+ * once, and hundreds of them are a listing: the files after these stay in their line of text.
+ */
+const MAX_CARDS = 100;
+
 /** Leftovers around a lifted file that are only punctuation: "(", ".", ":" and the like. */
 const PUNCTUATION_ONLY = /^[\s.,;:!?()[\]"'`-]*$/;
 
-function splitParagraph(paragraph: MdNode): MdNode[] {
+function splitParagraph(paragraph: MdNode, cards: { left: number }): MdNode[] {
   const out: MdNode[] = [];
   let run: MdNode[] = [];
   let media: MdNode[] = [];
@@ -139,8 +145,8 @@ function splitParagraph(paragraph: MdNode): MdNode[] {
     if (run.length > 0 && !(onlyText && PUNCTUATION_ONLY.test(run.map((n) => n.value ?? '').join('')))) {
       const first = run[0];
       const last = run[run.length - 1];
-      if (first.type === 'text') first.value = (first.value ?? '').replace(/^\s+/, '');
-      if (last.type === 'text') last.value = (last.value ?? '').replace(/\s+$/, '');
+      if (first.type === 'text') first.value = (first.value ?? '').trimStart();
+      if (last.type === 'text') last.value = (last.value ?? '').trimEnd();
       out.push({ type: 'paragraph', children: run });
     }
     run = [];
@@ -151,7 +157,7 @@ function splitParagraph(paragraph: MdNode): MdNode[] {
   };
 
   for (const child of paragraph.children ?? []) {
-    if (isMedia(child)) {
+    if (isMedia(child) && cards.left-- > 0) {
       // Words before a file close as their own paragraph. Blank space between two files is a
       // separator, so the files stay one group.
       if (run.some((n) => !isBlank(n))) flushRun();
@@ -173,16 +179,16 @@ function splitParagraph(paragraph: MdNode): MdNode[] {
 }
 
 /** Pass 2: lift media out of paragraphs, so a card never sits inside a line of text. */
-function liftMedia(parent: MdNode): void {
+function liftMedia(parent: MdNode, cards = { left: MAX_CARDS }): void {
   if (!parent.children) return;
   const next: MdNode[] = [];
   for (const child of parent.children) {
     if (child.type === 'paragraph') {
-      if (child.children?.some(isMedia)) next.push(...splitParagraph(child));
+      if (child.children?.some(isMedia)) next.push(...splitParagraph(child, cards));
       else next.push(child);
       continue;
     }
-    liftMedia(child);
+    liftMedia(child, cards);
     next.push(child);
   }
   parent.children = next;
