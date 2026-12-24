@@ -980,7 +980,7 @@ export function withAsides(evidence: ThreadEvidence, asides: readonly Aside[]): 
  * Whether a closing block asks a person for something, by the history reader's rule. A report that says
  * FAILED always does. One that says NEEDS YOU and then that nothing is needed does not.
  */
-const asksForSomething = (closing: MessageMark['closing']) =>
+export const asksForSomething = (closing: MessageMark['closing']) =>
   closing?.state === 'FAILED' || (closing?.state === 'NEEDS YOU' && !(closing.hadExplicitAskLine && !closing.items.length));
 
 /**
@@ -1380,16 +1380,17 @@ export const REWORDED = 'reworded_in_t3';
  * read, since that may ask something else. For other answers it still stands when the last
  * message the agent was sent came before it. When another agent sent that one, only T3's list says whether a
  * person wrote since, and only once it is as new as that message: `known` is what this inbox holds of the
- * thread. `asides` are our own messages there that answered nothing.
+ * thread. `asides` are our own messages there that answered nothing. `stays`: the person moved it to another day, and
+ * nothing has taken its place since.
  */
 export function closedIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { content?: Partial<AskContent>; reopenedAt?: string | null }, messages: readonly Message[],
-  runs: readonly RunMark[] = [], known: ThreadEvidence = emptyEvidence(), asides: readonly Aside[] = [], bare = false): string | null {
+  runs: readonly RunMark[] = [], known: ThreadEvidence = emptyEvidence(), asides: readonly Aside[] = [], bare = false, stays = false): string | null {
   // A question or an approval of T3's own is answered in T3.
   if (ask.kind === 'request') return NOT_PENDING;
   const evidence: ThreadEvidence = { ...emptyEvidence(known.threadId), plainSince: known.plainSince, doneRuleFrom: known.doneRuleFrom,
     runStatus: ({ runId }) => runs.find((run) => run.id === runId)?.status };
   const { marks } = noteRead(evidence, { messages, runs }, Infinity);
-  const closed = closureOf({ ...ask, kind: ask.kind }, withAsides(evidence, asides), true, runs);
+  const closed = stays ? null : closureOf({ ...ask, kind: ask.kind }, withAsides(evidence, asides), true, runs);
   if (closed) return closed.note;
   const own = evidence.marks.find((m) => m.id === ask.askId);
   if (own) {

@@ -91,10 +91,11 @@ type Thread = ReturnType<typeof thread>;
 
 /**
  * Dusk without a server, connected to the machine of that thread, with a plan that answers when the test says so. `isRead`:
- * T3 has sent the thread whole, as it does right after its list.
+ * T3 has sent the thread whole, as it does right after its list. `since`: when the version began that reads answers, or null
+ * for the one before it.
  */
-function dusk(t3: Thread, { withPlan = true, waitMs = 60_000, store = new Store(':memory:'), isRead = true } = {}) {
-  store.setMeta('answers_read_since', at(0));
+function dusk(t3: Thread, { withPlan = true, waitMs = 60_000, store = new Store(':memory:'), isRead = true, since = at(0) as string | null } = {}) {
+  if (since) store.setMeta('answers_read_since', since);
   const reads = plan();
   const alerts: string[] = [];
   const news: string[] = [];
@@ -104,7 +105,7 @@ function dusk(t3: Thread, { withPlan = true, waitMs = 60_000, store = new Store(
   });
   const none = path.join(path.dirname(database()), 'none');
   const machines = new EnvironmentAggregator({ t3EnvironmentId: 'this-device', workspaces: [], wattsonDir: none } as unknown as RuntimeConfig,
-    new EnvironmentAskStore(store.db), store, undefined, answers);
+    new EnvironmentAskStore(store.db), store, undefined, since ? answers : null);
   machines.onOpened = (card) => alerts.push(card.askMessageId!);
   machines.attach({ host: { id: 'studio', name: 'Studio', kind: 'desktop', enabled: true, addedAt: at(0) }, status: 'online' } as unknown as T3HostAdapter);
   const hears = (event: object) => { machines.update('studio', event as StreamEvent); };
@@ -355,7 +356,9 @@ describe('Words typed into a thread that nobody follows', () => {
     expect(d.list()).toEqual([]);
     expect(d.ask('ask-1')).toBe('answered_in_t3');
 
-    const without = typed('take blue', { withPlan: false }).d;
+    const { t3, d: without } = typed('take blue', { withPlan: false });
+    expect(without.list()).toEqual([['ask-1', [1, 2]]]);
+    t3.shows();
     expect(without.list()).toEqual([]);
     expect(without.ask('ask-1')).toBe('answered_in_t3');
   });
@@ -495,6 +498,72 @@ describe('A start of Dusk in between', () => {
     const { length } = again.news;
     await settled();
     expect(again.news).toHaveLength(length);
+  });
+});
+
+describe('Lines with the numbers of the items', () => {
+  const POINTS = ['Who checks the new shop?', 'Pick the colour of the door', 'Merge the branch?', 'Choose a size for the sign', 'Keep the old page?'];
+  const LINES = '1. Dana Reyes\n2. green\n3. yes\n4. the large one\n5. no';
+  const NEXT = ASKS('Approve the new price list?', ...POINTS);
+  /** The person answers all five while the agent works. It ends that run with five of its six points answered, and reads the lines after that. */
+  const asksOnceMore = (t3: Thread) => {
+    t3.queues('lines', LINES, 20, 'run-3');
+    t3.ends('ask-2', NEXT, 27);
+    t3.run({ id: 'run-3', status: 'running', startedAt: at(28) });
+    // T3 lists a message where its run began.
+    t3.messages.push(...t3.messages.splice(t3.messages.findIndex(({ id }) => id === 'lines'), 1));
+    t3.lists();
+    t3.shows();
+  };
+  const onlyNewIsOpen = (d: ReturnType<typeof dusk>) => {
+    expect(d.list()).toEqual([['ask-2', [1]]]);
+    expect(folded(d.card('ask-2')!)).toMatchObject({ 1: { text: 'Dana Reyes' }, 2: { text: 'green' }, 3: { text: 'yes' }, 4: { text: 'the large one' }, 5: { text: 'no' } });
+    expect(d.card('ask-1')?.status ?? 'done').toBe('done');
+    expect(d.asked).toEqual([]);
+  };
+
+  it('answer the ask they were written for, and of the next one only what is new stays open', async () => {
+    const { t3, d } = waiting(ASKS(...POINTS));
+    t3.queues('lines', LINES, 20, 'run-3');
+    expect(d.list()).toEqual([]);
+    expect(d.card('ask-1')).toMatchObject({ status: 'done' });
+    t3.ends('ask-2', NEXT, 27);
+    onlyNewIsOpen(d);
+    t3.run({ id: 'run-3', status: 'running', startedAt: at(28) });
+    t3.messages.push(...t3.messages.splice(t3.messages.findIndex(({ id }) => id === 'lines'), 1));
+    t3.lists();
+    t3.shows();
+    await settled();
+    onlyNewIsOpen(d);
+    expect(d.alerts).toEqual(['ask-1', 'ask-2']);
+  });
+
+  it.each(['the machine was away', 'Dusk was not running'])('say the same when %s meanwhile', async (what) => {
+    const store = new Store(':memory:');
+    const { t3, d } = waiting(ASKS(...POINTS), { store });
+    if (what === 'Dusk was not running') d.stop();
+    t3.away(() => asksOnceMore(t3));
+    const now = d.answers && what === 'Dusk was not running' ? dusk(t3, { store, since: at(60) }) : d;
+    if (now === d) {
+      d.hears(t3.snapshot());
+      t3.shows();
+    }
+    await settled();
+    onlyNewIsOpen(now);
+  });
+
+  it.each(['with', 'without'])('are read after an update too, %s the card that the version before it left', async (how) => {
+    const store = new Store(':memory:');
+    const t3 = thread();
+    const before = how === 'with' ? dusk(t3, { store, since: null }) : null;
+    t3.ends('ask-1', ASKS(...POINTS), 11);
+    t3.begins('run-2', 13);
+    asksOnceMore(t3);
+    if (before) expect(before.list()).toEqual([['ask-2', [1, 2, 3, 4, 5, 6]]]);
+    before?.stop();
+    const d = dusk(t3, { store, since: at(60) });
+    await settled();
+    onlyNewIsOpen(d);
   });
 });
 
