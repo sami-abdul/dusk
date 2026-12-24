@@ -98,7 +98,7 @@ export class LinkedDrafts {
       });
       try {
         this.file({ threadId, threadLink: `t3-thread://v2/${environmentId}/${row.id}`, workspace: classifyWorkspace(this.config, row.title) },
-          thread, newest.filter(counts), stored, farBack);
+          thread, newest.filter(counts), stored, waiting, new Set(farBack));
       } catch (error) {
         this.again.add(key);
         console.warn('[comms] the drafts of a paired machine\'s thread could not be stored:', (error as Error).message);
@@ -159,7 +159,7 @@ export class LinkedDrafts {
   }
 
   private file(thread: DraftThread, { row, takenBack }: ThreadWithDrafts, marks: readonly MessageMark[], stored: readonly StoredDraft[],
-    farBack: readonly CommsItem[]) {
+    waiting: readonly CommsItem[], farBack: ReadonlySet<CommsItem>) {
     const { threadId } = thread;
     const messages = asBegun(marks).map((m): DraftMessage => ({
       message_id: m.id, role: m.agent ? 'assistant' : 'user', created_by: m.human ? 'user' : 'agent',
@@ -178,10 +178,11 @@ export class LinkedDrafts {
     };
     const isAsked = (messageId: string | null) => cardsOf(messageId).length > 0;
     const said = evaluateT3ThreadAsks({ threadId, threadTitle: row.title, messages, dispatches: notes, ...reading,
-      storedCards: [...new Set(farBack.map((d) => d.sourceMessageId))].flatMap(cardsOf) });
+      storedCards: [...new Set([...farBack].map((d) => d.sourceMessageId))].flatMap(cardsOf) });
     // To the link a question is open until a later one or a person's message, and its card says so.
     const unresolvedAsks = said.unresolvedAsks.filter((ask) => isAsked(ask.messageId));
-    const drafts = waitingDrafts(thread, messages, notes, { ...said, unresolvedAsks }, reading, { drafts: () => farBack, isAsked });
+    const drafts = waitingDrafts(thread, messages, notes, { ...said, unresolvedAsks }, reading,
+      { waiting: () => waiting, isFarBack: (draft) => farBack.has(draft), isAsked });
     this.store.transaction(() => {
       for (const draft of drafts) this.store.upsertCommsItem(draft);
       this.store.retireSupersededThreadDrafts(drafts, new Map(said.latestDoneAt ? [[threadId, said.latestDoneAt]] : []),

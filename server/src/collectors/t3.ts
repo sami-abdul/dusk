@@ -8017,9 +8017,11 @@ async function readT3History(
     const unresolvedAsks: { idx: number; block: ParsedClosingBlock }[] = evalResult.unresolvedAsks
       .filter((a): a is EvaluatedThreadAsk & { block: ParsedClosingBlock } => a.msgIdx >= 0 && Boolean(a.block))
       .map((a) => ({ idx: a.msgIdx, block: a.block }));
+    // T3 can add to a thread after it was listed, so a full window may have lost its oldest messages meanwhile.
+    const mayHaveOlder = hasOlderUnscanned || rawScannedCount >= THREAD_MSG_WINDOW_SIZE;
     draftComms.push(...waitingDrafts({ threadId: th.thread_id, threadLink, workspace }, threadMsgs, dispatches, evalResult, { nameDrafts, doneRuleFrom }, {
-      drafts: () => (hasOlderUnscanned ? options?.storedDrafts?.(th.thread_id) ?? [] : []).filter((draft) =>
-        draft.state === 'pending_review' && draft.sourceMessageId && Date.parse(draft.createdAt) < Date.parse(threadMsgs[0].created_at)),
+      waiting: () => (options?.storedDrafts?.(th.thread_id) ?? []).filter((draft) => draft.state === 'pending_review' && draft.sourceMessageId),
+      isFarBack: (draft) => mayHaveOlder && Date.parse(draft.createdAt) < Date.parse(threadMsgs[0].created_at),
       isAsked: (messageId) => options?.isAsked?.(th.thread_id, messageId) ?? false,
     }));
 

@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { CommsPerson } from '@dusk/shared';
 import { asCollectedText, beforeCut } from '@dusk/shared/long-text';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { READER_BOUNDS } from '../adapters/t3-history.js';
+import * as adapter from '../adapters/t3-history.js';
 import { extractDraftBlocks } from '../collectors/t3.js';
 import { asksAbout, draftNames, holdsDraft } from '../collectors/thread-drafts.js';
 import { Store } from '../db.js';
@@ -16,6 +16,7 @@ import {
   type Listed, type Machine, type Said,
 } from './fixtures/linked-machine.js';
 
+const { READER_BOUNDS } = adapter;
 const usual = { ...READER_BOUNDS };
 afterEach(async () => {
   Object.assign(READER_BOUNDS, usual);
@@ -353,6 +354,37 @@ describe('The drafts of a very long message', () => {
     expect((await words(d)).sort()).toEqual(ALL.with(2, 'Omar Lindt: Hi Omar, another one for you.'));
   });
 
+  /** Like that message, with one more draft for Omar at its end, which shows also without its middle. */
+  const TWICE = LONG.replace(ASKS('Send all three'), `${draft('Omar Lindt', 'Hi Omar, and one more thing.')}\n\n${ASKS('Send all four')}`);
+  const FOUR = [ALL[0], ALL[1], 'Omar Lindt: Hi Omar, and one more thing.', ALL[2]];
+  it.each<[string, Says[], Says[], string[], number?]>([
+    ['another one for the same person in their message', [['assistant', TWICE]], [], FOUR],
+    ['that when a person wrote while their agent was still at it', [['assistant', TWICE], ['user', 'Please add the prices.']], [], FOUR, 5],
+    ['a newer one for the same person about something else', [['assistant', LONG]], [['assistant', draft('Omar Lindt', 'Hi Omar, about the photo.')]],
+      [ALL[0], ALL[1], 'Omar Lindt: Hi Omar, about the photo.', ALL[2]]],
+  ])('wait beside %s, also when their message cannot be read whole after a restart', async (_what, says, more, all, finished = 1) => {
+    const history = ownHistory();
+    const hold = (...now: Says[]) => {
+      const [row, messages] = thread('plan', 'Plan', ...now);
+      history.hold(row, messages.map((one) => (one.id === 'plan-1' ? { ...one, updatedAt: at(finished) } : one)));
+    };
+    hold(...says);
+    const d = await dusk(null, database(), history.config);
+    await d.sync.syncNow();
+    expect((await words(d)).sort()).toEqual(more.length ? ALL : all);
+    await d.close();
+
+    hold(...says, ...more);
+    history.breaks(AGAIN);
+    const next = await dusk(null, d.dbPath, history.config);
+    await next.sync.syncNow();
+    expect(await coverage(next)).toMatchObject({ draftsUnread: 1 });
+    expect((await words(next)).sort()).toEqual(all);
+    history.works();
+    await next.sync.syncNow();
+    expect((await words(next)).sort()).toEqual(all);
+  });
+
   it('keep their card beside a newer draft as long as others may be in the part that is missing', async () => {
     const one = [draft('Dana Reyes', plan('Dana', 700)), ASKS('Send it')].join('\n\n');
     const { d, works } = await start('reader', ['assistant', one], ['assistant', `Use this one instead.\n\n${HELLO}`]);
@@ -630,6 +662,25 @@ describe('A draft that waits far back in its thread', () => {
     });
   }
 
+  it('stays beside a newer one that comes while the history reader reads a thread of just as many messages as it takes', async () => {
+    const history = ownHistory();
+    const sixty: Says[] = [['assistant', PHOTO], ...long.slice(0, 58)];
+    history.hold(...thread('header', 'Header', ...sixty));
+    const d = await dusk(null, database(), history.config);
+    await d.sync.syncNow();
+    expect(await words(d)).toEqual([BOTH[0]]);
+    history.hold(...thread('header', 'The header', ...sixty));
+    const reader = vi.mocked(adapter.runReader);
+    const read = reader.getMockImplementation()!;
+    // The list of the threads was read before, and says sixty.
+    reader.mockImplementation(async (...asked) => {
+      if (asked[1].at(-1)!.includes('WITH ranked AS')) history.hold(...thread('header', 'The header', ...sixty, long[58], ['assistant', PRICE]));
+      return read(...asked);
+    });
+    await d.sync.syncNow();
+    expect(await words(d)).toEqual(BOTH);
+  });
+
   it('stays beside a newer one when the person took the request to change it back in T3', async () => {
     const studio = await anotherMachine();
     const first: Says = ['assistant', PHOTO];
@@ -891,6 +942,9 @@ describe('A thread that is hard to read', () => {
     const asTheyCome = link();
     for (const one of all) asTheyCome.says(one);
     expect(asTheyCome.waits().sort()).toEqual(times(600, (n) => `Number ${n}`).sort());
+    // Not for a newer one about something else either.
+    asTheyCome.says(['assistant', draft('Guest 0', 'Number 600')]);
+    expect(asTheyCome.waits().sort()).toEqual(times(601, (n) => `Number ${n}`).sort());
   });
 
   it('keeps as much of a draft as an app can send, and ends one at a word that nobody writes', () => {

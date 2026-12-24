@@ -188,12 +188,19 @@ export interface DraftThread {
 export const MAX_AT_ONCE = 500;
 
 /** A message as every way of reading brings it. */
-export type DraftMessage = ThreadEvalMessage & { is_streaming?: number | boolean; msg_updated_at?: string | null };
+export type DraftMessage = ThreadEvalMessage & {
+  is_streaming?: number | boolean;
+  msg_updated_at?: string | null;
+  /** How long it is from its first draft on, when `text` is only a part of it. Without `drafts` the rest could not be read. */
+  drafts_length?: number | null;
+};
 
-/** What this inbox has from messages of a thread that were not read, since the thread went on far past them. */
-export interface FarBack {
-  /** The drafts that wait there. They are asked for only when there is a draft that could take the place of one. */
-  drafts: () => readonly CommsItem[];
+/** What this inbox has of a thread already. */
+export interface StoredOfThread {
+  /** The drafts that wait. They are asked for only once a message that was read has a draft. */
+  waiting: () => readonly CommsItem[];
+  /** Whether the message of such a draft was not read, since the thread went on far past it. */
+  isFarBack: (draft: CommsItem) => boolean;
   /** Whether a card still waits for the answer to what a message asks. */
   isAsked: (messageId: string) => boolean;
 }
@@ -209,12 +216,16 @@ export function waitingDrafts(
   notes: ReadonlyMap<number, Pick<DispatchedReplyRecord, 'draftId'>>,
   said: Pick<ThreadAskEvalResult, 'lastHumanIdx' | 'latestDoneAt' | 'finishedDraftIds' | 'unresolvedAsks'>,
   { nameDrafts: name = draftNames(thread.threadId), doneRuleFrom = Infinity }: Pick<ThreadReadingRules, 'nameDrafts' | 'doneRuleFrom'>,
-  farBack: FarBack
+  stored: StoredOfThread
 ): CommsItem[] {
   const { lastHumanIdx } = said;
   const latestDoneMs = said.latestDoneAt ? Date.parse(said.latestDoneAt) : NaN;
   const lastHumanMs = Date.parse(messages[lastHumanIdx]?.created_at ?? '');
   const latest = new Map<string, CommsItem>();
+  /** The older ones that this inbox has already. They wait on. */
+  const beyond = new Map<string, CommsItem>();
+  const drop = (id: string) => { latest.delete(id); beyond.delete(id); };
+  let waiting: ReadonlyMap<string, CommsItem> = new Map();
   /**
    * The newest drafts for a person on a channel about one question, so that drafts which ask for different
    * things stay side by side, and a newer version that asks the same takes the place of the older ones. All
@@ -226,15 +237,18 @@ export function waitingDrafts(
     const here = places.get(place);
     if (here && here.from !== null && here.from === item.sourceMessageId) here.ids.add(item.id);
     else {
-      for (const id of here?.ids ?? []) latest.delete(id);
+      for (const id of here?.ids ?? []) drop(id);
       places.set(place, { from: item.sourceMessageId ?? null, ids: new Set([item.id]) });
     }
     // The one that was put last stands last, so the first is the oldest.
-    latest.delete(item.id);
+    drop(item.id);
     latest.set(item.id, item);
-    if (latest.size > MAX_AT_ONCE) latest.delete(latest.keys().next().value!);
+    if (latest.size <= MAX_AT_ONCE) return;
+    const [id, oldest] = latest.entries().next().value!;
+    latest.delete(id);
+    if (waiting.has(id)) beyond.set(id, oldest);
   };
-  /** Those of `farBack` that still wait and have no place yet, newest first. */
+  /** Those from far back that still wait and have no place yet, newest first. */
   let unread: CommsItem[] | null = null;
   const putUnread = (before = Infinity) => {
     while (unread?.length && Date.parse(unread.at(-1)!.createdAt) < before) put(unread.pop()!);
@@ -251,15 +265,20 @@ export function waitingDrafts(
     const isOver = latestDoneMs > at || (i < lastHumanIdx && !(Date.parse(msg.msg_updated_at ?? '') > lastHumanMs));
     if (isOver && !(at >= doneRuleFrom && said.unresolvedAsks.some((ask) => ask.msgIdx === i))) continue;
     const drafts = msg.drafts ?? extractDraftBlocks(msg.text);
-    if (!drafts.length) continue;
+    const isInPart = Boolean(msg.drafts_length && !msg.drafts);
+    if (!drafts.length && !isInPart) continue;
 
-    unread ??= farBack.drafts().filter((draft) => {
-      const madeAt = Date.parse(draft.createdAt);
-      return !(latestDoneMs > madeAt || lastHumanMs > madeAt) || (madeAt >= doneRuleFrom && farBack.isAsked(draft.sourceMessageId!));
-    }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    if (!unread) {
+      waiting = new Map(stored.waiting().map((draft) => [draft.id, draft]));
+      unread = [...waiting.values()].filter((draft) => {
+        const madeAt = Date.parse(draft.createdAt);
+        return stored.isFarBack(draft) &&
+          (!(latestDoneMs > madeAt || lastHumanMs > madeAt) || (madeAt >= doneRuleFrom && stored.isAsked(draft.sourceMessageId!)));
+      }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    }
     putUnread(at);
     const newer = newerDrafts(msg.text, drafts);
-    for (const [id, older] of latest) if (takesBack(newer, older, noted)) latest.delete(id);
+    for (const [id, older] of [...beyond, ...latest]) if (takesBack(newer, older, noted)) drop(id);
     const askKey = askKeyOf(msg.text, msg.created_at);
     const names = name(msg.message_id, drafts);
     for (const [n, dr] of drafts.entries()) {
@@ -283,10 +302,13 @@ export function waitingDrafts(
         updatedAt: msg.created_at,
       });
     }
+    if (!isInPart) continue;
+    // What was found in it before stands in the part that could not be read now.
+    for (const draft of waiting.values()) if (draft.sourceMessageId === msg.message_id && !latest.has(draft.id)) put(draft);
   }
   putUnread();
   // A finished draft leaves only now, so that no older version of it counts as the newest.
-  return [...latest.values()].filter((draft) => !said.finishedDraftIds.has(draft.id));
+  return [...beyond.values(), ...latest.values()].filter((draft) => !said.finishedDraftIds.has(draft.id));
 }
 
 /** A draft that is about to be confirmed or changed. */
