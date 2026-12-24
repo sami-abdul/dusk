@@ -23,11 +23,11 @@ The fast watch SHALL read T3's history only when a fingerprint of what asks depe
 - **WHEN** the watch skips a tick because the fingerprint held
 - **THEN** it still tells an open thread view that T3 changed, so the timeline refreshes
 
-### Requirement: Reuse Reads Within Five Minutes
-The 30-second sync SHALL reuse each history read kept under the same fingerprint and T3 profile for five minutes at most. A read a person or an event asks for, the first read after a start, and a read after the T3 profile changes SHALL read fresh.
+### Requirement: Reuse Reads While Nothing Changed
+The 30-second sync SHALL reuse each history read kept under the same fingerprint and T3 profile for five minutes at most, or for an hour at most while T3's files are as they were at that read. A read a person or an event asks for, the first read after a start, and a read after the T3 profile changes SHALL read fresh.
 
 #### Scenario: Periodic sync with nothing changed
-- **WHEN** the 30-second sync runs and the fingerprint is unchanged
+- **WHEN** T3 wrote to its files, the 30-second sync runs and the fingerprint is unchanged
 - **THEN** it starts one reader process
 
 #### Scenario: A refresh
@@ -43,5 +43,5 @@ The 30-second sync SHALL reuse each history read kept under the same fingerprint
 - **THEN** the next pass reads T3 in full
 
 #### Scenario: Five minutes
-- **WHEN** a kept read is five minutes old
+- **WHEN** a kept read is five minutes old and T3 wrote to its files since
 - **THEN** the next sync reads it again

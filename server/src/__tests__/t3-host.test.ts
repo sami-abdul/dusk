@@ -10,13 +10,14 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { dispatchToT3Thread } from '../actions/t3-dispatch.js';
 import { T3_FOLDER_ACTION, t3CliBaseArgs, t3CliProblem } from '../adapters/t3-cli.js';
 import { T3_PROFILE_UNREADABLE, t3ProfileMismatch } from '../config.js';
-import { localHistoryState, READER_BOUNDS } from '../adapters/t3-history.js';
+import { localHistoryState, noteHistoryRead, READER_BOUNDS } from '../adapters/t3-history.js';
 import { checkLocalHistory } from '../collectors/t3.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import { T3_NO_ANSWER, T3_NOT_CONNECTED } from '../services/maintenance-plans.js';
 import { SyncEngine } from '../sync.js';
 import { ConnectLogin } from '../t3-host/connect.js';
+import { replyIds } from '../t3-host/reply-ids.js';
 import { PAIRING_MS } from '../t3-host/routes.js';
 import { linkedEnvironment } from '../t3-host/adapter.js';
 import { EnvironmentAskStore } from '../t3-host/asks.js';
@@ -223,6 +224,8 @@ async function mockServer(id: string) {
     pairClient: null as object | null, pairClientAsked: [] as object[],
     /** Sessions ended through `/api/auth/clients/revoke`. */
     revoked: [] as string[],
+    /** Takes every web request and answers none, as T3 does while it hangs. */
+    hangs: false,
     /** Every RPC request's tag, in order. */
     calls: [] as string[] };
   const server = createServer(async (req, res) => {
@@ -230,6 +233,7 @@ async function mockServer(id: string) {
       res.writeHead(status, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(data));
     };
+    if (state.hangs) return;
     if (req.url === '/.well-known/t3/environment') return respond({
       environmentId: id, label: id, platform: { machine: 'desktop' }, orchestrationProtocolVersion: 2,
       ...(state.capabilities ? { capabilities: state.capabilities } : {}),
@@ -428,7 +432,7 @@ describe('Setup preview right after pairing', () => {
       (await f.app.inject({ method: 'POST', url: '/api/onboarding/scan-preview', payload: { refresh } })).json().preview;
     const waiting = await scan(true);
     expect(waiting).toMatchObject({ source: 'live', connecting: true, totals: { userThreads: 0 } });
-    expect(waiting.notes.join(' ')).toMatch(/still sending its threads/);
+    expect(waiting.machines).toMatchObject([{ name: 'dev-laptop', threads: 0, state: 'sending' }]);
     // Nothing kept that answer: once the list arrives, a read that takes a cached answer shows the thread.
     await vi.waitFor(async () => expect(await scan(false)).toMatchObject({ source: 'live', totals: { userThreads: 1 } }), { timeout: 5000 });
     expect((await scan(false)).connecting).toBeUndefined();
@@ -446,7 +450,7 @@ describe('Setup preview right after pairing', () => {
       const preview = await scan(refresh);
       expect(preview.source, 'refresh ' + refresh).not.toBe('synthetic');
       expect(preview, 'refresh ' + refresh).toMatchObject({ t3Connected: false, clusters: [], totals: { userThreads: 0 } });
-      expect(preview.notes).toContain('dev-laptop is turned off in Connections. Turn it on to include its threads.');
+      expect(preview.machines, 'refresh ' + refresh).toMatchObject([{ name: 'dev-laptop', threads: 0, state: 'off' }]);
     }
     // The pairing stays stored.
     expect((await f.call('GET')).body.environments).toMatchObject([{ id: f.host.id, enabled: false }]);
@@ -2385,6 +2389,38 @@ describe('This device joins Connections on its own', () => {
     expect((await machines())[0]?.localFallback).toBe(false);
   });
 
+  it('starts the history reader to check it only when no read through it worked lately', async () => {
+    // A session with an hour left, so no check renews the pairing, which reads as well.
+    const exchange = transport.exchange;
+    vi.spyOn(transport, 'exchange').mockImplementation(async (...args: Parameters<typeof exchange>) =>
+      ({ ...(await exchange(...args)), expiresAt: Date.now() + 60 * 60_000 }));
+    const host = await mockServer('dev-laptop');
+    // An ask that waits for the reader keeps every check going.
+    host.state.lastMessage = { ...ask, text: 'The compact layout is done.' };
+    const t3 = localT3(host);
+    t3.readable();
+    const log = path.join(t3.root, 'starts');
+    writeFileSync(t3.reader, WORKING_READER.replace('\n', `\necho start >> '${log}'\n`), { mode: 0o755 });
+    const { machines, environments, config } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
+    await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('online'), { timeout: 5000 });
+    await environments.checkLocal();
+    const starts = () => readFileSync(log, 'utf8').split('\n').length;
+    const before = starts();
+    await environments.checkLocal();
+    await environments.checkLocal();
+    expect(starts()).toBe(before);
+
+    // A sync's read failed: the next check looks for itself.
+    noteHistoryRead(config, false);
+    await environments.checkLocal();
+    expect(starts()).toBe(before + 1);
+
+    const now = performance.now.bind(performance);
+    vi.spyOn(performance, 'now').mockImplementation(() => now() + 6 * 60_000);
+    await environments.checkLocal();
+    expect(starts()).toBe(before + 2);
+  });
+
   it('keeps a disconnect the operator makes while a renewal runs, across a restart', async () => {
     const host = await mockServer('dev-laptop');
     const t3 = localT3(host);
@@ -2654,6 +2690,50 @@ describe('This device joins Connections on its own', () => {
     const snapshot = sync.buildSnapshot();
     expect(snapshot.cards.filter((c) => c.status === 'open').map((c) => c.id)).toEqual(['local-ask']);
     expect(snapshot.workstreams.filter((w) => w.threadId === row.id || w.threadId.endsWith('/' + row.id))).toHaveLength(1);
+  });
+});
+
+describe('A message to a thread of this device', () => {
+  async function online() {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    const { environments, machines } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
+    await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('online'), { timeout: 5000 });
+    return { host, environments, ids: replyIds('note', 'record-1') };
+  }
+
+  it('goes into a settled thread only when the caller asks for that, under the ID it was given', async () => {
+    const { host, environments, ids } = await online();
+    host.state.thread = { id: row.id, title: row.title, createdBy: 'user', settledAt: row.updatedAt };
+    expect(await environments.localReply(row.id, 'Sent.', { ids })).toMatchObject({ ok: false, failedBeforeDelivery: true, refused: true });
+    expect(await environments.localReply(row.id, 'Sent.', { ids, settled: true })).toMatchObject({ ok: true });
+    expect(host.state.sent).toMatchObject([{ commandId: ids.commandId, messageId: ids.messageId, text: 'Sent.' }]);
+    // Archived and deleted threads stay closed.
+    for (const shut of [{ archivedAt: row.updatedAt }, { deletedAt: row.updatedAt }]) {
+      host.state.thread = { id: row.id, title: row.title, createdBy: 'user', settledAt: row.updatedAt, ...shut };
+      expect(await environments.localReply(row.id, 'Sent.', { ids: replyIds('note', 'record-2'), settled: true })).toMatchObject({ ok: false, refused: true });
+    }
+    expect(host.state.sent).toHaveLength(1);
+  });
+
+  it('tells a no about the thread from a T3 that could not be asked', async () => {
+    const { host, environments, ids } = await online();
+    host.state.thread = { id: row.id, title: row.title, createdBy: 'agent' };
+    expect(await environments.localReply(row.id, 'Sent.', { ids })).toMatchObject({ failedBeforeDelivery: true, refused: true, repeat: false });
+    host.state.beforeRead = () => host.drop();
+    expect(await environments.localReply(row.id, 'Sent.', { ids })).toMatchObject({ failedBeforeDelivery: true, refused: false, repeat: true });
+    expect(host.state.sent).toEqual([]);
+  });
+
+  it('knows a T3 that hangs from one that answers and from one that is off', async () => {
+    const { host, environments } = await online();
+    const { timeout } = AbortSignal;
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => timeout.call(AbortSignal, Math.min(ms, 300)));
+    expect(await environments.hangs()).toBe(false);
+    host.state.hangs = true;
+    expect(await environments.hangs()).toBe(true);
+    await host.close();
+    expect(await environments.hangs()).toBe(false);
   });
 });
 

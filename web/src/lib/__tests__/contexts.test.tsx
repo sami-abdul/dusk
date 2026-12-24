@@ -2,6 +2,7 @@ import { act, Children, isValidElement, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BRAND } from '@dusk/shared/brand';
 import { resolveWorkspaceFilter } from '@/App';
 import { AutomationSettingsView } from '@/components/AutomationSettingsView';
 import { toast } from '@/components/liquid-glass/glass-toast';
@@ -223,7 +224,7 @@ describe('Contexts in Settings', () => {
     http.mockRejectedValue(new TypeError('Failed to fetch'));
     await toggle('alpha');
     expect(isVisible('alpha')).toBe(true);
-    expect(markup()).toContain('Could not hide Context Alpha. Failed to fetch');
+    expect(markup()).toContain(`Could not hide Context Alpha. ${BRAND.name} does not answer.`);
   });
 
   it('reports a failure that arrives after leaving Settings', async () => {
