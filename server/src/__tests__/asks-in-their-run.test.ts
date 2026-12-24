@@ -29,8 +29,16 @@ const next = (id: string): Said => inRun(2, `${id}-next`, 'assistant', 'I am on 
 const row = (id: string, wrote: number, more: Record<string, unknown> = {}) =>
   listed(id, id, { latestUserAuthoredMessageAt: at(wrote), latestUserMessageAt: at(wrote), latestRunCompletedAt: at(12), updatedAt: at(12), ...more });
 const running = { status: 'running', activeRunId: 'run:1', latestRunId: 'run:1', latestRunCompletedAt: null, updatedAt: at(4) };
+/** The run failed at that minute. */
+const failed = (minute = 9) => ({ status: 'failed', latestRunId: 'run:1', latestRunCompletedAt: at(minute), updatedAt: at(minute) });
+/** What the agent said, when it asked for that with a report of its failure. */
+const reported = (id: string, over: boolean) => work(id, over).map((m) => (m.id === `ask-${id}` ? { ...m, text: FAILED('check the file') } : m));
+const written = (all: Said[]) => all.map((m) => ({ ...m, streaming: false }));
 
 const settle = (check: () => Promise<void>) => vi.waitFor(check, { timeout: 5000 });
+/** What the page shows for each thread. */
+const states = async ({ call }: Awaited<ReturnType<typeof dusk>>) =>
+  Object.fromEntries((await call('GET', '/snapshot')).body.workstreams.map((w: { title: string; status: string }) => [w.title, w.status]));
 const open = (...ids: string[]) => Object.fromEntries(ids.map((id) => [`${id}/ask-${id}`, 'open']));
 
 /** A machine whose agent has asked and works on, and Dusk, which has seen that. */
@@ -190,14 +198,12 @@ describe('An ask in the middle of a run that goes on', () => {
       steered: { over: true, since: [steered('steered')] },
     };
     const names = Object.keys(ids);
-    const reported = (id: string, over: boolean) => work(id, over).map((m) => (m.id === `ask-${id}` ? { ...m, text: FAILED('check the file') } : m));
     if (watched) for (const id of names) t3.hold(row(id, 0, running), reported(id, false));
-    const failed = { status: 'failed', latestRunId: 'run:1', latestRunCompletedAt: at(9), updatedAt: at(9) };
     const fails = () => names.forEach((id) => {
       const { over = false, since, held } = ids[id];
       t3.state.runs.set(id, [{ id: 'run:1', status: 'failed', startedAt: at(0), completedAt: at(9) },
         ...(held ? [{ id: 'run:2', status: 'queued', startedAt: null, queueHeld: true }] : [])]);
-      t3.hold(row(id, 5, failed), [...reported(id, over).map((m) => ({ ...m, streaming: false })), ...since]);
+      t3.hold(row(id, 5, failed()), [...written(reported(id, over)), ...since]);
     });
     if (!watched) fails();
     const inbox = await dusk(t3);
@@ -215,11 +221,55 @@ describe('An ask in the middle of a run that goes on', () => {
     // An answer from here goes out, and what a person writes in T3 after the failure deals with it too.
     expect(await inbox.answer('held', 'Try it again.')).toEqual([200, undefined]);
     for (const id of ['again', 'steered']) {
-      t3.hold(row(id, 10, { ...failed, updatedAt: at(10) }), [...t3.messages.get(id)!, { ...sent(id, 10), id: `${id}-answer` }]);
+      t3.hold(row(id, 10, { ...failed(), updatedAt: at(10) }), [...t3.messages.get(id)!, { ...sent(id, 10), id: `${id}-answer` }]);
       t3.send(t3.updated(t3.rows.get(id)!));
     }
     await settle(async () => expect(await inbox.cards()).toEqual([]));
     expect(t3.state.answers).toEqual(['held: [Re: check the file]\n\nTry it again.']);
+    // What T3 holds is not under way.
+    expect(await states(inbox)).toEqual({ again: 'failed', held: 'failed', steered: 'failed' });
+  }, 20_000);
+
+  it('keeps the card of a run that T3 tried again and that failed again after a person wrote, also when Dusk was off meanwhile', async () => {
+    const t3 = await anotherMachine();
+    const fails = (minute: number, wrote: number, ...since: Said[]) => {
+      t3.state.runs.set('colour', [{ id: 'run:1', status: 'failed', startedAt: at(0), completedAt: at(minute) }]);
+      t3.hold(row('colour', wrote, failed(minute)), [...written(reported('colour', false)), ...since]);
+    };
+    fails(9, 0);
+    const inbox = await dusk(t3);
+    await settle(async () => expect(inbox.asks()).toMatchObject(open('colour')));
+    await inbox.close();
+    fails(12, 11, { ...sent('colour', 11), runId: 'run:1' });
+    const again = await dusk(t3, inbox.dbPath);
+    await settle(async () => expect((await again.feed()).threads).toHaveLength(1));
+    await later();
+    expect(await again.cards()).toEqual(['colour']);
+    expect(again.asks()).toMatchObject(open('colour'));
+  }, 20_000);
+
+  it('sends a question back again when its run failed and T3 holds the first one, and shows the thread as failed then', async () => {
+    const { t3, inbox } = await seen();
+    const why = () => inbox.answer('colour', 'Why?');
+    expect(await why()).toEqual([200, undefined]);
+    const userMessageId = t3.state.commands[0].messageId;
+    const now = (more: Record<string, unknown>, first: object, second: object = {}) => {
+      t3.state.runs.set('colour', [{ id: 'run:1', startedAt: at(0), ...first }, { id: 'run:2', status: 'queued', startedAt: null, userMessageId, ...second }]);
+      t3.hold(row('colour', 5, more), [...work('colour', false), { ...sent('colour', 5), id: userMessageId, text: 'Why?' }]);
+    };
+    // It waits for the end of the run, so a second window has nothing to add.
+    now(running, { status: 'running' });
+    expect(await why()).toEqual([200, undefined]);
+    expect(t3.state.answers).toEqual(['colour: Why?']);
+    // T3 holds it from the failure on, until a person writes once more.
+    now(failed(), { status: 'failed', completedAt: at(9) }, { queueHeld: true });
+    t3.live('colour', 'run.updated', { id: 'run:2', status: 'queued', startedAt: null, userMessageId, queueHeld: true });
+    t3.send(t3.updated(t3.rows.get('colour')!));
+    expect(await why()).toEqual([200, undefined]);
+    expect(t3.state.answers).toEqual(['colour: Why?', 'colour: Why?']);
+    const [card] = (await inbox.feed()).cards;
+    expect((await inbox.call('POST', `/cards/${encodeURIComponent(card.id)}/status`, { status: 'done' })).status).toBe(200);
+    await settle(async () => expect(await states(inbox)).toEqual({ colour: 'failed' }));
   }, 20_000);
 
   it('opens again when a read shows that what closed it came first, in the very same moment', async () => {
