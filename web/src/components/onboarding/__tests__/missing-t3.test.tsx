@@ -21,8 +21,9 @@ import { byAttr, byType, call, click, findAll, hasAttr, mount, press, reply, set
 const without = (reason: string) => machine({ paired: false, connection: { state: 'absent', route: null, reason } });
 const none = without('No T3 Code here.');
 const unopened = without('T3 Code is here, but it has not been opened yet.');
-const here = (connection: Partial<MachineConnection> = {}) => machine({ paired: false, connection: { state: 'ready', route: null, fix: 'press', ...connection } });
-const closed = here({ state: 'asleep', reason: 'T3 Code is not running on this machine. Open T3 Code, then try again.' });
+const here = (connection: Partial<MachineConnection> = {}, over: Partial<Omit<SetupMapMachine, 'connection'>> = {}) =>
+  machine({ paired: false, ...over, connection: { state: 'ready', route: null, fix: 'press', ...connection } });
+const closed = here({ state: 'asleep', reason: 'T3 Code is not running on this machine. Open T3 Code, then try again.' }, { opening: true });
 const refused = here({ state: 'refused', reason: 'Its T3 refused.' });
 const studio = linkedMachine('Studio');
 const theirs = { ...linkedMachine('Studio', { state: 'connected', route: 'tailscale', fix: null }), paired: true };
@@ -65,8 +66,10 @@ const saved = () => stateDto({
   status: 'in_progress', currentStep: savedStep('connect'), environment: { localT3Detected: false, hostLabel: 'build-host', t3: map.t3 },
 });
 const asked = (name: string) => http.mock.calls.filter(([url, init]) => `${init?.method ?? 'GET'} ${String(url)}` === name);
+/** The parsed body of each connect request. */
+const connectBodies = () => asked('POST /api/environments/connect').map(([, init]) => JSON.parse(String(init?.body)) as { environmentIds: string[]; automatic?: boolean });
 /** The machines that were connected, for each press or what stands for one. */
-const connected = () => asked('POST /api/environments/connect').map(([, init]) => (JSON.parse(String(init?.body)) as { environmentIds: string[] }).environmentIds);
+const connected = () => connectBodies().map((body) => body.environmentIds);
 const looks = () => asked('GET /api/environments/setup-map').length;
 const later = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); await settle(); };
 /** What the server says from now on, as the screen hears it with its next question. */
@@ -145,12 +148,15 @@ describe('step 2 without a T3 on this computer', () => {
     const flow = await setup();
     answer = () => setupMap([refused], false, false, 'ready');
     await say('ready', here());
-    expect(connected()).toEqual([['env-here']]);
+    expect(connectBodies()).toEqual([{ environmentIds: ['env-here'], automatic: true }]);
     expect(shows(flow)).toEqual([null, 'Try again', 'Go on without connecting']);
     await later(MACHINES_RECHECK_MS);
     expect(connected()).toHaveLength(1);
     await call(step(flow).onContinue);
-    expect(connected()).toHaveLength(2);
+    expect(connectBodies()).toEqual([
+      { environmentIds: ['env-here'], automatic: true },
+      { environmentIds: ['env-here'] },
+    ]);
   });
 
   it('repeats no press that came to nothing, and offers it', async () => {
@@ -198,6 +204,30 @@ describe('step 2 without a T3 on this computer', () => {
     expect(connected()).toHaveLength(1);
   });
 
+  it('undoes no disconnect in a hidden second tab, nor one that happens before step 2 sees paired', async () => {
+    // Hidden second tab stayed on 'waits' while tab 1 connected and Connections disconnected this device.
+    const hiddenTab = await setup();
+    await say('ready', here({}, { disconnected: true }));
+    expect(shows(hiddenTab)).toEqual([null, 'Connect this device', 'Go on without connecting']);
+    expect(connected()).toEqual([]);
+    await say('ready', here(closed.connection, { disconnected: true }));
+    await say('ready', here({}, { disconnected: true }));
+    expect(connected()).toEqual([]);
+    await hiddenTab.unmount();
+
+    // Single tab: disconnected while connecting, before step 2 ever polls paired: true.
+    map = setupMap([none], false, false, 'not_installed');
+    answer = () => setupMap([here({ state: 'connecting', fix: null })], false, false, 'ready');
+    const single = await setup();
+    await say('ready', here());
+    expect(connected()).toEqual([['env-here']]);
+    await say('ready', here({}, { disconnected: true }));
+    expect(shows(single)).toEqual([null, 'Connect this device', 'Go on without connecting']);
+    await say('ready', here(closed.connection, { disconnected: true }));
+    await say('ready', here({}, { disconnected: true }));
+    expect(connected()).toEqual([['env-here']]);
+  });
+
   it('counts for somebody who comes back to the screen, also when T3 comes while they look at another page', async () => {
     const flow = await setup();
     const again = async () => {
@@ -238,7 +268,7 @@ describe('step 2 without a T3 on this computer', () => {
 
   it('gives it that minute also while its files are there and its command is not', async () => {
     const flow = await setup();
-    const early = here({ state: 'refused', reason: 'T3 Code is here, but its command is missing.' });
+    const early = here({ state: 'refused', reason: 'T3 Code is here, but its command is missing.' }, { opening: true });
     await say('ready', early);
     expect(shows(flow)).toEqual(['opening', 'Connecting…', 'Go on without T3']);
     await say('ready', closed);
@@ -252,6 +282,96 @@ describe('step 2 without a T3 on this computer', () => {
     const other = await setup();
     await say('ready', here({ state: 'refused', reason: 'Pair with a link from T3.', fix: 'link' }));
     expect(shows(other)[0]).toBeNull();
+    expect(connected()).toEqual([]);
+  });
+
+  it('shows a refusal or missing T3_CLI_BIN at once instead of waiting a minute, alone or beside another computer', async () => {
+    const states = async (flow: Mounted) => findAll((await mount(() => T3SetupMap({ machines: step(flow).machines, live: true }))).view(), ({ type }) => type === 'li')
+      .map(({ props: { 'data-state': state } }) => state);
+
+    // Second window polls straight from absent to refused after window 1's pairing failed.
+    const flow = await setup();
+    await say('ready', refused);
+    expect(shows(flow)).toEqual([null, 'Try again', 'Go on without connecting']);
+    expect(connected()).toEqual([]);
+    await flow.unmount();
+
+    // Configured T3_CLI_BIN pointing to a missing file (no opening flag).
+    map = setupMap([none], false, false, 'not_installed');
+    const configured = await setup();
+    await say('ready', here({ state: 'refused', reason: 'No t3 command was found at /missing/t3, the path set in T3_CLI_BIN or the settings file.' }));
+    expect(shows(configured)).toEqual([null, 'Try again', 'Go on without connecting']);
+    expect(connected()).toEqual([]);
+    await configured.unmount();
+
+    // Beside another connected computer, this device's row stays refused instead of showing a spinner.
+    map = setupMap([none, theirs], false, false, 'not_installed');
+    const beside = await setup();
+    await say('ready', refused, theirs);
+    expect(shows(beside)).toEqual([null, 'Try again', 'Go on without this device']);
+    expect(await states(beside)).toEqual(['refused', 'connected']);
+    expect(connected()).toEqual([]);
+  });
+
+  it('skips tidying to Connectors when clicking Go on without T3 while T3 is opening', async () => {
+    const flow = await setup();
+    await say('ready', closed);
+    expect(shows(flow)).toEqual(['opening', 'Connecting…', 'Go on without T3']);
+    await call(step(flow).onWithout);
+    expect(at(flow)).toBe(TOOLS_STEP);
+    expect(connected()).toEqual([]);
+  });
+
+  it('ignores an older absent setup-map response from step 1 or a later step after entering step 2', async () => {
+    // 1. In-flight absent response started on step 1 resolves after moving to step 2 with T3 already open.
+    let resolveStale!: (res: Response) => void;
+    let resolveFresh!: (res: Response) => void;
+    const baseImpl = http.getMockImplementation()!;
+    let mapCalls = 0;
+    http.mockImplementation(async (url, init) => {
+      if (`${init?.method ?? 'GET'} ${String(url)}` === 'GET /api/environments/setup-map') {
+        mapCalls += 1;
+        if (mapCalls === 1) return new Promise<Response>((resolve) => { resolveStale = resolve; });
+        if (mapCalls === 2) return new Promise<Response>((resolve) => { resolveFresh = resolve; });
+      }
+      return baseImpl(url, init);
+    });
+    const fromStep1 = await setup('first-run', { ...saved(), currentStep: savedStep(ONBOARDING_STEPS[0].id) });
+    map = setupMap([here()]);
+    await call(byType(fromStep1.view(), SampleInboxStep).onContinue);
+    await act(async () => { resolveStale(reply(setupMap([none], false, false, 'not_installed'))); });
+    await settle();
+    await act(async () => { resolveFresh(reply(setupMap([here()]))); });
+    await settle();
+    expect([at(fromStep1), ...shows(fromStep1)]).toEqual([2, null, 'Connect this device', 'Go on without connecting']);
+    expect(connected()).toEqual([]);
+    await fromStep1.unmount();
+
+    // 2. In-flight absent poll started on Connectors resolves after returning to step 2 with T3 already open.
+    http.mockImplementation(baseImpl);
+    map = setupMap([none], false, false, 'not_installed');
+    const fromTools = await setup();
+    await call(step(fromTools).onWithout);
+    expect(at(fromTools)).toBe(TOOLS_STEP);
+    let resolvePoll!: (res: Response) => void;
+    let resolveReturn!: (res: Response) => void;
+    let laterCalls = 0;
+    http.mockImplementation(async (url, init) => {
+      if (`${init?.method ?? 'GET'} ${String(url)}` === 'GET /api/environments/setup-map') {
+        laterCalls += 1;
+        if (laterCalls === 1) return new Promise<Response>((resolve) => { resolvePoll = resolve; });
+        if (laterCalls === 2) return new Promise<Response>((resolve) => { resolveReturn = resolve; });
+      }
+      return baseImpl(url, init);
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(MACHINES_RECHECK_MS); });
+    map = setupMap([here()]);
+    await call(byAttr(fromTools.view(), 'data-onb-dash', 2).onClick);
+    await act(async () => { resolvePoll(reply(setupMap([none], false, false, 'not_installed'))); });
+    await settle();
+    await act(async () => { resolveReturn(reply(setupMap([here()]))); });
+    await settle();
+    expect([at(fromTools), ...shows(fromTools)]).toEqual([2, null, 'Connect this device', 'Go on without connecting']);
     expect(connected()).toEqual([]);
   });
 

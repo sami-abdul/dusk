@@ -409,7 +409,7 @@ export function OnboardingFlow({
   const { reload: lookAgain } = machines;
   const stepBefore = useRef(flow.step);
   useEffect(() => {
-    if (flow.step === 2 && stepBefore.current > 2) lookAgain();
+    if (flow.step === 2 && stepBefore.current > 2) lookAgain(true);
     stepBefore.current = flow.step;
   }, [flow.step, lookAgain]);
   const plan = !firstRun ? REPLAY_PLAN : missing ? waitPlan(missing)
@@ -636,7 +636,7 @@ export function OnboardingFlow({
           touch={touch}
           onAsk={ask}
           onContinue={() => leaveConnect()}
-          onWithout={() => next(2)}
+          onWithout={() => (connectRef.current.missing ? void (flowRef.current.step === 2 && go(TOOLS_STEP)) : next(2))}
           onBack={() => back(2)}
         />
       );

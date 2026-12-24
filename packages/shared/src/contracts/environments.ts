@@ -346,6 +346,10 @@ export interface SetupMapMachine {
   routes: SetupMapRoute[];
   /** The paired machine whose T3 links to this one, when this device's own T3 does not. */
   via?: string;
+  /** The person disconnected this device in Connections, so only their press connects it again. */
+  disconnected?: boolean;
+  /** This device's T3 has just started and has not answered or set up its command yet. */
+  opening?: boolean;
 }
 
 /** `GET /api/environments/setup-map`. */

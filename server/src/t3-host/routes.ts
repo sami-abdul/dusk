@@ -465,8 +465,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const connector = new Connector({
     config, closing: closing.signal, machine: (id) => hosts.get(id),
     link: (id) => links().find((link) => link.environmentId === id),
-    connectHere: () => pair({ mode: 'local' }),
-    store: (to, info, session) => join({ to, info, session, operator: true }),
+    connectHere: (signal) => pair({ mode: 'local' }, signal && { force: true, signal }),
+    store: (to, info, session, operator = true) => join({ to, info, session, operator }),
     changed: (id, linksToo) => {
       // A press cut off by closing ends after it, and then asks T3 for nothing more.
       if (closing.signal.aborted) return;
@@ -744,7 +744,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     if (wanted && wanted !== config.t3EnvironmentId) throw refuse();
     if (!wanted) {
       const adapter = localAdapter();
-      const { state, reason, fix } = adapter ? connector.paired(adapter) : await connector.here();
+      const { state, reason, fix } = adapter ? connector.paired(adapter) : (await connector.here()).connection;
       if (state === 'ready') throw refuse(', press Connect instead.');
       if (state === 'connecting') throw refuse(': this device is connecting already, so wait a moment.');
       if (state === 'asleep' || !fix) throw refuse(reason ? `: ${reason}` : '');
@@ -809,6 +809,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       stay();
       return exchange(at, code, time, scopes, theirs);
     };
+    stay();
     if (to && credentials) {
       session = await trade(to, credentials.credential, to.kind === 'local' ? BASE_SCOPES : MACHINE_SCOPES, true);
     } else if (to) {
@@ -920,11 +921,15 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     const adapter = localAdapter();
     void adapter?.refreshLinks(false, settling() ? SETTLING_LINKS_MS : LINKS_MS);
     listLinks();
-    const connection = adapter ? connector.paired(adapter) : await connector.here();
+    const here = adapter ? { connection: connector.paired(adapter), opening: false } : await connector.here();
     // Read after that wait, so the answer holds the links that came in meanwhile.
     const own = links();
+    const wasDisconnected = !adapter && disconnected();
     return buildSetupMap({
-      here: { environmentId: config.t3EnvironmentId, label: connector.hereName ?? deviceName(), connection },
+      here: {
+        environmentId: config.t3EnvironmentId, label: connector.hereName ?? deviceName(),
+        connection: here.connection, disconnected: wasDisconnected, opening: !wasDisconnected && here.opening,
+      },
       machines: [...hosts.values()].map(view), linkOrder: own.map((link) => link.environmentId), links: unpaired(own),
       pressed: connector.leftovers((id) => hosts.has(id) || own.some((link) => link.environmentId === id)),
       found, elsewhere: connector.elsewhere(), scannedAt, looking: looking(),
@@ -1118,7 +1123,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     // Starts a press for each machine and answers at once. The map says how each one stands.
     api.post('/connect', async (req) => {
       // One press names this device and every machine that is ready: all it links to, and those paired before.
-      const { environmentIds } = z.object({ environmentIds: z.array(environmentId).min(1).max(2 * MOST_LINKS) }).strict().parse(req.body);
+      const { environmentIds, automatic = false } = z.object({
+        environmentIds: z.array(environmentId).min(1).max(2 * MOST_LINKS),
+        automatic: z.boolean().optional(),
+      }).strict().parse(req.body);
       // A page may know this device by the placeholder still, when T3 has given it its own ID meanwhile.
       const ids = new Set(environmentIds.map((id) => (id === 'local' ? config.t3EnvironmentId : id)));
       for (const id of ids) {
@@ -1128,7 +1136,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
           : localAdapter()?.host.enabled === false ? 'This device is turned off in Connections. Turn it on there, then try again.'
             : 'T3 has not listed its machines yet. Open it if it is closed, then try again.', 404);
       }
-      for (const id of ids) void connector.connect(id, seen.get(id));
+      for (const id of ids) {
+        if (automatic && (hosts.has(id) || (id === config.t3EnvironmentId ? disconnected() : sessions.removed(id)))) continue;
+        void connector.connect(id, seen.get(id), automatic);
+      }
       return setupMap();
     });
     api.get('/feed', async () => aggregate.publicFeed(sync.hiddenGroups()));

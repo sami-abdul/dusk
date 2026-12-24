@@ -35,7 +35,7 @@ const codex = {
 };
 
 /** A computer with this app and no T3, and what installing and opening T3 leaves there. */
-async function withoutT3() {
+async function withoutT3(configOverride: Record<string, unknown> = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'without-t3-'));
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   const home = path.join(root, '.t3'), data = path.join(home, 'userdata'), bin = path.join(root, 'bin');
@@ -50,6 +50,7 @@ async function withoutT3() {
   const { app, store, environments, sync } = await createApp({ dbPath: path.join(root, 'inbox.sqlite'), disableTimer: true,
     uploadsDir: path.join(root, 'uploads'), configOverride: {
       apiToken: null, t3HistoryBin: path.join(root, 'no-reader'), linearEnvFile: path.join(root, 'linear.env'), planeEnvFile: path.join(root, 'plane.env'),
+      ...configOverride,
     },
     connectors: { probeTransport: { probe: async () => ({ status: 200, ok: true, body: '{"data":{"viewer":{"email":"dana@example.test"}}}' }) } },
     whatsapp: {
@@ -61,7 +62,9 @@ async function withoutT3() {
   const map = () => get<SetupMap>('/api/environments/setup-map');
   const snapshot = () => get<DashboardSnapshot>('/api/snapshot');
   const post = (url: string, payload: Record<string, unknown> = {}) => app.inject({ method: 'POST', url, payload });
-  const press = (id: string) => post('/api/environments/connect', { environmentIds: [id] });
+  const del = (url: string) => app.inject({ method: 'DELETE', url, payload: {} });
+  const press = (id: string, automatic?: boolean) =>
+    post('/api/environments/connect', automatic ? { environmentIds: [id], automatic: true } : { environmentIds: [id] });
   /** The person changes how tidying runs, in Settings. */
   const tidying = (payload: Record<string, unknown>) => app.inject({ method: 'PATCH', url: '/api/automation/settings', payload });
   /** The person leaves setup: at its end, or with Skip. */
@@ -80,14 +83,14 @@ async function withoutT3() {
     return existsSync(args) ? readFileSync(args, 'utf8').trim().split('\n') : [];
   };
   let runs = 4_000;
-  const open = () => {
+  const open = (port = laptop.port) => {
     mkdirSync(data, { recursive: true });
     writeFileSync(path.join(data, 'environment-id'), laptop.id);
-    writeFileSync(path.join(data, 'server-runtime.json'), JSON.stringify({ version: 1, pid: ++runs, port: laptop.port, startedAt: date }));
+    writeFileSync(path.join(data, 'server-runtime.json'), JSON.stringify({ version: 1, pid: ++runs, port, startedAt: date }));
   };
   const t3 = async () => (await snapshot()).t3!;
   const asked = () => store.listCards('open').filter((card) => card.source === 'health').map((card) => card.title);
-  return { laptop, get, map, post, press, tidying, install, said, open, leave, snapshot, t3, asked, check: environments.checkLocal, plans: environments.localLimitsSent, sync };
+  return { root, laptop, get, map, post, del, press, tidying, install, said, open, leave, snapshot, t3, asked, check: environments.checkLocal, plans: environments.localLimitsSent, sync };
 }
 
 describe('A T3 that comes after this app', () => {
@@ -308,5 +311,69 @@ describe('A T3 that comes after this app', () => {
     await early.check();
     expect((await early.map()).machines[0]).toMatchObject({ paired: false, connection: { fix: 'press' } });
     expect((await early.t3()).state).toBe('missing');
+  });
+
+  it('marks a disconnected device on the setup map and lets no automatic connect take back that disconnect', async () => {
+    const d = await withoutT3();
+    const [{ environmentId: before }] = (await d.map()).machines;
+    d.install();
+    d.open();
+    await vi.waitFor(async () => expect((await d.map()).machines[0].connection.state).toBe('ready'), PATIENT);
+    expect((await d.press(before, true)).statusCode).toBe(200);
+    await vi.waitFor(async () => expect((await d.map()).machines[0]).toMatchObject({
+      environmentId: 'laptop', paired: true, connection: { state: 'connected' },
+    }), PATIENT);
+    expect(d.said().filter((word) => word === 'pairing')).toHaveLength(1);
+
+    expect((await d.del('/api/environments/laptop')).statusCode).toBe(200);
+    const afterDisconnect = (await d.map()).machines[0];
+    expect(afterDisconnect).toMatchObject({ environmentId: 'laptop', paired: false, disconnected: true, connection: { state: 'ready', fix: 'press' } });
+    expect(afterDisconnect.opening).toBeUndefined();
+
+    // Automatic connects using either the stale placeholder or the real ID are skipped and leave the disconnect intact.
+    for (const id of [before, 'laptop']) {
+      const auto = await d.press(id, true);
+      expect(auto.statusCode).toBe(200);
+      expect((auto.json() as SetupMap).machines[0]).toMatchObject({
+        environmentId: 'laptop', paired: false, disconnected: true, connection: { state: 'ready', fix: 'press' },
+      });
+    }
+    await d.leave();
+    await d.check();
+    expect((await d.map()).machines[0]).toMatchObject({ environmentId: 'laptop', paired: false, disconnected: true });
+    expect(d.said().filter((word) => word === 'pairing')).toHaveLength(1);
+
+    // A manual press connects this device again and clears the disconnect flag.
+    expect((await d.press('laptop')).statusCode).toBe(200);
+    await vi.waitFor(async () => expect((await d.map()).machines[0]).toMatchObject({
+      environmentId: 'laptop', paired: true, connection: { state: 'connected' },
+    }), PATIENT);
+    expect((await d.map()).machines[0].disconnected).toBeUndefined();
+  });
+
+  it('marks this device as opening only while T3 is starting or its unconfigured command is missing', async () => {
+    // 1. T3 data folder exists and unconfigured `t3` command is missing -> opening: true until a pairing attempt fails.
+    const d = await withoutT3();
+    const [{ environmentId: id }] = (await d.map()).machines;
+    d.open();
+    expect((await d.map()).machines[0]).toMatchObject({ connection: { state: 'refused', fix: 'press' }, opening: true });
+    expect((await d.press(id)).statusCode).toBe(200);
+    await vi.waitFor(async () => expect((await d.map()).machines[0].connection.state).toBe('refused'), PATIENT);
+    expect((await d.map()).machines[0].opening).toBeUndefined();
+
+    // 2. T3 data folder exists with command installed, server not answering yet -> asleep with opening: true.
+    const asleep = await withoutT3();
+    asleep.install();
+    asleep.open(1);
+    expect((await asleep.map()).machines[0]).toMatchObject({ connection: { state: 'asleep', fix: 'press' }, opening: true });
+
+    // 3. Configured T3_CLI_BIN pointing to a missing file -> refused without opening.
+    const missingBin = path.join(os.tmpdir(), 'no-such-configured-t3-cli');
+    const configured = await withoutT3({ t3CliBin: missingBin, t3CliConfigured: true });
+    configured.open();
+    const row = (await configured.map()).machines[0];
+    expect(row.connection).toMatchObject({ state: 'refused', fix: 'press' });
+    expect(row.connection.reason).toContain(missingBin);
+    expect(row.opening).toBeUndefined();
   });
 });
