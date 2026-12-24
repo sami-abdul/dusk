@@ -7,7 +7,7 @@ import { PARTS, versionIn } from './code.mjs';
 import { keepCopy, nameCopy } from './copies.mjs';
 import { makeVersion, placeProblem } from './make.mjs';
 import { APP, command, ROOT, systemProblem, userProblem } from './product.mjs';
-import { answers, closedFolder, howItRuns, keepRunning, lastWords, MAC, otherCopy, servicesOf, start, stop, SYSTEMCTL, waitUntilItAnswers } from './running.mjs';
+import { answers, closedFolder, howItRuns, keepRunning, lastWords, MAC, otherCopy, otherCopyAt, servicesOf, start, stop, SYSTEMCTL, waitUntilItAnswers } from './running.mjs';
 import { address, saveSettings } from './settings.mjs';
 import { run, tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
@@ -34,6 +34,9 @@ const isFree = ({ host, port }) => new Promise((resolve) => {
 async function portProblem(where) {
   if (!Number.isInteger(where.port) || where.port < 1 || where.port > 65535) return 'The port must be a number from 1 to 65535.';
   if (await isFree(where)) return null;
+  // Not another port then: it would go into the settings, which that copy reads too.
+  const other = await otherCopyAt(where.port, ROOT);
+  if (other) return other;
   let free = where.port < 1024 || where.port > 65500 ? 8480 : where.port + 1;
   while (free < 65535 && !(await isFree({ ...where, port: free }))) free++;
   return `Another program already uses port ${where.port}. Stop it, or use another port: ${command(ROOT, `install.sh --port ${free}`)}`;
