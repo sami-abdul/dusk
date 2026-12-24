@@ -17,7 +17,7 @@ The first stranger left setup sure that alerts were on. They were off.
 - The last screen says whether alerts are on in this browser. One press turns them on, the browser asks, and one test alert comes by itself. The words the operator chose for that screen stay.
 - Until a browser of the person's gets alerts, the screen says that the kinds of alert and the quiet hours count once alerts are on.
 - Setup, Settings and a phone use one hook and one set of words: what the browser waits for, whether the test came, what to do when nothing shows, and what to do where alerts cannot work. That covers a private window, a page over http, an iPhone that needs Dusk on its Home Screen, a browser that blocks alerts, Brave with its push service off, and a browser whose service Dusk does not know.
-- A yes counts whenever it comes. When the person allows notifications after the browser gave up asking, alerts turn on by themselves. While the browser asks, the button still works, so a question that was clicked away comes again.
+- A yes counts whenever it comes. When the person allows notifications after the browser gave up asking, alerts turn on by themselves, also when setup is over or the page was loaded again by then. While the browser asks, the button still works, so a question that was clicked away comes again.
 - The server's list of push services gets `jmt17.google.com`, that one name and no other of Google's. Nobody can make the server send to any address that is not on the list.
 - A push service that does not know a browser yet is asked again, and the browser is not forgotten for it.
 - An alert goes out as urgent.
@@ -39,7 +39,7 @@ The first stranger left setup sure that alerts were on. They were off.
 
 - `server/src/services/push.ts`: the list, new sign-ups and the test. `server/src/alert-routes.ts`: the words of a refusal.
 - `web/shell/sw.js`: an alert rings again, and a page hears that it was shown.
-- `web/src/hooks/useBrowserAlerts.ts`, `web/src/lib/browser-push.ts`, and `web/src/lib/alert-words.ts` (new).
+- `web/src/hooks/useBrowserAlerts.ts`, `web/src/hooks/useRenewedAlerts.ts`, `web/src/lib/browser-push.ts`, and `web/src/lib/alert-words.ts` (new).
 - `web/src/components/onboarding/`: `BrowserAlertsRow.tsx` (new), `QuietHoursMobileStep.tsx`, `OnboardingFlow.tsx`, `onboarding.css`. `web/src/App.tsx` hands over what the row needs.
 - `web/src/components/settings/AlertsSection.tsx`, `web/src/components/access/HomeScreenSteps.tsx`.
 - `docs/features.md`, `docs/access.md` and the README's list of what setup does.

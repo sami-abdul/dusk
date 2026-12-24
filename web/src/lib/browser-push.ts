@@ -39,26 +39,42 @@ export function madeWithKey(sub: Pick<PushSubscription, 'options'>, publicKey: s
   return mine.length === theirs.length && mine.every((byte, i) => byte === theirs[i]);
 }
 
+/** The marks of a browser that keeps nothing. They last as long as the page. */
+const unkept = new Set<string>();
+
+/** Whether a mark is set in this browser, by any of its windows. */
+function marked(key: string): boolean {
+  try {
+    return unkept.has(key) || localStorage.getItem(key) !== null;
+  } catch {
+    return unkept.has(key);
+  }
+}
+
+function mark(key: string, on: boolean): void {
+  unkept.delete(key);
+  try {
+    if (on) localStorage.setItem(key, '1');
+    else localStorage.removeItem(key);
+  } catch {
+    if (on) unkept.add(key);
+  }
+}
+
 /** Kept in this browser while the person has alerts turned off here. */
 export const TURNED_OFF_KEY = 'command-inbox-alerts-off';
-
 /** Whether the person turned alerts off here. A sign-up the browser could not drop counts for nothing then. */
-export function alertsTurnedOff(): boolean {
-  try {
-    return localStorage.getItem(TURNED_OFF_KEY) !== null;
-  } catch {
-    return false;
-  }
-}
+export const alertsTurnedOff = () => marked(TURNED_OFF_KEY);
+export const rememberTurnedOff = (off: boolean) => mark(TURNED_OFF_KEY, off);
 
-export function rememberTurnedOff(off: boolean): void {
-  try {
-    if (off) localStorage.setItem(TURNED_OFF_KEY, '1');
-    else localStorage.removeItem(TURNED_OFF_KEY);
-  } catch {
-    // This browser keeps nothing. Alerts are off all the same once its sign-up is gone.
-  }
-}
+const WANTED_KEY = 'command-inbox-alerts-wanted';
+/**
+ * Whether the person pressed to turn alerts on, and their browser has not said yes. The yes can come once the
+ * page with the button is gone, or after a reload. All windows share the press, so what the person does in one
+ * of them ends it for all.
+ */
+export const alertsWanted = () => marked(WANTED_KEY);
+export const rememberWanted = (wanted: boolean) => mark(WANTED_KEY, wanted);
 
 /**
  * What this browser is signed up with. It is asked also when it reports that nobody allowed alerts: an
@@ -121,6 +137,8 @@ export async function signUpAnew(publicKey: string): Promise<PushSubscription> {
   } catch (err) {
     // The answer can get lost after the server heard it, so ask before saying that it did not work.
     if (!(await alertsApi.status(sub.endpoint).catch(() => null))?.known) {
+      // Alerts are off here, also in a browser that does not let go of the sign-up.
+      rememberTurnedOff(true);
       await drop(sub);
       throw err;
     }

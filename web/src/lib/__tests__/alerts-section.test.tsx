@@ -9,8 +9,8 @@ import { BrowserAlertsRow } from '@/components/onboarding/BrowserAlertsRow';
 import { comeBack } from '@/components/onboarding/__tests__/harness';
 import { AlertsSection, TimeField } from '@/components/settings/AlertsSection';
 import { PREPARE_DICTATION, VoiceSection } from '@/components/settings/VoiceSection';
-import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
-import { alertsTurnedOff, giveSignUp, madeWithKey } from '@/lib/browser-push';
+import { useRenewedAlerts, type RenewedAlerts } from '@/hooks/useRenewedAlerts';
+import { alertsTurnedOff, alertsWanted, giveSignUp, madeWithKey, rememberWanted } from '@/lib/browser-push';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { unreachable } from '@/lib/reach';
 import type { DashboardSnapshot } from '@/lib/types';
@@ -115,6 +115,7 @@ afterEach(async () => {
 
 // As in contexts.test.tsx: React owns state and effects on a root with no host children, and the
 // returned elements are kept to press and to render.
+const emptyRoot = () => createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
 async function mount(render = (snap: DashboardSnapshot, onSnapshot: (next: DashboardSnapshot) => void): ReactNode =>
   AlertsSection({ pushStatus: snap.pushStatus, alerts: renewed, onSnapshot })) {
   function App() {
@@ -123,7 +124,7 @@ async function mount(render = (snap: DashboardSnapshot, onSnapshot: (next: Dashb
     view = render(snap, setSnapshot);
     return null;
   }
-  root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
+  root = emptyRoot();
   await act(async () => root!.render(<App />));
 }
 
@@ -278,6 +279,101 @@ describe('alerts in this browser', () => {
     await flip('browser-alerts', false);
     await act(async () => { window.dispatchEvent(new Event('focus')); });
     expect(isOn('browser-alerts')).toBe(false);
+  });
+
+  describe('once the page with the button is gone', () => {
+    /** The app around that page. It stays open, and the person opens the page and leaves it. */
+    async function mountAround(first: 'page' | 'app' = 'page') {
+      vi.useFakeTimers();
+      vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false }));
+      let show!: (page: boolean) => void;
+      function Page({ alerts }: { alerts: RenewedAlerts }) {
+        view = AlertsSection({ pushStatus: snapshot().pushStatus, alerts, onSnapshot: () => undefined });
+        return null;
+      }
+      function Around() {
+        const alerts = useRenewedAlerts(KEY);
+        const [there, setThere] = useState(false);
+        show = setThere;
+        return there ? <Page alerts={alerts} /> : null;
+      }
+      root = emptyRoot();
+      await act(async () => root!.render(<Around />));
+      if (first === 'page') await act(async () => show(true));
+      return { leave: () => act(async () => show(false)) };
+    }
+    /** The person comes back to the window, and a while passes. */
+    const back = () => act(async () => { window.dispatchEvent(new Event('focus')); await vi.advanceTimersByTimeAsync(5_000); });
+
+    it('counts the yes that comes then, once', async () => {
+      browser.answer = 'default';
+      const page = await mountAround();
+      await flip('browser-alerts', true);
+      await page.leave();
+      await back();
+      expect(subscribe).not.toHaveBeenCalled();
+      browser.permission = 'granted';
+      await back();
+      await back();
+      expect(subscribe).toHaveBeenCalledTimes(1);
+      expect([...signedUp]).toEqual([HERE]);
+      expect(sent('/api/push/test')).toEqual([{ endpoint: HERE }]);
+    });
+
+    it('counts it after a reload', async () => {
+      browser.permission = 'granted';
+      rememberWanted(true);
+      await mountAround('app');
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      expect([subscribe.mock.calls.length, [...signedUp], alertsWanted()]).toEqual([1, [HERE], false]);
+    });
+
+    it('leaves a yes to the page with the button while that is there', async () => {
+      browser.answer = 'default';
+      await mountAround();
+      await flip('browser-alerts', true);
+      browser.permission = 'granted';
+      await back();
+      expect(subscribe).toHaveBeenCalledTimes(1);
+      expect(text()).toContain('A test alert is on its way.');
+    });
+
+    it.each([
+      ['switched back first', async () => { await flip('browser-alerts', false); }],
+      ['turned alerts on and off in another window', async () => { rememberWanted(false); }],
+    ])('takes no yes when the person %s', async (_what, first) => {
+      browser.answer = 'default';
+      const page = await mountAround();
+      await flip('browser-alerts', true);
+      await first();
+      await page.leave();
+      browser.permission = 'granted';
+      await back();
+      expect(subscribe).not.toHaveBeenCalled();
+    });
+  });
+
+  it('says no longer what came of a press once another window changed it', async () => {
+    subscribe.mockRejectedValueOnce(new DOMException('Registration failed - could not connect to push server', 'AbortError'));
+    await mount();
+    await flip('browser-alerts', true);
+    expect(text()).toContain('Could not turn alerts on.');
+    browser.sub = signUpOf(KEY);
+    signedUp.add(HERE);
+    await act(async () => receive(snapshot()));
+    expect(isOn('browser-alerts')).toBe(true);
+    expect(text()).not.toContain('Could not turn alerts on.');
+  });
+
+  it('says no longer that nobody answered when the person blocks it after the browser gave up asking', async () => {
+    browser.answer = 'default';
+    await mount();
+    await flip('browser-alerts', true);
+    expect(text()).toContain('got no answer');
+    browser.permission = 'denied';
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(text()).toContain('Your browser blocks notifications from');
+    expect(text()).not.toContain('got no answer');
   });
 
   it('takes no yes any more once the person switched back while the browser still asked', async () => {
@@ -454,6 +550,28 @@ describe('alerts in this browser', () => {
     const said = await failedPress();
     expect(said).toContain(words);
     expect(said).not.toContain('Registration failed');
+  });
+
+  it('says what to do in a browser that keeps nothing at all, not even that the person pressed', async () => {
+    const no = () => { throw new DOMException('The operation is insecure.', 'SecurityError'); };
+    vi.stubGlobal('localStorage', { getItem: no, setItem: no, removeItem: no });
+    subscribe.mockRejectedValueOnce(new DOMException('The user denied permission to use Service Worker.', 'NotSupportedError'));
+    expect(await failedPress()).toContain("let this address keep data, in the browser's settings");
+  });
+
+  it('is off, not stopped, after a try that failed in a browser that does not let go of its sign-up', async () => {
+    const real = subscribe.getMockImplementation()!;
+    subscribe.mockImplementationOnce(async (options) => {
+      const sub = await real(options);
+      sub.unsubscribe.mockRejectedValue(new Error('AbortError'));
+      return sub;
+    });
+    answer.mockImplementationOnce(async () => new Response('Bad Request', { status: 400 }));
+    await mount();
+    await flip('browser-alerts', true);
+    expect(browser.sub).not.toBeNull();
+    expect(text()).toContain('Off. Nothing appears in this browser.');
+    expect(text()).toContain('Could not turn alerts on.');
   });
 
   it('is off again when Dusk stops in between, and the next press works', async () => {

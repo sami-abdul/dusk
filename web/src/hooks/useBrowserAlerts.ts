@@ -7,7 +7,9 @@ import {
 } from '@/lib/alert-words';
 import { alertsApi } from '@/lib/alerts-api';
 import { useAgainWhenBack } from '@/lib/away';
-import { alertsTurnedOff, awaitTestAlert, madeWithKey, rememberTurnedOff, signUp, signUpAnew } from '@/lib/browser-push';
+import {
+  alertsTurnedOff, alertsWanted, awaitTestAlert, madeWithKey, rememberTurnedOff, rememberWanted, signUp, signUpAnew,
+} from '@/lib/browser-push';
 import { thisDevice } from '@/lib/this-device';
 import type { DashboardSnapshot } from '@/lib/types';
 
@@ -85,8 +87,8 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
   const presses = useRef(0);
   /** The change or test that is on its way. It never fails. */
   const work = useRef<Promise<unknown> | null>(null);
-  /** The person pressed to turn alerts on, and their browser has not said yes. */
-  const wanted = useRef(false);
+  /** The state that the last read found, which the message on the page is about. */
+  const found = useRef<BrowserAlertState>('checking');
 
   const check = useCallback(async () => {
     if (typeof window === 'undefined' || renewing) return;
@@ -94,11 +96,12 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
     const next = await readState(vapidPublicKey).catch((): BrowserAlerts => ({ state: 'unknown', stopped: false, refusal: null }));
     // Only the newest read counts, and none while a change of ours is on its way.
     if (read !== reads.current || work.current) return;
-    // Another window turned them on after a press here got no answer. That press is done with, or this
-    // window would turn alerts on again once they are off. So is what the page says about it.
-    if (next.state === 'on' && wanted.current) {
-      wanted.current = false;
-      setMessage(null);
+    // No press waits for a yes any more, or alerts would turn on again once the person turns them off.
+    if (next.state === 'on') rememberWanted(false);
+    if (next.state !== 'unknown') {
+      // Another window or the browser's own settings changed it, so what the page said is over.
+      if (next.state !== found.current) setMessage(null);
+      found.current = next.state;
     }
     setAlerts(next);
   }, [vapidPublicKey, renewing]);
@@ -129,7 +132,7 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
     failed: (err: unknown) => AlertMessage
   ) => {
     if (work.current) return;
-    wanted.current = false;
+    rememberWanted(false);
     const press = ++presses.current;
     setBusy(what);
     setMessage(null);
@@ -168,7 +171,7 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
    */
   const goOn = useRef((_answer?: NotificationPermission): boolean => false);
   goOn.current = (answer) => {
-    if (!wanted.current || ![answer, Notification.permission].includes('granted')) return false;
+    if (!alertsWanted() || ![answer, Notification.permission].includes('granted')) return false;
     void signUpHere();
     return true;
   };
@@ -186,7 +189,7 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
     // Nothing to add to a sign-up or a test. But whoever switches back on while alerts go off wants them on.
     if (work.current && (busy !== 'off' || !(await itsTurn('on')))) return;
     const press = ++presses.current;
-    wanted.current = true;
+    rememberWanted(true);
     setBusy('asks');
     setMessage(Notification.permission === 'default' ? asks() : null);
     const answer = await Notification.requestPermission();

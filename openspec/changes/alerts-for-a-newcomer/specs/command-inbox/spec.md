@@ -30,6 +30,10 @@ In setup, in Settings and on a phone, one press SHALL lead to the browser's own 
 - **AND** when the person allows notifications there later, alerts turn on and the test alert comes with no further press
 - **AND** a person who comes back when the bell is gone reads that they turn alerts on again, which brings it back
 
+#### Scenario: A yes after the page
+- **WHEN** a person turns alerts on, goes on without an answer or chooses Block, and allows notifications later, beside the address or in the browser's settings
+- **THEN** alerts turn on and one test alert comes with no further press, also when the page with the button is gone or was loaded again since
+
 #### Scenario: The question was clicked away
 - **WHEN** the person clicks the browser's question away and presses the button again
 - **THEN** the browser asks again and signs up once
@@ -46,6 +50,7 @@ In setup, in Settings and on a phone, one press SHALL lead to the browser's own 
 #### Scenario: Two windows
 - **WHEN** a press got no answer, and alerts are turned on and off again in another window
 - **THEN** the first window says that they are on, no longer that nobody answered, and turns nothing on afterwards
+- **AND** what a page says about a press goes whenever another window or the browser's settings change whether alerts are on
 
 #### Scenario: The test does not come
 - **WHEN** the push service took the test and the browser does not show it within 20 seconds
@@ -122,6 +127,7 @@ Where alerts cannot work, the page SHALL say why in plain words and what to do, 
 - **WHEN** the browser gives no answer to that question
 - **THEN** a person who never allowed alerts reads after three seconds at most that they are off, beside the button that turns them on
 - **AND** any other person reads after ten seconds at most that the page could not check, beside a button to check again
+- **AND** each of the two takes twice as long at most where the page has just loaded
 
 #### Scenario: A page that an alert opened on an iPhone
 - **WHEN** the browser is signed up and reports a permission as if nobody had allowed alerts, as an iPhone does on a page that an alert opened
@@ -130,3 +136,4 @@ Where alerts cannot work, the page SHALL say why in plain words and what to do, 
 #### Scenario: Dusk stops in between
 - **WHEN** the browser signed up and Dusk gives no answer
 - **THEN** the page says that alerts could not be turned on and why, alerts are off, and the next press works
+- **AND** it calls them off, not stopped, also in a browser that does not let go of the sign-up
