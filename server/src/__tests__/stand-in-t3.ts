@@ -816,8 +816,12 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     },
     /** A person writes in a thread, in T3 itself. */
     write(threadId: string, text: string) { write({ threadId, messageId: randomUUID(), text }); },
-    /** The agent of the thread `from` writes in another one. */
-    send(threadId: string, text: string, from: string) { write({ threadId, messageId: randomUUID(), text }, sentBy(from)); },
+    /** The agent of the thread `from` writes in another one. Returns the name of its message, after which the turn is named too. */
+    send(threadId: string, text: string, from: string): string {
+      const messageId = randomUUID();
+      write({ threadId, messageId, text }, sentBy(from));
+      return messageId;
+    },
     /** A person answers the question that a thread waits on, in T3 itself. */
     answer(threadId: string, text: string) { questions.get(threadId)!(text); },
     /** A person goes back in a thread to before its last turns. T3 ends all of them at that moment. */

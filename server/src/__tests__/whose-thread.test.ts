@@ -269,14 +269,19 @@ describe('A linked T3', () => {
     await shown({ cards: { 'Count the chairs': 'Say which colour' }, threads });
   }, 20_000);
 
-  it('takes a question back with its thread when T3 waits no more and nobody answered', async () => {
+  it('takes a question back when T3 waits no more and nobody answered, and then its thread', async () => {
     const { t3, shown, alerted } = await linked();
-    const threadId = t3.open('Count the chairs', question([]), row.id);
-    await shown({ cards: { 'Count the chairs': IN_T3 }, threads: ['Count the chairs', 'Plan the shop'] });
-    const request = { id: `question:run:${threadId}`, kind: 'user_input', createdAt: row.updatedAt, status: 'cancelled' };
+    // Before that turn the agent had reported to the one that opened its thread. That is for nobody here, now as then.
+    const threadId = t3.open('Count the chairs', asks('Say how many'), row.id);
+    t3.script(threadId, question([]));
+    const run = `run:${t3.send(threadId, 'All of them.', row.id)}`;
+    const threads = ['Count the chairs', 'Plan the shop'];
+    await shown({ cards: { 'Count the chairs': IN_T3 }, threads });
+    const request = { id: `question:${run}`, kind: 'user_input', createdAt: row.updatedAt, status: 'cancelled' };
     t3.update(WATCH, { threadId, kind: 'event', event: { type: 'runtime-request.updated', payload: request } });
+    await shown({ cards: {}, threads });
     t3.update(SHELL, { kind: 'thread.updated', thread: { ...row, id: threadId, title: 'Count the chairs', createdBy: 'agent', creationSource: 'mcp',
-      status: 'interrupted', latestRunId: `run:${threadId}`, latestVisibleMessage: null, pendingRuntimeRequest: null } });
+      status: 'interrupted', latestRunId: run, latestVisibleMessage: null, pendingRuntimeRequest: null } });
     await shown({ cards: {}, threads: ['Plan the shop'] });
     expect(alerted()).toEqual([threadId]);
   }, 20_000);
