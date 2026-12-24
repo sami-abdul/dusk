@@ -1,6 +1,8 @@
 import { getTodayPkt } from '../collectors/trackers.js';
+import { CUT_SHORT_WORDS, missingWords } from '../connectors/sign-in/words.js';
 import { endOfPersonDay } from '../person-time.js';
-import type { LinkedCredential, LinkedHttpResponse, LinkedItem, LinkedReader, LinkedReadResult } from './types.js';
+import { ask, list, ReadStopped, rec, str, UNREADABLE } from './ask.js';
+import type { LinkedCredential, LinkedItem, LinkedReader } from './types.js';
 
 /**
  * Readers for code hosts and issue trackers. Each makes one or two read requests and turns the
@@ -10,11 +12,6 @@ import type { LinkedCredential, LinkedHttpResponse, LinkedItem, LinkedReader, Li
 
 const USER_AGENT = 'command-inbox-linked-account';
 
-const rec = (value: unknown): Record<string, unknown> =>
-  value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-const str = (value: unknown): string | null => (typeof value === 'string' && value.trim() ? value.trim() : null);
-const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
-
 /** What a request to GitHub carries when the account is connected with a token. */
 export const githubHeaders = (cred: LinkedCredential) => ({
   Accept: 'application/vnd.github+json',
@@ -22,30 +19,49 @@ export const githubHeaders = (cred: LinkedCredential) => ({
   'User-Agent': USER_AGENT,
 });
 
-/** GitHub answers a spent or secondary rate limit with 403, which is not a refused sign-in. */
-function rateLimited(res: LinkedHttpResponse): boolean {
-  if (res.status === 429) return true;
-  return res.status === 403 && /rate limit|abuse detection/i.test(str(rec(res.body).message) ?? '');
-}
-
-function refused(res: LinkedHttpResponse): boolean {
-  return res.status === 401 || res.status === 403;
-}
-
-function failed(res: LinkedHttpResponse): LinkedReadResult | null {
-  // A rate limit passes on its own, so the account keeps its cards and is read again next time.
-  if (rateLimited(res)) return { items: [], error: 'is rate limited for now' };
-  if (refused(res)) return { items: [], authFailed: true };
-  if (res.status < 200 || res.status >= 300) return { items: [], error: `answered with HTTP ${res.status}` };
-  return null;
-}
-
-/** A success whose body is not the expected list, such as a cut-off answer, is a failed read, never an empty one. */
-const UNREADABLE: LinkedReadResult = { items: [], error: 'sent an answer that could not be read' };
-
 /** Each read asks for up to three pages of 100. Every item read counts when cards close, shown or not. */
 const PAGE_SIZE = 100;
 const MAX_PAGES = 3;
+
+/** What a read has so far. Items are checked one by one, so an odd one costs no other its place. */
+interface Found {
+  /** By external ID. */
+  items: Map<string, LinkedItem>;
+  /** The external IDs of items that came without what a card needs. */
+  odd: Set<string>;
+  /** Items that do not even say which one they are. */
+  unnamed: number;
+  /** How many pages came. */
+  pages: number;
+  /** The list may lack items for a reason that is no fault, such as more pages than are read. */
+  truncated: boolean;
+  /** The start every item ID shares, when the service has more than one site. */
+  scope?: string;
+}
+
+/** A reader that keeps the pages it has when a later one fails, and says what is missing. `one` is what an item is called. */
+const collect = (one: string, read: (found: Found, ...asked: Parameters<LinkedReader>) => Promise<void>): LinkedReader => async (cred, ctx) => {
+  const found: Found = { items: new Map(), odd: new Set(), unnamed: 0, pages: 0, truncated: false };
+  let stopped = false;
+  try {
+    await read(found, cred, ctx);
+  } catch (err) {
+    if (!(err instanceof ReadStopped)) throw err;
+    if (err.kind === 'missing') return { items: [], unavailable: true };
+    if (err.kind === 'refused') return { items: [], authFailed: true };
+    if (found.pages === 0) return { items: [], error: err.message };
+    stopped = true;
+  }
+  const { items, unnamed, truncated, scope } = found;
+  const keepIds = [...found.odd].filter((id) => !items.has(id));
+  const notes = [missingWords(keepIds.length + unnamed, one), stopped ? CUT_SHORT_WORDS : null].filter((note) => note !== null);
+  return {
+    items: [...items.values()], keepIds, scope,
+    // An item with no name can be any of those that did not come.
+    truncated: truncated || stopped || unnamed > 0,
+    ...(notes.length > 0 ? { note: notes.join(' '), partial: true } : {}),
+  };
+};
 
 /** A GitHub search: review requests and open issues or pull requests assigned to the user. */
 const GITHUB_QUERIES = [
@@ -53,9 +69,10 @@ const GITHUB_QUERIES = [
   { reason: 'Assigned', q: 'is:open assignee:@me archived:false' },
 ] as const;
 
-export const readGitHub: LinkedReader = async (cred, ctx) => {
-  const items = new Map<string, LinkedItem>();
-  let truncated = false;
+export const readGitHub = collect('item', async (found, cred, ctx) => {
+  const search = (path: string) => cred.via === 'gh_cli'
+    ? ctx.ghApi(path)
+    : ctx.http({ url: `https://api.github.com/${path}`, method: 'GET', headers: githubHeaders(cred) });
   for (const { reason, q } of GITHUB_QUERIES) {
     let read = 0;
     // Pages are read one after another, sorted by last update. A list that changed between two pages
@@ -64,42 +81,37 @@ export const readGitHub: LinkedReader = async (cred, ctx) => {
     let firstTotal: number | null = null;
     for (let page = 1; page <= MAX_PAGES; page++) {
       const path = `search/issues?q=${encodeURIComponent(q)}&sort=updated&order=desc&per_page=${PAGE_SIZE}&page=${page}`;
-      let res: LinkedHttpResponse | null;
-      if (cred.via === 'gh_cli') {
-        res = await ctx.ghApi(path);
-        if (!res) return { items: [], unavailable: true };
-      } else {
-        res = await ctx.http({
-          url: `https://api.github.com/${path}`,
-          method: 'GET',
-          headers: githubHeaders(cred),
-        });
-      }
-      const bad = failed(res);
-      if (bad) return bad;
-      const body = rec(res.body);
-      if (!Array.isArray(body.items)) return UNREADABLE;
+      const body = rec((await ask(() => search(path))).body);
+      if (!Array.isArray(body.items)) throw new ReadStopped(UNREADABLE);
+      found.pages++;
       const total = typeof body.total_count === 'number' ? body.total_count : body.items.length;
       read += body.items.length;
-      if (body.incomplete_results === true) truncated = true;
+      if (body.incomplete_results === true) found.truncated = true;
       if (firstTotal === null) firstTotal = total;
-      else if (total !== firstTotal) truncated = true;
+      else if (total !== firstTotal) found.truncated = true;
       for (const raw of body.items) {
         const row = rec(raw);
         const url = str(row.html_url);
-        const title = str(row.title);
-        if (!url || !title) continue;
-        if (inQuery.has(url)) truncated = true;
+        if (!url) {
+          found.unnamed++;
+          continue;
+        }
+        if (inQuery.has(url)) found.truncated = true;
         inQuery.add(url);
+        const externalId = url.replace(/^https:\/\/github\.com\//, '');
         // The review request wins when both searches find one pull request.
-        if (items.has(url)) continue;
-        const repo = /github\.com\/([^/]+\/[^/]+)\//.exec(url)?.[1] ?? null;
-        items.set(url, {
+        if (found.items.has(externalId)) continue;
+        const title = str(row.title);
+        if (!title) {
+          found.odd.add(externalId);
+          continue;
+        }
+        found.items.set(externalId, {
           connectorId: 'github',
-          externalId: url.replace(/^https:\/\/github\.com\//, ''),
+          externalId,
           reason,
           title,
-          where: repo,
+          where: /github\.com\/([^/]+\/[^/]+)\//.exec(url)?.[1] ?? null,
           url,
           from: str(rec(row.user).login),
           updatedAt: str(row.updated_at),
@@ -107,11 +119,10 @@ export const readGitHub: LinkedReader = async (cred, ctx) => {
       }
       const more = body.items.length >= PAGE_SIZE && total > read;
       if (!more) break;
-      if (page === MAX_PAGES) truncated = true;
+      if (page === MAX_PAGES) found.truncated = true;
     }
   }
-  return { items: [...items.values()], truncated };
-};
+});
 
 const GITLAB_ACTIONS: Record<string, string> = {
   assigned: 'Assigned',
@@ -146,34 +157,42 @@ function lowerSiteOf(address: string): string {
 }
 
 /** GitLab's to-do list is exactly what waits on the user there. */
-export const readGitLab: LinkedReader = async (cred, ctx) => {
+export const readGitLab = collect('to-do', async (found, cred, ctx) => {
   const base = (cred.settings.baseUrl ?? 'https://gitlab.com').replace(/\/+$/, '');
   // Ids are per server, so the server is part of each item's id.
   const server = siteOf(base);
-  const scope = `${server}/`;
+  found.scope = `${server}/`;
   const headers: Record<string, string> =
     cred.via === 'oauth' ? { Authorization: `Bearer ${cred.token ?? ''}` } : { 'PRIVATE-TOKEN': cred.token ?? '' };
-  const items: LinkedItem[] = [];
-  let truncated = false;
+  let firstTotal: number | undefined;
   for (let page = 1; page <= MAX_PAGES; page++) {
-    const res = await ctx.http({
+    const { body, total } = await ask(() => ctx.http({
       url: `${base}/api/v4/todos?state=pending&per_page=${PAGE_SIZE}&page=${page}`,
       method: 'GET',
       headers,
-    });
-    const bad = failed(res);
-    if (bad) return bad;
-    if (!Array.isArray(res.body)) return UNREADABLE;
-    for (const raw of res.body) {
+    }));
+    if (!Array.isArray(body)) throw new ReadStopped(UNREADABLE);
+    found.pages++;
+    // A to-do done between two requests moves the next page's first one onto the page already read.
+    if (firstTotal !== undefined && total !== firstTotal) found.truncated = true;
+    firstTotal ??= total;
+    for (const raw of body) {
       const row = rec(raw);
-      const id = row.id;
-      const target = rec(row.target);
-      const title = str(target.title) ?? str(row.body);
-      if ((typeof id !== 'number' && typeof id !== 'string') || !title) continue;
+      const id = typeof row.id === 'number' ? String(row.id) : str(row.id);
+      if (!id) {
+        found.unnamed++;
+        continue;
+      }
+      const externalId = `${server}/todo-${id}`;
+      const title = str(rec(row.target).title) ?? str(row.body);
+      if (!title) {
+        found.odd.add(externalId);
+        continue;
+      }
       const action = str(row.action_name) ?? 'marked';
-      items.push({
+      found.items.set(externalId, {
         connectorId: 'gitlab',
-        externalId: `${server}/todo-${id}`,
+        externalId,
         legacyExternalId: `todo-${id}`,
         legacyExternalIds: [`${lowerSiteOf(base)}/todo-${id}`],
         reason: gitlabReason(action),
@@ -186,46 +205,43 @@ export const readGitLab: LinkedReader = async (cred, ctx) => {
       });
     }
     // A full page may have more behind it.
-    if (res.body.length < PAGE_SIZE) break;
-    if (page === MAX_PAGES) truncated = true;
+    if (body.length < PAGE_SIZE) break;
+    if (page === MAX_PAGES) found.truncated = true;
   }
-  return { items, truncated, scope };
-};
+});
 
 /** Issues assigned to the user that are due by tomorrow or marked highest or high. */
 export const JIRA_JQL =
   'assignee = currentUser() AND statusCategory != Done AND (duedate <= endOfDay("+1d") OR priority in (Highest, High)) ORDER BY updated DESC';
 
-export const readJira: LinkedReader = async (cred, ctx) => {
+export const readJira = collect('ticket', async (found, cred, ctx) => {
   let base: string;
   let site: string;
   let auth: string;
   if (cred.via === 'oauth') {
     // An Atlassian sign-in reaches a site through its cloud id.
-    const sites = await ctx.http({
+    const sites = await ask(() => ctx.http({
       url: 'https://api.atlassian.com/oauth/token/accessible-resources',
       method: 'GET',
       headers: { Accept: 'application/json', Authorization: `Bearer ${cred.token ?? ''}` },
-    });
-    const bad = failed(sites);
-    if (bad) return bad;
+    }));
     const first = rec(list(sites.body)[0]);
     const cloudId = str(first.id);
-    if (!cloudId) return { items: [], error: 'has no Jira site this sign-in can reach' };
+    if (!cloudId) throw new ReadStopped('has no Jira site this sign-in can reach');
     base = `https://api.atlassian.com/ex/jira/${encodeURIComponent(cloudId)}`;
     site = str(first.url) ?? base;
     auth = `Bearer ${cred.token ?? ''}`;
   } else {
     const host = cred.settings.site;
-    if (!host || !cred.settings.email) return { items: [], error: 'has no site or email saved with its key' };
+    if (!host || !cred.settings.email) throw new ReadStopped('has no site or email saved with its key');
     base = `https://${host}`;
     site = base;
     auth = `Basic ${Buffer.from(`${cred.settings.email}:${cred.token ?? ''}`).toString('base64')}`;
   }
+  // Keys repeat across sites, so the site is part of each item's id.
+  found.scope = `${siteOf(site)}/`;
   // Due dates are days where the person is, as the tracker collectors read them.
   const today = getTodayPkt();
-  const items: LinkedItem[] = [];
-  let truncated = false;
   let pageToken: string | null = null;
   for (let page = 1; page <= MAX_PAGES; page++) {
     const query = new URLSearchParams({
@@ -234,27 +250,32 @@ export const readJira: LinkedReader = async (cred, ctx) => {
       maxResults: String(PAGE_SIZE),
     });
     if (pageToken) query.set('nextPageToken', pageToken);
-    const res = await ctx.http({
+    const body = rec((await ask(() => ctx.http({
       url: `${base}/rest/api/3/search/jql?${query}`,
       method: 'GET',
       headers: { Accept: 'application/json', Authorization: auth },
-    });
-    const bad = failed(res);
-    if (bad) return bad;
-    const body = rec(res.body);
-    if (!Array.isArray(body.issues)) return UNREADABLE;
+    }))).body);
+    if (!Array.isArray(body.issues)) throw new ReadStopped(UNREADABLE);
+    found.pages++;
     for (const raw of body.issues) {
       const row = rec(raw);
       const key = str(row.key);
+      if (!key) {
+        found.unnamed++;
+        continue;
+      }
+      const externalId = `${found.scope}${key}`;
       const fields = rec(row.fields);
       const title = str(fields.summary);
-      if (!key || !title) continue;
       const due = str(fields.duedate);
+      if (!title || (fields.duedate != null && !due)) {
+        found.odd.add(externalId);
+        continue;
+      }
       const overdue = Boolean(due && due < today);
-      items.push({
+      found.items.set(externalId, {
         connectorId: 'jira',
-        // Keys repeat across sites, so the site is part of each item's id.
-        externalId: `${siteOf(site)}/${key}`,
+        externalId,
         legacyExternalId: key,
         reason: overdue ? 'Overdue' : due ? 'Due' : 'High priority',
         title: `${key} ${title}`,
@@ -269,13 +290,12 @@ export const readJira: LinkedReader = async (cred, ctx) => {
     // The search answers a next page token while more issues match.
     pageToken = str(body.nextPageToken);
     if (!pageToken) {
-      if (body.isLast === false) truncated = true;
+      if (body.isLast === false) found.truncated = true;
       break;
     }
-    if (page === MAX_PAGES) truncated = true;
+    if (page === MAX_PAGES) found.truncated = true;
   }
-  return { items, truncated, scope: `${siteOf(site)}/` };
-};
+});
 
 /** The readers this module provides, by connector id. */
 export const CODE_HOST_READERS: Readonly<Record<string, LinkedReader>> = {

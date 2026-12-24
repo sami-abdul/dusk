@@ -83,3 +83,6 @@ export function failedReadWords(id: SignInServiceId, error: ServiceError): strin
 /** Items that came and could not be read, beside the count of those that were. */
 export const missingWords = (count: number, one: string): string | null =>
   count > 0 ? `${count} ${one}${count === 1 ? '' : 's'} could not be read.` : null;
+
+/** The same for a list whose rest did not come. */
+export const CUT_SHORT_WORDS = `${BRAND.name} could not read the whole list, so more may wait.`;

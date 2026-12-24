@@ -104,9 +104,12 @@ export const fetchLinkedHttp: LinkedHttp = async (req) => {
   } catch {
     body = null;
   }
-  const retry = res.headers.get('retry-after');
-  const retryAfterMs = retry && /^\d+$/.test(retry) ? Number(retry) * 1000 : undefined;
-  return { status: res.status, body, retryAfterMs };
+  const wholeNumber = (header: string) => {
+    const value = res.headers.get(header);
+    return value && /^\d+$/.test(value) ? Number(value) : undefined;
+  };
+  const retryAfter = wholeNumber('retry-after');
+  return { status: res.status, body, retryAfterMs: retryAfter && retryAfter * 1000, total: wholeNumber('x-total') };
 };
 
 /** One account's read, stopped when its time is up or the caller no longer wants it. */
@@ -123,9 +126,12 @@ function readAccount(
         signal.throwIfAborted();
         return result;
       },
-      ghApi(path) {
+      async ghApi(path) {
         signal.throwIfAborted();
-        return ctx.ghApi(path, signal);
+        const result = await ctx.ghApi(path, signal);
+        // Stopped in the middle, it answers all the same, as if GitHub had failed.
+        signal.throwIfAborted();
+        return result;
       },
     }),
     outer
@@ -260,6 +266,7 @@ export async function collectLinkedAccounts(
         if (olds.length) legacy.set(fingerprint, { fingerprint: olds[0], fingerprints: olds, url: item.url });
       }
     }
+    for (const externalId of res.keepIds ?? []) seen.add(linkedItemFingerprint({ connectorId: id, externalId }));
     count += res.items.filter((item) => !item.comms).length - items.filter((item) => !item.comms).length;
     if (res.scanned) scanned.set(id, res.scanned);
     else if (!res.truncated) {
@@ -269,7 +276,8 @@ export async function collectLinkedAccounts(
     const summary = count === 1 ? '1 item needs you.' : `${count} items need you.`;
     health.push(linkedHealthCheck(
       id, res.partial ? 'degraded' : 'ok', res.note ? `${summary} ${res.note}` : summary, nowIso,
-      `${BRAND.name} tries again by itself. If this stays, connect ${connectorName(id)} with a key.`
+      // A sign-in is read another way than a key. An account that has its key needs no other.
+      `${BRAND.name} tries again by itself.${cred.via === 'sign_in' ? ` If this stays, connect ${connectorName(id)} with a key.` : ''}`
     ));
   }
 

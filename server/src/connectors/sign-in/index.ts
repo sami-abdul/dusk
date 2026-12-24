@@ -13,7 +13,7 @@ export type { SignedInIssue, SignedInIssues } from './reading.js';
 export { untilStopped } from './reads.js';
 export { registerSignInRoutes, SIGN_IN_OPEN_ROUTE, SIGN_IN_RETURN_ROUTE } from './routes.js';
 export { isSignInServiceId, type SignInService, type SignInServiceId } from './services.js';
-export { failedReadWords, missingWords, readProblemWords, useKeyWords } from './words.js';
+export { CUT_SHORT_WORDS, failedReadWords, missingWords, readProblemWords, useKeyWords } from './words.js';
 
 /** Stand-ins for the companies, for tests. */
 export interface SignInStandIns {
