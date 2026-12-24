@@ -127,7 +127,7 @@ describe('an Inbox without open cards', () => {
       .toBe(`${CAUGHT_UP[2]} ${BRAND.name} was set up with another T3, so nothing comes in from the one on this computer.`);
   });
 
-  it('says where cards still wait while a workspace is picked', () => {
+  it('says where cards still wait while a group is picked', () => {
     const open = (id: string, workspace: string) => ({ ...CLOSED_CARD, id, workspace, status: 'open' }) as InboxCard;
     const cards = [CLOSED_CARD, open('b', 'home'), open('c', 'home')];
     const connected = t3('connected', [LAPTOP]);
@@ -179,7 +179,7 @@ it.each([true, false])('changes by itself when T3 comes, and says nothing about 
   await page.unmount();
 });
 
-it('counts what a picked thread or a picked workspace hides, in every tab', async () => {
+it('counts what a picked thread or a picked group hides, in every tab', async () => {
   installBrowser({ wide: true });
   Object.assign(window, { setInterval, clearInterval });
   const card = (id: string, workspace: string, status: InboxCard['status']) => ({ ...CLOSED_CARD, id, threadId: id, workspace, status }) as InboxCard;

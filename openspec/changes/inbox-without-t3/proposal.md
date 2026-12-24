@@ -7,7 +7,7 @@ Somebody who skips setup, or whose T3 is closed, opens the Inbox and reads "You'
 - While no T3 is connected, the empty Inbox says why, with the button that leads to the fix: "T3 is not connected" and "Connect T3". On a phone the list says what a wide screen says next to it, in this case and in every other.
 - While Dusk connects after a start it says "Connecting to T3". "You're caught up" waits until T3 answers.
 - "You're caught up" names a machine that does not answer while another one does, because nothing new comes in from it. One that must be connected again gets its button.
-- With a workspace or a thread picked, an empty list says how many cards are outside it, where it said "You're caught up", "Nothing snoozed" or "Nothing closed".
+- With a group or a thread picked, an empty list says how many cards are outside it, where it said "You're caught up", "Nothing snoozed" or "Nothing closed".
 - While the history of T3 on this computer is read, its threads count as shown, also when T3 there refuses the connection. The page Health says so too.
 - When Dusk left older threads out, the empty Inbox says so in plain words.
 

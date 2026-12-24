@@ -23,7 +23,7 @@ export function emptyWords({ tab, searched, outside, leftOut, t3 }: {
   tab: QueueStatusTab;
   /** The person typed a search. */
   searched: boolean;
-  /** How many cards of this tab the list leaves out, such as those of another workspace. */
+  /** How many cards of this tab the list leaves out, such as those of another group. */
   outside: number;
   /** Threads or questions of T3 were not read, which a line on top of the Inbox says. */
   leftOut: boolean;

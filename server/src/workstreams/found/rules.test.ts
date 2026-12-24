@@ -345,12 +345,12 @@ describe('groups', () => {
   it('keep a thread whose title names them out of the work of another group', () => {
     const { groups } = sortByRules(facts({
       ownWorkspaces: true,
-      workspaces: [workspace('abc', 'ABC', { isolated: true }), workspace('globex', 'Globex', { githubOrgs: ['globex'], fallback: true })],
+      workspaces: [workspace('abc', 'ABC', { isolated: true }), workspace('forms', 'Forms', { threadTitlePatterns: ['consent'] }), workspace('globex', 'Globex', { githubOrgs: ['globex'], fallback: true })],
       machines: [machine('Studio', [project('b', 'billing-service', 'globex/billing-service')], [
-        thread('b', 'Globex: Invoices', { made: 30 }), thread('b', 'ABC: fix the consent text', { made: 1 }),
+        thread('b', 'Globex: Invoices', { made: 30 }), thread('b', 'ABC: fix the consent text', { made: 1 }), thread('b', 'Print the consent once', { made: 1 }),
       ])],
     }));
-    expect(groups.map(({ name, threads }) => [name, threads.length])).toEqual([['ABC', 1], ['Globex', 0]]);
+    expect(groups.map(({ name, threads }) => [name, threads.length])).toEqual([['ABC', 1], ['Forms', 1], ['Globex', 0]]);
   });
 
   it('keep the tasks that the person filed in a group of T3', () => {
@@ -456,6 +456,22 @@ describe('repositories', () => {
     expect(inside(given, 'Loyalty points').pulls).toEqual([5]);
     expect(inside(given, 'Gift cards').pulls).toEqual([]);
     expect(inside(given, 'Northwind').pulls).toEqual([6]);
+  });
+});
+
+describe('a thread that names nothing', () => {
+  const groupOf = (...more: ReturnType<typeof thread>[]) => sortByRules(facts({
+    machines: [machine('Studio', [project('a', 'ledger', 'contoso/ledger'), project('b', 'site', 'contoso/site'), project('c', 'shop', 'contoso/shop')], [
+      thread('a', 'Northwind: Billing'), thread('a', 'Northwind: Staff portal'), thread('a', 'Why is this slow?', { id: 'slow', made: 1 }), thread('b', 'Contoso: Website'), thread('c', 'Contoso: Shop'), ...more,
+    ])],
+  })).groups.find(({ threads }) => threads.includes('Studio:slow'))?.name;
+
+  it('is with the work of its repository, whoever owns that', () => {
+    expect(groupOf()).toBe('Northwind');
+  });
+
+  it('is with the owner when the work there is of several groups', () => {
+    expect(groupOf(thread('a', 'Contoso: Newsletter'))).toBe('Contoso');
   });
 });
 

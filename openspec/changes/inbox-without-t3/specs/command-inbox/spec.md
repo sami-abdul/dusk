@@ -3,7 +3,7 @@
 ### Requirement: An Empty Inbox Says Only What Dusk Can Know
 While no T3 is connected, an Inbox without open cards SHALL NOT say that the person is caught up. It SHALL say why nothing comes in, and offer a button to the place where that is fixed, when there is one. While Dusk still connects to T3 it SHALL say that. When T3 answers, the words SHALL change without a reload. T3 on this computer counts as connected while Dusk reads its history.
 
-While one machine answers and another one, or T3 on this computer, has not for a minute, the empty Inbox SHALL name it and say that nothing new comes in from it, with a button when that machine must be connected again. When older threads or questions were left out, it SHALL say that something may still wait in T3. While a workspace or a thread is picked and cards wait outside it, it SHALL say how many, also while no T3 is connected or threads were left out. The lists of snoozed and of closed cards SHALL count such cards too.
+While one machine answers and another one, or T3 on this computer, has not for a minute, the empty Inbox SHALL name it and say that nothing new comes in from it, with a button when that machine must be connected again. When older threads or questions were left out, it SHALL say that something may still wait in T3. While a group or a thread is picked and cards wait outside it, it SHALL say how many, also while no T3 is connected or threads were left out. The lists of snoozed and of closed cards SHALL count such cards too.
 
 Where only the list shows, such as on a phone, an empty list SHALL say the same as the Inbox says next to the list on a wide screen, with the same button.
 
@@ -36,12 +36,12 @@ Where only the list shows, such as on a phone, an empty list SHALL say the same 
 - **WHEN** Dusk was set up with another T3 than the one that is open on this computer, and another machine is connected
 - **THEN** the empty Inbox says that, and not that T3 on this computer does not answer
 
-#### Scenario: Cards in another workspace
-- **WHEN** a workspace without open cards is picked and cards wait in another one
+#### Scenario: Cards in another group
+- **WHEN** a group without open cards is picked and cards wait in another one
 - **THEN** the empty Inbox does not say that the person is caught up, but how many cards wait outside this view
 
-#### Scenario: Snoozed cards in another workspace
-- **WHEN** a workspace is picked and the only snoozed card belongs to another one
+#### Scenario: Snoozed cards in another group
+- **WHEN** a group is picked and the only snoozed card belongs to another one
 - **THEN** the list of snoozed cards says that one snoozed card is outside this view, and not that nothing is snoozed
 
 #### Scenario: T3 here ends the connection while its history is read

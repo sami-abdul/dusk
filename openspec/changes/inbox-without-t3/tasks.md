@@ -11,7 +11,7 @@ The server says it with every state since `health-tells-the-truth`, for T3 as a 
 - [x] 2.2 Name a machine that does not answer next to "You're caught up"
 - [x] 2.3 Plain words for threads that were left out
 - [x] 2.4 The same words on every width
-- [x] 2.5 The number of cards that a picked workspace or a picked thread hides, in every tab, also while T3 is away or threads were left out
+- [x] 2.5 The number of cards that a picked group or a picked thread hides, in every tab, also while T3 is away or threads were left out
 
 ## 3. Checks
 

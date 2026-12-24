@@ -1,6 +1,9 @@
+import { BRAND } from '@dusk/shared/brand';
 import { localDayKey } from '@/components/chat/grouping';
 import { capital, sinceWords, whenWords } from './comms-words';
-import type { FoundTask, FoundWorkstream, ReviewPill, WorkGroup, WorkPlace, WorkstreamSource, WorkstreamStanding, WorkstreamWait } from './types';
+import type {
+  DismissedWorkstream, FoundTask, FoundWorkstream, ReviewPill, WorkGroup, WorkPlace, WorkstreamsFinding, WorkstreamSource, WorkstreamStanding, WorkstreamWait,
+} from './types';
 import { isLate } from './workstreams-list';
 
 /** The sentences of the Workstreams page. One place, so the row, the panel and the phone agree. */
@@ -10,6 +13,21 @@ export const STANDING_WORDS: Record<WorkstreamStanding, string> = {
 };
 export const TOOL_NAMES: Record<WorkstreamSource, string> = { github: 'GitHub', linear: 'Linear', plane: 'Plane' };
 export const PLACE_TOOLS: Record<WorkPlace['kind'], string> = { repository: 'GitHub', linear: 'Linear', plane: 'Plane', t3_project: 'T3' };
+
+/** The three reasons to take one out of the list, and what each of them does. */
+export const DISMISS_WORDS: Record<DismissedWorkstream['why'], { label: string; line: string }> = {
+  out_of_date: { label: 'Out of date', line: 'It comes back when you write in one of its threads again.' },
+  duplicate: { label: 'Duplicate', line: 'Pick the one it belongs to. Everything goes there.' },
+  wrong: { label: 'Wrong', line: `${BRAND.name} takes it apart and does not put it together again.` },
+};
+/** No question is lost with one that is dismissed. */
+export const GOES_ON = 'Its threads go on, and their questions still come to Needs you.';
+
+/** Why one is not in the list any more, for the line that brings it back. */
+export const dismissedWords = ({ why, of }: Pick<DismissedWorkstream, 'why' | 'of'>, nameOf: (id: string) => string | undefined) => {
+  const other = of ? nameOf(of) : undefined;
+  return why === 'duplicate' && other ? `Part of “${other}”` : DISMISS_WORDS[why].label;
+};
 
 const SMALL = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
 /** "three tasks", and "14 tasks" from eleven on. */
@@ -66,6 +84,9 @@ export const reviewersIn = ({ label }: ReviewPill) =>
 export const pillWords = (pill: ReviewPill) =>
   pill.kind === 'blocked_on_reviewer' ? `Waits on ${namesInShort(reviewersIn(pill))}` : PILL_WORDS[pill.kind] ?? pill.label;
 
+/** What moving a place does to the others that hold it, said before the press. */
+export const SHARED_PLACE = 'Other workstreams use it too. Once you move it, it belongs to one alone.';
+
 /** Which part of a project belongs here, so that a workstream never claims all of it. */
 export function partWords({ part, shared, kind }: WorkPlace): string | null {
   if (part?.by === 'start') return `Tasks that start with “${part.text}:”`;
@@ -83,6 +104,13 @@ export function waitWords({ on, kind, text, ref, since }: WorkstreamWait, nowMs:
   const day = kind === 'late' ? 'was due ' : 'due ';
   const when = !since ? '' : kind === 'late' || kind === 'due' ? `${day}${whenWords(since, nowMs)}` : `last moved ${whenWords(since, nowMs)}`;
   return { title, meta: capital([ref, when].filter(Boolean).join(' · ')), late: kind === 'late' };
+}
+
+/** What a look does just now, in a word or two and in a whole sentence. Null while none is running. */
+export function lookingWords({ state, plan }: Pick<WorkstreamsFinding, 'state' | 'plan'>): { short: string; long: string } | null {
+  if (state === 'reading') return { short: 'Looking again', long: 'Looking through your threads, repositories and projects.' };
+  if (state === 'asking') return { short: 'Sorting', long: `${plan ?? 'Your plan'} is sorting your work. Go on, the list changes when it is done.` };
+  return null;
 }
 
 /** "Last moved 12 minutes ago", under where a workstream stands. */

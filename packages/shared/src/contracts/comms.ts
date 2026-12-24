@@ -37,6 +37,8 @@ export interface CommsPersonConversation {
   lastActivityAt: string | null;
   next: CommsNextMove;
   canSend: CommsSendWay;
+  /** The group it stands in, as on the Workstreams page. Null when it stands in none. */
+  groupId?: string | null;
   /** The operator put it away; an answer from here does not. Said here because the snapshot's `comms` leaves older ones out. */
   archived?: true;
 }
