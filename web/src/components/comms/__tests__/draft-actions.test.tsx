@@ -5,7 +5,7 @@ import { CHECK_WAIT_MS, copyAfter, CopyHeld, copyDecision } from '@/components/c
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api, ApiError } from '@/lib/api';
 import { commsApi, type LaterCheck } from '@/lib/comms-api';
-import { beginDraft, endDraft, isDraftBegun } from '@/lib/comms-begun-replies';
+import { endDraft, holdDraft, isDraftHeld } from '@/lib/comms-held-drafts';
 import { rememberTyped, typedForDraft } from '@/lib/comms-typed';
 import { sha256Hex } from '@/lib/draft-store';
 import { draft, snapshotOf } from '@/lib/__tests__/comms-builders';
@@ -151,7 +151,7 @@ describe('a draft in the composer', () => {
     const before = newDraft();
     const next = () => ({ ...before, id: `${before.id}-${(count += 1)}`, fullText: 'Hi Dana, Friday works.' });
     rememberTyped(before, { text: 'Hi Dana, Thursday, gladly.' });
-    beginDraft(before.id);
+    holdDraft(before.id);
     const { now } = await open(next());
     expect(now().older).toBeNull();
     await act(() => now().confirm());
@@ -178,39 +178,62 @@ describe('a draft in the composer', () => {
 
   it('is in the operator’s hands from Copy on, until the agent was told', async () => {
     const { now, item } = await open();
-    expect(isDraftBegun(item.id)).toBe(false);
+    expect(isDraftHeld(item.id)).toBe(false);
     await act(() => now().copy());
-    expect(isDraftBegun(item.id)).toBe(true);
+    expect(isDraftHeld(item.id)).toBe(true);
     confirm.mockRejectedValueOnce(new ApiError('T3 is not running', 503, true, true));
     await act(async () => void (await now().confirm().catch(() => undefined)));
-    expect(isDraftBegun(item.id)).toBe(true);
+    expect(isDraftHeld(item.id)).toBe(true);
     await act(() => now().confirm());
-    expect(isDraftBegun(item.id)).toBe(false);
+    expect(isDraftHeld(item.id)).toBe(false);
     // Sent without Copy, and the server asks first
     const other = await open();
     confirm.mockRejectedValueOnce(question());
     await act(async () => void (await other.now().confirm().catch(() => undefined)));
     await other.unmount();
-    expect(isDraftBegun(other.item.id)).toBe(true);
+    expect(isDraftHeld(other.item.id)).toBe(true);
   });
 
-  it('is held while Copy asks T3, and let go when nothing was copied', async () => {
+  it('is held while Copy asks T3 and while its question is open, and let go when nothing was copied', async () => {
     let answer!: (value: LaterCheck) => void;
     check.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
-    const { now, item } = await open();
+    const { now, item, unmount } = await open();
     let copying!: Promise<void>;
     await act(async () => void (copying = now().copy()));
-    expect([now().copying, isDraftBegun(item.id)]).toEqual([true, true]);
+    expect([now().copying, isDraftHeld(item.id)]).toEqual([true, true]);
     await act(async () => {
       answer(later);
       await copying;
     });
-    expect([now().laterAsk?.mode, isDraftBegun(item.id)]).toEqual(['copy', false]);
-    writeText.mockRejectedValueOnce(new Error('Not allowed'));
-    await act(async () => now().answerYes());
-    expect([vi.mocked(toast.error).mock.calls.length, isDraftBegun(item.id)]).toEqual([1, false]);
+    expect([now().laterAsk?.mode, isDraftHeld(item.id)]).toEqual(['copy', true]);
+    await act(async () => now().answerNo());
+    expect(isDraftHeld(item.id)).toBe(false);
+    // Whoever walks on with the question open has copied nothing either
     await act(() => now().copy());
-    expect([writeText.mock.calls.length, isDraftBegun(item.id)]).toEqual([2, true]);
+    expect(isDraftHeld(item.id)).toBe(true);
+    await unmount();
+    expect(isDraftHeld(item.id)).toBe(false);
+  });
+
+  it('is held when the browser refuses to copy, because then it is copied by hand', async () => {
+    const { now, item } = await open();
+    writeText.mockRejectedValueOnce(new Error('Not allowed'));
+    await act(() => now().copy());
+    expect(toast.error).toHaveBeenCalledWith('Could not copy', { description: 'Select the text of the draft and copy it by hand.' });
+    expect([now().copied, isDraftHeld(item.id)]).toEqual([false, true]);
+  });
+
+  it('stays in the operator’s hands when they walk away and come back', async () => {
+    const { now, item, unmount } = await open();
+    await act(() => now().copy());
+    await unmount();
+    const back = await open(item);
+    check.mockResolvedValue(later);
+    await back.again(() => useDraftActions({ item, stamp: '2', onSnapshot: vi.fn(), onConfirmed: vi.fn() }));
+    await act(() => back.now().copy());
+    expect(back.now().laterAsk?.mode).toBe('copy');
+    await act(async () => back.now().answerNo());
+    expect(isDraftHeld(item.id)).toBe(true);
   });
 
   it('is held by a change request only while that runs or asks', async () => {
@@ -218,23 +241,23 @@ describe('a draft in the composer', () => {
     confirm.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
     const { now, item } = await open();
     await act(async () => void now().requestRevision('Shorter, please.'));
-    expect(isDraftBegun(item.id)).toBe(true);
+    expect(isDraftHeld(item.id)).toBe(true);
     await act(async () => answer({ ok: true, snapshot: snapshotOf([]) }));
-    expect(isDraftBegun(item.id)).toBe(false);
+    expect(isDraftHeld(item.id)).toBe(false);
 
     confirm.mockRejectedValue(question());
     await act(() => now().requestRevision('Shorter, please.'));
-    expect([now().laterAsk?.mode, isDraftBegun(item.id)]).toEqual(['revise', true]);
+    expect([now().laterAsk?.mode, isDraftHeld(item.id)]).toEqual(['revise', true]);
     await act(async () => now().answerNo());
-    expect(isDraftBegun(item.id)).toBe(false);
+    expect(isDraftHeld(item.id)).toBe(false);
 
     confirm.mockRejectedValue(new ApiError('T3 is not running', 503, true, true));
     await act(() => now().requestRevision('Shorter, please.'));
-    expect(isDraftBegun(item.id)).toBe(false);
+    expect(isDraftHeld(item.id)).toBe(false);
     // Copied before, so it may be with the person all the same
     await act(() => now().copy());
     await act(() => now().requestRevision('Shorter, please.'));
-    expect(isDraftBegun(item.id)).toBe(true);
+    expect(isDraftHeld(item.id)).toBe(true);
   });
 
   it('says it in a note when a question comes up after the operator walked on', async () => {
@@ -256,7 +279,7 @@ describe('a draft in the composer', () => {
     fail(question());
     await running;
     expect(toast.warning).toHaveBeenLastCalledWith('Your note did not go out yet', { description: expect.any(String) });
-    expect(isDraftBegun(other.item.id)).toBe(false);
+    expect(isDraftHeld(other.item.id)).toBe(false);
 
     let answer!: (value: LaterCheck) => void;
     check.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
@@ -267,7 +290,7 @@ describe('a draft in the composer', () => {
     await running;
     expect(toast.warning).toHaveBeenLastCalledWith('Not copied yet', { description: expect.any(String) });
     // Nobody saw the question, so the server does not give them time for it
-    expect([asked.mock.calls, writeText.mock.calls, isDraftBegun(third.item.id)]).toEqual([[], [], false]);
+    expect([asked.mock.calls, writeText.mock.calls, isDraftHeld(third.item.id)]).toEqual([[], [], false]);
   });
 
   it('says after a confirmation which draft it was', async () => {

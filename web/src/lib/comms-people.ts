@@ -130,6 +130,8 @@ export function withHeldDrafts(directory: PeopleDirectory, held: readonly HeldDr
     const joined = (other: CommsPerson): CommsPerson => ({
       ...other,
       ...(other.next === 'you' ? {} : { next: 'draft' as const, waitingSince: null }),
+      // Where nothing was said yet the row shows a draft, and this is the one it asks about
+      lastLine: other.lastLine && !other.lastLine.unsent ? other.lastLine : alone.lastLine,
       conversations: [closed, ...other.conversations.filter(({ itemId }) => itemId !== item.id)]
         .sort((a, b) => timeOf(b.lastActivityAt) - timeOf(a.lastActivityAt)),
     });
@@ -243,7 +245,7 @@ export const timeOf = (iso: string | null | undefined): number => {
 export function lastLineAt(person: CommsPerson): string | null {
   const { conversations } = person;
   const shown = person.next === 'draft'
-    ? conversations.find(({ next }) => next === 'draft')
+    ? conversations.find(isClosedDraft) ?? conversations.find(({ next }) => next === 'draft')
     : conversations.find(({ kind, next }) => kind !== 'call' && next !== 'draft') ?? conversations.find(({ kind }) => kind === 'call');
   return shown?.lastActivityAt ?? person.lastActivityAt;
 }

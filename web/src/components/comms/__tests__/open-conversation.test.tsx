@@ -7,12 +7,12 @@ import { useOpenConversation } from '@/components/comms/useOpenConversation';
 import type { AskedAnswer } from '@/components/comms/useWholePeople';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api } from '@/lib/api';
-import { beginDraft, endDraft } from '@/lib/comms-begun-replies';
+import { endDraft, holdDraft } from '@/lib/comms-held-drafts';
 import { listPeople, type ChannelFilter, type PeopleTab } from '@/lib/comms-people';
 import { rememberTyped, typedForDraft } from '@/lib/comms-typed';
 import { sha256Hex } from '@/lib/draft-store';
 import type { CommsItem } from '@/lib/types';
-import { ago, chat, directoryOf, draft, HOUR, snapshotOf } from '@/lib/__tests__/comms-builders';
+import { ago, chat, closedMeanwhile, directoryOf, draft, HOUR, snapshotOf } from '@/lib/__tests__/comms-builders';
 import { installBrowser, mount } from './harness';
 
 const dana = chat({ id: 'dana', contact: 'Dana Reyes', lines: [[30, 'them', 'Thursday?']] });
@@ -253,9 +253,8 @@ describe('send, then the next person', () => {
 
 describe('Archive', () => {
   const answer = draft({ id: 'answer', contact: 'Dana Reyes' });
-  async function archiving(items: CommsItem[]) {
+  async function archiving(items: CommsItem[], directory = directoryOf(items)) {
     const [onSnapshot, onArchived] = [vi.fn(), vi.fn()];
-    const directory = directoryOf(items);
     const hits = listPeople(directory, { tab: 'all', channel: 'all', query: '', sort: 'newest' });
     const hook = await mount(() => {
       const { view } = useOpenConversation({ directory, items: directory.items, hits, tab: 'all', channel: 'all', selectedId: null, onSelectId: () => {}, openFirst: true });
@@ -301,11 +300,23 @@ describe('Archive', () => {
     const [copied, older] = ['copied', 'older'].map((id) => draft({ id, contact: 'Dana Reyes', threadId: answer.threadId }));
     rememberTyped(copied!, { text: 'Thursday, gladly.' });
     rememberTyped(older!, { text: 'Wednesday.' });
-    beginDraft(copied!.id);
+    holdDraft(copied!.id);
     const view = await archiving([dana, answer]);
     await act(async () => view.now()!.onDrafts!());
     expect([typedForDraft(copied!)?.text, typedForDraft(older!)]).toEqual(['Thursday, gladly.', null]);
     endDraft(copied!.id);
+  });
+
+  it('leaves the draft that nobody has read behind one that closed, and says that they stay', async () => {
+    const confirm = vi.spyOn(api, 'confirmComms').mockResolvedValue({ ok: true, snapshot: snapshotOf([]) });
+    const copied = draft({ id: 'copied', contact: 'Dana Reyes', minutesAgo: 20 });
+    const view = await archiving([], closedMeanwhile(copied, [dana, answer]));
+    expect(view.now()!.onDrafts).toBeNull();
+    await act(async () => view.now()!.onAll());
+    expect(confirm.mock.calls.map(([id]) => id)).toEqual(['dana']);
+    expect(toast.toasts()[0]!.description).toBe('Everything else with Dana stays under All.');
+    // With nothing else there it has nothing to put away
+    expect((await archiving([], closedMeanwhile(copied, [answer]))).now()).toBeNull();
   });
 
   it('says so when the first went away and the next was refused', async () => {

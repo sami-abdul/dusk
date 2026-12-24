@@ -78,7 +78,7 @@ Below every conversation the composer SHALL say in one line what will happen and
 - **THEN** the composer says where to answer and shows no text field
 
 ### Requirement: Nothing Twice And Nothing Unseen
-A confirmation or a reply SHALL name the exact text the operator saw. A reply SHALL be locked from the moment it leaves. When its outcome is unknown, it SHALL stay locked with its text, across a reload and in every tab of the browser, until the operator says whether it arrived or its words stand in the conversation. Text of a reply that can no longer go out SHALL stay in view until the operator uses, copies or drops it, and so SHALL changes to a draft that closed elsewhere, for as long as the page stays open. A draft that was copied or slid and closes meanwhile SHALL stay in the composer until the operator says whether it was sent, so that a newer one never counts as sent in its place. It goes without a question when it was confirmed elsewhere or T3 no longer holds it.
+A confirmation or a reply SHALL name the exact text the operator saw. A reply SHALL be locked from the moment it leaves. When its outcome is unknown, it SHALL stay locked with its text, across a reload and in every tab of the browser, until the operator says whether it arrived or its words stand in the conversation. Text of a reply that can no longer go out SHALL stay in view until the operator uses, copies or drops it, and so SHALL changes to a draft that closed elsewhere, for as long as the page stays open. A draft that was copied, by the button or by hand, or slid, and closes meanwhile, SHALL stay in the composer until the operator says whether it was sent, so that a newer one never counts as sent in its place. Until then its person SHALL stay under "Drafts" and "All", marked with the question, and Archive SHALL leave the drafts that wait behind it. It goes without a question when it was confirmed elsewhere or T3 no longer holds it.
 
 #### Scenario: Delivery unknown
 - **WHEN** a reply ends with an answer that leaves its delivery open
@@ -103,6 +103,14 @@ A confirmation or a reply SHALL name the exact text the operator saw. A reply SH
 #### Scenario: A draft closes after it was copied
 - **WHEN** the operator copied a draft, and the agent writes a newer one or finishes before the operator slid
 - **THEN** the copied draft stays in the composer and asks whether it was sent, and the newer one opens after the answer, also when a card, a link or the panel leads to it
+
+#### Scenario: Somebody else is opened before the answer
+- **WHEN** a copied draft closed, nothing else waits with that person, and the operator opens somebody else
+- **THEN** the person stays on the list, marked "Sent?", and opening them asks the question again
+
+#### Scenario: Archive before the answer
+- **WHEN** the operator archives a conversation in which a closed draft asks and a newer one waits
+- **THEN** the messages are put away, the closed draft still asks, and the newer one is still there to be read
 
 #### Scenario: A draft closes while its confirmation is on the way
 - **WHEN** a sync closes the draft that was just slid, and the server asks about something that came after it

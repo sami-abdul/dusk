@@ -18,13 +18,15 @@ import {
   threadItemId,
   threadMessages,
   threadToOpen,
+  waitingDrafts,
+  withHeldDrafts,
   withOlder,
   withSentReplies,
   type CommsPerson,
   type KeptReply,
   type ListQuery,
 } from '@/lib/comms-people';
-import { ago, chat, DAY, directoryOf, draft, draftCard, HOUR, snapshotOf } from './comms-builders';
+import { ago, chat, closedMeanwhile, DAY, directoryOf, draft, draftCard, HOUR, snapshotOf } from './comms-builders';
 
 const ALL: ListQuery = { tab: 'all', channel: 'all', query: '', sort: 'newest' };
 const names = (hits: readonly { person: CommsPerson }[]) => hits.map(({ person }) => person.name);
@@ -260,6 +262,83 @@ describe('the conversations of a person', () => {
     expect(named(mention('one', 90, 80), mention('two', 60, 50))).toEqual(['two']);
     expect(named(mention('one', 90, 80), mention('two', 60, 50), mention('three', 5))).toEqual(['three']);
     expect(named(mention('one', 90, 80), mention('two', 60))).toEqual(['two']);
+  });
+});
+
+describe('a draft that closed while the operator was in the middle of it', () => {
+  const asked = chat({ id: 'asked', contact: 'Dana Reyes', lines: [[HOUR, 'them', 'Does Thursday work?']] });
+  const answered = chat({ id: 'asked', contact: 'Dana Reyes', lines: [[HOUR, 'them', 'Does Thursday work?'], [30, 'me', 'It does.']] });
+  const copied = draft({ id: 'copied', contact: 'Dana Reyes', threadId: 'thread-1', minutesAgo: 40 });
+  const newer = draft({ id: 'newer', contact: 'Dana Reyes', threadId: 'thread-1', minutesAgo: 5 });
+
+  it('keeps its person under Drafts and All, and changes nothing about who waits', () => {
+    const drafts: ListQuery = { ...ALL, tab: 'drafts' };
+    const alone = closedMeanwhile(copied, []);
+    expect([names(listPeople(alone, drafts)), names(listPeople(alone, ALL)), countTabs(alone)]).toEqual([['Dana Reyes'], ['Dana Reyes'], { waiting_on_you: 0, drafts: 1, all: 1 }]);
+    expect([countTabs(closedMeanwhile(copied, [asked])), countTabs(closedMeanwhile(copied, [answered]))]).toEqual([{ waiting_on_you: 1, drafts: 1, all: 1 }, { waiting_on_you: 0, drafts: 1, all: 1 }]);
+    expect([closedMeanwhile(copied, [asked]), closedMeanwhile(copied, [answered])].map(({ people }) => only(people).next)).toEqual(['you', 'draft']);
+    // It is no draft that waits to be checked
+    expect([...waitingDrafts(only(closedMeanwhile(copied, [asked, newer]).people))]).toEqual(['newer']);
+    // Someone who was put away comes back for it, and another workspace does not list them
+    expect(names(listPeople(closedMeanwhile(copied, [{ ...asked, state: 'archived' }]), ALL))).toEqual(['Dana Reyes']);
+    const elsewhere = closedMeanwhile(copied, [], { workspace: 'northwind' });
+    expect([elsewhere.people.length, elsewhere.everyone.length]).toEqual([0, 1]);
+  });
+
+  it('is there under the same person, also when the server has nothing else of them', () => {
+    const before = only(directoryOf([asked, copied]).people);
+    expect(only(closedMeanwhile(copied, [asked]).people).id).toBe(before.id);
+    expect(only(withHeldDrafts(directoryOf([]), [{ item: copied, person: before, unheard: false }], 'all').people)).toMatchObject({ id: before.id, name: 'Dana Reyes', next: 'draft' });
+    // Their first message left the store, which gives them another ID. The one that is still there finds them
+    const oldest = chat({ id: 'oldest', contact: 'Dana Reyes', channel: 'Outlook', lines: [[DAY, 'them', 'Hello']] });
+    const whole = only(directoryOf([oldest, asked, copied]).people);
+    const found = only(withHeldDrafts(directoryOf([asked]), [{ item: copied, person: whole, unheard: false }], 'all').people);
+    expect([whole.id, found.id, found.conversations.length]).toEqual(['person_oldest', 'person_asked', 2]);
+  });
+
+  it('shows in a row what was said last, or else its own words rather than those of the one that took its place', () => {
+    const own = draft({ id: 'copied', contact: 'Dana Reyes', threadId: 'thread-1', minutesAgo: 40, text: 'Thursday it is.' });
+    const row = (...others: ReturnType<typeof chat>[]) => {
+      const person = only(closedMeanwhile(own, others).people);
+      return [person.lastLine?.text, rowTimes(person, 'newest').at];
+    };
+    expect(row(newer)).toEqual(['Thursday it is.', ago(40)]);
+    expect(row(answered, newer)).toEqual(['It does.', ago(40)]);
+  });
+
+  it('changes nothing while it waits, and is over once it was sent and the slide was answered', () => {
+    const held = [{ item: copied, person: directoryOf([copied]).people[0]!, unheard: false }];
+    const waits = directoryOf([copied]);
+    expect(withHeldDrafts(waits, held, 'all')).toBe(waits);
+    const sent = (unheard: boolean) => only(closedMeanwhile(copied, [asked], { state: 'approved', unheard }).people).next;
+    expect([sent(false), sent(true)]).toEqual(['them', 'draft']);
+  });
+
+  it('stands before the one that took its place, in the conversation of that one', () => {
+    const mails = ['Launch timeline', 'Invoice 42'].map((subject, i) =>
+      chat({ id: `mail-${i}`, contact: 'Dana Reyes', channel: 'Outlook', subject, lines: [[(i + 1) * HOUR, 'them', subject]] }));
+    const mail = (id: string, minutesAgo: number, text: string) => draft({ id, contact: 'Dana Reyes', channel: 'Outlook', threadId: 'thread-1', minutesAgo, text });
+    // Whichever of the two is the older one
+    for (const [copiedAgo, otherAgo] of [[40, 5], [5, 40]] as const) {
+      const directory = closedMeanwhile(mail('copied', copiedAgo, 'Paid today.'), [...mails, mail('newer', otherAgo, 'Subject: Invoice 42\n\nPaid yesterday.')]);
+      const threads = buildThreads(only(directory.people), directory.items);
+      expect(threads.map(({ subject, drafts }) => [subject, drafts.map(({ conversation }) => conversation.itemId)])).toEqual([['Invoice 42', ['copied', 'newer']], ['Launch timeline', []]]);
+      expect(composerChoices(threads[0]!).map(({ item }) => item.id)).toEqual(['copied', 'newer']);
+    }
+  });
+
+  it('comes before the other drafts of its person, wherever it stands', () => {
+    const elsewhere = draft({ id: 'elsewhere', contact: 'Dana Reyes', channel: 'Outlook', minutesAgo: 1 });
+    const directory = closedMeanwhile(copied, [answered, elsewhere]);
+    const threads = buildThreads(only(directory.people), directory.items);
+    expect(threads.map(({ channelGroup }) => channelGroup)).toEqual(['WhatsApp', 'Email']);
+    expect(['all', 'drafts'].map((tab) => threadToOpen(threads, tab as 'all')!.channelGroup)).toEqual(['WhatsApp', 'WhatsApp']);
+  });
+
+  it('keeps Archive from the drafts behind it, which nobody has read', () => {
+    const directory = closedMeanwhile(copied, [asked, newer]);
+    const { messages, drafts } = itemsToArchive(buildThreads(only(directory.people), directory.items)[0]!);
+    expect([messages, drafts].map((list) => list.map(({ id }) => id))).toEqual([['asked'], []]);
   });
 });
 
