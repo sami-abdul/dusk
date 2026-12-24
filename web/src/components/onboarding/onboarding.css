@@ -163,7 +163,10 @@
   flex-direction: column;
   justify-content: space-between;
   min-height: 0;
-  padding: 18px 4px 4px 0;
+  /* What scrolls cuts off what stands out of it. So it reaches past its words, by the room that the
+     ring around a focused link takes. */
+  margin-left: -4px;
+  padding: 18px 4px 4px;
   overflow-y: auto;
 }
 .onb-ed-center {
@@ -491,7 +494,7 @@
 .onb-led-bars > span { width: 7px; height: 2.5px; border-radius: 99px; background: rgb(0 0 0 / 0.2); }
 .onb-led-bars > span[data-on] { background: rgb(0 0 0 / 0.62); }
 
-/* Screen 1: the sample queue */
+/* The sample queue */
 .onb-queue { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 2px; }
 .onb-row {
   width: 100%;
@@ -658,7 +661,7 @@
 .onb-confetti { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
 .onb-confetti > span { position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; border-radius: 2px; }
 
-/* Screen 2: how a machine stands, as a dot. The words beside it say the same. */
+/* The connect screen: how a machine stands, as a dot. The words beside it say the same. */
 .onb-live-dot {
   width: 6px;
   height: 6px;
@@ -720,7 +723,7 @@
   background: color-mix(in oklab, var(--u-high-ink) 8%, transparent);
 }
 
-/* Screen 2: pairing a machine directly */
+/* The connect screen: pairing a machine directly */
 .onb-pair-panel {
   display: flex;
   flex-direction: column;
@@ -735,7 +738,7 @@
 .onb-pair-row { display: flex; align-items: center; gap: 6px; width: 100%; }
 .onb-pair-panel > .onb-input { width: 100%; }
 
-/* Screen 3: workspaces */
+/* The import screen: the machines the threads came from */
 .onb-section-label { font-size: 11.5px; font-weight: 600; color: var(--ink-secondary); margin: 2px 0 6px; }
 .onb-origins { margin-bottom: 12px; }
 .onb-origins > ul { list-style: none; margin: 0; padding: 0; }
@@ -749,35 +752,7 @@
 .onb-origin[data-state="signed_out"] .onb-origin-dot { border-color: var(--u-high); background: var(--u-high); }
 .onb-origin-name { min-width: 0; font-weight: 560; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .onb-origin-text { margin-left: auto; color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
-.onb-clusters { display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px; }
-.onb-cluster {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  min-height: 34px;
-  padding: 3px 4px 3px 10px;
-  border-radius: 11px;
-  border: 1px solid var(--hairline);
-  background: var(--surface-raised);
-  font-size: 12px;
-  position: relative;
-}
-.onb-cluster-label { flex: 1; min-width: 0; font-weight: 560; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.onb-cluster-count { font-variant-numeric: tabular-nums; color: var(--ink-tertiary); font-size: 11px; white-space: nowrap; }
-.onb-cluster-buried { color: var(--u-urgent-ink); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.onb-cluster-input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  padding: 0;
-  background: transparent;
-  font: inherit;
-  font-size: 12px;
-  font-weight: 560;
-  color: var(--ink);
-  outline: none;
-}
+
 .onb-icon-btn {
   appearance: none;
   border: 0;
@@ -794,34 +769,6 @@
 }
 .onb-icon-btn:hover { background: var(--hover); color: var(--ink); }
 .onb-icon-btn svg { width: 12px; height: 12px; }
-.onb-merge-menu {
-  position: absolute;
-  z-index: 3;
-  top: 100%;
-  left: 0;
-  min-width: 180px;
-  margin-top: 4px;
-  padding: 4px;
-  border-radius: 12px;
-  border: 1px solid var(--hairline-strong);
-  background: var(--surface-raised);
-  box-shadow: 0 12px 28px rgb(18 24 42 / 0.18);
-}
-.onb-merge-menu > button {
-  width: 100%;
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: var(--ink);
-  font: inherit;
-  font-size: 12px;
-  text-align: left;
-  padding: 6px 8px;
-  border-radius: 8px;
-  cursor: pointer;
-}
-.onb-merge-menu > button:hover,
-.onb-merge-menu > button:focus-visible { background: var(--hover); }
 
 .onb-switch-row {
   display: flex;
@@ -866,13 +813,13 @@
   background-size: 200% 100%;
 }
 
-/* Screen 4: the tidying plan */
+/* The tidying plan */
 .onb-float[data-onb-tidying] { max-width: 448px; }
 .onb-tidy-note { margin: 8px 0 0; font-size: 12px; line-height: 17px; color: var(--ink); }
 .onb-float .plan-none { padding: 14px 0 6px; }
 .onb-link[aria-disabled="true"] { cursor: default; opacity: 0.6; }
 
-/* Screen 5: connectors. The rows and the scan are in connectors/tool-rows.css, which Settings shares. */
+/* Connectors. The rows and the scan are in connectors/tool-rows.css, which Settings shares. */
 .onb-float.tools-float { max-width: 452px; }
 .onb-svc-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .onb-svc {
@@ -894,7 +841,7 @@
 .onb-svc-form .onb-btn { align-self: flex-start; }
 .onb-foot-note { font-size: 11px; color: var(--ink-tertiary); }
 
-/* Screen 6: alerts and the phone */
+/* Alerts and the phone */
 .onb-quiet {
   display: flex;
   flex-wrap: wrap;
@@ -1099,7 +1046,7 @@
   .onb-float-foot[data-has-plan] > .onb-btn { justify-content: center; min-height: 40px; }
 }
 
-/* Screen 2: the list of T3 machines, one row each, and the two ways on */
+/* The connect screen: the list of T3 machines, one row each, and the two ways on */
 .onb-machines { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 10px; }
 .onb-machines-list { display: flex; flex-direction: column; gap: 6px; width: 100%; margin: 0; padding: 0; list-style: none; }
 .onb-machine {

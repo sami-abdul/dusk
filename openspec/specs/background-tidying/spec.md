@@ -97,7 +97,7 @@ The import step SHALL show the chosen plan's name and the sentence on what tidyi
 
 #### Scenario: Setup finishes without a pick
 - **WHEN** the person finishes setup with no plan agreed to
-- **THEN** the pick card appears in Needs You right away and names Settings, then Automation & Rules
+- **THEN** the pick card appears in Needs You right away and names Settings, then General
 
 #### Scenario: Enter while the foot is off screen
 - **WHEN** a plan is on offer and the person presses Enter on the import step while the sentence or the Import button is not fully on screen, as in a window 700 pixels wide where the whole page scrolls

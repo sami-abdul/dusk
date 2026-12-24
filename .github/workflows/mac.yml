@@ -5,8 +5,8 @@
 # status of its own, such as `dusk/mac (tests)`. GitHub mails the owner whenever a run fails, so a run
 # ends as successful unless the repository variable FAILED_TESTS_FAIL_THE_RUN is `true`, as in tests.yml.
 #
-# It starts by hand, with `pnpm check:mac` on any branch, and when a change to what sets Dusk up on a
-# Mac reaches main.
+# It starts by hand, with `node scripts/mac-check/run.mjs` on any branch, and when a change to what sets
+# Dusk up on a Mac reaches main.
 name: Mac check
 
 on:
@@ -25,6 +25,8 @@ on:
     paths:
       - .github/workflows/mac.yml
       - README.md
+      - docs/features.md
+      - docs/running.md
       - package.json
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
@@ -32,9 +34,13 @@ on:
       - scripts/ci/try-commands.mjs
       - scripts/lib/**
       - scripts/mac-check/**
+      - scripts/t3-rig/**
+      - server/src/adapters/**
       - server/src/build-info.ts
+      - server/src/config.ts
       - server/src/restart.ts
       - server/src/start*.ts
+      - voice/**
 
 permissions: {}
 
@@ -93,7 +99,7 @@ jobs:
       matrix:
         machine: ${{ fromJSON(needs.plan.outputs.machines) }}
     runs-on: ${{ matrix.machine.mac }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}
     permissions:
       contents: read
@@ -116,8 +122,18 @@ jobs:
           # When someone runs a job again, its new result takes the place of the old one.
           overwrite: true
 
+  # GitHub also cancels a job that has used up its time, and that one failed. This job runs only when
+  # somebody stopped the whole run.
+  stopped:
+    needs: mac
+    if: ${{ cancelled() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 2
+    steps:
+      - run: echo "This run was stopped."
+
   outcome:
-    needs: [plan, mac]
+    needs: [plan, mac, stopped]
     if: ${{ always() && github.event.repository.visibility == 'public' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -144,5 +160,6 @@ jobs:
         env:
           PARTS: ${{ needs.plan.outputs.parts || inputs.parts }}
           MACS: ${{ needs.mac.result }}
+          STOPPED: ${{ needs.stopped.result == 'success' }}
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

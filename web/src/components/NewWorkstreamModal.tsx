@@ -1284,7 +1284,7 @@ export function NewWorkstreamModal({
             <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4 p-5">
               {projects.length === 0 ? (
                 <div className="rounded-lg border border-[var(--warn)]/30 bg-[var(--warn-soft)] px-3.5 py-2.5 text-xs text-[var(--warn)]">
-                  No active T3 projects synced yet. Trigger a sync once T3 history is available.
+                  No T3 projects are known here yet. Once T3 has one, press “Check everything now”.
                 </div>
               ) : (
                 <>

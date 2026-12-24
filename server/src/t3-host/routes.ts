@@ -2,6 +2,7 @@ import os from 'node:os';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { BRAND } from '@dusk/shared/brand';
+import { askerStillIn, SIGNED_OUT_UNSAVED } from '../access/asker.js';
 import type {
   EnvironmentDisconnected, EnvironmentPaired, EnvironmentView, LinkedEnvironment, MachineKind, ReplyFailure, SetupMap,
 } from '@dusk/shared/types';
@@ -470,6 +471,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       // Reading local history in T3's place is the operator's choice. The check waits for T3 instead.
       if (auto) throw new HostError('Start T3 on this device and try again.', 503);
       if (!(await (reading ?? checkReader()))) throw new HostError('Local history is unavailable.', 404);
+      if (!askerStillIn()) throw new HostError(SIGNED_OUT_UNSAVED, 409);
       if (!current.host.localFallback) current.patch({ localFallback: true });
       return paired(current);
     }
@@ -485,10 +487,12 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     const own = id === config.t3EnvironmentId;
     let session: AuthSession | null = null;
     // A disconnect the operator made while this ran stands, and the server's own check takes back no earlier one.
+    // Nor does it go on for a browser that was signed out while it ran.
     const stay = () => {
-      if ((disconnectOf.get(disconnectKey(id)) ?? 0) <= began && !(auto && (sessions.removed(id) || placeholderRemoved()))) return;
-      throw new HostError(own ? 'This device was disconnected.'
-        : 'That machine was disconnected.' + (session ? ' ' + whereToRevoke(info?.label ?? 'that machine') : ''), 409);
+      const disconnected = (disconnectOf.get(disconnectKey(id)) ?? 0) > began || (auto && (sessions.removed(id) || placeholderRemoved()));
+      if (!disconnected && askerStillIn()) return;
+      const why = !disconnected ? SIGNED_OUT_UNSAVED : own ? 'This device was disconnected.' : 'That machine was disconnected.';
+      throw new HostError(session && !own ? `${why} ${whereToRevoke(info?.label ?? 'that machine')}` : why, 409);
     };
     // Only T3's answer names the session it made, so a disconnect stops this before it begins and not in between.
     const trade = (at: Target, code: string, scopes: readonly string[]) => {

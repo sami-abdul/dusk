@@ -1,5 +1,5 @@
 import { act } from 'react';
-import { machineClusterId, type ScanMachine } from '@dusk/shared';
+import { savedStep, type ScanMachine } from '@dusk/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeStorage } from '@/components/access/__tests__/browser';
 import { toast } from '@/components/liquid-glass/glass-toast';
@@ -9,7 +9,7 @@ import type { DashboardSnapshot } from '@/lib/types';
 import { ConnectorsStep } from '../ConnectorsStep';
 import { ConnectT3Step } from '../ConnectT3Step';
 import { ImportPreviewStep } from '../ImportPreviewStep';
-import { PLAN_SEEN_MS } from '../flow-state';
+import { PLAN_SEEN_MS, TIDYING_STEP, TOOLS_STEP, WORK_STEP } from '../flow-state';
 import { CONNECTING_GAVE_UP, CONNECTING_RESCAN_FOR_MS, CONNECTING_RESCAN_MS, OnboardingFlow, SAVE_DELAY_MS } from '../OnboardingFlow';
 import { onboardingApi } from '../onboarding-api';
 import {
@@ -105,15 +105,17 @@ describe('the setup flow', () => {
     await call(byType(flow.view(), SampleInboxStep).onContinue);
     await settle();
     await call(byType(flow.view(), ConnectT3Step).onContinue);
-    await call(byType(flow.view(), ImportPreviewStep).onContinue);
   }
   /** From the screen after the plan to the end. Returns what was committed. */
-  async function finishFrom5(flow: Mounted) {
+  async function finishFromTools(flow: Mounted) {
     await call(byType(flow.view(), ConnectorsStep).onContinue);
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
     await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
     await settle();
     return sent('POST /api/onboarding/complete')[0] as { preferences: Record<string, unknown> };
   }
+  /** A first run left on the screen that shows what came in. */
+  const atWork = stateDto({ status: 'in_progress', currentStep: savedStep('workstreams') });
   const agreedTo = (plan = codexPick, profile = 'env-A') => ({ maintenanceModel: plan, maintenanceConsent: { plan, profile } });
   const agreedState = (currentStep: number, plan = codexPick) =>
     stateDto({ status: 'in_progress', currentStep, preferences: { ...defaultOnboardingPreferences(), ...agreedTo(plan) } });
@@ -126,35 +128,38 @@ describe('the setup flow', () => {
 
     await call(byType(flow.view(), SampleInboxStep).onContinue);
     expect(step(flow)).toBe(2);
-    // With this device connected, the scan starts on the connect screen and asks for raw workspaces.
-    expect(sent('POST /api/onboarding/scan-preview')).toEqual([{ workspaceOverrides: [], refresh: false }]);
+    // With this device connected, the scan starts on the connect screen.
+    expect(sent('POST /api/onboarding/scan-preview')).toEqual([{ refresh: false }]);
     await settle();
 
     await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
     // The scan picks no plan for the person, so only the step is saved.
     expect(sent('PATCH /api/onboarding/state')).toEqual([{ currentStep: 2, expectedVersion: 1 }]);
 
+    // The plans are there as the next screen opens.
     await call(byType(flow.view(), ConnectT3Step).onContinue);
-    const importStep = byType(flow.view(), ImportPreviewStep);
-    expect(importStep.scan).toMatchObject({ status: 'ready' });
-    await call(importStep.onPrefsChange, { workspaceOverrides: [{ clusterId: 'ws:design-system', mergeInto: 'ws:payments-api' }] });
-    await call(byType(flow.view(), ImportPreviewStep).onContinue);
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
+    expect(flow.markup()).toContain('Pick a plan first');
 
     // Picking a card is no agreement: it saves nothing and does not move on.
     await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
     const saves = sent('PATCH /api/onboarding/state').length;
     await call(tidying(flow).onPick, codexPick);
     await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
     expect(sent('PATCH /api/onboarding/state')).toHaveLength(saves);
     // The button is: the plan, the agreement to it and the next step leave in one save.
     await call(tidying(flow).onContinue);
-    expect(step(flow)).toBe(5);
+    expect(step(flow)).toBe(TOOLS_STEP);
     await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
-    expect(sent('PATCH /api/onboarding/state').slice(saves)).toEqual([{ currentStep: 5, ...agreedTo(), expectedVersion: 1 }]);
+    expect(sent('PATCH /api/onboarding/state').slice(saves)).toEqual([{ currentStep: savedStep('connectors'), ...agreedTo(), expectedVersion: 1 }]);
 
     await call(byType(flow.view(), ConnectorsStep).onContinue);
+    expect(step(flow)).toBe(WORK_STEP);
+    expect(byType(flow.view(), ImportPreviewStep).scan).toMatchObject({ status: 'ready' });
+    await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
+    expect(sent('PATCH /api/onboarding/state').at(-1)).toEqual({ currentStep: savedStep('workstreams'), expectedVersion: 1 });
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
     expect(flow.markup()).toContain('6 of 6');
     await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
     await settle();
@@ -166,7 +171,6 @@ describe('the setup flow', () => {
         ...agreedTo(),
         quietHours: { enabled: true, start: '22:00', end: '08:00', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
         alerts: { humanBlockingAsks: true, urgentFailures: true, routineAgentTurnsMuted: true },
-        workspaceOverrides: [{ clusterId: 'ws:design-system', mergeInto: 'ws:payments-api' }],
       },
       expectedVersion: 1,
     });
@@ -183,16 +187,16 @@ describe('the setup flow', () => {
     const flow = await mountRun();
     await toTidying(flow);
     await call(tidying(flow).onContinue);
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
     await act(async () => vi.advanceTimersByTime(PLAN_SEEN_MS));
     expect(await press(win, 'keydown', { key: 'Enter', target: target('none') })).toEqual({ prevented: true });
-    expect(step(flow)).toBe(4);
-    for (const n of [5, 6]) expect(byAttr(flow.view(), 'data-onb-dash', n).disabled).toBe(true);
+    expect(step(flow)).toBe(TIDYING_STEP);
+    for (const n of [TOOLS_STEP, WORK_STEP, 6]) expect(byAttr(flow.view(), 'data-onb-dash', n).disabled).toBe(true);
     await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
     expect(sent('PATCH /api/onboarding/state').some((body) => 'maintenanceModel' in body || 'maintenanceConsent' in body)).toBe(false);
   });
 
-  it('a double-click moves one screen, so the second click on Import never skips the plan', async () => {
+  it('a double-click moves one screen, so the second click on the connect screen never skips the plan', async () => {
     const flow = await mountRun();
     // A screen keeps its buttons while it animates out, so the second click lands on the old one.
     const sample = byType(flow.view(), SampleInboxStep).onContinue;
@@ -200,28 +204,28 @@ describe('the setup flow', () => {
     await call(sample);
     expect(step(flow)).toBe(2);
     await settle();
-    await call(byType(flow.view(), ConnectT3Step).onContinue);
-    const importing = byType(flow.view(), ImportPreviewStep).onContinue;
-    await call(importing);
-    await call(importing);
-    expect(step(flow)).toBe(4);
+    const connecting = byType(flow.view(), ConnectT3Step).onContinue;
+    await call(connecting);
+    await call(connecting);
+    expect(step(flow)).toBe(TIDYING_STEP);
     await call(tidying(flow).onPick, codexPick);
     const agreeing = tidying(flow).onContinue;
     await call(agreeing);
     await call(agreeing);
-    expect(step(flow)).toBe(5);
+    expect(step(flow)).toBe(TOOLS_STEP);
     const back = byType(flow.view(), ConnectorsStep).onBack;
     await call(back);
     await call(back);
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
     // Nor does the last screen's button finish setup for someone who has just gone back from it.
     await call(tidying(flow).onContinue);
     await call(byType(flow.view(), ConnectorsStep).onContinue);
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
     const last = byType(flow.view(), QuietHoursMobileStep);
     await call(last.onBack);
     await call(last.onFinish);
     await settle();
-    expect(step(flow)).toBe(5);
+    expect(step(flow)).toBe(WORK_STEP);
     expect(sent('POST /api/onboarding/complete')).toEqual([]);
     expect(done).toEqual([]);
   });
@@ -237,12 +241,12 @@ describe('the setup flow', () => {
     await toTidying(flow);
     expect(flow.markup()).toContain('Pick a plan later');
     await call(tidying(flow).onContinue);
-    expect(step(flow)).toBe(5);
+    expect(step(flow)).toBe(TOOLS_STEP);
     // The dashes lead back and forth again, since the step was answered.
-    await click(byAttr(flow.view(), 'data-onb-dash', 4));
-    await click(byAttr(flow.view(), 'data-onb-dash', 5));
-    expect(step(flow)).toBe(5);
-    expect((await finishFrom5(flow)).preferences).toMatchObject({ maintenanceModel: null, maintenanceConsent: null });
+    await click(byAttr(flow.view(), 'data-onb-dash', TIDYING_STEP));
+    await click(byAttr(flow.view(), 'data-onb-dash', TOOLS_STEP));
+    expect(step(flow)).toBe(TOOLS_STEP);
+    expect((await finishFromTools(flow)).preferences).toMatchObject({ maintenanceModel: null, maintenanceConsent: null });
   });
 
   it('keeps the agreed plan while the list cannot be read, and drops it when T3 no longer has any', async () => {
@@ -259,8 +263,8 @@ describe('the setup flow', () => {
       const flow = await mountRun(agreedState(4));
       await settle();
       await call(tidying(flow).onContinue);
-      expect(step(flow)).toBe(5);
-      expect((await finishFrom5(flow)).preferences).toMatchObject(kept ? agreedTo() : { maintenanceModel: null, maintenanceConsent: null });
+      expect(step(flow)).toBe(TOOLS_STEP);
+      expect((await finishFromTools(flow)).preferences).toMatchObject(kept ? agreedTo() : { maintenanceModel: null, maintenanceConsent: null });
       await flow.unmount();
       http.mockReset();
       vi.useRealTimers();
@@ -278,7 +282,7 @@ describe('the setup flow', () => {
     // Past the step, the dashes lead back and forth.
     const later = await mountRun(agreedState(6));
     await settle();
-    await click(byAttr(later.view(), 'data-onb-dash', 4));
+    await click(byAttr(later.view(), 'data-onb-dash', TIDYING_STEP));
     expect(later.markup()).toContain('Tidy with Codex');
     await click(byAttr(later.view(), 'data-onb-dash', 6));
     expect(step(later)).toBe(6);
@@ -287,11 +291,11 @@ describe('the setup flow', () => {
   it('a card picked after going back keeps the dashes shut until its button is pressed', async () => {
     const flow = await mountRun(agreedState(6));
     await settle();
-    await click(byAttr(flow.view(), 'data-onb-dash', 4));
+    await click(byAttr(flow.view(), 'data-onb-dash', TIDYING_STEP));
     await call(tidying(flow).onPick, claudePick);
     expect(byAttr(flow.view(), 'data-onb-dash', 6).disabled).toBe(true);
     await call(tidying(flow).onContinue);
-    expect((await finishFrom5(flow)).preferences).toMatchObject(agreedTo(claudePick));
+    expect((await finishFromTools(flow)).preferences).toMatchObject(agreedTo(claudePick));
   });
 
   it('reads the plans again as the step opens when the last read failed, and asks T3 again only when told to', async () => {
@@ -301,20 +305,20 @@ describe('the setup flow', () => {
       'POST /api/onboarding/scan-preview': () => (fail ? reply({ ok: false, error: 'down' }, 500) : reply({ ok: true, preview: scanResult() })),
     });
     const flow = await mountRun();
+    const scans = () => sent('POST /api/onboarding/scan-preview');
     await call(byType(flow.view(), SampleInboxStep).onContinue);
     await settle();
-    await call(byType(flow.view(), ConnectT3Step).onContinue);
-    expect(byType(flow.view(), ImportPreviewStep).scan).toMatchObject({ status: 'error' });
+    expect(scans()).toHaveLength(1);
     fail = false;
-    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
     await settle();
     expect(flow.markup()).toContain('Pick a plan first');
-    const scans = () => sent('POST /api/onboarding/scan-preview');
+    expect(scans()).toHaveLength(2);
     expect(scans().some((body) => body.freshPlans)).toBe(false);
     // "Check again" is the person's word that something changed in T3.
     await call(tidying(flow).onCheckAgain);
     await settle();
-    expect(scans().at(-1)).toEqual({ workspaceOverrides: [], refresh: true, freshPlans: true });
+    expect(scans().at(-1)).toEqual({ refresh: true, freshPlans: true });
   });
 
   it('a "Check again" that fails leaves the cards and the pick, says so above them, and is made good on the next visit', async () => {
@@ -333,7 +337,7 @@ describe('the setup flow', () => {
     expect(flow.markup()).toContain(LIST_NOT_READ_AGAIN);
     expect(flow.markup()).toContain('Tidy with Codex');
     await call(tidying(flow).onContinue);
-    expect(step(flow)).toBe(5);
+    expect(step(flow)).toBe(TOOLS_STEP);
     fail = false;
     await call(byType(flow.view(), ConnectorsStep).onBack);
     await settle();
@@ -359,11 +363,11 @@ describe('the setup flow', () => {
     await settle();
     await call(tidying(flow).onPick, codexPick);
     await call(tidying(flow).onContinue);
-    expect(step(flow)).toBe(5);
+    expect(step(flow)).toBe(TOOLS_STEP);
     await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
     await settle();
     // The first plan saved stands, so this window's is not sent again, and the person sees which counts.
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
     expect(flow.markup()).toContain('You picked Claude in another window.');
     expect(flow.markup()).toContain('Tidy with Claude');
     expect(sent('PATCH /api/onboarding/state')).toHaveLength(1);
@@ -374,8 +378,8 @@ describe('the setup flow', () => {
     await call(tidying(flow).onPick, codexPick);
     expect(flow.markup()).toContain('Press the button below to use Codex instead.');
     await call(tidying(flow).onContinue);
-    expect(step(flow)).toBe(5);
-    expect((await finishFrom5(flow)).preferences).toMatchObject(agreedTo());
+    expect(step(flow)).toBe(TOOLS_STEP);
+    expect((await finishFromTools(flow)).preferences).toMatchObject(agreedTo());
   });
 
   it('a finish refused because another window agreed to another plan goes back to the step too', async () => {
@@ -393,13 +397,11 @@ describe('the setup flow', () => {
     await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
     await settle();
     expect(done).toEqual([]);
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
     expect(flow.markup()).toContain('You picked Claude in another window.');
     refuse = false;
     await call(tidying(flow).onContinue);
-    await call(byType(flow.view(), ConnectorsStep).onContinue);
-    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
-    await settle();
+    await finishFromTools(flow);
     expect(sent('POST /api/onboarding/complete')[1]).toMatchObject({ preferences: agreedTo(claudePick), expectedVersion: 5 });
   });
 
@@ -424,11 +426,11 @@ describe('the setup flow', () => {
     // The person agreed to Codex here and pressed Finish. Claude is not put to use behind their back.
     expect(sent('POST /api/onboarding/complete')).toEqual([]);
     expect(done).toEqual([]);
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
     expect(flow.markup()).toContain('You picked Claude in another window.');
     // The step answers, and setup finishes with that plan and the choice made here.
     await call(tidying(flow).onContinue);
-    const finished = await finishFrom5(flow);
+    const finished = await finishFromTools(flow);
     expect(finished.preferences).toMatchObject({ ...agreedTo(claudePick), alerts: { urgentFailures: false } });
     expect(done).toMatchObject([{ outcome: 'completed' }]);
   });
@@ -460,7 +462,7 @@ describe('the setup flow', () => {
     await call(tidying(flow).onPick, codexPick);
     // The foot starts 883 pixels down in a window 600 tall: nothing is recorded and the step stays.
     await call(tidying(flow).onContinue);
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
     expect(view.foot.scrollIntoView).toHaveBeenCalledTimes(1);
     expect(view.button.focus).toHaveBeenCalledTimes(1);
     await wait(SAVE_DELAY_MS);
@@ -468,8 +470,8 @@ describe('the setup flow', () => {
     // Now in view: the same press agrees to the plan on screen.
     view.at.top = 400;
     await call(tidying(flow).onContinue);
-    expect(step(flow)).toBe(5);
-    expect((await finishFrom5(flow)).preferences).toMatchObject(agreedTo());
+    expect(step(flow)).toBe(TOOLS_STEP);
+    expect((await finishFromTools(flow)).preferences).toMatchObject(agreedTo());
   });
 
   it('where the window can never show the sentence and the button together, the press after the reveal goes on', async () => {
@@ -481,10 +483,10 @@ describe('the setup flow', () => {
     await toTidying(flow);
     await call(tidying(flow).onPick, codexPick);
     await call(tidying(flow).onContinue);
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
     expect(view.foot.scrollIntoView).toHaveBeenCalledTimes(1);
     await call(tidying(flow).onContinue);
-    expect(step(flow)).toBe(5);
+    expect(step(flow)).toBe(TOOLS_STEP);
   });
 
   it('ignores Enter held down, on the page and on a focused button, so one press moves one step at most', async () => {
@@ -496,15 +498,15 @@ describe('the setup flow', () => {
     await call(tidying(flow).onPick, codexPick);
     await look();
     expect(await enter('none', true)).toEqual({ prevented: true });
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
     // On the focused main button a repeat would click it: it is cancelled too.
     expect(await enter('main', true)).toEqual({ prevented: true });
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
     // A fresh press still moves one step.
     await enter();
-    expect(step(flow)).toBe(5);
+    expect(step(flow)).toBe(TOOLS_STEP);
     expect(await enter('none', true)).toEqual({ prevented: true });
-    expect(step(flow)).toBe(5);
+    expect(step(flow)).toBe(TOOLS_STEP);
   });
 
   it('after a reveal, Enter waits 600 ms, so the plan is on screen before it can be agreed to', async () => {
@@ -522,10 +524,10 @@ describe('the setup flow', () => {
     expect(await enter('main')).toEqual({ prevented: true });
     await wait(400);
     expect(await enter()).toEqual({ prevented: true });
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
     await wait(200);
     await enter();
-    expect(step(flow)).toBe(5);
+    expect(step(flow)).toBe(TOOLS_STEP);
   });
 
   it('Enter right after a card was picked waits too, and so does a change of card', async () => {
@@ -538,15 +540,15 @@ describe('the setup flow', () => {
     await call(tidying(flow).onPick, codexPick);
     await wait(55);
     expect(await enter()).toEqual({ prevented: true });
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
     await look();
     await call(tidying(flow).onPick, claudePick);
     expect(await enter()).toEqual({ prevented: true });
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
     await look();
     await enter();
-    expect(step(flow)).toBe(5);
-    expect((await finishFrom5(flow)).preferences).toMatchObject(agreedTo(claudePick));
+    expect(step(flow)).toBe(TOOLS_STEP);
+    expect((await finishFromTools(flow)).preferences).toMatchObject(agreedTo(claudePick));
   });
 
   it('Enter that arrives together with a pick never agrees to the card picked before', async () => {
@@ -565,10 +567,10 @@ describe('the setup flow', () => {
       key = await enter();
     });
     expect(key).toEqual({ prevented: true });
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
     await look();
     await enter();
-    expect((await finishFrom5(flow)).preferences).toMatchObject(agreedTo(claudePick));
+    expect((await finishFromTools(flow)).preferences).toMatchObject(agreedTo(claudePick));
   });
 
   it('leaves Enter on a card, a list or another button to it, right after a pick and off screen', async () => {
@@ -584,7 +586,7 @@ describe('the setup flow', () => {
     for (const on of ['button', 'input'] as const) expect(await enter(on)).toEqual({ prevented: false });
     expect(view.foot.scrollIntoView).not.toHaveBeenCalled();
     expect(view.button.focus).not.toHaveBeenCalled();
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
   });
 
   it('Enter on the picked card, where a click leaves the focus, agrees like the button once the plan was seen', async () => {
@@ -596,14 +598,14 @@ describe('the setup flow', () => {
     await call(tidying(flow).onPick, codexPick);
     await wait(300);
     expect(await enter('picked')).toEqual({ prevented: true });
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
     await wait(PLAN_SEEN_MS);
     expect(await enter('picked')).toEqual({ prevented: true });
-    expect(step(flow)).toBe(5);
-    expect((await finishFrom5(flow)).preferences).toMatchObject(agreedTo());
+    expect(step(flow)).toBe(TOOLS_STEP);
+    expect((await finishFromTools(flow)).preferences).toMatchObject(agreedTo());
   });
 
-  it('coming back to the step starts the wait again, so a quick second Enter from the import does not agree', async () => {
+  it('coming back to the step starts the wait again, so a quick second Enter from the screen before does not agree', async () => {
     vi.useFakeTimers();
     const view = page(860);
     view.at.top = 400;
@@ -611,16 +613,16 @@ describe('the setup flow', () => {
     await settle();
     await look();
     await call(tidying(flow).onBack);
-    expect(step(flow)).toBe(3);
-    // Two presses in a row: the first leaves the import, the second must not answer for the plan.
+    expect(step(flow)).toBe(2);
+    // Two presses in a row: the first leaves the connect screen, the second must not answer for the plan.
     await enter();
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
     await wait(55);
     expect(await enter()).toEqual({ prevented: true });
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
     await look();
     await enter();
-    expect(step(flow)).toBe(5);
+    expect(step(flow)).toBe(TOOLS_STEP);
   });
 
   it('after a slow read, Enter 20 or 60 ms after the plan renders is refused, and a press a second later agrees', async () => {
@@ -640,10 +642,10 @@ describe('the setup flow', () => {
       await settle();
       await wait(at);
       expect(await enter()).toEqual({ prevented: true });
-      expect(step(flow)).toBe(4);
+      expect(step(flow)).toBe(TIDYING_STEP);
       await wait(1000);
       await enter();
-      expect(step(flow)).toBe(5);
+      expect(step(flow)).toBe(TOOLS_STEP);
       await flow.unmount();
       http.mockReset();
       vi.useRealTimers();
@@ -663,10 +665,10 @@ describe('the setup flow', () => {
     // The pick is still there after the read, since the list still offers it.
     expect(flow.markup()).toContain('Tidy with Codex');
     expect(await enter()).toEqual({ prevented: true });
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
     await look();
     await enter();
-    expect(step(flow)).toBe(5);
+    expect(step(flow)).toBe(TOOLS_STEP);
   });
 
   it('Enter while the step is not on the page yet records nothing, so the wait starts once it is', async () => {
@@ -680,16 +682,16 @@ describe('the setup flow', () => {
     await settle();
     expect(await enter()).toEqual({ prevented: true });
     expect(await enter('main')).toEqual({ prevented: true });
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
     await wait(PLAN_SEEN_MS + 10);
     // The foot arrives in view: the press right then does not count the time it was missing.
     vi.stubGlobal('document', { querySelector: shown });
     expect(await enter()).toEqual({ prevented: true });
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
     expect(view.foot.scrollIntoView).not.toHaveBeenCalled();
     await look();
     await enter();
-    expect(step(flow)).toBe(5);
+    expect(step(flow)).toBe(TOOLS_STEP);
   });
 
   it('a click right after a reveal is not held back', async () => {
@@ -701,7 +703,7 @@ describe('the setup flow', () => {
     await enter();
     view.at.top = 400;
     await call(tidying(flow).onContinue);
-    expect(step(flow)).toBe(5);
+    expect(step(flow)).toBe(TOOLS_STEP);
   });
 
   it('with no plan on offer, Enter goes on without one after the same wait', async () => {
@@ -714,20 +716,22 @@ describe('the setup flow', () => {
     });
     const flow = await mountRun();
     await toTidying(flow);
-    // A quick second Enter from the import screen must not answer for a screen nobody has read.
+    // A quick second Enter from the connect screen must not answer for a screen nobody has read.
     expect(await enter()).toEqual({ prevented: true });
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
     await look();
     await enter();
-    expect(step(flow)).toBe(5);
+    expect(step(flow)).toBe(TOOLS_STEP);
   });
 
   it('replays without saving anything', async () => {
     vi.useFakeTimers();
     const flow = await mountFlow('preview', { ...agreedState(6), status: 'completed', shouldAutoStart: false });
     expect(flow.markup()).toContain('Preview');
-    for (const screen of [SampleInboxStep, ConnectT3Step, ImportPreviewStep, TidyingStep, ConnectorsStep]) {
+    for (const screen of [SampleInboxStep, ConnectT3Step, TidyingStep, ConnectorsStep, ImportPreviewStep]) {
       await settle();
+      // Its step 2 connects nothing, so the import step may not send anybody there.
+      if (screen === ImportPreviewStep) expect(byType(flow.view(), screen).live).toBe(false);
       // The plan in use is marked, and not picked for the person here either.
       if (screen === TidyingStep) {
         expect(flow.markup()).toContain('Pick a plan first');
@@ -761,7 +765,7 @@ describe('the setup flow', () => {
   });
 
   it('resumes a first run at the saved screen and replays from the first', async () => {
-    const saved = stateDto({ status: 'in_progress', currentStep: 5 });
+    const saved = stateDto({ status: 'in_progress', currentStep: savedStep('workstreams') });
     const resumed = await mountFlow('first-run', saved);
     expect(resumed.markup()).toContain('5 of 6');
     const replay = await mountFlow('preview', saved);
@@ -973,7 +977,7 @@ describe('the setup flow', () => {
   it('reads T3 again quietly while a paired machine is still sending its threads, and shows them once they arrive', async () => {
     vi.useFakeTimers();
     const waiting = scanResult({
-      connecting: true, clusters: [], totals: { userThreads: 0, buriedAsks: null, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } },
+      connecting: true, totals: { userThreads: 0, buriedAsks: null, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } },
       machines: [{ id: 'env-A', name: 'build-host', thisDevice: true, threads: 0, state: 'sending' }],
     });
     const second = hold();
@@ -982,14 +986,11 @@ describe('the setup flow', () => {
       'PATCH /api/onboarding/state': () => reply({ ok: true, state: stateDto({ status: 'in_progress' }) }),
       'POST /api/onboarding/scan-preview': () => (answers.shift() ?? (() => reply({ ok: true, preview: scanResult() })))(),
     });
-    const flow = await mount(() => OnboardingFlow({
-      mode: 'first-run', state: stateDto({ status: 'in_progress', currentStep: 3 }), dark: false, onToggleTheme,
-      onDone: (r) => done.push(r),
-    }));
+    const flow = await mountRun(atWork);
     await settle();
     const scans = () => sent('POST /api/onboarding/scan-preview');
     const preview = () => byType(flow.view(), ImportPreviewStep);
-    expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }]);
+    expect(scans()).toEqual([{ refresh: false }]);
     expect(preview().scan).toMatchObject({ status: 'ready', result: { connecting: true } });
     // The counts wait for the machine: no sample, no zeros, only its line.
     expect(flow.markup()).toContain('Scanning T3');
@@ -998,7 +999,7 @@ describe('the setup flow', () => {
 
     await act(async () => vi.advanceTimersByTime(CONNECTING_RESCAN_MS));
     // The server reads T3 again as long as a machine is sending, so nothing has to ask it to.
-    expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }, { workspaceOverrides: [], refresh: false }]);
+    expect(scans()).toEqual([{ refresh: false }, { refresh: false }]);
     // The read is quiet: the screen keeps the line until the answer comes.
     expect(preview().scan).toMatchObject({ status: 'ready', result: { connecting: true } });
     second.release(reply({ ok: true, preview: scanResult() }));
@@ -1006,17 +1007,17 @@ describe('the setup flow', () => {
     const scan = preview().scan as { status: string; result: { connecting?: boolean } | null };
     expect(scan.status).toBe('ready');
     expect(scan.result?.connecting).toBeUndefined();
-    expect(flow.markup()).toContain('Payments API');
+    expect(flow.markup()).toContain('15 threads');
     expect(flow.markup()).not.toContain('Scanning T3');
     // Once the threads are in, nothing more is read on its own.
     await act(async () => vi.advanceTimersByTime(CONNECTING_RESCAN_MS * 5));
     expect(scans()).toHaveLength(2);
   });
 
-  it('reads again for one minute of waiting however slow each read is, then says so and offers the scan, and reads nothing once the plan is chosen', async () => {
+  it('reads again for one minute of waiting however slow each read is, then says so and offers the scan, and only on the two screens that show it', async () => {
     vi.useFakeTimers();
     const waiting = scanResult({
-      connecting: true, clusters: [], totals: { userThreads: 0, buriedAsks: null, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } },
+      connecting: true, totals: { userThreads: 0, buriedAsks: null, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } },
       machines: [{ id: 'env-A', name: 'build-host', thisDevice: true, threads: 0, state: 'sending' }],
     });
     // The server holds each read up to four seconds while the machine connects.
@@ -1025,17 +1026,14 @@ describe('the setup flow', () => {
       'PATCH /api/onboarding/state': () => reply({ ok: true, state: stateDto({ status: 'in_progress' }) }),
       'POST /api/onboarding/scan-preview': slow,
     });
-    const flow = await mount(() => OnboardingFlow({
-      mode: 'first-run', state: stateDto({ status: 'in_progress', currentStep: 3 }), dark: false, onToggleTheme,
-      onDone: (r) => done.push(r),
-    }));
+    const flow = await mountRun(atWork);
     const scans = () => sent('POST /api/onboarding/scan-preview').length;
     const preview = () => byType(flow.view(), ImportPreviewStep);
     const wait = async (ms: number) => {
       for (let t = 0; t < ms; t += 500) await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     };
     await wait(4_000);
-    expect(preview().scan).toMatchObject({ status: 'ready', result: { connecting: true } });
+    expect(preview()).toMatchObject({ live: true, scan: { status: 'ready', result: { connecting: true } } });
     // While the machine connects, the header claims no count either.
     expect(flow.markup()).not.toContain('agent threads left out');
 
@@ -1055,48 +1053,47 @@ describe('the setup flow', () => {
     await wait(10_000);
     expect(scans()).toBe(afterEnd);
 
-    // Only the threads never came: the plans that read brought still stand on the next screen.
-    await call(preview().onContinue);
+    // Only the threads never came: the plans that read brought still stand on their screen, and nothing is read.
+    await click(byAttr(flow.view(), 'data-onb-dash', TIDYING_STEP));
     expect(flow.markup()).toContain('Pick a plan first');
     expect(flow.markup()).not.toContain(LIST_NOT_READ_AGAIN);
-    await call(tidying(flow).onBack);
+    await wait(10_000);
+    expect(scans()).toBe(afterEnd);
 
-    // Scan again reads for a new minute. The next screen goes on reading, so a machine that connects
-    // now still brings the room of its plans.
-    await call(preview().onRescan);
-    await wait(4_000);
-    expect(preview().scan).toMatchObject({ status: 'ready', result: { connecting: true } });
-    await call(preview().onContinue);
-    expect(step(flow)).toBe(4);
-    const atFour = scans();
-    await wait(CONNECTING_RESCAN_MS + 4_000);
-    expect(scans()).toBe(atFour + 1);
-    // The next read is a second away when the operator leaves with a plan: it never goes.
+    // The threads' screen reads for a new minute whenever it opens, since they may have come meanwhile.
     await call(tidying(flow).onPick, codexPick);
     await call(tidying(flow).onContinue);
-    expect(step(flow)).toBe(5);
-    await wait(25_000);
-    expect(scans()).toBe(atFour + 1);
-
-    // Coming back to a scan still waiting reads again; leaving for the connect screen stops it too.
-    await click(byAttr(flow.view(), 'data-onb-dash', 3));
-    expect(step(flow)).toBe(3);
+    await wait(10_000);
+    expect(scans()).toBe(afterEnd);
+    await call(byType(flow.view(), ConnectorsStep).onContinue);
+    expect(step(flow)).toBe(WORK_STEP);
+    await wait(4_000);
+    expect(preview().scan).toMatchObject({ status: 'ready', result: { connecting: true } });
+    expect(scans()).toBe(afterEnd + 1);
     await wait(CONNECTING_RESCAN_MS + 4_000);
-    expect(scans()).toBe(atFour + 2);
+    expect(scans()).toBe(afterEnd + 2);
+
+    // The next read is a second away as the operator goes on to the alerts: it never goes.
+    await call(preview().onContinue);
+    expect(step(flow)).toBe(6);
+    await wait(25_000);
+    expect(scans()).toBe(afterEnd + 2);
+
+    // On the plans' screen it goes on, so a machine that connects now still brings the room of its plans.
+    await click(byAttr(flow.view(), 'data-onb-dash', TIDYING_STEP));
+    await wait(CONNECTING_RESCAN_MS + 4_000);
+    expect(scans()).toBe(afterEnd + 3);
     await click(byAttr(flow.view(), 'data-onb-dash', 2));
     expect(step(flow)).toBe(2);
     await wait(25_000);
-    expect(scans()).toBe(atFour + 2);
+    expect(scans()).toBe(afterEnd + 3);
   });
 
   describe('while a second machine is still sending its threads', () => {
     const machine = (name: string, threads: number, state: ScanMachine['state'] = 'read'): ScanMachine =>
       ({ id: `env-${name}`, name, thisDevice: name === 'Laptop', threads, state });
     const early = scanResult({ machines: [machine('Laptop', 15), machine('Studio', 0, 'sending')] });
-    const both = scanResult({
-      machines: [machine('Laptop', 15), machine('Studio', 4)],
-      clusters: [...early.clusters, { id: machineClusterId('ws:studio'), label: 'Studio', suggestedLabel: 'Studio', threadCount: 4, buriedAskCount: 0, projectCount: 0, mergedFrom: [] }],
-    });
+    const both = scanResult({ machines: [machine('Laptop', 15), machine('Studio', 4)], totals: { ...early.totals, userThreads: 19 } });
     const scans = () => sent('POST /api/onboarding/scan-preview').length;
     const preview = (flow: Mounted) => byType(flow.view(), ImportPreviewStep);
     const wait = async (ms: number) => {
@@ -1108,32 +1105,28 @@ describe('the setup flow', () => {
         'PATCH /api/onboarding/state': () => reply({ ok: true, state: stateDto({ status: 'in_progress' }) }),
         'POST /api/onboarding/scan-preview': () => (answers.shift() ?? last)(),
       });
-      const flow = await mountRun(stateDto({ status: 'in_progress', currentStep: 3 }));
+      const flow = await mountRun(atWork);
       await settle();
       return flow;
     };
 
-    it('shows the others and brings its threads in by itself, whatever was renamed or failed meanwhile', async () => {
+    it('shows the others and brings its threads in by itself, whatever failed meanwhile', async () => {
       const flow = await mountImport([
         () => reply({ ok: true, preview: early }), () => reply({ ok: false, error: 'busy' }, 503), () => reply({ ok: true, preview: early }),
       ], () => reply({ ok: true, preview: both }));
-      expect(flow.markup()).toContain('Payments API');
-      expect(flow.markup()).toContain('Still sending its threads');
-      await call(preview(flow).onPrefsChange, { workspaceOverrides: [{ clusterId: 'ws:payments-api', label: 'Payments Core' }] });
+      for (const shown of ['15 threads', 'Still sending its threads']) expect(flow.markup()).toContain(shown);
 
       // A read of setup's own that fails takes nothing away and says nothing.
       await wait(CONNECTING_RESCAN_MS);
       expect(scans()).toBe(2);
       expect(preview(flow).scan).toMatchObject({ status: 'ready', error: null });
-      for (const kept of ['Payments Core', 'Still sending its threads']) expect(flow.markup()).toContain(kept);
+      for (const kept of ['15 threads', 'Still sending its threads']) expect(flow.markup()).toContain(kept);
 
       await wait(CONNECTING_RESCAN_MS * 2);
       expect(scans()).toBe(4);
       const html = flow.markup();
-      expect(html).toContain('4 threads');
+      for (const here of ['>19<', '15 threads', '>4 threads']) expect(html).toContain(here);
       expect(html).not.toContain('Still sending');
-      expect(html).toContain('Payments Core');
-      expect(html).not.toContain('Payments API');
       // Everything is here, so nothing more is read.
       await wait(CONNECTING_RESCAN_MS * 5);
       expect(scans()).toBe(4);
@@ -1154,7 +1147,7 @@ describe('the setup flow', () => {
     });
 
     it('waits on when a read fails before the first thread is here', async () => {
-      const none = scanResult({ connecting: true, clusters: [], machines: [machine('Laptop', 0, 'sending')] });
+      const none = scanResult({ connecting: true, machines: [machine('Laptop', 0, 'sending')] });
       const flow = await mountImport([
         () => reply({ ok: true, preview: none }), () => reply({ ok: false, error: 'busy' }, 503),
       ], () => reply({ ok: true, preview: both }));
@@ -1164,7 +1157,7 @@ describe('the setup flow', () => {
       expect(flow.markup()).not.toContain('data-onb-retry');
       await wait(CONNECTING_RESCAN_MS);
       expect(scans()).toBe(3);
-      expect(flow.markup()).toContain('Payments API');
+      expect(flow.markup()).toContain('15 threads');
     });
 
     it('stops after a minute, keeps what it has and says that one can go on', async () => {
@@ -1173,7 +1166,7 @@ describe('the setup flow', () => {
       const ended = scans();
       expect(ended).toBeGreaterThan(30);
       const html = flow.markup();
-      for (const kept of ['Payments API', '15 threads', 'Threads not here yet', 'You can go on. The threads of Studio come in by themselves.', 'Scan again']) expect(html).toContain(kept);
+      for (const kept of ['15 threads', 'Threads not here yet', 'You can go on. The threads of Studio come in by themselves.', 'Scan again']) expect(html).toContain(kept);
       for (const gone of ['Still sending', CONNECTING_GAVE_UP, 'aria-busy="true"']) expect(html).not.toContain(gone);
       await wait(20_000);
       expect(scans()).toBe(ended);
@@ -1184,24 +1177,38 @@ describe('the setup flow', () => {
       expect(scans()).toBe(ended + 2);
       expect(flow.markup()).toContain('Still sending its threads');
       expect(flow.markup()).not.toContain('You can go on');
-      // The plans on the next screen come from this computer's T3, so another machine is not waited for there.
-      await call(preview(flow).onContinue);
-      expect(step(flow)).toBe(4);
+      // The plans come from this computer's T3, so another machine is not waited for on their screen.
+      await click(byAttr(flow.view(), 'data-onb-dash', TIDYING_STEP));
+      expect(step(flow)).toBe(TIDYING_STEP);
       await wait(20_000);
       expect(scans()).toBe(ended + 2);
     });
   });
 
   it('saves what was picked on the tools screen before it moves on, and stays there when that fails', async () => {
-    const flow = await mountFlow('first-run', stateDto({ status: 'in_progress', currentStep: 5 }));
+    const flow = await mountFlow('first-run', stateDto({ status: 'in_progress', currentStep: savedStep('connectors') }));
     const save = vi.fn(async () => false);
     (byType(flow.view(), ConnectorsStep).saver as { current: unknown }).current = save;
     await call(byType(flow.view(), ConnectorsStep).onContinue);
     await press(win, 'keydown', { key: 'Enter' });
     expect(save).toHaveBeenCalledTimes(2);
-    expect(step(flow)).toBe(5);
+    expect(step(flow)).toBe(TOOLS_STEP);
     save.mockResolvedValue(true);
     await press(win, 'keydown', { key: 'Enter' });
+    expect(step(flow)).toBe(WORK_STEP);
+  });
+
+  it('saves them before a later step\'s dash too, and opens that step', async () => {
+    const flow = await mountFlow('first-run', stateDto({ status: 'in_progress', currentStep: savedStep('alerts') }));
+    await settle();
+    await click(byAttr(flow.view(), 'data-onb-dash', TOOLS_STEP));
+    const save = vi.fn(async () => false);
+    (byType(flow.view(), ConnectorsStep).saver as { current: unknown }).current = save;
+    await click(byAttr(flow.view(), 'data-onb-dash', 6));
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(step(flow)).toBe(TOOLS_STEP);
+    save.mockResolvedValue(true);
+    await click(byAttr(flow.view(), 'data-onb-dash', 6));
     expect(step(flow)).toBe(6);
   });
 
@@ -1209,10 +1216,10 @@ describe('the setup flow', () => {
     const flow = await mountFlow('first-run');
     await call(byType(flow.view(), SampleInboxStep).onContinue);
     await call(byType(flow.view(), ConnectT3Step).onContinue);
-    expect(byAttr(flow.view(), 'data-onb-dash', 4).disabled).toBe(true);
+    expect(byAttr(flow.view(), 'data-onb-dash', TOOLS_STEP).disabled).toBe(true);
     await click(byAttr(flow.view(), 'data-onb-dash', 1));
     expect(flow.markup()).toContain('1 of 6');
-    await click(byAttr(flow.view(), 'data-onb-dash', 3));
+    await click(byAttr(flow.view(), 'data-onb-dash', TIDYING_STEP));
     expect(flow.markup()).toContain('3 of 6');
     await click(byAttr(flow.view(), 'data-onb-theme', true));
     expect(onToggleTheme).toHaveBeenCalled();
