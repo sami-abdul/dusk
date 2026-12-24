@@ -1,32 +1,36 @@
 import { CalendarClock } from 'lucide-react';
+import { lineThatMovesIt } from '@dusk/shared';
 import { plainWords } from '@dusk/shared/markdown';
 import { Button } from '@/components/ui/button';
+import type { InboxCard } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { dayWords, type RowModel } from './logic';
 
 interface MovedLineProps {
-  moved: NonNullable<RowModel['moved']>;
-  /** What a screen reader calls the item. */
-  item: string;
+  /** What the person's own words did. */
+  says: string;
+  /** Those words. */
+  quote: string;
+  /** What a screen reader calls the way back. */
+  undo: string;
   roomy: boolean;
   disabled: boolean;
   onUndo: () => void;
 }
 
-/** The day that the person moved an item to, with their own words, and the way back to the old one. */
-export function MovedLine({ moved, item, roomy, disabled, onUndo }: MovedLineProps) {
-  const words = plainWords(moved.quote).trim();
+/** What the person moved in their own words, with those words, and the way back. */
+export function MovedLine({ says, quote, undo, roomy, disabled, onUndo }: MovedLineProps) {
+  const words = plainWords(quote).trim();
   return (
-    <div data-decision-moved className="mt-1">
+    <>
       <div className="flex items-center gap-1.5 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
         <CalendarClock size={13} className="shrink-0 text-[var(--ink-tertiary)]" aria-hidden />
-        <span>Moved to {dayWords(moved)}</span>
+        <span>{says}</span>
         <Button
           type="button"
           size={roomy ? 'default' : 'compact'}
           variant="ghost"
           className={cn('-my-1 text-[var(--brand-ink)]', roomy && 'h-11')}
-          aria-label={`Undo the move of ${item}`}
+          aria-label={undo}
           data-undo-move
           disabled={disabled}
           onClick={onUndo}
@@ -39,6 +43,14 @@ export function MovedLine({ moved, item, roomy, disabled, onUndo }: MovedLinePro
           “{words}”
         </p>
       )}
-    </div>
+    </>
   );
+}
+
+type Kept = NonNullable<InboxCard['keptBy']>;
+export const keptWords = ({ quote }: Kept): string => `Kept open, because you moved ${lineThatMovesIt(quote) === null ? 'something' : 'it'}`;
+
+/** Why a card is still open when nobody could read what the person's words move, or to which day. Undo says that they move nothing. */
+export function KeptLine({ kept, ...line }: { kept: Kept } & Pick<MovedLineProps, 'roomy' | 'disabled' | 'onUndo'>) {
+  return <MovedLine says={keptWords(kept)} quote={kept.quote} undo="Undo, these words move nothing" {...line} />;
 }

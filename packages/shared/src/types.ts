@@ -158,6 +158,8 @@ export interface RunFailure {
 }
 /** How the card of a failed run begins when its agent left no word on it. */
 export const RUN_STOPPED = 'The run stopped';
+/** How the server calls a card whose questions all have an answer. */
+export const ALL_ANSWERED = 'All decisions answered';
 
 export interface OpenPullRequest {
   repository: string;

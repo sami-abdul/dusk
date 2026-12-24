@@ -1,4 +1,4 @@
-import { PLAIN_ANSWERS } from '@dusk/shared/types';
+import { ALL_ANSWERED, PLAIN_ANSWERS } from '@dusk/shared/types';
 import {
   hashDecisionItem,
   itemPrefix,
@@ -227,7 +227,7 @@ export function remainingDecisionSummary(card: InboxCard) {
     const action = item.hasDefault && proposedDefaultAction(item.defaultAction);
     return action ? [remaining.length === 1 ? action : item.itemNumber + '. ' + action] : [];
   });
-  const summary = first?.ask ?? 'All decisions answered';
+  const summary = first?.ask ?? ALL_ANSWERED;
   return {
     title: (card.threadTitle ? card.threadTitle + ': ' : '') + summary.slice(0, 90),
     summary,
