@@ -151,7 +151,8 @@ plan laptop Shop --used 100                # now it is out of room
 plan laptop Work --signed-out
 add laptop "Paint the door" --plan Shop    # a thread that runs on that plan
 expect laptop "words in a prompt" "the answer"
-                                           # what the agent says whenever a prompt has these words
+                                           # what the agent says whenever a prompt has these words. Also what a
+                                           # plan says to a question that Dusk itself puts to it, without a thread
 ```
 
 **Looking inside**

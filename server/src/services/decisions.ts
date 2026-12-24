@@ -10,7 +10,9 @@ import {
   type StoredAnsweredDecision,
   type StoredAnsweredDecisionsState,
 } from '@dusk/shared/decisions';
+import { dueItems, isPutOff } from '@dusk/shared/sorting';
 import { classifyDefaultAction, inferCardKindAndPriority } from '../collectors/t3.js';
+import { endOfPersonDay, personClock } from '../person-time.js';
 import type { InboxCard, NeedsOperatorItem, Priority } from '../types.js';
 import {
   agreesToWait, doneAnswerText, isImplicitReferenceApproval, ownDefault, proposedDefaultAction, requiresExplicitAnswer,
@@ -30,6 +32,10 @@ export interface DecisionRequestPayload {
   attachments?: { path: string }[];
   markDone?: boolean;
   expectedAskMessageId?: string | null;
+  /** The items that the person answered in the note, so the message has their answers already. Never from a page. */
+  typed?: readonly number[];
+  /** The note has a line for an item that only a plan can read, such as "Move to Tuesday next week". Never from a page. */
+  toRead?: boolean;
 }
 
 type DecisionProgress = StoredAnsweredDecisionsState & { revisions: Record<string, string> };
@@ -48,13 +54,20 @@ export interface DecisionCompositionError {
   error: string;
 }
 
-export function staleDecisionError(itemNumber: number): DecisionCompositionError {
+/** `answer`: what the item has now. */
+export function staleDecisionError(itemNumber: number, answer?: StoredAnsweredDecision): DecisionCompositionError {
   return {
     ok: false,
     status: 409,
-    error: `Question ${itemNumber} was answered or changed meanwhile. Look at it again before you send.`,
+    error: answer?.by === 'words'
+      ? `You wrote “${answer.text.slice(0, 80)}” about question ${itemNumber} meanwhile. Look at it again before you send this.`
+      : `Question ${itemNumber} was answered or changed meanwhile. Look at it again before you send.`,
   };
 }
+
+/** Whether the person pressed after they wrote the words that a plan read as this answer. Their page may not have heard of it yet. */
+export const isPressedAfter = (answer: StoredAnsweredDecision | undefined, pressedAt: number | null): boolean =>
+  answer?.by === 'words' && pressedAt !== null && pressedAt > Date.parse(answer.answeredAt);
 
 export function extractDecisionProgress(
   card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>,
@@ -95,6 +108,8 @@ export function extractDecisionProgress(
       }
     }
     const stored = entries[srcIdx];
+    const moved = stored ? undefined : state?.moved?.[srcIdx];
+    if (moved?.itemHash === expectedHash) (progress.moved ??= {})[i] = moved;
     const revision = state?.revisions?.[srcIdx] ?? stored?.answeredAt;
     if (!stored && !revision) continue;
     const legacyHash = legacyHashDecisionItem(card.items[i]);
@@ -105,6 +120,7 @@ export function extractDecisionProgress(
     const step = card.items[i].hasDefault && proposedDefaultAction(card.items[i].defaultAction);
     if (stored?.choice === 'default' && !step && stored.text !== (ownDefault(card.items[i])?.text ?? '')) continue;
     if (typeof revision === 'string' && revision) progress.revisions[i] = revision;
+    if (!stored && state?.held?.[srcIdx] === revision) (progress.held ??= {})[i] = revision!;
     if (!stored || typeof stored !== 'object') {
       if (Array.isArray(state?.legacyPending) && state.legacyPending.includes(srcIdx)) {
         (progress.legacyPending ??= []).push(i);
@@ -118,6 +134,24 @@ export function extractDecisionProgress(
     };
   }
   return progress;
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/**
+ * The items of a card with the days that the person gave them, as `card.metadata` has them. The dates of the agent stay stored
+ * as they are, so that they are back once a day is taken off again.
+ */
+export function withTheirDays(card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>): InboxCard['items'] {
+  if (!(card.metadata?.answeredDecisions as Partial<StoredAnsweredDecisionsState> | undefined)?.moved) return card.items;
+  const { moved } = extractDecisionProgress(card);
+  return card.items.map((item, index) => {
+    if (!moved?.[index]) return item;
+    const { movedAt: _, itemHash: __, ...needed } = moved[index];
+    const [, month, date] = needed.day.split('-').map(Number);
+    const time = needed.at ? ` ${personClock(Date.parse(needed.at))}` : '';
+    return { ...item, needed, deadlineAt: needed.at ?? endOfPersonDay(needed.day), deadlinePkt: `${date} ${MONTHS[month - 1]}${time}` };
+  });
 }
 
 export function extractValidAnsweredDecisions(
@@ -139,14 +173,16 @@ export function isDecisionItemSensitive(
 
 // Keep the original item indices for subsequent decisions and stale-ask checks.
 export function remainingDecisionSummary(card: InboxCard) {
-  const { items: answered, revisions } = extractDecisionProgress(card);
+  const { items: answered, revisions, moved } = extractDecisionProgress(card);
   // Reopening the last answer must also restore the first ask and full count.
-  if (!Object.keys(answered).length && !Object.keys(revisions).length && card.remainingCount === undefined) return null;
+  if (!Object.keys(answered).length && !Object.keys(revisions).length && !moved && card.remainingCount === undefined) return null;
   const remaining = card.items.filter((_, i) => !answered[String(i)]);
-  const first = remaining[0];
-  const earliest = remaining.filter((item) => item.deadlineAt && Number.isFinite(Date.parse(item.deadlineAt)))
+  // What the person moved to a later day is not pressing until then, and the card is about the others.
+  const waiting = remaining.filter((item) => !isPutOff(item));
+  const first = waiting[0] ?? remaining[0];
+  const earliest = dueItems(remaining).filter((item) => item.deadlineAt && Number.isFinite(Date.parse(item.deadlineAt)))
     .sort((a, b) => Date.parse(a.deadlineAt!) - Date.parse(b.deadlineAt!))[0];
-  const priorities = remaining.map((item) => inferCardKindAndPriority(
+  const priorities = waiting.map((item) => inferCardKindAndPriority(
     'NEEDS YOU', [item.ask, item.context, item.defaultAction].join(' '), false
   ).priority);
   const priority: Priority = priorities.includes('urgent') || (earliest && Date.parse(earliest.deadlineAt!) <= Date.now())
@@ -182,12 +218,18 @@ export function mergeDecisionProgress(
 ): Pick<DecisionCompositionResult, 'allResolved' | 'nextAnsweredDecisions'> {
   const items = { ...current.items };
   const revisions = { ...current.revisions };
+  const moved = { ...current.moved };
+  const held = { ...current.held };
   const legacyPending = new Set(current.legacyPending);
   for (const selection of payload.decisions ?? []) {
     const { index } = selection;
     revisions[index] = selected.revisions[index];
-    if (selected.items[index]) items[index] = selected.items[index];
-    else delete items[index]; // Deferred or waiting for the operator.
+    if (selection.choice === 'hold' || selection.awaitOperator) held[index] = revisions[index];
+    else delete held[index];
+    if (selected.items[index]) {
+      items[index] = selected.items[index];
+      delete moved[index];
+    } else delete items[index]; // Deferred or waiting for the operator. A day that they gave it stays.
     // Only an entirely unversioned, never-answered flow can stay in legacy mode.
     if (!items[index] && unversionedSelection(payload, selection) &&
         (!current.revisions[index] || legacyPending.has(index))) {
@@ -199,15 +241,24 @@ export function mergeDecisionProgress(
     allResolved: payload.markDone !== false && card.items.every((_, index) => Boolean(items[index])),
     nextAnsweredDecisions: {
       askMessageId: card.askMessageId ?? null, items, revisions,
+      ...(Object.keys(held).length ? { held } : {}),
+      ...(Object.keys(moved).length ? { moved } : {}),
       ...(legacyPending.size ? { legacyPending: [...legacyPending].sort((a, b) => a - b) } : {}),
     },
   };
 }
 
+/** What the agent gets for an item on Hold. */
+export const DEFERS = 'Not now. Do not act on this yet.';
+/** Whether a line says no more than that, also from a computer whose Dusk was not updated yet. */
+export const isHold = (words: string): boolean => words === DEFERS || words === 'Defer for now. Do not act on this yet.';
+
+/** `pressedAt`: when the person pressed, or null when nobody knows. */
 export function validateAndComposeDecisions(
   card: InboxCard,
   payload: DecisionRequestPayload,
-  uploadsDir: string
+  uploadsDir: string,
+  pressedAt: number | null = null
 ): DecisionCompositionResult | DecisionCompositionError {
   const note = (payload.note ?? '').trim();
   const rawAttachments = payload.attachments ?? [];
@@ -263,9 +314,9 @@ export function validateAndComposeDecisions(
     seenIndices.add(d.index);
 
     const revision = previous.revisions[d.index] ?? null;
-    if (revision !== (d.expectedPriorAnsweredAt ?? null) &&
+    if (revision !== (d.expectedPriorAnsweredAt ?? null) && !isPressedAfter(previous.items[d.index], pressedAt) &&
         !(previous.legacyPending?.includes(d.index) && unversionedSelection(payload, d))) {
-      return staleDecisionError(itemNum);
+      return staleDecisionError(itemNum, previous.items[d.index]);
     }
     // An intentional change needs a fresh version even in the same clock tick.
     if (revision) {
@@ -453,14 +504,14 @@ export function validateAndComposeDecisions(
       line = d.expectedDefaultAction ? `${numPrefix}Approved: ${storedText}` : `${numPrefix}${storedText}`;
     } else if (d.choice === 'override') {
       storedText = (d.overrideText ?? '').trim();
-      line = numPrefix ? `${numPrefix}Answer: ${storedText}` : storedText;
+      line = payload.typed?.includes(d.index) ? '' : numPrefix ? `${numPrefix}Answer: ${storedText}` : storedText;
     } else if (d.choice === 'done') {
       // With the word that the agent asked for. One of several steps never goes out as "I did it", which another server
       // that reads the thread takes for all of them.
       storedText = doneAnswerText(item.ask, '');
       line = doneAnswerText(item.ask, numPrefix);
     } else if (d.choice === 'hold') {
-      storedText = 'Not now. Do not act on this yet.';
+      storedText = DEFERS;
       line = `${numPrefix}${storedText}`;
     } else if (d.choice === 'offered') {
       storedText = offeredWords(item, d)!;

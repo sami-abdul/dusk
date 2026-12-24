@@ -32,7 +32,7 @@ import {
 } from './collectors/tracker-ownership.js';
 import { evaluateCardWithRules } from './services/preferences.js';
 import { proposedDefaultAction } from './services/decision-policy.js';
-import { extractDecisionProgress, hashDecisionItem, remainingDecisionSummary } from './services/decisions.js';
+import { extractDecisionProgress, hashDecisionItem, remainingDecisionSummary, withTheirDays } from './services/decisions.js';
 import type { LinkedReadFrom, OldLinkedCard } from './linked-accounts/types.js';
 import type {
   AuditEntry,
@@ -69,6 +69,34 @@ function nextCardVersion(previous: string, nowMs = Date.now()): string {
 /** Whether something happened before the person opened a card again, so that it says nothing about that card any more. */
 const isBeforeReopening = (at: string, reopenedAt: string | null | undefined): boolean =>
   Boolean(reopenedAt) && !(Date.parse(at) > Date.parse(reopenedAt!));
+
+/** What the items of a card ask, from how they are stored. */
+function asksIn(itemsJson: string | null): string[] {
+  try {
+    const items = JSON.parse(itemsJson || '[]') as { ask?: unknown }[];
+    return Array.isArray(items) ? items.flatMap((item) => (typeof item?.ask === 'string' && item.ask.trim() ? [item.ask.trim()] : [])) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** A card that opens, or that something else closes, is no longer closed by the person's words. */
+const NOT_BY_WORDS = "metadata_json = json_remove(metadata_json, '$.closedByWords')";
+
+/** The answers a card has, and beside them those its reader brings for items that nobody has touched on it. */
+function withOthers(kept: ReturnType<typeof extractDecisionProgress>, input: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>) {
+  const brought = extractDecisionProgress(input);
+  for (const [index, answer] of Object.entries(brought.items)) {
+    if (kept.items[index] || kept.revisions[index]) continue;
+    kept.items[index] = answer;
+    kept.revisions[index] = brought.revisions[index] ?? answer.answeredAt;
+    delete kept.moved?.[index];
+  }
+  for (const [index, moved] of Object.entries(brought.moved ?? {})) {
+    if (!kept.items[index] && !kept.revisions[index]) (kept.moved ??= {})[index] ??= moved;
+  }
+  return kept;
+}
 
 function normalizeCommsEventText(value: string | null | undefined): string {
   return typeof value === 'string' ? value.normalize('NFKC').trim().replace(/\s+/g, ' ') : '';
@@ -996,22 +1024,20 @@ export class Store {
     const rows = this.db.prepare(
       "SELECT summary, title, items_json FROM cards WHERE thread_id = ? AND id != ? AND status = 'open'"
     ).all(threadId, cardId) as Array<{ summary: string; title: string; items_json: string }>;
-    const out: string[] = [];
-    for (const row of rows) {
-      const base = (row.summary || row.title || '').trim();
-      if (base) out.push(base);
-      try {
-        const items = JSON.parse(row.items_json || '[]') as Array<{ ask?: string }>;
-        if (Array.isArray(items)) {
-          for (const it of items) {
-            if (typeof it?.ask === 'string' && it.ask.trim()) out.push(it.ask.trim());
-          }
-        }
-      } catch {
-        // Ignore malformed items_json
-      }
-    }
-    return out;
+    return rows.flatMap((row) => [(row.summary || row.title || '').trim(), ...asksIn(row.items_json)].filter(Boolean));
+  }
+
+  /** What the agent of a card asked after it and still waits for, or did when the person wrote, the last of it first. */
+  asksAfter({ id, threadId, askCreatedAt }: Pick<InboxCard, 'id' | 'threadId' | 'askCreatedAt'>, writtenAt: string): string[] {
+    const rows = this.db.prepare(
+      `SELECT summary, title, items_json, status, ask_created_at, resolved_at FROM cards
+       WHERE thread_id = ? AND id != ? AND json_extract(metadata_json, '$.t3RuntimeRequest') IS NULL ORDER BY ask_created_at DESC LIMIT 20`
+    ).all(threadId, id) as { summary: string; title: string; items_json: string; status: string; ask_created_at: string; resolved_at: string | null }[];
+    const [from, to] = [Date.parse(askCreatedAt), Date.parse(writtenAt)];
+    return rows.filter((row) => {
+      const at = Date.parse(row.ask_created_at);
+      return at > from && at <= to && (row.status === 'open' || row.status === 'snoozed' || Date.parse(row.resolved_at ?? '') >= to);
+    }).map((row) => asksIn(row.items_json).join(' / ') || (row.summary || row.title || '').trim()).filter(Boolean);
   }
 
   hasWaitingNativePrompt(threadId: string): boolean {
@@ -1166,6 +1192,27 @@ export class Store {
    */
   leavesAskOpen(id: string, askId: string | null): void {
     this.db.prepare('UPDATE dispatched_replies SET open_ask = ? WHERE id = ?').run(askId, id);
+  }
+
+  /** The same for a reply that T3 has, once it is known whether it settled its ask. One that Dusk did not send is not noted. */
+  replyLeavesOpen(threadId: string, messageId: string, askId: string | null): void {
+    this.db.prepare('UPDATE dispatched_replies SET open_ask = ? WHERE thread_id = ? AND message_id = ?').run(askId, threadId, messageId);
+  }
+
+  /** The reply that T3 has under this ID: which card it answered, what that asked then, and when it went out. */
+  replyByMessage(threadId: string, messageId: string): { cardId: string | null; askMessageId: string | null; sentAt: string } | null {
+    return (this.db.prepare(
+      `SELECT card_id AS cardId, ask_message_id AS askMessageId, created_at AS sentAt FROM dispatched_replies
+       WHERE thread_id = ? AND message_id = ? ORDER BY rowid DESC LIMIT 1`
+    ).get(threadId, messageId) ?? null) as ReturnType<Store['replyByMessage']>;
+  }
+
+  /** Whether this ask had replies from here, and each of them left it open. */
+  everyReplyLeftOpen(threadId: string, askId: string): boolean {
+    const row = this.db.prepare(
+      'SELECT COUNT(*) AS n, COUNT(open_ask) AS open FROM dispatched_replies WHERE thread_id = ? AND ask_message_id = ?'
+    ).get(threadId, askId) as { n: number; open: number };
+    return row.n > 0 && row.n === row.open;
   }
 
   /** The replies on a thread that left their ask open, by their ID in T3, each with that ask. */
@@ -1459,9 +1506,12 @@ export class Store {
     resolvedAt: string | null;
     resolutionNote: string | null;
     snoozedUntil: string | null;
+    /** The message of the person that closed it with their own words. */
+    said: string | null;
   }[] {
     const rows = this.db.prepare(
-      `SELECT fingerprint, thread_id, status, ask_created_at, ask_message_id, resolved_at, resolution_note, snoozed_until, updated_at
+      `SELECT fingerprint, thread_id, status, ask_created_at, ask_message_id, resolved_at, resolution_note, snoozed_until, updated_at,
+         CASE WHEN status = 'done' AND instr(metadata_json, '"closedByWords"') > 0 THEN json_extract(metadata_json, '$.closedByWords.said') END AS said
        FROM cards WHERE status IN ('done', 'hidden', 'snoozed') AND ${threadId ? 'thread_id = ?' : "COALESCE(thread_id, '') != ''"}
          AND NOT (status = 'done' AND COALESCE(resolution_note, '') IN ('settled_in_t3', 'capped_by_per_thread_limit'))
          AND (instr(metadata_json, '"t3RuntimeRequest"') = 0
@@ -1480,6 +1530,7 @@ export class Store {
       resolvedAt: text(r.resolved_at),
       resolutionNote: text(r.resolution_note),
       snoozedUntil: text(r.snoozed_until),
+      said: text(r.said),
     }));
   }
 
@@ -1494,9 +1545,9 @@ export class Store {
       if (ofThread) ofThread.push(mark);
       else marks.set(threadId, [mark]);
     };
-    for (const { threadId, status, fingerprint, askMessageId, closedAt, resolutionNote } of closed) {
+    for (const { threadId, status, fingerprint, askMessageId, closedAt, resolutionNote, said } of closed) {
       if (status === 'snoozed') continue;
-      note(threadId, { fingerprint, askMessageId, at: closedAt, open: false, thisMessageOnly: resolutionNote === 'pr_closed' });
+      note(threadId, { fingerprint, askMessageId, at: closedAt, open: false, thisMessageOnly: resolutionNote === 'pr_closed', ...(said ? { said } : {}) });
     }
     for (const card of [...this.listCards('open'), ...this.listCards('snoozed')]) {
       if (!card.threadId || !card.reopenedAt) continue;
@@ -1621,19 +1672,23 @@ export class Store {
   rewordCard(id: string, words: (text: string) => string): void {
     const card = this.getCardById(id);
     if (!card) return;
-    const items = card.items.map((item) => ({ ...item, ask: words(item.ask) }));
+    // As they are stored, without the days that the person gave them.
+    const { items_json: stored } = this.db.prepare('SELECT items_json FROM cards WHERE id = ?').get(id) as { items_json: string };
+    const items = (JSON.parse(stored) as InboxCard['items']).map((item) => ({ ...item, ask: words(item.ask) }));
     const next = { title: words(card.title), summary: words(card.summary), body: words(card.body), items_json: JSON.stringify(items) };
     if (next.body === card.body && next.title === card.title && next.summary === card.summary) return;
     this.updateCardColumns(id, { ...next, updated_at: nextCardVersion(card.updatedAt) });
   }
 
   updateCardMetadata(id: string, metadata: Record<string, unknown>): InboxCard | null {
-    const card = this.getCardById(id);
-    if (!card) return null;
+    const row = this.db.prepare('SELECT * FROM cards WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    // The days that the person gave its items are in there, and say when the card is due.
+    const card = this.rowToCard({ ...row, metadata_json: JSON.stringify(metadata) });
     this.updateCardColumns(id, {
       metadata_json: JSON.stringify(metadata),
       updated_at: nextCardVersion(card.updatedAt),
-      ...this.decisionSummaryColumns({ ...card, metadata }),
+      ...this.decisionSummaryColumns(card),
     });
     return this.getCardById(id);
   }
@@ -1847,6 +1902,8 @@ export class Store {
           ? keepStatus ? existing.resolutionNote ?? input.resolutionNote : restored ? restored.note ?? null : input.resolutionNote
           : null;
       const nextResolvedAt = keepStatus ? existing.resolvedAt
+        // The person's own words closed it, when they wrote them.
+        : nextStatus === 'done' && input.metadata.closedByWords ? input.resolvedAt ?? now
         : nextStatus === 'done' || (nextStatus === 'hidden' && !restored) ? now : null;
       const nextSnoozedUntil =
         nextStatus === 'snoozed' ? (restored ?? existing).snoozedUntil ?? null : null;
@@ -1904,9 +1961,10 @@ export class Store {
       const mergedMetadata: Record<string, unknown> = {
         ...input.metadata,
         ...(keepStatus && linkedGoneFor ? { linkedGoneFor } : {}),
-        ...(preserved && (Object.keys(preserved.items).length || Object.keys(preserved.revisions).length)
-          ? { answeredDecisions: preserved }
+        ...(preserved && (Object.keys(preserved.items).length || Object.keys(preserved.revisions).length || preserved.moved)
+          ? { answeredDecisions: withOthers(preserved, input) }
           : {}),
+        ...(keepStatus && existing.metadata.closedByWords ? { closedByWords: existing.metadata.closedByWords } : {}),
         ...(changedItemIndices ? { changedItemIndices } : {}),
       };
       if (finalStatus === 'done') {
@@ -1983,7 +2041,7 @@ export class Store {
     const resolvedAt = status === 'done' ? opts?.resolvedAt ?? now : status === 'hidden' ? now : null;
     this.db
       .prepare(
-        `UPDATE cards SET status = ?, resolved_at = ?, resolution_note = ?, snoozed_until = ?, updated_at = ? WHERE id = ?`
+        `UPDATE cards SET status = ?, resolved_at = ?, resolution_note = ?, snoozed_until = ?, updated_at = ?, ${NOT_BY_WORDS} WHERE id = ?`
       )
       .run(
         status,
@@ -2021,7 +2079,7 @@ export class Store {
         'SELECT id, status, snoozed_until, resolved_at, resolution_note, ask_message_id FROM cards WHERE id = ?'
       );
       const upd = this.db.prepare(
-        `UPDATE cards SET status = ?, resolved_at = ?, resolution_note = ?, snoozed_until = ?, updated_at = ? WHERE id = ?`
+        `UPDATE cards SET status = ?, resolved_at = ?, resolution_note = ?, snoozed_until = ?, updated_at = ?, ${NOT_BY_WORDS} WHERE id = ?`
       );
       for (const id of uniqueIds) {
         const existing = sel.get(id) as
@@ -2071,7 +2129,7 @@ export class Store {
       // so routine 30s background sync re-upserts do not break Undo while real status/decision changes are preserved.
       const updGuarded = this.db.prepare(
         `UPDATE cards
-         SET status = ?, snoozed_until = ?, resolved_at = ?, resolution_note = ?, updated_at = ?
+         SET status = ?, snoozed_until = ?, resolved_at = ?, resolution_note = ?, updated_at = ?, ${NOT_BY_WORDS}
          WHERE id = ?
            AND (? IS NULL OR status = ?)
            AND (? = 0 OR COALESCE(snoozed_until, '') = COALESCE(?, ''))
@@ -2500,14 +2558,13 @@ export class Store {
   /**
    * The person closed or reopened these cards by hand. Their drafts go with them. What is open again keeps
    * the time: from now on only an answer or something newer from the agent closes it, so each step of a
-   * sync that closes a card looks at this time.
+   * sync that closes a card looks at this time. `since` is an earlier one, for words that turned out to leave it open.
    */
-  movedByHand(cardIds: readonly string[]): void {
+  movedByHand(cardIds: readonly string[], since = new Date().toISOString()): void {
     this.moveDraftsWithCards(cardIds);
-    const now = new Date().toISOString();
-    const note = this.db.prepare("UPDATE cards SET reopened_at = ? WHERE id = ? AND status IN ('open', 'snoozed')");
+    const note = this.db.prepare("UPDATE cards SET reopened_at = MAX(COALESCE(reopened_at, ''), ?) WHERE id = ? AND status IN ('open', 'snoozed')");
     // A sync that is reading now does not know of it yet.
-    for (const id of cardIds) if (note.run(now, id).changes) this.holdDraftsOf(this.getCardById(id)!, SYNC_READS_MS);
+    for (const id of cardIds) if (note.run(since, id).changes) this.holdDraftsOf(this.getCardById(id)!, SYNC_READS_MS);
   }
 
   findPairedOutboundDraftCardIds(item: {
@@ -3319,6 +3376,8 @@ export class Store {
     options?: {
       resolvedCardIds?: ReadonlyMap<string, string>;
       managedThreadIds?: ReadonlySet<string>;
+      /** Whether the person has put something of an ask off to another day. */
+      isPutOff?: (ask: { threadId: string; askMessageId: string | null }) => boolean;
     }
   ): void {
     const hasPerCardResolutions = Boolean(options?.resolvedCardIds && options.resolvedCardIds.size > 0);
@@ -3335,12 +3394,12 @@ export class Store {
     const rows = this.db
       .prepare(
         `SELECT id, kind, thread_id, ask_created_at, json_type(metadata_json, '$.t3RuntimeRequest') AS runtime,
-           json_extract(metadata_json, '$.draftId') AS draft_id, json_extract(metadata_json, '$.draftIds') AS draft_ids, reopened_at
+           json_extract(metadata_json, '$.draftId') AS draft_id, json_extract(metadata_json, '$.draftIds') AS draft_ids, reopened_at, ask_message_id
          FROM cards WHERE thread_id IS NOT NULL AND status IN ('open', 'snoozed')`
       )
       .all() as {
         id: string; kind: string; thread_id: string; ask_created_at: string; runtime: string | null; draft_id: string | null;
-        draft_ids: string | null; reopened_at: string | null;
+        draft_ids: string | null; reopened_at: string | null; ask_message_id: string | null;
       }[];
 
     const openCountByThread = new Map<string, number>();
@@ -3362,7 +3421,8 @@ export class Store {
         continue;
       }
       const askMs = Date.parse(row.ask_created_at);
-      if (!Number.isFinite(askMs)) continue;
+      // What the person moved to another day waits for that day.
+      if (!Number.isFinite(askMs) || options?.isPutOff?.({ threadId: row.thread_id, askMessageId: row.ask_message_id })) continue;
 
       const doneAt = latestDoneAtByThread.get(row.thread_id);
       const openCount = openCountByThread.get(row.thread_id) ?? 1;
@@ -3443,6 +3503,7 @@ export class Store {
         })
       : [];
     const metadata = JSON.parse(String(r.metadata_json || '{}'));
+    const askMessageId = r.ask_message_id ? String(r.ask_message_id) : null;
     const resolutionNote = r.resolution_note ? String(r.resolution_note) : null;
     const reason = ['superseded_duplicate', 'pr_merged', 'pr_closed', 'recovered_automatically', 'settled_in_t3'].find((value) => value === resolutionNote);
     const recommendedDefault = proposedDefaultAction(String(r.recommended_default ?? '')) || null;
@@ -3470,9 +3531,9 @@ export class Store {
       recommendedDefault,
       defaultDeadlinePkt: r.default_deadline_pkt ? String(r.default_deadline_pkt) : null,
       dueAt: r.due_at ? String(r.due_at) : null,
-      askMessageId: r.ask_message_id ? String(r.ask_message_id) : null,
+      askMessageId,
       reversibleDefault: effectiveReversibleDefault,
-      items: normalizedItems,
+      items: withTheirDays({ askMessageId, items: normalizedItems, metadata }),
       threadId: r.thread_id ? String(r.thread_id) : null,
       threadTitle: r.thread_title ? String(r.thread_title) : null,
       threadLink: r.thread_link ? String(r.thread_link) : null,

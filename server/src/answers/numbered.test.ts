@@ -1,0 +1,118 @@
+import { describe, expect, it } from 'vitest';
+import { doneAnswerText } from '@dusk/shared/decision-policy';
+import type { NeedsOperatorItem } from '../types.js';
+import { movesAway, numberedAnswers } from './numbered.js';
+
+const item = (ask: string, defaultAction = ''): NeedsOperatorItem =>
+  ({ ask, defaultAction, hasDefault: Boolean(defaultAction), reversible: true, deadlinePkt: null });
+const card = (items: NeedsOperatorItem[]) => ({ kind: 'decision' as const, items, summary: items[0].ask, recommendedDefault: null });
+const FIVE = card([item('Which colour for the button?'), item('Shall I rename the folder?'), item('Which day for the workshop?'),
+  item('Remove the old logo', 'I remove it'), item('How many seats?')]);
+/** What a text settles, by the numbers of the items. */
+const read = (text: string, asked = FIVE) => {
+  const said = numberedAnswers(asked, text);
+  return said && { isWhole: said.isWhole, ...Object.fromEntries([...said.settled].map(([index, words]) => [index + 1, words])) };
+};
+
+describe('Lines with the numbers of the items', () => {
+  it.each([
+    ['1. blue\n2. yes\n3. Tuesday\n4. ok\n5. 12'],
+    ['1) blue\n2) yes\n3) Tuesday\n\n4) ok\n5) 12\n'],
+    ['1: blue\n2: yes\r\n3: Tuesday\n4 - ok\n5.  12'],
+    ['[Re: Which colour for the button?]\n\n1. blue\n2. yes\n3. Tuesday\n4. ok\n5. 12'],
+    ['5. 12\n4. ok\n3. Tuesday\n2. yes\n1. blue'],
+  ])('answers each of them: %j', (text) => {
+    expect(read(text)).toEqual({ isWhole: true, 1: 'blue', 2: 'yes', 3: 'Tuesday', 4: 'ok', 5: '12' });
+  });
+
+  it('says nothing of a number that has no line', () => {
+    expect(read('1. blue\n2. yes\n4. no\n5. 12')).toEqual({ isWhole: true, 1: 'blue', 2: 'yes', 4: 'no', 5: '12' });
+  });
+
+  it.each(['later', 'Later.', '?', 'which one do you mean?', 'tomorrow', 'not sure yet', 'let me think', "I'll do it tonight", 'I look at it', 'wait', 'hold', 'skip',
+    'yes, but ask Dana first', 'yes, once the tests are green', 'maybe the blue one', 'see 2', 'same as 1', "I don't know", 'no idea', '...', '-', 'hmm', 'thanks',
+    'explain why', 'status', 'sp\u00e4ter', 'morgen', 'demain', 'it still fails', 'not done', 'keep it open', 'the password is blue', 'default', 'Which day for the workshop',
+  ])('leaves a line that is no plain answer to a plan: 3. %s', (words) => {
+    expect(read(`1. blue\n3. ${words}`)).toEqual({ isWhole: false, 1: 'blue' });
+  });
+
+  it.each(['yes', 'accept on all', '1. blue\n2. yes\nthanks', 'Here you are:\n1. blue\n2. yes', '1. blue\n1. red', '1. blue\n6. yes', '1. blue 2. yes', '1 & 2: yes', '1.5 GB',
+    '2 weeks', '> 1. blue\n2. yes', '1. blue\n2.', '', '1. Deploy 2. no\n3. Tuesday',
+  ])('says nothing about a message that is more or less than such lines: %j', (text) => {
+    expect(read(text)?.isWhole ?? false).toBe(false);
+  });
+
+  it('takes the day at the end of a line for no number', () => {
+    expect(read('3. Not before Dec 31. Then the blue one.')).toEqual({ isWhole: false });
+    expect(read('3. On Dec 31.')).toEqual({ isWhole: true, 3: 'On Dec 31.' });
+    expect(read('3. at 10:30')).toEqual({ isWhole: true, 3: 'at 10:30' });
+  });
+
+  it('takes a bare yes for no more than a plan where the person has to do something themselves', () => {
+    const asked = card([item('Sign in to the shop once'), item('Call the bank about the new card'), item('Could you upload the contract?'), item('Remove the old logo', 'I wait for you.')]);
+    expect(read('1. ok\n2. yes\n3. sure\n4. ok', asked)).toEqual({ isWhole: false });
+    expect(read('1. yes\n2. no', card([item('Shall I send the draft to Dana Reyes?'), item('May I sign in with the shared account?')]))).toEqual({ isWhole: true, 1: 'yes', 2: 'no' });
+    expect(read('1. done\n2. done\n3. done', asked)).toEqual({ isWhole: true, 1: 'done', 2: 'done', 3: 'done' });
+    expect(read('1. cancel it\n2. leave it', asked)).toEqual({ isWhole: true, 1: 'cancel it', 2: 'leave it' });
+  });
+
+  it('takes what the button "Done" writes, with the word that the agent asked for', () => {
+    const asked = card([item('File the form at the tax office, then reply "filed".'), item('Sign in to the shop once and reply "done"'), item('Upload the contract, then say "it is up"')]);
+    const lines = asked.items.map(({ ask }, index) => doneAnswerText(ask, `${index + 1}. `));
+    expect(lines).toEqual(['1. Done: "filed"', '2. Done.', '3. Done: "it is up"']);
+    expect(read(lines.join('\n'), asked)).toEqual({ isWhole: true, 1: 'Done: "filed"', 2: 'Done.', 3: 'Done: "it is up"' });
+  });
+
+  // The older words come from another computer whose Dusk was not updated yet.
+  it.each(['1. Not now. Do not act on this yet.', '1. Defer for now. Do not act on this yet.'])('has a typed line win over what a button writes for the same number: %s', (defers) => {
+    expect(read(`${defers}\n\n1. blue\n2. yes`)).toEqual({ isWhole: true, 1: 'blue', 2: 'yes' });
+    // By itself it leaves its item open, and nobody needs to read it.
+    expect(read(`${defers}\n\n2. yes`)).toEqual({ isWhole: true, 2: 'yes' });
+    expect(numberedAnswers(FIVE, defers)).toMatchObject({ settled: new Map(), leftOpen: [0], held: [0], isWhole: true });
+    expect(read(`1. blue\n${defers}`)).toBeNull();
+  });
+
+  describe('that move their item to another day', () => {
+    const at = '2026-12-24T18:11:00.000Z';
+    const moved = (text: string, asked = FIVE) => {
+      const said = numberedAnswers(asked, text, at);
+      return said && { settled: said.settled.size, leftOpen: said.leftOpen, moved: Object.fromEntries([...said.moved].map(([index, { day = null, time }]) => [index + 1, time ? `${day} ${time}` : day])) };
+    };
+
+    it('settle nothing, and count more than a button for the same item', () => {
+      expect(moved('1. Move to Tuesday next week.\n2. Move to Tuesday next week.\n3. Move to 31 Dec.'))
+        .toEqual({ settled: 0, leftOpen: [0, 1, 2], moved: { 1: null, 2: null, 3: '2026-12-31' } });
+      expect(moved('1. blue\n2. not before Monday\n3. remind me on the 31st')).toEqual({ settled: 1, leftOpen: [1, 2], moved: {} });
+    });
+
+    it.each([['31 Dec.', '2026-12-31'], ['4 January', '2027-01-04'], ['Dec 31', '2026-12-31'], ['December 31st', '2026-12-31'], ['2027-02-01', '2027-02-01'],
+      ['29 Dec at 9:30', '2026-12-29 09:30'], ['29 Dec 5 pm', '2026-12-29 17:00'],
+    ])('have an exact date read by the rules: Move to %s', (date, day) => {
+      expect(moved(`4. Move to ${date}`)?.moved).toEqual({ 4: day });
+      expect(moved(`4. Please move it to ${date}!`)?.moved).toEqual({ 4: day });
+      // The only thing there is needs no number.
+      expect(moved(`Move to ${date}`, card([item('Sign the lease')]))?.moved).toEqual({ 1: day });
+    });
+
+    it.each(['Tuesday', 'next week', 'Monday, 4 January, or later', '31 Dec or the day after', '24 Dec', '30 Feb'])('have no other day: Move to %s', (day) => {
+      expect(moved(`4. Move to ${day}`)?.moved).toEqual({ 4: null });
+    });
+
+    it.each(['12 seats', 'the archive'])('are no move to a day: Move to %s', (place) => {
+      expect(moved(`4. Move to ${place}`)?.moved).toEqual({});
+    });
+
+    it('are told from answers that begin alike', () => {
+      expect(['Move to next week', 'push to Monday', 'Please reschedule it for 4 January', 'shift that to tomorrow',
+        '1. Move to Tuesday next week.\n2. yes', 'All fine.\n\n2) please move it to 31 Dec'].filter((text) => !movesAway(text))).toEqual([]);
+      expect(['Push it.', 'Move the folder to the archive', 'push to production', 'yes, on Monday', 'Tuesday'].filter(movesAway)).toEqual([]);
+      expect(read('2. Push it.\n4. Move the folder to the archive')).toEqual({ isWhole: true, 2: 'Push it.', 4: 'Move the folder to the archive' });
+    });
+  });
+
+  it('goes by the numbers that the card shows', () => {
+    const asked = card([{ ...item('Which colour?'), itemNumber: 2 }, { ...item('How many seats?'), itemNumber: 4 }]);
+    expect(read('2. blue\n4. 12', asked)).toEqual({ isWhole: true, 1: 'blue', 2: '12' });
+    expect(read('1. blue', asked)).toBeNull();
+  });
+});
