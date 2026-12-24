@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import webpush from 'web-push';
 import { BRAND, brandLink } from '@dusk/shared/brand';
-import type { AlertRefusal, AlertSettings, QuietHoursConfig, TestAlertResult } from '@dusk/shared/types';
+import { TEST_ALERT_TAG, type AlertRefusal, type AlertSettings, type QuietHoursConfig, type TestAlertResult } from '@dusk/shared/types';
 import type { Store } from '../db.js';
 import { cutText } from '../long-texts.js';
 import { isQuietAt } from '../onboarding/quiet-hours.js';
@@ -18,16 +18,31 @@ import type { EnvironmentSource, InboxCard, RuntimeConfig } from '../types.js';
 export const ALERT_CONTACT = brandLink('source') ?? brandLink('website') ?? 'mailto:alerts@example.com';
 /** How long a push service may take over one alert. */
 const SEND_TIMEOUT_MS = 10_000;
+/**
+ * Google does not know a browser yet in the first seconds after it signed up, and says that it is gone.
+ * So that answer counts only for a browser that signed up longer ago than this.
+ */
+const NEW_SIGN_UP_MS = 30_000;
+/** How soon a test is sent again to a browser that is not known yet. */
+const SEND_AGAIN_MS = 1_000;
 
 interface VapidKeys {
   publicKey: string;
   privateKey: string;
 }
 
+/**
+ * Where browsers say that their alerts go. The server sends to these names and to no other, so nobody can
+ * make it send to an address inside the person's own network. A dot in front stands for every name under
+ * it. Any other entry is one whole name.
+ */
 const ALLOWED_PUSH_HOST_SUFFIXES = [
   '.push.services.mozilla.com',
   'fcm.googleapis.com',
   '.fcm.googleapis.com',
+  // Chromium gives this one unless it is Google's stable Chrome: as Debian ships it, Vivaldi, Chrome Beta.
+  // Its source has it in components/push_messaging/push_messaging_constants.cc.
+  'jmt17.google.com',
   '.notify.windows.com',
   'web.push.apple.com',
   '.push.apple.com',
@@ -53,6 +68,7 @@ export function isValidPushEndpoint(endpoint: string): boolean {
 const PUSH_SERVICES: readonly (readonly [string, string])[] = [
   ['push.apple.com', 'Apple'],
   ['googleapis.com', 'Google'],
+  ['jmt17.google.com', 'Google'],
   ['mozilla.com', 'Mozilla'],
   ['windows.com', 'Microsoft'],
   ['samsungosp.com', 'Samsung'],
@@ -155,6 +171,9 @@ function alertKeys(card: InboxCard, localEnvironmentId: string): string[] {
   const run = env?.runId && env.environmentId && env.threadId ? runKey(env.environmentId, env.threadId, env.runId) : null;
   return [pushKey(card), askPushAlias(card, localEnvironmentId), run].filter((key) => key !== null);
 }
+
+/** A browser that gets alerts, as the store has it. */
+type SignedUpBrowser = ReturnType<Store['listPushSubscriptions']>[number];
 
 /** The rule in front of the API, asked again about a browser it let in before. */
 export interface AlertAccess {
@@ -273,22 +292,23 @@ export class PushService {
     this.refusals.delete(endpoint);
   }
 
-  /** Sends one alert to one browser. A browser whose sign-up is gone is forgotten. */
-  private async deliver(
-    sub: { endpoint: string; keys: { p256dh: string; auth: string } },
-    payload: string
-  ): Promise<'sent' | 'gone' | AlertRefusal> {
+  /** Sends one alert to one browser. One whose sign-up is gone is forgotten, unless it is `new`. */
+  private async deliver(sub: SignedUpBrowser, payload: string): Promise<'sent' | 'gone' | 'new' | AlertRefusal> {
     if (!isValidPushEndpoint(sub.endpoint)) {
       this.forget(sub.endpoint);
       return 'gone';
     }
     try {
-      await webpush.sendNotification(sub, payload, { timeout: SEND_TIMEOUT_MS });
+      // With less urgency Apple and Google may hold an alert back while a phone or a computer saves power.
+      await webpush.sendNotification(sub, payload, { timeout: SEND_TIMEOUT_MS, urgency: 'high' });
       this.refusals.delete(sub.endpoint);
       return 'sent';
     } catch (err: unknown) {
       const status = (err as { statusCode?: number })?.statusCode;
       if (status === 404 || status === 410) {
+        const age = Date.now() - Date.parse(sub.createdAt);
+        // Below zero, somebody has set the clock back since.
+        if (age >= 0 && age < NEW_SIGN_UP_MS) return 'new';
         this.forget(sub.endpoint);
         return 'gone';
       }
@@ -422,6 +442,15 @@ export class PushService {
     return delivered;
   }
 
+  /** Sends a test, again and again while the push service does not know the browser yet. */
+  private async deliverTest(sub: SignedUpBrowser, payload: string): Promise<'sent' | 'gone' | AlertRefusal> {
+    for (;;) {
+      const outcome = await this.deliver(sub, payload);
+      if (outcome !== 'new') return outcome;
+      await new Promise((done) => setTimeout(done, SEND_AGAIN_MS));
+    }
+  }
+
   /** Sends a test to one browser, or to every browser when none is named. */
   async sendTest(endpoint?: string): Promise<TestAlertResult> {
     if (!this.keys) return { sent: 0, failed: 0, refusal: null };
@@ -431,9 +460,9 @@ export class PushService {
       title: `Test alert from ${BRAND.name}`,
       body: 'Alerts work in this browser. A card that needs you looks like this.',
       url: '/',
-      tag: 'command-inbox-test',
+      tag: TEST_ALERT_TAG,
     });
-    const outcomes = await Promise.all(subs.map((sub) => this.deliver(sub, payload)));
+    const outcomes = await Promise.all(subs.map((sub) => this.deliverTest(sub, payload)));
     const sent = outcomes.filter((outcome) => outcome === 'sent').length;
     const refusal = outcomes.find((outcome): outcome is AlertRefusal => typeof outcome === 'object') ?? null;
     return { sent, failed: outcomes.length - sent, refusal };
