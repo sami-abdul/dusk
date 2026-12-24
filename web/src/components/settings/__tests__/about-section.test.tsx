@@ -2,9 +2,11 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AboutResponse } from '@dusk/shared';
+import { useAbout } from '@/hooks/useAbout';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { NOTICES, readNotices } from '@/lib/notices';
-import { AboutSection, useAbout } from '../AboutSection';
+import { AboutSection, versionWords } from '../AboutSection';
 
 describe('the notices', () => {
   it('reads groups and entries, and the name of a licence without its copyright line', () => {
@@ -41,13 +43,21 @@ describe('the notices', () => {
 describe('the version that runs', () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it('names the files that are not as they came, and nothing when an older server says less', () => {
+    const words = (version: object) => versionWords({ version, updateCommand: '' } as AboutResponse);
+    expect(words({ name: '2026-12-24 (0123456)', changes: 'README.md' })).toBe('Version 2026-12-24 (0123456), with changes in README.md');
+    expect(words({ name: '2026-12-24 (0123456)', changes: '' })).toBe('Version 2026-12-24 (0123456)');
+    // As after `update.sh --back`, while the page is still the newer one.
+    expect(words({ name: '2026-12-23 (89abcde)', changed: false })).toBe('Version 2026-12-23 (89abcde)');
+  });
+
   it('is asked for again when the server has started anew, and shows only what the server that runs has said', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('window', Object.assign(new EventTarget(), { HTMLIFrameElement: class {} }));
     const answers: ((name: string | null) => Promise<void>)[] = [];
     vi.stubGlobal('fetch', () => new Promise<Response>((resolve, reject) => {
       answers.push((name) => act(async () => (name === null ? reject(new TypeError('no answer'))
-        : resolve(Response.json({ version: { name, changed: false }, updateCommand: 'sh scripts/update.sh' })))));
+        : resolve(Response.json({ version: { name, changes: '' }, updateCommand: 'sh scripts/update.sh' })))));
     }));
     let seen: ReturnType<typeof useAbout>;
     const Page = ({ serverStart }: { serverStart: string }) => {
