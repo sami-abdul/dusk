@@ -53,7 +53,7 @@ export const accessApi = {
   endOldAlerts: () => ask<AccessState>('/api/access/old-alerts', { method: 'DELETE' }),
 };
 
-/** A random name for one try to sign in. `crypto.randomUUID` is missing on a page without https. */
+/** A random name, for one try to sign in or one message to an agent. `crypto.randomUUID` is missing on a page without https. */
 export const newTryId = (): string =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
 

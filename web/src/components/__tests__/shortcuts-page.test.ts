@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import page from '../../../../docs/shortcuts.md?raw';
-import { draftStorageKey, emptyDraft, withTypedText } from '@/components/decision/logic';
+import { draftStorageKey, emptyDraft } from '@/components/decision/logic';
 import { writeCardDraft } from '@/lib/draft-store';
 import type { InboxCard, TrackerItem } from '@/lib/types';
 import { SHORTCUT_GROUPS, inTwoStacks, shortcutsFor } from '../ShortcutsModal';
@@ -35,11 +35,12 @@ it('the list leaves out the keys that do nothing on the open card', () => {
   const triage = { kind: 'tracker_triage', metadata: { trackerItemIds: ['item-1'] } };
   expect(keysOn(triage, [{ id: 'item-1' } as TrackerItem])).toEqual([queue, reply]);
   expect(keysOn(triage, [{ id: 'item-2' } as TrackerItem])).toEqual([queue, decisions, reply]);
-  // A card that comes over a link, and one whose machine may only be read, without and with a text from before.
-  expect(keysOn({ metadata: { environment: {} } })).toEqual([queue, 'Reply: R /, Esc']);
+  // A card that comes over a link has them all, unless it is answered in T3. What was typed before stays in reach.
+  expect(keysOn({ metadata: { environment: {} } })).toEqual([queue, decisions, reply]);
+  expect(keysOn({ metadata: { environment: { request: { kind: 'user_input' } } } })).toEqual([queue]);
   expect(keysOn({ metadata: { environment: { readOnly: true } } })).toEqual([queue]);
-  writeCardDraft(draftStorageKey('typed'), JSON.stringify(withTypedText(emptyDraft(null), 'Blue')));
-  expect(keysOn({ id: 'typed', metadata: { environment: { readOnly: true } } })).toEqual([queue, 'Reply: R /, Esc']);
+  writeCardDraft(draftStorageKey('typed'), JSON.stringify({ ...emptyDraft(null), note: 'Blue' }));
+  expect(keysOn({ id: 'typed', metadata: { environment: { readOnly: true } } })).toEqual([queue, decisions, reply]);
   // An alert that closes by itself, one that a person may be done with, and a card that is closed.
   expect(keysOn({ source: 'health', metadata: { checkId: 'sub-auth:Gemini' } })).toEqual(['Queue: J ↓, K ↑, Z']);
   expect(keysOn({ source: 'health', metadata: { checkId: 'pick-tidying-plan' } })).toEqual(['Queue: J ↓, K ↑, E, Z']);
@@ -49,7 +50,7 @@ it('the list leaves out the keys that do nothing on the open card', () => {
 it('the list fills both sides, whatever it leaves out', () => {
   const sides = (groups: typeof SHORTCUT_GROUPS) => inTwoStacks(groups).map((side) => side.map(({ title }) => title).join(', '));
   expect(sides(SHORTCUT_GROUPS)).toEqual(['Anywhere, Queue, Comms', 'Decisions, Reply, Image viewer']);
-  expect(sides(listOn({ metadata: { environment: {} } }))).toEqual(['Anywhere, Queue', 'Comms, Reply, Image viewer']);
+  expect(sides(listOn({ kind: 'outbound_draft' }))).toEqual(['Anywhere, Queue', 'Comms, Reply, Image viewer']);
   expect(sides(listOn({ source: 'health', metadata: { checkId: 'pick-tidying-plan' } }))).toEqual(['Anywhere, Queue', 'Comms, Image viewer']);
   expect(sides(listOn({ status: 'done' }))).toEqual(['Anywhere, Queue', 'Comms, Image viewer']);
 });
