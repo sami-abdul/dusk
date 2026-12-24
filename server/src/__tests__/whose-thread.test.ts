@@ -192,11 +192,15 @@ describe("This computer's own T3", () => {
     inbox.write('mcp:worker', 30, command, 'async-answer:answer:mcp:worker');
     expect(await inbox.shows()).toEqual({ cards: {}, threads: [] });
     inbox.store.noteAnsweredThread('mcp:worker', minsAgo(30));
-    // Many answers in other threads since do not push it out.
-    for (let n = 0; n < 300; n++) inbox.store.noteAnsweredThread(`other-${n}`, minsAgo(25));
-    expect(await inbox.shows()).toEqual({ cards: {}, threads: ['mcp:worker'] });
+    // Hundreds of answers elsewhere since do not push it out, and after one more here it is among the last again.
+    for (const [many, minutesAgo] of [[300, 25], [600, 24]]) {
+      for (let n = 0; n < many; n++) inbox.store.noteAnsweredThread(`other-${n}`, minsAgo(minutesAgo));
+      expect(await inbox.shows()).toEqual({ cards: {}, threads: ['mcp:worker'] });
+      inbox.store.noteAnsweredThread('mcp:worker', minsAgo(23));
+    }
 
-    inbox.say('mcp:worker', 20, NEEDS('Say which size'));
+    // It counts from their first answer on.
+    inbox.say('mcp:worker', 26, NEEDS('Say which size'));
     const asked = { cards: { 'mcp:worker': 'Say which size' }, threads: ['mcp:worker'] };
     expect(await inbox.shows()).toEqual(asked);
     // It alerts, and nothing takes it back at the next look, also when T3's list is not a new one.

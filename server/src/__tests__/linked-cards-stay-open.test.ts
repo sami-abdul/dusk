@@ -356,7 +356,7 @@ describe('a card of a linked machine that is opened again by hand', { timeout: 6
     await reopen(inbox, t3.askId);
     await looks(t3, inbox);
     const refused = await post(inbox, cardOf(inbox, t3.askId), 'reply', { message: 'Blue', clientRequestId: randomUUID() });
-    expect(refused).toMatchObject({ status: 409, error: 'This thread was archived, settled or deleted in T3.' });
+    expect(refused).toMatchObject({ status: 409, error: 'This thread was archived, settled, deleted or moved to another machine in T3.' });
     expect(cardOf(inbox, t3.askId).status).toBe('open');
     t3.state.archivedAt = null;
     await looks(t3, inbox);

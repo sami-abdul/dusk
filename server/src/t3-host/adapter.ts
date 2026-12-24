@@ -717,7 +717,8 @@ export class T3HostAdapter {
       newest: async () => {
         const live = await client().newest(id);
         const { thread } = live;
-        if (thread?.id !== id || thread.deletedAt || !replyEligible(this.config, thread)) {
+        // The old copy of a thread that moved to another machine takes no reply, but can still be read.
+        if (thread?.id !== id || thread.deletedAt || !replyEligible(this.config, { ...thread, handoff: null })) {
           throw new HostError('Thread unavailable.', 403);
         }
         return live;

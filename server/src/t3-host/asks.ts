@@ -111,8 +111,8 @@ const REOPENABLE = new Set(['superseded_in_t3']);
 /** Closures that say a person dealt with a failed run, in T3 or through a reply from this inbox. */
 const ANSWERED = ['answered_in_t3', 'answered_in_dusk'];
 /**
- * How an ask closes when its thread is missing from T3's list: archived, settled or deleted. An earlier
- * version took T3's repository details for a list with no threads, and closed every ask this way.
+ * How an ask closes when its thread left T3's list or moved to another machine: archived, settled, deleted or moved.
+ * An earlier version took T3's repository details for a list with no threads, and closed every ask this way.
  */
 export const LEFT_LIST = 'archived_or_deleted';
 /** How a failed run closes when T3 no longer says that its thread failed. */
