@@ -32,3 +32,4 @@
 - [x] 5.5 The logo of a tool beside its name in the channel tabs and the filter
 - [x] 5.6 The panel with a summary that background tidying wrote
 - [x] 5.7 Looked at again in a browser at every size, light and dark, by keyboard and by touch
+- [ ] 5.8 A draft that was copied or slid and closes meanwhile stays until the operator says whether it was sent, in a browser and against a real T3

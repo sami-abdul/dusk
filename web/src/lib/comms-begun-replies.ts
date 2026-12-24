@@ -86,3 +86,13 @@ export function dropLeftText({ kind, item }: LeftText): void {
   writeReply(item, '');
   unlockReply(item.id);
 }
+
+/**
+ * The drafts the operator is in the middle of: copied, slid or sent back, and nobody knows the end yet.
+ * A sync can close such a draft at any moment, when its message may be with the person already. They are
+ * remembered for as long as this page stays.
+ */
+const begunDrafts = new Set<string>();
+export const beginDraft = (itemId: string): void => void begunDrafts.add(itemId);
+export const endDraft = (itemId: string): void => void begunDrafts.delete(itemId);
+export const isDraftBegun = (itemId: string): boolean => begunDrafts.has(itemId);

@@ -5,6 +5,7 @@ import { CHECK_WAIT_MS, copyAfter, CopyHeld, copyDecision } from '@/components/c
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api, ApiError } from '@/lib/api';
 import { commsApi, type LaterCheck } from '@/lib/comms-api';
+import { isDraftBegun } from '@/lib/comms-begun-replies';
 import { rememberTyped } from '@/lib/comms-typed';
 import { sha256Hex } from '@/lib/draft-store';
 import { draft, snapshotOf } from '@/lib/__tests__/comms-builders';
@@ -159,6 +160,73 @@ describe('a draft in the composer', () => {
     expect(writeText).toHaveBeenCalledTimes(1);
   });
 
+  /** What the server answers when something came after the draft. */
+  const question = () => Object.assign(new ApiError('Something came later', 409), { laterActivity: later.activity });
+
+  it('is in the operator’s hands from Copy on, until the agent was told', async () => {
+    const { now, item } = await open();
+    expect(isDraftBegun(item.id)).toBe(false);
+    await act(() => now().copy());
+    expect(isDraftBegun(item.id)).toBe(true);
+    confirm.mockRejectedValueOnce(new ApiError('T3 is not running', 503, true, true));
+    await act(async () => void (await now().confirm().catch(() => undefined)));
+    expect(isDraftBegun(item.id)).toBe(true);
+    await act(() => now().confirm());
+    expect(isDraftBegun(item.id)).toBe(false);
+    // Sent without Copy, and the server asks first
+    const other = await open();
+    confirm.mockRejectedValueOnce(question());
+    await act(async () => void (await other.now().confirm().catch(() => undefined)));
+    await other.unmount();
+    expect(isDraftBegun(other.item.id)).toBe(true);
+  });
+
+  it('is held by a change request only while that runs or asks', async () => {
+    let answer!: (value: Awaited<ReturnType<typeof api.confirmComms>>) => void;
+    confirm.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const { now, item } = await open();
+    await act(async () => void now().requestRevision('Shorter, please.'));
+    expect(isDraftBegun(item.id)).toBe(true);
+    await act(async () => answer({ ok: true, snapshot: snapshotOf([]) }));
+    expect(isDraftBegun(item.id)).toBe(false);
+
+    confirm.mockRejectedValue(question());
+    await act(() => now().requestRevision('Shorter, please.'));
+    expect([now().laterAsk?.mode, isDraftBegun(item.id)]).toEqual(['revise', true]);
+    await act(async () => now().answerNo());
+    expect(isDraftBegun(item.id)).toBe(false);
+
+    confirm.mockRejectedValue(new ApiError('T3 is not running', 503, true, true));
+    await act(() => now().requestRevision('Shorter, please.'));
+    expect(isDraftBegun(item.id)).toBe(false);
+    // Copied before, so it may be with the person all the same
+    await act(() => now().copy());
+    await act(() => now().requestRevision('Shorter, please.'));
+    expect(isDraftBegun(item.id)).toBe(true);
+  });
+
+  it('says it in a note when a question comes up after the operator walked on', async () => {
+    let fail!: (error: Error) => void;
+    const pending = () => new Promise<never>((_, reject) => (fail = reject));
+    const { now, unmount } = await open();
+    confirm.mockReturnValueOnce(pending());
+    let running!: Promise<unknown>;
+    await act(async () => void (running = now().confirm().catch(now().showConfirmError)));
+    await unmount();
+    fail(question());
+    await running;
+    expect(toast.warning).toHaveBeenLastCalledWith('Not confirmed yet for Dana Reyes', { description: expect.any(String) });
+
+    const other = await open();
+    confirm.mockReturnValueOnce(pending());
+    await act(async () => void (running = other.now().requestRevision('Shorter, please.')));
+    await other.unmount();
+    fail(question());
+    await running;
+    expect(toast.warning).toHaveBeenLastCalledWith('Your note did not go out yet', { description: expect.any(String) });
+    expect(isDraftBegun(other.item.id)).toBe(false);
+  });
+
   it('says after a confirmation which draft it was', async () => {
     const { now, item, onConfirmed } = await open();
     await act(() => now().confirm());
@@ -198,12 +266,11 @@ describe('a draft in the composer', () => {
   });
 
   it('shows the question of the server in place of a send, and sends after a yes', async () => {
-    const asks = new ApiError('Something came later', 409);
-    asks.laterActivity = later.activity;
-    confirm.mockRejectedValueOnce(asks);
+    confirm.mockRejectedValueOnce(question());
     const { now, item, onConfirmed } = await open();
-    await act(async () => void (await now().confirm().catch(() => undefined)));
+    await act(async () => void (await now().confirm().catch(now().showConfirmError)));
     expect(now().laterAsk).toMatchObject({ mode: 'send', activity: { messageId: 'later-1' } });
+    expect(toast.warning).not.toHaveBeenCalled();
     expect(onConfirmed).not.toHaveBeenCalled();
     await act(async () => now().answerYes());
     expect(confirm).toHaveBeenLastCalledWith(item.id, 'approved_sent', undefined, confirmation(item, { sendAnyway: 'later-1' }));

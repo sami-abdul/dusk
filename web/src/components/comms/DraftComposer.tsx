@@ -7,6 +7,7 @@ import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-co
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { InputMessage } from '@/components/ui/input-message';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
+import { isDraftBegun } from '@/lib/comms-begun-replies';
 import { onChannel } from '@/lib/comms-words';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -17,6 +18,8 @@ import { useFieldMax } from './useFieldMax';
 
 export interface DraftComposerProps {
   item: CommsItem;
+  /** It closed while the operator was in the middle of it, so they may have sent it by now. */
+  closed: boolean;
   /** The IDs of this person's drafts that wait to be checked, this one too. */
   waiting: ReadonlySet<string>;
   /** The person as the list names them. */
@@ -30,6 +33,8 @@ export interface DraftComposerProps {
   stamp: string;
   onSnapshot: (snapshot: DashboardSnapshot) => void;
   onConfirmed: () => void;
+  /** Nothing is left to say about a draft that closed. */
+  onLetGo: (itemId: string) => void;
   onUnsaved: (unsaved: boolean) => void;
 }
 
@@ -66,11 +71,12 @@ const CARE = 'flex flex-wrap items-center justify-between gap-2 rounded-xl borde
  * it yourself and confirm. Nothing here sends anything to the person.
  */
 export function DraftComposer({
-  item, waiting, to, account, menu, then, offline, stamp, onSnapshot, onConfirmed, onUnsaved,
+  item, closed, waiting, to, account, menu, then, offline, stamp, onSnapshot, onConfirmed, onLetGo, onUnsaved,
 }: DraftComposerProps) {
   const activeDraftConfirmKey = draftConfirmKey(item);
   const fingers = useFingers();
-  const draft = useDraftActions({ item, waiting, stamp, onSnapshot, onConfirmed });
+  // T3 is asked anew when the draft closes
+  const draft = useDraftActions({ item, waiting, stamp: closed ? `${stamp} closed` : stamp, onSnapshot, onConfirmed });
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   useAutoHeight(fieldRef, draft.text, useFieldMax());
   const [asking, setAsking] = useState(() => draft.note.trim().length > 0 || draft.uncertainRevision !== null);
@@ -81,6 +87,25 @@ export function DraftComposer({
   useEffect(() => onUnsaved(draft.unsaved), [draft.unsaved, onUnsaved]);
   useEffect(() => () => onUnsaved(false), [onUnsaved]);
 
+  // The operator is asked only while the agent can still be told: nobody confirmed it, and T3 holds it
+  const [asks, setAsks] = useState(false);
+  const { look, laterAsk } = draft;
+  useEffect(() => {
+    if (!closed || busy) return;
+    // It was only to be changed, and that request is over
+    if (!isDraftBegun(item.id)) return onLetGo(item.id);
+    let alive = true;
+    void look().then(({ state }) => {
+      if (!alive) return;
+      if (state === 'sent' || state === 'gone') onLetGo(item.id);
+      else setAsks(true);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [closed, busy, laterAsk, stamp, look, item.id, onLetGo]);
+  const over = closed && asks;
+
   const openNote = () => {
     if (asking && !draft.note.trim()) return setAsking(false);
     setAsking(true);
@@ -89,12 +114,15 @@ export function DraftComposer({
 
   const where = onChannel(item.channel);
   const self = account ? `from ${account} yourself` : 'yourself';
+  const told = item.threadId ? ', and the agent knows' : ' to mark it sent';
   const hint = offline ? (
     `${BRAND.name} does not answer. Your changes are kept, and you can confirm once it is back.`
+  ) : over ? (
+    <>This draft closed meanwhile. If you sent it, slide{told}.</>
   ) : draft.copied ? (
-    <>Copied. Send it {where}, then slide{item.threadId ? ', and the agent knows' : ' to mark it sent'}.</>
+    <>Copied. Send it {where}, then slide{told}.</>
   ) : (
-    <>Copy it and send it {where} {self}. Then slide{item.threadId ? ', and the agent knows' : ' to mark it sent'}.</>
+    <>Copy it and send it {where} {self}. Then slide{told}.</>
   );
 
   return (
@@ -121,7 +149,7 @@ export function DraftComposer({
       <ComposerFrame
         data-draft-confirm
         data-confirm-key={activeDraftConfirmKey}
-        chip={offline ? { tone: 'high', icon: CloudOff, label: 'Offline' } : { tone: 'high', icon: PencilLine, label: 'Draft, not sent' }}
+        chip={offline ? { tone: 'high', icon: CloudOff, label: 'Offline' } : { tone: 'high', icon: PencilLine, label: over ? 'Draft, closed' : 'Draft, not sent' }}
         to={`For ${to} · ${item.channel}`}
         menu={menu}
         hint={hint}
@@ -130,7 +158,7 @@ export function DraftComposer({
           <>
             <Button
               type="button"
-              variant={draft.copied ? 'secondary' : 'primary'}
+              variant={draft.copied || over ? 'secondary' : 'primary'}
               leadingIcon={Copy}
               data-copy-draft
               loading={draft.copying}
@@ -139,7 +167,11 @@ export function DraftComposer({
             >
               {draft.copied ? 'Copy again' : 'Copy draft'}
             </Button>
-            {item.threadId && (
+            {over ? (
+              <Button type="button" variant="ghost" data-not-sent disabled={busy} onClick={() => onLetGo(item.id)}>
+                I did not send it
+              </Button>
+            ) : item.threadId && (
               <Button
                 type="button"
                 variant="ghost"
@@ -165,12 +197,12 @@ export function DraftComposer({
               onConfirm={draft.confirm}
               onConfirmError={draft.showConfirmError}
             >
-              Slide after sending
+              {over ? 'Slide if you sent it' : 'Slide after sending'}
             </GlassSlideToConfirm>
           </div>
         }
       >
-        {(draft.sourceChanged || draft.older) && (
+        {(draft.sourceChanged || (draft.older && !closed)) && (
           <div data-draft-source-changed className={`mt-2 ${CARE}`}>
             <span className="min-w-[180px] flex-1">
               {draft.sourceChanged

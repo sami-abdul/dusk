@@ -1,9 +1,11 @@
-import { act } from 'react';
+import { act, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { choiceKey, Composer, firstChoice, heldChoice, readOnlyLine, type ComposerProps } from '@/components/comms/Composer';
+import { DraftComposer, type DraftComposerProps } from '@/components/comms/DraftComposer';
 import { LeftTextNotice, type LeftTextNoticeProps } from '@/components/comms/LeftTextNotice';
 import { ReplyComposer } from '@/components/comms/ReplyComposer';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { beginDraft, endDraft } from '@/lib/comms-begun-replies';
 import { buildThreads, composerChoices, type CommsThread } from '@/lib/comms-people';
 import { lockReply, readReplyLock, unlockReply } from '@/lib/comms-reply-lock';
 import { readDraftText, readReply, rememberTyped, typedForDraft, writeDraftText, writeReply } from '@/lib/comms-typed';
@@ -20,6 +22,15 @@ const threadOf = (items: CommsItem[]) => {
 };
 const choicesOf = (items: CommsItem[]) => composerChoices(threadOf(items));
 const free = { picked: false, focused: false };
+/** What the composer gets for a person with these conversations and drafts. */
+function propsFor(items: CommsItem[], status: ComposerProps['status'], on: CommsThread['channelGroup'] | null = null): ComposerProps {
+  const { people, items: known } = directoryOf(items);
+  const threads = buildThreads(people[0]!, known);
+  return {
+    person: people[0]!, thread: threads.find(({ channelGroup }) => channelGroup === on) ?? threads[0]!, status, wanted: null, answeredAt: null, offline: false, nowMs: NOW, stamp: '', next: null,
+    thenNext: false, onThenNext: vi.fn(), onSnapshot: vi.fn(), onConfirmed: vi.fn(), onSentReply: vi.fn(), onUnsaved: vi.fn(),
+  };
+}
 
 describe('the way to answer that is open', () => {
   beforeEach(() => void installBrowser());
@@ -42,6 +53,15 @@ describe('the way to answer that is open', () => {
     // And it is the one that opens when the operator comes back
     expect(choiceKey(firstChoice(after)!)).toBe('reply:one');
     writeReply({ id: 'one', workspace: 'studio' }, '');
+  });
+
+  it('is the draft the operator copied, when they come back to several', () => {
+    const [copied, fresh] = [draft({ id: 'copied-first', contact: 'Mira Holt', channel: 'Slack', minutesAgo: HOUR }), draft({ id: 'later-one', contact: 'Mira Holt', channel: 'Slack', minutesAgo: 1 })];
+    const choices = choicesOf([message('open', 30), copied, fresh]);
+    expect(choiceKey(firstChoice(choices)!)).toBe('draft:later-one');
+    beginDraft(copied.id);
+    expect(choiceKey(firstChoice(choices)!)).toBe('draft:copied-first');
+    endDraft(copied.id);
   });
 
   it('never swaps a draft for a newer one while it is open', () => {
@@ -72,12 +92,7 @@ describe('words whose field is gone', () => {
 
   const answered = (id: string) => ({ ...message(id, 30), state: 'waiting' as const, direction: 'waiting_external' as const });
   const using = (items: CommsItem[], status: ComposerProps['status'] = 'open', on: CommsThread['channelGroup'] | null = null) => {
-    const { people, items: known } = directoryOf(items);
-    const threads = buildThreads(people[0]!, known);
-    const props: ComposerProps = {
-      person: people[0]!, thread: threads.find(({ channelGroup }) => channelGroup === on) ?? threads[0]!, status, wanted: null, answeredAt: null, offline: false, nowMs: NOW, stamp: '', next: null,
-      thenNext: false, onThenNext: vi.fn(), onSnapshot: vi.fn(), onConfirmed: vi.fn(), onSentReply: vi.fn(), onUnsaved: vi.fn(),
-    };
+    const props = propsFor(items, status, on);
     return () => Composer(props);
   };
   const open = (...what: Parameters<typeof using>) => mount(using(...what));
@@ -264,5 +279,67 @@ describe('words whose field is gone', () => {
     writeDraftText(answer, 'Friday is better');
     await view.again(using([message('asked', 30), draft({ id: 'second', contact: 'Mira Holt', channel: 'Slack', threadId: 'thread-1', minutesAgo: 1, text: 'Hi Mira, Friday.' })]));
     expect(noticeIn(view)).toBeNull();
+  });
+});
+
+describe('a draft that closes while the operator is in the middle of it', () => {
+  beforeEach(() => void installBrowser());
+  afterEach(() => vi.unstubAllGlobals());
+
+  const composing = (items: CommsItem[], status: ComposerProps['status'] = 'open') => {
+    const props = propsFor(items, status);
+    return () => Composer(props);
+  };
+  /** The draft in the composer, and whether it says that it closed. */
+  const shown = (view: { now: () => ReactNode }) => {
+    const props = find(view.now(), (_, kind) => kind === DraftComposer) as unknown as DraftComposerProps | null;
+    return props && [props.item.id, props.closed];
+  };
+  const letGo = async (view: { now: () => ReactNode }, id: string) =>
+    press(find(view.now(), (_, kind) => kind === DraftComposer), 'onLetGo', id);
+
+  it('stays until the operator says that it was not sent, and then makes room for the next one', async () => {
+    const asked = message('asked-while', 30);
+    const [mine, newer] = ['copied', 'newer'].map((id, n) => draft({ id, contact: 'Mira Holt', channel: 'Slack', minutesAgo: 9 - n, text: `Version ${n}` })) as [CommsItem, CommsItem];
+    const view = await mount(composing([asked, mine]));
+    beginDraft(mine.id);
+    await view.again(composing([asked, mine]));
+    expect(shown(view)).toEqual(['copied', false]);
+    await view.again(composing([asked, newer]));
+    expect(shown(view)).toEqual(['copied', true]);
+    // Also for someone who comes back to the conversation
+    expect(shown(await mount(composing([asked, newer])))).toEqual(['copied', true]);
+
+    await letGo(view, mine.id);
+    expect(shown(view)).toEqual(['newer', false]);
+  });
+
+  it('stays also when it was all there was', async () => {
+    const mine = draft({ id: 'copied-alone', contact: 'Mira Holt', channel: 'Slack' });
+    const view = await mount(composing([mine]));
+    beginDraft(mine.id);
+    await view.again(composing([mine], 'gone'));
+    expect(shown(view)).toEqual(['copied-alone', true]);
+    await letGo(view, mine.id);
+    expect(shown(view)).toBeNull();
+    expect(wordsOf(withData(view.now(), 'data-closed-draft')!.children)).toBe(mine.fullText);
+  });
+
+  it('is offered once, also when its conversation came after it', async () => {
+    const mine = draft({ id: 'copied-then-asked', contact: 'Mira Holt', channel: 'Slack' });
+    const asked = message('asked-after', 1);
+    const view = await mount(composing([mine]));
+    beginDraft(mine.id);
+    await view.again(composing([asked, mine]));
+    await view.again(composing([asked, { ...mine, state: 'archived' }]));
+    expect(shown(view)).toEqual(['copied-then-asked', true]);
+    expect(withData(view.now(), 'data-composer-choices')!['data-composer-choices']).toBe(2);
+  });
+
+  it('is not kept when it was only read', async () => {
+    const [read, newer] = ['read', 'after-read'].map((id, n) => draft({ id, contact: 'Mira Holt', channel: 'Slack', minutesAgo: 9 - n, text: `Version ${n}` })) as [CommsItem, CommsItem];
+    const view = await mount(composing([message('asked-then', 30), read]));
+    await view.again(composing([message('asked-then', 30), newer]));
+    expect(shown(view)).toEqual(['after-read', false]);
   });
 });

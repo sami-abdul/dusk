@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api } from '@/lib/api';
+import { endDraft } from '@/lib/comms-begun-replies';
 import { isPendingDraft } from '@/lib/comms';
 import { itemsToArchive, waitingDrafts } from '@/lib/comms-people';
 import { clearUncertainCommsRevision } from '@/lib/comms-revision';
@@ -40,6 +41,7 @@ export function useArchive({ view, onSnapshot, onArchived }: {
         });
         clearUncertainCommsRevision(item.workspace, item.id);
         if (isPendingDraft(item)) forgetTyped(item, waitingDrafts(view.person));
+        endDraft(item.id);
         done += 1;
         after = res.snapshot;
         onSnapshot(after);
