@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Changes Are Real And Have Names
-The install command, the update command and About SHALL say that a version has changes only when the contents of a file that came with it are not as they came, and SHALL name the first three such files and count the others. A file that was only saved again, moved or copied with the same contents SHALL NOT count. When the original cannot be fetched, and for a build by hand, which fetches nothing, the time of the files SHALL decide. Where nothing can tell, the commands SHALL say nothing of changes.
+The install command, the update command and About SHALL say that a version has changes only when a file that came with it is gone or does not hold what it came with, and SHALL name the first three such files and count the others. These SHALL be the files that an update would stop at. A file that was only saved again, moved or copied with the same contents SHALL NOT count, and neither SHALL one that a person added. When the original cannot be fetched, and for a build by hand, which fetches nothing, the time of the files SHALL decide. Where nothing can tell, the commands SHALL say nothing of changes. What is installed SHALL be what the command looked at before it asked.
 
 #### Scenario: Nobody touched it
 - **WHEN** a person installs or updates from an archive that nobody changed
@@ -21,7 +21,11 @@ The install command, the update command and About SHALL say that a version has c
 
 #### Scenario: Saved while the command asks
 - **WHEN** a person saves a file after the command has looked at it
-- **THEN** the next update stops at that file as at any other changed one
+- **THEN** the command stops before it builds anything, and says to run it again
+
+#### Scenario: A copy that lost the times of its files
+- **WHEN** a person copies the folder in a way that gives every file a new time, edits one of them and installs that copy
+- **THEN** the command fetches the original, and names only that file
 
 #### Scenario: Only saved again
 - **WHEN** a file has another time and the same contents

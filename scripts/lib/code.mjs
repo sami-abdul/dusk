@@ -83,20 +83,25 @@ export async function versionIn(folder, only) {
   const version = await versionOf(folder);
   const files = sourceFiles(folder, only);
   const touched = await touchedFiles(folder, files);
-  // A file that was only saved again has another time too. Without the internet the time has to do.
-  const original = touched?.length && !inGit ? await originalOf(folder) : null;
-  const isAsItCame = (at, name) => original !== null && !differs(path.join(at, name), path.join(original, name));
-  const changed = touched && touched.filter((name) => !isAsItCame(folder, name));
-  const isPlain = changed?.length === 0;
+  // A file that was only saved again has another time too, and in some copies all have. Without the internet the time has to do.
+  const original = version && !inGit && touched?.length !== 0 ? await originalOf(folder) : null;
+  const changed = original ? changedSince(original, folder) : touched;
+  const isPlain = changed?.length === 0 && (!original || files.every((name) => fs.existsSync(path.join(original, name))));
+  const hash = hashOf(folder, files, changed);
   return {
     version, files, changes: someOf(changed ?? []), words: version ? describe(version) : 'as it is in this folder',
     // With changes the files count as they are, under a name that only the same ones get.
-    name: isPlain ? nameOf(version) : `${version ? nameOf(version) : day(Date.now() / 1000)}-${hashOf(folder, files, changed)}`,
+    name: isPlain ? nameOf(version) : `${version ? nameOf(version) : day(Date.now() / 1000)}-${hash}`,
     put: (into) => {
       if (isPlain && inGit) return filesOfCommit(folder, version.commit, into);
       copyFiles(folder, into, files);
-      // The time of the version says later that a file is as it came. Looked at again, because it can have been saved since.
-      for (const name of touched ?? []) if (isAsItCame(into, name)) fs.utimesSync(path.join(into, name), version.time, version.time);
+      // The name and the words are those of the files as they were before the question.
+      if (hashOf(into, files, changed) !== hash) {
+        throw new Stop(`Files in ${folder} were saved after this had looked at them, so it stopped. To take them as they are now, run it again:${again()}`);
+      }
+      // The time of the version says later that a file is as it came.
+      const asTheyCame = original ? files.filter((name) => !differs(path.join(into, name), path.join(original, name))) : [];
+      for (const name of asTheyCame) fs.utimesSync(path.join(into, name), version.time, version.time);
       if (inGit) fs.writeFileSync(path.join(into, VERSION_FILE), `commit ${version.commit}\ntime ${version.time}\n`);
     },
   };
@@ -153,6 +158,10 @@ function hashOf(folder, files, changed) {
 
 export const differs = (a, b) => !fs.existsSync(b) || !fs.readFileSync(a).equals(fs.readFileSync(b));
 
+/** The files that came with a version and are not as they came in this folder. One that is gone counts too, because an update brings it back. */
+const changedSince = (original, folder) =>
+  sourceFiles(original).filter((name) => name !== VERSION_FILE && differs(path.join(original, name), path.join(folder, name)));
+
 /**
  * The files an unpacked archive came with, and those that are not as they came. Null when nothing can
  * tell. `known` is the folder of the version it was installed from. Without one the original is fetched.
@@ -166,10 +175,7 @@ export async function changedInArchive(folder, known) {
   const files = sourceFiles(folder, PARTS);
   if (!tells && await untouched(folder, files)) return { came: files, changed: [] };
   const original = tells ? known : await originalOf(folder);
-  if (!original) return null;
-  const came = sourceFiles(original);
-  // One that came with it and is gone was changed too: the update would bring it back.
-  return { came, changed: came.filter((name) => name !== VERSION_FILE && differs(path.join(original, name), path.join(folder, name))) };
+  return original && { came: sourceFiles(original), changed: changedSince(original, folder) };
 }
 
 /** The files a checkout holds that its commit does not, without the ones git does not follow. */
@@ -286,9 +292,12 @@ function nothing() {
   return null;
 }
 
-/** Fetches an archive from the public repository and gives back the folder it holds. */
-export async function download(address) {
-  const answer = await fetch(address, { signal: AbortSignal.any([stopped, AbortSignal.timeout(120_000)]) }).catch(() => null);
+/** Fetches an archive from the public repository and gives back the folder it holds. `patience` is the time for the first answer. */
+export async function download(address, patience = 120_000) {
+  const noAnswer = new AbortController();
+  const clock = setTimeout(() => noAnswer.abort(), patience);
+  const answer = await fetch(address, { signal: AbortSignal.any([stopped, noAnswer.signal, AbortSignal.timeout(120_000)]) }).catch(() => null);
+  clearTimeout(clock);
   stopped.throwIfAborted();
   if (!answer?.ok) {
     throw new Stop(answer
@@ -302,7 +311,7 @@ export async function download(address) {
 
 export const newestArchive = (folder) => download(`${repositoryOf(folder)}/archive/refs/heads/main.tar.gz`);
 /** The version in a folder as it came, or null when it cannot be fetched. */
-const originalOf = async (folder) => download(`${repositoryOf(folder)}/archive/${(await versionOf(folder)).commit}.tar.gz`).catch(nothing);
+const originalOf = async (folder) => download(`${repositoryOf(folder)}/archive/${(await versionOf(folder)).commit}.tar.gz`, 10_000).catch(nothing);
 
 /** The folder with a version in it: an archive is unpacked first, with or without a folder around its files. */
 export async function unpack(given) {
