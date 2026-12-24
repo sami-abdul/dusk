@@ -43,12 +43,19 @@ describe('the Workstreams step in words', () => {
   it('blames no plan while one sorted the list, or while nobody can tell yet', () => {
     const sorted = foundWork().finding;
     const byRules = { ...sorted, by: 'rules' as const, plan: null };
-    const why = (finding: typeof sorted, without: boolean) => reasonText(whyNoPlan(finding, without), finding, without ? null : 'Studio Max');
+    const why = (finding: typeof sorted, without: boolean, ended: typeof sorted | null = finding) => reasonText(whyNoPlan(finding, ended, without), ended ?? finding, without ? null : 'Studio Max');
     expect([why(sorted, true), why(sorted, false), why({ ...byRules, by: null }, true), why(byRules, false)]).toEqual([null, null, null, null]);
     // Dusk does not say why, and setup knows that nobody picked one.
-    expect(why(byRules, true)).toBe(`Without a plan, ${BRAND.name} can only sort by T3 project. You can add one later in Settings.`);
+    const WITHOUT = `Without a plan, ${BRAND.name} can only sort by T3 project. You can add one later in Settings.`;
+    expect(why(byRules, true)).toBe(WITHOUT);
     // It says why, and that counts.
     expect(why({ ...byRules, reason: 'not_agreed' }, true)).toBe('Your plan sorts your work as soon as you agree to it. Until then the list goes by T3 project.');
+    // The next look has dropped the note of the last one and kept its reason
+    const [gone, again] = [{ ...byRules, reason: 'no_plan' as const, note: 'Studio Max is no longer in T3.' }, { ...byRules, state: 'reading' as const, reason: 'no_plan' as const }];
+    expect(why(again, false, gone)).toBe('Studio Max is no longer in T3. For now the list goes by T3 project.');
+    // A reason from before this visit can be over, since the person may have picked a plan meanwhile.
+    expect([why(again, false, null), why(again, true, null)]).toEqual([null, WITHOUT]);
+    expect(why({ ...again, state: 'asking' }, true, gone)).toBeNull();
   });
 
   it('tells nobody to press a button that a replay does not have', () => {

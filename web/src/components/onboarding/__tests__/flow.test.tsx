@@ -26,7 +26,7 @@ import { LIST_NOT_READ_AGAIN } from '../../tidying/plans';
 import { foundWork } from './work-server';
 import { useOnboardingController, type OnboardingController } from '../useOnboardingController';
 import { claudePick, codexPick, scanResult, setupMap, stateDto } from './fixtures';
-import { byAttr, byType, call, click, comeBack, mount, press, reply, settle, stubWindow, target, unmountAll, type Mounted } from './harness';
+import { byAttr, byType, call, click, comeBack, findAll, mount, press, reply, settle, stubWindow, target, unmountAll, type Mounted } from './harness';
 
 const http = vi.fn<typeof fetch>();
 let win: ReturnType<typeof stubWindow>;
@@ -103,6 +103,12 @@ describe('the setup flow', () => {
     mode: 'first-run', state, dark: false, onToggleTheme, onDone: (r) => done.push(r),
   }));
   const tidying = (flow: Mounted) => byType(flow.view(), TidyingStep);
+  /** The back gesture of a phone, or the browser's own button. What lies on top hears it, and answers whether it stays. */
+  async function goBack(flow: Mounted): Promise<unknown> {
+    let answer: unknown;
+    await call(() => { answer = (findAll(flow.view(), ({ type }) => (type as { name?: string }).name === 'ScreenInHistory').at(-1)!.props.onBack as () => unknown)(); });
+    return answer;
+  }
   /** From the first screen to the one that asks for a plan. */
   async function toTidying(flow: Mounted) {
     await call(byType(flow.view(), SampleInboxStep).onContinue);
@@ -1084,6 +1090,7 @@ describe('the setup flow', () => {
       ['Continue', (flow) => call(byType(flow.view(), WorkstreamsStep).onContinue), 6],
       ['Enter', () => press(win, 'keydown', { key: 'Enter', target: target('none') }), 6],
       ['Back', (flow) => call(byType(flow.view(), WorkstreamsStep).onBack), TOOLS_STEP],
+      ['the back gesture', (flow) => goBack(flow), TOOLS_STEP],
       ['the way to the plan', (flow) => call(byType(flow.view(), WorkstreamsStep).onPickPlan), TIDYING_STEP],
       ['the dash of an earlier step', (flow) => click(byAttr(flow.view(), 'data-onb-dash', 2)), 2],
       ['the dash of a later step', (flow) => click(byAttr(flow.view(), 'data-onb-dash', 6)), 6],
@@ -1097,6 +1104,16 @@ describe('the setup flow', () => {
       await leave(flow);
       await settle();
       expect(step(flow)).toBe(to);
+    });
+
+    it('keeps its place in the history until what is typed is saved, and other screens go at once', async () => {
+      const flow = await open();
+      expect(await goBack(flow)).toBe(false);
+      await settle();
+      expect(step(flow)).toBe(TOOLS_STEP);
+      expect(await goBack(flow)).toBeUndefined();
+      expect(step(flow)).toBe(TIDYING_STEP);
+      expect(save).toHaveBeenCalledTimes(1);
     });
 
     it('waits for the save, and moves one screen however often the button is pressed meanwhile', async () => {

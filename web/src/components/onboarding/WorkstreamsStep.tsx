@@ -35,6 +35,11 @@ const NO_WORK: WorkstreamsAnswer = {
 /** A change that takes longer than this holds nobody up who leaves the step. It goes on by itself. */
 const LEAVE_AFTER_MS = 4_000;
 
+const CONTEXT_FIELD = '[data-work-context-field]';
+/** The field that has the keyboard: a name or a context, or only one of the two. */
+const fieldInUse = (which = `[data-work-rename], ${CONTEXT_FIELD}`) => document.activeElement?.closest?.<HTMLElement>(which) ?? null;
+const onButton = (event: Event) => Boolean((event.target as Partial<Element> | null)?.closest?.('button'));
+
 /**
  * What the person works on, as Dusk found it: groups with their workstreams, and what each has. They put
  * it right here: a name, the group, two that are one, what one is about, and what does not belong there.
@@ -62,7 +67,8 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   /** The row that was just changed. It lights up for a moment. */
   const [lit, setLit] = useState<Key | null>(null);
   const [unfolded, setUnfolded] = useState(false);
-  const [starting, setStarting] = useState(false);
+  /** A look is being asked for. Null before the first one of this visit. */
+  const [starting, setStarting] = useState<boolean | null>(null);
   /** Where the keyboard goes on, the first of these places that is there. */
   const goesTo = useRef<string[]>([]);
   const menuNow = useRef(menu);
@@ -80,6 +86,11 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
     holding.current = held;
     if (!held) for (const draw of waiting.current.splice(0)) draw();
   }, [held]);
+  // What waits for that when the step goes away would wait for ever
+  useLayoutEffect(() => () => {
+    holding.current = false;
+    for (const draw of waiting.current.splice(0)) draw();
+  }, []);
 
   // ---- The list ----
   const work = useFoundWork(commit);
@@ -96,7 +107,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
     try {
       await work.change(findWorkstreams);
     } catch (error) {
-      say({ title: `${BRAND.name} could not look again`, description: errorWords(error), refused: true });
+      say({ title: `${BRAND.name} could not look for your work`, description: errorWords(error), refused: true });
     }
     setStarting(false);
   };
@@ -118,17 +129,21 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   const total = counted(shown.reduce((sum, { rows }) => sum + rows.length, 0), 'workstream');
   const awayWords = awayText(away);
   const state = answer?.finding.state;
-  const looking = starting || state === 'reading' || state === 'asking';
+  // Where nothing was looked for yet, the first answer of this visit starts a look
+  const looking = Boolean(starting) || state === 'reading' || state === 'asking' || (state === 'never' && starting === null && !work.failed);
   const view: WorkView = !answer ? (work.failed ? 'unread' : 'loading')
     : shown.length > 0 ? 'list'
       : awayWords ? 'cleared'
         : looking ? 'finding'
-          : state === 'failed' ? 'unfound' : 'empty';
+          : state === 'failed' || state === 'never' ? 'unfound' : 'empty';
   const sorting = state === 'asking' ? answer?.finding.plan ?? 'Your plan' : null;
   const sorted = view === 'list' && state === 'done' && answer?.finding.by === 'plan' ? answer.finding.plan : null;
   const { title, copy } = wordsFor(view, live, sorting);
-  const why = answer ? whyNoPlan(answer.finding, live && !planName) : null;
-  const reason = answer ? reasonText(why, answer.finding, planName) : null;
+  // The next look drops the note and keeps the reason, so both are read as the last look of this visit left them.
+  const ended = useRef<WorkstreamsAnswer['finding'] | null>(null);
+  if (answer && state === 'done' && work.round !== began.current) ended.current = answer.finding;
+  const why = answer ? whyNoPlan(answer.finding, ended.current, live && !planName) : null;
+  const reason = answer ? reasonText(why, ended.current ?? answer.finding, planName) : null;
   const notes = answer ? [
     ...(work.failed ? ['The newest list could not be read, so this one may be old.'] : []),
     ...(state === 'failed' && view === 'list' ? [answer.finding.note ?? 'The last look did not work, so this list may be old.'] : []),
@@ -175,7 +190,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
       ...change,
       also: () => {
         setLit(ends);
-        goesTo.current = goes;
+        if (goes.length > 0) goesTo.current = goes;
       },
       // The answer can draw a row anew, as in a group that was made just now, or bring it in the first place
       arrived: () => { if (goes.length > 0) goesTo.current = [...goes, 'look']; },
@@ -191,13 +206,26 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   useEffect(() => {
     if (!saver) return;
     saver.current = async () => {
-      // Going out of a field saves what is typed in it. A finger on a button does not always do that by itself.
-      document.activeElement?.closest?.<HTMLElement>('[data-work-rename], [data-work-context-field]')?.blur();
+      // Going out of a field saves what is typed in it. A key, a gesture or a finger does not always do that by itself.
+      fieldInUse()?.blur();
       if (!going.current) return true;
       return !(await Promise.race([going.current, new Promise((late) => setTimeout(late, LEAVE_AFTER_MS))]));
     };
     return () => { saver.current = null; };
   }, [saver]);
+  // A press on a button leaves the field as the press ends, not as it begins. So a refusal cannot come and go before the
+  // button asks for it, and the rows do not move away under the finger or the mouse.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const hold = (event: MouseEvent) => { if (event.button === 0 && onButton(event) && fieldInUse()) event.preventDefault(); };
+    const leave = (event: MouseEvent) => { if (onButton(event)) fieldInUse()?.blur(); };
+    window.addEventListener('mousedown', hold, true);
+    window.addEventListener('click', leave, true);
+    return () => {
+      window.removeEventListener('mousedown', hold, true);
+      window.removeEventListener('click', leave, true);
+    };
+  }, []);
 
   const openMenu = (one: One, page: 'all' | 'dismiss', button: HTMLElement) => {
     const { left, top, width, height } = button.getBoundingClientRect();
@@ -247,10 +275,16 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
     const change = typed === null ? null : renameWork(one, typed);
     if (change) void make(key, change, { goes, back: 'name' });
   };
-  const describe = (one: One, text: string | null, was: string | null) => make(keyOf(one), {
-    ...describeWork(isWork(one) ? 'work' : 'group', one.id, text, was),
-    said: { title: `The context of “${one.name}” is ${text === null ? 'gone' : 'saved'}` },
-  });
+  const describe = async (one: One, text: string | null, was: string | null) => {
+    const error = await make(keyOf(one), {
+      ...describeWork(isWork(one) ? 'work' : 'group', one.id, text, was),
+      said: { title: `The context of “${one.name}” is ${text === null ? 'gone' : 'saved'}` },
+    });
+    // The field closes now, or says what is wrong. Both move the rows, so that waits for an open menu too. Somebody who
+    // went back into the field keeps it as it is.
+    if (!fieldInUse(CONTEXT_FIELD)) await new Promise<void>((free) => { commit.current?.(free); });
+    return error;
+  };
   /** Brings back what stands folded at the end. The next line there takes the keyboard. */
   const bringBack = (key: Key, change: WorkChange) => {
     const lines = [...away.dismissed, ...away.groups].map(({ one }) => ('why' in one ? `work:${one.id}` : keyOf(one)));
@@ -302,7 +336,8 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   const contextOf = (one: One) => {
     const key = keyOf(one);
     return writing?.key === key && (
-      <div className="onb-work-context" onFocus={() => setTyping(true)} onBlur={() => setTyping(false)}>
+      // A button in it that has the focus can go away with it, and then nothing says that it was left
+      <div className="onb-work-context" onFocus={({ target }) => setTyping(target.matches(CONTEXT_FIELD))} onBlur={() => setTyping(false)}>
         <ContextField
           kind={isWork(one) ? 'work' : 'group'}
           id={one.id}
@@ -314,8 +349,8 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
           onDone={() => {
             setWriting((now) => (now?.key === key ? null : now));
             setTyping(false);
-            // A menu that is open by now knows its own way back
-            if (!menuNow.current) goesTo.current = [`menu ${key}`, 'look'];
+            // A menu that was opened from here knows its own way back
+            if (goesTo.current.length === 0) goesTo.current = [`menu ${key}`, 'look'];
           }}
         />
       </div>

@@ -63,14 +63,18 @@ When the step opens and Dusk has not looked for workstreams yet, or new threads 
 - **WHEN** Dusk has looked and there is no work in T3 or in the connected tools
 - **THEN** the step says that there is nothing yet and that workstreams appear by themselves, and Continue leads on
 
+#### Scenario: The first look does not work
+- **WHEN** Dusk has not looked for workstreams yet, and the look that the step asks for fails
+- **THEN** the step says that they could not be found, not that there are none, and offers to look again
+
 #### Scenario: The list cannot be read
 - **WHEN** Dusk does not answer as the step opens
 - **THEN** the step says that the list could not be read, offers to try again, tries again by itself once Dusk answers, and Continue leads on
 
 ### Requirement: The Person Puts The List Right In Setup
-On the step itself the person SHALL be able to rename a workstream or a group, move a workstream to another group or to a new one, merge it into another one, and write a context for a workstream or a group. They SHALL be able to dismiss a workstream as out of date, as a duplicate of another one, or as wrong, and to hide a group. Each change SHALL be saved at once and count on every screen. After a move, a merge, a dismissal or hiding a group the step SHALL say what happened and offer to undo it. A change that is refused SHALL say why, and the list SHALL then show what is saved. A newer list SHALL NOT replace a name or a context while it is typed, nor the list under an open menu: it shows once that is done. What is typed SHALL be saved before setup goes to another step, and when that does not work, setup SHALL stay and say why.
+On the step itself the person SHALL be able to rename a workstream or a group, move a workstream to another group or to a new one, merge it into another one, and write a context for a workstream or a group. They SHALL be able to dismiss a workstream as out of date, as a duplicate of another one, or as wrong, and to hide a group. Each change SHALL be saved at once and count on every screen. After a move, a merge, a dismissal or hiding a group the step SHALL say what happened and offer to undo it. A change that is refused SHALL say why, and the list SHALL then show what is saved. A newer list SHALL NOT replace a name or a context while it is typed, nor the list under an open menu: it shows once that is done. What is typed SHALL be saved before setup goes to another step, also by the back gesture, and when that does not work, setup SHALL stay and say why.
 
-Every change SHALL work by keyboard alone and by touch. The keyboard SHALL stay with the workstream that was changed. When that one left the list it SHALL stand on the next one, so that a person can go through a long list without looking for their place. A replay of setup SHALL show the list and SHALL NOT change it.
+Every change SHALL work by keyboard alone and by touch. A tap beside an open menu SHALL close it and do nothing else. The keyboard SHALL stay with the workstream that was changed. When that one left the list it SHALL stand on the next one, so that a person can go through a long list without looking for their place. A replay of setup SHALL show the list and SHALL NOT change it.
 
 #### Scenario: A better name
 - **WHEN** the person presses the name "Online shop", types "Web store" and presses Enter
@@ -104,12 +108,24 @@ Every change SHALL work by keyboard alone and by touch. The keyboard SHALL stay 
 - **WHEN** the plan's list arrives while the person types a name
 - **THEN** the field stays as it is, and the new list shows once the name is saved or left
 
+#### Scenario: Back with a name half typed
+- **WHEN** the person types a name and goes back with the gesture of their phone or the button of their browser
+- **THEN** the name is saved and the tools open, and when the name is refused, the step stays and says why
+
+#### Scenario: Continue pressed with a refused name
+- **WHEN** the person types a name that is taken already and presses Continue without leaving the field first
+- **THEN** setup stays on the step and says why the name was not saved, however fast that answer comes
+
+#### Scenario: A tap beside the menu
+- **WHEN** the menu of "Online shop" is open on a phone, and the person taps its dots again, or Continue
+- **THEN** the menu closes, nothing under the finger is pressed, and setup stays on the step
+
 #### Scenario: A replay
 - **WHEN** the person goes through setup as a preview
 - **THEN** the list is there without names to press or menus, and the step says that nothing changes here
 
 ### Requirement: Setup Says Why No Plan Sorted The Work
-Without a plan the step SHALL say "Without a plan, Dusk can only sort by T3 project. You can add one later in Settings." and SHALL have a button that goes back to the plan's step. It SHALL say so as soon as a list sorted without a plan is there, also when Dusk does not name the reason yet. When a plan is picked and it is gone from T3 or cannot run here, or the person has not agreed that it sorts their work, the step SHALL say that and have the same button. When tidying is off, or the plan is out of room or did not answer, the step SHALL say so, with what helps.
+Without a plan the step SHALL say "Without a plan, Dusk can only sort by T3 project. You can add one later in Settings." and SHALL have a button that goes back to the plan's step. It SHALL say so as soon as a list sorted without a plan is there, also when Dusk does not name the reason yet. When a plan is picked and it is gone from T3 or cannot run here, or the person has not agreed that it sorts their work, the step SHALL say that and have the same button. When tidying is off, or the plan is out of room or did not answer, the step SHALL say so, with what helps. While Dusk looks again, the step SHALL go on saying what the last look came to. It SHALL NOT repeat a reason from before the person came to the step.
 
 #### Scenario: No plan
 - **WHEN** the person went on without a plan and comes to the step
@@ -118,6 +134,10 @@ Without a plan the step SHALL say "Without a plan, Dusk can only sort by T3 proj
 #### Scenario: The plan is gone
 - **WHEN** the person agreed to "Studio Max", and T3 no longer has it as the work is sorted
 - **THEN** the step says that the plan is no longer in T3 and to pick another one, not that there is none, and its button opens the plan's step
+
+#### Scenario: Look again with a plan that is gone
+- **WHEN** the step says that "Studio Max" is no longer in T3, and the person presses "Look again"
+- **THEN** it goes on saying so while Dusk reads, and at no moment that there is no plan
 
 #### Scenario: A plan from an earlier build
 - **WHEN** the person agreed to "Studio Max" in a build that did not say what sorting sends

@@ -66,11 +66,13 @@ export function wordsFor(view: WorkView, live: boolean, sorting: string | null):
 }
 
 /**
- * Why no plan sorted the list. Null when one did, or while nobody can tell. Where the server does not say it,
- * setup knows it of a person who goes on `without` a plan.
+ * Why no plan sorted the list. Null when one did, while one sorts, or while nobody can tell. `ended` is what the last look
+ * of this visit came to. Where that says nothing, setup knows it of a person who goes on `without` a plan.
  */
-export const whyNoPlan = ({ by, reason }: WorkstreamsAnswer['finding'], without: boolean): WorkstreamsAnswer['finding']['reason'] =>
-  reason ?? (by === 'rules' && without ? 'no_plan' : null);
+export function whyNoPlan({ state, by }: WorkstreamsAnswer['finding'], ended: WorkstreamsAnswer['finding'] | null, without: boolean): WorkstreamsAnswer['finding']['reason'] {
+  if (state === 'asking') return null;
+  return ended?.reason ?? (by === 'rules' && without ? 'no_plan' : null);
+}
 
 /** The same in words. `planName` is the plan the person agreed to in setup. */
 export function reasonText(why: WorkstreamsAnswer['finding']['reason'], { note, plan }: WorkstreamsAnswer['finding'], planName: string | null): string | null {

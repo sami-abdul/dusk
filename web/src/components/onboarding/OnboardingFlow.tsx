@@ -659,8 +659,17 @@ export function OnboardingFlow({
       >
         {(fromSettings || !firstRun) && <ScreenInHistory onBack={skip} />}
         {ONBOARDING_STEPS.slice(1, flow.step).map((s, i) => (
-          // While setup is being saved, or when the screen before this one is still on its way, it stays.
-          <ScreenInHistory key={s.id} onBack={() => (finishing.current || flowRef.current.step !== i + 2 ? false : back(i + 2))} />
+          <ScreenInHistory
+            key={s.id}
+            onBack={() => {
+              // While setup is being saved, or when the screen before this one is still on its way, it stays.
+              if (finishing.current || flowRef.current.step !== i + 2) return false;
+              if (i + 2 !== WORK_STEP) return back(i + 2);
+              // What is typed there is saved first. The screen goes once that is done, and its place in the history with it.
+              void leaveSaved(WORK_STEP, TOOLS_STEP);
+              return false;
+            }}
+          />
         ))}
         {flow.step === 1 && demo.state.view !== 'list' && (
           // The sample card stays open while it listens.

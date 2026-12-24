@@ -110,9 +110,9 @@ async function main() {
     await setTheme(false);
 
     await cdp.click('[data-nav="workstreams"]', 'Workstreams nav');
-    await cdp.waitFor(`document.querySelector('[data-workstream-title]')`, 'workstreams');
-    await cdp.clickText('Payments');
-    await cdp.waitFor(`document.body.innerText.includes('PAY-42')`, 'tracker issues');
+    await cdp.waitFor(`Boolean(document.querySelector('[data-work-row="shop"]'))`, 'workstreams');
+    await cdp.click('[data-work-row="shop"]', 'Online shop');
+    await cdp.waitFor(`Boolean(document.querySelector('[data-work-panel="shop"]'))`, 'what belongs to it');
     await shot('workstreams-light');
 
     connectPlans(synthetic);

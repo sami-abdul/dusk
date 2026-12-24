@@ -795,6 +795,8 @@
 
 /* The tidying plan */
 .onb-float[data-onb-tidying] { max-width: 448px; }
+/* One line where there is room for it, so that the plans under it are in sight on a small phone */
+.onb-check { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .onb-tidy-note { margin: 8px 0 0; font-size: 12px; line-height: 17px; color: var(--ink); }
 .onb-float .plan-none { padding: 14px 0 6px; }
 .onb-link[aria-disabled="true"] { cursor: default; opacity: 0.6; }
@@ -1125,6 +1127,10 @@ input.onb-work-field { display: block; width: calc(100% + 6px); height: 20px; ma
   .onb-float-foot[data-has-plan] > .onb-btn { justify-content: center; min-height: 44px; }
 }
 
+/* The narrowest phone, in a preview of setup: beside its tag there is no room for the name, and the logo stands for it */
+@media (max-width: 300px) {
+  .onb-chrome:has(.onb-preview-tag) .onb-brand > span { display: none; }
+}
 /* A small phone, or one held sideways: that foot would leave the plans no room, so it comes after them */
 @media (max-width: 760px) and (max-height: 640px), (max-width: 340px) {
   .onb-float[data-onb-tidying] > .onb-float-foot { position: static; }
@@ -1144,7 +1150,7 @@ input.onb-work-field { display: block; width: calc(100% + 6px); height: 20px; ma
   .onb-float:is([data-onb-tidying], [data-onb-work]) { flex: none; max-height: none; }
   .onb-float:is([data-onb-tidying], [data-onb-work]) > .onb-float-body { overflow: visible; -webkit-mask-image: none; mask-image: none; }
   /* Room for the ring around its button, once that is brought into view */
-  .onb-float[data-onb-tidying] > .onb-float-foot { scroll-margin-bottom: 12px; }
+  .onb-float[data-onb-tidying] > .onb-float-foot { scroll-margin-bottom: 6px; }
   /* A list of work can be long, so the way on stays in sight */
   .onb-float[data-onb-work] { padding-bottom: 0; }
   .onb-float[data-onb-work] > .onb-float-foot {

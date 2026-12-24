@@ -25,13 +25,16 @@ let went: string[];
 let focused: { closest: (selector: string) => unknown } | null;
 /** What waits for the next frame. */
 let frames: (() => void)[];
+let win: ReturnType<typeof stubWindow>;
+/** What the step showed, each time that it was drawn. */
+let views: unknown[];
 
 beforeEach(() => {
   forgetWorkForTest();
   vi.stubGlobal('fetch', http);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  stubWindow();
-  [server, saver, places, went, focused, frames] = [workServer(), { current: null }, [], [], null, []];
+  win = stubWindow();
+  [server, saver, places, went, focused, frames, views] = [workServer(), { current: null }, [], [], null, [], []];
   vi.stubGlobal('CSS', { escape: (text: string) => text });
   vi.stubGlobal('requestAnimationFrame', (frame: () => void) => frames.push(frame));
   vi.stubGlobal('document', {
@@ -65,7 +68,11 @@ async function come() {
 /** The step as somebody opens it, with a list on the server. */
 async function openStep(list?: WorkstreamsAnswer, more: Partial<Parameters<typeof WorkstreamsStep>[0]> = {}) {
   if (list) server.list = list;
-  const screen = await mount(() => WorkstreamsStep({ live: true, planName: 'Studio Max', touch: false, saver, onPickPlan, onContinue, onBack: vi.fn(), ...more }));
+  const screen = await mount(() => {
+    const drawn = WorkstreamsStep({ live: true, planName: 'Studio Max', touch: false, saver, onPickPlan, onContinue, onBack: vi.fn(), ...more });
+    views.push(byAttr(drawn, 'data-onb-work')['data-onb-work']);
+    return drawn;
+  });
   await come();
   return screen;
 }
@@ -226,7 +233,25 @@ describe('what the workstreams step shows', () => {
     await click(at(failed, 'look'));
     await come();
     expect(changes()).toEqual(['POST find']);
-    expect(refused(failed)).toBe(`${BRAND.name} could not look again. It did not answer.`);
+    expect(refused(failed)).toBe(`${BRAND.name} could not look for your work. It did not answer.`);
+  });
+
+  it('never says that there is nothing before Dusk has looked', async () => {
+    const never = foundWork({ groups: [], workstreams: [], finding: { state: 'never', by: null, plan: null } });
+    http.mockImplementationOnce(async () => reply(never));
+    server.refusals.push(NO_ANSWER);
+    const screen = await openStep(never);
+    expect(changes()).toEqual(['POST find']);
+    expect([...new Set(views)]).toEqual(['loading', 'finding', 'unfound']);
+    expect(words(screen)[0]).toBe('Your workstreams could not be found');
+    expect(refused(screen)).toBe(`${BRAND.name} could not look for your work. It did not answer.`);
+    await screen.unmount();
+    // The list of that visit is still there, and now the server does not answer at all
+    views = [];
+    server.refusals.push(NO_ANSWER);
+    const again = await openStep(never);
+    expect([...new Set(views)]).toEqual(['finding', 'unfound']);
+    expect(at(again, 'look')['aria-disabled']).toBeUndefined();
   });
 
   it.each([
@@ -245,6 +270,32 @@ describe('what the workstreams step shows', () => {
     expect(part(screen.markup(), /data-onb-pick-plan="true"[^>]*>(.*?)<\/button>/)).toBe(button);
     await click(byAttr(screen.view(), 'data-onb-pick-plan'));
     expect(onPickPlan).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps saying what the last look came to while Dusk looks again, and nothing from before this visit', async () => {
+    const byRules = { by: 'rules' as const, plan: null, reason: 'no_plan' as const };
+    const screen = await openStep(foundWork({ finding: { ...byRules, note: 'Studio Max is no longer in T3.' } }));
+    const GONE = 'Studio Max is no longer in T3. For now the list goes by T3 project.';
+    expect(why(screen)).toBe(GONE);
+    // The server drops the note as it starts, and keeps the reason.
+    server.look = (list) => ({ ...list, finding: { ...list.finding, state: 'reading', note: null } });
+    await click(at(screen, 'look'));
+    await come();
+    expect([head(screen), why(screen)]).toEqual(['4 workstreams Looking', GONE]);
+    server.list = foundWork({ finding: { ...byRules, state: 'asking', plan: 'Studio Max' } });
+    await news();
+    expect(why(screen)).toBe('');
+    server.list = foundWork({ finding: byRules });
+    await news();
+    await screen.unmount();
+    // The person goes back, picks a plan, and is here again while Dusk still looks.
+    server.list = foundWork({ finding: { ...byRules, state: 'reading' } });
+    const next = await openStep();
+    expect(rows(next)).toHaveLength(2);
+    expect(why(next)).toBe('');
+    server.list = foundWork();
+    await news();
+    expect([head(next), why(next)]).toEqual(['4 workstreams Sorted by Studio Max', '']);
   });
 
   it('leads back to the plan when nobody picked one, also while the server does not say so', async () => {
@@ -548,17 +599,64 @@ describe('putting the list right in setup', () => {
 
     await pick(screen, 'menu work:w2', { do: 'context' });
     const box = () => findAll(screen.view(), (el) => el.props.className === 'onb-work-context')[0].props;
-    await call(box().onFocus);
+    const into = (field: boolean) => call(box().onFocus, { target: { matches: (selector: string) => field && selector === '[data-work-context-field]' } });
+    await into(true);
     await renamed('Studio North');
     expect(first()).toBe('Harbour');
     // Somebody who looks at something else is not writing. The field stays.
     await call(box().onBlur);
     expect([first(), isOpen(screen, ContextField)]).toEqual(['Studio North', true]);
-    // It can close with the keyboard still in it, and then nothing says that it was left.
-    await call(box().onFocus);
-    await call(contextField(screen).onDone);
+    // Nor is somebody at a button in it, which can go away under the keyboard.
+    await into(false);
     await renamed('Office');
     expect(first()).toBe('Office');
+    // The field can close with the keyboard still in it, and then nothing says that it was left.
+    await into(true);
+    await call(contextField(screen).onDone);
+    await renamed('Northwind');
+    expect(first()).toBe('Northwind');
+  });
+
+  it('closes a context no sooner than the menu that was opened from it, and never waits for ever', async () => {
+    places = ['menu work:w2', 'menu work:w3'];
+    const screen = await openStep();
+    await pick(screen, 'menu work:w2', { do: 'context' });
+    /** Sends a context and returns whether the field has heard what came of it. */
+    const save = async (text: string) => {
+      const { onSave } = contextField(screen);
+      let heard = false;
+      await act(async () => { void onSave(text, null).then(() => { heard = true; }); });
+      await come();
+      return () => heard;
+    };
+    await openMenu(screen, 'menu work:w3');
+    const first = await save('Invoices of the shop');
+    expect([changes().at(-1), first()]).toEqual(['PATCH w2 {"context":"Invoices of the shop","contextWas":null}', false]);
+    // A menu that goes away keeps the focus a moment longer, and the field closes by then.
+    focused = { closest: (selector) => (selector === '[role="menu"]' ? {} : null) };
+    await call(menu(screen).onClose);
+    await settle();
+    expect([first(), said(screen)]).toEqual([true, 'The context of “Billing” is saved.']);
+    await call(contextField(screen).onDone);
+    await come();
+    // The keyboard goes back to the button of that menu, not to the row whose context was saved.
+    expect(went).toEqual(['menu work:w3']);
+    focused = null;
+
+    await pick(screen, 'menu work:w2', { do: 'context' });
+
+    // Whoever is back in the field by then has it stay open, so nothing has to wait.
+    focused = { closest: (selector) => (selector === '[data-work-context-field]' ? {} : null) };
+    await call(findAll(screen.view(), (el) => el.props.className === 'onb-work-context')[0].props.onFocus, { target: { matches: () => true } });
+    expect((await save('Invoices and refunds'))()).toBe(true);
+
+    focused = null;
+    await openMenu(screen, 'menu work:w3');
+    const last = await save('Invoices');
+    expect(last()).toBe(false);
+    await screen.unmount();
+    await settle();
+    expect(last()).toBe(true);
   });
 });
 
@@ -598,6 +696,48 @@ describe('leaving the workstreams step', () => {
     // Whoever has read that can go.
     focused = null;
     expect((await leave())()).toBe(true);
+  });
+
+  it('leaves the field as a press on a button ends, so that no refusal comes and goes unseen', async () => {
+    const screen = await openStep();
+    await click(at(screen, 'name work:w2'));
+    leaving('data-work-rename', () => {
+      focused = null;
+      void nameField(screen).onDone('Online store', false);
+    });
+    server.refusals.push({ status: 409, error: 'There is one with this name.' });
+    /** What the window hears of a press, before anything on the page. */
+    const hears = (type: 'mousedown' | 'click', on: 'button' | 'words', button = 0) => {
+      let kept = false;
+      const event = { button, target: { closest: (selector: string) => (selector === on ? {} : null) }, preventDefault: () => { kept = true; } };
+      for (const heard of [...(win.listeners.get(type) ?? [])]) heard(event);
+      return kept;
+    };
+    // The field keeps the keyboard as the press begins. Beside a button, or with another button of the mouse, all is as always.
+    expect([hears('mousedown', 'button'), hears('mousedown', 'words'), hears('mousedown', 'button', 2)]).toEqual([true, false, false]);
+    await act(async () => void hears('click', 'words'));
+    expect([isOpen(screen, NameField), changes()]).toEqual([true, []]);
+    // Continue hears the click right after the window, and finds the change on its way.
+    let free: unknown = 'still waits';
+    await act(async () => {
+      hears('click', 'button');
+      void saver.current!().then((answer) => { free = answer; });
+    });
+    await settle();
+    expect([free, refused(screen)]).toEqual([false, '“Billing” could not be renamed. There is one with this name.']);
+    // Any other button takes along what is typed as well.
+    await click(at(screen, 'name work:w3'));
+    leaving('data-work-rename', () => {
+      focused = null;
+      void nameField(screen).onDone('Relaunch', false);
+    });
+    await act(async () => void hears('click', 'button'));
+    await settle();
+    expect(changes().at(-1)).toBe('PATCH w3 {"name":"Relaunch"}');
+    // With nothing typed a press is a press.
+    expect(hears('mousedown', 'button')).toBe(false);
+    await screen.unmount();
+    expect([win.listeners.get('mousedown')?.size, win.listeners.get('click')?.size]).toEqual([0, 0]);
   });
 
   it('saves a context that is still written', async () => {
