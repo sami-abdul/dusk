@@ -12,7 +12,7 @@
 
 ## 3. Small updates
 
-- [ ] 3.1 A page gets the full state once, then only what changed
+- [x] 3.1 A page gets the full state once, then only what changed
 - [x] 3.2 Files and long answers are compressed
 
 ## 4. Quick page

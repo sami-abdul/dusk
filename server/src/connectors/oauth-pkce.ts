@@ -166,6 +166,15 @@ export function generateOAuthState(): string {
   return crypto.randomBytes(32).toString('base64url');
 }
 
+/** No service hands out a session for longer than this. A number beyond it is a mistake, and so far off that no date can hold it. */
+const MOST_AHEAD_MS = 10 * 365 * 24 * 60 * 60_000;
+
+/** The moment `seconds` after `fromMs`, as a service writes the end of a session. Null when it says nothing that makes sense. */
+export function endOf(seconds: unknown, nowMs: number, fromMs = nowMs): string | null {
+  const ms = fromMs + Number(seconds) * 1_000;
+  return Number(seconds) > 0 && ms <= nowMs + MOST_AHEAD_MS ? new Date(ms).toISOString() : null;
+}
+
 function isLoopbackHost(hostname: string): boolean {
   const lower = hostname.toLowerCase();
   return lower === 'localhost' || lower === '127.0.0.1' || lower === '::1' || lower === '[::1]';
@@ -286,6 +295,8 @@ export interface OAuthPkceManagerOptions {
    * revoke it, so whatever belonged to that account is cleared before a new one can link.
    */
   onDisconnected?: (connectorId: string) => void;
+  /** Ends a browser sign-in at its service. `note` tells the person what is left there, if anything. */
+  endSignIn?: (token: StoredOAuthToken) => Promise<{ ended: boolean; note: string | null }>;
 }
 
 function parseTokenPayload(rawBody: string): Record<string, unknown> {
@@ -319,6 +330,7 @@ export class OAuthPkceManager {
   private readonly now: () => number;
   private readonly onReauthenticated?: (connectorId: string) => void;
   private readonly onDisconnected?: (connectorId: string) => void;
+  private readonly endSignIn?: OAuthPkceManagerOptions['endSignIn'];
 
   constructor(opts: OAuthPkceManagerOptions) {
     this.tokenStore = opts.tokenStore;
@@ -330,6 +342,7 @@ export class OAuthPkceManager {
     this.now = opts.now ?? (() => Date.now());
     this.onReauthenticated = opts.onReauthenticated;
     this.onDisconnected = opts.onDisconnected;
+    this.endSignIn = opts.endSignIn;
   }
 
   private pruneExpired(): void {
@@ -627,11 +640,7 @@ export class OAuthPkceManager {
       typeof payload.token_type === 'string' && payload.token_type.trim()
         ? payload.token_type.trim()
         : 'Bearer';
-    const expiresInSec = Number(payload.expires_in);
-    const expiresAt =
-      Number.isFinite(expiresInSec) && expiresInSec > 0
-        ? new Date(nowMs + expiresInSec * 1000).toISOString()
-        : null;
+    const expiresAt = endOf(payload.expires_in, nowMs);
     const accountLabel =
       typeof payload.account_email === 'string'
         ? payload.account_email
@@ -761,11 +770,7 @@ export class OAuthPkceManager {
       }
     }
 
-    const expiresInSec = Number(payload.expires_in);
-    const expiresAt =
-      Number.isFinite(expiresInSec) && expiresInSec > 0
-        ? new Date(nowMs + expiresInSec * 1000).toISOString()
-        : existing.expiresAt;
+    const expiresAt = endOf(payload.expires_in, nowMs) ?? existing.expiresAt;
 
     const updated: StoredOAuthToken = {
       ...existing,
@@ -793,7 +798,7 @@ export class OAuthPkceManager {
     return this.tokenStore.getTokenMetadata(entry.id, nowMs);
   }
 
-  async revoke(connectorId: string): Promise<{ connectorId: string; revoked: boolean; remoteRevoked: boolean }> {
+  async revoke(connectorId: string): Promise<{ connectorId: string; revoked: boolean; remoteRevoked: boolean; note: string | null }> {
     const entry = getConnectorCatalogEntry(connectorId);
     if (!entry) {
       throw new OAuthPkceError(404, 'UNKNOWN_CONNECTOR', `Unknown connector: ${connectorId}`);
@@ -828,7 +833,10 @@ export class OAuthPkceManager {
     this.onDisconnected?.(entry.id);
 
     let remoteRevoked = false;
-    if (existing && existing.authMode === 'oauth_pkce' && entry.oauth.revokeUrl) {
+    let note: string | null = null;
+    if (existing?.authMode === 'remote_oauth' && this.endSignIn) {
+      ({ ended: remoteRevoked, note } = await this.endSignIn(existing));
+    } else if (existing && existing.authMode === 'oauth_pkce' && entry.oauth.revokeUrl) {
       try {
         const form: Record<string, string> = { token: existing.accessToken };
         const clientId = this.env[entry.oauth.clientIdEnvVar]?.trim();
@@ -841,7 +849,7 @@ export class OAuthPkceManager {
       }
     }
 
-    return { connectorId: entry.id, revoked: wiped || Boolean(existing), remoteRevoked };
+    return { connectorId: entry.id, revoked: wiped || Boolean(existing), remoteRevoked, note };
   }
 
   pendingCount(): number {

@@ -1,6 +1,7 @@
 import { OAuthPkceError } from '../connectors/oauth-pkce.js';
 import { CONNECTOR_CATALOG, getConnectorCatalogEntry } from '../connectors/catalog.js';
 import type { ConnectorRouteDeps } from '../connectors/routes.js';
+import { signedInTracker } from '../collectors/signed-in-trackers.js';
 import type { LinkedTrackerAccess } from '../collectors/trackers.js';
 import type { CommsItem, RuntimeConfig } from '../types.js';
 import { messageWorkspace } from './cards.js';
@@ -8,7 +9,8 @@ import { connectorCredentialSource } from './credentials.js';
 import { collectLinkedAccounts, fetchLinkedHttp, refusedSummary, runGhApi, type LinkedCollectOptions, type LinkedFeedResult } from './feed.js';
 import { messageReaders } from './messages.js';
 import { CODE_HOST_READERS, githubHeaders, linearAuthorization } from './readers.js';
-import type { GhApi, LinkedCredentialSource, LinkedGitHub, LinkedHttp, LinkedReader } from './types.js';
+import { withSignIns } from './signed-in.js';
+import type { GhApi, LinkedCredential, LinkedCredentialSource, LinkedGitHub, LinkedHttp, LinkedReader } from './types.js';
 
 export * from './types.js';
 export * from './cards.js';
@@ -53,15 +55,25 @@ export interface LinkedAccountsOptions {
 }
 
 export function createLinkedAccountsProvider(
-  runtime: Pick<ConnectorRouteDeps, 'connectorStore' | 'tokenStore' | 'healthMonitor' | 'oauthManager'>,
+  runtime: Pick<ConnectorRouteDeps, 'connectorStore' | 'tokenStore' | 'healthMonitor' | 'oauthManager'> & Partial<Pick<ConnectorRouteDeps, 'signIn'>>,
   opts: LinkedAccountsOptions = {}
 ): LinkedAccountsProvider {
+  const { signIn } = runtime;
   const credentials =
     opts.credentials ?? connectorCredentialSource({ connectorStore: runtime.connectorStore, tokenStore: runtime.tokenStore, now: opts.now });
   const readers: Record<string, LinkedReader> = {
-    ...CODE_HOST_READERS,
+    ...(signIn ? withSignIns(CODE_HOST_READERS, signIn) : CODE_HOST_READERS),
     ...messageReaders(id => runtime.connectorStore.getGeneration(id), opts.openMessages),
     ...opts.readers,
+  };
+  /** A tracker with no key to send: a browser sign-in, or an account that waits for a new one. */
+  const withoutKey = (tracker: 'linear' | 'plane', cred: LinkedCredential | undefined): LinkedTrackerAccess | null => {
+    if (signIn && cred?.via === 'sign_in' && cred.generation !== undefined) {
+      return { generation: cred.generation, signedIn: signedInTracker(signIn, tracker, cred.generation) };
+    }
+    return runtime.connectorStore.getConnector(tracker)?.status === 'expired'
+      ? { waiting: true, generation: runtime.connectorStore.getGeneration(tracker) }
+      : null;
   };
   const { http = fetchLinkedHttp, ghApi = runGhApi } = opts;
   const attempted = new Map<string, string>();
@@ -98,7 +110,7 @@ export function createLinkedAccountsProvider(
       const github = all.find((c) => c.connectorId === 'github');
       const linearAuth = linearAuthorization(linear);
       return {
-        linear: linearAuth ? { authorization: linearAuth, generation: linear?.generation } : null,
+        linear: linearAuth ? { authorization: linearAuth, generation: linear?.generation } : withoutKey('linear', linear),
         plane: plane?.token
           ? {
               generation: plane.generation,
@@ -108,7 +120,7 @@ export function createLinkedAccountsProvider(
               baseUrl: plane.settings.baseUrl,
               workspace: plane.settings.workspace,
             }
-          : null,
+          : withoutKey('plane', plane),
         github: github
           ? {
               generation: github.generation,

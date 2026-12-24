@@ -45,6 +45,14 @@ Hiding a context takes its cards, conversations, projects and counts out of the 
 
 In **Workstreams** you can give a project another context from the menu on its row. That counts for this screen only. Cards and conversations follow their workspace. To undo it, pick the context marked default.
 
+## Linear, Jira, Plane and GitLab
+
+Press **Connect** in setup, or in **Settings** under **Connectors**, and sign in on the company's own page. You make no key and register no app. The first time, Dusk registers itself with the company. It only reads, and it renews the sign-in by itself.
+
+When you open Dusk from a phone or another computer, the sign-in to Jira and Plane ends on a page that does not open there. The panel says so before you press, and takes the address of that page.
+
+A key still works, behind **Use a key instead**. You need one for Plane or GitLab on a server of your own, to change an issue from Dusk, and to see finished issues in Workstreams.
+
 ## Workstreams
 
 Connect Linear and Plane in **Settings** under **Connectors**, and the screen shows their issues. Until you connect one there, Dusk uses the key in its key file.

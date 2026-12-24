@@ -24,6 +24,9 @@ export function momentOf(wall: number, offsetAt = personOffsetMs): number {
   return wall - offsetAt(wall - offsetAt(wall));
 }
 
+/** The clock where the person is, such as `18:05`. */
+export const personClock = (at: number): string => new Date(at + personOffsetMs(at)).toISOString().slice(11, 16);
+
 /** The date where the person is, such as `2026-12-23`. */
 export function personToday(at = new Date()): string {
   return new Date(at.getTime() + personOffsetMs(at.getTime())).toISOString().slice(0, 10);
