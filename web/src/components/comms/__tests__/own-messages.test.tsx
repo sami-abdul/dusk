@@ -157,6 +157,24 @@ describe('"This is me"', () => {
     await hook.unmount();
   });
 
+  it('reads one again that was asked for before the press and came after it', async () => {
+    const [before, after] = [chat({ id: 'older', contact: 'Rob H.', lines: [[4 * DAY, 'them', 'Hi']] }), chat({ id: 'older', contact: 'Rob H.', lines: [[4 * DAY, 'me', 'Hi']] })];
+    const older = { ...snapshotOf([before]).people![0]!.conversations[0]!, lastActivityAt: ago(4 * DAY) };
+    let comes = (_: { item: CommsItem; person: null }) => {};
+    const read = vi.spyOn(commsApi, 'item').mockReturnValueOnce(new Promise((resolve) => { comes = resolve; })).mockResolvedValueOnce({ item: after, person: null });
+    const nothing = new Map();
+    const hook = await mount(() => useStoredItems(nothing));
+    const look = () => act(async () => hook.now().read([older]));
+    await look();
+    await act(async () => hook.now().readAgain());
+    await act(async () => comes({ item: before, person: null }));
+    expect([hook.now().items.get('older'), hook.now().stateOf(['older'])]).toEqual([before, 'ready']);
+    await look();
+    await look();
+    expect([read.mock.calls.length, hook.now().items.get('older')]).toEqual([2, after]);
+    await hook.unmount();
+  });
+
   it('reads what the page read by itself again after a press', async () => {
     vi.useFakeTimers();
     const http = vi.fn(async (_url: string) => Response.error());

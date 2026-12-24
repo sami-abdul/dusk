@@ -2,9 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { collectVaultComms, withOwnMessages } from '../collectors/comms.js';
+import { classifyStoredCommsItem, collectVaultComms, withOwnMessages } from '../collectors/comms.js';
 import { signedInAs, WhoIsMe } from '../comms/me.js';
-import { markOwnMessages, type Me, type Who } from '../comms/own-messages.js';
+import { markOwnMessages, namesOf, type Me, type Who } from '../comms/own-messages.js';
 import { apiKeyVerdict, mailboxOwner } from '../connectors/api-keys.js';
 import { ConnectorStore } from '../connectors/store.js';
 import { Store } from '../db.js';
@@ -69,6 +69,13 @@ describe('whose message it is', () => {
     expect(theirs([say('Robin Hale Moreno'), say('Robin Hale Lopez')], said('Robin Hale Moreno'))).toEqual(['Robin Hale Moreno']);
   });
 
+  it('takes none either because of the name on a mailbox of theirs', () => {
+    const who = known({ me: { ...nobody, addresses: ['robin@agency.example'] } });
+    const mail = (sender: string, address: string) => say(sender, 'Hello', { external: true, address });
+    expect(theirs([mail('Studio Desk', 'robin@agency.example'), mail('Robin Hale Moreno', 'robin@home.example')], who, 'Missive')).toEqual(['Studio Desk', 'Robin Hale Moreno']);
+    expect(theirs([mail('Robin Hale', 'robin@agency.example'), mail('Robin Hale Moreno', 'moreno@northwind.example')], who, 'Missive')).toEqual(['Robin Hale']);
+  });
+
   it('takes nobody by name where the tool is signed in as the person', () => {
     const who = known({ me: { names: ['Robin Hale'], addresses: ['robin@agency.example'], said: { rob: { name: 'Rob', mine: true } } } });
     const messages = [say('Robin Hale'), say('Robin Hale Moreno'), say('R. H. <robin@agency.example>'), say('Rob')];
@@ -115,6 +122,10 @@ describe('whose message it is', () => {
     expect(theirs(marked)).toEqual(['You']);
     expect(theirs([messages[2]])).toEqual(['Robin Hale Moreno']);
     expect(theirs([messages[2]], said('Robin Hale Moreno', false))).toEqual([]);
+    // Somebody else can have the name on their own mail too. Its address still says whose it is.
+    const mails = [say('Robin Hale', 'Hello', { external: true, address: 'robin@agency.example' }), say('Robin Hale', 'Hello', { external: true, address: 'hale@northwind.example' })];
+    const mailbox = known({ me: { ...said('Robin Hale', false).me!, addresses: ['robin@agency.example'] } });
+    expect(markOwnMessages(mails, mailbox, 'Missive').map(({ isOperator }) => isOperator)).toEqual([true, false]);
 
     // The same for the address of an account that is disconnected.
     const account = known({ me: { ...nobody, addresses: ['robin@agency.example'] } });
@@ -122,6 +133,28 @@ describe('whose message it is', () => {
     expect(byAddress).toMatchObject([{ isOperator: true, knownBy: 'address' }]);
     expect(theirs(byAddress, account, 'Email')).toHaveLength(1);
     expect(theirs(byAddress, known(), 'Email')).toEqual([]);
+  });
+});
+
+describe('a message in a group that is for somebody else', () => {
+  const waits = (text: string, who: Who) =>
+    classifyStoredCommsItem(conversation([say('Dana Reyes', text, { speaksTo: 'others' })], { channel: 'WhatsApp' }), namesOf(who)).state === 'needs_reply';
+  const learned = (names: readonly string[], ...said: string[]): Who =>
+    ({ operatorNames: [], me: { names, addresses: [], said: Object.fromEntries(said.map((name) => [name.toLowerCase(), { name, mine: true }])) } });
+
+  it('is for the person too when it names them, whether by an account or by what they said is theirs', () => {
+    for (const who of [learned(['Robin Hale']), learned([], 'Robin'), learned([], 'Robin H.'), learned([], 'Robin Hale (Studio)')]) {
+      expect(waits('Thanks Riley! Robin, can you send the plan?', who)).toBe(true);
+      expect(waits('Riley, can you send the plan?', who)).toBe(false);
+    }
+  });
+
+  it('names nobody with a word that only stands beside a name', () => {
+    const accounts = signedInAs([{ accountLabel: null, authMode: null, metadata: { me: { name: 'Robin Hale - Design', address: null } } }]).names;
+    for (const who of [learned(accounts), learned([], 'The Boss'), learned([], 'Robin Hale (Design)'), learned([], 'Design Team')]) {
+      expect(waits('Riley, can you send the design to the boss?', who)).toBe(false);
+    }
+    expect(waits('Riley, kannst du den Plan von Dana schicken?', learned(['Robin von Hale']))).toBe(false);
   });
 });
 
@@ -134,6 +167,12 @@ describe('what the signed-in tools say', () => {
       { accountLabel: 'Robin, Northwind', authMode: 'remote_oauth', metadata: { me: { name: 'Support Team', address: null } } },
       { accountLabel: null, authMode: null, metadata: {} },
     ])).toEqual({ names: ['Robin Hale', 'Robin Hale Moreno'], addresses: ['robin@studio.example'] });
+  });
+
+  it('learns a name as a directory writes it, without the label behind it', () => {
+    const names = (name: string) => signedInAs([{ accountLabel: null, authMode: null, metadata: { me: { name, address: null } } }]).names;
+    expect([names('Hale, Robin'), names('Robin Hale (Design)'), names('Robin Hale - Design')]).toEqual([['Robin Hale'], ['Robin Hale'], ['Robin Hale']]);
+    expect(theirs([say('Dana Reyes'), say('Robin Hale')], { operatorNames: [], me: { ...nobody, names: names('Hale, Robin') } })).toEqual(['Robin Hale']);
   });
 
   it('reads both from the answer to a check that is made anyway', () => {
@@ -195,6 +234,23 @@ describe('what is stored', () => {
     expect(store.getCommsById(item.id)).toMatchObject({ state: 'waiting' });
   });
 
+  it('keeps a message from an account settled that it no longer lists, also after a press and its Undo', () => {
+    const store = new Store(':memory:');
+    const item = conversation([say('Rob', 'Can you send the plan?')], {
+      channel: 'Slack', sourceFile: null, linkedReply: { connectorId: 'slack', generation: 1, recipient: 'Rob', subject: 'x' } });
+    store.upsertCommsItem(item);
+    const me = new WhoIsMe(store, config(), () => []);
+    const press = (mine: boolean | null) => {
+      me.say('Rob', mine);
+      const { state, messages } = store.getCommsById(item.id)!;
+      return [state, messages![0].isOperator];
+    };
+    // While it is open, a press closes it and Undo opens it again.
+    expect([press(true), press(null)]).toEqual([['waiting', true], ['needs_reply', false]]);
+    store.updateCommsState(item.id, 'waiting');
+    expect([press(true), press(null)]).toEqual([['waiting', true], ['waiting', false]]);
+  });
+
   it('looks at a stored mail as at one that it reads', () => {
     const store = new Store(':memory:');
     const from = (sender: string, text: string, patch: Partial<CommsMessage> = {}) => {
@@ -204,10 +260,35 @@ describe('what is stored', () => {
     };
     const own = 'Robin Hale <robin@agency.example>';
     const rows = [from(own, 'Hello'), from('Robin Hale Moreno <robin@agency.example>', 'Hello'), from(own, 'This is an automated message.'),
-      // Only the beginning of a long mail is stored. What told that a machine wrote it can stand behind that.
-      from(own, 'Hello', { truncated: true }), from(own, 'Hello', { truncated: true, isOperator: true, knownBy: 'name' })];
+      // Only the beginning of a long mail is stored. What told that a machine wrote it can stand behind that, so the row says so.
+      from(own, 'Hello', { truncated: true }), from(own, 'Hello', { truncated: true, automatedEvidence: true }), from(own, 'Hello', { truncated: true, automatedEvidence: false })];
     new WhoIsMe(store, config(), () => []).refresh();
-    expect(rows.map((id) => store.getCommsById(id)!.messages![0].isOperator)).toEqual([true, false, false, false, true]);
+    expect(rows.map((id) => store.getCommsById(id)!.messages![0].isOperator)).toEqual([true, false, false, false, false, true]);
+  });
+
+  it('brings a long mail back to their side with Undo, and never one that a machine wrote', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'own-messages-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'meetings'));
+      const long = 'The plan has many pages. '.repeat(400);
+      const file = (name: string, body: string) => fs.writeFileSync(path.join(dir, 'meetings', `2026-12-02-studio-inbox-${name}.md`),
+        `---\nsource: zoho-mail\naccount: ops@studio.example\ntitle: Team Inbox\n---\n- Sender: Robin Hale Moreno <robin@agency.example>\n- To: Dana Reyes <dana@northwind.example>\n- Subject: Plan ${name}\n- Received: 2026-12-02T09:00:00Z\n\n${body}\n`);
+      file('0900', long);
+      file('1000', `${long}\n\nThis is an automated message, please do not reply.`);
+      const store = new Store(':memory:');
+      const who = config({ vaultDir: dir });
+      const me = new WhoIsMe(store, who, () => [{ accountLabel: null, authMode: null, metadata: { me: { name: 'Robin Hale Moreno', address: null } } }]);
+      for (const item of collectVaultComms(who).items) store.upsertCommsItem(item);
+      const sides = () => Object.fromEntries(store.listComms().map(({ subject, messages }) => [subject.slice(0, 9), messages!.map(({ truncated, isOperator }) => [truncated, isOperator])]));
+      const read = { 'Plan 0900': [[true, true]], 'Plan 1000': [[true, false]] };
+      expect(sides()).toEqual(read);
+      me.say('Robin Hale Moreno', false);
+      expect(sides()).toEqual({ ...read, 'Plan 0900': [[true, false]] });
+      me.say('Robin Hale Moreno', null);
+      expect(sides()).toEqual(read);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   describe('and the next read that knows better who wrote', () => {

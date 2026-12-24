@@ -3,6 +3,7 @@
 - [x] 1.1 Name and address of the signed-in accounts, from the checks that are made anyway, gone when the account is disconnected
 - [x] 1.2 What the person says about a name, kept for every conversation
 - [x] 1.3 Know it from the start of Dusk, before the accounts are read
+- [x] 1.4 Forget whose key it was when an account is connected in the browser instead
 
 ## 2. Whose message it is
 
@@ -15,6 +16,8 @@
 - [x] 2.7 File an answer by mail under the one it went to, and give it back to its writer when it is not theirs
 - [x] 2.8 Take a longer name on a mail for nobody
 - [x] 2.9 Let each mark say what it rests on, so it goes when that goes
+- [x] 2.10 Take only the name itself for one that speaks to the person, without a label behind it
+- [x] 2.11 Keep with a long mail whether a machine wrote it, so Undo brings its side back
 
 ## 3. The page
 

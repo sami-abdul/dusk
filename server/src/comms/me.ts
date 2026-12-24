@@ -1,4 +1,4 @@
-import { commsDisplayName, commsFullName, emailAddressIn } from '@dusk/shared/comms-people';
+import { commsDisplayName, commsFullName, emailAddressIn, spokenName } from '@dusk/shared/comms-people';
 import { withOwnMessages } from '../collectors/comms.js';
 import type { ConnectorStateRow } from '../connectors/types.js';
 import type { Store } from '../db.js';
@@ -22,8 +22,8 @@ export function signedInAs(accounts: readonly Account[]): Pick<Me, 'names' | 'ad
     const { name, address } = (metadata.me ?? {}) as { name?: string | null; address?: string | null };
     // A sign-in is labelled "Dana Reyes, Northwind". What a key belongs to can be a login or a workspace.
     const labelled = authMode === 'remote_oauth' ? accountLabel?.split(',')[0] : null;
-    // One word is no evidence: others have it too.
-    for (const said of [name, labelled]) if (said && commsFullName(said)) names.add(said.trim());
+    // One word is no evidence: others have it too. A directory of a company writes "Reyes, Dana", as mail does.
+    for (const said of [name, labelled]) if (said && commsFullName(said, 'Email')) names.add(spokenName(said, 'Email')!);
     for (const said of [address, accountLabel]) {
       const found = emailAddressIn(said ?? '');
       if (found) addresses.add(found);

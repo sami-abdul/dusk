@@ -621,7 +621,8 @@ export function countsAsUserAnswer(message: { isOperator: boolean; text: string 
 }
 
 function mentionsOperatorDirectly(text: string, operatorNames: string[] = []): boolean {
-  const generic = new Set(['me', 'you', 'i', 'myself']);
+  // The last ones are in names too, as in "Anna von Berg", and in nearly every sentence of some language.
+  const generic = new Set(['me', 'you', 'i', 'myself', 'the', 'der', 'die', 'das', 'den', 'dem', 'van', 'von', 'bin', 'del', 'dos', 'los', 'las', 'les']);
   const tokens = new Set<string>();
   for (const name of operatorNames) {
     const clean = name.trim().toLowerCase();
@@ -2590,9 +2591,9 @@ export function classifyStoredCommsItem(
 export function withOwnMessages(item: CommsItem, config: Who & Pick<RuntimeConfig, 'workspaces'>): CommsItem {
   const before: StoredMessage[] = item.messages ?? [];
   const toolKnows = Boolean(item.linkedReply) || isWhatsAppMacConversation(item.conversationKey);
-  // The row of a mail does not say whether a machine wrote it. Of a long one it has only the beginning, so its mark stays.
+  // Of a long mail the row has only the beginning, and says whether a machine wrote it. An older version did not say so.
   const judged = item.channel !== 'Email' ? before : before.map((message) => ({
-    ...message, automatedEvidence: message.truncated ? message.knownBy !== 'name' : isAutomatedEmailBody(message.text, message.sender),
+    ...message, automatedEvidence: message.truncated ? message.automatedEvidence !== false : isAutomatedEmailBody(message.text, message.sender),
   }));
   const messages: StoredMessage[] = markOwnMessages(judged, config, item.channel, toolKnows)
     .map((message, index) => ({ ...message, automatedEvidence: before[index].automatedEvidence }));
@@ -2897,7 +2898,7 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
       if (!mail) continue;
       const [message] = mail.messages;
       const [marked] = markOwnMessages([{ ...message, automatedEvidence: mail.bodyLooksAutomated }], config, 'Email');
-      mail.messages = [{ ...marked, automatedEvidence: message.automatedEvidence }];
+      mail.messages = [{ ...marked, automatedEvidence: message.truncated ? Boolean(mail.bodyLooksAutomated) : message.automatedEvidence }];
       mail.isOperatorLast = marked.isOperator;
     }
 

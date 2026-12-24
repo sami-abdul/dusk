@@ -3841,7 +3841,9 @@ export class Store {
       const before = this.getCommsById(id)!;
       const item = repaired(before);
       if (item === before) continue;
-      const settled = before.state === 'archived' || before.state === 'approved' || before.waitReason === 'resolved_by_reconciler';
+      // A message from an account that it no longer lists waits for nothing, and gives no reason.
+      const settled = before.state === 'archived' || before.state === 'approved' || before.waitReason === 'resolved_by_reconciler' ||
+        Boolean(before.linkedReply && before.state === 'waiting' && !before.waitReason);
       const { direction, state, waitReason } = settled ? before : item;
       // Without this the next read would take it for a new message, and bring back what was put away.
       const key = commsEventKey(item);

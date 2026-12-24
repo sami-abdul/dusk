@@ -162,8 +162,13 @@ const nameWords = (name: string) => nameParts(name).flat();
 const ownName = (name: string) =>
   (emailAddressIn(name) ? '' : name.trim().replace(LEADING_LABEL_RE, '').replace(NAME_LABEL_RE, '$1'));
 
-/** The name in one spelling, or null when it is not one person's full name: two words or more. */
-export function commsFullName(name: string, channelGroup: CommsChannelGroup = 'Other'): string | null {
+const isNameOfItsOwn = (part: readonly string[]) => !part.every((word) => NO_NAME_OF_ITS_OWN.has(word));
+
+/**
+ * One person's name as others say it: without its label, and with the given name first. Null for words that are no such name,
+ * as in "The Boss", "Support" or "Dana & Lee".
+ */
+export function spokenName(name: string, channelGroup: CommsChannelGroup = 'Other'): string | null {
   // The mark is WhatsApp's for a name people gave themselves. Anyone can call themselves Dana Reyes.
   if (name.length > NAME_CHARS || name.trimStart().startsWith('~') || name.endsWith('…')) return null;
   const own = ownName(name);
@@ -171,9 +176,14 @@ export function commsFullName(name: string, channelGroup: CommsChannelGroup = 'O
   const plain = turned ? `${turned[2]} ${turned[1]}` : own;
   if (SEVERAL_NAMES_RE.test(plain) || SEVERAL_BY_ONE_LETTER_RE.test(plain) || ARTICLE_RE.test(plain)) return null;
   const parts = nameParts(plain);
-  const names = parts.filter((part) => !part.every((word) => NO_NAME_OF_ITS_OWN.has(word)));
-  const all = parts.flat();
-  return names.length > 1 && !all.some((word) => NOT_A_NAME.has(word)) ? all.join(' ') : null;
+  const names = parts.filter(isNameOfItsOwn).length;
+  return (names > 1 || (names === 1 && parts.length === 1)) && !parts.flat().some((word) => NOT_A_NAME.has(word)) ? plain : null;
+}
+
+/** The name in one spelling, or null when it is not one person's full name: two words or more. */
+export function commsFullName(name: string, channelGroup: CommsChannelGroup = 'Other'): string | null {
+  const parts = nameParts(spokenName(name, channelGroup) ?? '');
+  return parts.filter(isNameOfItsOwn).length > 1 ? parts.flat().join(' ') : null;
 }
 
 /** What a title sets apart. "Call Dana / Reyes Studio" names no Dana Reyes. */

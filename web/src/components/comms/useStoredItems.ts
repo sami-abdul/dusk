@@ -32,6 +32,8 @@ export function useStoredItems(known: ReadonlyMap<string, CommsItem>): {
   const [fetched, setFetched] = useState<ReadonlyMap<string, Fetched>>(() => new Map());
   const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
   const running = useRef(new Set<string>());
+  /** Goes up with each `readAgain`. What was asked for before that can be as it was before the change. */
+  const round = useRef(0);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -47,9 +49,11 @@ export function useStoredItems(known: ReadonlyMap<string, CommsItem>): {
         if (known.has(itemId) || running.current.has(itemId) || failed.has(itemId)) continue;
         if (fetched.get(itemId)?.stamp === lastActivityAt) continue;
         running.current.add(itemId);
+        const asked = round.current;
         const settle = (item: CommsItem | null) => {
           running.current.delete(itemId);
-          if (alive.current) setFetched((prev) => new Map(prev).set(itemId, { stamp: lastActivityAt, item }));
+          const stamp = asked === round.current ? { stamp: lastActivityAt } : {};
+          if (alive.current) setFetched((prev) => new Map(prev).set(itemId, { ...stamp, item }));
         };
         commsApi.item(itemId).then(
           ({ item }) => settle(item),
@@ -82,7 +86,10 @@ export function useStoredItems(known: ReadonlyMap<string, CommsItem>): {
   );
   const retry = useCallback(() => setFailed(new Set()), []);
   useAgainWhenBack([...failed], retry);
-  const readAgain = useCallback(() => setFetched((prev) => new Map([...prev].map(([id, { item }]) => [id, { item }]))), []);
+  const readAgain = useCallback(() => {
+    round.current++;
+    setFetched((prev) => new Map([...prev].map(([id, { item }]) => [id, { item }])));
+  }, []);
 
   return { items, read, stateOf, retry, readAgain };
 }

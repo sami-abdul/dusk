@@ -5,7 +5,7 @@ Comms SHALL show every message that the person sent on the right, whatever way i
 
 A message is the person's own when the tool says so, when it came from an address of an account they are signed in with, or when it is signed with a full name of theirs. Their names are those in the settings and those of the accounts they are signed in with. A full name SHALL also fit a longer one that begins with it. It SHALL fit nobody where two people in that conversation could be the person, and one word alone SHALL never fit a longer name. On a mail outside a shared inbox a longer name SHALL say nothing, because such a mail comes by itself: nobody knows who else could be the person, and it has an address. The comments and the mails of a shared inbox are looked at separately, because a tool can take their names from two places. A mail that the person sent SHALL stand in the conversation with the one it went to.
 
-Where the settings hold an address of the person, that address SHALL decide about mail, and a name alone SHALL not. What a machine sends in the person's name SHALL not count as theirs. Where Dusk reads a tool through the person's own sign-in, or their WhatsApp on this Mac, the tool says itself what they sent. Somebody else who has their name there SHALL stay somebody else.
+Where the settings hold an address of the person, that address SHALL decide about mail, and a name alone SHALL not. What a machine sends in the person's name SHALL not count as theirs. A message for somebody else in a group SHALL count as one to the person as well when it holds a name of theirs, and SHALL not because of a word that only stands beside such a name, as "Design" does in "Robin Hale (Design)". Where Dusk reads a tool through the person's own sign-in, or their WhatsApp on this Mac, the tool says itself what they sent. Somebody else who has their name there SHALL stay somebody else.
 
 #### Scenario: A tool adds a family name
 - **WHEN** the settings say "Robin Hale" and a teammate's inbox shows comments by "Robin Hale Moreno"
@@ -37,7 +37,7 @@ Where the settings hold an address of the person, that address SHALL decide abou
 - **THEN** that mail stands on the left
 
 ### Requirement: The Person Can Say Whose a Name Is
-A press on the name of a message in Comms SHALL offer "This is me". On a message that Dusk took for the person's own because of its name, that name SHALL show, and a press on it SHALL offer "This is not me". What the person says SHALL count in every conversation, for that name alone, before everything that Dusk works out from names. Their word on a nickname SHALL take no message from another name of theirs. A word that a tool puts where it does not know who wrote, such as "Teammate" or "Group member", SHALL offer neither. The confirmation SHALL offer Undo, which brings back what counted before.
+A press on the name of a message in Comms SHALL offer "This is me". On a message that Dusk took for the person's own because of its name, that name SHALL show, and a press on it SHALL offer "This is not me". What the person says SHALL count in every conversation, for that name alone, before everything that Dusk works out from names. A message from an address of theirs SHALL stay theirs, also when they said that somebody else has the name on it. Their word on a nickname SHALL take no message from another name of theirs. A word that a tool puts where it does not know who wrote, such as "Teammate" or "Group member", SHALL offer neither. The confirmation SHALL offer Undo, which brings back what counted before.
 
 Where a conversation shows no names, because one person writes there and nobody answered, the panel about that person SHALL offer "This is me".
 
@@ -61,6 +61,10 @@ When it becomes known better who the person is, Dusk SHALL mark all stored conve
 #### Scenario: After the update
 - **WHEN** Dusk starts with this rule for the first time and a stored conversation waits because of the person's own question
 - **THEN** it no longer waits, without a new message
+
+#### Scenario: Dealt with in the tool itself
+- **WHEN** a message in a connected account was dealt with there, and the person presses "This is me" on its sender and then Undo
+- **THEN** it waits for nobody, before and after
 
 #### Scenario: Put away before
 - **WHEN** a conversation that the person archived holds messages that change sides
