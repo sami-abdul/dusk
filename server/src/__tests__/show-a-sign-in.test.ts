@@ -14,6 +14,8 @@ const REASON = `The build needs to read the packages.\n\nOpen ${PAGE} and enter 
 const SIGN_IN = { label: 'Northwind packages', reason: REASON, url: PAGE, placeholder: 'Paste the key' };
 const FIELDS = [{ name: 'user', label: 'Email address', secret: false }, { name: 'password', label: 'Password' },
   { name: 'team', label: 'Team', placeholder: 'northwind', secret: false, optional: true }];
+/** Has the shape of a key, and is none. */
+const TOKEN = 'sk-ant-api03-' + 'a1B2c3D4'.repeat(6);
 /** None of these may be kept anywhere. */
 const PRIVATE = [PAGE, 'k3v9q2', CODE, 'read the packages'];
 
@@ -90,6 +92,8 @@ describe('A sign-in that T3 asks for, over the link', () => {
       [{ url: 'https://signin.example.com:pass@elsewhere.example/' }, { url: null, isWhole: false }],
       [{ fields: [{ name: 'user', kind: 'something new' }] }, { fields: [], isWhole: false }],
       [{ fields: [{ name: 'user', label: 'User of [masked:token]' }] }, { isWhole: false }],
+      [{ fields: [{ name: 'key', label: 'Key', placeholder: TOKEN }] }, { fields: [{ placeholder: '[masked:token]' }], isWhole: false }],
+      [{ fields: undefined, placeholder: TOKEN }, { fields: [{ placeholder: '[masked:token]' }], isWhole: false }],
       [{ url: undefined }, { url: null, isWhole: true }],
     ] as const) {
       const row = wants(t3, { ...SIGN_IN, ...entry, id: `turn-item:asked:${Math.random()}` });
@@ -226,8 +230,17 @@ describe('The code of a sign-in', () => {
     ['Open the page of PROJ-1234', null],
     ['Open the page: QC4K-N7BX', 'QC4K-N7BX'],
     ['Use a READ-ONLY key', null],
+    ['Use the account of PROJ-1234. The code is 482913.', '482913'],
+    ['Passcode: 482913', '482913'],
+    [`Enter ${'x '.repeat(27)}ABCD-1234-EFGH`, 'ABCD-1234-EFGH'],
   ])('is whole, or is none: %s', (text, code) => {
     expect(codeIn(text)).toBe(code);
+  });
+
+  it('is looked for without an end to it, whatever an agent writes', () => {
+    const began = performance.now();
+    for (const text of [`The code${' '.repeat(50_000)}`, 'code ('.repeat(10_000), '1234-'.repeat(10_000)]) expect(codeIn(text)).toBeNull();
+    expect(performance.now() - began).toBeLessThan(2000);
   });
 
   it('is not in a label, also when the words name another one', () => {
@@ -235,6 +248,10 @@ describe('The code of a sign-in', () => {
     expect(withoutCodes('Northwind ABCD-1234-EFGH')).toBe('Northwind [code redacted]');
     expect(withoutCodes('Northwind, enter abcd-1234-efgh')).toBe('Northwind,[code redacted]');
     expect(withoutCodes('Northwind ABCD-1234-EFG')).toBe('Northwind [code redacted]');
+    expect(withoutCodes('Northwind PIN 482913')).toBe('Northwind PIN [code redacted]');
+    expect(withoutCodes('Northwind, PASSCODE: 482913')).toBe('Northwind, PASSCODE: [code redacted]');
+    expect(withoutCodes('Northwind at signin.example.com/device?flow=k3v9q2')).toBe('Northwind at [sign-in link]');
+    expect(withoutCodes('Northwind at example.com/packages')).toBe('Northwind at example.com/packages');
     expect(withoutCodes('A READ-ONLY key')).toBe('A READ-ONLY key');
   });
 });
@@ -260,6 +277,11 @@ describe('A sign-in on this computer', () => {
     expect(signInOf(found)).toMatchObject({ id: wanted.id, kind: 'secret', label: 'Northwind packages',
       words: { reason: REASON, url: PAGE, code: CODE, isWhole: true, fields: [{ name: 'user' }, { name: 'password' }, { name: 'team' }] } });
     for (const text of PRIVATE) expect(stored(d)).not.toContain(text);
+  });
+
+  it('says that T3 has more when it cannot read the fields', async () => {
+    const { d } = await here({ ...SIGN_IN, fields: 'user and password' });
+    expect(signInOf(await card(d))?.words).toMatchObject({ reason: REASON, fields: [], isWhole: false });
   });
 
   it('is read whatever T3 calls it', async () => {

@@ -203,7 +203,7 @@ export type QuestionItem = z.infer<typeof questionItem>;
 const signInField = z.object({
   name: z.string().min(1), label: z.string(), placeholder: z.string().nullish(), secret: z.boolean().nullish(), optional: z.boolean().nullish(),
 }).transform(({ name, label, placeholder, secret, optional }): SignInField => (
-  { name, label: hide(label.trim()) || name, placeholder: placeholder?.trim() || null, isHidden: secret !== false, isOptional: optional === true }));
+  { name, label: hide(label.trim()) || name, placeholder: hide(placeholder?.trim() ?? '') || null, isHidden: secret !== false, isOptional: optional === true }));
 const maybeText = z.string().nullish().catch(null);
 const askedFor = {
   id: threadId, runId: maybeText, reason: z.string().catch(''), url: maybeText, startedAt: maybeText, updatedAt: maybeText, completedAt: maybeText,
@@ -228,7 +228,7 @@ export const signInItem = z.discriminatedUnion('type', [
   const isSecret = item.type === 'secret_request';
   const code = isSecret ? codeIn(`${reason}\n${item.label}`) : null;
   const label = withoutCodes(hide(cutText(((isSecret ? item.label : item.label ?? item.hint) ?? '').trim(), 300)), code, url);
-  const one = isSecret ? [{ name: null, label, placeholder: item.placeholder?.trim() || null, isHidden: true, isOptional: false }] : [];
+  const one = isSecret ? [{ name: null, label, placeholder: hide(item.placeholder?.trim() ?? '') || null, isHidden: true, isOptional: false }] : [];
   const fields = isSecret && item.fields != null ? z.array(signInField).min(1).max(50).safeParse(item.fields).data : one;
   const isHidden = [reason, label, ...(fields ?? []).flatMap((field) => [field.label, field.placeholder])].some((text) => text?.includes('[masked:'));
   const isWhole = (!item.url || url !== null) && fields !== undefined && !isHidden && (item.type === 'secret_request' || !item.requestedAccess);

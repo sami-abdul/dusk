@@ -147,7 +147,8 @@ function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
 function readSignIn({ type, label, reason, url, placeholder, fields_json: fields }: RuntimeRow): SignIn {
   // The card takes its ID from the row. One that the link would not take must not keep all other requests from being read.
   return signInItem.parse({ type, id: 'item', secretStatus: 'pending', label: label ?? '', reason: reason ?? '', placeholder,
-    url: url && (safeRequestUrl(url) ?? '[masked:link]'), fields: parsed(fields) });
+    // Fields that cannot be read are not the same as none: then the card says that T3 has more.
+    url: url && (safeRequestUrl(url) ?? '[masked:link]'), fields: fields == null ? null : parsed(fields) ?? [] });
 }
 
 /** The words of a question for its card, or null when the history reader does not have all of them. */
