@@ -181,7 +181,8 @@ describe('the card of a paired machine', () => {
     expect(words(page.markup())).toContain(' Out of date ');
     expect(words(page.markup())).toContain('Studio cannot be reached right now. The current ask is still here.');
     expect(askOf(page.markup())[0]).toContain('Which blue do you want?');
-    expect(page.markup()).not.toContain('<textarea');
+    // An answer can be written until then. Sending it says that it was not sent.
+    expect(page.markup()).toContain('Reply to Studio');
     expect(actions(page.markup())).toEqual(['done', 'snooze', 'priority', 'hide']);
 
     read = () => json({ ok: true, threadId: '@studio/colours', messages: TALK, activeRun: null });
@@ -189,7 +190,6 @@ describe('the card of a paired machine', () => {
     expect(page.markup()).toContain('I look at the paint samples.');
     expect(page.markup()).not.toContain('data-thread-state="error"');
     expect(words(page.markup())).not.toContain('Out of date');
-    expect(page.markup()).toContain('<textarea');
 
     // Away again: what was read stays, and the line above it says why there is no more.
     read = cannotRead;
@@ -205,8 +205,6 @@ describe('the card of a paired machine', () => {
     expect(html).toMatch(/data-read-only="true">Studio can be read, but not answered from here\. <a[^>]*href="\?view=settings&amp;tab=connections">Allow replies in Connections<\/a>/);
     expect(html).not.toContain('<textarea');
     expect(askOf(html)[0]).toContain('The shop has two shades of blue.');
-    // While the machine is away, that comes first.
-    expect(markup(linkedCard({}, { readOnly: true, stale: true }))).not.toContain('data-read-only');
   });
 
   it('names the machine and says that it is out of reach on a phone too', () => {
@@ -242,7 +240,7 @@ describe('the card of a paired machine', () => {
   it('changes by its own ID as it is shown, and Undo takes Done and Snooze back', async () => {
     const card = linkedCard();
     const sent: [string, unknown][] = [];
-    const after = (status: string) => ({ ...snapshotOf([{ ...card, status, updatedAt: at(20) } as InboxCard]) });
+    const after = (status: string) => ({ ...snapshotOf([{ ...card, status, resolutionNote: 'as ' + status, updatedAt: at(20) } as InboxCard]) });
     const talk = read;
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
       if (init?.method !== 'POST') return talk(url);
@@ -258,7 +256,6 @@ describe('the card of a paired machine', () => {
       expect(notice.action.label).toBe('Undo');
       await notice.action.onAction();
     };
-    const guard = (expectedStatus: string, expectedUpdatedAt: string) => ({ expectedStatus, expectedUpdatedAt, expectedAskMessageId: 'message-ask' });
     for (const [status, press] of [
       ['done', () => click(byAttr(page.view(), 'data-action', 'done'))],
       ['snoozed', () => call(byAttr(page.view(), 'label', 'In 1 hour').onSelect)],
@@ -267,9 +264,12 @@ describe('the card of a paired machine', () => {
       await press();
       await settle();
       expect(shown).toHaveBeenLastCalledWith(after(status));
-      expect(sent).toEqual([['/api/cards/card-1/status', expect.objectContaining({ status, ...guard('open', card.updatedAt) })]]);
+      expect(sent).toEqual([['/api/cards/card-1/status',
+        expect.objectContaining({ status, expectedStatus: 'open', expectedUpdatedAt: card.updatedAt, expectedAskMessageId: 'message-ask' })]]);
       await undo();
-      expect(sent[1]).toEqual(['/api/cards/card-1/status', { status: 'open', ...guard(status, at(20)) }]);
+      // It takes back this press and nothing done since, whatever the agent asks by now.
+      expect(sent[1]).toEqual(['/api/cards/card-1/status',
+        { status: 'open', expectedStatus: status, expectedResolutionNote: 'as ' + status, expectedSnoozedUntil: null }]);
       expect(shown).toHaveBeenLastCalledWith(after('open'));
     }
   });

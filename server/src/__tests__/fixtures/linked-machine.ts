@@ -11,7 +11,6 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { Store } from '../../db.js';
 import { createApp } from '../../index.js';
 import { THIS_COMPUTER } from '../../own-devices.js';
-import { shownAsk } from '../../t3-host/linked-cards.js';
 import { linkedSource } from '../../t3-host/linked-source.js';
 import { EnvironmentStore } from '../../t3-host/store.js';
 import * as transport from '../../t3-host/transport.js';
@@ -439,11 +438,11 @@ export async function dusk(t3: Machine | null, dbPath = database(), config: Part
     .map((row) => [row.thread + '/' + row.ask, row.note ?? row.status]));
   /** Waits until Dusk shows this thread title: everything T3 sent before it has then been applied. */
   const shows = (title: string) => vi.waitFor(async () => expect((await feed()).threads.map((t) => t.title)).toContain(title), { timeout: 5000 });
-  /** Answers the ask a thread's card shows, as the page does once the person confirmed. Returns the HTTP status and any refusal. */
-  const answer = async (threadId: string, text: string, id = t3!.id) => {
+  /** Answers the ask a thread's card shows, as the page does. Returns the HTTP status and any refusal. */
+  const answer = async (threadId: string, message: string) => {
     const card = (await feed()).cards.find((c) => linkedSource(c)?.threadId === threadId)!;
-    const sent = await call('POST', `/environments/${id}/reply`, {
-      environmentId: id, threadId, cardId: shownAsk(linkedSource(card)!), text, requestId: randomUUID(), confirmed: true });
+    const sent = await call('POST', `/cards/${encodeURIComponent(card.id)}/reply`, {
+      message, clientRequestId: randomUUID(), expectedAskMessageId: card.askMessageId });
     return [sent.status, sent.body.error];
   };
   return { app, store, sync, environments, call, board, feed, threads, cards, asks, shows, alerts, answer, close, dbPath };

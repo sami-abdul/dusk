@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { normalizeCommsChannel } from '../db.js';
 import type { CardKind, InboxCard, NeedsOperatorItem, Priority } from '../types.js';
 import {
   cardDeadline,
@@ -85,6 +86,11 @@ export function readClosingAsk(
   return { state: block.state, kind, priority, summary, askText, fingerprint, items, drafts };
 }
 
+/** What the card of a draft keeps of it: the words, and who gets them where. */
+export function draftLines({ drafts: [draft] }: Pick<ClosingAsk, 'drafts'>) {
+  return draft ? { draftBody: draft.body, draftContact: draft.contact, draftChannel: normalizeCommsChannel(draft.channel) } : {};
+}
+
 /** Where the ask was read. */
 export interface ClosingAskSource {
   threadId: string;
@@ -98,10 +104,7 @@ export interface ClosingAskSource {
   buriedTurns: number;
 }
 
-/**
- * The open card of an ask. The reader adds `metadata`: the lines of the first of `ask.drafts`, and
- * what only that reader knows.
- */
+/** The open card of an ask. The reader adds `metadata`: the `draftLines`, and what only that reader knows. */
 export function closingCard(
   ask: ClosingAsk,
   source: ClosingAskSource

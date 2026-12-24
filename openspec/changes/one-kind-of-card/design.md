@@ -67,12 +67,12 @@ Rows are named by the machine and not by the route, so two routes give one card.
 - Each open linked ask gets its row once, with the ID its card had, so an alert that is already on a phone still opens it.
 - An ask that alerted before the update is marked as alerted, so it does not alert again.
 - Asks that closed before the update get no row, so Closed is not flooded.
-- Rows of this computer do not change. An open old page can still send through the old route, which shares the guard against a second send.
+- Rows of this computer do not change. The old route for one machine is gone, so a page from before the update that is still open gets an error for a reply to a linked card until it is reloaded.
 - A row is filed once per ask. When Closed drops it after 30 days it does not come back.
 
 ## When an answer leaves over a link
 
-The card says one of three things: sent, not sent, or not known yet. "Not known yet" is what a link that broke in the middle gives. It offers the same answer again under the same message ID, so T3 never holds it twice. A card has one answer on its way at a time, whichever route brings it. An answer is checked against the ask it was typed for. An ask that is older than the messages T3 still lists is checked by asking T3 for the thread itself, so it can be answered too.
+The card says one of three things: sent, not sent, or not known yet. "Not known yet" is what a link that broke in the middle gives. It offers the same answer again under the same message ID, so T3 never holds it twice. A card has one answer on its way at a time, whichever way it goes. An answer is checked against the ask it was typed for. An ask that is older than the messages T3 still lists is checked by asking T3 for the thread itself, so it can be answered too.
 
 ## What a link cannot do
 
