@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { sizeOf } from './copies.mjs';
 import { rightsProblem, roomProblem } from './make.mjs';
-import { APP, command, ROOT, systemProblem, userProblem } from './product.mjs';
+import { APP, command, ROOT, systemProblem, typed, userProblem } from './product.mjs';
 import { canStart, closedFolder, howItRuns, keepRunning, lastWords, otherCopyAt, quit, refuseServiceByHand, servicesOf, waitUntilItAnswers } from './running.mjs';
 import { address } from './settings.mjs';
 import { run, tail } from './shell.mjs';
@@ -77,17 +77,19 @@ async function takeAway(p, to, runner, service) {
       return service && begin(p);
     }).catch(() => null);
     const isDown = service ? !at : runner && !canStart(runner);
-    const down = isDown ? `\n${APP} does not run now. To start it, run in that folder: sh scripts/${service ? 'install' : 'start'}.sh` : '';
+    const down = isDown ? `\n${APP} does not run now. Start it with: ${command(isThere ? to : p.root, service ? 'install.sh' : 'start.sh')}` : '';
     throw new Stop(`\nThat did not work. ${APP} is in ${isThere ? to : `${p.root}, as before`}. The last lines were:\n${words}${down}`, isDown ? DOWN : 1);
   }
 }
 
 async function move(p, named, given) {
-  if (!inPlace(p)) throw new Stop(`${APP} is not installed here yet. Move the folder ${p.root} like any other, then run in it: sh scripts/install.sh`);
-  refuseHalfAnUpdate(p);
+  const to = target(p.root, named);
+  const [from, there] = [p.root, to].map(typed);
   if (fs.statSync(path.join(p.root, '.git'), { throwIfNoEntry: false })?.isFile()) {
-    throw new Stop(`${p.root} is a second work folder of another git checkout. Move it with: git worktree move`);
+    throw new Stop(`${p.root} is a second work folder of another git checkout. Git moves it:\n  git -C ${from} worktree move ${from} ${there}`);
   }
+  if (!inPlace(p)) throw new Stop(`${APP} is not installed here yet. Move the folder and install it there:\n  mv ${from} ${there} && ${command(to, 'install.sh')}`);
+  refuseHalfAnUpdate(p);
   const services = servicesOf(p.root);
   refuseServiceByHand(services);
   const [service, second] = services;
@@ -95,7 +97,6 @@ async function move(p, named, given) {
     throw new Stop(`Two login services start ${APP} from this folder, ${service.name} and ${second.name}. Nothing was changed. ` +
       `Remove one first: ${command(p.root, `keep-running.sh uninstall --name ${second.name}`)}`);
   }
-  const to = target(p.root, named);
   const runner = await howItRuns(p);
   // `keep-running.sh` would refuse the service in the new folder, and then in the old one too, and it would be gone.
   const other = service && await otherCopyAt(address().port, p.root, 'this copy could not start from its new folder', 'To move this one');
@@ -121,7 +122,7 @@ async function move(p, named, given) {
   } catch (err) {
     say(`The old folder could not be deleted whole, and may still hold your inbox. Delete it yourself: ${p.root}\n${tail(err.message)}`);
   }
-  say('To go on in this terminal, run:', `  cd "${to}"${at ? '' : ' && sh scripts/start.sh'}`);
+  say('To go on in this terminal, run:', `  cd ${there}${at ? '' : ' && sh scripts/start.sh'}`);
 }
 
 await main(async () => {
