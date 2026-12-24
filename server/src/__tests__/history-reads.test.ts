@@ -782,7 +782,7 @@ describe('sends and pushes decide on a fresh read', () => {
     bumpDbMtime(9000);
     const res = await post(`/api/cards/${encodeURIComponent(card.id)}/${route}`, payload);
     expect(res.statusCode).toBe(409);
-    expect(res.json().error).toContain('in T3');
+    expect(res.json().error).toContain('changed or was closed');
     expect(sends()).toEqual([]);
   });
 

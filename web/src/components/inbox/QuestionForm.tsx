@@ -50,6 +50,7 @@ function OwnWords({ q, value, locked, onWrite }: { q: T3Question; value: string;
   const label = q.options.length ? 'Your own answer' : 'Your answer';
   return <textarea ref={field} rows={1} value={value} disabled={locked} dir="auto" placeholder={label} aria-label={`${label}: ${plainWords(q.question)}`}
     onChange={(event) => onWrite(event.target.value)}
+    onKeyDown={(event) => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) event.currentTarget.blur(); }}
     className={cn('block w-full resize-none rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)] px-3 py-2 text-[13px] leading-[19px] text-[var(--ink)] outline-none',
       'placeholder:text-[var(--ink-tertiary)] focus:border-[var(--brand)] focus:shadow-[0_0_0_3px_var(--brand-soft)] disabled:opacity-60 pointer-coarse:py-2.5', fieldTouchClass)} />;
 }

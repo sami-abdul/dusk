@@ -27,6 +27,10 @@ export function StepLayout({
     // A phone scrolls all steps in one place, which stays where the step before was left.
     titleRef.current?.closest('.onb-stage-wrap')?.scrollTo(0, 0);
   }, []);
+  // A screen that changes by itself may take the button away that had the focus. Then it is where a new screen has it.
+  useEffect(() => {
+    if (globalThis.document?.activeElement === globalThis.document?.body) titleRef.current?.focus({ preventScroll: true });
+  }, [title]);
   return (
     <>
       <div className="onb-editorial">
