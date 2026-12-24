@@ -19,6 +19,7 @@ Types and rules that the server and the web app have to agree on.
 | `@dusk/shared/later-activity` | The question asked before a draft is sent when something came after it |
 | `@dusk/shared/long-text` | How a very long message is cut for a card, and whether a text is all of it |
 | `@dusk/shared/restart` | What the server says about starting itself again |
+| `@dusk/shared/t3-asks` | What an agent asks with T3's own form, and what counts as an answer |
 | `@dusk/shared/whatsapp` | The states of the WhatsApp connection on a Mac, and its chat list |
 | `@dusk/shared/about` | What the server says about the version that runs |
 
