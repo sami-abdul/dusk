@@ -105,8 +105,11 @@ tell(`${commit.slice(0, 8)} is on its way: ${url}`);
 const jobsOf = question(`repos/${repository}/actions/runs/${id}/jobs?per_page=100`);
 const told = new Set();
 let names = [];
+let stopped = false;
 await until(`runs/${id}`, (now) => {
-  const jobs = jobsOf().jobs.filter(({ name }) => setupOf(name));
+  const all = jobsOf().jobs;
+  stopped = all.some(({ name, conclusion }) => name === 'stopped' && conclusion === 'success');
+  const jobs = all.filter(({ name }) => setupOf(name));
   for (const { name, status } of jobs) {
     if (status !== 'completed' || told.has(name)) continue;
     told.add(name);
@@ -127,11 +130,11 @@ for (let tries = 3; ;) {
   fs.rmSync(folder, { recursive: true, force: true });
 }
 
-const { results, failed } = readResults(folder, names);
+const { results, failed, unfinished } = readResults(folder, names, { stopped });
 const setups = [...new Set(names.map(setupOf))];
 const word = (state) => ({ ok: 'ok', failed: 'FAILED', undefined: '' }[state] ?? state).padEnd(13);
 console.log(`\n${setups.map((setup) => setup.padEnd(13)).join('  ')}`);
-for (const [title, states] of lines(results)) console.log(`${setups.map((setup) => word(states[setup])).join('  ')}  ${title}`);
+for (const [title, states] of lines(results, stopped)) console.log(`${setups.map((setup) => word(states[setup])).join('  ')}  ${title}`);
 // What several jobs saw alike is told once.
 const faults = new Map();
 for (const { part, title, saw } of failed) {
@@ -139,5 +142,5 @@ for (const { part, title, saw } of failed) {
   faults.set(fault, [...(faults.get(fault) ?? []), part]);
 }
 for (const [fault, parts] of faults) console.log(`\nFAILED  ${fault}\n        In ${parts.join('; ')}`);
-console.log(`\n${verdict(results)}. Every point: ${url}\nLogs and pictures: ${folder}`);
-process.exit(failed.length > 0 ? 1 : 0);
+console.log(`\n${verdict(results, stopped)}. Every point: ${url}\nLogs and pictures: ${folder}`);
+process.exit(failed.length + unfinished.length > 0 ? 1 : 0);

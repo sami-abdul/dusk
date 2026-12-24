@@ -2,7 +2,8 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { z } from 'zod';
 import {
   CONNECTOR_SEND_POLICIES, defaultOnboardingPreferences, HOST_CAPABILITY_NAMES,
-  LIVE_EVENT_NAMES, mergePreferences, ONBOARDING_STEP_COUNT, ONBOARDING_STEP_IDS, onboardingStepNumber, ROUTE_KINDS, ROUTE_LABELS,
+  LAST_SAVED_STEP, LIVE_EVENT_NAMES, mergePreferences, ONBOARDING_STEP_COUNT, ONBOARDING_STEP_IDS, onboardingStepNumber, ROUTE_KINDS, ROUTE_LABELS,
+  savedStep, stepSavedAs,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState, type AutomationTaskConfig,
   type CommsAbout, type CommsItem, type CommsMessage, type CommsPerson, type ContextVisibilityState, type ContextVisibilityUpdate, type DashboardSnapshot, type EnvironmentPatch, type EnvironmentRoute,
   type FoundWorkstream, type FoundWorkstreamDetail, type WorkGroup, type WorkGroupDetail, type WorkPlace, type WorkstreamsAnswer, type WorkstreamsChanged,
@@ -165,10 +166,20 @@ const onboardingState = (patch: Partial<OnboardingStateDto> = {}): OnboardingSta
 });
 
 describe('onboarding', () => {
-  it('has six screens in order, with the tidying plan right after the import', () => {
-    expect(ONBOARDING_STEP_IDS).toEqual(['sample', 'connect', 'import', 'tidying', 'connectors', 'alerts']);
+  it('has six screens in order, with the tidying plan right after T3', () => {
+    expect(ONBOARDING_STEP_IDS).toEqual(['sample', 'connect', 'tidying', 'connectors', 'workstreams', 'alerts']);
     expect(ONBOARDING_STEP_COUNT).toBe(6);
-    expect(onboardingStepNumber('tidying')).toBe(4);
+    expect(onboardingStepNumber('tidying')).toBe(3);
+  });
+
+  it('saves each screen under a number of its own, whatever its place, and reads the numbers of earlier builds', () => {
+    // The order of the build before: sample, connect, the threads to import, tidying, connectors, alerts.
+    expect([1, 2, 3, 4, 5, 6].map(stepSavedAs)).toEqual(['sample', 'connect', 'tidying', 'tidying', 'connectors', 'alerts']);
+    for (const id of ONBOARDING_STEP_IDS) expect(stepSavedAs(savedStep(id))).toBe(id);
+    expect(new Set(ONBOARDING_STEP_IDS.map(savedStep)).size).toBe(ONBOARDING_STEP_COUNT);
+    expect(ONBOARDING_STEP_IDS.map(savedStep)).not.toContain(3);
+    expect(Math.max(...ONBOARDING_STEP_IDS.map(savedStep))).toBe(LAST_SAVED_STEP);
+    expect(stepSavedAs(99)).toBe('sample');
   });
 
   it('drops a secret that was attached by mistake', () => {

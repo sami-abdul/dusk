@@ -7,14 +7,34 @@ import { BRAND } from '../brand.js';
  * a field for a credential.
  */
 
-/** The screens, in the order they are shown. Step numbers in the API are 1-based. */
-export const ONBOARDING_STEP_IDS = ['sample', 'connect', 'import', 'tidying', 'connectors', 'alerts'] as const;
+/** The screens, in the order they are shown. */
+export const ONBOARDING_STEP_IDS = ['sample', 'connect', 'tidying', 'connectors', 'workstreams', 'alerts'] as const;
 export type OnboardingStepId = (typeof ONBOARDING_STEP_IDS)[number];
 export const ONBOARDING_STEP_COUNT = ONBOARDING_STEP_IDS.length;
 
-/** A screen's 1-based number, as the API and the header count them. */
+/** A screen's 1-based place, as the header counts them. */
 export function onboardingStepNumber(id: OnboardingStepId): number {
   return ONBOARDING_STEP_IDS.indexOf(id) + 1;
+}
+
+/**
+ * The number each screen is saved and sent under, as `currentStep`. It is the screen's own, whatever its
+ * place, and is never given to another one. So a setup left half done in an earlier order and a window
+ * that an earlier build left open both name the right screen.
+ */
+const SAVED_AS: Readonly<Record<OnboardingStepId, number>> = {
+  sample: 1, connect: 2, tidying: 4, connectors: 5, alerts: 6, workstreams: 7,
+};
+/** The list of threads to import, which stood before the plan. */
+const RETIRED_IMPORT = 3;
+export const LAST_SAVED_STEP = Math.max(...Object.values(SAVED_AS));
+
+export const savedStep = (id: OnboardingStepId): number => SAVED_AS[id];
+
+/** The screen a saved number opens. Whoever was at the list of threads has not answered about the plan yet. */
+export function stepSavedAs(saved: number): OnboardingStepId {
+  if (saved === RETIRED_IMPORT) return 'tidying';
+  return ONBOARDING_STEP_IDS.find((id) => SAVED_AS[id] === saved) ?? 'sample';
 }
 
 export const ONBOARDING_STATUSES = ['not_started', 'in_progress', 'completed', 'skipped'] as const;
@@ -110,6 +130,7 @@ export interface OnboardingPreferencesPatch {
 
 /** `PATCH /api/onboarding/state`. */
 export interface OnboardingStatePatch extends OnboardingPreferencesPatch {
+  /** The screen, by its own number: see `savedStep`. */
   currentStep?: number;
   mobileNudgeDismissed?: boolean;
   /** Optimistic concurrency: the write is refused when another tab saved first. */
@@ -266,6 +287,7 @@ export interface ScanPreviewResult {
 export interface OnboardingStateDto {
   status: OnboardingStatus;
   installKind: InstallKind;
+  /** The screen setup was left on, by its own number: see `stepSavedAs`. */
   currentStep: number;
   /** Open onboarding on load: a fresh install, or a replay the operator asked for. */
   shouldAutoStart: boolean;
