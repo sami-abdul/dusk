@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Return Writes A Line
-Where the main pointer is a finger, the Return key in a reply SHALL write a new line and SHALL NOT send. The send button, and Command or Control with Return, SHALL send.
+Where the main pointer is a finger, the Return key in a reply, or in a note that asks the agent for a change, SHALL write a new line and SHALL NOT send. The send button, and Command or Control with Return, SHALL send.
 
 #### Scenario: A second line
 - **WHEN** a person on a phone types a line in the reply of a card and presses Return

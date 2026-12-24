@@ -1,6 +1,6 @@
 ## 1. The keyboard and the list
 
-- [x] 1.1 Return writes a line with a finger, in the replies of cards and of Comms
+- [x] 1.1 Return writes a line with a finger, in the replies of cards and of Comms, and in the note that asks for a change
 - [x] 1.2 No microphone with a finger where dictation is not set up
 - [x] 1.3 No marked row where the card covers the list
 - [x] 1.4 Two lines for a search result, the whole title in a tracker row
