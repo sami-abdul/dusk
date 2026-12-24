@@ -15,6 +15,16 @@ if (args.includes('--version')) {
   console.log(`codex-cli ${VERSION}`);
   process.exit(0);
 }
+if (args[0] === 'exec') {
+  // One question without a thread, as Dusk puts it to the plan that tidies. The answer is what the script for its words says.
+  let question = '';
+  for await (const part of process.stdin) question += part;
+  let said = '';
+  log(`question on plan ${path.basename(HOME)} ${args.find((one) => one.startsWith('model_reasoning_effort')) ?? ''} ${JSON.stringify(question.slice(-300))}`);
+  await play(nextScript(question), { stopped: () => false, say: (text) => { said = text; }, command: () => undefined, approve: async () => false, ask: async () => null });
+  process.stdout.write(said);
+  process.exit(0);
+}
 if (args.includes('--help') || !args.includes('app-server')) {
   console.log('Usage: codex app-server [OPTIONS]\n\nOptions:\n      --listen <URL>  [default: stdio://]\n      --strict-config\n  -c, --config <key=value>');
   process.exit(0);

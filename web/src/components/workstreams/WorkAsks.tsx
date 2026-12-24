@@ -7,10 +7,11 @@ import { CardDetail, type CardDetailProps } from '@/components/inbox/CardDetail'
 import { newerInThread } from '@/components/inbox/NewerInThread';
 import { OutboxMark } from '@/components/inbox/OutboxMark';
 import { openCardFor, type ListPlace } from '@/components/inbox/queue-place';
-import { findReplacementCard, handleInboxQueueNavigationKey, linkedCard } from '@/components/InboxView';
+import { findReplacementCard, handleInboxQueueNavigationKey } from '@/components/InboxView';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { cardHeadline } from '@/lib/card-kinds';
+import { linkedCard } from '@/lib/card-request';
 import { fullMoment, sinceWords } from '@/lib/comms-words';
 import { cardKeysClaimed, claimCardKeys, isOverlayTarget, isTypingTarget, onCardKeys } from '@/lib/key-scope';
 import { isShortcutSuppressedAfterInvoluntaryBlur } from '@/lib/shortcut-guard';

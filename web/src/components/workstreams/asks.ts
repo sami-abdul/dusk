@@ -1,5 +1,7 @@
 import { inGroup, isHostAlert } from '@dusk/shared';
+import { waitsAs } from '@/lib/card-request';
 import { doneLabel } from '@/lib/closed-reason';
+import { isKept } from '@/lib/still-open';
 import type { FoundWorkstream, InboxCard, WorkGroup } from '@/lib/types';
 import { sortOpenCards } from '@/lib/urgency';
 
@@ -10,17 +12,27 @@ import { sortOpenCards } from '@/lib/urgency';
 export function waitingOf(ids: readonly string[], cards: readonly InboxCard[]): InboxCard[] {
   if (ids.length === 0) return [];
   const own = new Set(ids);
-  return cards.filter((card) => card.status === 'open' && own.has(card.id));
+  return cards.filter((card) => card.status === 'open' && waitsAs(card).some((id) => own.has(id)));
 }
 
 /**
  * What waits in a group: the asks of its workstreams, and those that belong to none of them. An alert is about what
- * every group runs on, and the card of the due tasks is about the tasks of all of them.
+ * every group runs on, and the card of the due tasks is about the tasks of all of them, unless its agent asks something.
  */
 export function waitingIn({ id }: Pick<WorkGroup, 'id'>, workstreams: readonly FoundWorkstream[], cards: readonly InboxCard[]): InboxCard[] {
   const placed = new Map(workstreams.flatMap(({ groupId, askCards }) => askCards.map((card) => [card, groupId] as const)));
   return cards.filter((card) => card.status === 'open' &&
-    (placed.get(card.id) ?? (inGroup(card, id) && card.kind !== 'tracker_triage' && !isHostAlert(card) ? id : null)) === id);
+    (waitsAs(card).map((one) => placed.get(one)).find(Boolean) ?? (inGroup(card, id) && card.kind !== 'tracker_triage' && !isHostAlert(card) ? id : null)) === id);
+}
+
+/**
+ * With those that the person's words closed while they were at them here. By then the server's list of the workstream has
+ * them no more, and they stay for as long as the person is at them.
+ */
+export function withKept(waiting: InboxCard[], before: ReadonlySet<string>, cards: readonly InboxCard[], stays = isKept): InboxCard[] {
+  const now = new Set(waiting.map(({ id }) => id));
+  const kept = cards.filter(({ id, status }) => status === 'open' && !now.has(id) && before.has(id) && stays(id));
+  return kept.length > 0 ? [...waiting, ...kept] : waiting;
 }
 
 /** In the order of Needs you. Where a thread has asked more than once, the newest question comes first and the older ones right after it. */

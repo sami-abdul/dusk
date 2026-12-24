@@ -2620,11 +2620,13 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
       decisions: [{ index: 0, choice: 'default', expectedDefaultAction: 'A', expectedPriorAnsweredAt: null }],
       expectedAskMessageId: 'ask-1',
       clientRequestId: 'd-1',
+      waitedMs: 0,
     });
     await api.decideCard('c-1', {
       decisions: [{ index: 0, choice: 'default', expectedDefaultAction: 'A', expectedPriorAnsweredAt: null }],
       expectedAskMessageId: 'ask-1',
       clientRequestId: 'd-1',
+      waitedMs: 0,
       confirmNotDelivered: true,
     });
     await api.confirmComms('comm-1', 'request_revision', 'Tighten tone', {

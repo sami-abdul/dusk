@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AlertCircle, Check, Clock, Loader2, Pencil, RotateCw, X, type LucideIcon } from 'lucide-react';
 import { localClock } from '@/components/chat/grouping';
@@ -52,8 +52,8 @@ export function deliveryOf(message: Outgoing, before: Outgoing | undefined, now:
 const ICONS: Record<Delivery['state'], LucideIcon> = { sending: Loader2, queued: Clock, failed: AlertCircle, sent: Check };
 
 /** One message of the person's, in the look of the conversation, with what became of it so far. */
-function Row({ id, at, text, delivery: { state, label, why, busy = false }, children }: {
-  id: string; at: number; text: string; delivery: Delivery;
+function Row({ ref, id, at, text, delivery: { state, label, why, busy = false }, children }: {
+  ref?: Ref<HTMLDivElement>; id: string; at: number; text: string; delivery: Delivery;
   /** What the person can do with it. */
   children?: ReactNode;
 }) {
@@ -62,6 +62,7 @@ function Row({ id, at, text, delivery: { state, label, why, busy = false }, chil
   const Icon = spins ? Loader2 : ICONS[state];
   return (
     <motion.div
+      ref={ref}
       data-chat-row
       data-chat-side="out"
       data-optimistic-id={id}
@@ -122,6 +123,8 @@ export interface OutgoingRowsProps {
   card: InboxCard;
   /** What the conversation shows by itself. */
   shown: readonly Pick<ThreadMessageItem, 'id' | 'dispatchedRequestId'>[];
+  /** Takes a message that the person just sent, and says whether it is in sight now. If not, the conversation goes to its end. */
+  onSent?: (row: Element) => boolean;
   /** Puts a message back into the reply box. A card without a box has none, and its messages can be copied. */
   onEdit?: (id: string) => void;
 }
@@ -130,7 +133,7 @@ export interface OutgoingRowsProps {
  * The messages of a card that are on their way to T3, under its conversation, until the conversation shows them.
  * A message needs a decision from the person only once it stopped.
  */
-export function OutgoingRows({ card, shown, onEdit }: OutgoingRowsProps) {
+export function OutgoingRows({ card, shown, onSent, onEdit }: OutgoingRowsProps) {
   const messages = useOutgoing();
   const through = useArrived();
   const online = useCanReach();
@@ -151,12 +154,14 @@ export function OutgoingRows({ card, shown, onEdit }: OutgoingRowsProps) {
   }, [going]);
 
   // Whoever sends wants to see it go, wherever they were reading.
+  const list = useRef<HTMLDivElement | null>(null);
   const newest = mine.at(-1)?.at ?? 0;
   const seen = useRef(newest);
   useLayoutEffect(() => {
-    if (newest > seen.current) scrollToEnd();
+    const row = list.current?.lastElementChild;
+    if (newest > seen.current && !(row && onSent?.(row))) scrollToEnd();
     seen.current = Math.max(seen.current, newest);
-  }, [newest, scrollToEnd]);
+  }, [newest, onSent, scrollToEnd]);
 
   const open = card.status === 'open';
   const stuck = mine.some(({ stopped }) => stopped);
@@ -173,7 +178,7 @@ export function OutgoingRows({ card, shown, onEdit }: OutgoingRowsProps) {
   };
 
   const rowOf = (message: Outgoing) => {
-    const { id, at, text, stopped, later, ask: answers } = message;
+    const { id, at, text, stopped, needsEdit, later, ask: answers } = message;
     // One that is held back itself keeps nobody waiting who answers another ask.
     const before = mine.findLast((one) => one.at < at && (one.ask === answers || !isHeld(one, mine)));
     const delivery = deliveryOf(message, before, now, online);
@@ -185,7 +190,7 @@ export function OutgoingRows({ card, shown, onEdit }: OutgoingRowsProps) {
         {delivery.state !== 'sending' && (
           <>
             {/* About a draft that something came after, the card itself asks first. */}
-            {stopped && !later && answers === ask && (
+            {stopped && !needsEdit && !later && answers === ask && (
               <Button type="button" size="compact" variant="secondary" leadingIcon={RotateCw} data-retry-message={id} onClick={() => sendAgain(id)}>
                 Send again
               </Button>
@@ -208,8 +213,9 @@ export function OutgoingRows({ card, shown, onEdit }: OutgoingRowsProps) {
 
   const rows: (Arrived | Outgoing)[] = [...sent, ...mine].sort((a, b) => a.at - b.at);
   return (
-    <div data-outgoing-rows className="flex flex-col">
-      <AnimatePresence initial={false}>
+    <div ref={list} data-outgoing-rows className="flex flex-col">
+      {/* The conversation shows the message where this one stood, so this one fades without room of its own. */}
+      <AnimatePresence initial={false} mode="popLayout">
         {rows.map((one) =>
           'request' in one ? rowOf(one) : <Row key={one.id} id={one.id} at={one.at} text={one.text} delivery={{ state: 'sent', label: 'Sent' }} />
         )}

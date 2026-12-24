@@ -16,10 +16,12 @@ import { useFluidHover, useRegisterFluidHoverItem, type UseFluidHoverReturn } fr
 import { useFinger } from '@/hooks/useMediaQuery';
 import { formatLocalTime, tomorrowMorningIso } from '@/lib/api';
 import { cardHeadline, cardSource } from '@/lib/card-kinds';
+import { agentState } from '@/lib/card-request';
 import { closedAt, howClosed } from '@/lib/closed-reason';
 import { plannedWords } from '@/lib/comms-words';
 import type { Source } from '@/lib/environments-api';
 import { spring } from '@/lib/springs';
+import { useReading } from '@/lib/still-open';
 import type { CardStatus, InboxCard } from '@/lib/types';
 import {
   formatDueChip,
@@ -34,6 +36,7 @@ import {
 import { cn } from '@/lib/utils';
 import { OutboxMark } from './OutboxMark';
 import { listScrolls, revealQueueRow } from './queue-place';
+import { ReadingBadge } from './ReadingBadge';
 
 export type QueueStatusTab = 'open' | 'later' | 'closed';
 const TAB_ORDER: QueueStatusTab[] = ['open', 'later', 'closed'];
@@ -85,6 +88,7 @@ function QueueRow({
   const level = getUrgencyLevel(card, nowMs);
   const urgency = getUrgencyStyle(level);
   const open = card.status === 'open';
+  const agent = open && card.request ? agentState(card.request) : null;
   // An alert has no deadline, and its sender is the machine or the tool itself.
   const alert = isHostAlert(card);
   const { environmentName } = card as Partial<Source>;
@@ -114,6 +118,8 @@ function QueueRow({
       : card.items.length > 1
         ? getRemainingDecisionItems(card).length
         : card.items.length;
+  const decisions = `${remainingDecisions} ${card.kind === 'tracker_triage' ? 'due items' : 'questions'}`;
+  const reading = useReading(card);
 
   return (
     <motion.button
@@ -201,9 +207,10 @@ function QueueRow({
         >
           <InlineMarkdown plainLinks text={cardHeadline(card)} />
         </span>
-        {(urgentPill || due || back || how || workspaceLabel || remainingDecisions > 1 || missed || outboxBadge) && (
+        {(urgentPill || due || back || how || workspaceLabel || remainingDecisions > 1 || missed || outboxBadge || agent) && (
           <span className="mt-0.5 flex flex-wrap items-center gap-1">
             {outboxBadge && <OutboxMark badge={outboxBadge} />}
+            {agent && <ToneBadge tone={agent.tone} data-queue-agent={card.request!.state}>{agent.words}</ToneBadge>}
             {urgentPill && <ToneBadge tone="urgent">Urgent</ToneBadge>}
             {back && (
               <ToneBadge data-queue-back tone="neutral" numeric icon={<Clock className="size-2.5" strokeWidth={2} aria-hidden />}>
@@ -221,11 +228,7 @@ function QueueRow({
                 {due.label}
               </ToneBadge>
             )}
-            {remainingDecisions > 1 && (
-              <ToneBadge tone="brand" numeric>
-                {remainingDecisions} {card.kind === 'tracker_triage' ? 'due items' : 'questions'}
-              </ToneBadge>
-            )}
+            {remainingDecisions > 1 && (reading ? <ReadingBadge count={decisions} /> : <ToneBadge tone="brand" numeric>{decisions}</ToneBadge>)}
             {missed && (
               <ToneBadge tone="neutral" data-queue-away className="max-w-full truncate">{machine ? 'Out of reach' : `${away.name} is out of reach`}</ToneBadge>
             )}

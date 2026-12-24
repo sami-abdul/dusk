@@ -9,7 +9,7 @@ vi.mock('@/lib/cardToast', () => ({
   cardToast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
 }));
 
-interface Request { cardId: string; to: string; clientRequestId: string; message?: string; markDone?: boolean; confirmNotDelivered?: boolean; sendAnyway?: string }
+interface Request { cardId: string; to: string; clientRequestId: string; message?: string; markDone?: boolean; confirmNotDelivered?: boolean; sendAnyway?: string; waitedMs?: number }
 type Answer = Response | 'silence' | 'broken';
 
 const listeners = new Map<string, Set<(event: unknown) => void>>();
@@ -21,10 +21,12 @@ let requests: Request[];
 let answers: ((request: Request) => Answer | Promise<Answer>)[];
 let openCards: string[];
 let openItems: object[];
+/** What the agent of an open card is asked for, if one has it. */
+let request: object | undefined;
 
 const state = () => ({
   serverBootId: 'boot', snapshotSeq: 1, syncedAt: '2026-01-01T00:00:00Z', counts: {}, workspaces: [], workstreams: [], projects: [],
-  cards: openCards.map((id) => ({ id, title: id, workspace: 'w', kind: 'decision', status: 'open', summary: '', items: openItems, metadata: {} })),
+  cards: openCards.map((id) => ({ id, title: id, workspace: 'w', kind: 'decision', status: 'open', threadId: `thread-${id}`, summary: '', items: openItems, metadata: {}, request })),
   comms: [], health: [], subscriptions: [], trackers: [], rules: [], recentAudit: [], pushStatus: {}, voiceStatus: {},
 });
 const taken = ({ clientRequestId }: Request) =>
@@ -54,11 +56,11 @@ function lockManager() {
 async function openWindow() {
   vi.resetModules();
   const store = await import('@/lib/outgoing');
-  const { noteMachines, startSending } = await import('@/lib/sending');
+  const { noteMachines, noteStarted, startSending } = await import('@/lib/sending');
   const { cardToast } = await import('@/lib/cardToast');
   const shown: DashboardSnapshot[] = [];
   const stop = startSending((snapshot) => shown.push(snapshot));
-  return { ...store, noteMachines, startSending, stop, shown, toast: { success: vi.mocked(cardToast.success), error: vi.mocked(cardToast.error) } };
+  return { ...store, noteMachines, noteStarted, startSending, stop, shown, toast: { success: vi.mocked(cardToast.success), error: vi.mocked(cardToast.error) } };
 }
 type Page = Awaited<ReturnType<typeof openWindow>>;
 
@@ -85,6 +87,7 @@ beforeEach(() => {
   answers = [];
   openCards = [];
   openItems = [];
+  request = undefined;
   const told = (key: string) => setTimeout(() => fire('storage', { key }), 1);
   vi.stubGlobal('window', {
     location: { hostname: 'dusk.example' },
@@ -258,6 +261,75 @@ describe('a message from the Inbox', () => {
     ]);
   });
 
+  it('that starts an agent around midnight leads to the card of the next day, which has it too', async () => {
+    const page = await openWindow();
+    answers = [({ clientRequestId }) => {
+      request = { press: clientRequestId, machine: 'Laptop', project: 'Shop' };
+      openCards = ['card', 'tomorrow'];
+      const snapshot = state();
+      snapshot.cards[0].status = 'done';
+      return Response.json({ ok: true, messageId: 'message-1', askSuperseded: false, snapshot });
+    }];
+    write(page, 'Close them');
+    await pass();
+    expect(page.toast.success.mock.calls).toEqual([['An agent works on it', { cardId: 'tomorrow', cardTitle: 'Alpha', description: 'On Laptop, in Shop.' }]]);
+  });
+
+  it('that starts an agent says where it works, and what became of the words when none started', async () => {
+    const start: Partial<Outgoing> = { machine: null, request: { to: 'reply', message: 'Close them', options: { expectedAskMessageId: null, start: { environmentId: 'laptop', projectId: 'shop' }, tasks: ['one'] } } };
+    openCards = ['card'];
+    const page = await openWindow();
+    answers = [({ clientRequestId }) => {
+      request = { press: clientRequestId, machine: 'Laptop', project: 'Shop' };
+      return taken(requests[0]);
+    }];
+    write(page, 'Close them', start);
+    await pass();
+    expect(requests[0]).toMatchObject({ cardId: 'card', to: 'reply', start: { environmentId: 'laptop', projectId: 'shop' }, tasks: ['one'] });
+    // More words are a reply to it. The card stays until its tasks are done, and shows how the agent stands.
+    write(page, 'And the last one', start);
+    await pass();
+    expect(page.toast.success.mock.calls).toEqual([
+      ['An agent works on it', { cardId: 'card', cardTitle: 'Alpha', description: 'On Laptop, in Shop.' }], ['Reply sent', { cardId: 'card', cardTitle: 'Alpha' }],
+    ]);
+    answers = [() => refused('Laptop has no such project.'), () => refused('Look in T3 first.', 409, { mayHaveArrived: true })];
+    write(page, 'Close them', start);
+    await pass();
+    page.take(page.outgoing()[0].id);
+    write(page, 'Close them', start);
+    await pass();
+    expect(page.toast.error.mock.calls.map(([said]) => said)).toEqual(['Your words were not sent', 'Your words may have arrived']);
+  });
+
+  it('has arrived once the server says how the agent stands that it started, also when no answer said so', async () => {
+    answers = [() => 'silence', away];
+    const page = await openWindow();
+    const id = write(page, 'Close them');
+    write(page, 'Yes', { cardId: 'other' });
+    const news = (state: string) => page.noteStarted([{ request: { press: id, state, messageId: 'message-1' } }, {}] as never[]);
+    await pass();
+    // While its try is under way, that one brings the answer.
+    news('working');
+    await pass(60_000);
+    // Nobody knows yet whether T3 made the thread.
+    for (const state of ['starting', 'away']) news(state);
+    expect(waiting(page)).toEqual(['Close them']);
+    news('answered');
+    expect([waiting(page), page.arrived().map(({ messageId }) => messageId)]).toEqual([[], [`t3-${requests[1].clientRequestId}`, 'message-1']]);
+  });
+
+  it('goes to the card of the ask that stands in another card, one at a time with that one', async () => {
+    answers = [away];
+    const page = await openWindow();
+    write(page, 'The first one', { askCardId: 'card-ask' });
+    write(page, 'Yes', { askCardId: 'card-ask', request: { to: 'decide', options: { expectedAskMessageId: 'ask-1', decisions: [] } } });
+    await pass();
+    expect(requests.map(({ cardId, to }) => [cardId, to])).toEqual([['card-ask', 'reply']]);
+    await pass(2_000);
+    expect(requests.map(({ cardId, to }) => [cardId, to])).toEqual([['card-ask', 'reply'], ['card-ask', 'reply'], ['card-ask', 'decide']]);
+    expect(page.toast.success.mock.calls[0]).toEqual(['Reply sent to Studio', { cardId: 'card', cardTitle: 'Alpha' }]);
+  });
+
   it('that is refused holds back the next one for its ask, and none for another', async () => {
     answers = [() => refused('This card updated with a newer ask; refresh before replying.')];
     const page = await openWindow();
@@ -291,6 +363,17 @@ describe('a message from the Inbox', () => {
     expect(words()).not.toContain('And bold');
   });
 
+  it('that got no answer was not sent all the same, once the server knows that nothing of it went out', async () => {
+    answers = [() => 'broken', () => refused('The tasks on this card changed meanwhile.', 409, { mayHaveArrived: false })];
+    const page = await openWindow();
+    write(page, 'Red');
+    await pass();
+    expect(page.outgoing()).toMatchObject([{ mayHaveArrived: true, stopped: false }]);
+    await pass(60_000);
+    expect(page.outgoing()).toMatchObject([{ mayHaveArrived: false, stopped: true }]);
+    expect(page.toast.error.mock.calls[0][0]).toBe('Your reply was not sent');
+  });
+
   it('that may have arrived goes out again only by the person, who looked', async () => {
     answers = [away, () => refused('Check the thread first.', 409, { mayHaveArrived: true })];
     const page = await openWindow();
@@ -304,6 +387,26 @@ describe('a message from the Inbox', () => {
     await pass();
     expect(requests.slice(2)).toMatchObject([{ clientRequestId: id, confirmNotDelivered: true }]);
     expect(page.outgoing()).toEqual([]);
+  });
+
+  it.each<[string, Partial<Outgoing>]>([
+    ['words', {}],
+    ['a press', { request: { to: 'decide', options: { expectedAskMessageId: 'ask-1', decisions: [{ index: 0, choice: 'default' }] } } }],
+  ])('says of %s how long ago that was, at each try anew', async (_, more) => {
+    answers = [away, away, () => refused('You wrote “no, not yet” since then.')];
+    const page = await openWindow();
+    write(page, 'Yes, delete them', more);
+    await pass();
+    await pass(2_000);
+    await pass(5_000);
+    expect(requests.map(({ waitedMs }) => waitedMs)).toEqual([0, 2_000, 7_000]);
+    const [{ id, stopped }] = page.outgoing();
+    expect(stopped).toBe(true);
+    // Whoever sends it again after they have read why it stopped means it now.
+    await pass(60_000);
+    page.sendAgain(id);
+    await pass();
+    expect(requests.slice(3)).toMatchObject([{ clientRequestId: id, waitedMs: 0 }]);
   });
 
   it('counts that look for one try, until T3 may have it again', async () => {

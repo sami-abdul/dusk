@@ -8,11 +8,13 @@ const OWN_ARROWS = '[role="region"], [role="toolbar"], [role="tablist"], [role="
 export interface CommsKeys {
   /** Opens the person above or below. Null while only the list shows, where the keys move along the rows. */
   step: ((by: 1 | -1) => void) | null;
+  /** Dismisses what waits on the operator. Returns false when nothing open or focused waits. */
+  dismiss?: (() => boolean | void) | null;
   listRef: RefObject<HTMLElement | null>;
   detailRef: RefObject<HTMLElement | null>;
 }
 
-/** J and K or the arrows walk through the people, R or / goes to the field, Escape leaves it. */
+/** J and K or the arrows walk through the people, E dismisses what waits, R or / goes to the field, Escape leaves it. */
 export function useCommsKeys(keys: CommsKeys): void {
   const latest = useRef(keys);
   latest.current = keys;
@@ -21,7 +23,7 @@ export function useCommsKeys(keys: CommsKeys): void {
     ensureShortcutGuardInstalled();
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || !isPlainKey(event) || event.shiftKey) return;
-      const { step, listRef, detailRef } = latest.current;
+      const { step, dismiss, listRef, detailRef } = latest.current;
       const target = event.target instanceof Element ? event.target : null;
       if (event.key === 'Escape' && target?.matches('[data-composer-field]')) {
         event.preventDefault();
@@ -31,6 +33,14 @@ export function useCommsKeys(keys: CommsKeys): void {
       if (isTypingTarget(event.target) || isOverlayTarget(event.target) || modalDialogOpen()) return;
       if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
       const key = event.key.toLowerCase();
+      if (key === 'e' && dismiss) {
+        if (event.repeat) {
+          event.preventDefault();
+          return;
+        }
+        if (dismiss() !== false) event.preventDefault();
+        return;
+      }
       if (key === 'r' || key === '/') {
         const field = detailRef.current?.querySelector<HTMLElement>('[data-composer-field]');
         if (!field) return;

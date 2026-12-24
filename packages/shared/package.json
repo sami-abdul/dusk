@@ -22,6 +22,10 @@
       "types": "./dist/brand.d.ts",
       "default": "./dist/brand.js"
     },
+    "./card-requests": {
+      "types": "./dist/card-requests.d.ts",
+      "default": "./dist/card-requests.js"
+    },
     "./types": {
       "types": "./dist/types.d.ts",
       "default": "./dist/types.js"
@@ -101,6 +105,10 @@
     "./markdown": {
       "types": "./dist/markdown.d.ts",
       "default": "./dist/markdown.js"
+    },
+    "./moves": {
+      "types": "./dist/moves.d.ts",
+      "default": "./dist/moves.js"
     },
     "./when-needed": {
       "types": "./dist/when-needed.d.ts",

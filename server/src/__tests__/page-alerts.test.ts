@@ -89,7 +89,7 @@ describe('open pages', () => {
     open = [{ browser: LAPTOP, inUse: true }];
     expect(await alertFor(cardOf('a'))).toEqual([true]);
     expect(told.map(({ alert }) => alert.cardIds)).toEqual([['a']]);
-    expect(told[0].verdicts).toEqual([{ due: ['a'], sound: null }]);
+    expect(told[0].verdicts).toEqual([{ due: ['a'], sound: null, notified: true }]);
     expect(sent.map(({ to }) => to)).toEqual([PHONE]);
   });
 
@@ -105,6 +105,30 @@ describe('open pages', () => {
     await vi.advanceTimersByTimeAsync(200);
     expect(await done).toBe(true);
     expect(sent.map(({ to }) => to).sort()).toEqual([LAPTOP, PHONE]);
+  });
+
+  it('hear whether a notification comes in their browser: none of a card from before it was signed up, nor where the last one was refused', async () => {
+    const before = cardOf('before');
+    signUp(PHONE);
+    later(60_000);
+    signUp(LAPTOP);
+    open = [{ browser: LAPTOP }, { browser: PHONE }];
+    vi.mocked(webpush.sendNotification).mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { statusCode: 403 }));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await alertFor(before);
+    await alertFor(cardOf('now'));
+    expect(told.map(({ verdicts }) => verdicts.map(({ notified }) => notified))).toEqual([[false, true], [true, false]]);
+  });
+
+  it('hear that no notification comes for one of the cards that alert at the same moment', async () => {
+    const before = cardOf('before');
+    signUp(PHONE);
+    later(60_000);
+    signUp(LAPTOP);
+    open = [{ browser: LAPTOP }, { browser: PHONE }];
+    await alertFor(before, cardOf('now'));
+    expect(told.map(({ alert, verdicts }) => [alert.cardIds, verdicts.map(({ notified }) => notified)])).toEqual([[['before', 'now'], [false, true]]]);
+    expect(sent.filter(({ to }) => to === LAPTOP).map(({ cardId }) => cardId)).toEqual(['now']);
   });
 
   it('hear once of an ask that this device and its link bring at the same moment', async () => {
@@ -132,8 +156,8 @@ describe('open pages', () => {
     await vi.advanceTimersByTimeAsync(100);
     const [earlier, now] = told.map(({ alert: { id } }) => id);
     const says = (id: string) => push.openPages.answer({ id, browser: LAPTOP, inUse: true, sound: 'off' });
-    expect(await says(earlier)).toEqual({ due: [], sound: null });
-    expect(await Promise.all([says(now), second])).toEqual([{ due: ['b'], sound: null }, true]);
+    expect(await says(earlier)).toEqual({ due: [], sound: null, notified: false });
+    expect(await Promise.all([says(now), second])).toEqual([{ due: ['b'], sound: null, notified: false }, true]);
   });
 
   it('hear of a burst as one alert, also of what comes while they answer', async () => {
@@ -156,7 +180,7 @@ describe('open pages', () => {
     store.updateCardStatus('a', 'done');
     await vi.advanceTimersByTimeAsync(1_500);
     expect(await done).toEqual([false, true]);
-    expect(told[0].verdicts[0]).toEqual({ due: ['b'], sound: 'play' });
+    expect(told[0].verdicts[0]).toEqual({ due: ['b'], sound: 'play', notified: false });
     expect(sent.map(({ cardId }) => cardId)).toEqual(['b']);
   });
 
@@ -341,10 +365,10 @@ describe('a running copy', () => {
     const alert = await page.alert();
     expect(alert.cardIds).toEqual(['a']);
     const verdict = await send('POST', '/api/alerts/page', { id: alert.id, browser: LAPTOP, inUse: true, sound: 'ready' });
-    expect(verdict.json()).toEqual({ due: ['a'], sound: 'play' });
+    expect(verdict.json()).toEqual({ due: ['a'], sound: 'play', notified: true });
     expect(sent.mock.calls).toEqual([]);
     // The round is over.
-    expect((await send('POST', '/api/alerts/page', { id: alert.id, browser: LAPTOP, inUse: true, sound: 'ready' })).json()).toEqual({ due: [], sound: null });
+    expect((await send('POST', '/api/alerts/page', { id: alert.id, browser: LAPTOP, inUse: true, sound: 'ready' })).json()).toEqual({ due: [], sound: null, notified: false });
     expect((await send('POST', '/api/alerts/page', { id: alert.id, browser: '', inUse: true, sound: 'ready' })).statusCode).toBe(400);
     page.stream.destroy();
   });

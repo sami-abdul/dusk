@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { NOW, ago, question, row } from '@/lib/__tests__/work-builders';
-import { asksInOrder, countWords, waitingIn, waitingOf } from '../asks';
+import { asksInOrder, countWords, waitingIn, waitingOf, withKept } from '../asks';
 
 const ids = (cards: readonly { id: string }[]) => cards.map(({ id }) => id);
 
@@ -8,6 +8,14 @@ it('takes the questions of a workstream from the cards that the page holds, so o
   const cards = [question('a', 'One'), question('b', 'Two', { status: 'done' }), question('c', 'Three', { status: 'snoozed' }), question('d', 'Four'), question('e', 'Five')];
   expect(ids(waitingOf(['d', 'c', 'b', 'a', 'gone'], cards))).toEqual(['a', 'd']);
   expect(waitingOf([], cards)).toEqual([]);
+});
+
+it('keeps one that words closed while the person is at it, also once the list of the workstream has it no more', () => {
+  const cards = [question('a', 'One'), question('b', 'Two'), question('c', 'Three', { status: 'done' }), question('d', 'Elsewhere')];
+  const now = waitingOf(['a'], cards);
+  expect(ids(withKept(now, new Set(['a', 'b', 'c']), cards, () => true))).toEqual(['a', 'b']);
+  // One that moved to another workstream, and that nobody is at, goes at once
+  expect(withKept(now, new Set(['a', 'b', 'c']), cards, () => false)).toBe(now);
 });
 
 it('gathers for a group what waits in its workstreams and in none of them, and nothing that belongs elsewhere', () => {
@@ -21,6 +29,16 @@ it('gathers for a group what waits in its workstreams and in none of them, and n
   ];
   expect(ids(waitingIn({ id: 'north' }, streams, cards))).toEqual(['shop-1', 'loose']);
   expect(ids(waitingIn({ id: 'harbor' }, streams, cards))).toEqual(['site-1']);
+});
+
+it('takes the card of due tasks for the question of the agent that works on them, as it stands in there', () => {
+  const its = question('question', 'Which of the two?', { groupId: 'north' });
+  const cards = [question('tasks', 'Two tasks are late', { kind: 'tracker_triage', groupId: null, request: {
+    words: 'Close them', askedAt: ago(5), press: 'press', messageId: 'message', machine: 'Laptop', project: 'website', state: 'asks', ask: its,
+  } })];
+  expect(ids(waitingOf(['question'], cards))).toEqual(['tasks']);
+  expect(ids(waitingIn({ id: 'north' }, [row('shop', 'north', { askCards: ['question'] })], cards))).toEqual(['tasks']);
+  expect(waitingIn({ id: 'north' }, [row('shop', 'north')], cards)).toEqual([]);
 });
 
 it('stands in the order of Needs you, with the newest question of a thread first and its older ones right after', () => {

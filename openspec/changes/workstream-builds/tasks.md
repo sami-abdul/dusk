@@ -5,10 +5,10 @@
 
 ## 2. What T3 and GitHub say of a build
 
-- [ ] 2.1 From T3: where a link comes from, draft, author, tests, review decision, conflict, merged, closed, and the model of a thread
-- [ ] 2.2 From GitHub: who was asked, who said what and when, and when it was opened, in few requests
-- [ ] 2.3 The rounds of review that some agents write into the text of a pull request
-- [ ] 2.4 One module that takes pull requests and gives back what is known of each, without waiting for GitHub
+- [x] 2.1 From T3: where a link comes from, draft, author, tests, review decision, conflict, merged, closed, and the model of a thread
+- [x] 2.2 From GitHub: who was asked, who said what and when, and when it was opened, in few requests
+- [x] 2.3 The rounds of review that some agents write into the text of a pull request
+- [x] 2.4 One module that takes pull requests and gives back what is known of each, without waiting for GitHub
 
 ## 3. What Linear and Plane say of a task
 
