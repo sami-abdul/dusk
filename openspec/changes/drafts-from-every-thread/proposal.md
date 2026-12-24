@@ -23,4 +23,4 @@ A draft that an agent writes in a thread reaches Comms only through the history 
 - Server: a new file for the drafts of a thread in `server/src/collectors/`, which `t3.ts`, `closing-card.ts` and the link share; a new keeper of linked drafts in `server/src/t3-host/`; small hooks in `aggregator.ts`, `asks.ts`, `linked-cards.ts`, `routes.ts`, `adapter.ts`, `sync.ts`, `db.ts` and `index.ts`; `comms/linked-work.ts` for the threads of a person.
 - Web: how Comms pairs a draft with its card, and the draft box on a linked card.
 - Checks: a new part of the check on a real T3, `drafts`.
-- Two things change for a computer whose history reader works. The answer to a change that a person asked for takes the place of the old draft, and a draft which two ways bring stays one.
+- Three things change for a computer whose history reader works. The answer to a change that a person asked for takes the place of the old draft. The question about a draft ends when a newer version takes its place and asks nothing. And a draft far back in its thread is no longer dropped because of a newer one about something else.

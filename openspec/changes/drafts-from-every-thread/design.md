@@ -30,6 +30,10 @@ The link already keeps marks of the newest messages of a thread, up to 200, for 
 
 `linked-drafts.ts` looks at a thread once T3 has sent its messages, and again when a finished message, the title or the runs changed. It leaves out messages of runs that were rolled back or still wait in the queue, as the reader does. It then asks the shared evaluator what the person answered and what the agent finished, and files and retires rows exactly as the sync does for the reader. When a draft could not be stored, the next check looks at its thread again.
 
+Both ways read long messages and threads in bounded time. Over the link the drafts of a thread are read from its newest messages, as many as fit in 400,000 characters, each counted as long as the collector leaves it. What was said before them counts as far back, so a draft there waits until the agent is done. An ordinary thread does not come near this, since the marks hold 200 messages at most. Rejected: leaving out a thread that is too long, because its newest draft is the one a person waits for.
+
+For both ways at most the newest 500 drafts of one thread wait. More than that is no agent at work, and nobody could go through them.
+
 The reader looks at threads of the last 14 days, and at older ones with something open. The link does the same, so an old thread does not fill Comms on the first connection.
 
 A thread's row is named as its card is: by T3's own ID on this computer, with the machine in front elsewhere. A machine can turn out to be this computer after its threads were filed under the machine's name. Those rows, and the notes sent about them, then take the name without the machine. That comes before the cards of its threads are filed, which find their drafts by the thread.
