@@ -363,9 +363,12 @@ export function readPlainAsk(text: string): PlainAsk | null {
       const heads = items.slice(0, length < 0 ? undefined : length).map((item) => sentencesOf(item, 0)[0]?.raw ?? '');
       return plain(`${ask.replace(/[.:：]?$/, ':')} ${inOneLine(heads)}`);
     }
-    // So does "Please confirm.", unless the sentence before it is long.
-    const before = ask.length < 30 && said.length === 1 && sentences[from - 1] ? plain(`${sentences[from - 1].raw} ${ask}`) : ask;
-    return before.length <= 120 ? before : ask;
+    // So does "Please confirm.", unless the sentence before it is long. Below a list of choices that is the one that leads the list.
+    const above = sentences.slice(0, from).findLast((other) => other.part === sentence.part || !inItem(other));
+    if (ask.length >= 30 || said.length > 1 || !above) return ask;
+    const lead = plain(above.raw).replace(/[\s:：,;]+$/, '');
+    const both = `${lead}${/[.!?…。！？؟]["'”’»)\]]*$/.test(lead) ? '' : '.'} ${ask}`;
+    return both.length <= 120 ? both : ask;
   };
 
   let best: Sentence | null = null;

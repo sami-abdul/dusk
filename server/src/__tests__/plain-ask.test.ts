@@ -26,6 +26,14 @@ describe('What an agent asks in plain words', () => {
       .toBe('Is the old shop still open? Currency: euro or dollar.');
   });
 
+  it('says with a short question what the choices above it are about, and leaves out the choices', () => {
+    for (const choices of ['1. `prices`\n2. `price_list`', '- Keep the old name.\n- Use the new name.']) {
+      expect(readPlainAsk(`I can rename the table in two ways:\n\n${choices}\n\nWhich one do you want?`)?.ask)
+        .toBe('I can rename the table in two ways. Which one do you want?');
+    }
+    expect(readPlainAsk('- prices\n- price_list\n\nWhich one do you want?')?.ask).toBe('Which one do you want?');
+  });
+
   it('is only an offer once the work is done', () => {
     expect(not('offer', OFFERS)).toEqual([]);
   });
