@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { normalizeCommsChannel } from '../db.js';
 import { keeping } from '../long-texts.js';
 import type { CardKind, InboxCard, NeedsOperatorItem, Priority } from '../types.js';
+import type { PlainAsk } from './plain-ask.js';
 import {
   cardDeadline,
   extractDraftBlocks,
@@ -102,6 +103,23 @@ export function readClosingAsk(
     askText.length > 140 ? crypto.createHash('sha256').update(askText).digest('hex') : askText
   );
   return { state: block.state, kind, priority, summary, askText, fingerprint, items, drafts };
+}
+
+/** The closing lines that a question in plain words stands for: that one ask, without a default. */
+export const plainLines = (ask: string): ParsedClosingBlock => ({
+  state: 'NEEDS YOU', hadExplicitAskLine: true,
+  items: [{ itemNumber: 1, ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null, deadlineAt: null }],
+});
+
+/** The same for a question in plain words. An offer of more work gets the priority that never alerts. */
+export function readPlainQuestion(threadId: string, threadTitle: string, text: string, { ask, offer }: Pick<PlainAsk, 'ask' | 'offer'>): ClosingAsk {
+  const said = readClosingAsk(threadId, threadTitle, text, plainLines(ask));
+  return {
+    ...said,
+    // It speaks of a message to somebody, and hands over no draft that could be sent from the card.
+    kind: said.kind === 'outbound_draft' && !said.drafts.length ? 'decision' : said.kind,
+    priority: offer ? 'low' : said.priority,
+  };
 }
 
 /** What the card of a draft keeps of it: the words, and who gets them where. */

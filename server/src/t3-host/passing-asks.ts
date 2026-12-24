@@ -1,4 +1,5 @@
-import { readClosingAsk, type ClosingAsk } from '../collectors/closing-card.js';
+import { plainLines, readClosingAsk, type ClosingAsk } from '../collectors/closing-card.js';
+import type { PlainAsk } from '../collectors/plain-ask.js';
 import { isAskedIn, takesOver, type Turn } from '../collectors/reports.js';
 import {
   answersAsk, asksAgent, canBeFor, isForAsk, PER_THREAD_OPEN_ASK_CAP, quotesAsk, type Asked, type ParsedClosingBlock,
@@ -6,7 +7,7 @@ import {
 import { readableText } from '../long-texts.js';
 import type { NeedsOperatorItem } from '../types.js';
 import {
-  asksForSomething, isDoneWith, isUndone, ledTo, settles, time,
+  asksForSomething, isDoneWith, isUndone, ledTo, plainAsks, settles, time,
   type Closable, type Closed, type MessageMark, type ThreadEvidence,
 } from './asks.js';
 
@@ -28,7 +29,15 @@ function askOf({ closing, text }: ClosingMark): ClosingAsk {
   return ask;
 }
 
-/** A question that waits. The agent stopped for a `closing` one, and there is one of them at a time. */
+/** A question in plain words as if closing lines had held it. */
+const asLines = new WeakMap<PlainAsk, ParsedClosingBlock>();
+function linesOf(plain: PlainAsk): ParsedClosingBlock {
+  const lines = asLines.get(plain) ?? plainLines(plain.ask);
+  asLines.set(plain, lines);
+  return lines;
+}
+
+/** A question that waits. The agent stopped for a `closing` one, also in plain words, and there is one of them at a time. */
 interface Waiting {
   id: string;
   kind: 'report' | 'wish' | 'closing';
@@ -71,6 +80,7 @@ function neededIn(evidence: ThreadEvidence, at: number): readonly NeedsOperatorI
 /** Follows the thread. `stored` is a question that waits in the inbox, also when its message is not among these. */
 function follow(evidence: ThreadEvidence, stored?: Closable) {
   const { marks, sent, doneRuleFrom = Infinity } = evidence;
+  const plain = plainAsks(evidence);
   const closed = new Map<string, Closed>();
   let open: Waiting[] = [];
   let stopped: Waiting | null = null;
@@ -88,6 +98,11 @@ function follow(evidence: ThreadEvidence, stored?: Closable) {
   };
   if (reopenedAt !== null) open.push(held(time(reopenedAt), true));
   else if (stored && !marks.some((m) => m.id === stored.askId)) open.push(held(time(stored.askAt), false));
+
+  const stopsFor = (mark: ClosingMark) => {
+    for (const ask of open) if (ask.kind === 'wish') ask.isCurrent = false;
+    return waiting(mark, 'closing');
+  };
 
   /** A person answered on a card, or typed something in T3. */
   const hear = (mark: MessageMark, words: string) => {
@@ -118,6 +133,7 @@ function follow(evidence: ThreadEvidence, stored?: Closable) {
     const isStored = mark.id === stored?.askId;
     if (mark.streaming || !closing) {
       if (isStored && reopenedAt === null) open.push(held(-Infinity, true));
+      if (plain.has(mark)) stopped = stopsFor({ ...mark, closing: linesOf(mark.plain!) });
       continue;
     }
     if (stopped && settles(evidence, { askId: stopped.id }, at)) stopped = null;
@@ -152,10 +168,7 @@ function follow(evidence: ThreadEvidence, stored?: Closable) {
       }
     }
     for (const ask of again) close(ask, REPLACED);
-    if (asksForSomething(closing)) {
-      stopped = waiting({ ...mark, closing }, 'closing');
-      for (const ask of open) if (ask.kind === 'wish') ask.isCurrent = false;
-    }
+    if (asksForSomething(closing)) stopped = stopsFor({ ...mark, closing });
     if (its) open.push(its);
     // An agent that is done every hour, each time with another wish, does not fill the inbox. The oldest gives way.
     const wishes = open.filter((ask) => ask.kind === 'wish' && !ask.isReopened);

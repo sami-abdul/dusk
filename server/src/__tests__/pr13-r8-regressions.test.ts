@@ -71,9 +71,9 @@ describe('Paired-machine asks after Codex R8', () => {
     const q = said('q', 'assistant', 'NEEDS YOU\nNeeds operator: Pick a colour\nDefault: wait', 2);
     const note = said('note', 'user', 'Use the wide layout.', 1);
     const ask = { askId: 'q', askAt: q.updatedAt, closure: { answered: true, by: 'same-moment', tie: true } };
-    expect(laterHuman([{ ...q, text: 'Thinking', streaming: true, updatedAt: at(0), createdAt: at(0) }, note].map(markOf), ask)).toBeNull();
-    expect(laterHuman([{ ...q, updatedAt: at(0), createdAt: at(0) }, note].map(markOf), ask)).toBeNull();
+    expect(laterHuman([{ ...q, text: 'Thinking', streaming: true, updatedAt: at(0), createdAt: at(0) }, note].map((m) => markOf(m)), ask)).toBeNull();
+    expect(laterHuman([{ ...q, updatedAt: at(0), createdAt: at(0) }, note].map((m) => markOf(m)), ask)).toBeNull();
     // The finished ask itself, then a person's message written strictly later.
-    expect(laterHuman([q, said('answer', 'user', 'Make it navy.', 3)].map(markOf), ask)?.id).toBe('answer');
+    expect(laterHuman([q, said('answer', 'user', 'Make it navy.', 3)].map((m) => markOf(m)), ask)?.id).toBe('answer');
   });
 });
