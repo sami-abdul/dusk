@@ -51,16 +51,17 @@ export interface ClosingAsk {
 }
 
 /** The first words above a message's closing lines. The lines themselves, such as "Needs operator: none", say nothing. */
-function firstWords(text: string, state: ParsedClosingBlock['state']): string | undefined {
+function firstWords(text: string): string | undefined {
   const lines = text.split(/\r?\n/).map((line) => line.trim());
-  const block = lines.findLastIndex((line) => line.replaceAll('*', '') === state);
-  return lines.slice(0, block < 0 ? undefined : block).find((line) => line.length > 12)?.slice(0, 160);
+  const closing = lines.findIndex((line) => /^\**(?:Needs operator|Default)\**:/i.test(line));
+  // A line such as "**NEEDS YOU**" is too short to be more than how the agent ended.
+  return lines.slice(0, closing < 0 ? undefined : closing).find((line) => line.replaceAll('*', '').length > 12)?.slice(0, 160);
 }
 
 export function readClosingAsk(threadId: string, text: string, block: ParsedClosingBlock): ClosingAsk {
   const state = block.state as 'NEEDS YOU' | 'FAILED';
   // The name of the thread is no part of it: a person can change that, and the ask stays the same.
-  const summary = block.items[0]?.ask ?? firstWords(text, state) ?? (state === 'FAILED' ? RUN_STOPPED : 'Reply requested');
+  const summary = block.items[0]?.ask ?? firstWords(text) ?? (state === 'FAILED' ? RUN_STOPPED : 'Reply requested');
   const drafts = extractDraftBlocks(text);
   let { kind, priority } = inferCardKindAndPriority(state, summary, drafts.length > 0);
 

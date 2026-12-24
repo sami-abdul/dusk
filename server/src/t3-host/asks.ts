@@ -266,6 +266,19 @@ export class EnvironmentAskStore {
       .all(...args) as Row[]).map(rowToAsk);
   }
 
+  /**
+   * What T3 said of the failed runs behind a machine's open asks, by the thread and the ID of the ask. The
+   * database picks them out itself, so that a full inbox is not read ask by ask.
+   */
+  failures(environmentId: string): Map<string, Pick<AskContent, 'runFailed' | 'failure'>> {
+    const rows = this.db.prepare(`SELECT native_thread_id || '/' || ask_id AS ask, json_extract(content_json, '$.runFailed', '$.failure') AS told
+      FROM environment_asks WHERE environment_id = ? AND status = 'open' AND told != '[null,null]'`).all(environmentId) as { ask: string; told: string }[];
+    return new Map(rows.map(({ ask, told }) => {
+      const [runFailed, failure] = JSON.parse(told) as [true | null, RunFailure | null];
+      return [ask, { ...(runFailed && { runFailed }), ...(failure && { failure }) }];
+    }));
+  }
+
   /** A thread's asks that nothing shows were dealt with, oldest first: open, or closed only with their thread. */
   standing(environmentId: string, nativeThreadId: string): StoredAsk[] {
     return (this.db.prepare(`SELECT * FROM environment_asks WHERE environment_id = ? AND native_thread_id = ?

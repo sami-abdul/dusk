@@ -42,13 +42,12 @@ describe('The card of an agent\'s closing lines', () => {
     expect(card('FAILED\nNeeds operator: Check the build\nDefault: retry')).toMatchObject({ kind: 'failed_run', priority: 'high' });
   });
 
-  it('heads one that asks nothing with the first words above it, or with how the agent ended', () => {
+  it('heads one that asks nothing with the first words above its closing lines, or with how the agent ended', () => {
     const none = 'Needs operator: none\nDefault: none';
+    const full = 'The disk is full, so nothing was built.';
     expect([
-      `Oh no.\nThe disk is full, so nothing was built.\n\nFAILED\n${none}`, `FAILED\n${none}`, `Oh no.\n\n**FAILED**\n**Needs operator:** none`, 'NEEDS YOU',
-    ].map((text) => card(text).summary)).toEqual([
-      'The disk is full, so nothing was built.', 'The run stopped', 'The run stopped', 'Reply requested',
-    ]);
+      `Oh no.\n${full}\n\nFAILED\n${none}`, `**FAILED**\n\n${full}`, `FAILED\n${none}`, 'Oh no.\n\n**FAILED**\n**Needs operator:** none', '**NEEDS YOU**',
+    ].map((text) => card(text).summary)).toEqual([full, full, 'The run stopped', 'The run stopped', 'Reply requested']);
   });
 
   it('never offers a sign-in or a message with one tap when the run failed', () => {

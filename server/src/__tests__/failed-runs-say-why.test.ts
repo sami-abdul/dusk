@@ -111,6 +111,7 @@ describe('The card of a run that failed', () => {
     // A person has it go on, and that run fails too. The thread itself does not say why.
     const second = { latestRunId: 'run:build:2', latestRunStartedAt: at(3), latestUserMessageAt: at(3), latestUserAuthoredMessageAt: at(3), updatedAt: at(3) };
     const messages = [TASK, said('build-again', 'user', 'I made room. Try again.', 3)];
+    t3.state.wentWrong.set('build', [step(DISK)]);
     t3.hold(atWork({ ...second, activeRunId: 'run:build:2' }), messages);
     t3.send(t3.updated(t3.rows.get('build')!));
     await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['build']), { timeout: 5000 });
@@ -123,6 +124,7 @@ describe('The card of a run that failed', () => {
     t3.send(t3.updated(t3.rows.get('build')!));
     await opens(d, `The run stopped: ${CERTIFICATE}`);
     t3.send(t3.updated(failed(DISK), before));
+    t3.live('build', 'run.updated', run('failed'));
     await later();
     expect(await says(d)).toEqual(['open', `The run stopped: ${CERTIFICATE}`]);
     // Tried again, the same run fails without a reason.
@@ -168,6 +170,18 @@ describe('The card of a run that failed', () => {
     t3.hold(atWork());
     t3.send(t3.updated(t3.rows.get('build')!));
     await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['build']), { timeout: 5000 });
+    t3.live('build', 'run.updated', run('failed'));
+    await opens(d, 'The run stopped');
+  });
+
+  it('forgets it too when T3 tries the run again while Dusk still follows the thread', async () => {
+    const t3 = await anotherMachine();
+    const d = await followed(t3);
+    t3.live('build', 'turn-item.updated', step(DISK));
+    t3.live('build', 'run.updated', run('failed'));
+    await opens(d, `The run stopped: ${DISK}`);
+    t3.live('build', 'turn-item.updated', { ...step(DISK), status: 'cancelled' });
+    t3.live('build', 'run.updated', run('running'));
     t3.live('build', 'run.updated', run('failed'));
     await opens(d, 'The run stopped');
   });

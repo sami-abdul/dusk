@@ -1243,8 +1243,7 @@ export class EnvironmentAggregator {
     const away = this.store.listCards('open').filter((c) => !this.shows(c));
     const off = new Set(away.map((c) => c.id));
     // That a run failed and why is known over the link alone, also of an ask that the history reader filed.
-    const failures = new Map(this.asks.open(localId).filter(({ content }) => content.runFailed || content.failure)
-      .map(({ nativeThreadId, askId, content: { runFailed, failure } }) => [nativeThreadId + '/' + askId, { runFailed, failure }]));
+    const failures = this.asks.failures(localId);
     const cards = base.cards.flatMap((c) => {
       if (off.has(c.id) || (c.status === 'snoozed' && !this.shows(c))) return [];
       const source = linkedSource(c);

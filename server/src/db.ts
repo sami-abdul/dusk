@@ -1563,7 +1563,7 @@ export class Store {
       const { runId } = input.metadata;
       const isFailedAnew = existing.status === 'open' && input.status === 'open' && input.kind === 'failed_run' &&
         Boolean(input.askMessageId) && input.askMessageId !== existing.askMessageId && inputAskMs > existingAskMs &&
-        (!runId || runId !== (existing.metadata.runId ?? linkedSource(existing)?.runId));
+        (!runId || runId !== existing.metadata.runId);
       const isFreshT3AskEpisode = link ? link.askedAgain : isFailedAnew || (
         !input.metadata.t3RuntimeRequest &&
         input.status === 'open' &&
