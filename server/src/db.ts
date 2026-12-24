@@ -85,7 +85,7 @@ function asksIn(itemsJson: string | null): string[] {
 /** A card that opens, or that something else closes, is no longer closed by the person's words, or by what a plan read. */
 const NOT_BY_WORDS = "metadata_json = json_remove(metadata_json, '$.closedByWords', '$.closedByReading')";
 
-/** How a card closed that was a double, or that seemed to ask nothing. It does not say that its ask had an answer. */
+/** How a card closed that was a double, or that seemed to the rules to ask nothing. It does not say that its ask had an answer. */
 const SAYS_NOTHING_OF_ASK = ['superseded_duplicate', 'no_operator_action_needed'];
 
 /** The answers a card has, and beside them those its reader brings for items that nobody has touched on it. */
@@ -1570,10 +1570,13 @@ export class Store {
     snoozedUntil: string | null;
     /** The message of the person that closed it with their own words. */
     said: string | null;
+    /** Whether a plan closed it, which had read that nothing on it waits. */
+    isRead: boolean;
   }[] {
     const rows = this.db.prepare(
       `SELECT fingerprint, thread_id, status, ask_created_at, ask_message_id, resolved_at, resolution_note, snoozed_until, updated_at,
-         CASE WHEN status = 'done' AND instr(metadata_json, '"closedByWords"') > 0 THEN json_extract(metadata_json, '$.closedByWords.said') END AS said
+         CASE WHEN status = 'done' AND instr(metadata_json, '"closedByWords"') > 0 THEN json_extract(metadata_json, '$.closedByWords.said') END AS said,
+         status = 'done' AND instr(metadata_json, '"closedByReading"') > 0 AS is_read
        FROM cards WHERE status IN ('done', 'hidden', 'snoozed') AND ${threadId ? 'thread_id = ?' : "COALESCE(thread_id, '') != ''"}
          AND NOT (status = 'done' AND COALESCE(resolution_note, '') IN ('settled_in_t3', 'capped_by_per_thread_limit'))
          AND (instr(metadata_json, '"t3RuntimeRequest"') = 0
@@ -1593,20 +1596,22 @@ export class Store {
       resolutionNote: text(r.resolution_note),
       snoozedUntil: text(r.snoozed_until),
       said: text(r.said),
+      isRead: Boolean(r.is_read),
     }));
   }
 
   /**
    * The fingerprint of the card that an ask of a T3 thread has, or null without one. It is made of the words that the rules
    * take from the message, and an older version may have taken others. The same message with the same text is the same ask
-   * all the same. A card that closed as a double, or because it seemed to ask nothing, says nothing of it.
+   * all the same. A card that closed as a double, or because it seemed to the rules to ask nothing, says nothing of it.
    */
   filedAs({ fingerprint, threadId, askMessageId, body, metadata }: Pick<InboxCard, 'fingerprint' | 'threadId' | 'askMessageId' | 'body' | 'metadata'>): string | null {
     if (this.db.prepare('SELECT 1 FROM cards WHERE fingerprint = ?').get(fingerprint)) return fingerprint;
     if (!threadId || !askMessageId || metadata.t3RuntimeRequest) return null;
     const row = this.db.prepare(
       `SELECT fingerprint FROM cards WHERE thread_id = ? AND ask_message_id = ? AND body = ? AND json_type(metadata_json, '$.t3RuntimeRequest') IS NULL
-         AND NOT (status = 'done' AND COALESCE(resolution_note, '') IN (${SAYS_NOTHING_OF_ASK.map((note) => `'${note}'`).join(', ')}))
+         AND NOT (status = 'done' AND COALESCE(resolution_note, '') IN (${SAYS_NOTHING_OF_ASK.map((note) => `'${note}'`).join(', ')})
+           AND instr(metadata_json, '"closedByReading"') = 0)
        ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'snoozed' THEN 1 WHEN 'hidden' THEN 2 ELSE 3 END, updated_at DESC LIMIT 1`
     ).get(threadId, askMessageId, body) as { fingerprint: string } | undefined;
     return row?.fingerprint ?? null;
@@ -1623,12 +1628,12 @@ export class Store {
       if (ofThread) ofThread.push(mark);
       else marks.set(threadId, [mark]);
     };
-    for (const { threadId, status, fingerprint, askMessageId, closedAt, resolutionNote, said } of closed) {
+    for (const { threadId, status, fingerprint, askMessageId, closedAt, resolutionNote, said, isRead } of closed) {
       if (status === 'snoozed') continue;
       note(threadId, {
         fingerprint, askMessageId, at: closedAt, open: false, thisMessageOnly: resolutionNote === 'pr_closed', ...(said ? { said } : {}),
         // The texts of all closed cards are long, and few are asked for.
-        ...(SAYS_NOTHING_OF_ASK.includes(resolutionNote ?? '') ? {}
+        ...(SAYS_NOTHING_OF_ASK.includes(resolutionNote ?? '') && !isRead ? {}
           : { shows: (text: string) => this.db.prepare('SELECT 1 FROM cards WHERE fingerprint = ? AND body = ?').get(fingerprint, text) !== undefined }),
       });
     }

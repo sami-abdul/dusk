@@ -1253,6 +1253,16 @@ describe('an ask that was one question before an update and is a list since', { 
     expect(shown()).toEqual([{ open: [...LIST, 'Pay the printer'], settled: {} }]);
   });
 
+  it('stays closed when a plan had read that nothing on it waits', async () => {
+    await updated(async () => {
+      const [{ id, metadata }] = open();
+      server.store.updateCardStatus(id, 'done', { resolutionNote: 'no_operator_action_needed' });
+      server.store.updateCardMetadata(id, { ...metadata, closedByReading: { at: new Date().toISOString() } });
+    });
+    await sync();
+    expect([shown(), all()]).toEqual([[], [expect.objectContaining({ status: 'done' })]]);
+  });
+
   it('is asked when its card had only closed as a double, or because it seemed to ask nothing', async () => {
     for (const resolutionNote of ['superseded_duplicate', 'no_operator_action_needed']) {
       await updated(async () => { server.store.updateCardStatus(open()[0].id, 'done', { resolutionNote }); });
