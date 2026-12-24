@@ -75,15 +75,20 @@ const INSTEAD =
 export const takesBack = (text: string, drafts: readonly DraftBlock[], older: { id: string; contact: string; channel: string },
   noted: ReadonlySet<string>) => drafts.some((d) => forSame(d, older)) && (noted.has(older.id) || INSTEAD.test(text));
 
+/** Whether a word can be a name. Its capital tells: "Will" and "Ek" of "Will van Ek", and any word in a script without capitals. */
+const isName = (word: string) => word !== 'The' && (word !== word.toLowerCase() || word === word.toUpperCase());
+
 /**
  * Whether a question is about a draft: it speaks of a draft or of sending, or it names the person or the
  * channel. An agent can ask for something else in the same message, and a newer draft is no answer to that.
  */
 export function asksAbout(ask: string, { contact, channel }: { contact: string; channel: string }): boolean {
-  const words = (text: string) => text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  const asked = new Set(words(ask));
-  return /\b(?:drafts?|version|wording)\b|\bsend(?:ing)?\b(?!\s+(?:me|us)\b)/i.test(ask) ||
-    words(`${contact} ${channel}`).some((word) => word.length > 3 && asked.has(word));
+  const words = (text: string) => text.normalize('NFKC').match(/\p{L}[\p{L}\p{M}\p{N}]+/gu) ?? [];
+  const asked = words(ask);
+  const inAnyCase = asked.map((word) => word.toLowerCase());
+  return /\bdrafts?\b|\bsend(?:ing)?\b(?!\s+(?:me|us)\b)/i.test(ask) ||
+    words(contact).some((word) => isName(word) && asked.includes(word)) ||
+    words(normalizeCommsChannel(channel)).some((word) => (isName(word) || word.length > 3) && inAnyCase.includes(word.toLowerCase()));
 }
 
 /** The drafts with a note that lies before the messages which were read. `matchDispatchedReplies` says where a note is. */

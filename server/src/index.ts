@@ -53,6 +53,7 @@ import { WhatsAppIntake } from './whatsapp/intake.js';
 import { registerWhatsAppRoutes } from './whatsapp/routes.js';
 import { stopReaders, t3HistoryAvailable } from './adapters/t3-history.js';
 import { t3InstallState, t3StartLine } from './adapters/t3-install.js';
+import { sameWords } from './collectors/masked-words.js';
 import {
   DISPATCH_MATCH_MS,
   checkLiveT3ThreadAskState,
@@ -1150,7 +1151,8 @@ export async function createApp(opts?: {
     historySeen ||= hasHistorySource();
     if (!historySeen) return false;
     const storedDispatches = store.getRecentDispatchedReplies(14).get(card.threadId);
-    const live = await checkLiveT3ThreadAskState(config, card.threadId, card.askMessageId, storedDispatches);
+    const live = await checkLiveT3ThreadAskState(config, card.threadId, card.askMessageId, storedDispatches,
+      (threadId) => store.threadDrafts(threadId));
     if (live.status === 'unavailable') {
       reply.code(503).send({
         error:
@@ -1195,7 +1197,7 @@ export async function createApp(opts?: {
         const liveDrafts = extractDraftBlocks(live.ask.bodyText);
         const matchingDraft = liveDrafts.find(
           (d) =>
-            [d.body, d.raw].includes(expectedDraftBody) &&
+            [d.body, d.raw].some((words) => sameWords(words, expectedDraftBody)) &&
             (!expectedDraftContact || d.contact.trim().toLowerCase() === expectedDraftContact) &&
             (!expectedDraftChannel || normalizeCommsChannel(d.channel).toLowerCase() === expectedDraftChannel)
         );

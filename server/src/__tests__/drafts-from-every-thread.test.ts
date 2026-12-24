@@ -47,6 +47,12 @@ const words = async (d: Dusk) => (await waiting(d)).map((item) => `${item.contac
 const shows = (d: Dusk, ...drafts: string[]) =>
   vi.waitFor(async () => expect(await words(d)).toEqual(drafts), { timeout: 5000 });
 const cards = (d: Dusk) => d.store.listCards('open').filter((card) => card.threadId);
+/** Dusk sent a note about a draft as the third message of its thread. `told`: the person heard that T3 has it. */
+const note = (d: Dusk, { id, threadId }: CommsItem, change: string | null, { told = true } = {}) => {
+  const messageId = threadId!.replace(/^@.*\//, '') + '-2';
+  const record = d.store.recordDispatchedReply(threadId!, null, 'words', at(2), messageId, null, null, messageId, { draftId: id, change });
+  if (told) d.store.finishDraftNote(record, messageId);
+};
 /** Has Dusk read the history now, when it can, and then check its reader, which it does again once a read failed. */
 const check = async (d: Dusk) => {
   await d.sync.syncNow();
@@ -273,6 +279,41 @@ describe('One draft', () => {
     expect(await waiting(d)).toEqual(before);
   });
 
+  /** This computer, whose link read the draft first. Now the reader reads it, and masks its link. The message asks this. */
+  const nowMasked = async (question: string) => {
+    const history = ownHistory();
+    const studio = await anotherMachine();
+    const first = (address: string): Says => ['assistant', `${link(address)}\n\n${ASKS(question)}`];
+    studio.hold(...thread('photo', 'Photo', first(LINK)));
+    history.hold(...thread('photo', 'Photo', first('[masked:url]')));
+    history.breaks();
+    const d = await here(studio, history.config);
+    await shows(d, `Dana Reyes: Hi Dana, here it is: ${LINK}\n\nShall we talk on Monday?`);
+    history.works();
+    await check(d);
+    const [card] = cards(d);
+    expect(card).toMatchObject({ sourceRef: 't3:photo', metadata: { draftId: (await waiting(d))[0].id } });
+    return { d, studio, card,
+      goesOn: (...says: Says[]) => history.hold(...thread('photo', 'Photo', first('[masked:url]'), ...says)),
+      answer: (index: number, overrideText: string) => d.call('POST', `/cards/${encodeURIComponent(card.id)}/decide`,
+        { decisions: [{ index, choice: 'override', overrideText, expectedAsk: card.items[index].ask }] }) };
+  };
+
+  it('takes an answer to what else its message asks while the reader masks its link', async () => {
+    const { studio, answer } = await nowMasked('1. Send it 2. Pick a photo');
+    expect(await answer(1, 'The red one')).toMatchObject({ status: 200, body: { ok: true } });
+    expect(studio.state.answers).toEqual([expect.stringContaining('The red one')]);
+  });
+
+  it('takes no answer to its question once a new version came, though the reader masks its link', async () => {
+    const { d, studio, goesOn, answer } = await nowMasked('Send it');
+    note(d, (await waiting(d))[0], 'Say Tuesday');
+    goesOn(['user', 'Revise it: say Tuesday'], ['assistant', draft('Dana Reyes', 'Hi Dana, shall we talk on Tuesday?')]);
+    expect(await answer(0, 'Not this week.')).toMatchObject({ status: 409,
+      body: { error: 'The ask changed or closed in T3 before dispatch. Refresh first.' } });
+    expect(studio.state.answers).toEqual([]);
+  });
+
   it('comes with the next look at its thread when it could not be stored at first', async () => {
     const studio = await anotherMachine();
     const [row, messages] = thread('header', 'Header', ['assistant', HELLO]);
@@ -285,11 +326,18 @@ describe('One draft', () => {
   });
 });
 
+const DANA = { contact: 'Dana Reyes', channel: 'WhatsApp' };
+/** Short names, one that is also a word, and a channel of three letters. */
+const WILL = { contact: 'Will van Ek', channel: 'SMS' };
+const TEAM = { contact: 'The team', channel: 'the group chat' };
 it.each([
-  [true, 'Send it'], [true, 'Approve the new version'], [true, 'Is the text to Dana all right?'], [true, 'OK for WhatsApp?'],
-  [false, 'Send me the logo'], [false, 'Pick the menu for the evening'], [false, 'Which photo should the header have?'],
-])('says %s when asked whether a question is about a draft for Dana Reyes on WhatsApp: %s', (about, question) => {
-  expect(asksAbout(question, { contact: 'Dana Reyes', channel: 'WhatsApp' })).toBe(about);
+  [true, 'Send it', DANA], [true, 'Approve the draft', DANA], [true, 'Is the text to Dana all right?', DANA], [true, 'OK for whatsapp?', DANA],
+  [true, 'Is this fine for Will?', WILL], [true, 'Does Mr Ek get this one?', WILL], [true, 'Shall it go by SMS?', WILL],
+  [false, 'Send me the logo', DANA], [false, 'Pick the menu for the evening', DANA], [false, 'Which photo should the header have?', DANA],
+  [false, 'Which version of Node should the server run?', DANA], [false, 'What will the header say?', WILL],
+  [false, 'Which van should the movers take?', WILL], [false, 'The logo or the photo?', TEAM],
+])('says %s when asked whether a question is about a draft: %s (%o)', (about, question, draft) => {
+  expect(asksAbout(question, draft)).toBe(about);
 });
 
 describe('A draft that waits far back in its thread', () => {
@@ -339,29 +387,45 @@ describe('A draft that waits far back in its thread', () => {
     it(`goes with its card when the agent was asked to change it long ago, as ${way} sees it`, async () => {
       const { d, goesOn } = await start(['assistant', asking(PHOTO, 'Send it')]);
       await shows(d, BOTH[0]);
-      const [{ id, threadId }] = await waiting(d);
-      const note = d.store.recordDispatchedReply(threadId!, null, 'words', at(2), 'header-2', null, null, 'header-2', { draftId: id, change: 'About the price' });
-      d.store.finalizeDispatchedReply(note, null, true);
+      note(d, (await waiting(d))[0], 'About the price');
       await goesOn(['user', 'Revise it: about the price'], ...long, ['assistant', PRICE]);
       await shows(d, NEWER);
       expect(cards(d)).toEqual([]);
-      // Nobody saw the note in the thread, so nothing says yet that T3 has it.
-      expect(d.store.db.prepare('SELECT resolve_on_echo AS open FROM dispatched_replies').get()).toEqual({ open: 1 });
     });
 
-    it(`stays when the agent is done with another one that it got a note about long ago, as ${way} sees it`, async () => {
-      const OMAR = 'Omar Lindt: Hi Omar, the footer is ready.';
-      const says: Says[] = [['assistant', draft('Omar Lindt', 'Hi Omar, the footer is ready.')], ['user', 'The one for Dana is sent.']];
+    it(`stays beside a newer one when nobody knows that T3 got the request to change it, as ${way} sees it`, async () => {
       const { d, goesOn } = await start(['assistant', PHOTO]);
       await shows(d, BOTH[0]);
-      const [{ id, threadId }] = await waiting(d);
-      d.store.recordDispatchedReply(threadId!, null, 'words', at(3), 'header-3', null, null, 'header-3', { draftId: id, change: null });
+      note(d, (await waiting(d))[0], 'About the price', { told: false });
+      await goesOn(...long, ['assistant', PRICE]);
+      await shows(d, ...BOTH);
+    });
+
+    it(`goes once the agent is done with what the person asked for after a note about another one, as ${way} sees it`, async () => {
+      const says: Says[] = [['user', 'The one for Dana is sent.'], ['user', 'Now the footer, please.'],
+        ['assistant', draft('Omar Lindt', 'Hi Omar, the footer is ready.')]];
+      const { d, goesOn } = await start(['assistant', PHOTO]);
+      await shows(d, BOTH[0]);
+      note(d, (await waiting(d))[0], null);
       await goesOn(...says);
-      await shows(d, BOTH[0], OMAR);
+      await shows(d, BOTH[0], 'Omar Lindt: Hi Omar, the footer is ready.');
       await goesOn(...says, ...long, ['assistant', DONE]);
-      await shows(d, OMAR);
+      await shows(d);
     });
   }
+
+  it('stays beside a newer one when the person took the request to change it back in T3', async () => {
+    const studio = await anotherMachine();
+    const first: Says = ['assistant', PHOTO];
+    studio.hold(...thread('header', 'Header', first));
+    const d = await dusk(studio);
+    await shows(d, BOTH[0]);
+    note(d, (await waiting(d))[0], 'About the price');
+    studio.state.runs.set('header', [{ id: 'run-2', status: 'rolled_back', userMessageId: 'header-2', startedAt: at(2) }]);
+    studio.hold(...thread('header', 'Header', first, ['assistant', 'Still at it.'], ...long, ['assistant', PRICE]));
+    studio.send(studio.updated(studio.rows.get('header')!));
+    await shows(d, ...BOTH);
+  });
 });
 
 describe('The drafts of a machine', () => {

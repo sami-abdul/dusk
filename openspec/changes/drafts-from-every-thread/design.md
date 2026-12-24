@@ -18,7 +18,9 @@ So the rules of `draft-confirm-followups` about older versions of a draft hold o
 
 A question about one draft ends with that draft. When a newer version takes the place of an older one and asks nothing, the card of the older one closes, since nobody wants it sent any more. A card that asks for something else, alone or as well, stays: a question counts as one about the draft when it speaks of a draft or of sending, or names the person or the channel. So does the card of a draft that somebody was just asked about, as the draft does. Rejected: moving the old question to the new version, because a card comes only with a message that asks.
 
-Neither way reads the whole of a long thread, so a draft can wait in a message from before the part that was read. The same rules hold for it. Its row keeps a short key of what its message asked, which tells whether a newer one asks the same, and the record of a note tells whether the agent was asked to change it. On `main` any newer draft for the same person replaced such a draft, also one about something else, and it was lost without a word.
+Neither way reads the whole of a long thread, so a draft can wait in a message from before the part that was read. The same rules hold for it. Its row keeps a short key of what its message asked, which tells whether a newer one asks the same, and the record of a note tells whether the agent was asked to change it. That record counts once T3 is known to have the note, and over the link not when the person took the note back in T3. On `main` any newer draft for the same person replaced such a draft, also one about something else, and it was lost without a word.
+
+When the note itself lies before that part, a DONE finishes every draft of the thread, as on `main`. Rejected: keeping the drafts the note was not about, because the person may have asked for something else in between, and then they would stay for good.
 
 One difference stays, and it is not about drafts: a thread on a linked machine has one open question at a time, its newest, while the reader keeps older ones too (`one-kind-of-card`). When an agent writes two drafts and asks about each, the linked thread has a card for the second one, and the first waits under "Drafts" in Comms.
 
@@ -36,7 +38,7 @@ While the history reader works, it brings this computer's drafts, and the link l
 
 ## One draft, one row
 
-The reader masks what looks like a secret, long links included, and a draft's ID is made of its words. So one draft can get two IDs. Before a draft is filed, the store is asked for a row of the same message, person and channel whose words are the same apart from masked parts. That row's ID is used. Words without a mask replace masked ones and never the other way round, so a draft read over the link can be copied with its real link.
+The reader masks what looks like a secret, long links included, and a draft's ID is made of its words. So one draft can get two IDs. Before a draft is filed, the store is asked for a row of the same message, person and channel whose words are the same apart from masked parts. That row's ID is used. Words without a mask replace masked ones and never the other way round, so a draft read over the link can be copied with its real link. An answer on the draft's card is checked against T3 the same way, so a masked part does not count as a change.
 
 Nothing tries to get around the mask in the reader. Rejected: comparing hashes of single lines, because a short line can stand in two drafts of one message.
 
@@ -65,7 +67,7 @@ Drafts of a machine that is offline stay. When a person takes a machine out of C
 
 They are put aside in a table of their own and come back as they were once the machine is turned on or paired again, before anything new is read from it. Rejected: filing them again from the threads. By then a thread can be older than 14 days, or T3 no longer sends the message, and the draft would be lost. And a question about two drafts would close, because the second one is missing when the first is done.
 
-Drafts a person has confirmed or put away stay as they are, so none comes back twice. After 90 days without their machine, drafts are forgotten.
+Drafts a person has confirmed or put away stay as they are, so none comes back twice. That holds also when the machine was turned off while the note went out, and T3 still said that it has it. After 90 days without their machine, drafts are forgotten.
 
 This computer's drafts stay as long as the history reader reads them, whatever Connections says, and one read that fails takes none away: they leave once the link would take the threads over. If the reader had stopped when they left, the first sync that reads again brings them back. A draft that is away still counts as known, so words with a mask do not take the place of its real ones then either.
 

@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CommsItem } from '../types.js';
-import { cleanUp, command, fakeT3, later, pair, startInbox } from './fixtures/one-thread.js';
+import { cleanUp, command, fakeT3, folder, later, pair, startInbox } from './fixtures/one-thread.js';
 
 afterEach(cleanUp);
 
@@ -185,6 +187,16 @@ for (const [where, options, threadId] of [
         await inbox.shows();
         await cleanUp();
       }
+    });
+
+    it('leaves another draft where it is when the agent is done with this one long after its note', async () => {
+      const OMAR = 'Hi Omar, the footer is ready.';
+      const { t3, confirm, waiting, words } = await written(options, `${draft(HELLO)}\n\n${draft(OMAR, 'Omar Lindt')}`);
+      expect(await confirm({}, waiting().find((item) => item.contact === 'Dana Reyes')!)).toMatchObject({ status: 200 });
+      t3.goesOn(250);
+      t3.agent(DONE);
+      await later();
+      expect(words()).toEqual([OMAR]);
     });
 
     it('leaves no older version behind when both were written before anybody looked', async () => {
@@ -391,6 +403,22 @@ describe('A draft whose machine may only be read', () => {
 });
 
 describe('A draft of a machine that is no longer there', () => {
+  it('stays confirmed when the machine is turned off while the note is on its way', async () => {
+    const go = path.join(folder(), 'go');
+    const { cli, sent } = command(`while [ ! -e '${go}' ]; do sleep 0.05; done; echo '{"messageId":"by-the-command"}'`);
+    const { inbox, confirm, words, state, card } = await written({ own: true, reads: false, scopes: ['orchestration:read'], cli });
+    const confirmed = confirm();
+    await vi.waitFor(() => expect(sent()).toEqual([SENT]), { timeout: 5000 });
+    await inbox.turn(false);
+    expect(words()).toEqual([]);
+    writeFileSync(go, '');
+    expect(await confirmed).toMatchObject({ status: 200, ok: true });
+    await inbox.turn(true);
+    await inbox.online();
+    await later();
+    expect([words(), state(), card()?.status, await inbox.linked()]).toEqual([[], 'approved', 'done', []]);
+  });
+
   it('takes no note once the machine is taken out of Connections', async () => {
     const { t3, commands, inbox, confirm, words } = await written();
     // The page still shows the draft for a moment.

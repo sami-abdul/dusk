@@ -78,7 +78,7 @@ export class LinkedDrafts {
       const farBack = waiting.filter((d) => d.sourceMessageId && !evidence.marks.some((m) => m.id === d.sourceMessageId));
       try {
         this.file({ threadId, threadLink: `t3-thread://v2/${environmentId}/${row.id}`, workspace: classifyWorkspace(this.config, row.title) },
-          row.title, marks, stored, farBack);
+          thread, marks, stored, farBack);
       } catch (error) {
         this.again.add(key);
         console.warn('[comms] the drafts of a paired machine\'s thread could not be stored:', (error as Error).message);
@@ -138,19 +138,21 @@ export class LinkedDrafts {
     return this.store.bringDraftsBack(environmentId) > 0;
   }
 
-  private file(thread: DraftThread, threadTitle: string, marks: readonly MessageMark[], stored: readonly StoredDraft[], farBack: readonly CommsItem[]) {
+  private file(thread: DraftThread, { row, takenBack }: ThreadWithDrafts, marks: readonly MessageMark[], stored: readonly StoredDraft[],
+    farBack: readonly CommsItem[]) {
     const { threadId } = thread;
     const messages = marks.map((m): DraftMessage => ({
       message_id: m.id, role: m.agent ? 'assistant' : 'user', created_by: m.human ? 'user' : 'agent',
       created_at: m.writtenAt, msg_updated_at: m.updatedAt, text: asCollectedText(m.text!),
     })).sort((a, b) => (time(a.created_at) < time(b.created_at) ? -1 : time(a.created_at) > time(b.created_at) ? 1 : 0));
-    const notes = matchDispatchedReplies(messages, this.store.getRecentDispatchedReplies(14, threadId).get(threadId), true);
+    const sent = this.store.getRecentDispatchedReplies(14, threadId).get(threadId)?.filter((one) => !takenBack.has(one.messageId ?? ''));
+    const notes = matchDispatchedReplies(messages, sent, true);
     const nameDraft = draftNames(threadId, () => stored);
     const cardOf = (messageId: string) => {
       const card = this.store.getCardByAsk(threadId, messageId);
       return card && (card.status === 'open' || card.status === 'snoozed') ? [card] : [];
     };
-    const said = evaluateT3ThreadAsks({ threadId, threadTitle, messages, dispatches: notes, nameDraft,
+    const said = evaluateT3ThreadAsks({ threadId, threadTitle: row.title, messages, dispatches: notes, nameDraft,
       storedCards: [...new Set(farBack.map((d) => d.sourceMessageId!))].flatMap(cardOf) });
     const drafts = waitingDrafts(thread, messages, notes, said, nameDraft, () => farBack);
     this.store.transaction(() => {

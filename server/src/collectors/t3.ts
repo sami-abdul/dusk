@@ -4186,6 +4186,8 @@ export interface DispatchedReplyRecord {
   createdAtMs: number;
   /** For a note about a draft, that it was sent or what should change: the draft. */
   draftId?: string | null;
+  /** For such a note: T3 is known to have it. */
+  noteTold?: boolean;
   /** For a reply that closed the Inbox card of a draft, in whatever words: that draft. */
   answeredDraftId?: string | null;
 }
@@ -4413,7 +4415,7 @@ type DispatchTurn = Omit<RawMsgRow, 'thread_id'>;
 /**
  * One receipt per message. T3 knows a reply by its ID. Only the `t3` command leaves one without, and it
  * writes as an agent, so what a person typed in T3 is never taken for a reply of ours that says the same.
- * A note about a draft that went out before the first of these messages has a place below zero.
+ * A note about a draft that T3 got before the first of these messages has a place below zero.
  */
 export function matchDispatchedReplies(
   messages: DispatchTurn[],
@@ -4451,7 +4453,7 @@ export function matchDispatchedReplies(
     remaining.splice(remaining.indexOf(candidates[0]), 1);
   }
   const seen = new Set(matched.values());
-  const before = dispatched.filter((r) => r.draftId && !seen.has(r) && earliest > r.createdAtMs + 2 * 60_000);
+  const before = dispatched.filter((r) => r.draftId && r.noteTold && !seen.has(r) && earliest > r.createdAtMs + 2 * 60_000);
   for (const [i, note] of before.entries()) matched.set(i - before.length, note);
   return matched;
 }
@@ -5119,7 +5121,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   /** Drafts whose Inbox card closed with a reply in other words. */
   const answeredDraftIds = new Set<string>();
   const finishedDraftIds = new Set<string>();
-  let answersDraftNote = notedDraftIds.size > 0;
+  let answersDraftNote = false;
   let hadDoneToNote = false;
   const holdsUnansweredDraft = (ask: EvaluatedThreadAsk): boolean =>
     extractDraftBlocks(ask.bodyText).map((d) => nameDraft(ask.messageId, d).id)
@@ -5840,7 +5842,8 @@ export async function checkLiveT3ThreadAskState(
   config: RuntimeConfig,
   threadId: string,
   askMessageId: string,
-  storedDispatches?: DispatchedReplyRecord[]
+  storedDispatches?: DispatchedReplyRecord[],
+  storedDrafts?: CollectFromT3Options['storedDrafts']
 ): Promise<LiveT3AskCheckResult> {
   if (!isValidThreadId(threadId)) return { status: 'missing_thread' };
   const esc = threadId.replace(/'/g, "''");
@@ -6208,6 +6211,7 @@ export async function checkLiveT3ThreadAskState(
     threadTitle: threadRow.title ?? threadId,
     messages: activeMessages,
     dispatches,
+    nameDraft: draftNames(threadId, storedDrafts),
   });
   const liveAsk = evalRes.unresolvedAsks.find(
     (a) => a.messageId === askMessageId || a.mergedMessageIds.has(askMessageId)
@@ -7464,8 +7468,8 @@ async function readT3History(
     const dispatches = matchDispatchedReplies(
       threadMsgs, dispatchedRepliesByThread.get(th.thread_id), hasOlderUnscanned
     );
-    for (const [place, receipt] of dispatches) {
-      if (place >= 0 && receipt.resolveOnEcho && receipt.id) recoveredReplyIds.push(receipt.id);
+    for (const receipt of dispatches.values()) {
+      if (receipt.resolveOnEcho && receipt.id) recoveredReplyIds.push(receipt.id);
     }
     const operatorTurn = (i: number) => threadMsgs[i].role === 'user' &&
       (threadMsgs[i].created_by === 'user' || dispatches.has(i));

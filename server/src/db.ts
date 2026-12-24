@@ -1119,7 +1119,7 @@ export class Store {
     const cutoff = days === null ? '' : new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
     const rows = this.db
       .prepare(
-        `SELECT id, thread_id, card_id, ask_message_id, client_request_id, resolve_on_echo, message_hash, message_id, reply_id, created_at, draft_id, answered_draft_id
+        `SELECT id, thread_id, card_id, ask_message_id, client_request_id, resolve_on_echo, message_hash, message_id, reply_id, created_at, draft_id, draft_told_at, answered_draft_id
          FROM dispatched_replies WHERE (created_at >= ? OR (COALESCE(draft_id, answered_draft_id) IS NOT NULL AND thread_id IN (
            SELECT thread_id FROM comms_items WHERE state = 'pending_review' AND thread_id IS NOT NULL)))
            ${threadId ? 'AND thread_id = ?' : ''}
@@ -1137,6 +1137,7 @@ export class Store {
       reply_id: string | null;
       created_at: string;
       draft_id: string | null;
+      draft_told_at: string | null;
       answered_draft_id: string | null;
     }[];
     const map = new Map<string, (DispatchedReplyRecord & { id: string })[]>();
@@ -1155,6 +1156,7 @@ export class Store {
         replyId: r.reply_id,
         createdAtMs: ts,
         draftId: r.draft_id,
+        noteTold: r.draft_told_at !== null,
         answeredDraftId: r.answered_draft_id,
       });
       map.set(r.thread_id, list);
@@ -3525,6 +3527,11 @@ export class Store {
       )
       .run(state, state, state, now, id);
     const updated = this.getCommsById(id);
+    // The machine of a draft can be turned off while its note goes out. The draft comes back as it is by then.
+    if (!updated) {
+      this.db.prepare(`UPDATE away_drafts SET item_json = json_set(item_json, '$.state', ?, '$.updatedAt', ?) WHERE id = ?`)
+        .run(state, now, id);
+    }
     if (updated?.linkedReply && state !== 'needs_reply') this.closeLinkedCommsCard(id);
     return updated;
   }

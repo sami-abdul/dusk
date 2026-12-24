@@ -9,7 +9,7 @@
 
 - [x] 2.1 `thread-drafts.ts`: the name of a draft, the drafts of a thread that wait, the facts of a card about its draft
 - [x] 2.2 The history reader uses it. For a person whose reader works one thing changes: the answer to a requested change takes the place of the old draft
-- [x] 2.3 A draft with masked parts keeps the row it has, and masked words never replace real ones
+- [x] 2.3 A draft with masked parts keeps the row it has, masked words never replace real ones, and they do not count as a change of the draft
 - [x] 2.4 A draft from before the part of its thread that was read goes by the same rules as the others
 - [x] 2.5 The question about a draft ends when a newer version takes its place and asks nothing. One about something else stays
 

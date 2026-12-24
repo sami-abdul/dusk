@@ -30,6 +30,10 @@ Both ways of reading SHALL decide alike which drafts still wait. A draft that th
 - **WHEN** a person asks for a change of a draft and the agent writes a newer one for the same person and channel
 - **THEN** Comms shows the newer one alone, and the question about the older one is gone from the Inbox
 
+#### Scenario: A request that T3 never got
+- **WHEN** a request for a change did not reach T3, and hundreds of messages later the agent writes a newer draft for the same person
+- **THEN** Comms shows both
+
 #### Scenario: A question about something else
 - **WHEN** the message with the older draft asks which photo to use, and the newer draft comes without a question
 - **THEN** Comms shows the newer one alone, and the question about the photo stays in the Inbox
@@ -52,6 +56,10 @@ Dusk SHALL keep one row for one draft, also when the history reader and the link
 #### Scenario: The reader stops and comes back
 - **WHEN** the reader filed a draft with a masked link, then stops, and the link reads the same thread
 - **THEN** Comms shows one draft, with its real link, and still one after the reader reads again
+
+#### Scenario: An answer while the reader masks a link
+- **WHEN** a draft was read with its real link, the reader then reads it with the link masked, and a person answers what else the message asks
+- **THEN** the answer goes to the thread
 
 #### Scenario: A draft with its card
 - **WHEN** a linked card shows a draft
@@ -86,6 +94,10 @@ When a person takes a machine out of Connections or turns it off there, its wait
 #### Scenario: A machine is turned off and on
 - **WHEN** a person turns a machine off in Connections and later on again
 - **THEN** its waiting drafts are gone in between and are back afterwards, each once
+
+#### Scenario: A machine is turned off while a note goes out
+- **WHEN** a person marks a draft as sent, turns its machine off meanwhile, and Dusk still hears that T3 has the note
+- **THEN** the draft counts as sent, also once the machine is turned on again
 
 #### Scenario: A machine was off for a month
 - **WHEN** a person turns a machine on again after a month, and nobody used its threads since
