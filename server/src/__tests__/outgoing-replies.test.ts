@@ -190,11 +190,12 @@ describe('a stop while a reply waits', () => {
   function start() {
     const store = new Store(path.join(folder, 'dusk.db'));
     open.push(store);
-    if (!store.getCommsById(asks.id)) store.upsertCommsItem(asks);
+    // Of the two that wait in one conversation the later one has the first ID
+    for (const item of [asks, { ...asks, id: 'linked:slack:again' }]) if (!store.getCommsById(item.id)) store.upsertCommsItem(item);
     const replies = createOutgoingReplies({
       store,
       delivery: {
-        accept: () => store.getCommsById(asks.id) as never,
+        accept: ({ commsId }) => store.getCommsById(commsId) as never,
         hand: async (_item, text, arrived) => {
           handed.push(text);
           const said = await answer;
@@ -209,9 +210,10 @@ describe('a stop while a reply waits', () => {
     const state = () => store.getCommsById(asks.id)?.linkedReply?.outgoing;
     return { store, replies, state };
   }
-  const press = (replies: ReturnType<typeof start>['replies']) => replies.take({
-    connectorId: 'slack', recipient: 'D1', subject: 'Direct message', body: 'Thursday.', commsId: asks.id, replyId: 'reply-0001',
+  const press = (replies: ReturnType<typeof start>['replies'], more = {}) => replies.take({
+    connectorId: 'slack', recipient: 'D1', subject: 'Direct message', body: 'Thursday.', commsId: asks.id, replyId: 'reply-0001', ...more,
   } as Parameters<typeof replies.take>[0]);
+  const again = { body: 'At ten.', commsId: 'linked:slack:again', replyId: 'reply-0002' };
   const pass = async (ms: number) => {
     clock += ms;
     await vi.advanceTimersByTimeAsync(ms);
@@ -245,6 +247,43 @@ describe('a stop while a reply waits', () => {
     expect(after.replies.undo({ commsId: asks.id, replyId: 'reply-0001' })).toBe('undone');
     await pass(60_000);
     expect(handed).toEqual([]);
+  });
+
+  it('sends two in one conversation in the order they were written, also when the first one takes long', async () => {
+    let arrive = (_: null) => {};
+    answer = new Promise((resolve) => (arrive = resolve));
+    const before = start();
+    press(before.replies);
+    await pass(1_000);
+    press(before.replies, again);
+    await pass(4_000);
+    await pass(20_000);
+    expect(handed).toEqual(['Thursday.']);
+    arrive(null);
+    await pass(0);
+    expect(handed).toEqual(['Thursday.', 'At ten.']);
+    expect(before.store.getCommsById(again.commsId)?.linkedReply?.outgoing?.state).toBe('sent');
+  });
+
+  it('keeps that order over a restart, and stops before the second one', async () => {
+    const before = start();
+    press(before.replies);
+    await pass(1_000);
+    press(before.replies, again);
+    before.replies.stop();
+    await pass(10_000);
+    let arrive = (_: null) => {};
+    answer = new Promise((resolve) => (arrive = resolve));
+    const after = start();
+    await pass(0);
+    expect(handed).toEqual(['Thursday.']);
+    after.replies.stop();
+    arrive(null);
+    await pass(0);
+    expect(handed).toEqual(['Thursday.']);
+    start();
+    await pass(0);
+    expect(handed).toEqual(['Thursday.', 'At ten.']);
   });
 
   it('leaves one that comes while it stops to the next start, and waits no longer when the clock was set back', async () => {

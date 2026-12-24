@@ -141,6 +141,25 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
     }
   });
 
+  /** How an agent's words go out. */
+  const slider = (text: string) => (
+    <div ref={sliderRef} className={SLIDER_BOX} data-reply-slider>
+      <GlassSlideToConfirm
+        size={fingers ? 'md' : 'sm'}
+        shimmer={false}
+        disabled={offline}
+        onConfirm={async () => {
+          // The slider goes back when this fails
+          if (!(await send(text))) throw new Error('Nothing was sent');
+        }}
+        pendingLabel={savesDraft ? 'Saving' : 'Sending'}
+        successLabel={savesDraft ? 'Draft saved' : 'Sending'}
+      >
+        {savesDraft ? 'Slide to save draft' : 'Slide to send'}
+      </GlassSlideToConfirm>
+    </div>
+  );
+
   const via = target.connectorId === 'slack' ? 'as a reply in the thread' : `with the subject “${target.subject}”`;
   const from = target.from ? ` from ${target.from}` : '';
   const what = savesDraft
@@ -233,11 +252,11 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
             Change it
           </Button>
         }
-        right={
+        right={outgoing.byAgent ? slider(outgoing.text) : (
           <Button type="button" variant="primary" data-send-again loading={working === 'send'} disabled={working !== null || offline} onClick={() => void send(outgoing.text)}>
             Send it now
           </Button>
-        }
+        )}
       >
         <ComposerWords data-reply-text className="text-[var(--ink)]">{outgoing.text}</ComposerWords>
       </ComposerFrame>
@@ -269,23 +288,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
             Change it
           </Button>
         }
-        right={
-          <div ref={sliderRef} className={SLIDER_BOX} data-reply-slider>
-            <GlassSlideToConfirm
-              size={fingers ? 'md' : 'sm'}
-              shimmer={false}
-              disabled={offline}
-              onConfirm={async () => {
-                // The slider goes back when this fails
-                if (!(await send(body))) throw new Error('Nothing was sent');
-              }}
-              pendingLabel={savesDraft ? 'Saving' : 'Sending'}
-              successLabel={savesDraft ? 'Draft saved' : 'Sending'}
-            >
-              {savesDraft ? 'Slide to save draft' : 'Slide to send'}
-            </GlassSlideToConfirm>
-          </div>
-        }
+        right={slider(body)}
       >
         <ComposerWords data-reply-text className="text-[var(--ink)]">{body}</ComposerWords>
       </ComposerFrame>
@@ -337,6 +340,8 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
           // words, which nobody has read over yet.
           if (!event.metaKey && !event.ctrlKey && (event.shiftKey || touch || byAgent)) return;
           event.preventDefault();
+          // A key that is held down sends once, whatever opens under it
+          if (event.repeat) return;
           if (cannotSend) return notifyNothingSent();
           if (byAgent) readOver();
           else void send(body);

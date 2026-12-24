@@ -28,9 +28,10 @@ export interface OutgoingRepliesDeps {
 }
 
 export function createOutgoingReplies({ store, delivery, changed, now = Date.now, undoMs = REPLY_UNDO_MS }: OutgoingRepliesDeps) {
-  /** By the ID of the conversation. */
+  /** By the ID of the message they answer. */
   const timers = new Map<string, NodeJS.Timeout>();
-  const underWay = new Set<Promise<void>>();
+  /** The last reply that goes out in each conversation. The next one there waits for it, so they arrive in order. */
+  const underWay = new Map<string, Promise<void>>();
   /** Taken back before they came. A page that gives up on a reply can be faster than the reply. */
   const refused = new Set<string>();
 
@@ -40,14 +41,16 @@ export function createOutgoingReplies({ store, delivery, changed, now = Date.now
     if (!isStopped) changed();
   };
 
-  const send = async (item: Answerable, reply: OutgoingReply): Promise<void> => {
+  const send = async (item: Answerable, reply: OutgoingReply, isLate: boolean): Promise<void> => {
+    // What waits then stays for the next start
+    if (isStopped) return;
     const stored = replyIn(item.id);
     if (stored?.id !== reply.id || stored.state !== 'waiting') return;
     const becomes = (state: OutgoingReply['state'], why?: string) => {
       store.setOutgoingReply(item.id, { ...reply, state, ...(why && { why }) });
       tell();
     };
-    if (now() > Date.parse(reply.goesAt) + LATE_MS) return becomes('back', WAS_LATE);
+    if (isLate) return becomes('back', WAS_LATE);
     // Stored before it leaves: after a stop in the middle nobody knows whether it arrived.
     becomes('going');
     const refusal = await delivery.hand(item, reply.text, () => {
@@ -60,16 +63,20 @@ export function createOutgoingReplies({ store, delivery, changed, now = Date.now
   };
 
   const wait = (item: Answerable, reply: OutgoingReply) => {
-    // What waits then stays for the next start
     if (isStopped) return;
+    const [due, talk] = [Date.parse(reply.goesAt), item.conversationKey];
     // Never longer than that, also when the clock was set back since
-    const left = Math.min(undoMs, Math.max(0, Date.parse(reply.goesAt) - now()));
+    const left = Math.min(undoMs, Math.max(0, due - now()));
     timers.set(item.id, setTimeout(() => {
       timers.delete(item.id);
-      const sending = send(item, reply)
+      const isLate = now() > due + LATE_MS;
+      const sending = (underWay.get(talk) ?? Promise.resolve())
+        .then(() => send(item, reply, isLate))
         .catch((err) => console.warn('[comms] What became of a reply could not be stored:', err))
-        .finally(() => underWay.delete(sending));
-      underWay.add(sending);
+        .finally(() => {
+          if (underWay.get(talk) === sending) underWay.delete(talk);
+        });
+      underWay.set(talk, sending);
     }, left));
   };
 
@@ -127,7 +134,7 @@ export function createOutgoingReplies({ store, delivery, changed, now = Date.now
 
     /** Resolves once nothing goes out any more. */
     async settled(): Promise<void> {
-      await Promise.all(underWay);
+      await Promise.all(underWay.values());
     },
   };
 }

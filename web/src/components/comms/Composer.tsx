@@ -8,7 +8,7 @@ import { readReplyLock, subscribeReplyLocks } from '@/lib/comms-reply-lock';
 import {
   closedDrafts, composerChoices, standingDrafts, waitingDrafts, type CommsPerson, type CommsThread, type ComposerChoice, type SentReply,
 } from '@/lib/comms-people';
-import { markReplyByAgent, readDraftText, readReply, replyOpenedWith, writeReply } from '@/lib/comms-typed';
+import { isReplyByAgent, markReplyByAgent, readDraftText, readReply, replyOpenedWith, writeReply } from '@/lib/comms-typed';
 import { excerptOf, onChannel, plainLine, shortName, whenWords } from '@/lib/comms-words';
 import { typedSlotOf } from '@/lib/draft-store';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
@@ -157,7 +157,7 @@ export function Composer({
     if (mayBeOut(field)) return setDropped((n) => n + 1);
     const own = readReply(field.item);
     writeReply(field.item, own.trim() ? `${left.text.trimEnd()}\n\n${own}` : left.text);
-    if (left.kind === 'draft') markReplyByAgent(field.item);
+    if (left.kind === 'draft' || isReplyByAgent(left.item)) markReplyByAgent(field.item);
     dropLeftText(left);
     setHeld({ chosen: choiceKey(field), picked: true, after: null });
     setFilled((n) => n + 1);

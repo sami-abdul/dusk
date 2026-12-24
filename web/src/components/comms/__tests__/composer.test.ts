@@ -9,7 +9,7 @@ import { endDraft, heldDrafts, holdDraft, readHolds } from '@/lib/comms-held-dra
 import { buildThreads, composerChoices, withHeldDrafts } from '@/lib/comms-people';
 import { lockReply, readReplyLock, unlockReply } from '@/lib/comms-reply-lock';
 import {
-  isReplyByAgent, readDraftText, readReply, rememberTyped, typedForDraft, typedForOlderDraft, writeDraftText, writeReply,
+  isReplyByAgent, markReplyByAgent, readDraftText, readReply, rememberTyped, typedForDraft, typedForOlderDraft, writeDraftText, writeReply,
 } from '@/lib/comms-typed';
 import { ago, chat, directoryOf, draft, HOUR, NOW } from '@/lib/__tests__/comms-builders';
 import type { CommsItem } from '@/lib/types';
@@ -167,10 +167,14 @@ describe('words whose field is gone', () => {
     expect([readReply(old), readReply(fresh)]).toEqual(['', 'I look at it tonight']);
     expect([noticeIn(view), answering(view)]).toEqual([null, 'newer']);
 
+    expect(isReplyByAgent(fresh)).toBe(false);
+
     writeReply(old, 'And one more thing');
+    markReplyByAgent(old);
     await view.again(using([old, fresh]));
     await press(withData(noticeIn(view), 'data-use-left'));
     expect(readReply(fresh)).toBe('And one more thing\n\nI look at it tonight');
+    expect(isReplyByAgent(fresh)).toBe(true);
   });
 
   it('never puts them where a reply may have arrived already, nor when they may have', async () => {

@@ -3747,10 +3747,10 @@ export class Store {
       .run(...(reply ? [JSON.stringify(reply)] : []), id);
   }
 
-  /** The conversations with a reply that waits to go out, or that was going out when the server stopped. */
+  /** The conversations with a reply that waits to go out, or that was going out when the server stopped, in the order they go. */
   commsOnTheirWay(): CommsItem[] {
-    const rows = this.db.prepare(`SELECT * FROM comms_items
-      WHERE json_extract(linked_reply_json, '$.outgoing.state') IN ('waiting', 'going') ORDER BY id`).all() as Record<string, unknown>[];
+    const rows = this.db.prepare(`SELECT * FROM comms_items WHERE json_extract(linked_reply_json, '$.outgoing.state') IN ('waiting', 'going')
+      ORDER BY json_extract(linked_reply_json, '$.outgoing.goesAt')`).all() as Record<string, unknown>[];
     return rows.map((row) => this.rowToComms(row));
   }
 

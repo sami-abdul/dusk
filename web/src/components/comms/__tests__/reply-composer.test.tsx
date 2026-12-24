@@ -139,6 +139,12 @@ describe('a reply in a linked account', () => {
     await key(view);
     await act(async () => arrive(json({ taken: true })));
     expect(sends()).toHaveLength(1);
+    // Held down, it reaches the conversation that opens next, and types nothing there either
+    const next = await open();
+    await type(next, 'Not ready yet');
+    expect(await key(next, { repeat: true })).toBe(true);
+    expect(sends()).toHaveLength(1);
+    expect(await key(next, { repeat: true, shiftKey: true })).toBe(false);
   });
 
   it('leaves Enter to a new line with Shift, while a word is composed, and on a phone', async () => {
@@ -404,11 +410,14 @@ describe('a reply in a linked account', () => {
       await press(button(again, 'data-undo-reply'));
       await again.follow(view.item);
       expect(button(again, 'data-send-reply')!['data-send-reply']).toBe('read-over');
-      // One that did not go out is sent again as it is, and stays an agent's
-      const back = await open();
-      await back.follow(withReply(back.item, { state: 'back', why: 'x', byAgent: true }));
-      await press(button(back, 'data-send-again'));
-      expect(sends().at(-1)).toMatchObject({ byAgent: true });
+    });
+
+    it('needs the slide again when it did not go out', async () => {
+      const view = await open();
+      await view.follow(withReply(view.item, { state: 'back', why: 'x', byAgent: true }));
+      expect([chip(view), button(view, 'data-send-again')]).toEqual(['Not sent', null]);
+      await act(async () => (slider(view)!.onConfirm as () => Promise<void>)());
+      expect(sends()).toEqual([expect.objectContaining({ body: WORDS, byAgent: true })]);
     });
 
     it('gives the slider back when nothing went out', async () => {
