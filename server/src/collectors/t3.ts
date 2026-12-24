@@ -601,10 +601,10 @@ function isDecisionDeferral(text: string): boolean {
 }
 
 const EXPLICIT_AUTH_COMPLETION_FULL_RE =
-  /^(?:(?:ok(?:ay)?|yes|yep|yeah|alright|sure)[.,!\s]+)?(?:all\s+done(?:\s+(?:now|here|thanks|thank\s+you|with\s+(?:the\s+|that\s+)?(?:grant|login|sign[ -]?in|auth))|\s*[,.\-—–]+\s*(?:thanks|thank\s+you|(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on)))?|done(?:\s+(?:now|here|thanks|thank\s+you|with\s+(?:the\s+|that\s+)?(?:grant|login|sign[ -]?in|auth)))?|(?:done|granted|approved|renewed)\s*[,.\-—–]+\s*(?:thanks|thank\s+you|(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on))|approved(?:\s+it)?|granted(?:\s+it)?|completed(?:\s+it)?|renewed(?:\s+it)?|all\s+set|signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|continue|proceed|go\s+ahead|resolved|fixed|try\s+(?:now|again))[.!\s]*$/i;
+  /^(?:(?:ok(?:ay)?|yes|yep|yeah|alright|sure)[.,!\s]+)?(?:all\s+done(?:\s+(?:now|here|thanks|thank\s+you|with\s+(?:the\s+|that\s+)?(?:grant|login|sign[ -]?in|auth))|\s*[,.\-—–]+\s*(?:thanks|thank\s+you|(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on)))?|done(?:\s*:\s*(?:"[^"\n]{1,60}"|“[^”\n]{1,60}”)|\s+(?:now|here|thanks|thank\s+you|with\s+(?:the\s+|that\s+)?(?:grant|login|sign[ -]?in|auth)))?|(?:done|granted|approved|renewed)\s*[,.\-—–]+\s*(?:thanks|thank\s+you|(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on))|approved(?:\s+it)?|granted(?:\s+it)?|completed(?:\s+it)?|renewed(?:\s+it)?|all\s+set|signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|continue|proceed|go\s+ahead|resolved|fixed|try\s+(?:now|again))[.!\s]*$/i;
 
 const EXPLICIT_AUTH_COMPLETION_PREFIX_RE =
-  /^(?:all\s+done|done|granted|approved|renewed)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on|thanks|thank\s+you)\b|^(?:ok(?:ay)?)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|(?:all\s+)?done)\b/i;
+  /^(?:all\s+done|done|granted|approved|renewed)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on|thanks|thank\s+you)\b|^(?:ok(?:ay)?)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|(?:all\s+)?done)\b|^done\s*:\s*(?:"[^"\n]{1,60}"|“[^”\n]{1,60}”)(?=$|[\s.!,;])/i;
 
 const EXPLICIT_AUTH_COMPLETION_BODY_RE =
   /\b(?:signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|(?:i(?:\s+have|['’]ve)?\s+)?(?:approved|granted|completed|finished|renewed|did)\s+(?:it|that|this|(?:the\s+|that\s+|this\s+|my\s+)?(?:aws|sso|oauth|grant|login|sign[ -]?in|auth(?:entication)?|access))|(?:i(?:\s+have|['’]ve)?\s+)?(?:filed|requested|submitted)\s+(?:the\s+|that\s+|this\s+|my\s+|today['’]s\s+)?(?:(?!not\b|never\b|yet\b|whether\b|if\b)[\w:-]+\s+){0,5}grant\b|grant\s+(?:(?:for|to|into|on|in)\s+(?:the\s+|your\s+|this\s+|my\s+|our\s+)?(?:(?!not\b|never\b|still\b|pending\b|needed\b|required\b|expired\b|failed\b|failing\b|waiting\b|blocked\b)[\w./-]+\s+){1,5})?(?:is\s+|has\s+been\s+)?(?:filed|requested|submitted)\b|(?:added|updated|set|rotated|saved)\s+(?:the\s+)?(?:api\s+)?(?:key|token|secret|credentials?)|(?:aws|sso|oauth|grant|login|sign[ -]?in|account|session|auth(?:entication)?|access)\s+(?:(?:for|to|into|on|in)\s+(?:the\s+|your\s+|this\s+|my\s+|our\s+)?(?:(?!not\b|never\b|still\b|pending\b|needed\b|required\b|expired\b|failed\b|failing\b|waiting\b|blocked\b)[\w./-]+\s+){1,5})?(?:is\s+|has\s+(?:been\s+)?)?(?:done|completed?|approved|granted|renewed|active|working|ready|fixed|resolved|succeeded|successful)|(?:it(?:['’]?s|s|\s+is)|that(?:['’]?s|s|\s+is)|i(?:['’]?m|\s+am))\s+(?:all\s+)?(?:done|signed\s+in|logged\s+in|all\s+set|re-?authenticated))\b/i;
@@ -5266,8 +5266,8 @@ function doesScopedHeaderMatchAsk(headerText: string, ask: EvaluatedThreadAsk): 
   return false;
 }
 
-/** Item numbers marked completed in a numbered reply ("1. Done.\n2. Done."). */
-const NUMBERED_STEP_DONE_RE = /^\s*(\d+)\.\s*(?:done|completed|i\s+did\s+it)\.?$/i;
+/** Item numbers marked completed in a numbered reply ("1. Done.\n2. Done." or `1. Done: "filed"`). */
+const NUMBERED_STEP_DONE_RE = /^\s*(\d+)\.\s*(?:done(?:\s*:\s*(?:"[^"\n]{1,60}"|“[^”\n]{1,60}”))?|completed|i\s+did\s+it)\.?$/i;
 function completedStepNumbers(words: string): number[] {
   const done: number[] = [];
   for (const line of stripReplyEnvelope(words).split(/\r?\n/)) {

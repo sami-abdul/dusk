@@ -36,6 +36,7 @@ The web app SHALL take the name of a card's kind, who asks, the name of its link
 - **WHEN** an agent asks the person to sign in somewhere or do a task outside Dusk
 - **THEN** the card offers "Done", "Answer" and "Not now", and nothing to approve
 - **AND** with a default it offers "Approve default", "Done", "Something else" and "Not now"
+- **AND** when the agent asked for one word to say after it, such as reply "filed", "Done" sends that word along
 
 #### Scenario: Item from GitHub
 - **WHEN** a card comes from a linked GitHub account

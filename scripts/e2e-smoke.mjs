@@ -744,13 +744,13 @@ async function main() {
       check(rows[2].proposal.startsWith('Agent will: Keep it for 7 days, then review retention'), 'the third default is quoted exactly');
       equal(rows[3].proposal, 'The agent waits for your answer.', 'an item with no default says so');
       equal(rows.map((r) => r.choices), [
-        ['approve', 'override', 'hold'],
+        ['approve', 'done', 'override', 'hold'],
         ['default', 'override', 'hold'],
         ['default', 'override', 'hold'],
         ['override', 'hold'],
       ], 'each row offers the choices that fit it');
       equal(rows.map((r) => r.labels), [
-        ['Approve default', 'Something else', 'Not now'],
+        ['Approve default', 'Done', 'Something else', 'Not now'],
         ['Approve default', 'Something else', 'Not now'],
         ['Approve default', 'Something else', 'Not now'],
         ['Answer', 'Not now'],

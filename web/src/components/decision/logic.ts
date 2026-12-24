@@ -4,6 +4,7 @@ import { formatDueChip, type DueChipInfo } from '@/lib/urgency';
 import {
   agreesToWait,
   askedWords,
+  doneAnswerText,
   isImplicitReferenceApproval,
   isPlainQuestion,
   itemPrefix,
@@ -45,8 +46,8 @@ export interface RowModel {
   /** With nothing to agree with: why the agent waits, or what it does by itself. */
   note: DefaultNote | null;
   /**
-   * What one press can answer, the first one first: the default, whatever it does, then a yes to the ask, or "Done"
-   * for a step the person does outside Dusk. Empty where only words fit.
+   * What one press can answer, the first one first: the default, whatever it does, then "Done" where the ask names
+   * something to do, then a yes to the ask. Empty where only words fit.
    */
   presses: ('default' | 'approve' | 'done')[];
   /**
@@ -248,17 +249,15 @@ function describeItem(
   const sensitive = Boolean(item.sensitive) || (humanAction && !card.items.some((row) => row.sensitive));
   const pointsBack = isImplicitReferenceApproval(item.ask);
   const yesNo = !sensitive && !requiresExplicitAnswer(item.ask) && !pointsBack;
-  const canDo = sensitive
-    ? !stepAsksForWords(item.ask) && !pointsBack
-    : !yesNo && !isPlainQuestion(item.ask) && !pointsBack;
+  const canDo = !pointsBack && !isPlainQuestion(item.ask) && (!sensitive || !stepAsksForWords(item.ask));
   const wantsWords = !yesNo && !canDo;
   const undoable = (reversible || Boolean(own?.rests)) && !sensitive && !humanAction && !card.metadata?.t3RuntimeRequest && !pointsBack;
   const presses: RowModel['presses'] = [];
   if (own && !isOwnPlan({ own, sensitive })) presses.push('default');
   else if (hasDefault || own) presses.push(undoable ? 'default' : 'approve');
-  // A task the person does outside Dusk gets "Done" alongside any default; a yes/no ask gets "Approve" (or "Go ahead") without a concrete default.
+  // Every ask that names something to do gets "Done", first before a bare "Approve" (or "Go ahead") without a concrete default.
   if (canDo) presses.push('done');
-  else if (yesNo && !hasDefault) presses.push('approve');
+  if (yesNo && !hasDefault) presses.push('approve');
   return {
     index,
     number: item.itemNumber ?? index + 1,
@@ -921,7 +920,7 @@ function decisionLine(row: RowModel, selection: DecisionSelection, several: bool
     case 'override':
       return prefix ? `${prefix}Answer: ${(selection.overrideText ?? '').trim()}` : (selection.overrideText ?? '').trim();
     case 'done':
-      return prefix ? `${prefix}Done.` : 'I did it.';
+      return doneAnswerText(row.ask, prefix);
     case 'hold':
       return `${prefix}Not now. Do not act on this yet.`;
     case 'offered':

@@ -12,7 +12,9 @@ import {
 } from '@dusk/shared/decisions';
 import { classifyDefaultAction, inferCardKindAndPriority } from '../collectors/t3.js';
 import type { InboxCard, NeedsOperatorItem, Priority } from '../types.js';
-import { agreesToWait, isImplicitReferenceApproval, ownDefault, proposedDefaultAction, requiresExplicitAnswer } from './decision-policy.js';
+import {
+  agreesToWait, doneAnswerText, isImplicitReferenceApproval, ownDefault, proposedDefaultAction, requiresExplicitAnswer,
+} from './decision-policy.js';
 import { resolveUploadedAttachmentPath } from './media.js';
 
 export { hashDecisionItem, legacyHashDecisionItem };
@@ -484,9 +486,10 @@ export function validateAndComposeDecisions(
       storedText = (d.overrideText ?? '').trim();
       line = numPrefix ? `${numPrefix}Answer: ${storedText}` : storedText;
     } else if (d.choice === 'done') {
-      storedText = 'I did it.';
-      // Another Dusk that reads the thread takes "I did it" for all steps of a card, and this can be one of them.
-      line = numPrefix ? `${numPrefix}Done.` : storedText;
+      // With the word that the agent asked for. One of several steps never goes out as "I did it", which another server
+      // that reads the thread takes for all of them.
+      storedText = doneAnswerText(item.ask, '');
+      line = doneAnswerText(item.ask, numPrefix);
     } else if (d.choice === 'hold') {
       storedText = 'Not now. Do not act on this yet.';
       line = `${numPrefix}${storedText}`;

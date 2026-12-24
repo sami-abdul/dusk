@@ -58,6 +58,35 @@ describe('the words of an answer, read in the thread by another Dusk', () => {
     for (const words of ['1. Done.', half]) expect(isExplicitAuthCompletion(words)).toBe(false);
   });
 
+  it('"Done" says the word that the agent asked for, and another Dusk takes it as done', () => {
+    const ask = 'file the grant request, then reply "approved" here once it shows under Active access';
+    const press = (asks: string[], kind: InboxCard['kind'] = 'auth_grant') => sent(kind, asks, [{ index: 0, choice: 'done' }]);
+    // As the page shows them beside Send (web, logic.test.ts).
+    expect([
+      press([ask]), press([ask, 'Sign in to the registry']), press(['file the request above and reply "filed" here before 09:05 on Tuesday. Pat also has to approve it'], 'decision'),
+      press(['save the bypass on the settings page and say "done".']), press(['save the bypass on the settings page and say "done".', 'Which region?'], 'decision'),
+      press(['merge #12'], 'decision'), press(['merge #12', 'Which region?'], 'decision'), press(['merge #12, then reply "merged" or "not yet"'], 'decision'),
+    ]).toEqual(['Done: "approved"', '1. Done: "approved"', 'Done: "filed"', 'Done.', '1. Done.', 'I did it.', '1. Done.', 'I did it.']);
+    for (const words of ['Done: "approved"', 'Done: “filed today”.', 'done: "in"']) {
+      expect([isExplicitAuthCompletion(words), isGeneralFollowUp(words)], words).toEqual([true, false]);
+    }
+    // One of several steps leaves the others open, and so do words that say it is not done.
+    for (const words of ['1. Done: "approved"', 'Not done: "approved" is not there yet']) expect(isExplicitAuthCompletion(words), words).toBe(false);
+
+    const open = (text: string, ...replies: string[]) => evaluateT3ThreadAsks({
+      threadId: 'th-word', threadTitle: 'Shop', dispatches: new Map(),
+      messages: [text, ...replies].map((words, i) => ({
+        message_id: `m-${i}`, role: i === 0 ? 'assistant' as const : 'user' as const, created_by: i === 0 ? null : 'user',
+        created_at: `2026-12-20T10:0${i}:00.000Z`, text: words,
+      })),
+    }).unresolvedAsks.length;
+    const steps = `NEEDS YOU\nNeeds operator: ${ask}\nDefault: n/a\n\nNeeds operator: Sign in to the billing portal\nDefault: n/a`;
+    expect([open(steps), open(steps, '1. Done: "approved"'), open(steps, '1. Done: "approved"', '2. Done.'), open(steps, '1. Done: "approved"\n2. Done.')])
+      .toEqual([1, 1, 0, 0]);
+    const one = 'NEEDS YOU\nNeeds operator: file the request above and reply "filed" here before 09:05 on Tuesday\nDefault: n/a';
+    expect([open(one), open(one, 'Done: "filed"')]).toEqual([1, 0]);
+  });
+
   it('an answer is one, also when it sounds like a wait or a question', () => {
     const asks = ['How many retries?', 'Which region?'];
     const answers = [

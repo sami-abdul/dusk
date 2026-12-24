@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { agreesToWait, isPlainQuestion, ownDefault, proposedDefaultAction, readDefaultNote, stepAsksForWords } from '../index.js';
+import {
+  agreesToWait, doneAnswerText, doneReplyWord, isPlainQuestion, ownDefault, proposedDefaultAction, readDefaultNote, stepAsksForWords,
+} from '../index.js';
 
 describe('what a default says when it proposes no action', () => {
   it.each([
@@ -117,6 +119,61 @@ describe('an open ask that asks for a task vs a plain question', () => {
     'File the winter grant tonight. Which account should the receipt go to?',
   ])('recognises "%s" as a question or choice without Done', (ask) => {
     expect(isPlainQuestion(ask)).toBe(true);
+  });
+});
+
+describe('"Done" on whatever names something to do', () => {
+  // The ask, and what "Done" tells the agent when it is the only question.
+  it.each([
+    ['file the request above and reply "filed" here before 09:05 on Tuesday. Pat also has to approve it', 'Done: "filed"'],
+    ['file the request above, then reply "approved" here once it\'s active', 'Done: "approved"'],
+    ['file the grant request, then reply “approved” here once it shows under Active access', 'Done: "approved"'],
+    ['save the bypass on the settings page and say "done".', 'Done.'],
+    ['send this to Robin by 18:30.', 'I did it.'],
+    ['Send Robin two texts', 'I did it.'],
+    ['send Pat the reply. Also revoke the grant if you haven\'t, though it ended at 13:00 anyway.', 'I did it.'],
+    ['before 23 December, 12:00: file the request, and send your user ID', 'I did it.'],
+    ['merge #12', 'I did it.'],
+    ['approve #16.', 'I did it.'],
+    ['open the app and send the coach one message', 'I did it.'],
+    ['get one approval on #235 from Pat, and check two tasks today', 'I did it.'],
+    ['ABC-12, please file the request', 'I did it.'],
+    ['by 18:30, send the reply to Robin', 'I did it.'],
+    ['Can you send the reply to Robin?', 'I did it.'],
+    // Two words to choose from are the person's own to say.
+    ['merge #12, then reply "merged" or "not yet"', 'I did it.'],
+  ])('stands on "%s"', (ask, says) => {
+    expect(isPlainQuestion(ask)).toBe(false);
+    expect(doneAnswerText(ask, '')).toBe(says);
+    // One of several says nothing of the others.
+    expect(doneAnswerText(ask, '1. ')).toBe(says === 'I did it.' ? '1. Done.' : `1. ${says}`);
+  });
+
+  it.each([
+    'ABC-12, name a login for the benchmark',
+    'OK to merge #12?',
+    'Which of the two wordings do you want?',
+    'who creates the test accounts, you or Pat.',
+    'reply "merge 254" by 09:00 tomorrow',
+    'reply "full pace" or "ceiling 60" with any number',
+    'choose option 1, 2 or 3 and make it yourself or tell me to',
+    'by 18:30, tell me which of the two you want',
+    'Can you tell me the account?',
+  ])('does not stand on "%s"', (ask) => {
+    expect(isPlainQuestion(ask)).toBe(true);
+  });
+
+  it('knows the one word that the agent asked for', () => {
+    expect(doneReplyWord('file it and reply with "filed today" here')).toBe('filed today');
+    expect(['send this to Robin', 'reply "a" or "b"', 'say "one", then say "two"', 'press "Generate" at https://ideas.example/draft'].map(doneReplyWord))
+      .toEqual([null, null, null, null]);
+  });
+
+  it('leaves a sign-in that ends with a code or a key to an answer in words', () => {
+    expect(stepAsksForWords('file the grant request, then reply "approved" here once it shows under Active access')).toBe(false);
+    expect(stepAsksForWords('save the bypass on the settings page and say "done".')).toBe(false);
+    expect(stepAsksForWords('Sign in to the registry, reply "in" here and send me the code it shows')).toBe(true);
+    expect(stepAsksForWords('before 23 December, 12:00: file the request, and send your user ID')).toBe(true);
   });
 });
 
