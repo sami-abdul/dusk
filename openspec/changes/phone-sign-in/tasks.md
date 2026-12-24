@@ -19,8 +19,8 @@
 
 ## 3. Checks
 
-- [ ] 3.1 In a browser against a real server with a proxy that stands in for Tailscale: scan, sign in, close, open again, sign out, code used twice, code too old, network gone at the press
-- [ ] 3.2 Pictures at the phone sizes and on a computer, light and dark
+- [x] 3.1 In a browser against a real server with a proxy that stands in for Tailscale: scan, sign in, close, open again, sign out, code used twice, code too old, network gone at the press
+- [x] 3.2 Pictures at the phone sizes and on a computer, light and dark
 
 ## 4. One press for Tailscale, the second pull request
 
