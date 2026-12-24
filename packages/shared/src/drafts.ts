@@ -1,11 +1,24 @@
 /** What the server and the page both have to know of the drafts that agents write for people. */
 
-/**
- * A draft in an agent's message: the person, the channel and the words. The channel starts at its first
- * letter, so a space has one place only.
- */
-export const DRAFT_BLOCK =
-  /\*\*Draft for ([^,\n*]+),\s*([^*\s][^*\n]*)?\*\*\s*\n+([\s\S]*?)(?=\n(?:Used:|Assumed:|(?:\*\*)?(?:NEEDS YOU|DONE)|\*\*Draft for)|$)/g;
+const PERSON = String.raw`[^,\n*]+`;
+/** It starts at its first letter, so a space has one place only. */
+const CHANNEL = String.raw`[^*\s][^*\n]*`;
+/** The line that begins the next draft. A number or other words can stand before the name. */
+const NEXT = String.raw`[^\n]*\*\*Draft for ${PERSON},\s*(?:${CHANNEL})?\*\*\s*(?:\n|$)`;
+
+/** A draft in an agent's message: the person, the channel and the words. It ends where the next one begins, also when it has no words. */
+export const DRAFT_BLOCK = new RegExp(
+  String.raw`\*\*Draft for (${PERSON}),\s*(${CHANNEL})?\*\*\s*\n+([\s\S]*?)` +
+    String.raw`(?=\n(?:Used:|Assumed:|(?:\*\*)?(?:NEEDS YOU|DONE)|\*\*Draft for|${NEXT})|(?<=\n)${NEXT}|$)`,
+  'g'
+);
+
+const NEXT_DRAFT = new RegExp(`(?<![^\\n])${NEXT}`);
+/** What stands before the next draft, in words that an older version took for one. */
+export function beforeNextDraft(words: string): string {
+  const at = words.search(NEXT_DRAFT);
+  return at < 0 ? words : words.slice(0, at);
+}
 
 const text = (value: unknown): string | null => (typeof value === 'string' && value ? value : null);
 

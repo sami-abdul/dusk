@@ -234,6 +234,9 @@ describe('agent message text helpers', () => {
     );
     const onlyDrafts = `${onlyDraft}\n\n**Draft for Contact A, Email**\nHello Contact A.`;
     expect(stripDraftBlocks(onlyDrafts, [draft, 'Hello Contact A.'])).toBe(onlyDrafts);
+    // Those in a list take their numbers along.
+    expect(stripDraftBlocks(`Two to send.\n\n1. ${onlyDraft}\n\n2. **Draft for Contact A, Email**\n\nHello Contact A.\n\nUsed: the notes`,
+      [draft, 'Hello Contact A.'])).toBe('Two to send.\n\nUsed: the notes');
     expect(stripDraftBlocks(body, [''])).toBe(body);
   });
 

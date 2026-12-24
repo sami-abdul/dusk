@@ -59,7 +59,8 @@ export function stripDraftBlocks(body: string, drafts: readonly string[]): strin
     const at = wanted.indexOf(m[3].trim());
     if (at < 0) continue;
     wanted.splice(at, 1);
-    kept.push(body.slice(from, m.index));
+    // The number of one in a list goes with it.
+    kept.push(body.slice(from, m.index).replace(/(^|\n)[ \t]*(?:\d{1,9}[.)]|[-+*])[ \t]*$/, '$1'));
     from = m.index + m[0].length;
   }
   if (from === 0) return body;

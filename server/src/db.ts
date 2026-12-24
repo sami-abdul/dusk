@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
-import { draftIdsOf } from '@dusk/shared/drafts';
+import { beforeNextDraft, draftIdsOf } from '@dusk/shared/drafts';
 import { asCut, beforeCut, CUT_MARK, LIST_CUT } from '@dusk/shared/long-text';
 import { isWhatsAppMacConversation, withoutWhatsAppMediaNote } from '@dusk/shared/whatsapp';
 import {
@@ -673,22 +673,26 @@ export class Store {
   /**
    * Older versions kept the lines that close the agent's message in a draft after RUNNING and FAILED. Of a very
    * long message they took what came after the part that they left out for more of the draft before it, whoever
-   * that was for.
+   * that was for, and so they did with the next draft when a number or other words stood before its name. A name
+   * with no words below it got those of the next one, and such a draft is none.
    */
   private keepDraftsToTheirWords(): void {
-    const cut = (select: string, update: string) => {
+    const cut = (select: string, update: string, drop?: string) => {
       // Values with names, because Node before 24.7 refuses numbered ones such as ?1.
       const write = this.db.prepare(update);
       for (const { id, text } of this.db.prepare(select).all() as { id: string; text: string }[]) {
-        const start = beforeCut(text);
-        const words = start === null ? withoutClosingLines(text) : asCut(withoutClosingLines(start));
+        const own = beforeNextDraft(text);
+        const start = beforeCut(own);
+        const words = start === null ? withoutClosingLines(own) : asCut(withoutClosingLines(start));
         if (words && words !== text) write.run({ words, id });
+        else if (!words && drop) this.db.prepare(drop).run({ id });
       }
     };
-    const older = (text: string) =>
-      `(${text} GLOB '*RUNNING*' OR ${text} GLOB '*FAILED*' OR ${text} LIKE '%Needs operator%' OR instr(${text}, '${CUT_MARK}') > 0)`;
+    const older = (text: string) => `(${text} GLOB '*RUNNING*' OR ${text} GLOB '*FAILED*' OR ${text} LIKE '%Needs operator%'
+      OR instr(${text}, '**Draft for ') > 0 OR instr(${text}, '${CUT_MARK}') > 0)`;
     cut(`SELECT id, full_text AS text FROM comms_items WHERE direction = 'outbound_draft' AND ${older('full_text')}`,
-      `UPDATE comms_items SET full_text = $words, preview = substr(rtrim(replace($words, '${CUT_MARK}', ''), char(10)), 1, 220) WHERE id = $id`);
+      `UPDATE comms_items SET full_text = $words, preview = substr(rtrim(replace($words, '${CUT_MARK}', ''), char(10)), 1, 220) WHERE id = $id`,
+      `UPDATE comms_items SET state = 'archived' WHERE id = $id AND state = 'pending_review'`);
     cut(`SELECT id, json_extract(metadata_json, '$.draftBody') AS text FROM cards
       WHERE metadata_json LIKE '%"draftBody":"%' AND ${older('metadata_json')}`,
       `UPDATE cards SET metadata_json = json_set(metadata_json, '$.draftBody', $words) WHERE id = $id`);

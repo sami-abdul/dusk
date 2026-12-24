@@ -269,6 +269,15 @@ describe('The drafts of a very long message', () => {
     expect(start.length).toBeGreaterThan(300);
   });
 
+  const [NAME, HI] = ['**Draft for Dana Reyes, WhatsApp**', 'Hi Dana, see the **Draft for the header**.'];
+  it.each([
+    ['right under it', `${NAME}\n${draft('Omar Lindt', OMARS)}`, []],
+    ['some lines under it', `${NAME}\n\n\n${draft('Omar Lindt', OMARS)}`, []],
+    ['in a list', `1. ${NAME}\n\n${HI}\n\n2. ${draft('Omar Lindt', OMARS)}`, [['Dana Reyes', HI]]],
+    ['behind other words', `For Dana: ${NAME}\n\n${HI}\nAnd for Omar: ${draft('Omar Lindt', OMARS)}`, [['Dana Reyes', HI]]],
+  ])('hold nothing of the next one, whose name stands %s', (_where, text, own) =>
+    expect(read(text)).toEqual([...own, ['Omar Lindt', OMARS]]));
+
   it.each([
     ['right under a name', `**Draft for Dana Reyes, WhatsApp**\n\n${HOLE}\nThe end for Mira.\n\n${ASKS('Send both')}`, [['Dana Reyes', HOLE]]],
     ['before the lines that close it', `${HELLO}\n${HOLE}\n${ASKS('Send it')}`, [['Dana Reyes', `Hi Dana, the new header is live.\n${HOLE}`]]],
@@ -424,17 +433,24 @@ describe('The drafts of a very long message', () => {
     }
   });
 
-  it('lose the words of somebody else that an older version took for theirs', () => {
+  it('lose the words of somebody else that an older version took for theirs, and go when they had none of their own', () => {
     const dbPath = database();
     const older = new Store(dbPath);
-    const stored = `Hi Dana, this is point 1.\n${HOLE}\nMira, this is point 380 of the plan.`;
-    older.upsertCommsItem({ id: 'draft_1', workspace: 'other', channel: 'WhatsApp', direction: 'outbound_draft', state: 'pending_review',
-      sourceMessageId: 'one', contact: 'Dana Reyes', subject: '', preview: stored, fullText: stored, sourceFile: null,
-      threadId: 'plan', threadLink: null, createdAt: at(1), updatedAt: at(1) });
+    const HI_DANA = 'Hi Dana, this is point 1.';
+    const OMARS_OWN = draft('Omar Lindt', OMARS);
+    for (const [id, stored] of [`${HI_DANA}\n${HOLE}\nMira, this is point 380 of the plan.`, `${HI_DANA}\n\n2. ${OMARS_OWN}`, OMARS_OWN].entries()) {
+      older.upsertCommsItem({ id: `draft_${id}`, workspace: 'other', channel: 'WhatsApp', direction: 'outbound_draft', state: 'pending_review',
+        sourceMessageId: 'one', contact: 'Dana Reyes', subject: '', preview: stored, fullText: stored, sourceFile: null,
+        threadId: 'plan', threadLink: null, createdAt: at(1), updatedAt: at(1) });
+    }
     older.db.close();
     const now = new Store(dbPath);
     onTestFinished(() => now.db.close());
-    expect(now.getCommsById('draft_1')).toMatchObject({ fullText: `Hi Dana, this is point 1.\n${HOLE}`, preview: 'Hi Dana, this is point 1.' });
+    expect([0, 1, 2].map((id) => now.getCommsById(`draft_${id}`))).toMatchObject([
+      { state: 'pending_review', fullText: `${HI_DANA}\n${HOLE}`, preview: HI_DANA },
+      { state: 'pending_review', fullText: HI_DANA, preview: HI_DANA },
+      { state: 'archived' },
+    ]);
   });
 });
 
