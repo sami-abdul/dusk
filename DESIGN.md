@@ -63,6 +63,8 @@ Use an installed component before writing a control by hand.
 - The reply field never takes focus by itself, and is always on screen where an agent waits behind the card. Without an agent nobody reads an answer, so such a card has no questions and no reply field. It has a button to the place it came from.
 - What a card is called and what it offers comes from `cardFace` in `web/src/lib/card-kinds.ts`, never from a condition in one part of the page.
 - A glass button sends at one press, so it stands only where the person can see all that goes out: "Approve default" under the only open question, "Approve all defaults" over several. The row then says "On its way" until T3 has the answer, and a button whose message stopped says so. Every other choice waits for Send, and the words that go out stand beside it.
+- What T3 itself waits on is answered inside its ask: the form of a question, a sign-in or an approval. The card has no reply field then.
+- What an agent asks leave for stands in frames that nothing else on a card has (`AgentWords.tsx`). It is text alone, letter by letter to its end, with numbered lines in code and a mark for a letter that does not show. Nothing in a frame can be pressed. The buttons below are no glass, and take a press once a person can have read that far (`useReadThrough.ts`).
 - When the thread asks something newer while its older card is open, a strip under the header says what, and leads there. The words a person reads stay where they are on the screen.
 - Day pills ride the top of the conversation while the reader scrolls and fade once the view rests. A scroll the app makes, as when a card opens, does not raise them.
 - The jump-to-latest button sits in the right corner of the conversation, clear of the text.
