@@ -1055,7 +1055,7 @@ export function App() {
             <div ref={sidebarFoot} className="mt-auto pt-3">
               {!authRequired && (
                 <div className="px-0.5 pb-2.5 empty:hidden">
-                  <PhoneReminder show={onboarding.showPill} onDismiss={onboarding.dismissPill} />
+                  <PhoneReminder show={onboarding.showPill && !phone} onDismiss={onboarding.dismissPill} />
                 </div>
               )}
               <div className="flex items-center justify-between gap-1 px-0.5">{utilities}</div>
