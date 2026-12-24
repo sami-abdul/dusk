@@ -73,12 +73,13 @@ async function stepIsThere(page) {
   await page.waitForFunction(() => !document.querySelector('[data-onb-step] :is([aria-busy="true"], [data-onb-looking])'), null, { timeout: 30_000 });
 }
 
-/** The tidying step picks no plan for the person, so the walk takes the first that can run. */
+/** The tidying step picks no plan for the person, so the walk takes the first that can run, or else the first one anyway. */
 async function pickPlan(page) {
   if ((await page.locator('[data-onb-tidying]').count()) === 0) return;
   await page.locator('[data-onb-tidying][aria-busy="false"]').waitFor({ timeout: 30_000 });
-  const plan = page.locator('[data-plan]:not([aria-disabled="true"])').first();
-  if ((await plan.count()) > 0) await plan.click();
+  const ready = page.locator('[data-plan]:not([aria-disabled="true"])');
+  const plan = (await ready.count()) > 0 ? ready : page.locator('[data-plan-anyway]');
+  if ((await plan.count()) > 0) await plan.first().click();
 }
 
 /**
