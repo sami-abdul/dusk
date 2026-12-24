@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Settings Follows What Happens Elsewhere
-While Settings is open it SHALL show tidying as it is now: a run that began or ended, a switch set in another window, and a plan picked elsewhere, without a reload and without a notice. A change the person is making on the page SHALL NOT be undone by it, and a read that fails SHALL leave the page as it is.
+While Settings is open it SHALL show tidying as it is now: a run that began or ended, a switch set in another window, and a plan picked elsewhere, without a reload and without a notice. A change the person is making on the page SHALL NOT be undone by it, and a read that fails SHALL leave the page as it is and SHALL be tried again.
 
 #### Scenario: Tidying runs while the page is open
 - **WHEN** tidying runs on its schedule while Settings is open
@@ -11,19 +11,24 @@ While Settings is open it SHALL show tidying as it is now: a run that began or e
 - **WHEN** the person turns tidying off in one window while Settings is open in another
 - **THEN** the other window shows it as off
 
-## MODIFIED Requirements
+### Requirement: Search Leads To Every Place
+Search SHALL find each screen, each part of Settings, each machine and each tool by the words a person would type for it, and SHALL switch between dark and light mode and open the list of keys. A part of Settings SHALL open at that part, also when Settings is open already. A place SHALL NOT stand before a card, a thread or a message unless the typed words name it. When more matches than Search shows, it SHALL say how many are left out.
 
-### Requirement: Preference and Priority Learning Loop
-The system SHALL keep what a person taught it as rules that hide matching cards or change how urgent they are, also for cards that come later. Settings SHALL show each rule as one sentence that says what happens to which cards, with the workspace it holds for and the reason the person gave, and SHALL NOT show the names of its fields. Each rule SHALL have a switch. A deleted rule SHALL come back as it was by Undo. Cards a rule hid SHALL come back when it is turned off or deleted, and the notice SHALL say how many did. Sign-ins and broken connections SHALL never be hidden by a rule, and Settings SHALL say so.
+#### Scenario: A part of Settings
+- **WHEN** the person types "quiet hours" and presses Enter
+- **THEN** Settings opens with the alerts at its top
 
-#### Scenario: Hiding a card with a reason suppresses similar noise
-- **WHEN** the person presses Hide on a card, writes "Garden plan" and the reason "Not mine", and presses "Remember and hide"
-- **THEN** the rule is stored, later cards that match go to Hidden, and Settings shows "Hide cards that mention “Garden plan”" with that reason
+#### Scenario: A machine
+- **WHEN** a machine named Studio is connected and the person types "studio"
+- **THEN** the list has the cards and threads of Studio, and a line for the machine that opens Connections
 
-#### Scenario: A rule about how urgent a card is
-- **WHEN** the person sets the cards of the thread "Checkout redesign" to Urgent and has it remembered
-- **THEN** Settings shows "Show cards of “Checkout redesign” as Urgent"
+#### Scenario: More than fits
+- **WHEN** 40 cards match the typed word
+- **THEN** the list ends with the number of hits that it leaves out
 
-#### Scenario: Deleted by mistake
-- **WHEN** the person deletes a rule that hides three cards and presses Undo
-- **THEN** the notice said that three cards are back, and after Undo the rule stands where it was and the three cards are hidden again
+### Requirement: Keys As They Are On This Computer
+Wherever the app names a key, it SHALL show `⌘` on a Mac, an iPhone and an iPad, and `Ctrl` elsewhere. The list of keys SHALL say in plain words what each key does.
+
+#### Scenario: On Windows
+- **WHEN** the person presses `?` in a browser on Windows
+- **THEN** the list shows `Ctrl` and `K` for Search

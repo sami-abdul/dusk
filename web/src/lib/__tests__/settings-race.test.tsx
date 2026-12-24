@@ -71,13 +71,14 @@ afterEach(async () => {
 
 // The suite runs under Node. React owns state, effects, and cleanup on a root with no host
 // children. Keep the returned elements to invoke their controls and render the real markup.
+function Capture({ state = snapshot }: { state?: DashboardSnapshot }) {
+  view = AutomationSettingsView({ snapshot: state, onSnapshot });
+  return null;
+}
+
 async function mount(response: Response | Error = Response.json({ settings: initial })) {
   if (response instanceof Error) http.mockRejectedValueOnce(response);
   else http.mockResolvedValueOnce(response);
-  function Capture() {
-    view = AutomationSettingsView({ snapshot, onSnapshot });
-    return null;
-  }
   root = createRoot({
     nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {},
   } as unknown as HTMLElement);
@@ -649,6 +650,91 @@ describe('PR #12 Round 5 — Settings late-pause notice race, unmount/remount, a
     // Finally settling obsolete GET #1 must not revert Paused@60
     await releaseSlowInitialGet({ settings: initial });
     expectSettings(false, 60);
+  });
+});
+
+describe('tidying that ran or was changed elsewhere', () => {
+  const at = (minute: number) => `2026-01-01T00:0${minute}:00.000Z`;
+  const known = { ...initial, updatedAt: at(1) };
+  const answer = (settings: AutomationSettingsState) => Response.json({ settings });
+  /** The live state came in once more, and names when tidying last ran or was changed. */
+  const state = (tidyingUpdatedAt: string | null) => act(async () => root!.render(<Capture state={{ ...snapshot, tidyingUpdatedAt }} />));
+
+  it('is on the page with the next state, without a word', async () => {
+    await mount(answer(known));
+    http.mockResolvedValueOnce(answer({ ...known, enabled: false, intervalMinutes: 60, updatedAt: at(2) }));
+    await state(at(2));
+    expectSettings(false, 60);
+    expect(markup()).not.toMatch(/role="alert"|Saved/);
+    expect(methods()).toEqual(['GET', 'GET']);
+  });
+
+  it('is not asked for while the page has the newest, or the server says nothing of it', async () => {
+    await mount(answer(known));
+    for (const said of [at(1), at(0), null]) await state(said);
+    expect(methods()).toEqual(['GET']);
+  });
+
+  it('is asked for once for each state when the server goes on giving older settings', async () => {
+    await mount(answer(known));
+    http.mockImplementation(async () => answer(known));
+    await state(at(2));
+    expect(methods()).toEqual(['GET', 'GET']);
+  });
+
+  it('leaves the page as it is when that read fails, and tries again with the next state', async () => {
+    await mount(answer(known));
+    http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await state(at(2));
+    expectSettings(true, 30);
+    expect(markup()).not.toContain('role="alert"');
+    http.mockResolvedValueOnce(answer({ ...paused, updatedAt: at(2) }));
+    await state(at(2));
+    expectSettings(false, 30);
+  });
+
+  it('never undoes what the person is changing on this page', async () => {
+    await mount(answer(known));
+    const read = holdResponse();
+    await state(at(2));
+    const save = holdResponse();
+    await interval();
+    // That read began before the change, so its answer is old. While the change is on its way nothing else is asked.
+    await read({ settings: { ...known, updatedAt: at(2) } });
+    await state(at(3));
+    expect(methods()).toEqual(['GET', 'GET', 'PATCH']);
+    await save(saved({ ...known, intervalMinutes: 60, updatedAt: at(4) }));
+    expectSettings(true, 60);
+    expect(markup()).toContain('Saved');
+    expect(methods()).toEqual(['GET', 'GET', 'PATCH']);
+  });
+
+  it('keeps the Retry of a change that is not saved, and drops it once the server has the change', async () => {
+    await mount(answer(known));
+    http.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(answer(known));
+    await interval();
+    expect(markup()).toContain('Retry to save it again.');
+    http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await state(at(2));
+    expect(markup()).toContain('Retry to save it again.');
+    http.mockResolvedValueOnce(answer({ ...known, updatedAt: at(2) }));
+    await state(at(2));
+    expect(markup()).toContain('Retry to save it again.');
+    http.mockResolvedValueOnce(answer({ ...known, intervalMinutes: 60, updatedAt: at(3) }));
+    await state(at(3));
+    expectSettings(true, 60);
+    expect(markup()).not.toContain('Retry');
+  });
+
+  it('takes back that the settings could not be read, once they were', async () => {
+    await mount(answer(known));
+    http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await act(async () => (control('focus', false)!.onReload as () => void)());
+    expect(markup()).toContain('Could not load these settings.');
+    http.mockResolvedValueOnce(answer({ ...paused, updatedAt: at(2) }));
+    await state(at(2));
+    expectSettings(false, 30);
+    expect(markup()).not.toContain('role="alert"');
   });
 });
 

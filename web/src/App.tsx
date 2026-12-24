@@ -68,9 +68,11 @@ import {
 import { FluidProvider } from '@/lib/fluid-provider';
 import { newestState, noteState } from '@/lib/known-state';
 import {
-  addressOf, commsFromLocation, sectionFromLocation, viewFromLocation, withoutParams, type CommsPlace, type SettingsSectionId, type ViewId,
+  addressOf, commsFromLocation, isSettingsPart, sectionFromLocation, viewFromLocation, withoutParams, type CommsPlace, type SettingsPart,
+  type SettingsPlace, type SettingsSectionId, type ViewId,
 } from '@/lib/location-links';
 import { KeyCaps } from '@/lib/key-cap';
+import { keysHere } from '@/lib/keys';
 import { decisionDigitsClaimed, isOverlayTarget, isTypingTarget } from '@/lib/key-scope';
 import { useNewestPage } from '@/lib/newest-page';
 import {
@@ -92,7 +94,7 @@ import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { NoAnswerError } from '@/lib/reach';
 import { laterSnapshot } from '@/lib/snapshot-order';
 import { spring } from '@/lib/springs';
-import { THEME_KEY } from '@/lib/theme';
+import { THEME_KEY, themeWords } from '@/lib/theme';
 import type { DashboardSnapshot, TimelineUpdatedEvent, Workstream } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -267,7 +269,6 @@ export function App() {
   const setSnapshot = useCallback((next: DashboardSnapshot) => takeSnapshot(next, false), [takeSnapshot]);
   const [error, setError] = useState<string | null>(null);
   const [bootStalled, setBootStalled] = useState(false);
-  const lastBadSseNoticeMsRef = useRef(0);
   // Any 401, also one of a background request, asks for a sign-in instead of leaving dead controls.
   const { refused: authRequired, leaving, waits, carryOn } = useRefusal(() => hasSnapshotRef.current);
   const lock = useLock(authRequired && !leaving);
@@ -284,8 +285,10 @@ export function App() {
     const href = withoutParams(window.location.href, ['view', 'tab', 'comms']);
     if (href !== null) window.history.replaceState(window.history.state, '', href);
   }, []);
-  // Set when a card asks Settings to open on the tidying plan picker; cleared on leaving Settings.
-  const [settingsFocus, setSettingsFocus] = useState<'tidying-plan' | null>(null);
+  // The part of Settings that a card, Health or Search asked for; cleared on leaving Settings.
+  const [settingsFocus, setSettingsFocus] = useState<SettingsPart | null>(null);
+  // Goes up each time something opens a place in Settings, so the page also goes there when it is open already.
+  const [settingsVisit, setSettingsVisit] = useState(0);
   // The tool that a suggestion in the inbox or Health named, for Settings to open at its row.
   const [toolToConnect, setToolToConnect] = useState<string | null>(null);
   useEffect(() => {
@@ -295,10 +298,12 @@ export function App() {
       setToolToConnect(null);
     }
   }, [view]);
-  const openSettingsAt = useCallback((place: SettingsSectionId | 'tidying-plan', toolId: string | null = null) => {
-    setSettingsSection(place === 'tidying-plan' ? 'general' : place);
-    setSettingsFocus(place === 'tidying-plan' ? place : null);
+  const openSettingsAt = useCallback((place: SettingsPlace, toolId: string | null = null) => {
+    const part = isSettingsPart(place);
+    setSettingsSection(part ? 'general' : place);
+    setSettingsFocus(part ? place : null);
     setToolToConnect(toolId);
+    setSettingsVisit((visits) => visits + 1);
     setView('settings');
   }, []);
   const openTidyingPlan = useCallback(() => openSettingsAt('tidying-plan'), [openSettingsAt]);
@@ -603,16 +608,8 @@ export function App() {
       onState: (next) => {
         if (!active) return false;
         if (!isValidDashboardSnapshot(next)) {
+          // What is on the page stays, and it says that it connects again.
           setSseDisconnected(true);
-          if (hasSnapshotRef.current) {
-            const now = Date.now();
-            if (now - lastBadSseNoticeMsRef.current > 8_000) {
-              lastBadSseNoticeMsRef.current = now;
-              toast.warning('Received an incomplete live update', {
-                description: 'Kept the last valid view while reconnecting.',
-              });
-            }
-          }
           return false;
         }
         const firstSse = !receivedSse;
@@ -971,8 +968,8 @@ export function App() {
           </Tooltip>
         </>
       )}
-      <Tooltip content={dark ? 'Switch to Soft Light' : 'Switch to Velvet Charcoal'}>
-        <Button type="button" size="icon-compact" variant="ghost" aria-label="Toggle theme" data-theme-toggle onClick={toggleTheme}>
+      <Tooltip content={themeWords(dark)}>
+        <Button type="button" size="icon-compact" variant="ghost" aria-label={themeWords(dark)} data-theme-toggle onClick={toggleTheme}>
           {dark ? <Sun /> : <Moon />}
         </Button>
       </Tooltip>
@@ -1030,7 +1027,7 @@ export function App() {
                 >
                   <Search className="size-3.5 shrink-0" aria-hidden />
                   <span className="flex-1 text-left">Search</span>
-                  {!touch && <KeyCaps keys="⌘K" />}
+                  {!touch && <KeyCaps keys={keysHere('⌘K')} />}
                 </button>
 
                 {/* With enough room only the workspaces scroll. In a low window all of these rows do, so a
@@ -1281,17 +1278,16 @@ export function App() {
               <ChunkErrorBoundary key="settings" label="Settings">
                 <Suspense fallback={<ViewSkeleton view="settings" />}>
                   <AutomationSettingsView
-                    key={settingsSection}
+                    key={`${settingsSection} ${settingsVisit}`}
                     initialSection={settingsSection}
                     onSection={setShownSection}
-                    focusTidyingPlan={settingsFocus === 'tidying-plan'}
+                    part={settingsFocus}
                     openTool={toolToConnect}
                     snapshot={snapshot}
                     providerCatalogProfile={providerCatalogProfile}
                     onRefreshCatalog={refreshProviderCatalog}
                     onSnapshot={setSnapshot}
                     alerts={alerts}
-                    onOpenHealth={() => setView('health')}
                     intro={
                       <OnboardingSettingsEntry
                         onReplay={onboarding.openPreview}
@@ -1359,6 +1355,10 @@ export function App() {
                     onSyncNow={() => void handleSync()}
                     onOpenActivity={() => setActivityOpen(true)}
                     onNewWorkstream={() => setNewWorkstreamOpen(true)}
+                    onOpenSettings={openSettingsAt}
+                    onShowShortcuts={() => setShortcutsOpen(true)}
+                    dark={dark}
+                    onToggleTheme={toggleTheme}
                   />
                 </Suspense>
               </ChunkErrorBoundary>

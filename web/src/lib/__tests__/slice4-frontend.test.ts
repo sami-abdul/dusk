@@ -472,7 +472,6 @@ describe('Slice 4: Move alerts, spoken answers and Priority & Noise Rules from H
         createElement(AutomationSettingsView, {
           snapshot,
           onSnapshot: () => undefined,
-          onOpenHealth: () => undefined,
         })
       )
     );

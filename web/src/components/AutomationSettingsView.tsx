@@ -32,6 +32,7 @@ import { TidyingPlanSection, type PlanChange } from '@/components/settings/Tidyi
 import { ToneBadge, type Tone } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
+import { useBringIntoView } from '@/hooks/useBringIntoView';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { api, ApiError, formatLocalTime, formatRelativeTime } from '@/lib/api';
@@ -48,7 +49,7 @@ import type {
 } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot } from '@/lib/types';
-import { sectionFromLocation, SETTINGS_SECTIONS, type SettingsSectionId } from '@/lib/location-links';
+import { sectionFromLocation, SETTINGS_PARTS, SETTINGS_SECTIONS, type SettingsPart, type SettingsSectionId } from '@/lib/location-links';
 import { cn } from '@/lib/utils';
 
 const ConnectorsView = lazyPart(() =>
@@ -215,7 +216,8 @@ function reconcileSupersededIfSettled(): void {
 
 async function loadAutomationSettings(
   pending?: PendingSave,
-  opts?: { keepExistingNotice?: boolean }
+  /** `quiet` leaves the page as it is when the read fails. */
+  opts?: { keepExistingNotice?: boolean; quiet?: boolean }
 ): Promise<void> {
   const readSeq = ++nextSettingsSeq;
   latestReadSeq = readSeq;
@@ -273,6 +275,10 @@ async function loadAutomationSettings(
     }
     const view = activeView;
     if (!view) return;
+    if (opts?.quiet) {
+      reconcileSupersededIfSettled();
+      return;
+    }
     const detail = err instanceof Error ? err.message : 'Server unavailable';
     if (pending) activePendingVerify = pending;
     view.setNotice({
@@ -288,6 +294,12 @@ async function loadAutomationSettings(
 
 /** Reads the settings again for the page itself. A save that is not confirmed yet is still checked, and its Retry stays. */
 const reloadAutomationSettings = () => void loadAutomationSettings(activePendingVerify ?? undefined);
+
+/** Reads them again, without a word, because they changed elsewhere. What the page itself saves or reads now brings the newest anyway. */
+function followAutomationSettings(): void {
+  if (activeWrites.size > 0 || hasCurrentActiveRead()) return;
+  void loadAutomationSettings(activePendingVerify ?? undefined, { keepExistingNotice: true, quiet: true });
+}
 
 async function saveAutomationPatch(
   key: string,
@@ -440,15 +452,14 @@ export interface AutomationSettingsViewProps {
   onSnapshot: (snap: DashboardSnapshot) => void;
   /** How this browser's alerts are kept coming while the page is open. */
   alerts?: RenewedAlerts;
-  onOpenHealth?: () => void;
   /** A section shown under the page header, such as the setup tour entry. */
   intro?: ReactNode;
   /** The tab to open on. Without it, a `?tab=` link in the address decides, then General. */
   initialSection?: SettingsSectionId;
   /** Hears which section is on the screen. */
   onSection?: (section: SettingsSectionId) => void;
-  /** Bring the tidying plans into view once they are read, as the pick card asks. */
-  focusTidyingPlan?: boolean;
+  /** The part of the first tab to bring into view, as the pick card or Search asks. */
+  part?: SettingsPart | null;
   /** The tool whose row Connectors opens at, as a suggestion in the inbox asks. */
   openTool?: string | null;
 }
@@ -467,11 +478,10 @@ export function AutomationSettingsView({
   onRefreshCatalog,
   onSnapshot,
   alerts,
-  onOpenHealth,
   intro,
   initialSection,
   onSection,
-  focusTidyingPlan = false,
+  part = null,
   openTool,
 }: AutomationSettingsViewProps) {
   // An explicit section wins, so a stale `?tab=` in the address never overrides an in-app choice.
@@ -502,6 +512,8 @@ export function AutomationSettingsView({
         settingsRef.current = next;
         setSettings(next);
         setSlowLoad(false);
+        // They are here now, so a note that they could not be read is over.
+        setNotice((now) => (now?.unread ? null : now));
       },
       setNotice: (next) => {
         setNotice(next);
@@ -547,6 +559,11 @@ export function AutomationSettingsView({
     onRefreshCatalog?.(true);
   }, [providerCatalogProfile, settings?.profile, onRefreshCatalog]);
 
+  // Tidying also runs by itself and is changed in other windows. A read that fails is tried again with the next state.
+  useEffect(() => {
+    if (settings && (snapshot.tidyingUpdatedAt ?? '') > (settings.updatedAt ?? '')) followAutomationSettings();
+  }, [snapshot, settings?.updatedAt]);
+
   const savePatch = useCallback(
     async (key: string, patch: AutomationSettingsPatch, confirmLabel = 'Saved') => {
       await saveAutomationPatch(key, patch, confirmLabel);
@@ -567,12 +584,18 @@ export function AutomationSettingsView({
     [settings]
   );
 
+  // The plans bring themselves into view, once they are read. What stands from tidying on down waits for its settings.
+  const page = useRef<HTMLDivElement>(null);
+  const waits = loading && (part === 'tidying' || part === 'rules' || part === 'voice');
+  useBringIntoView(page, part && part !== 'tidying-plan' && !movedOn && !waits ? SETTINGS_PARTS[part] : null);
+
   const runAllBusy = busyKeys.has('run-all');
   const intervalConfirm = actions.getConfirmation('interval');
   const narrow = useMediaQuery('(max-width: 480px)');
 
   return (
     <div
+      ref={page}
       data-settings-view
       // While the note below stays at the top, what the keyboard moves to stops under it, not behind it.
       className={cn('ci-view-reveal h-full overflow-y-auto px-5 py-6 sm:px-8', notice?.retry && 'scroll-pt-52 sm:scroll-pt-40')}
@@ -590,16 +613,6 @@ export function AutomationSettingsView({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {onOpenHealth && activeSection !== 'connections' && activeSection !== 'about' && (
-                <Button
-                  type="button"
-                  size="compact"
-                  variant="tertiary"
-                  onClick={onOpenHealth}
-                >
-                  Open Health
-                </Button>
-              )}
               {activeSection === 'general' && (
                 <Button
                   type="button"
@@ -733,7 +746,7 @@ export function AutomationSettingsView({
         ) : settings ? (
           <>
             {/* Master Controls Card */}
-            <section className="divide-y divide-[var(--hairline)] rounded-2xl border border-[var(--hairline)] bg-[var(--surface)]">
+            <section data-settings-tidying className="divide-y divide-[var(--hairline)] rounded-2xl border border-[var(--hairline)] bg-[var(--surface)]">
               {/* Row 1: Master toggle */}
               <div className="flex items-center justify-between gap-4 px-5 py-4">
                 <div className="min-w-0">
@@ -768,7 +781,7 @@ export function AutomationSettingsView({
                 settings={settings}
                 saving={busyKeys.has('model-effort')}
                 saved={actions.getConfirmation('model-effort')?.label}
-                focus={focusTidyingPlan && !movedOn}
+                focus={part === 'tidying-plan' && !movedOn}
                 onSave={savePlan}
                 onReload={reloadAutomationSettings}
               />

@@ -1,15 +1,27 @@
-## 1. The rules
+## 1. A page that stays true
 
-- [ ] 1.1 One sentence for each rule, with its workspace and the reason a person gave
-- [ ] 1.2 The switch of the other parts, and a bin with Undo that says how many cards came back
-- [ ] 1.3 The server takes a deleted rule back as it was
+- [x] 1.1 The live state says when tidying last ran or was changed
+- [x] 1.2 An open Settings page reads its part again without a word, and never over a change that is on its way
+- [x] 1.3 "Open Health" leaves the head of Settings
 
-## 2. A page that stays true
+## 2. Search leads to every place
 
-- [ ] 2.1 The live state says when tidying changed, and Settings then reads its part again without a word
-- [ ] 2.2 "Open Health" leaves the head, and the specs name the page as it is called
+- [ ] 2.1 Each screen, each part of Settings, dark and light mode, and the list of keys
+- [ ] 2.2 Each machine and each tool by its name
+- [ ] 2.3 A part of Settings opens at that part, also when Settings is open already
+- [ ] 2.4 The number of hits that are left out
 
-## 3. Checks
+## 3. Keys as they are on the computer in use
 
-- [ ] 3.1 Tests that fail without each part
-- [ ] 3.2 Pictures before and after at 1440x900, 1100x760 and on a phone, light and dark, and two windows at once
+- [ ] 3.1 `Ctrl` in place of `⌘` where there is none, wherever a key is named
+- [ ] 3.2 Plain words in the list and in `docs/shortcuts.md`
+
+## 4. Words
+
+- [ ] 4.1 "Switch to dark mode", and nothing about an incomplete live update
+- [ ] 4.2 The spec of tidying names the page as it is called
+
+## 5. Checks
+
+- [ ] 5.1 Tests that fail without each part
+- [ ] 5.2 Pictures before and after at 1440x900, 1100x760 and on a phone, light and dark, and two windows at once
