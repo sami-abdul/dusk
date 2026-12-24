@@ -1,6 +1,6 @@
 import type { DecisionChoice, DecisionSelection } from '@/lib/api';
 import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
-import { formatDueChip, type DueChipInfo } from '@/lib/urgency';
+import { formatWhenChip, whenItemNeeded, type DueChipInfo } from '@/lib/urgency';
 import {
   agreesToWait,
   askedWords,
@@ -57,7 +57,7 @@ export interface RowModel {
    */
   safe: boolean;
   sensitive: boolean;
-  deadline: Pick<NeedsOperatorItem, 'deadlineAt' | 'deadlinePkt'>;
+  deadline: Pick<NeedsOperatorItem, 'deadlineAt' | 'deadlinePkt' | 'needed'>;
   answered: StoredAnswer | null;
   /** Latest server revision timestamp for this item (advances on answers and defers), or null if untouched. */
   revision: string | null;
@@ -274,7 +274,7 @@ function describeItem(
     presses: item.reading ? [] : presses,
     safe: undoable && !item.reading,
     sensitive,
-    deadline: { deadlineAt: item.deadlineAt ?? null, deadlinePkt: item.deadlinePkt ?? null },
+    deadline: { deadlineAt: item.deadlineAt ?? null, deadlinePkt: item.deadlinePkt ?? null, needed: item.needed ?? null },
     answered,
     revision,
     ...(item.reading && { reading: item.reading }),
@@ -340,12 +340,10 @@ export function proposalLine(row: RowModel): { lead: string; text: string | null
 }
 
 /** When the row is due, worded as in the list and in the viewer's own time. */
-export function rowDue(row: Pick<RowModel, 'deadline'>, nowMs = Date.now()): DueChipInfo | null {
-  const { deadlineAt, deadlinePkt } = row.deadline;
-  const due = formatDueChip(
-    { dueAt: null, items: [{ ask: '', defaultAction: '', reversible: false, deadlineAt, deadlinePkt }] },
-    nowMs
-  );
+export function rowDue(row: Pick<RowModel, 'deadline'>, nowMs = Date.now(), timeZone?: string): DueChipInfo | null {
+  const when = whenItemNeeded(row.deadline, nowMs, timeZone);
+  if (!when) return null;
+  const due = formatWhenChip(when, nowMs, timeZone);
   return due.ms === null ? null : due;
 }
 
