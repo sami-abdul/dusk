@@ -2189,7 +2189,11 @@ export class SyncEngine {
           };
     });
     const workstreams = filterItemsByVisibleWorkspaces(this.store.listWorkstreams(), hidden);
-    const projects = filterItemsByVisibleWorkspaces(this.store.listProjects(), hidden);
+    // The page starts a new thread in one of these, and only T3's history reader can check a project for
+    // that. So the ones kept from a time with the reader are not sent without it.
+    const projects = t3HistoryAvailable(this.config)
+      ? filterItemsByVisibleWorkspaces(this.store.listProjects(), hidden)
+      : [];
     const comms = this.store.listComms(hiddenIds);
     const health = this.store.listHealthChecks();
     const subscriptions = this.store.listSubscriptions();
