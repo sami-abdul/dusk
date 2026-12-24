@@ -496,7 +496,7 @@ export class AccountReads {
       const read = new Set(res.items.map((item) => item.id));
       const keep = new Set(res.keepIds ?? []);
       for (const row of stored) if (!read.has(row.id) && res.keeps?.(row)) keep.add(row.id);
-      if (!res.incomplete) delete clocks.incomplete;
+      if (!res.incomplete && !res.cutShort) delete clocks.incomplete;
       else {
         // An incomplete read cannot say which stored rows its odd items are, so it drops none of
         // the rows read with this same account. The next complete read settles them, closing the
@@ -537,11 +537,14 @@ export class AccountReads {
       delete clocks.failing;
       // Items that came incomplete keep their last good rows. Health says so, and turns ok on the next
       // complete read. That is not a failure, so it runs no clock toward a broken alert.
-      if (kept > 0 || res.incomplete || res.note) {
-        return row('degraded', `${connectorName(source)} read partial: ${res.items.length} ${items} synced, and ` +
-          (res.incomplete === 'list' ? 'the list it sent may lack some'
-            : kept > 0 ? `some it sent incomplete keep their last good rows until ${connectorName(source)} sends them whole`
-              : 'some it sent incomplete were left out'));
+      if (kept > 0 || res.incomplete || res.cutShort || res.note) {
+        const lacks = res.cutShort ? ['the list it sent may lack some'] : [];
+        // Rows that stay only because the list was cut short did not come incomplete.
+        if (res.incomplete || res.note || !res.cutShort) {
+          lacks.unshift(kept > 0 ? `some it sent incomplete keep their last good rows until ${connectorName(source)} sends them whole`
+            : 'some it sent incomplete were left out');
+        }
+        return row('degraded', `${connectorName(source)} read partial: ${res.items.length} ${items} synced, and ${lacks.join(', and ')}`);
       }
       return row('ok', `${res.items.length} ${items} synced`);
     }

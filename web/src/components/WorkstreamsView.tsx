@@ -203,7 +203,7 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
         })}
         {error && (
           <p role="status" className={notice}>
-            Could not refresh {failed ? 'workstreams' : unavailable}. {rows.length > 0 && 'Some results may be out of date. '}Try refreshing again.
+            Could not refresh {failed ? 'workstreams' : unavailable}. {rows.length > 0 && 'Some results may be out of date or missing. '}Try refreshing again.
           </p>
         )}
         {configured && (

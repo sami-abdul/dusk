@@ -230,27 +230,30 @@ export async function readLinear(config: TrackerConfig, key: string, request: ty
 }
 
 /**
- * The issues of a browser sign-in, sorted as those read with a key, and how many could not be read.
- * They come from the read that the Inbox uses too, so a board and the Inbox never ask twice.
+ * The issues of a browser sign-in, sorted as those read with a key, how many could not be read, and
+ * whether the list was cut short. They come from the read that the Inbox uses too, so a board and the
+ * Inbox never ask twice.
  */
 export async function readSignedIn(
   config: TrackerConfig, tracker: Tracker, signedIn: SignedInTracker
-): Promise<{ rows: SourceWorkstream[]; unreadable: number }> {
+): Promise<{ rows: SourceWorkstream[]; unreadable: number; partial: boolean }> {
   if (unsortable(config, tracker)) throw new TrackerReadError('This sign-in cannot sort the issues', 'sign_in_cannot_sort');
   const groups = new Groups(tracker, config.workspaces);
   try {
-    const { issues, missing } = await signedIn.issues();
+    const { issues, missing, cutShort } = await signedIn.issues();
     for (const issue of issues) {
-      const { id, key, title, url, stateName, stateType, stateColor, priority, assigneeName, labels, updatedAt, project } = issue;
+      const { id, key, title, url, stateName, stateType, stateColor, priority, labels, updatedAt, project } = issue;
       groups.add({
-        id, title, stateName, stateColor, assigneeName, labels, updatedAt, issueKey: key, pullRequests: [],
+        id, title, stateName, stateColor, labels, updatedAt, issueKey: key, pullRequests: [],
+        // It may be known only from the person's own list that it is theirs.
+        assigneeName: issue.assigneeName ?? (issue.mine ? 'You' : null),
         // Plane's links are always there. An issue whose link is not Linear's own leads to Linear itself.
         url: url ?? 'https://linear.app/',
         priority: tracker === 'linear' ? priority[0].toUpperCase() + priority.slice(1) : priority,
         stateGroup: category(stateType),
       }, issueGroups(tracker, issue), tracker === 'plane' ? 'planeProjects' : project ? 'linearProjects' : 'linearTeams');
     }
-    return { rows: groups.list(), unreadable: missing };
+    return { rows: groups.list(), unreadable: missing, partial: cutShort };
   } catch (error) {
     if (!(error instanceof ServiceError)) throw error;
     throw new TrackerReadError('The signed-in tracker could not be read', error.problem, undefined, error.retryAfterMs);

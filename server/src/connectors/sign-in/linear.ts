@@ -112,10 +112,10 @@ export async function linearIssues(ask: AskTool, service: SignInService, me: str
       }));
       const rows = needList(answer.issues);
       const first = asRecord(rows[0]);
-      const again = skip > 0 ? issueId(first) ?? issueKey(first) : null;
-      if (mine && skip > 0 && !found.has(again)) found.incomplete = true;
+      const [id, key] = [issueId(first), issueKey(first)];
+      if (mine && skip > 0 && !found.has(id, key)) found.cutShort = true;
       // Without a name that row is still the last one of the page before, so it is not counted twice.
-      rows.slice(skip > 0 && !again ? 1 : 0).forEach((row) => add(row, mine));
+      rows.slice(skip > 0 && !id && !key ? 1 : 0).forEach((row) => add(row, mine));
       const before = read;
       read = skip + rows.length;
       const page = asRecord(answer.page);
@@ -124,7 +124,7 @@ export async function linearIssues(ask: AskTool, service: SignInService, me: str
       if (!(said ?? read > before)) return;
       if (read + 1 >= most) {
         if (mine && said) throw new ServiceError('too_many');
-        if (mine) found.incomplete = true;
+        if (mine) found.cutShort = true;
         return;
       }
       if (read <= before) throw new ServiceError('unexpected');
@@ -147,7 +147,7 @@ export async function linearIssues(ask: AskTool, service: SignInService, me: str
         if (read >= most || !next || next === cursor || rows.length === 0) {
           if (answer.hasNextPage === true) throw new ServiceError(read >= most ? 'too_many' : 'unexpected');
           // It may have been the last page after all, so what came is good.
-          found.incomplete = true;
+          found.cutShort = true;
           break;
         }
         cursor = next;

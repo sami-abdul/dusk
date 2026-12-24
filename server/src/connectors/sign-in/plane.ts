@@ -83,6 +83,7 @@ export async function planeIssues(ask: AskTool, me: string, facts: Record<string
   const found = new IssueCollector();
   const list = async (mine: boolean, pages: number) => {
     let cursor: string | null = null;
+    let read = 0;
     let total: unknown;
     for (let page = 1; ; page++) {
       const answer: Record<string, unknown> = needRecord(await ask('workitem', {
@@ -99,19 +100,22 @@ export async function planeIssues(ask: AskTool, me: string, facts: Record<string
         found.add(id, itemKey(row), row && id ? readItem(row, id, facts, me, mine) : null, mine);
       }
       // Pages are cut by position. When the count changed between two of them, one may have slipped through.
-      if (mine && page > 1 && answer.total_count !== total) found.incomplete = true;
+      if (mine && page > 1 && answer.total_count !== total) found.cutShort = true;
+      read += rows.length;
       total = answer.total_count;
       const next: string | null = typeof answer.next_cursor === 'string' ? answer.next_cursor : null;
-      if (!goesOn(answer.next_page_results, rows.length, PAGE, next)) return;
+      // The count shows that some are left also when nothing else says so.
+      const isShort = typeof answer.next_page_results !== 'boolean' && typeof total === 'number' && read < total;
+      if (!isShort && !goesOn(answer.next_page_results, rows.length, PAGE, next)) return;
       if (page >= pages) {
         if (mine && answer.next_page_results === true) throw new ServiceError('too_many');
-        if (mine) found.incomplete = true;
+        if (mine) found.cutShort = true;
         return;
       }
       if (!next || next === cursor || rows.length === 0) {
         if (answer.next_page_results === true) throw new ServiceError('unexpected');
         // It may have been the last page after all, so what came is good.
-        if (mine) found.incomplete = true;
+        if (mine) found.cutShort = true;
         return;
       }
       cursor = next;

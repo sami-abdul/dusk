@@ -189,7 +189,7 @@ describe('tracker tab', () => {
     expect(first).toContain('Connect GitHub, Linear or Plane, and they show up here.');
     expect(first).toContain('Connect a tool</');
     const partial = render(<WorkstreamsBoard {...board} data={{ ...data, unavailable: ['github'] }} />);
-    expect(partial).toContain('Could not refresh GitHub');
+    expect(partial).toContain('Could not refresh GitHub. Some results may be out of date or missing. Try refreshing again.');
     expect(partial).toContain('Payments');
     expect(partial).not.toMatch(/t3-thread:|Settle|workers running|Open in T3|New workstream/i);
   });

@@ -42,57 +42,69 @@ export interface SignedInIssue {
   project: IssueGroup | null;
 }
 
+/** An issue that came without something Dusk needs. It is still open. */
+export interface OddIssue {
+  /** Whether the person's own list has it. */
+  mine: boolean;
+}
+
 export interface SignedInIssues {
   issues: SignedInIssue[];
-  /**
-   * Issues that came without something Dusk needs, each by its ID, or by its key when that is what it
-   * lacks, and whether the person's own list has it. They are still open.
-   */
-  odd: ReadonlyMap<string, { mine: boolean }>;
-  /** One came with neither, or the list is not whole, so an issue that is missing may still be open. */
-  incomplete: boolean;
+  /** The odd ones, each by all the names it came with: its ID, its key or both. */
+  odd: ReadonlyMap<string, OddIssue>;
+  /** How many came with neither, so which stored ones they are cannot be told. */
+  unnamed: number;
+  /** The person's own list did not come whole, so one that is missing may still be open. */
+  cutShort: boolean;
   /** How many came that could not be read. */
   missing: number;
 }
 
 /**
- * Collects the issues of two lists, the person's own and everyone's, and what was wrong with some. An
- * issue goes by its ID, or by its key when it came without one. A whole copy makes up for an odd one.
+ * Collects the issues of two lists, the person's own and everyone's, and what was wrong with some. Two
+ * copies are one issue when they share an ID or a key, and a whole copy makes up for an odd one.
  */
 export class IssueCollector {
+  /** The whole ones, by their ID. */
   private readonly issues = new Map<string, SignedInIssue>();
-  /** The keys of all that came, so one that lacks its ID on one list is known on the other. */
+  /** The keys of those, for a copy that came without its ID. */
   private readonly keys = new Set<string>();
-  private readonly odd = new Map<string, { mine: boolean }>();
+  private readonly odd = new Map<string, OddIssue>();
   /** Rows with neither, in this list and in the list that had the most of them. The same one may be on both. */
   private unnamed = 0;
   private mostUnnamed = 0;
   /** A list ended with issues on it and none that could be read. */
   private noneRead = false;
-  incomplete = false;
+  cutShort = false;
 
   /** `issue` is null for one that came without something Dusk needs. `mine` says which list it is on. */
   add(id: string | null, key: string | null, issue: SignedInIssue | null, mine: boolean): void {
-    const name = id ?? key;
-    if (!name) {
+    const names = [id, key].flatMap((name) => name ?? []);
+    if (names.length === 0) {
       this.unnamed++;
-      this.incomplete = true;
       return;
     }
-    if (!issue) {
-      if (!this.has(id) && !this.has(key)) this.odd.set(name, { mine });
-    } else if (!this.issues.has(name)) {
+    const before = names.flatMap((name) => this.odd.get(name) ?? []);
+    if (issue) {
       // The odd copy on the person's own list says that it is theirs, also when the whole one does not.
-      const own = (this.odd.get(name) ?? this.odd.get(issue.key))?.mine;
-      this.issues.set(name, own ? { ...issue, mine: true, assigned: true } : issue);
-      this.odd.delete(name);
-      this.odd.delete(issue.key);
+      const own = before.some((odd) => odd.mine);
+      if (!this.issues.has(issue.id)) this.issues.set(issue.id, own ? { ...issue, mine: true, assigned: true } : issue);
+      this.keys.add(issue.key);
+      for (const name of names) this.odd.delete(name);
+    } else if (!names.some((name) => this.isWhole(name))) {
+      // What one copy lacks another may have, so the issue goes by the names of both.
+      const odd = before[0] ?? { mine };
+      for (const name of names) this.odd.set(name, odd);
     }
-    if (key) this.keys.add(key);
   }
 
-  has(name: string | null): boolean {
-    return name !== null && (this.issues.has(name) || this.keys.has(name) || this.odd.has(name));
+  private isWhole(name: string): boolean {
+    return this.issues.has(name) || this.keys.has(name);
+  }
+
+  /** Whether one with this ID or this key came before. */
+  has(id: string | null, key: string | null): boolean {
+    return [id, key].some((name) => name !== null && (this.isWhole(name) || this.odd.has(name)));
   }
 
   /** One list was read to its end. */
@@ -103,7 +115,7 @@ export class IssueCollector {
   }
 
   private get missing(): number {
-    return this.odd.size + this.mostUnnamed;
+    return new Set(this.odd.values()).size + this.mostUnnamed;
   }
 
   /**
@@ -112,7 +124,7 @@ export class IssueCollector {
    */
   done(): SignedInIssues {
     if (this.noneRead && ![...this.issues.values()].some((issue) => issue.mine)) throw new ServiceError('unexpected');
-    return { issues: [...this.issues.values()], odd: this.odd, incomplete: this.incomplete, missing: this.missing };
+    return { issues: [...this.issues.values()], odd: this.odd, unnamed: this.mostUnnamed, cutShort: this.cutShort, missing: this.missing };
   }
 }
 

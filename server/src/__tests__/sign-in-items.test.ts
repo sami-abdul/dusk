@@ -38,6 +38,12 @@ const cards = (status: 'open' | 'done' = 'open') => dusk.store.listCards(status)
   .map(({ id, kind, fingerprint, title, summary, workspace, priority, threadLink, metadata }) => ({ id, kind, fingerprint, title, summary, workspace, priority, threadLink, metadata }))
   .sort((a, b) => a.fingerprint.localeCompare(b.fingerprint));
 const health = (id: string) => dusk.store.listHealthChecks().find((check) => check.id === id);
+/** Workstreams after a press on Refresh, late enough for a new read. */
+const board = async (browser: Browser) => {
+  dusk.pass(2 * 60_000);
+  const { workstreams, unavailable, unreadable } = (await browser.ask<TrackerSnapshot>('POST', '/api/workstreams/tracker/refresh')).body;
+  return { unavailable, unreadable, issues: workstreams.flatMap(({ issues }) => issues).sort((a, b) => a.issueKey.localeCompare(b.issueKey)) };
+};
 /** A tool's row in the setup and in Settings. */
 const row = async (browser: Browser, id: string) =>
   (await browser.ask<ConnectorSetupResponse>('GET', '/api/connectors/setup')).body.services.find((service) => service.id === id)!;
@@ -271,6 +277,68 @@ describe('odd answers', () => {
     expect(health(`connector:${id}`)).toMatchObject({ state: 'degraded', summary });
   });
 
+  it('plane: a short page that does not say how to go on is not the last one either while the count says that some are left', async () => {
+    await start();
+    const { plane } = dusk.companies;
+    plane.issues = Array.from({ length: 150 }, (_, at) => fakeIssue(at + 1));
+    await new Browser(dusk).signIn('plane');
+    await sync();
+    plane.odd = { without: ['next_page_results', 'next_cursor'], pageOf: 60 };
+    await sync();
+    expect(items('plane')).toHaveLength(150);
+    expect(health('connector:plane')).toMatchObject({ state: 'degraded', summary: 'Plane read partial: 60 open work items synced, and the list it sent may lack some' });
+    // As many as it counts are all of them.
+    plane.issues.length = 60;
+    await sync();
+    expect(items('plane')).toHaveLength(60);
+    expect(health('connector:plane')).toMatchObject({ state: 'ok' });
+  });
+
+  it.each([
+    ['linear', 'hasNextPage', 'cursor', 'Linear', 'open issues', 250],
+    ['plane', 'next_page_results', 'next_cursor', 'Plane', 'open work items', 100],
+  ] as const)('%s: when a list is cut short, Workstreams keeps the last whole one for a while and says so', async (id, flag, cursor, name, what, came) => {
+    // Workstreams takes its clock when it starts.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await start();
+    dusk.companies.linear.linearStyle = 'old';
+    const company = dusk.companies[id];
+    company.issues = Array.from({ length: 300 }, (_, at) => fakeIssue(at + 1));
+    const browser = new Browser(dusk);
+    await browser.signIn(id);
+    await sync();
+    const whole = await board(browser);
+    expect(whole).toMatchObject({ unavailable: [] });
+    expect(whole.issues).toHaveLength(300);
+    company.odd = { without: [flag, cursor] };
+    // One of those that do come lacks its title.
+    company.issues[8].title = '';
+    expect(await board(browser)).toEqual({ ...whole, unavailable: [id] });
+    await sync();
+    expect(health(`connector:${id}`)?.summary).toBe(`${name} read partial: ${came - 1} ${what} synced, and some it sent incomplete keep their last good rows until ${name} sends them whole, and the list it sent may lack some`);
+    vi.setSystemTime(Date.now() + 14 * 60_000);
+    expect((await board(browser)).issues).toHaveLength(300);
+    vi.setSystemTime(Date.now() + 60_000);
+    const cut = await board(browser);
+    expect(cut).toMatchObject({ unavailable: [id], unreadable: { [id]: 1 } });
+    expect(cut.issues).toHaveLength(came - 1);
+    // From then on each read counts, and a whole one ends it.
+    company.issues[0].title = 'Changed since';
+    company.issues[8].title = 'Issue number 9';
+    expect((await board(browser)).issues.map((issue) => issue.title)).toEqual(expect.arrayContaining(['Issue number 9']));
+    company.odd = {};
+    const again = await board(browser);
+    expect(again).toMatchObject({ unavailable: [] });
+    expect(again.issues).toHaveLength(300);
+    expect(again.issues[0]).toMatchObject({ issueKey: 'WEB-1', title: 'Changed since' });
+    // After a new sign-in there is no whole one yet, so it shows what came.
+    company.odd = { without: [flag, cursor] };
+    await browser.signIn(id);
+    const first = await board(browser);
+    expect(first).toMatchObject({ unavailable: [id] });
+    expect(first.issues).toHaveLength(came);
+  });
+
   it.each([
     ['linear', 'new', 'hasMore', 'Linear read partial: 1030 open issues synced'],
     ['linear', 'old', 'hasNextPage', 'Linear read partial: 1000 open issues synced'],
@@ -328,26 +396,28 @@ describe('odd answers', () => {
     expect(JSON.stringify(dusk.store.listHealthChecks())).toMatch(/sent an answer that could not be read/);
   });
 
-  it('an issue that slips from one page to the next while they are read keeps its row', async () => {
+  it.each([['linear', 'ListIssues', 170, 4], ['plane', 'workitem', 450, 5]] as const)('%s: an issue that slips from one page to the next while they are read keeps its row', async (id, tool, count, last) => {
     await start();
-    const { linear } = dusk.companies;
-    linear.issues = Array.from({ length: 70 }, (_, at) => fakeIssue(at + 1, { updated: `2026-12-01T09:00:${String(at % 60).padStart(2, '0')}.${at >= 60 ? '500' : '000'}Z` }));
-    await new Browser(dusk).signIn('linear');
+    const company = dusk.companies[id];
+    company.issues = Array.from({ length: count }, (_, at) => fakeIssue(at + 1, { updated: new Date(Date.UTC(2026, 11, 1, 9, 0, at)).toISOString() }));
+    await new Browser(dusk).signIn(id);
     await sync();
-    expect(items('linear')).toHaveLength(70);
-    // Between the two pages five issues of the first page are finished, so the second starts five too late.
+    expect(items(id)).toHaveLength(count);
+    // Five issues of the first page are finished before the last page is asked for, so that one starts
+    // five too late. The list of everyone does not go back as far as to those that slipped through.
     let asked = 0;
-    linear.odd = {
-      wait: async (_, tool) => {
-        if (tool !== 'ListIssues' || ++asked !== 2) return;
-        const first = [...linear.issues].sort((a, b) => (a.updated < b.updated ? 1 : -1)).slice(0, 5);
-        linear.issues = linear.issues.filter((issue) => !first.includes(issue));
+    company.odd = {
+      wait: async (_, name) => {
+        if (name !== tool || ++asked !== last) return;
+        const first = [...company.issues].sort((a, b) => (a.updated < b.updated ? 1 : -1)).slice(0, 5);
+        company.issues = company.issues.filter((issue) => !first.includes(issue));
       },
     };
     await sync();
-    expect(items('linear')).toHaveLength(70);
+    expect(items(id)).toHaveLength(count);
+    expect(health(`connector:${id}`)?.summary).toContain('the list it sent may lack some');
     await sync();
-    expect(items('linear')).toHaveLength(65);
+    expect(items(id)).toHaveLength(count - 5);
   });
 
   it('words and links of a tool are shown as words, and lead nowhere else', async () => {
@@ -629,22 +699,33 @@ describe('items that come without what Dusk needs', () => {
     expect(check(id)).toMatchObject({ state: 'ok' });
   });
 
+  it.each([['linear', 'new'], ['linear', 'old'], ['plane', 'new']] as const)('%s with its %s tools: one with neither its ID nor its key may be any of them, so no row goes for a quarter of an hour', async (id, style) => {
+    await start();
+    const company = dusk.companies[id];
+    company.issues = [fakeIssue(1), fakeIssue(2), fakeIssue(3)];
+    const { line } = await signIn(id, style);
+    await sync();
+    company.issues = [fakeIssue(1, { id: '', key: '' }), fakeIssue(2)];
+    await sync();
+    expect(keys(id)).toEqual(['WEB-1', 'WEB-2', 'WEB-3']);
+    expect(await line()).toMatchObject({ line: '3 open issues are assigned to you. 1 open issue could not be read.' });
+    expect(check(id)).toMatchObject({ state: 'degraded', summary: expect.stringContaining('keep their last good rows') });
+    await syncForLong();
+    expect(keys(id)).toEqual(['WEB-2']);
+  });
+
   it.each([['linear', 'new'], ['linear', 'old'], ['plane', 'new']] as const)('%s with its %s tools: Workstreams says how many it had to leave out', async (id, style) => {
     await start();
     fill(id, 2, 3);
     const { browser } = await signIn(id, style);
-    const board = async () => {
-      dusk.pass(5 * 60_000);
-      const { workstreams, unreadable } = (await browser.ask<TrackerSnapshot>('POST', '/api/workstreams/tracker/refresh')).body;
-      return { unreadable, issues: workstreams.flatMap(({ issues }) => issues.map(({ issueKey }) => issueKey)).sort() };
-    };
-    expect(await board()).toEqual({ unreadable: { [id]: 3 }, issues: ['WEB-1', 'WEB-2'] });
+    const issues = [{ issueKey: 'WEB-1' }, { issueKey: 'WEB-2' }];
+    expect(await board(browser)).toMatchObject({ unavailable: [], unreadable: { [id]: 3 }, issues });
     // A read that fails leaves the issues of the one before, and what is missing among them.
     dusk.companies[id].odd = { status: { tools: { status: 503 } } };
-    expect(await board()).toEqual({ unreadable: { [id]: 3 }, issues: ['WEB-1', 'WEB-2'] });
+    expect(await board(browser)).toMatchObject({ unavailable: [id], unreadable: { [id]: 3 }, issues });
     dusk.companies[id].odd = {};
     fill(id, 2, 0);
-    expect(await board()).toEqual({ unreadable: undefined, issues: ['WEB-1', 'WEB-2'] });
+    expect(await board(browser)).toMatchObject({ unavailable: [], unreadable: undefined, issues });
   });
 
   it.each([['linear', 'new'], ['linear', 'old'], ['plane', 'new']] as const)('%s with its %s tools: one that is whole on one of its two lists is read, and none is missing', async (id, style) => {
@@ -671,7 +752,7 @@ describe('items that come without what Dusk needs', () => {
     const company = dusk.companies[id];
     const whole = fakeIssue(1, { due: dayFromNow(-1) });
     company.issues = [whole];
-    const { line } = await signIn(id, style);
+    const { browser, line } = await signIn(id, style);
     await sync();
     const before = cards();
     expect(before).toHaveLength(1);
@@ -682,7 +763,42 @@ describe('items that come without what Dusk needs', () => {
       expect(await line()).toMatchObject({ state: 'read', line: '1 open issue is assigned to you, 1 is due' });
       expect(check(id)).toMatchObject({ state: 'ok' });
       expect(cards()).toEqual(before);
+      expect((await board(browser)).issues).toMatchObject([{ issueKey: 'WEB-1', assigneeName: 'You' }]);
     }
+  });
+
+  it.each([['linear', 'new'], ['linear', 'old'], ['plane', 'new']] as const)('%s with its %s tools: one that lacks its ID on one of its two lists and its key on the other keeps its place in Needs You', async (id, style) => {
+    await start();
+    const company = dusk.companies[id];
+    const whole = fakeIssue(1, { due: dayFromNow(-1) });
+    company.issues = [whole, fakeIssue(2)];
+    await signIn(id, style);
+    await sync();
+    const before = cards();
+    expect(before).toHaveLength(1);
+    for (const [own, everyones] of [['id', 'key'], ['key', 'id']] as const) {
+      company.issues = [{ ...whole, [own]: '', forAll: { [own]: whole[own], [everyones]: '' } }, fakeIssue(2)];
+      await sync();
+      expect(keys(id)).toEqual(['WEB-1', 'WEB-2']);
+      expect(cards()).toEqual(before);
+    }
+  });
+
+  it.each([['linear', 'new'], ['linear', 'old'], ['plane', 'new']] as const)('%s with its %s tools: after the same person signed in again, one whose ID is only on the list of everyone keeps its place too', async (id, style) => {
+    await start();
+    const company = dusk.companies[id];
+    const whole = fakeIssue(1, { due: dayFromNow(-1) });
+    company.issues = [whole, fakeIssue(2)];
+    const { browser, line } = await signIn(id, style);
+    await sync();
+    const before = cards();
+    expect(before).toHaveLength(1);
+    company.issues = [{ ...whole, title: '', id: '', forAll: { id: whole.id } }, fakeIssue(2)];
+    await browser.signIn(id);
+    await sync();
+    expect(keys(id)).toEqual(['WEB-1', 'WEB-2']);
+    expect(cards()).toEqual(before);
+    expect(await line()).toMatchObject({ line: '2 open issues are assigned to you, 1 is due. 1 open issue could not be read.' });
   });
 
   it.each([['linear', 'new'], ['linear', 'old'], ['plane', 'new']] as const)('%s with its %s tools: one that lacks something else on each of its two lists counts once', async (id, style) => {

@@ -49,6 +49,7 @@
 - [x] 8.1 A full page that does not say whether more follow is never taken for the last one, so no card closes for an item on a later page
 - [x] 8.2 An item that keeps coming without something Dusk needs keeps its row and its card, known by its ID or its key
 - [x] 8.3 Workstreams says how many open issues of a tool it had to leave out
+- [x] 8.4 A list that was cut short leaves the last whole one in Workstreams for a while, and the page says that it could not refresh that tool
 
 ## Left for later
 

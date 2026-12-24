@@ -91,10 +91,11 @@ export function signedInTracker(signIn: SignIn, tracker: Tracker, generation: nu
         // person, stays only when the issue is on this person's own list: it may be somebody else's now.
         keeps: (row) => {
           const same = row.account === account;
-          const came = found.odd.get(ownId(tracker, row.id)) ?? (same ? found.odd.get(row.issueKey) : undefined);
-          return came !== undefined && (came.mine || (same && !row.mine));
+          const came = [found.odd.get(ownId(tracker, row.id)), same ? found.odd.get(row.issueKey) : undefined];
+          return came.some((odd) => odd && (odd.mine || (same && !row.mine)));
         },
-        incomplete: found.incomplete && (found.missing > 0 || 'list'),
+        incomplete: found.unnamed > 0,
+        cutShort: found.cutShort,
         note: missingWords(found.missing, 'open issue') ?? undefined,
         repair,
         account,

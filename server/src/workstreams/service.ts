@@ -35,6 +35,8 @@ export const CACHE_MS = 120_000;
  * the whole CACHE_MS would leave its rows off the board for two minutes after every start.
  */
 export const COLD_RETRY_MS = 15_000;
+/** How long the last whole list of a tracker stands in for one that was cut short, as in Needs You. */
+export const WHOLE_LIST_MS = 15 * 60_000;
 /** The longest a tracker's own `Retry-After` holds back that early read. */
 export const MAX_COLD_RETRY_MS = 60_000;
 /** How many times one request reads again when the accounts change under it. */
@@ -64,8 +66,11 @@ function retryAfterOf(err: unknown): number {
 
 export type SourceSnapshot = Omit<TrackerSnapshot, 'workstreams'> & { workstreams: SourceWorkstream[] };
 
-/** One source's answer: rows of its own from a tracker, or pull requests still to be placed from GitHub. */
-interface SourceRead { rows: SourceWorkstream[]; prs?: GitHubPr[]; unreadable?: number }
+/**
+ * One source's answer: rows of its own from a tracker, or pull requests still to be placed from GitHub.
+ * `partial` when the tracker's list was cut short.
+ */
+interface SourceRead { rows: SourceWorkstream[]; prs?: GitHubPr[]; unreadable?: number; partial?: boolean }
 
 export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
   const { config, request = fetch, readKey = readEnvValue, now = Date.now } = deps;
@@ -198,8 +203,15 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     let asked = 0;
     results.forEach((result, index) => {
       const tracker = configured[index];
-      if (result.status === 'fulfilled') previous.set(tracker, { ...result.value, at: now(), account: accounts.get(tracker)! });
-      else {
+      if (result.status === 'fulfilled') {
+        const { partial } = result.value;
+        const before = previous.get(tracker);
+        if (partial) unavailable.push(tracker);
+        // An issue that a list cut short leaves out may still be open, so the last whole list stands a while.
+        if (!partial || !before || before.partial || now() - before.at >= WHOLE_LIST_MS) {
+          previous.set(tracker, { ...result.value, at: now(), account: accounts.get(tracker)! });
+        }
+      } else {
         unavailable.push(tracker);
         // Asking again changes nothing for one that waits for the person, and its own row says so.
         if (tracker === 'github' || !signedOut.has(tracker)) {

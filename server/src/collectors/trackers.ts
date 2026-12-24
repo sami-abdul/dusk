@@ -104,10 +104,11 @@ export interface TrackerReadResult {
   keeps?: (row: StoredTrackerRow) => boolean;
   /**
    * Set when an item came back with no usable id, so which stored row it is cannot be told. Every
-   * stored row this read does not replace then stays until a complete read. It is `list` when each
-   * item came whole and the list itself did not, as when it changed while it was read.
+   * stored row this read does not replace then stays until a complete read.
    */
-  incomplete?: boolean | 'list';
+  incomplete?: boolean;
+  /** The same for a list that did not come whole, as when it changed while it was read. */
+  cutShort?: boolean;
   /** Which account the read used, stored with its items so a later change goes out only for it. */
   account?: string;
   /** What to do about `error`, when it is not a key to check. */
