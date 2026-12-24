@@ -2,6 +2,7 @@ import { useRef, type ReactNode } from 'react';
 import { ArrowUpRight } from 'lucide-react';
 import type { RegisterLine } from '@/components/side-panel';
 import { useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
+import { whenCut } from '@/lib/cut-text';
 
 const tab = { target: '_blank', rel: 'noopener noreferrer' } as const;
 const NOTHING: RegisterLine = () => {};
@@ -26,7 +27,7 @@ export function WorkLine({ mark, title, says, saysTitle, bad = false, out: { lab
   return (
     <div ref={ref} className="work-build-line" {...data}>
       <span className="work-build-mark">{mark}</span>
-      {href ? <a className="work-build-name" href={href} {...tab} title={title}>{title}</a> : <span className="work-build-name" title={title}>{title}</span>}
+      {href ? <a className="work-build-name" href={href} {...tab} {...whenCut(title)}>{title}</a> : <span className="work-build-name" {...whenCut(title)}>{title}</span>}
       <span className="work-build-out">{label}{href && <ArrowUpRight strokeWidth={1.8} aria-hidden />}</span>
       {says && <span className="work-build-says" data-bad={bad ? '' : undefined} title={saysTitle || undefined}>{says}</span>}
     </div>

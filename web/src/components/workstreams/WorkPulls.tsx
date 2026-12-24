@@ -4,6 +4,7 @@ import { Button } from '@/components/comms/controls';
 import { SkeletonBone } from '@/components/LoadingSkeleton';
 import { safeHttpUrl } from '@/lib/api';
 import { fullMoment } from '@/lib/comms-words';
+import { whenCut } from '@/lib/cut-text';
 import { useOpenInT3 } from '@/lib/open-in-t3';
 import type { FoundWorkstreamDetail, WorkAgent, WorkBuild } from '@/lib/types';
 import { agentWords, buildsInOrder, buildWords, modulesOf, seenWords, turnOf } from '@/lib/workstreams-builds';
@@ -86,7 +87,7 @@ export function WorkPulls({ detail, nowMs, beside }: WorkPullsProps) {
             <section key={id} className="work-part" data-work-module={id} data-work-open={open ? '' : undefined}>
               <h3 className="work-part-line">
                 <ChevronRight className="work-module-chevron" strokeWidth={1.8} aria-hidden />
-                <button type="button" className="work-build-name" aria-expanded={open} title={name} onClick={() => setTurned((was) => new Map(was).set(id, !open))}>{name}</button>
+                <button type="button" className="work-build-name" aria-expanded={open} {...whenCut(name)} onClick={() => setTurned((was) => new Map(was).set(id, !open))}>{name}</button>
                 <span className="work-module-far">
                   {progress && progress.all > 0
                     ? <><WorkBar progress={progress} /><span>{progress.done} of {progress.all}</span></>

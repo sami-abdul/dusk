@@ -4,6 +4,7 @@ import { ChevronRight, CircleDashed, NotebookPen } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useHold } from '@/hooks/useHold';
+import { whenCut } from '@/lib/cut-text';
 import { isNewGroup } from '@/lib/workstreams-changes';
 import type { WorkHit, WorkSection } from '@/lib/workstreams-list';
 import { looseLine } from '@/lib/workstreams-words';
@@ -48,7 +49,7 @@ function GroupLine({ index, register, id, name, count, chosen, held, naming, onO
       <h2 className="flex min-w-0">
         {naming
           ? <NameField value={name} label={`New name for ${name}`} max={WORK_NAME_MAX} className="work-name-field" typed={typedName} onDone={(next, byKey) => onNamed(one, next, byKey)} />
-          : <button type="button" className="work-group-name" title={name}>{name}</button>}
+          : <button type="button" className="work-group-name" {...whenCut(name)}>{name}</button>}
       </h2>
       {count > 0 && <span className="work-group-count">{count}</span>}
       <DotsButton name={name} held={held} onPress={(button) => onMenu(one, button)} />

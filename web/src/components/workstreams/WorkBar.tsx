@@ -20,7 +20,7 @@ export function RowProgress({ row }: { row: FoundWorkstream }) {
   if (row.progress && row.progress.all > 0) {
     const [done, ...more] = progressParts(row.progress);
     return (
-      <div className="work-far" title={progressWords(row.progress)}>
+      <div className="work-far" title={more.length > 0 ? progressWords(row.progress) : undefined}>
         <WorkBar progress={row.progress} />
         <span className="work-far-words">{done}{more.map((part) => <span key={part} className="work-far-more">, {part}</span>)}</span>
       </div>

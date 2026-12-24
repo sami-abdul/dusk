@@ -136,8 +136,9 @@ function AboutPart({ row, context, detail, failed, onRetry, nowMs, onPlaceMenu, 
   const listRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(listRef, { axis: 'y' });
   const [everyPlace, setEveryPlace] = useState(false);
-  const { next, places, standing, waitsOn } = row;
+  const { next, places, standing } = row;
   const theirs = (detail?.waits ?? []).filter(({ on }) => on !== 'you');
+  const people = [...new Set(theirs.map(({ on }) => on))];
   const status = statusLine(row, nowMs);
   const moved = movedWords(row.movedAt, nowMs);
   const few = placesInOrder(places, PLACES_EACH);
@@ -172,7 +173,7 @@ function AboutPart({ row, context, detail, failed, onRetry, nowMs, onPlaceMenu, 
         {theirs.length > 0 && (
           <SideSection title="You wait for" count={theirs.length}>
             <FirstFew of={theirs} few={FEW_WAITS} className={MORE_IN_PANEL}>
-              {(shown) => shown.map((wait, at) => <WaitLine key={`${wait.kind}:${wait.ref}:${at}`} wait={wait} waitsOn={waitsOn} index={index++} register={hover.registerItem} nowMs={nowMs} />)}
+              {(shown) => shown.map((wait, at) => <WaitLine key={`${wait.kind}:${wait.ref}:${at}`} wait={wait} waitsOn={people} index={index++} register={hover.registerItem} nowMs={nowMs} />)}
             </FirstFew>
           </SideSection>
         )}
@@ -259,7 +260,8 @@ export function WorkPanel({ title, part, onPart, messages, asks, ...about }: Wor
   const parts = PANEL_PARTS.filter((one) => there[one]);
   const shown = part && there[part] ? part : there.needs ? 'needs' : 'about';
   const at = parts.indexOf(shown);
-  const waits = mine.length > 0 && <OwnWaits waits={mine} waitsOn={row.waitsOn} builds={detail?.builds} nowMs={nowMs} />;
+  const people = [...new Set((detail?.waits ?? []).filter(({ on }) => on !== 'you').map(({ on }) => on))];
+  const waits = mine.length > 0 && <OwnWaits waits={mine} waitsOn={people} builds={detail?.builds} nowMs={nowMs} />;
 
   return (
     <div data-work-panel={row.id} data-work-part={shown} className="flex min-h-0 flex-1 flex-col">
@@ -289,7 +291,7 @@ export function WorkPanel({ title, part, onPart, messages, asks, ...about }: Wor
             )}
           </div>
         ))}
-        {shown === 'pulls' && <WorkPulls detail={detail} nowMs={nowMs} beside={row.waitsOn} />}
+        {shown === 'pulls' && <WorkPulls detail={detail} nowMs={nowMs} beside={people} />}
         {shown === 'messages' && messages && <WorkMessages messages={messages} detail={detail} nowMs={nowMs} />}
         {shown === 'about' && <AboutPart {...about} page={page} />}
       </div>

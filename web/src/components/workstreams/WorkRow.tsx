@@ -4,6 +4,7 @@ import { ChevronRight, Ellipsis, GitPullRequest, Pin } from 'lucide-react';
 import { useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useHold, type Point } from '@/hooks/useHold';
 import { fullMoment, shortAge } from '@/lib/comms-words';
+import { whenCut } from '@/lib/cut-text';
 import { hasPulls } from '@/lib/workstreams-builds';
 import type { WorkHit } from '@/lib/workstreams-list';
 import { STANDING_WORDS, counted, namesInShort, statusLine } from '@/lib/workstreams-words';
@@ -126,7 +127,7 @@ export const WorkRow = memo(function WorkRow({
             {naming ? (
               <NameField value={row.name} label={`New name for ${row.name}`} max={WORK_NAME_MAX} placeholder={FOUND_NAME} className="work-name-field" typed={typedName} onDone={(name, byKey) => onNamed(one, name, byKey)} />
             ) : (
-              <button type="button" className="work-name" title={row.name} onFocus={() => onNear(row.id)}>{row.name}</button>
+              <button type="button" className="work-name" {...whenCut(row.name)} onFocus={() => onNear(row.id)}>{row.name}</button>
             )}
             {row.pinned && !groupName && <Pin className="size-3 shrink-0 text-[var(--ink-tertiary)]" strokeWidth={1.8} aria-label="Pinned" />}
           </div>
@@ -138,15 +139,15 @@ export const WorkRow = memo(function WorkRow({
         <RowProgress row={row} />
         <div className="work-say">
           <div className="work-lines">
-            <p className="work-status" title={status}>{status}</p>
+            <p className="work-status" {...whenCut(status)}>{status}</p>
             {found ? (
-              <p className="work-next" data-work-found={found.kind} title={found.text}><span>{found.kind === 'context' ? 'Context' : found.ref ?? 'In'}</span>{found.text}</p>
+              <p className="work-next" data-work-found={found.kind} {...whenCut(found.text)}><span>{found.kind === 'context' ? 'Context' : found.ref ?? 'In'}</span>{found.text}</p>
             ) : row.next && (
-              <p className="work-next" title={row.next.text}><span>Next</span>{row.next.text}</p>
+              <p className="work-next" {...whenCut(row.next.text)}><span>Next</span>{row.next.text}</p>
             )}
           </div>
           {waitsOn.length > 0 && (
-            <div className="work-on" title={`Waits on ${waitsOn.join(', ')}`}>
+            <div className="work-on" title={waitsOn.length > 2 ? `Waits on ${waitsOn.join(', ')}` : undefined}>
               <span className="work-faces">{waitsOn.slice(0, 2).map((name) => <WorkFace key={name} name={name} beside={waitsOn} />)}</span>
               <span className="work-on-words">Waits on {namesInShort(waitsOn)}</span>
             </div>

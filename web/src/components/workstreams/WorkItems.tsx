@@ -4,6 +4,7 @@ import { Button } from '@/components/comms/controls';
 import { SkeletonBone } from '@/components/LoadingSkeleton';
 import { safeHttpUrl } from '@/lib/api';
 import { fullMoment } from '@/lib/comms-words';
+import { whenCut } from '@/lib/cut-text';
 import type { FoundTask, FoundWorkstream } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { contentsOf, type WorkInside } from '@/lib/workstreams-list';
@@ -39,12 +40,12 @@ function ItemLink({ url, title, struck = false }: { url: string; title: string; 
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      title={title}
+      {...whenCut(title)}
       className={cn(look, "outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-[var(--brand)]")}
     >
       {title}
     </a>
-  ) : <span title={title} className={look}>{title}</span>;
+  ) : <span {...whenCut(title)} className={look}>{title}</span>;
 }
 
 export function TaskItem({ task, nowMs }: { task: FoundTask; nowMs: number }) {
