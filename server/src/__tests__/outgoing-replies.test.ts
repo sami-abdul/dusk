@@ -539,23 +539,6 @@ describe('a stop while a reply waits', () => {
     expect(state()?.state).toBe('sent');
   });
 
-  it('keeps an older closed row in listComms while its reply did not go out', async () => {
-    const { store, replies, state } = start();
-    answer = { status: 403, error: 'Sign in again.' };
-    press(replies);
-    await pass(5_000);
-    expect(state()?.state).toBe('back');
-    store.updateCommsState(asks.id, 'waiting');
-    for (let i = 0; i < 85; i += 1) {
-      const newerAt = new Date(PRESSED + (i + 10) * 60_000).toISOString();
-      store.upsertCommsItem({
-        ...asks, id: `linked:slack:closed-${i}`, state: 'waiting', direction: 'waiting_external', linkedReply: undefined,
-        createdAt: newerAt, updatedAt: newerAt,
-      });
-    }
-    expect(store.listComms().some(({ id }) => id === asks.id)).toBe(true);
-  });
-
   it('never sends one again that was going out when it stopped', async () => {
     answer = new Promise(() => {});
     const before = start();

@@ -4095,20 +4095,21 @@ export class Store {
    */
   listComms(hiddenGroups: readonly string[] = []): CommsItem[] {
     const shown = outsideOf(hiddenGroups);
-    const isActive = `(direction = 'inbound' AND state = 'needs_reply')
-       OR (direction = 'outbound_draft' AND state = 'pending_review')
-       OR COALESCE(json_extract(linked_reply_json, '$.outgoing.state'), 'sent') <> 'sent'`;
     const active = this.db
       .prepare(
         `SELECT id FROM comms_items
-         WHERE (${isActive}) AND ${shown}
+         WHERE ((direction = 'inbound' AND state = 'needs_reply')
+            OR (direction = 'outbound_draft' AND state = 'pending_review')) AND ${shown}
          ORDER BY updated_at DESC, rowid`
       )
       .all(...hiddenGroups);
     const others = this.db
       .prepare(
         `SELECT id FROM comms_items
-         WHERE NOT (${isActive}) AND ${shown}
+         WHERE NOT (
+           (direction = 'inbound' AND state = 'needs_reply')
+           OR (direction = 'outbound_draft' AND state = 'pending_review')
+         ) AND ${shown}
          ORDER BY updated_at DESC, rowid LIMIT 80`
       )
       .all(...hiddenGroups);
