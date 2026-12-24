@@ -978,7 +978,7 @@ describe('onboarding scan preview', () => {
     });
     const others = (preview: Awaited<ReturnType<typeof scanner.preview>>) =>
       preview.machines.filter((m) => !m.thisDevice).map(({ name, threads, state }) => ({ name, threads, state }));
-    // Nothing more comes by itself, so the import step is not told to wait for it.
+    // Nothing more comes by itself, so setup is not told to wait for it.
     const alone = await scanner.preview();
     expect(alone).toMatchObject({ source: 'live', t3Connected: reads, totals: { userThreads: 0 }, notes: [] });
     expect(alone.connecting).toBeUndefined();
@@ -1421,7 +1421,7 @@ describe('onboarding API', () => {
     expect((await inject('GET', '/api/snapshot')).json().pushStatus.settings.quietHours).toMatchObject({ enabled: true, start: '22:00', end: '07:00' });
   });
 
-  it('previews the import read-only, with a sample when T3 is absent', async () => {
+  it('reads what T3 has without a change, with a sample when T3 is absent', async () => {
     server = await start();
     const changes = () => (server!.store.db.prepare('SELECT total_changes() AS n').get() as { n: number }).n;
     const version = (await inject('GET', '/api/onboarding/state')).json().state.version;
