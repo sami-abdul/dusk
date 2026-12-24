@@ -12,7 +12,9 @@ import { json, mount, stubWindow, unmountAll } from '@/components/onboarding/__t
 import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
 import type { Source } from '@/lib/environments-api';
 import { FluidProvider } from '@/lib/fluid-provider';
+import { T3State } from '@/lib/open-in-t3';
 import type { DashboardSnapshot, InboxCard, ThreadMessageItem } from '@/lib/types';
+import { t3State } from '@/lib/__tests__/t3-state';
 
 const at = (minute: number) => `2026-12-01T09:${String(minute).padStart(2, '0')}:00.000Z`;
 const questions = readQuestions([
@@ -79,9 +81,9 @@ afterEach(async () => {
 
 /** The page of an open card, once its conversation is there. */
 async function page(card: InboxCard): Promise<string> {
-  const { markup } = await mount(() => CardDetail(props(card)));
+  const { view } = await mount(() => CardDetail(props(card)));
   await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
-  return markup();
+  return renderToStaticMarkup(<T3State.Provider value={t3State()}><FluidProvider>{view()}</FluidProvider></T3State.Provider>);
 }
 const words = (html: string) => html.replace(/<style.*?<\/style>/gs, '').replace(/<[^>]+>/g, ' ').replace(/&#x27;/g, "'").replace(/\s+/g, ' ');
 /** The bubble of what is asked, and what stands below the conversation. */
@@ -122,7 +124,8 @@ describe.each(['link', 'reader'] as const)('the card of a question that T3 waits
   it('leads to T3 when the question cannot be shown, and takes no message for it', async () => {
     const html = await page(askCard(where, { summary: 'The agent asks something in T3', body: 'The agent asks something in T3' }, { question: null }));
     expect(words(bubble(html))).toContain('The agent asks something in T3');
-    expect(dock(html)).toMatch(/data-answer-in-t3.*href="[^"]*studio\/colours".*Open in T3/s);
+    expect(words(dock(html))).toContain(`${where === 'link' ? 'Answer this one' : 'This question cannot be shown here. Answer it'} in T3. Open in T3`);
+    expect(dock(html)).toMatch(/data-answer-in-t3.*href="https:\/\/app\.t3\.codes\/threads\/studio\/colours"/s);
     expect(html).not.toMatch(/data-prompt-composer|data-linked-reply|data-decision-panel|<textarea|data-send-answers/);
   });
 });

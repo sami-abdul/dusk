@@ -1,31 +1,17 @@
 import { useCallback, useState } from 'react';
 import { Check, Copy, ExternalLink, Lock, ShieldAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { InTheBrowser } from '@/components/inbox/InTheBrowser';
 import { ToneBadge } from '@/components/ToneBadge';
 import { formatRelativeTime, safeHttpUrl } from '@/lib/api';
+import { useOpenInT3 } from '@/lib/open-in-t3';
 import type { T3ApprovalRequest, T3RuntimeRequest, T3SecretRequest } from '@/lib/pr11-types';
 
-/**
- * Validates a T3 deep-link: accepts `https:`, `http:`, and `t3-thread:` URLs only.
- * Rejects `javascript:`, `data:`, and malformed URLs.
- */
-export function safeT3Link(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (
-      parsed.protocol === 'https:' ||
-      parsed.protocol === 'http:' ||
-      parsed.protocol === 't3-thread:'
-    ) {
-      return parsed.toString();
-    }
-  } catch {
-    // invalid URL
-  }
-  return null;
+/** The ways to a request in T3: the address it came with, or its thread when that is no address. */
+function useT3Links(t3Url: string | null | undefined, threadLink: string | null | undefined) {
+  const open = useOpenInT3();
+  const own = open(t3Url);
+  return own.link ? own : open(threadLink);
 }
 
 /**
@@ -128,7 +114,7 @@ function SecretRequestCard({
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const signInUrl = safeHttpUrl(request.url);
-  const t3OpenUrl = safeT3Link(request.t3Url ?? threadLink);
+  const { link: t3Link, inBrowser } = useT3Links(request.t3Url, threadLink);
 
   const copyCode = useCallback(async () => {
     if (!request.deviceCode) return;
@@ -217,7 +203,7 @@ function SecretRequestCard({
                 </a>
               </Button>
             )}
-            {t3OpenUrl && (
+            {t3Link && (
               <Button
                 asChild
                 size="compact"
@@ -225,16 +211,12 @@ function SecretRequestCard({
                 leadingIcon={Lock}
                 trailingIcon={ExternalLink}
               >
-                <a
-                  href={t3OpenUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  data-open-t3-secret
-                >
+                <a {...t3Link} data-open-t3-secret>
                   Open in T3 to save securely
                 </a>
               </Button>
             )}
+            <InTheBrowser link={inBrowser} size="compact" />
           </div>
         </div>
       </div>
@@ -249,7 +231,7 @@ function ApprovalRequestCard({
   request: T3ApprovalRequest;
   threadLink?: string | null;
 }) {
-  const t3OpenUrl = safeT3Link(request.t3Url ?? threadLink);
+  const { link: t3Link, inBrowser } = useT3Links(request.t3Url, threadLink);
 
   return (
     <section
@@ -290,13 +272,14 @@ function ApprovalRequestCard({
             Native T3 permission approvals cannot be submitted through pending-question tools or chat messages. Approve or deny this prompt directly in T3.
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            {t3OpenUrl && (
+            {t3Link && (
               <Button asChild size="compact" variant="primary" trailingIcon={ExternalLink}>
-                <a href={t3OpenUrl} target="_blank" rel="noopener noreferrer" data-open-t3-approval>
+                <a {...t3Link} data-open-t3-approval>
                   Open in T3 to approve or deny
                 </a>
               </Button>
             )}
+            <InTheBrowser link={inBrowser} size="compact" />
           </div>
         </div>
       </div>

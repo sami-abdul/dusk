@@ -1,4 +1,4 @@
-import { createElement } from 'react';
+import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { AutomationSettingsView } from '@/components/AutomationSettingsView';
@@ -7,12 +7,18 @@ import {
   ModelEffortPicker,
   reconcileSelectionWithCatalog,
 } from '@/components/composer/ModelEffortPicker';
-import { parseT3RuntimeRequest, safeT3Link, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
+import { parseT3RuntimeRequest, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
 import { safeHttpUrl } from '@/lib/api';
 import { FluidProvider } from '@/lib/fluid-provider';
+import { T3State } from '@/lib/open-in-t3';
 import { normalizeProviderCatalogPayload } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import type { DashboardSnapshot } from '@/lib/types';
+import { t3State } from './t3-state';
+
+/** As the app shows it once the server has said how threads open. */
+const inTheApp = (node: ReactNode) =>
+  renderToStaticMarkup(createElement(T3State.Provider, { value: t3State() }, createElement(FluidProvider, null, node)));
 
 function makeSnapshot(overrides: Partial<DashboardSnapshot> = {}): DashboardSnapshot {
   return {
@@ -305,7 +311,6 @@ describe('Slice 4: Live catalog normalization & retired-model cleanup without re
 
 describe('Slice 4: capability boundaries of what T3 asks', () => {
   it('keeps permission approvals and secret requests clearly bounded to Open in T3 without breaking safeHttpUrl', () => {
-    expect(safeT3Link('t3-thread://v2/env-test/thread-42')).toBe('t3-thread://v2/env-test/thread-42');
     expect(safeHttpUrl('t3-thread://v2/env-test/thread-42')).toBeNull();
     expect(safeHttpUrl('https://sso.example.test/device')).toBe('https://sso.example.test/device');
 
@@ -317,18 +322,9 @@ describe('Slice 4: capability boundaries of what T3 asks', () => {
         prompt: 'Approve shell command',
       },
     })!;
-    const approvalHtml = renderToStaticMarkup(
-      createElement(
-        FluidProvider,
-        null,
-        createElement(SecretRequestBanner, {
-          request: approval,
-          threadLink: 't3-thread://v2/env-test/thread-42',
-        })
-      )
-    );
+    const approvalHtml = inTheApp(createElement(SecretRequestBanner, { request: approval, threadLink: 't3-thread://v2/env-test/thread-42' }));
     expect(approvalHtml).toContain('Open in T3 to approve or deny');
-    expect(approvalHtml).toContain('href="t3-thread://v2/env-test/thread-42"');
+    expect(approvalHtml).toContain('href="https://app.t3.codes/threads/env-test/thread-42"');
 
     const secret = parseT3RuntimeRequest({
       t3RuntimeRequest: {
@@ -339,19 +335,10 @@ describe('Slice 4: capability boundaries of what T3 asks', () => {
         deviceCode: 'ABCD-1234',
       },
     })!;
-    const secretHtml = renderToStaticMarkup(
-      createElement(
-        FluidProvider,
-        null,
-        createElement(SecretRequestBanner, {
-          request: secret,
-          threadLink: 't3-thread://v2/env-test/thread-42',
-        })
-      )
-    );
+    const secretHtml = inTheApp(createElement(SecretRequestBanner, { request: secret, threadLink: 't3-thread://v2/env-test/thread-42' }));
     expect(secretHtml).toContain('direct action in T3');
     expect(secretHtml).toContain('Open in T3 to save securely');
-    expect(secretHtml).toContain('href="t3-thread://v2/env-test/thread-42"');
+    expect(secretHtml).toContain('href="https://app.t3.codes/threads/env-test/thread-42"');
   });
 });
 

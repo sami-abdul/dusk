@@ -2,12 +2,14 @@ import { useEffect } from 'react';
 import { ExternalLink } from 'lucide-react';
 import { BRAND } from '@dusk/shared';
 import type { CardQuestion, T3Drafts, ToldAnswer } from '@dusk/shared/t3-asks';
+import { InTheBrowser } from '@/components/inbox/InTheBrowser';
 import { QuestionForm, ToldAnswers } from '@/components/inbox/QuestionForm';
 import { Button } from '@/components/ui/button';
 import { ApiError, api, replyFailure } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { clearScopedDraft, scopedDraftKey } from '@/lib/draft-store';
 import type { Source } from '@/lib/environments-api';
+import { threadWords, useOpenInT3 } from '@/lib/open-in-t3';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 
 const sourceOf = (card: Pick<InboxCard, 'metadata'>) => card.metadata.environment as Source | undefined;
@@ -59,12 +61,14 @@ export function T3Question({ card, question, online, onSnapshot }: {
       : away ? `${away} cannot be reached right now. What you choose is kept, and you can send it once it is back.` : null} />;
 }
 
-/** Stands in place of the reply box where there is no form for what T3 asks. */
-export function AnswerInT3({ words, threadUrl }: { words: string; threadUrl: string | null }) {
+/** Stands in place of the reply box where there is no form for what T3 asks. `why`: what keeps it from this card. */
+export function AnswerInT3({ why, threadLink }: { why: string | null; threadLink: string | null }) {
+  const { link, inBrowser, place } = useOpenInT3()(threadLink);
   return <div data-answer-in-t3 className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-sm text-ink">
-    <p>{words}</p>
-    {threadUrl && <Button asChild variant="secondary" trailingIcon={ExternalLink}>
-      <a href={threadUrl} target="_blank" rel="noopener noreferrer">Open in T3</a>
+    <p>{why ? `${why} Answer it in ${place ?? 'T3'}.` : `Answer this one in ${place ?? 'T3'}.`}</p>
+    {link && <Button asChild variant="secondary" trailingIcon={ExternalLink}>
+      <a {...link}>{threadWords(inBrowser)}</a>
     </Button>}
+    <InTheBrowser link={inBrowser} />
   </div>;
 }

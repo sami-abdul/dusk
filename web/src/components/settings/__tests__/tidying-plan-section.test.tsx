@@ -5,6 +5,7 @@ import { candidates, planWith } from '../../onboarding/__tests__/fixtures';
 import { byAttr, byType, click, hasAttr, mount, reply, settle, stubWindow, unmountAll, type Mounted } from '../../onboarding/__tests__/harness';
 import { NoPlans } from '../../tidying/NoPlans';
 import { PlanCards } from '../../tidying/PlanCards';
+import { hasUnsentWork } from '@/lib/chunk-recovery';
 import { TidyingPlanSection, type PlanChange } from '../TidyingPlanSection';
 
 const [codex, claude] = candidates;
@@ -22,7 +23,7 @@ const onCodex = { provider: 'codex-main', model: 'model-mini', effort: 'low' };
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('fetch', (url: string) => http(url));
-  stubWindow();
+  stubWindow({ sessionStorage: { length: 0 } });
 });
 
 afterEach(async () => {
@@ -83,14 +84,18 @@ describe('the tidying plan in Settings', () => {
 
   it('saves another plan only when the button that names it is pressed, with the profile its list was read under', async () => {
     const { screen, set } = await open(listOf(), onCodex);
+    expect(hasUnsentWork()).toBe(false);
     await pickCard(screen, 'claude-side');
     expect(onSave).not.toHaveBeenCalled();
+    // So after an update the page does not load itself anew yet.
+    expect(hasUnsentWork()).toBe(true);
     expect(byAttr(screen.view(), 'data-save-plan')).toMatchObject({ disabled: false, children: 'Tidy with Claude' });
     await click(byAttr(screen.view(), 'data-save-plan'));
     expect(onSave).toHaveBeenCalledExactlyOnceWith({ provider: 'claude-side', model: 'small-model', effort: null, profile: 'env-A', sorting: true });
     // Saved: it is the one in use, and there is nothing left to press.
     await set({ provider: 'claude-side', model: 'small-model', effort: null });
     expect(hasAttr(screen.view(), 'data-save-plan')).toBe(false);
+    expect(hasUnsentWork()).toBe(false);
     // A change made in another window shows as such, not as a pick to press here.
     await set(onCodex);
     expect(cards(screen).pick?.providerInstanceId).toBe('codex-main');

@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowLeft, Check, CheckCheck, Clock, ExternalLink, EyeOff, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { ArrowLeft, Check, CheckCheck, Clock, ExternalLink, EyeOff, Globe, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { ChatThread } from '@/components/chat/ChatThread';
 import { DraftEditor } from '@/components/chat/DraftEditor';
 import { needsReplyContext, type DraftLaterActivity } from '@dusk/shared';
@@ -25,7 +25,8 @@ import {
   type DecisionDraft,
 } from '@/components/decision/logic';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
-import { parseT3RuntimeRequest, safeT3Link, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
+import { InTheBrowser } from '@/components/inbox/InTheBrowser';
+import { parseT3RuntimeRequest, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
 import { AnswerInT3, asksInT3, questionOf, T3Question } from '@/components/inbox/T3Question';
 import { WaitsBelow, waitsBelow } from '@/components/inbox/WaitsBelow';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
@@ -62,7 +63,8 @@ import {
   writeScopedDraft,
 } from '@/lib/draft-store';
 import { notifyEditableContainerUnmounting } from '@/lib/shortcut-guard';
-import { openThread, type Source } from '@/lib/environments-api';
+import type { Source } from '@/lib/environments-api';
+import { IN_THE_BROWSER, threadWords, useOpenInT3 } from '@/lib/open-in-t3';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { useCanReach } from '@/lib/reach';
 import { spring } from '@/lib/springs';
@@ -401,16 +403,15 @@ export function CardDetail({
     const submittedDecisions = failedConflict.payload.decisions ?? [];
     const submittedNote = failedConflict.text;
     const submittedFiles = failedConflict.payload.files ?? [];
-    const detailMessage =
-      failedConflict.errorMessage && !/^HTTP 409$/i.test(failedConflict.errorMessage)
-        ? failedConflict.errorMessage
-        : 'Another tab or sync already answered or updated one or more items on this card.';
+    const said =
+      failedConflict.errorMessage && !/^HTTP 409$/i.test(failedConflict.errorMessage) ? failedConflict.errorMessage : null;
+    const detailMessage = said ?? 'One or more items were answered or changed meanwhile.';
 
     const isNonRetryable = failedConflict.nonRetryable === true;
     setDecisionConflict({
       cardId: conflictCardId,
       askMessageId: conflictAskId,
-      message: detailMessage,
+      message: said ?? 'Check your answers, then send again.',
       keptUnansweredCount: 0,
       keptNote: false,
       nonRetryable: isNonRetryable,
@@ -968,7 +969,7 @@ export function CardDetail({
   }, [busy, onBusyChange]);
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
 
-  const threadUrl = safeT3Link(source && card.threadLink ? openThread(card.threadLink, source) : card.threadLink);
+  const { link: threadLink, inBrowser: threadInBrowser, place: threadPlace } = useOpenInT3()(card.threadLink);
   const showDecisions = listsDecisions(card, snapshot.trackers);
 
   // Decisions that still need the person: no complete answer is chosen yet, or the chosen one has to be reviewed.
@@ -976,7 +977,9 @@ export function CardDetail({
     ({ index }) => !decision.selections.some((s) => s.index === index) || decision.staleRows.some((row) => row.index === index)
   ).length;
 
-  const about = [KIND_META[card.kind].label, workspaceLabel, environmentName];
+  const where = threadPlace && `In ${threadPlace}`;
+  // First, because a narrow line loses its end, and nothing else says it.
+  const about = [where, KIND_META[card.kind].label, workspaceLabel, environmentName];
   const meta = [...about, formatLocalTime(card.askCreatedAt)].filter(Boolean).join(' · ');
   const closed = closedReason(card.resolutionNote);
   const statusLabel = card.status === 'done' ? doneLabel(card.resolutionNote) : STATUS_LABELS[card.status];
@@ -1068,7 +1071,8 @@ export function CardDetail({
             priority={card.priority}
             busy={anyHeaderBusy}
             finishing={headerDoneBusy}
-            threadUrl={threadUrl}
+            threadLink={threadLink}
+            threadInBrowser={threadInBrowser}
             thread={
               threadCount > 1
                 ? {
@@ -1130,12 +1134,19 @@ export function CardDetail({
               </div>
             </div>
 
-            {(threadUrl || open) && (
+            {(threadLink || open) && (
               <div data-card-actions className="ml-auto flex max-w-full shrink-0 items-center gap-1.5">
-                {threadUrl && (
-                  <Button asChild size="icon-compact" variant="ghost" aria-label="Open in T3" className="shrink-0">
-                    <a href={threadUrl} target="_blank" rel="noopener noreferrer">
+                {threadLink && (
+                  <Button asChild size="icon-compact" variant="ghost" aria-label={threadWords(threadInBrowser)} title={threadWords(threadInBrowser)} className="shrink-0">
+                    <a {...threadLink}>
                       <ExternalLink />
+                    </a>
+                  </Button>
+                )}
+                {threadInBrowser && (
+                  <Button asChild size="icon-compact" variant="ghost" aria-label={IN_THE_BROWSER} title={IN_THE_BROWSER} className="shrink-0">
+                    <a {...threadInBrowser}>
+                      <Globe />
                     </a>
                   </Button>
                 )}
@@ -1579,13 +1590,14 @@ export function CardDetail({
                 A previous T3 confirmation for this draft had an uncertain outcome. Check the thread first, then retry to notify the agent without sending a client message.
               </span>
               <div className="flex flex-wrap items-center gap-2">
-                {threadUrl && (
+                {threadLink && (
                   <Button asChild size="compact" variant="ghost" trailingIcon={ExternalLink}>
-                    <a href={threadUrl} target="_blank" rel="noopener noreferrer">
+                    <a {...threadLink}>
                       Open thread
                     </a>
                   </Button>
                 )}
+                <InTheBrowser link={threadInBrowser} size="compact" variant="ghost" />
                 <Button
                   type="button"
                   size="compact"
@@ -1711,7 +1723,7 @@ export function CardDetail({
                   <p className="font-medium">
                     {decisionConflict.nonRetryable
                       ? 'Check original thread in T3 — nothing was sent.'
-                      : 'Another tab or sync already answered or updated one or more items — nothing was sent.'}
+                      : 'One or more items were answered or changed meanwhile. Nothing was sent.'}
                   </p>
                   <p className="opacity-85">
                     {decisionConflict.message}
@@ -1734,7 +1746,7 @@ export function CardDetail({
             )}
           {phone ? !waits && <div ref={setSendSlot} className="shrink-0 empty:hidden" /> : decisionPanel}
           {waits && !question && !runtimeRequest && (
-            <AnswerInT3 words={source ? 'Answer this one in T3.' : 'This question cannot be shown here. Answer it in T3.'} threadUrl={threadUrl} />
+            <AnswerInT3 why={source ? null : 'This question cannot be shown here.'} threadLink={card.threadLink} />
           )}
           {source && open && !inT3 && <LinkedReply card={card} keysEnabled={keysEnabled} decision={decision} onSnapshot={onSnapshot} />}
           {!source && (!waits || runtimeRequest) && <div data-composer-dock className="shrink-0">
