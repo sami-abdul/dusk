@@ -7,7 +7,7 @@ import { closedByThread, linkedSource, type LinkedSource } from './t3-host/linke
 import { refusalOf, type NewThread } from './t3-host/new-thread.js';
 import { unread, type T3ProviderLimits } from './t3-host/provider-limits.js';
 import { asksTheSame, choicesFor, choseTheSame, howItEnded, maskIn, questionOf, told, type KeptQuestion } from './t3-host/questions.js';
-import { forAsk, isSameReply, replyIds, startIds, type ReplyIds } from './t3-host/reply-ids.js';
+import { askOfReply, forAsk, isSameReply, replyIds, startIds, type ReplyIds } from './t3-host/reply-ids.js';
 import { HostError, textHash, threadId as t3Id, UnknownOutcome } from './t3-host/types.js';
 import { withTypedAnswers } from './answers/numbered.js';
 import { AnswerReader, closedByWords, isClosedByWords, type WordsOnTheirWay } from './answers/reader.js';
@@ -782,7 +782,11 @@ export async function createApp(opts?: {
     // The link says at once what the history reader finds with its next pass.
     activity: (threadIds) => new Map([...store.threadActivity(threadIds), ...environments.activityOf(threadIds)]),
     isBusy: (card) => inFlightCardMutations.has(card.id) || answers.readingOf(card) !== undefined,
-    isRead: (card, messageId) => answers.hasRead(card, messageId),
+    isRead: (card, messageId) => {
+      const answered = store.replyByMessage(card.threadId ?? '', messageId)?.askMessageId ?? askOfReply(messageId, [card.askMessageId]);
+      // Null is an ask that nobody here can name, and of most messages nobody can say which one they answer.
+      return (answered !== undefined && answered !== card.askMessageId) || answers.hasRead(card, messageId);
+    },
     changed: (card, closed) => {
       if (closed) environments.cardsMoved();
       sync.askRead(card);

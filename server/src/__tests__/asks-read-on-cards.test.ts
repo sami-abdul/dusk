@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import webpush from 'web-push';
 import { THIS_COMPUTER } from '../own-devices.js';
 import { setPersonTimeZone } from '../person-time.js';
+import { forAsk, replyIds } from '../t3-host/reply-ids.js';
 import { Store } from '../db.js';
 import { askPlan, item, when } from './fixtures/asks.js';
 import { anotherMachine, at, cleanUp, database, dusk, later, listed, NEEDS, ownHistory, said, type Said } from './fixtures/linked-machine.js';
@@ -164,6 +165,17 @@ describe.each(['a paired machine', 'this computer'] as const)('an ask of %s that
     vi.spyOn(Date, 'now').mockImplementation(() => now() + 11 * 60_000);
     await d.restarts(true);
     expect(d.asked.at(-1)?.question.messages.at(-1)).toMatchObject({ id: 'merged', text: MERGED.text });
+  });
+
+  it('settles nothing with an answer that another inbox sent to another ask', async () => {
+    const d = await shop(where);
+    d.says((say) => [item(say(ASK))]);
+    const { messageId } = forAsk(replyIds('reply', 'a card', 'a press', 'Yes, go on.'), 'an-ask-from-before');
+    await d.writes(said(messageId, 'user', 'Yes, go on.', 8), said('goes-on', 'assistant', 'I go on with the header.', 9));
+    expect(d.asked).toHaveLength(2);
+    d.says((say) => ({ guesses: [{ guess: 1, is: 'settled', line: say('Yes, go on')[0] }] }));
+    await d.passes();
+    expect((await d.card()).status).toBe('open');
   });
 
   it('leaves the cards as the rules made them while no plan may read, and rings at once', async () => {
