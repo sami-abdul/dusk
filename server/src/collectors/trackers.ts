@@ -606,8 +606,8 @@ const isPlaneIssue = ({ name, sequence_id: number, target_date: day, assignees, 
   typeof name === 'string' && (typeof number === 'number' || isText(number)) && (day == null || typeof day === 'string') &&
   (assignees == null || (Array.isArray(assignees) && assignees.every(planeRef))) && (state == null || planeRef(state) !== null);
 
-/** One paged list of Plane: the rows that came, and why the rest did not. */
-interface PlaneList<T> { rows: T[]; error: string | null; status: number | null }
+/** One paged list of Plane: the rows that came, and why the rest did not. `longer`: it goes on after the last page that is read. */
+interface PlaneList<T> { rows: T[]; error: string | null; status: number | null; longer?: boolean }
 
 const listNames = new Intl.ListFormat('en-GB', { type: 'conjunction' });
 
@@ -671,7 +671,7 @@ async function readPlane(
       }
       if (!next) return { rows, error: null, status: null };
     }
-    return { rows, error: 'pagination incomplete', status: null };
+    return { rows, error: 'pagination incomplete', status: null, longer: true };
   }
 
   /** Why a part of a project did not come. A project may refuse what the key may read elsewhere, which is no refused key. */
@@ -800,11 +800,12 @@ async function readPlane(
           redirect: 'error',
           signal: AbortSignal.timeout(8000),
         });
+        // Plane does not show the members to a guest. A guest's own key still says whose it is.
         if (memRes.status === 403 && keyOwnerId) {
-          // Plane does not show the members to a guest. A guest's own key still says whose it is.
           membersMap.set(keyOwnerId, keyOwnerName);
           break;
         }
+        if (memRes.status === 403 && keyOwnerError) return { items: [], error: `Plane users/me unavailable (${keyOwnerError})` };
         if (!memRes.ok) {
           return { items: [], error: `Plane members HTTP ${memRes.status}` };
         }
@@ -893,6 +894,8 @@ async function readPlane(
     const items: OwnedTrackerItem[] = [];
     const keepIds: string[] = [];
     let unnamed = 0;
+    /** A project holds more than is read of it. As with every such list, what is missing stays for a while only. */
+    let cutShort = false;
     /** Stored IDs this read settled: filed, closed at Plane, or of no workspace. */
     const settled = new Set<string>();
     /** Projects that refuse the key and do not say whether the person is in them. */
@@ -923,7 +926,8 @@ async function readPlane(
 
       // The items on the pages that came count, also when a later page (of up to 10 x 100) does not.
       const issues = await readAll<PlaneIssue | null>(`${route}/issues`);
-      if (issues.error) miss(`issues ${reason(issues)}`);
+      if (issues.longer) cutShort = true;
+      else if (issues.error) miss(`issues ${reason(issues)}`);
       const openIssues: PlaneIssue[] = [];
       for (const iss of issues.rows) {
         if (!isText(iss?.id)) unnamed++;
@@ -1005,10 +1009,10 @@ async function readPlane(
       missingWords(keepIds.length + unnamed, 'open issue'),
       names.length > 0 ? `${BRAND.name} could not read all of ${listNames.format(shown)}.` : null,
       missingWords(oddProjects, 'project'),
-      listed.error ? CUT_SHORT_WORDS : null,
+      listed.error && !cutShort ? CUT_SHORT_WORDS : null,
     ].filter((words) => words !== null).join(' ');
     return {
-      items, error: null, keepIds, unread,
+      items, error: null, keepIds, unread, cutShort,
       incomplete: unnamed > 0,
       // Also right after a new key: a part that did not come says nothing about the rows it had before.
       keeps: ({ id }) => {

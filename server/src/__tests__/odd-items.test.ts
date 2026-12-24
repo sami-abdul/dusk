@@ -408,11 +408,34 @@ describe('the work items of Plane', () => {
   it('come also for a guest, who may not see the members', async () => {
     bench = await accountsBench();
     put([issue(1), issue(2, { assignees: ['plane-2'] })]);
-    answers('plane', ({ url }) => url.pathname.endsWith('/members/'), { status: 403 });
+    const members = ({ url }: FakeRequest) => url.pathname.endsWith('/members/');
+    answers('plane', members, { status: 403 });
     await connected('plane');
     expect(stored()).toEqual([1, 2]);
     expect(await line('plane')).toBe('1 open issue is assigned to you, 1 is due');
+    // Once Plane does not say whose key it is, a guest cannot be told from a refused key.
+    bench.services.services.plane.instead = (req) =>
+      (members(req) ? { status: 403 } : req.url.pathname.endsWith('/users/me/') ? { status: 500 } : undefined);
+    await bench.tick();
+    expect(stored()).toEqual([1, 2]);
+    expect(await line('plane')).toBe('Dusk could not read Plane just now. It tries again by itself.');
     expect(signIns()).toEqual([]);
+  });
+
+  it('beyond the first thousand of a project stay for fifteen minutes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    bench = await accountsBench();
+    const done = numbered(2, 1000, (n) => issue(n, { state: 'state-done' }));
+    // Plane lists the newest first, and the finished ones too.
+    put([...done, issue(1)]);
+    await connected('plane');
+    expect(stored()).toEqual([1]);
+    put([issue(1001), ...done, issue(1)]);
+    await bench.tick();
+    expect(stored()).toEqual([1, 1001]);
+    expect(await line('plane')).toBe(`2 open issues are assigned to you, 2 are due. ${WHOLE}`);
+    await readsFor(16);
+    expect(stored()).toEqual([1001]);
   });
 
   it('come also when one project or one member in a list cannot be read', async () => {
@@ -467,6 +490,33 @@ describe('the mail', () => {
     expect(cards()).toEqual([5]);
   });
 
+  it('is no fault of Missive when the one conversation there came in an odd shape', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    bench = await accountsBench();
+    const talk = make.missiveConversation(1);
+    bench.services.missive.conversations = [{ ...talk, message: { ...talk.message, reply_to_fields: [{ address: 'the shop' }] } }];
+    await connected('missive');
+    await readsFor(24);
+    expect(bench.openCards()).toEqual([]);
+    expect(bench.health('linked:missive')).toMatchObject({ state: 'degraded', summary: '0 items need you. 1 conversation could not be read.' });
+  });
+
+  it('is asked for no more once Missive asks for a pause', async () => {
+    bench = await accountsBench();
+    const talk = make.missiveConversation;
+    bench.services.missive.conversations = [talk(1), talk(2)];
+    await connected('missive');
+    bench.services.missive.conversations = [talk(2), ...numbered(3, 9, (n) => talk(n))];
+    const { requests } = bench.services.services.missive;
+    const before = requests.length;
+    answers('missive', ({ url }) => url.pathname.includes('/conv-5/'), { status: 429, headers: { 'retry-after': '30' } });
+    await bench.tick();
+    expect(cards()).toEqual(expect.arrayContaining([1, 2, 3, 4]));
+    const asked = requests.slice(before).map(({ url }) => url.pathname.replace('/v1/', ''));
+    expect(asked).not.toContain('users');
+    expect(asked).not.toContain('conversations/conv-9/messages');
+  });
+
   it('that a teammate answered in Missive counts as answered, not as odd', async () => {
     bench = await accountsBench();
     const talk = make.missiveConversation(1);
@@ -513,12 +563,33 @@ describe('the mail', () => {
   it('that comes without its text keeps its card, and one that has none asks nothing', async () => {
     bench = await accountsBench();
     const mail = make.outlookMessage;
-    bench.services.outlook.messages = [mail(1), mail(2)];
+    bench.services.outlook.messages = [mail(1)];
     await connected('outlook-zoho');
-    bench.services.outlook.messages = [mail(1, { bodyPreview: null }), mail(2, { bodyPreview: '' }), mail(3, { subject: 'Accepted: Lunch 3', bodyPreview: '' })];
+    bench.services.outlook.messages = [mail(1, { bodyPreview: null }), mail(2, { subject: 'Accepted: Lunch 2', bodyPreview: '' })];
     await bench.tick();
     expect(cards()).toEqual([1]);
     expect(summary('linked:outlook-zoho')).toBe('0 items need you. 1 email could not be read.');
+  });
+
+  it('that says nothing, as a picture alone, leaves what was asked before it', async () => {
+    bench = await accountsBench();
+    const talk = make.missiveConversation(1);
+    const mail = make.outlookMessage;
+    bench.services.missive.conversations = [talk];
+    bench.services.outlook.messages = [mail(2)];
+    await connected('missive');
+    await connected('outlook-zoho');
+    expect(cards()).toEqual([1, 2]);
+    bench.services.missive.conversations = [{ ...talk, message: { ...talk.message, id: 'msg-9', preview: null } }];
+    bench.services.outlook.messages = [mail(9, { conversationId: 'thread-2', bodyPreview: '' }), mail(2)];
+    await bench.tick();
+    expect(cards()).toEqual([1, 2]);
+    expect(['missive', 'outlook-zoho'].map((id) => bench.health(`linked:${id}`)?.state)).toEqual(['ok', 'ok']);
+    // Read or put away at its service, it waits no longer.
+    bench.services.missive.conversations = [];
+    bench.services.outlook.messages = bench.services.outlook.messages.map((one) => ({ ...one, isRead: true }));
+    await bench.tick();
+    expect(cards()).toEqual([]);
   });
 
   it('that is the newest of its conversation and came in an odd shape keeps the card of that conversation', async () => {
