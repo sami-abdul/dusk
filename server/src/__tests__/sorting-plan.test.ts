@@ -103,9 +103,15 @@ describe('the plan that may sort the work', () => {
     expect(mayPlanSort()).toEqual({ plan: null, why: 'no_plan' });
   });
 
-  it('is none once the person skips the rest of setup', async () => {
-    await setup(agreed(studio));
+  it('is none once the person skips the rest of setup, also when another window with setup finishes after that', async () => {
+    const { version } = await setup(agreed(studio));
     await finish({ skipped: true });
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'no_plan' });
+    // That window takes over what setup holds by now, and its next press finishes with that.
+    const late = await server.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { expectedVersion: version } });
+    expect(late.statusCode).toBe(409);
+    expect(late.json().state.preferences).toMatchObject({ maintenanceModel: null, maintenanceConsent: null });
+    await finish();
     expect(mayPlanSort()).toEqual({ plan: null, why: 'no_plan' });
   });
 
@@ -120,6 +126,59 @@ describe('the plan that may sort the work', () => {
 
     expect(await pickInSettings(studio, { sorting: true })).toMatchObject({ provider: 'studio', sorting: true });
     expect(mayPlanSort()).toEqual({ plan: studio, profile: 'A' });
+  });
+
+  it('is the one picked in Settings since, while setup with another one is still open, and after it', async () => {
+    const { version } = await setup(agreed(studio));
+    await pickInSettings(dana, { sorting: true });
+    expect(mayPlanSort()).toEqual({ plan: dana, profile: 'A' });
+    // The window with setup hears of it at its next save, and finishing does not bring the first plan back.
+    const late = await server.inject({ method: 'PATCH', url: '/api/onboarding/state', payload: { currentStep: 5, expectedVersion: version } });
+    expect(late.statusCode).toBe(409);
+    expect(late.json().state.preferences).toMatchObject({ maintenanceModel: dana, maintenanceConsent: { plan: dana, profile: 'A', sorting: true } });
+    await finish();
+    expect(mayPlanSort()).toEqual({ plan: dana, profile: 'A' });
+  });
+
+  it('is none while setup is open and an earlier build\'s window saved another plan in Settings, or took it away', async () => {
+    await setup(agreed(studio));
+    await pickInSettings(dana);
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'not_agreed' });
+    await setup(agreed(studio));
+    await settings({ provider: '', model: '', effort: null, profile: 'A' });
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'no_plan' });
+  });
+
+  it('is the one picked in Settings since, also for a setup window that is open after another one skipped setup', async () => {
+    await finish({ skipped: true });
+    const { version } = await setup(agreed(studio));
+    await pickInSettings(dana, { sorting: true });
+    const late = await server.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { expectedVersion: version } });
+    expect(late.statusCode).toBe(409);
+    await finish();
+    expect(mayPlanSort()).toEqual({ plan: dana, profile: 'A' });
+  });
+
+  it('stays agreed to in setup when a window of an earlier build saves the same plan in Settings', async () => {
+    await setup(agreed(studio));
+    expect(await pickInSettings({ ...studio, effort: 'high' })).toMatchObject({ provider: 'studio', effort: 'high', sorting: false });
+    expect(mayPlanSort()).toEqual({ plan: { ...studio, effort: 'high' }, profile: 'A' });
+    await finish();
+    expect(mayPlanSort()).toEqual({ plan: { ...studio, effort: 'high' }, profile: 'A' });
+  });
+
+  it('is not agreed to under another T3 profile by what setup was told under the first', async () => {
+    await setup(agreed(studio));
+    t3Names('B');
+    await pickInSettings(studio, { profile: 'B' });
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'not_agreed' });
+  });
+
+  it('leaves an open setup window its version while Settings says nothing new', async () => {
+    const { version } = await setup(agreed(studio));
+    await pickInSettings(studio, { sorting: true });
+    await settings({ intervalMinutes: 60 });
+    expect(new OnboardingStore(store).read().version).toBe(version);
   });
 
   it('stays through a change of its level and of anything that is no plan', async () => {
@@ -137,10 +196,27 @@ describe('the plan that may sort the work', () => {
     expect(mayPlanSort()).toEqual({ plan: null, why: 'not_agreed' });
   });
 
-  it('is none when an earlier build, which knows nothing of the mark, picked another plan since', async () => {
+  /** What an earlier build, which knows nothing of the mark, leaves behind when a plan is picked there. */
+  const pickInEarlierBuild = ({ providerInstanceId: provider, model, effort }: MaintenanceModelConfig) => {
+    store.setMeta('automation_settings', JSON.stringify({ provider, model, effort }));
+    store.setMeta('automation_plan_chosen', JSON.stringify({ provider, model, profile: 'A' }));
+  };
+
+  it('is none when an earlier build picked another plan since', async () => {
     await pickInSettings(studio, { sorting: true });
-    store.setMeta('automation_settings', JSON.stringify({ provider: 'dana', model: 'm', effort: null }));
-    store.setMeta('automation_plan_chosen', JSON.stringify({ provider: 'dana', model: 'm', profile: 'A' }));
+    pickInEarlierBuild(dana);
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'not_agreed' });
+    // Nor when a window which that build left open saves the first plan again in this one.
+    const again = new AutomationService(store, config, () => {});
+    expect(again.update({ provider: 'studio', model: 'm', effort: null }, { profile: 'A' })).toMatchObject({ provider: 'studio', sorting: false });
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'not_agreed' });
+  });
+
+  it('stays none when that build picks the first plan again, after this one had started in between', async () => {
+    await pickInSettings(studio, { sorting: true });
+    pickInEarlierBuild(dana);
+    new AutomationService(store, config, () => {});
+    pickInEarlierBuild(studio);
     expect(mayPlanSort()).toEqual({ plan: null, why: 'not_agreed' });
   });
 
@@ -184,6 +260,14 @@ describe('the plan that may sort the work', () => {
     expect(mayPlanSort()).toEqual({ plan: studio, profile: 'A' });
     expect(mayPlanSort()).toEqual({ plan: studio, profile: 'A' });
   });
+
+  it('is none when a pick that did not say it was made while T3 had no name for the profile', async () => {
+    await pickInSettings(studio, { sorting: true });
+    fs.rmSync(file('t3', 'environment-id'));
+    await pickInSettings(studio, { profile: 'local' });
+    t3Names('A');
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'not_agreed' });
+  });
 });
 
 describe('the first sorting', () => {
@@ -214,6 +298,21 @@ describe('the first sorting', () => {
     expect(find).toHaveBeenCalledTimes(1);
     await settings({ enabled: true });
     expect(find).toHaveBeenCalledTimes(2);
+  });
+
+  it('starts again with an agreement under another T3 profile, also when the plan has the same ID there', async () => {
+    await pickInSettings(studio, { sorting: true });
+    t3Names('B');
+    await pickInSettings(studio, { sorting: true, profile: 'B' });
+    expect(find).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not start again when T3 names its profile', async () => {
+    fs.rmSync(file('t3', 'environment-id'));
+    await pickInSettings(studio, { sorting: true, profile: 'local' });
+    t3Names('A');
+    await settings({ intervalMinutes: 60 });
+    expect(find).toHaveBeenCalledTimes(1);
   });
 
   it('does not start on an agreement that did not say it, or without a plan', async () => {

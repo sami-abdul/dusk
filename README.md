@@ -29,7 +29,7 @@ sh scripts/install.sh
 
 The first one must print `v24` or a higher number. The last one says what it will do and asks before it changes anything.
 
-If somebody gave you Dusk as a file, use `tar -xzf ~/Downloads/dusk.tar.gz -C ~/dusk` in place of the third command.
+If somebody gave you Dusk as a file, use `tar -xf ~/Downloads/dusk*.tar* -C ~/dusk` in place of the third command. The stars fit the name that your browser gave it, since Safari saves `dusk.tar.gz` as `dusk.tar`. Delete an older one from Downloads first.
 
 ## What happens next
 
@@ -76,7 +76,7 @@ Dusk has no server of its own and counts nothing about you. Something leaves you
 | You install or update Dusk | It fetches its code from GitHub and packages from npm. |
 | T3 Code links other computers | Their threads come to Dusk and your replies go to them, directly or through T3 Connect. |
 | You connect a tool such as GitHub, Slack or Missive | Dusk asks that tool what waits on you. A message to a person leaves only after you confirm it. |
-| You pick a plan for tidying | Open questions, failed checks and conversations that wait on you go to that plan, for example Claude, with sender, channel, subject and day. To sort your work, it gets the titles of threads, tasks and pull requests and the names of projects and repositories. When it cannot run, they go to another of your plans. |
+| You pick a plan for tidying | Open questions, failed checks and conversations that wait on you go to that plan, for example Claude, with sender, channel, subject and day. When it cannot run, they go to another of your plans. To sort your work, the plan you picked also gets the titles of threads, tasks and pull requests and the names of projects and repositories. |
 | You turn on alerts | The title and the first words go to your phone or browser, encrypted, through the service its maker runs for alerts. |
 | You set dictation up | It fetches packages from PyPI and a speech model from Hugging Face. What you say stays here. |
 

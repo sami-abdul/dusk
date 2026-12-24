@@ -14,6 +14,7 @@ import * as trackers from '../collectors/trackers.js';
 import { loadConfig } from '../config.js';
 import { createApp } from '../index.js';
 import type { RuntimeConfig, TimelineUpdatedEvent } from '../types.js';
+import { shaped, t3Id } from './t3-id-shapes.js';
 
 vi.mock('../collectors/health.js', () => ({
   collectHealthAndUsage: vi.fn(async () => ({
@@ -470,8 +471,10 @@ describe('Slice 2 — activeRun detection, queued -> running -> completed lifecy
     seedThread(id);
     const visible: string[] = [];
     for (let i = 0; i < 40; i++) {
-      const messageId = `row-${String(i).padStart(2, '0')}`;
-      seedMessage(messageId, id, 'assistant', messageId, stamp);
+      // A person's message carries the longest ID that T3 writes, an agent's a shorter one.
+      const name = `row-${String(i).padStart(2, '0')}`;
+      const messageId = i % 2 ? t3Id(name, 563) : shaped(name);
+      seedMessage(messageId, id, 'assistant', name, stamp);
       if (i >= 12 && i < 32) continue;
       visible.push(messageId);
       seedTurnItem('turn-' + messageId, id, 'assistant_message', 'completed', t1, { messageId });
@@ -482,11 +485,16 @@ describe('Slice 2 — activeRun detection, queued -> running -> completed lifecy
     expect(latest.statusCode).toBe(200);
     const page = latest.json().messages.map((m: { id: string }) => m.id);
     expect(page).toEqual(visible.slice(-16));
-    const older = await server.app.inject({ method: 'GET', url: url + '&before=' + stamp + '&beforeId=' + page[0] });
-    expect(older.statusCode).toBe(200);
-    expect(older.json().messages.map((m: { id: string }) => m.id)).toEqual(visible.slice(0, -16));
-    expect((await server.app.inject({ method: 'GET', url: url + '&beforeId=missing-clock' })).statusCode).toBe(400);
-    expect((await server.app.inject({ method: 'GET', url: url + '&before=' + t1 + '&beforeId=bad%27' })).statusCode).toBe(400);
+    for (const [before, rest] of [[page[0], visible.slice(0, -16)], [visible[3], visible.slice(0, 3)]] as const) {
+      const older = await server.app.inject({ method: 'GET', url: `${url}&before=${stamp}&beforeId=${encodeURIComponent(before)}` });
+      expect(older.statusCode).toBe(200);
+      expect(older.json().messages.map((m: { id: string }) => m.id)).toEqual(rest);
+      const one = await server.app.inject({ method: 'GET', url: `/api/threads/th-pages/messages/${encodeURIComponent(before)}` });
+      expect(one.json().message).toMatchObject({ id: before, text: /row-\d\d/.exec(before)![0] });
+    }
+    for (const cursor of ['&beforeId=missing-clock', `&before=${t1}&beforeId=bad%00`]) {
+      expect((await server.app.inject({ method: 'GET', url: url + cursor })).statusCode).toBe(400);
+    }
   });
 
   it('transitions a queued user message through queued -> running -> completed and immediately drops messages removed from turn_items or cancelled', async () => {
