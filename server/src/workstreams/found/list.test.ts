@@ -137,6 +137,8 @@ describe('the list', () => {
   it('takes the rows that an earlier version stored, which knew no progress and no builds', async () => {
     const first = start(source(busy()));
     const { workstreams } = await look(first);
+    const opened = workstreams.map(({ id }) => foundWorkstreamDetailSchema.strict().parse(first.detail(id)));
+    expect(opened.flatMap(({ tasks }) => tasks)).not.toEqual([]);
     first.stop();
     const { list } = store.db.prepare('SELECT list FROM work_list').get() as { list: string };
     const earlier = JSON.stringify(JSON.parse(list, (key, value) => (['progress', 'stages'].includes(key) ? undefined : value)));

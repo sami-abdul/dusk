@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { z } from 'zod';
 import {
-  CONNECTOR_SEND_POLICIES, defaultOnboardingPreferences, HOST_CAPABILITY_NAMES,
+  aboutTask, CONNECTOR_SEND_POLICIES, defaultOnboardingPreferences, HOST_CAPABILITY_NAMES,
   LAST_SAVED_STEP, LIVE_EVENT_NAMES, mergePreferences, ONBOARDING_STEP_COUNT, ONBOARDING_STEP_IDS, onboardingStepNumber, pullBuild, ROUTE_KINDS, ROUTE_LABELS,
   savedStep, stepSavedAs, threadBuild,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState, type AutomationTaskConfig,
@@ -166,18 +166,24 @@ describe('the builds of a workstream', () => {
   });
 
   it.each([
-    [{ task: 'NW-131' }, true], [{ task: null }, true], [{ module: 'milestone:7' }, true], [{ module: null }, true], [{ asFound: true }, true],
+    [{ task: 'nw-131' }, true], [{ task: null }, true], [{ module: 'milestone:7' }, true], [{ module: null }, true], [{ asFound: true }, true],
     // One press says one thing.
-    [{ task: 'NW-131', module: null }, false], [{ asFound: false }, false], [{ task: '' }, false], [{}, false],
+    [{ task: 'nw-131', module: null }, false], [{ asFound: false }, false], [{ task: '' }, false], [{}, false],
   ])('are put where the person says: %j', (body, right) => {
     expect(schemas.workBuildChangeSchema.safeParse(body).success).toBe(right);
   });
 
   it.each([
     [{ about: threadBuild(`studio:${'t'.repeat(512)}`) }, true], [{ link: 'confirmed' }, true], [{ link: 'not_about_it' }, true],
-    [{ link: 'certain' }, false], [{ about: '' }, false], [{ about: 'task:NW-131', link: 'confirmed' }, false],
+    [{ link: 'certain' }, false], [{ about: '' }, false], [{ about: aboutTask({ id: 'nw-131' }), link: 'confirmed' }, false],
   ])('get a message or lose it as the person says: %j', (body, right) => {
     expect(schemas.workMessageChangeSchema.safeParse(body).success).toBe(right);
+  });
+
+  it('show a message on one line, whichever way its tool breaks one', () => {
+    const says = (text: string) => schemas.workMessageSchema.shape.text.safeParse(text).success;
+    expect(says('The prices are in. Can you look?')).toBe(true);
+    for (const end of ['\n', '\r', '\v', '\f', '\u0085', '\u2028', '\u2029']) expect(says(`The prices are in.${end}Can you look?`)).toBe(false);
   });
 });
 

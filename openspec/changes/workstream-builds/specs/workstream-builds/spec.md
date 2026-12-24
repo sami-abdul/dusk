@@ -19,7 +19,7 @@ The threads of a build SHALL be those that work on it, its own first: the one th
 - **THEN** the thread stands on the upper one and not on the lower one
 
 ### Requirement: Where A Build Stands
-A build SHALL have one stage, the first of these that fits. `landed`: it is merged. `held`: its agent waits for an answer, its tests fail, it has a conflict or changes are asked for, and no thread of its own runs. `running`: a thread of its own runs. `review`: somebody is asked for a review, or the repository wants one. `ready`: it is approved or needs no review, its tests pass, and it is no draft. `idle`: everything else. Whatever its stage, a build SHALL name all that holds it back, each with whom it waits on, since when, and where that opens. The one to deal with first SHALL stand first.
+A build SHALL have one stage, the first of these that fits. `landed`: it is merged. `held`: its agent waits for an answer, its tests fail, it has a conflict or changes are asked for, and no thread of its own runs. `running`: a thread of its own runs. `review`: somebody is asked for a review, or the repository wants one. `ready`: it is approved or needs no review, its tests pass or it is known to have none, and it is no draft. `idle`: everything else. Whatever its stage, a build SHALL name all that holds it back, each with whom it waits on, since when, and where that opens. The one to deal with first SHALL stand first.
 
 #### Scenario: An agent repairs the tests
 - **WHEN** the tests of a pull request fail and its own thread runs
@@ -44,11 +44,15 @@ The module of a task SHALL be its topmost parent in the same workstream, else it
 - **THEN** the module of NW-131 is NW-100, and its number counts NW-131 and not NW-120 or NW-100
 
 ### Requirement: The Task Of A Build
-The task of a build SHALL be the one that T3 itself links to it, else the one whose key stands in the title or the branch of the pull request, else in those of its thread, else in those of the thread above. Only a key that the tracker knows SHALL count. What the person says SHALL win over all of these, SHALL hold at every later look, and SHALL be taken back with Undo. A build SHALL say how its task is known.
+The task of a build SHALL be the one that T3 itself links to it, else the one whose key stands in the title or the branch of the pull request, else in those of its thread, else in those of the thread above. Only a key that the tracker knows SHALL count. Two accounts can use the same key, so a key SHALL count for the account that the build belongs to, and for none when nobody can tell which that is. What the person says SHALL win over all of these, SHALL hold at every later look, also when the task gets another key, and SHALL be taken back with Undo. A build SHALL say how its task is known.
 
 #### Scenario: Two keys
 - **WHEN** a pull request is called "NW-131: Return policy" and its thread is called "NW-90 clean-up"
 - **THEN** its task is NW-131, known by its name
+
+#### Scenario: Two clients with the same key
+- **WHEN** two connected Linear accounts each have a task ENG-12, and a message in the channel of one client names ENG-12
+- **THEN** it stands under the task of that client and never under the other one
 
 ### Requirement: Live With Few Requests
 A run that begins or ends, a merge and a new ask SHALL be on an open panel within five seconds, without a look at all the work. No answer SHALL wait for GitHub. GitHub SHALL be asked once about a pull request that is over, and again about an open one only when T3 or GitHub gives a later time for it, about up to 50 in one request. What GitHub said SHALL carry its age.

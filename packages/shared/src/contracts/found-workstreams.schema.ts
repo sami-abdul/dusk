@@ -157,7 +157,7 @@ export const workMessageSchema = z.object({
   channel: z.string(),
   direction: z.enum(['in', 'out']),
   person: z.string().nullable(),
-  text: z.string().refine((value) => !/[\r\n]/.test(value), 'A message stands on one line here.'),
+  text: z.string().refine((value) => !/[\r\n\v\f\u0085\u2028\u2029]/u.test(value), 'A message stands on one line here.'),
   at: z.string(),
   conversation: z.string().nullable(),
   url: webUrl.nullable(),
