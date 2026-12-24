@@ -21,6 +21,7 @@ import { useFinger } from '@/hooks/useMediaQuery';
 import { tomorrowMorningIso } from '@/lib/api';
 import { cardHeadline, cardSource } from '@/lib/card-kinds';
 import { spring } from '@/lib/springs';
+import { useReading } from '@/lib/still-open';
 import type { CardStatus, InboxCard } from '@/lib/types';
 import {
   formatDueChip,
@@ -32,6 +33,7 @@ import {
 } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
 import { listScrolls, revealQueueRow } from './queue-place';
+import { ReadingBadge } from './ReadingBadge';
 
 export type QueueStatusTab = 'open' | 'later' | 'closed';
 const TAB_ORDER: QueueStatusTab[] = ['open', 'later', 'closed'];
@@ -109,6 +111,7 @@ function QueueRow({
       : card.items.length > 1
         ? getRemainingDecisionItems(card).length
         : card.items.length;
+  const reading = useReading(card);
   const outboxUnconfirmed =
     outboxBadge?.status === 'unconfirmed' ||
     (outboxBadge?.status === 'failed' &&
@@ -240,11 +243,11 @@ function QueueRow({
                 {due.label}
               </ToneBadge>
             )}
-            {remainingDecisions > 1 && (
+            {remainingDecisions > 1 && (reading ? <ReadingBadge /> : (
               <ToneBadge tone="brand" numeric>
                 {remainingDecisions} {card.kind === 'tracker_triage' ? 'due items' : 'decisions'}
               </ToneBadge>
-            )}
+            ))}
             {workspaceLabel && <ToneBadge tone="neutral">{workspaceLabel}</ToneBadge>}
           </span>
         )}

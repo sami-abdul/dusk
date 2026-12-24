@@ -19,6 +19,7 @@ import {
   rowDefaultAction,
   rowRevision,
   selectSafeDefaults,
+  settledByWords,
   storedDraft,
   type AskChangedMark,
   type DecisionDraft,
@@ -267,7 +268,7 @@ export function useDecisionDraft(card: InboxCard | null) {
         const nextReopened = opts?.replaceExisting ? [] : current.reopened.slice();
         for (const sel of selectionsToRestore) {
           const rowModel = currentRows.find((r) => r.index === sel.index);
-          if (rowModel?.answered) continue;
+          if (rowModel?.answered && !settledByWords(rowModel)) continue;
           if (
             sel.choice !== 'default' &&
             sel.choice !== 'approve' &&
