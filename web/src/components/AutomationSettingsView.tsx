@@ -564,7 +564,7 @@ export function AutomationSettingsView({
     <div
       data-settings-view
       // While the note below stays at the top, what the keyboard moves to stops under it, not behind it.
-      className={cn('ci-view-reveal h-full overflow-y-auto px-5 py-6 sm:px-8', notice?.retry && 'scroll-pt-44 sm:scroll-pt-32')}
+      className={cn('ci-view-reveal h-full overflow-y-auto px-5 py-6 sm:px-8', notice?.retry && 'scroll-pt-52 sm:scroll-pt-40')}
     >
       <div className="mx-auto max-w-4xl space-y-6 pb-10">
         {/* Header */}

@@ -183,7 +183,7 @@ A part of setup that scrolls SHALL end with the last thing a person can see in i
 ## MODIFIED Requirements
 
 ### Requirement: Plain Words on Screens One and Three
-Screen 1 SHALL explain under its title that Dusk reads the operator's T3 threads and pulls out every ask that needs them, which waits until they answer. Screen 3 SHALL say what to do on that screen and nothing about tidying, and SHALL NOT show a read-only pill. It SHALL say in one line how many threads it leaves out and why, with the threads agents started described as such. While no thread came in, its title SHALL say that there is nothing to import yet, and its button SHALL go on without the word Import. A sample SHALL be marked as one.
+Screen 1 SHALL explain under its title that Dusk reads the operator's T3 threads and pulls out every ask that needs them, which waits until they answer. Screen 3 SHALL say what to do on that screen and nothing about tidying, and SHALL NOT show a read-only pill. It SHALL say in one line how many threads it leaves out and why, with the threads agents started described as such. Once a read has ended and no thread came in, its title SHALL say that there is nothing to import yet, and its button SHALL go on without the word Import. A sample SHALL be marked as one.
 
 #### Scenario: First screen
 - **WHEN** the sample inbox opens
@@ -200,6 +200,18 @@ Screen 1 SHALL explain under its title that Dusk reads the operator's T3 threads
 #### Scenario: No T3 connected
 - **WHEN** the person went on without connecting a T3
 - **THEN** the title says there is nothing to import yet, the text says to connect T3 on step 2, the numbers are marked as a sample, and the button reads Continue
+
+#### Scenario: Replay without T3
+- **WHEN** the person replays setup from Settings while no T3 is connected
+- **THEN** the text says to connect T3 in Settings, Connections, since step 2 of a replay connects nothing
+
+#### Scenario: A read that fails
+- **WHEN** the step shows 15 threads, and the person presses Scan again while Dusk does not answer
+- **THEN** the title says that the threads could not be read, not that there is nothing to import, the card says why and offers to scan again, and the button reads Continue
+
+#### Scenario: Scan again with the keyboard
+- **WHEN** the person reaches Scan again with the keyboard and presses it
+- **THEN** the button stays in its place while the scan runs, and does nothing until it ends
 
 #### Scenario: T3 without open threads
 - **WHEN** T3 is connected and has no threads yet, or every thread there is settled, was started by an agent or is one that the settings skip

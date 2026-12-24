@@ -16,15 +16,17 @@ interface Words {
   button: 'Import' | 'Continue';
 }
 
-/** What this screen says about a scan, and what to do on it. */
-function wordsFor(scan: ScanState): Words {
+/** What this screen says about a scan, and what to do on it. A replay (`live` false) connects nothing on step 2. */
+function wordsFor(scan: ScanState, live: boolean): Words {
   const some = (copy: string): Words => ({ title: "Here's what we'll import", copy, button: 'Import' });
   const nothing = (copy: string): Words => ({ title: 'Nothing to import yet', copy, button: 'Continue' });
-  if (scan.status === 'error') return nothing('No threads were read. Nothing is changed.');
+  // Setup waited, and no thread came. Any other error is a read that failed, which says nothing about what is in T3.
+  if (scan.status === 'error' && scan.waited) return nothing('No threads were read. Nothing is changed.');
+  if (scan.status === 'error') return { title: 'Your threads could not be read', copy: 'Press Scan again, or Continue to go on without them for now.', button: 'Continue' };
   if (scan.status !== 'ready' || !scan.result || scan.result.connecting) return some('Reading your T3 threads. Nothing is changed.');
   const { source, machines, totals: { userThreads, buriedAsks } } = scan.result;
   if (source === 'synthetic') {
-    return nothing(`T3 is not connected. The card shows a sample of what ${BRAND.name} would find. Connect T3 on step 2 to see your own threads.`);
+    return nothing(`T3 is not connected. The card shows a sample of what ${BRAND.name} would find. Connect T3 ${live ? 'on step 2' : 'in Settings, Connections,'} to see your own threads.`);
   }
   if (userThreads === 0) {
     return nothing(machines.every(({ state }) => state === 'read')
@@ -41,12 +43,15 @@ function wordsFor(scan: ScanState): Words {
 
 /** Screen 3: how many threads the read-only scan found, and which machine each came from. It asks for nothing. */
 export function ImportPreviewStep({
+  live,
   scan,
   onRescan,
   touch,
   onContinue,
   onBack,
 }: {
+  /** False in a replay of setup. */
+  live: boolean;
   scan: ScanState;
   onRescan: () => void;
   touch: boolean;
@@ -56,7 +61,8 @@ export function ImportPreviewStep({
   const result = scan.status === 'ready' ? scan.result : null;
   // A paired machine is still sending its threads: the counts wait for them, and setup reads again.
   const reading = scan.status === 'idle' || scan.status === 'loading' || Boolean(result?.connecting);
-  const { title, copy, button } = wordsFor(scan);
+  const { title, copy, button } = wordsFor(scan, live);
+  const busy = scan.status === 'loading';
   const leftOut = result && !result.connecting ? leftOutText(result.totals.excluded) : null;
 
   return (
@@ -65,8 +71,9 @@ export function ImportPreviewStep({
       title={title}
       copy={copy}
       extra={
-        scan.status === 'ready' ? (
-          <button type="button" className="onb-link" data-onb-rescan onClick={onRescan}>
+        // Not taken away while the scan it started runs, which would take the keyboard's place with it.
+        scan.status === 'ready' || (busy && scan.result) ? (
+          <button type="button" className="onb-link" data-onb-rescan aria-disabled={busy || undefined} onClick={() => !busy && onRescan()}>
             <RefreshCw className="size-3" aria-hidden="true" /> Scan again
           </button>
         ) : undefined

@@ -722,6 +722,8 @@ describe('the setup flow', () => {
     expect(flow.markup()).toContain('Preview');
     for (const screen of [SampleInboxStep, ConnectT3Step, ImportPreviewStep, TidyingStep, ConnectorsStep]) {
       await settle();
+      // Its step 2 connects nothing, so the import step may not send anybody there.
+      if (screen === ImportPreviewStep) expect(byType(flow.view(), screen).live).toBe(false);
       // The plan in use is marked, and not picked for the person here either.
       if (screen === TidyingStep) {
         expect(flow.markup()).toContain('Pick a plan first');
@@ -1029,7 +1031,7 @@ describe('the setup flow', () => {
       for (let t = 0; t < ms; t += 500) await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     };
     await wait(4_000);
-    expect(preview().scan).toMatchObject({ status: 'ready', result: { connecting: true } });
+    expect(preview()).toMatchObject({ live: true, scan: { status: 'ready', result: { connecting: true } } });
     // While the machine connects, the header claims no count either.
     expect(flow.markup()).not.toContain('agent threads left out');
 

@@ -84,7 +84,7 @@ describe('screen 3: import preview', () => {
   const onRescan = vi.fn();
   const onContinue = vi.fn();
 
-  const mountImport = (scan: ScanState = scanned()) => mount(() => ImportPreviewStep({ scan, onRescan, touch: false, onContinue, onBack: vi.fn() }));
+  const mountImport = (scan: ScanState = scanned(), live = true) => mount(() => ImportPreviewStep({ live, scan, onRescan, touch: false, onContinue, onBack: vi.fn() }));
   const markup = async (scan?: ScanState) => (await mountImport(scan)).markup();
   const text = (html: string, start: RegExp) => html.match(start)?.[1].replace(/<[^>]*>/g, ' ').replaceAll('&#x27;', "'").replace(/\s+/g, ' ').trim();
   /** What the screen says: its title, its text, and its button without the key beside it. */
@@ -183,11 +183,20 @@ describe('screen 3: import preview', () => {
       expect(words(await markup(scanned({ totals: nothing, machines: machines('read', state) }))), state)
         .toEqual(['Nothing to import yet', 'No threads came in. The card says why.', 'Continue']);
     }
-    expect(words(await markup({ status: 'error', result: null, error: 'down' }))).toEqual(['Nothing to import yet', 'No threads were read. Nothing is changed.', 'Continue']);
+    const waited = scanned({ connecting: true, totals: nothing, machines: machines('sending') });
+    expect(words(await markup({ ...waited, status: 'error', error: 'late', waited: true }))).toEqual(['Nothing to import yet', 'No threads were read. Nothing is changed.', 'Continue']);
+  });
+
+  it('says after a read that failed that the threads could not be read, not that there are none', async () => {
+    for (const result of [null, scanResult({ totals })]) {
+      expect(words(await markup({ status: 'error', result, error: 'down', stale: true })))
+        .toEqual(['Your threads could not be read', 'Press Scan again, or Continue to go on without them for now.', 'Continue']);
+    }
   });
 
   it('marks the sample as one and says where to connect T3', async () => {
-    const html = await markup(scanned({ source: 'synthetic', t3Connected: false, machines: [], totals: { ...totals, excluded: nothing.excluded } }));
+    const sample = scanned({ source: 'synthetic', t3Connected: false, machines: [], totals: { ...totals, excluded: nothing.excluded } });
+    const html = await markup(sample);
     expect(html).toContain('data-onb-sample');
     expect(words(html)).toEqual([
       'Nothing to import yet',
@@ -197,6 +206,17 @@ describe('screen 3: import preview', () => {
     expect(tiles(html)).toEqual([['Threads', '15', 'You opened'], ['Asks', '4', 'Easy to miss']]);
     expect(lines(html)).toEqual([]);
     expect(html).not.toContain('Left out');
+    // Step 2 of a replay connects nothing.
+    expect(words((await mountImport(sample, false)).markup())[1]).toContain('Connect T3 in Settings, Connections, to see your own threads.');
+  });
+
+  it('keeps Scan again in its place while the scan it started runs', async () => {
+    const screen = await mountImport({ ...scanned(), status: 'loading' });
+    const again = byAttr(screen.view(), 'data-onb-rescan', true);
+    expect(again['aria-disabled']).toBe(true);
+    onRescan.mockClear();
+    await click(again);
+    expect(onRescan).not.toHaveBeenCalled();
   });
 
   it('shows loading, and a failed scan with retry', async () => {
