@@ -22,11 +22,15 @@ Dusk SHALL start Tailscale's command in a way that the Mac app takes as a comman
 - **THEN** status names the missing path and the command that repairs it
 
 ### Requirement: A Mac's Memory Is Counted As macOS Counts It
-On a Mac, Health SHALL take the memory that programs can still get from macOS's own number, which counts the files that macOS keeps in memory and gives back when asked. When macOS gives no such number, and on every other system, it SHALL use the number of Node.js.
+On a Mac, Health SHALL show as used what Activity Monitor calls Memory Used, which leaves out the files that macOS keeps in memory and gives back when asked, and SHALL call the host degraded when macOS reports critical memory pressure. When macOS gives no such numbers, and on every other system, it SHALL use the numbers of Node.js and call the host degraded from 92 percent on. A host that is short of memory SHALL come with what the person can do.
 
 #### Scenario: A healthy Mac with a full cache
-- **WHEN** macOS says that 89 percent of the memory is free, and most of it holds files that were read
-- **THEN** Health shows 11 percent as used, and the host as healthy
+- **WHEN** programs and the system hold 3.2 of 14 GiB, and files that were read fill most of the rest
+- **THEN** Health shows 3.2 of 14 GiB as used, and the host as healthy
+
+#### Scenario: A Mac that swaps
+- **WHEN** a program fills the memory, and macOS compresses and swaps to make room
+- **THEN** Health shows the host as degraded, although less than 92 percent is in use
 
 ### Requirement: Dictation Needs One Tool And One Command
 The README SHALL set dictation up with `uv` and one command, which downloads the packages and the speech model and says when dictation is ready. Dictation SHALL need no `ffmpeg` program, SHALL work on Intel Macs, and SHALL start without a restart of Dusk.

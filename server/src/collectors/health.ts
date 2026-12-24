@@ -1,7 +1,7 @@
 import os from 'node:os';
 import { fallbackWorkspaceId } from '../config.js';
 import { createSourceAdapters, type SourceAdapters, type UsageRouting } from '../adapters/index.js';
-import { availableMemory } from '../adapters/memory.js';
+import { hostMemory } from '../adapters/memory.js';
 import type { HealthCheck, InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
 import { fingerprintAsk } from './t3.js';
 
@@ -988,16 +988,16 @@ export async function collectHealthAndUsage(
 
   // 5. Local Host resources (uptime, RAM, load)
   const memTotalGb = os.totalmem() / 1024 ** 3;
-  const memUsedGb = (os.totalmem() - (await availableMemory())) / 1024 ** 3;
+  const memory = await hostMemory();
   const load1 = os.loadavg()[0];
   health.push({
     id: 'host:local-resources',
     category: 'host',
     name: `Host: ${hostName}`,
-    state: memUsedGb / memTotalGb > 0.92 ? 'degraded' : 'ok',
-    summary: `RAM ${memUsedGb.toFixed(1)}/${memTotalGb.toFixed(0)} GiB · Load ${load1.toFixed(2)} · Up ${(os.uptime() / 3600).toFixed(0)}h`,
+    state: memory.short ? 'degraded' : 'ok',
+    summary: `RAM ${(memory.used / 1024 ** 3).toFixed(1)}/${memTotalGb.toFixed(0)} GiB · Load ${load1.toFixed(2)} · Up ${(os.uptime() / 3600).toFixed(0)}h`,
     detail: null,
-    repairHint: null,
+    repairHint: memory.short ? 'Memory is short. Close programs you do not need.' : null,
     lastCheckedAt: now,
     lastSuccessAt: now,
   });

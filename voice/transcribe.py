@@ -17,9 +17,15 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 
-import av
-import numpy as np
-from faster_whisper import WhisperModel
+# The set-up keeps this file until the speech model has arrived and worked, and the app looks for it
+# (server/src/services/voice.ts). It is there before the packages load, so it also stays when one does not load.
+PREPARING = Path(sys.prefix) / "preparing"
+if sys.argv[1:2] == ["--prepare"]:
+    PREPARING.touch()
+
+import av  # noqa: E402
+import numpy as np  # noqa: E402
+from faster_whisper import WhisperModel  # noqa: E402
 
 MODEL_NAME = os.environ.get("COMMAND_INBOX_WHISPER_MODEL", "base.en")
 COMPUTE_TYPE = os.environ.get("COMMAND_INBOX_WHISPER_COMPUTE", "int8")
@@ -32,13 +38,13 @@ def frames_of(recording: av.container.InputContainer) -> Iterator[av.AudioFrame 
     """The sound of a recording. A damaged piece costs only that piece, as with `ffmpeg`."""
     packets = recording.demux(audio=0)
     heard = False
+    damage = None
     while True:
         try:
             packet = next(packets, None)
-        except av.error.FFmpegError:
+        except av.error.FFmpegError as error:
             # The file cannot be read past this place. What came before it counts.
-            if not heard:
-                raise
+            damage = error
             break
         if packet is None:
             break
@@ -46,10 +52,16 @@ def frames_of(recording: av.container.InputContainer) -> Iterator[av.AudioFrame 
             for frame in packet.decode():
                 heard = True
                 yield frame
-        except av.error.FFmpegError:
-            continue
+        except av.error.FFmpegError as error:
+            damage = error
+    if damage and not heard:
+        raise damage
     # This asks the resampler for what it still holds.
     yield None
+
+
+def new_resampler() -> av.AudioResampler:
+    return av.AudioResampler(format="s16", layout="mono", rate=RATE)
 
 
 def load_audio(audio_path: str) -> np.ndarray:
@@ -57,14 +69,20 @@ def load_audio(audio_path: str) -> np.ndarray:
 
     PyAV brings FFmpeg's own libraries, so the host needs no `ffmpeg` program.
     """
-    resampler = av.AudioResampler(format="s16", layout="mono", rate=RATE)
+    resampler = new_resampler()
     pieces = [np.empty(0, np.int16)]
     length = 0
     # A file can name others to read. Only files are allowed, never an address.
     only_files = {"protocol_whitelist": "file"}
     with av.open(audio_path, container_options=only_files) as recording:
         for frame in frames_of(recording):
-            for piece in resampler.resample(frame):
+            try:
+                resampled = resampler.resample(frame)
+            except ValueError:
+                # From here on the sound has another rate or other channels, and a resampler takes one kind only.
+                resampler = new_resampler()
+                resampled = resampler.resample(frame)
+            for piece in resampled:
                 pieces.append(piece.to_ndarray()[0])
                 length += piece.samples
             if length >= MAX_SAMPLES:
@@ -139,15 +157,12 @@ def run_worker() -> int:
 
 
 def prepare() -> int:
-    # The app looks for this file (server/src/services/voice.ts). It stays when the set-up is cut off.
-    unfinished = Path(sys.prefix) / "preparing"
-    unfinished.touch()
     model = create_model()
     silence = np.zeros(RATE, np.float32)
     # The filter keeps silence from the model, so a second time without it. What does not load is found here.
     for vad_filter in (True, False):
         list(model.transcribe(silence, vad_filter=vad_filter, beam_size=1)[0])
-    unfinished.unlink()
+    PREPARING.unlink(missing_ok=True)
     print("Dictation is ready.")
     return 0
 
