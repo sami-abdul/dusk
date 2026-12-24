@@ -52,6 +52,7 @@ function makeCard(overrides: Partial<InboxCard> = {}): InboxCard {
     threadId: overrides.threadId ?? null,
     threadTitle: overrides.threadTitle ?? null,
     threadLink: overrides.threadLink ?? null,
+    source: overrides.source,
     sourceRef: overrides.sourceRef ?? 't3:test',
     sender: overrides.sender ?? null,
     channel: overrides.channel ?? null,
@@ -325,6 +326,29 @@ describe('live workspace and queue rendering', () => {
     expect(html).toContain('data-urgency="urgent"');
     expect(html).toContain('>Now<');
     expect(html).toContain('No deadline');
+  });
+
+  it('names the sender of an alert once and shows no deadline for it, and keeps both for a question', () => {
+    const nowMs = Date.parse('2026-12-18T05:00:00Z');
+    const onLaptop = (card: Partial<InboxCard>) => ({ ...makeCard(card), environmentName: 'Laptop' });
+    const cards = [
+      onLaptop({ id: 'machine', kind: 'auth_grant', title: 'Connect Laptop again', sender: 'Laptop', metadata: { environment: { signIn: true } } }),
+      makeCard({ id: 'plan', source: 'health', kind: 'auth_grant', title: 'Gemini is signed out', sender: 'Gemini', metadata: { checkId: 'sub-auth:Gemini' } }),
+      makeCard({ id: 'loud', source: 'health', kind: 'auth_grant', title: 'Codex is signed out', sender: 'Codex', priority: 'urgent', metadata: { checkId: 'sub-auth:Codex' } }),
+      onLaptop({ id: 'question', threadTitle: 'Checkout page' }),
+    ];
+    const html = renderToStaticMarkup(createElement(InboxQueue, {
+      hiddenOnMobile: false, placeKey: 'open|all', statusTab: 'open', onStatusTab: noop, query: '', onQuery: noop,
+      threadFilter: null, onClearThreadFilter: noop, cards, sections: groupOpenCards(cards), activeCardId: null,
+      nowMs, workspaceLabelFor: null, selectMode: false, selectedIds: new Set<string>(), selectedCount: 0, batchBusy: false,
+      onToggleSelectMode: noop, onToggleSelected: noop, onSelectAll: noop, onBatch: noop, onOpenCard: noop,
+    }));
+    const row = (id: string) => html.split('data-queue-row').find((part) => part.includes(`data-card-id="${id}"`))!.replace(/<[^>]*>/g, ' ');
+    expect(row('machine').match(/Laptop/g)).toHaveLength(2); // Its sender, and its title.
+    expect(row('plan')).not.toContain('No deadline');
+    expect(row('loud')).toContain('Urgent');
+    expect(row('question')).toMatch(/Checkout page\s+Laptop/);
+    expect(row('question')).toContain('No deadline');
   });
 
   it('loads Workstreams independently of the thread snapshot', () => {

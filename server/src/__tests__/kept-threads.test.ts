@@ -109,6 +109,20 @@ describe('messages of threads T3 did not change', () => {
     expect(after!.cards.find((card) => card.threadId === id)).not.toEqual(before.cards.find((card) => card.threadId === id));
   });
 
+  it('come with all their steps in one more start, also where one message has many', async () => {
+    const id = waiting()[3];
+    const last = newest(id, 'assistant').id;
+    expect((await read(warm)).cards.some((card) => card.askMessageId === last)).toBe(true);
+    const step = t3.prepare(`INSERT INTO orchestration_v2_projection_turn_items (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+      VALUES (?, ?, ?, 'user_message', 'completed', ?, ?)`);
+    for (let n = 0; n < 40; n += 1) step.run(`step-${n}`, id, 1000 + n, new Date().toISOString(), JSON.stringify({ messageId: newest(id, 'user').id }));
+    change(id, "UPDATE orchestration_v2_projection_turn_items SET status = 'cancelled' WHERE json_extract(payload_json, '$.messageId') = ?", last);
+    const runs = vi.mocked(history.runReader).mock.calls;
+    const before = runs.length;
+    expect((await read(warm)).cards.some((card) => card.askMessageId === last)).toBe(false);
+    expect(runs.slice(before).filter(([, args]) => args.at(-1)!.includes('promotedToSteer'))).toHaveLength(2);
+  });
+
   it('are read again when a read failed, since nothing of that read is kept', async () => {
     const id = waiting()[0];
     change(id, "UPDATE orchestration_v2_projection_runs SET status = 'rolled_back' WHERE run_id = ?", newest(id, 'user').run);

@@ -1,3 +1,4 @@
+import { isHostAlert } from '@dusk/shared';
 import { MachineBadge } from '@/components/environments/EnvironmentCard';
 import { useCallback, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react';
 import { AnimatePresence, LayoutGroup, motion, useIsPresent } from 'motion/react';
@@ -91,7 +92,9 @@ function QueueRow({
   const level = getUrgencyLevel(card, nowMs);
   const urgency = getUrgencyStyle(level);
   const open = card.status === 'open';
-  const due = open || card.dueAt ? formatDueChip(card, nowMs) : null;
+  // An alert has no deadline, and its sender is the machine or the tool itself.
+  const alert = isHostAlert(card);
+  const due = !alert && (open || card.dueAt) ? formatDueChip(card, nowMs) : null;
   const trackerCount =
     card.kind === 'tracker_triage' && Array.isArray(card.metadata?.trackerItemIds)
       ? card.metadata.trackerItemIds.length
@@ -175,7 +178,7 @@ function QueueRow({
 
       <span className="relative z-10 flex min-w-0 flex-1 flex-col gap-1">
         <span className="flex items-baseline justify-between gap-2">
-          <span className="truncate text-[12px] leading-[19px] text-[var(--ink-secondary)]">{cardSource(card)} <MachineBadge item={card} /></span>
+          <span className="truncate text-[12px] leading-[19px] text-[var(--ink-secondary)]">{cardSource(card)} {!alert && <MachineBadge item={card} />}</span>
           <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)]">
             {formatElapsedShort(card.askCreatedAt, nowMs)}
           </span>
@@ -187,7 +190,7 @@ function QueueRow({
         >
           <InlineMarkdown plainLinks text={cardHeadline(card)} />
         </span>
-        {(due || workspaceLabel || remainingDecisions > 1 || outboxBadge || outboxUnconfirmed) && (
+        {((open && urgency.showPill) || due || workspaceLabel || remainingDecisions > 1 || outboxBadge || outboxUnconfirmed) && (
           <span className="mt-0.5 flex flex-wrap items-center gap-1">
             {outboxBadge?.status === 'sending' && (
               <ToneBadge
