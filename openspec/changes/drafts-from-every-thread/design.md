@@ -49,7 +49,7 @@ The `t3` command only ever writes to this computer. A machine that cannot be rea
 
 A draft has one way to be confirmed, also from its card in the Inbox: the route for cards hands it to the one for Comms, so a press in each place is one note. The confirmation closes the draft's own card.
 
-A note about a draft leaves the thread's question open until the agent answers, over the link as with the reader. Its record names the question that waits, so a later one is not taken for it. When the agent then says that it is done with that draft, a card that holds another draft nobody answered stays, as with the reader.
+A note about a draft leaves the thread's question open until the agent answers, over the link as with the reader. Its record names that question. When the agent then says that it is done with that draft, a card that holds another draft nobody answered stays, as with the reader.
 
 A machine whose sign-in allows reading but not writing still says what came after a draft. The note is refused with the words Dusk has for that.
 
