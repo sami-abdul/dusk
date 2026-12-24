@@ -147,8 +147,8 @@ export function untilItRuns({ quota }: Pick<MaintenanceModelCandidate, 'quota'>,
   return covered ? `Until ${until}, tidying uses another of your plans.` : `Tidying waits until ${until}.`;
 }
 
-/** What happens when a plan that cannot run now is the one picked. */
+/** What happens when a plan that cannot run now is the one picked. The others then run on the model they start with. */
 export function waitingText(plan: MaintenanceModelCandidate, plans: readonly MaintenanceModelCandidate[]): string | null {
-  return plan.quota.healthy ? null
-    : untilItRuns(plan, plans.some((other) => other.providerInstanceId !== plan.providerInstanceId && other.quota.healthy));
+  return plan.quota.healthy ? null : untilItRuns(plan, plans.some((other) =>
+    other.providerInstanceId !== plan.providerInstanceId && withRoomOf(other, other.recommendedModel).quota.healthy));
 }

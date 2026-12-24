@@ -43,6 +43,10 @@ export interface PlanInputs {
   now?: number;
 }
 
+/** The version in a model's name, such as 5.6 in `claude-opus-5-6`. A date in it is none. */
+const version = (id: string) =>
+  (/\d+(?:[.-]\d+)*/.exec(id)?.[0] ?? '').split(/[.-]/).filter((part) => part.length < 4).join('.');
+
 /**
  * The models of a plan in the order tidying would take them: the one named above, the newest of its
  * family, or else the plan's own default. The others follow as T3 lists them, from there down, since it
@@ -50,8 +54,10 @@ export interface PlanInputs {
  */
 function inOrder(models: ProviderCatalogEntry['models'], driver: string): ProviderCatalogEntry['models'] {
   const first = FIRST_MODEL[driver];
+  // Of one version the shortest name is the model itself. The others are its kinds, such as a mini.
   const family = models.filter((m) => first?.family.test(m.id)).sort((a, b) =>
-    Number(b.id === first!.id) - Number(a.id === first!.id) || b.id.localeCompare(a.id, 'en', { numeric: true }));
+    Number(b.id === first!.id) - Number(a.id === first!.id) ||
+    version(b.id).localeCompare(version(a.id), 'en', { numeric: true }) || a.id.length - b.id.length);
   const start = family[0] ?? models.find((m) => m.isDefault) ?? models[0];
   const at = models.indexOf(start);
   return [...new Set([start, ...family, ...models.slice(at), ...models])];
@@ -334,8 +340,8 @@ export class MaintenancePlanner {
   private t3Cache: { at: number; profile: string | null; value: readonly T3ProviderLimits[] } | null = null;
   /** The list T3 had sent when it last answered a question. The answer is newer, until T3 sends another list. */
   private sentBefore: readonly T3ProviderLimits[] | null = null;
-  /** The last answer of `fault`, and what it went by. */
-  private judged: { by: readonly unknown[]; fault: TidyingFault | null } = { by: [], fault: null };
+  /** The last answer of `fault`, what it went by, and when the next used-up limit resets. */
+  private judged: { by: readonly unknown[]; until: number; fault: TidyingFault | null } = { by: [], until: 0, fault: null };
   /** The plans of T3's settings that its answer did not name when it was last asked about them. */
   private askedAbout = '';
   /** The read for `rooms` that is under way, which another list opened meanwhile waits for too. */
@@ -346,7 +352,7 @@ export class MaintenancePlanner {
   /**
    * The plan picked for tidying while it cannot run, by the list T3 sent last. Every state for a page asks
    * for it and it reads T3's files, so it is worked out again only once T3, the kit or the person changed
-   * something, or once the limit that was used up has reset. `changes` counts what the person changed.
+   * something, or once a limit that was used up has reset. `changes` counts what the person changed.
    * While tidying is paused, because another T3 profile is on disk, no plan is at fault.
    */
   fault(automation: { settings: FaultInputs['settings']; changes: number }, subscriptions: readonly SubscriptionStatus[]): TidyingFault | null {
@@ -354,9 +360,12 @@ export class MaintenancePlanner {
     if (!t3?.length || this.deps.profileProblem?.()) return null;
     const by = [t3, automation.changes, JSON.stringify(subscriptions), this.deps.profile?.()];
     const now = (this.deps.now ?? Date.now)();
-    const roomAgain = Date.parse(this.judged.fault?.plan?.quota.resetsAt ?? '') <= now;
-    if (roomAgain || by.some((one, i) => one !== this.judged.by[i])) {
-      this.judged = { by, fault: tidyingFault({ settings: automation.settings, t3, subscriptions, now, canRun: (id, driver) => this.canRun(id, driver) }) };
+    if (now >= this.judged.until || by.some((one, i) => one !== this.judged.by[i])) {
+      const resets = t3.flatMap((plan) => plan.limits?.windows ?? []).filter((w) => w.usedPercent >= 100).map((w) => Date.parse(w.resetsAt ?? ''));
+      this.judged = {
+        by, until: Math.min(...resets.filter((at) => at > now)),
+        fault: tidyingFault({ settings: automation.settings, t3, subscriptions, now, canRun: (id, driver) => this.canRun(id, driver) }),
+      };
     }
     return this.judged.fault;
   }

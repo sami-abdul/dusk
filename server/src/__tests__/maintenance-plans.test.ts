@@ -358,6 +358,8 @@ describe('the model a plan starts with', () => {
     ['GPT-6.3-Astra on Codex, though T3 marks another', 'codex', ['gpt-6.2-sol*', 'gpt-6.3-astra'], 'gpt-6.3-astra'],
     ['that very model, though a newer one of the family is there', 'claudeAgent', ['claude-opus-6-0*', 'claude-opus-5-6'], 'claude-opus-5-6'],
     ['the newest of the family without it', 'codex', ['gpt-6.2-sol*', 'gpt-6.2-astra', 'gpt-6.10-astra', 'gpt-6.9-astra'], 'gpt-6.10-astra'],
+    ['that one itself, not a kind of it', 'codex', ['gpt-6.2-astra-mini', 'gpt-6.2-astra', 'gpt-6.1-astra'], 'gpt-6.2-astra'],
+    ['the newest by its version, not by the date in a name', 'claudeAgent', ['claude-opus-4-20250514', 'claude-opus-4-5', 'claude-3-opus-20240229'], 'claude-opus-4-5'],
     ['the default of the plan without the family', 'codex', ['gpt-6-luna', 'gpt-6.2-sol*'], 'gpt-6.2-sol'],
     ['the first one listed where T3 marks none', 'claudeAgent', ['claude-sonnet-5-6', 'claude-haiku-5-5'], 'claude-sonnet-5-6'],
   ])('is %s', (_, driver, models, first) => {
@@ -411,10 +413,11 @@ describe('the room of the model tidying would run', () => {
   });
 
   it('decides where a run goes, and says that only the picked model is full', async () => {
-    let fable = 100;
+    let [fable, opus] = [100, 0];
     const said = (): T3ProviderLimits[] => parseProviderLimits({ providers: [
       { instanceId: 'claude-main', driver: 'claudeAgent', enabled: true, status: 'ready', auth: { status: 'authenticated' }, usageLimits: { windows: [
-        { id: 'seven_day', kind: 'weekly', label: 'Weekly', usedPercent: 20 }, { id: 'seven_day_fable', kind: 'weekly', label: 'Fable', usedPercent: fable }] } },
+        { id: 'seven_day', kind: 'weekly', label: 'Weekly', usedPercent: 20 }, { id: 'seven_day_fable', kind: 'weekly', label: 'Fable', usedPercent: fable },
+        { id: 'seven_day_opus', kind: 'weekly', label: 'Opus', usedPercent: opus }] } },
       { instanceId: 'codex-main', driver: 'codex', enabled: true, status: 'ready', auth: { status: codexAuth }, usageLimits: { windows: [] } },
     ] });
     let codexAuth = 'authenticated';
@@ -432,6 +435,12 @@ describe('the room of the model tidying would run', () => {
     codexAuth = 'unauthenticated';
     expect(await automation.choosePlan()).toMatchObject({ provider: '' });
     expect(store.getCardById(PLAN_CARD_ID)?.summary).toContain('Claude is out of room for the model you picked');
+    // Nobody picked a model on a plan that tidying does not run on.
+    automation.update({ provider: 'codex-main', model: 'gpt-6.3-astra' }, { profile: t3ProfileOnDisk(config()) });
+    opus = 100;
+    expect(await automation.choosePlan()).toMatchObject({ provider: '' });
+    expect(store.getCardById(PLAN_CARD_ID)?.summary).toContain('Claude is out of room; Codex is signed out in T3.');
+    opus = 0;
     // The full week of a model that is not picked stops nothing.
     automation.update({ provider: 'claude-main', model: 'claude-opus-5-6' }, { profile: t3ProfileOnDisk(config()) });
     expect(await automation.choosePlan()).toMatchObject({ provider: 'claude-main', model: 'claude-opus-5-6' });
@@ -633,6 +642,22 @@ describe('the plan picked for tidying, on Health', () => {
     expect(now()).not.toBeNull();
     at += 1000;
     expect(now()).toBeNull();
+  });
+
+  it('says by itself once another plan has room again', () => {
+    let at = TEN;
+    const t3 = [limits('claude-main', 10, { auth: 'unauthenticated' }), ...saidOf('codex', { secondary: 100 }, 'codex-main')];
+    const planner = new MaintenancePlanner({
+      getCatalog: async () => ({ live: true, providers: [] }), t3Sent: () => t3, listSubscriptions: () => [], canRun: () => true, now: () => at,
+    });
+    const now = () => planner.fault({ settings: picked, changes: 0 }, []);
+    expect(now()).toMatchObject({ covered: false });
+    at = Date.parse('2026-12-24T09:00:00.000Z');
+    expect(now()).toMatchObject({ plan: { quota: { note: 'Signed out in T3' } }, covered: true });
+    // A limit that reset long ago is no reason to work it out for every state.
+    const first = now();
+    at += 1000;
+    expect(now()).toBe(first);
   });
 
   it('is no fault while another T3 profile is on disk, because tidying is paused then', () => {

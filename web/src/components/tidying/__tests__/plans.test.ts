@@ -143,6 +143,10 @@ describe('a picked plan that cannot run now', () => {
   it('says tidying waits only when no plan can run', () => {
     const full = blocked({ headroomPct: 0, exhausted: true });
     expect(waitingText(full, [full])).toBe('Tidying waits until it has room.');
-    expect(waitingText(full, [full, { ...claude, quota: { ...claude.quota, healthy: false } }])).toBe('Tidying waits until it has room.');
+    const other = { ...claude, quota: { ...claude.quota, healthy: false } };
+    expect(waitingText(full, [full, other])).toBe('Tidying waits until it has room.');
+    // Only the model picked there before is full. Tidying would start with another one.
+    const ready = { ...other, models: other.models.map((m) => (m.id === other.recommendedModel ? { ...m, quota: claude.quota } : m)) };
+    expect(waitingText(full, [full, ready])).toBe('Until it has room, tidying uses another of your plans.');
   });
 });

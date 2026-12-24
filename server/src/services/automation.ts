@@ -449,7 +449,7 @@ export class AutomationService {
       } else if (candidates.length) {
         this.suggest(null);
         this.closeCard(PICK_CARD_ID);
-        this.raisePlanCard(ranked);
+        this.raisePlanCard(ranked, '');
         this.note(NONE_NOTE);
       } else {
         // No plan in sight: an offer made earlier may be out of date, so none is shown.
@@ -469,7 +469,7 @@ export class AutomationService {
     if (candidates.length === 0 || (!live && !savedProvider && this.planner.mayHave(saved.provider))) return saved;
     const current = !live || savedProvider?.models.some((m) => m.id === saved.model) ? savedProvider : undefined;
     if (!best) {
-      this.raisePlanCard(ranked);
+      this.raisePlanCard(ranked, saved.provider);
       this.note(NONE_NOTE);
       return rulesOnly;
     }
@@ -479,7 +479,7 @@ export class AutomationService {
       if (this.state.providerNote?.includes(' this time.') || this.state.providerNote?.startsWith(NONE_CAN)) this.note(null);
       return saved;
     }
-    const why = current ? planProblem(current) : savedProvider ? 'no longer offers the saved model' : 'is no longer in T3';
+    const why = current ? planProblem(current, saved.provider) : savedProvider ? 'no longer offers the saved model' : 'is no longer in T3';
     this.note(`${current?.displayName ?? savedProvider?.displayName ?? 'The saved plan'} ${why}, so tidying used ${best.displayName} this time. It goes back once the saved plan can serve.`);
     const pick = candidateChoice(best);
     return { provider: pick.providerInstanceId, model: pick.model, effort: pick.effort };
@@ -498,8 +498,8 @@ export class AutomationService {
       { settingsTarget: 'tidying-plan' });
   }
 
-  private raisePlanCard(ranked: readonly MaintenanceModelCandidate[]) {
-    const summary = `${NONE_CAN}: ${ranked.map((c) => `${c.displayName} ${planProblem(c)}`).join('; ')}.`;
+  private raisePlanCard(ranked: readonly MaintenanceModelCandidate[], saved: string) {
+    const summary = `${NONE_CAN}: ${ranked.map((c) => `${c.displayName} ${planProblem(c, saved)}`).join('; ')}.`;
     this.upsertHealthCard(PLAN_CARD_ID, 'health:maintenance-plan', 'maintenance-plan', 'Give tidying a plan', summary,
       summary + `\n\n${PUT_RIGHT} Settings shows the plan ${BRAND.name} uses.`);
   }
@@ -613,13 +613,13 @@ export class AutomationService {
   }
 }
 
-/** Why a plan cannot serve, to finish a sentence that starts with its name. */
-function planProblem(c: MaintenanceModelCandidate): string {
+/** Why a plan cannot serve, to finish a sentence that starts with its name. `saved` is the plan the person picked. */
+function planProblem(c: MaintenanceModelCandidate, saved: string): string {
   if (c.quota.note === 'Signed out in T3') return 'is signed out in T3';
   if (c.quota.note === 'Turned off in T3') return 'is turned off in T3';
   if (c.quota.note === 'T3 cannot find its program') return 'has no program that T3 can find';
   if (c.quota.note === 'T3 reports an error') return 'has an error in T3';
-  if (c.quota.exhausted) return c.quota.oneModel ? 'is out of room for the model you picked' : 'is out of room';
+  if (c.quota.exhausted) return `is out of room${c.quota.oneModel && c.providerInstanceId === saved ? ' for the model you picked' : ''}`;
   return 'cannot serve right now';
 }
 
