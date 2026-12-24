@@ -240,7 +240,9 @@ export class LinkedCards {
       linkedSource(card)?.textHash === linkedSource(words)?.textHash && linkedSource(card)?.askId === ask.askId) return this.done(ask, card.id);
 
     const { priority, score, status, appliedRuleIds } = evaluateCardWithRules(words, this.store.listRules());
-    const alerted = card && !askedAgain && this.store.hasPushBeenSent(pushKey(card));
+    // An earlier version named the card by its ask.
+    const byAsk = ask.id + ':' + ask.askAt;
+    const alertedAs = card && !askedAgain ? [byAsk, pushKey(card)] : [byAsk];
     const filed = this.store.upsertCard({
       ...words, priority, score, status, appliedRuleIds, resolutionNote: status === 'hidden' ? 'suppressed_by_rule' : null,
       id: this.store.getCardById(ask.id) ? undefined : ask.id,
@@ -250,12 +252,13 @@ export class LinkedCards {
     // The agent asked again, in the same words, what a person had opened again: this card shows the new ask alone.
     const before = card && linkedSource(card);
     if (before && before.askId !== ask.askId) this.asks.resolve(shownAsk(before), 'superseded_in_t3');
-    // An earlier version named the card by its ask. An ask that alerted then, or before this inbox kept
-    // every ask, is no news, nor is a card that was worded anew.
+    // An ask that alerted before, also under another name, or from before this inbox kept every ask, is no news.
     const until = ask.kind === 'plain' ? this.oldUntil.plain
       : ask.kind === 'closing' && tellsOfFailure(ask) ? this.oldUntil.reports : this.oldUntil.asks;
-    const old = time(ask.askAt) <= until || this.store.hasPushBeenSent(ask.id + ':' + ask.askAt);
-    if (old || alerted) this.store.markPushSent(pushKey(filed.card), filed.card.id);
+    const isFromBefore = time(ask.askAt) <= until;
+    const old = isFromBefore || this.store.hasPushBeenSent(byAsk);
+    if (isFromBefore) this.store.markPushSent(pushKey(filed.card), filed.card.id);
+    else this.store.carryPush(alertedAs, pushKey(filed.card), filed.card.id);
     // Nor is what waited on another machine before the person connected that, where dozens can wait at
     // once. This holds for the ask alone: when the agent asks the same again later, the card alerts.
     const waited = ask.environmentId !== this.config.t3EnvironmentId && time(ask.askAt) < time(machine.addedAt);
