@@ -1589,6 +1589,8 @@ export function useCardReply({
     setNote: decision.setNote,
     hasNote,
     maxChars,
+    /** What is sent while Dusk is away goes out by itself later. */
+    waits: Boolean(queue?.waits),
     nativeQuestionChanged,
     acknowledgeNativeQuestionChange,
     files,

@@ -32,9 +32,6 @@ export function openThread(link: string, source: unknown) {
 /** T3's own page on the web for the plans of a machine, where a person signs in to one. */
 export const plansPage = (environmentId: string) => `${T3_WEB}/settings/providers?environmentId=${encodeURIComponent(environmentId)}`;
 
-/** The ID of the ask a card shows, for a reply to it. A card keeps its own ID when another ask takes it over. */
-export const askKey = (source: Source) => `@${source.environmentId}/${source.threadId}/${source.askId}`;
-
 const base = '/api/environments';
 /** How long the server may take to say how the machines stand, before it counts as not answering. */
 const ANSWER_MS = 15_000;

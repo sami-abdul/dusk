@@ -15,10 +15,11 @@ import type { DecisionDraftState } from '@/components/decision/useDecisionDraft'
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import type { Source } from '@/lib/environments-api';
 import { askOf, outgoing, send, take, useOutgoing, type Outgoing } from '@/lib/outgoing';
+import { useCanReach } from '@/lib/reach';
 import type { InboxCard } from '@/lib/types';
 import { FILES_ONLY_MESSAGE } from './reply-matching';
 import type { ReplyQueue } from './useCardReply';
-import type { QueueDispatchPayload } from './useMessageQueue';
+import type { CardOutboxBadge, QueueDispatchPayload } from './useMessageQueue';
 
 /** The files of messages on their way, for Edit. The browser keeps the messages, and its page keeps the files. */
 const filesOf = new Map<string, File[]>();
@@ -62,6 +63,25 @@ export function withAnswersOnTheirWay(card: InboxCard, messages: readonly Outgoi
 export function useAnswersOnTheirWay(card: InboxCard): InboxCard {
   const messages = useOutgoing();
   return useMemo(() => withAnswersOnTheirWay(card, messages), [card, messages]);
+}
+
+/** What the list says of the messages that are on their way from each card. */
+export function badgesOf(messages: readonly Outgoing[], online: boolean): Map<string, CardOutboxBadge> {
+  return new Map([...new Set(messages.map(({ cardId }) => cardId))].map((id) => {
+    const mine = messages.filter(({ cardId }) => cardId === id);
+    const stopped = mine.filter((message) => message.stopped);
+    const next = mine.find((message) => !message.stopped);
+    const status = stopped.some(({ mayHaveArrived }) => mayHaveArrived) ? 'unconfirmed'
+      : !next || stopped.length > 0 ? 'failed'
+      : online && next.tries === 0 ? 'sending' : 'queued';
+    return [id, { status, count: mine.length - stopped.length }];
+  }));
+}
+
+export function useOutboxBadges(): Map<string, CardOutboxBadge> {
+  const messages = useOutgoing();
+  const online = useCanReach();
+  return useMemo(() => badgesOf(messages, online), [messages, online]);
 }
 
 /**

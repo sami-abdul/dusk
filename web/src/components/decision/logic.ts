@@ -129,15 +129,8 @@ const typedPieces = ({ rows, note }: Pick<DecisionDraft, 'rows' | 'note'>, items
     .map(([index, { text }]) => (items.length > 1 ? `${items[Number(index)]?.itemNumber ?? Number(index) + 1}. ${text}` : text)),
   note,
 ].filter(Boolean);
-
-/** The same as one text, for a page with a single box. */
-export const typedText = (draft: Pick<DecisionDraft, 'rows' | 'note'>, items: readonly Pick<NeedsOperatorItem, 'itemNumber'>[]): string =>
-  typedPieces(draft, items).join('\n');
-
-/** The draft once that one text was edited. All of it is the note then, so no answer is in it twice. */
-export function withTypedText(draft: DecisionDraft, text: string): DecisionDraft {
-  return withNote({ ...draft, rows: Object.fromEntries(Object.entries(draft.rows).filter(([, row]) => !isWritten(row))) }, text, undefined);
-}
+/** The same as one text. */
+const typedText = (...typed: Parameters<typeof typedPieces>): string => typedPieces(...typed).join('\n');
 
 export const EMPTY_ROW: RowDraft = { choice: null, text: '' };
 

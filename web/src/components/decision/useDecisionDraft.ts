@@ -20,7 +20,6 @@ import {
   rowRevision,
   selectSafeDefaults,
   storedDraft,
-  typedText,
   type AskChangedMark,
   type DecisionDraft,
   withNote,
@@ -52,9 +51,6 @@ function readStored(card: InboxCard, question: string | null): DecisionDraft {
     return emptyDraft(askMessageId);
   }
 }
-
-/** What is typed for a card now, as one text, in whichever view of it. */
-export const keptText = (card: InboxCard): string => typedText(readStored(card, questionOf(card)), card.items);
 
 /** Keeps what is typed for a card, for the next look at it. `items` and `question` are the ones it was typed for. */
 export function writeStored(cardId: string, draft: DecisionDraft, items: InboxCard['items'], question: string | null = null): void {
