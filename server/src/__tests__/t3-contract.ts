@@ -157,7 +157,8 @@ const plan = z.object({ instanceId: id, model: id, options: z.array(z.object({ i
 const startsWith = z.object({
   defaultModelSelection: plan.nullable(), fallbackModelSelection: plan.nullable(),
   defaultRuntimeMode: z.enum(['approval-required', 'auto-accept-edits', 'auto', 'full-access']),
-  defaultThreadEnvMode: z.enum(['local', 'worktree']).nullable(), newWorktreesStartFromOrigin: z.boolean(),
+  /** Left out until a person picks one. */
+  defaultThreadEnvMode: z.enum(['local', 'worktree']).optional(), newWorktreesStartFromOrigin: z.boolean(),
 });
 export const settings = startsWith.extend({ projectSettingsOverrides: z.record(id, startsWith.partial()), projectSettingsFolded: z.boolean() });
 /** What T3 answers when it is asked to look at its plans again. */
@@ -237,8 +238,8 @@ export interface T3UnderTest {
   script(threadId: string, steps: AgentStep[]): Promise<void>;
   /** Answers the question that a thread waits on, as a person does in T3. */
   answer(threadId: string, text: string): Promise<void>;
-  /** Changes T3's settings, as a person does there. */
-  set(change: Partial<z.infer<typeof settings>>): Promise<void>;
+  /** Changes T3's settings, as a person does there. Null takes a choice back. */
+  set(change: { defaultThreadEnvMode?: 'local' | 'worktree' | null; defaultRuntimeMode?: z.infer<typeof settings>['defaultRuntimeMode'] }): Promise<void>;
   /** Goes back in a thread to before its last turns, as a person does in T3 to write something else there. */
   goBack(threadId: string, turns: number): Promise<void>;
   /** Makes T3 read its repositories again, which it tells everybody who has the list open. */
@@ -796,7 +797,7 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
     }),
   },
   {
-    name: 'starts a thread once, whatever a second start with its ID says, and names it both times',
+    name: 'starts a thread once, whatever a second start with its two IDs says, and names it both times',
     check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
       const { open } = t3.threads;
       const { rows } = await follow(line, open);
@@ -804,7 +805,7 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       const sent = start(other, 'Count the pots, please.');
       await t3.script(sent.threadId, says('Nine.'));
       const first = await line.value(LAUNCH, sent);
-      const again = await line.value(LAUNCH, { ...start(other, 'Twice?'), commandId: sent.commandId });
+      const again = await line.value(LAUNCH, { ...start(other, 'Twice?'), commandId: sent.commandId, threadId: sent.threadId });
       assert.deepEqual([first, again].map((one) => [one.threadId, one.resumed]), [[sent.threadId, false], [sent.threadId, true]]);
       await over(line, line.request(WATCH, { threadId: sent.threadId, acceptBoundedSnapshot: true }), sent.initialMessage.messageId);
       const { thread: made, messages } = fits(threadRead, await line.value(THREAD, readOf(sent.threadId)), 'the new thread');
@@ -956,7 +957,7 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
         assert.deepEqual(changed.type === 'settingsUpdated' && changed.payload.settings, { ...before, defaultThreadEnvMode, defaultRuntimeMode });
         assert.deepEqual(fits(serverConfig, await line.value('server.getConfig'), 'the settings after that').settings, { ...before, defaultThreadEnvMode, defaultRuntimeMode });
       } finally {
-        await t3.set({ defaultThreadEnvMode: before.defaultThreadEnvMode, defaultRuntimeMode: before.defaultRuntimeMode });
+        await t3.set({ defaultThreadEnvMode: before.defaultThreadEnvMode ?? null, defaultRuntimeMode: before.defaultRuntimeMode });
       }
     }),
   },

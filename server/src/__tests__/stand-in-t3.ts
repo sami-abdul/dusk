@@ -225,7 +225,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     /** The branches of its projects. The first is checked out. Without any there is no commit yet, and T3 checks no base then. */
     branches: ['main', 'spring-sale'],
     /** What a new thread starts with. A new T3 is set like this. */
-    settings: { defaultModelSelection: null, fallbackModelSelection: null, defaultRuntimeMode: 'full-access', defaultThreadEnvMode: null,
+    settings: { defaultModelSelection: null, fallbackModelSelection: null, defaultRuntimeMode: 'full-access',
       newWorktreesStartFromOrigin: true, projectSettingsOverrides: {}, projectSettingsFolded: true } as Fields,
     /** The messages of the first thread, and its turns. */
     set messages(messages: Fields[]) {
@@ -479,7 +479,11 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     }
     if (tag === SETTINGS) {
       if (value.type === 'providerStatuses') state.plans = value.payload.providers;
-      if (value.type === 'settingsUpdated') state.settings = { ...state.settings, ...value.payload.settings };
+      if (value.type === 'settingsUpdated') {
+        // A choice that was taken back is left out.
+        const { defaultThreadEnvMode, ...others } = { ...state.settings, ...value.payload.settings };
+        state.settings = { ...others, ...(defaultThreadEnvMode && { defaultThreadEnvMode }) };
+      }
       return value.type === 'settingsUpdated' ? { ...value, payload: { settings: state.settings } } : value;
     }
     if (tag !== WATCH) return value;
@@ -641,14 +645,14 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     return success({ sequence });
   }
 
-  /** The thread that each start made. T3 takes the ID of one once too, and names that thread again. */
+  /** The thread that each start made. T3 takes the ID of one once too, and names that thread again. With another thread's ID beside it, it refuses. */
   const started = new Map<string, string>();
   function launch(command: Fields): object {
     const { commandId, projectId, threadId, title, modelSelection, runtimeMode, interactionMode, workspaceStrategy: place, initialMessage } = command;
     const refused = (message: string) => fail('OrchestrationV2ThreadLaunchError', { commandId, projectId, message });
     const made = (id: string, resumed: boolean) => success({ threadId: id, projection: read(id), resumed });
     const before = started.get(commandId);
-    if (before) return made(before, true);
+    if (before) return before === threadId ? made(before, true) : refused('Failed to launch thread');
     const project = projects.get(projectId);
     if (!project || threads.has(threadId)) return refused('Failed to launch thread');
     const { instanceId } = modelSelection;
