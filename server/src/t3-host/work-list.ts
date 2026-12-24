@@ -31,6 +31,8 @@ export interface WorkPull {
   title: string | null;
   branch: string | null;
   open: boolean;
+  /** When anything last happened on it, as far as T3 saw. */
+  movedAt: string | null;
 }
 
 export interface WorkIssue {
@@ -58,8 +60,9 @@ export interface WorkThread extends ThreadOrigin {
   /** The person is done with it. */
   settled: boolean;
   createdAt: string | null;
-  updatedAt: string | null;
-  /** When the person last wrote in it themself. */
+  /** When an agent last worked in it. */
+  ranAt: string | null;
+  /** When the person last wrote in it themself. Null when only agents and schedules did. */
   saidAt: string | null;
 }
 
@@ -91,7 +94,7 @@ const project = z.object({
 const pull = z.object({
   host: maybe(text), repository: text, number: z.number().int().positive(), url: text, repositoryWebUrl: maybe(text),
   source: maybe(text),
-  snapshot: maybe(z.object({ state: maybe(text), title: maybe(text), headBranch: maybe(text) })),
+  snapshot: maybe(z.object({ state: maybe(text), title: maybe(text), headBranch: maybe(text), updatedAt: maybe(text), mergedAt: maybe(text), closedAt: maybe(text) })),
 });
 const issue = z.object({ key: maybe(text), displayKey: maybe(text), title: maybe(text) });
 const lineage = z.object({ parentThreadId: maybe(text), relationshipToParent: maybe(text), rootThreadId: maybe(text) });
@@ -100,7 +103,8 @@ const thread = z.object({
   parentThreadId: maybe(text), lineage: maybe(lineage), delegatedFrom: maybe(z.object({ environmentId: text, threadId: text })),
   branch: maybe(text), linkedPullRequest: maybe(pull), branchPullRequest: maybe(pull), pullRequests: each(pull), issues: each(issue),
   group: maybe(z.object({ name: text })), pinnedAt: maybe(text), status: maybe(text), activeRunId: maybe(text),
-  latestUserAuthoredMessageAt: maybe(text), latestUserMessageAt: maybe(text), settledAt: maybe(text), archivedAt: maybe(text), deletedAt: maybe(text), createdAt: maybe(text), updatedAt: maybe(text),
+  latestUserAuthoredMessageAt: maybe(text), latestUserMessageAt: maybe(text), latestRunRequestedAt: maybe(text), latestRunCompletedAt: maybe(text),
+  settledAt: maybe(text), archivedAt: maybe(text), deletedAt: maybe(text), createdAt: maybe(text),
 });
 const item = z.object({
   kind: z.string(), location: maybe(text), threadId: maybe(text), projectId: maybe(text), thread: z.unknown(), project: z.unknown(),
@@ -119,22 +123,26 @@ export function readWorkProject(raw: unknown): WorkProject | null {
 export function readWorkThread(raw: unknown): WorkThread | null {
   const read = thread.safeParse(raw);
   if (!read.success || read.data.archivedAt || read.data.deletedAt) return null;
-  const { id, title, projectId, createdBy, parentThreadId, creationSource, branch, group, status, activeRunId, createdAt, updatedAt, ...more } = read.data;
+  const { id, title, projectId, createdBy, parentThreadId, creationSource, branch, group, status, activeRunId, createdAt, ...more } = read.data;
   const pulls = new Map<string, WorkPull>();
   for (const one of [...more.pullRequests, more.linkedPullRequest, more.branchPullRequest]) {
     const repository = one && URL.canParse(one.url) ? repositoryAt(`${one.host ?? new URL(one.url).host}/${one.repository}`, one.repositoryWebUrl) : null;
     // One that the person took off the thread stays in T3's list with this mark.
     if (!one || !repository || one.source === 'stack-dismissed' || pulls.has(one.url)) continue;
-    const { state = null, title: name = null, headBranch = null } = one.snapshot ?? {};
-    pulls.set(one.url, { repository, number: one.number, url: one.url, title: name, branch: headBranch, open: state === null || state === 'open' });
+    const { state = null, title: name = null, headBranch = null, updatedAt = null, mergedAt = null, closedAt = null } = one.snapshot ?? {};
+    pulls.set(one.url, {
+      repository, number: one.number, url: one.url, title: name, branch: headBranch, open: state === null || state === 'open', movedAt: updatedAt ?? mergedAt ?? closedAt,
+    });
   }
   return {
-    id, title: title.trim(), projectId, createdBy, parentThreadId, branch, createdAt, updatedAt,
+    id, title: title.trim(), projectId, createdBy, parentThreadId, branch, createdAt, ranAt: more.latestRunCompletedAt ?? more.latestRunRequestedAt,
     lineage: more.lineage, rootThreadId: more.lineage?.rootThreadId ?? null,
     delegatedFrom: more.delegatedFrom ?? undefined, from: more.delegatedFrom, source: creationSource, pulls: [...pulls.values()],
     issues: more.issues.flatMap(({ key, displayKey, title: name }) => (displayKey ?? key ? { key: (displayKey ?? key)!, title: name } : [])),
     group: group?.name.trim() || null, pinned: more.pinnedAt !== null, settled: more.settledAt !== null,
-    running: activeRunId !== null || status === 'queued', saidAt: more.latestUserAuthoredMessageAt ?? more.latestUserMessageAt,
+    running: activeRunId !== null || status === 'queued',
+    // An older T3 names only the last message, which can be an agent's in a thread that the person did not start.
+    saidAt: more.latestUserAuthoredMessageAt ?? (createdBy === 'user' ? more.latestUserMessageAt : null),
   };
 }
 

@@ -11,6 +11,8 @@ export interface PlaceShare {
   tasks?: string[];
   /** Of a repository that others work in too, all that nobody else claims is this one's. */
   main?: true;
+  /** Of a repository: the starts of the branches that are this one's, as in `boiler-shop/fix-the-cart`. */
+  starts?: string[];
 }
 
 interface Holder {
@@ -82,9 +84,10 @@ export function shareOut<H extends Holder, G>(work: Work, holders: readonly H[],
   for (const pull of work.pulls.values()) {
     const here = at.get(pull.place) ?? [];
     // Several can share a repository. What it is about decides, then who opened it, and the repository only when it is one's own.
-    const main = here.length > 1 ? here.filter(({ place }) => place.main) : here;
+    const main = here.filter(({ place }) => place.main);
     const [first = main.length === 1 ? [main[0].holder] : []] = [
-      [...pull.tasks].flatMap((id) => byTask.get(id) ?? []), [...pull.threads].flatMap((ref) => byThread.get(ref) ?? []),
+      [...pull.tasks].flatMap((id) => byTask.get(id) ?? []), here.filter(({ place }) => pull.start && place.starts?.includes(pull.start)).map(({ holder }) => holder),
+      [...pull.threads].flatMap((ref) => byThread.get(ref) ?? []),
     ].filter(({ length }) => length);
     put('pulls', pull, [...new Set(first)], pull.place);
   }

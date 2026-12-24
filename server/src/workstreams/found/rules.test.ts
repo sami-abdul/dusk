@@ -1,0 +1,376 @@
+import { describe, expect, it } from 'vitest';
+import { facts, machine, project, pull, reviews, row, thread } from '../../__tests__/made-up-work.js';
+import type { WorkspaceDefinition } from '../../types.js';
+import { gather, type WorkFacts } from './facts.js';
+import { sortByRules } from './rules.js';
+import { shareOut } from './shares.js';
+
+const many = <T>(count: number, make: (letter: string, i: number) => T) => Array.from({ length: count }, (_, i) => make(String.fromCharCode(97 + i), i));
+
+/** The list as somebody would write it down: the groups, and the names in them. */
+function list(given: WorkFacts) {
+  const { groups, workstreams } = sortByRules(given);
+  return Object.fromEntries(groups.map(({ key, name }) => [name, workstreams.filter(({ group }) => group === key).map((one) => one.name).sort()] as const)
+    .filter(([, names]) => names.length));
+}
+
+/** What is in one workstream, or in a group and in none of its workstreams. */
+function inside(given: WorkFacts, name: string) {
+  const work = gather(given);
+  const { groups, workstreams, homes } = sortByRules(given);
+  const { of, loose } = shareOut(work, workstreams, homes);
+  const found = workstreams.find((one) => one.name === name);
+  const share = found ? of.get(found) : loose.get(groups.find((one) => one.name === name)!.key);
+  return {
+    threads: share?.threads.length ?? 0, tasks: share?.tasks.filter(({ open }) => open).map(({ issue }) => issue.issueKey) ?? [], pulls: share?.pulls.map(({ shown }) => shown.number) ?? [],
+    places: found?.places.map(({ id, part }) => `${work.places.get(id)!.name}${part ? ` by ${part.by}${part.text ? ` ${part.text}` : ''}` : ''}`) ?? [],
+  };
+}
+
+/** Works for two clients on two machines, with Linear, Plane and GitHub, and keeps private things in one folder. */
+const busy = () => facts({
+  machines: [
+    machine('Studio', [
+      project('pa', 'patient-app', 'northwind/patient-app'), project('pf', 'platform', 'northwind/platform'), project('web', 'www', 'contoso/www'),
+      project('sw', 'shop-web', 'contoso/shop-web'), project('sa', 'shop-api', 'contoso/shop-api'), project('home', 'Personal'),
+    ], [
+      thread('pa', 'HQ: Northwind Patient app', { id: 'patient', pinned: true, made: 40 }),
+      ...many(12, (letter, i) => thread('pa', `Fix booking test ${letter}`, { by: 'agent', under: 'patient', moved: i })),
+      thread('pf', 'Northwind: Billing', { id: 'billing', made: 20, issues: ['NW-31'], pulls: [['northwind/platform', 88, 'NW-31 Retry failed invoices', 'feat/nw-31-retry']] }),
+      thread('pf', 'Northwind: Staff portal', { made: 15 }),
+      thread('pf', 'Northwind: Reports & Exports', { made: 9 }),
+      ...many(8, (letter, i) => thread('pf', `Invoice table, part ${letter}`, { by: 'agent', from: 'Studio:billing', moved: i })),
+      thread('web', 'Contoso / Website relaunch', { made: 30, moved: 1 }),
+      thread('sw', 'Contoso / Shop', { id: 'shop', made: 25, moved: 2 }),
+      ...many(6, (letter, i) => thread('sa', `Checkout step ${letter}`, { by: 'agent', from: 'Studio:shop', moved: i })),
+      ...many(14, (letter, i) => thread('sa', `Look at log line ${letter}`, { by: 'agent', moved: i })),
+      thread('home', '🧾 Taxes 2026', { made: 12 }), thread('home', 'Lisbon trip', { made: 6 }), thread('home', 'Wohnungssuche', { made: 50 }),
+      thread('home', 'Compare health insurance offers', { made: 8 }), thread('home', 'Marathon training', { made: 90 }), thread('home', 'Birthday party', { made: 3 }),
+      thread('home', 'test', { made: 1 }), thread('home', 'Why is my printer offline?', { made: 9 }),
+      ...many(5, (_, i) => thread('home', `Look at the plants 0${i + 4}:00`, { made: i })), ...many(4, () => thread('home', 'Standup', { made: 1 })),
+    ]),
+    machine('Laptop', [project('ios', 'patient-app-ios', 'northwind/patient-app-ios'), project('none', 'No project')], [
+      thread('ios', 'Patient app / iOS', { made: 14 }), thread('none', 'Hello', { made: 3 }),
+    ]),
+  ],
+  board: [
+    row('linear:linearProjects', 'Platform', 'Northwind', [
+      ['NW-31', 'Billing: retry failed invoices', { by: 'Dana Reyes', pulls: [pull('northwind/platform', 88, 'NW-31 Retry failed invoices')] }], ['NW-32', 'Billing: send reminders'],
+      ['NW-33', 'Staff portal: single sign-on'], ['NW-34', 'Let the staff portal show shifts'], ['NW-35', 'Reports: weekly PDF'], ['NW-36', 'Exports: file for the accountant'],
+      ['NW-37', 'Move the servers'],
+    ]),
+    row('linear:linearProjects', 'Data cleanup', 'Northwind', [['NW-5', 'Remove doubled patients', { by: 'Dana Reyes', moved: 21 }]]),
+    row('linear:linearProjects', 'Old CRM import', 'Northwind', [['NW-2', 'Import the contacts', { state: 'completed', by: 'Dana Reyes', moved: 40 }]]),
+    row('plane:planeProjects', 'Shop', null, [['SHOP-1', 'Product photos', { by: 'Dana Reyes' }]]),
+    row('plane:planeProjects', 'Shop – Checkout', null, [['CHK-1', 'Apple Pay']]),
+    row('plane:planeProjects', 'Shop – Returns', null, [['RET-1', 'Labels by mail']]),
+    row('plane:planeModules', 'Website relaunch', 'Website relaunch', [['WEB-1', 'New start page']]),
+    row('plane:planeProjects', 'Website relaunch', null, [['WEB-2', 'Move the blog']]),
+    reviews([pull('northwind/platform', 90, 'Bump the build tools'), pull('contoso/www', 7, 'Correct the footer', true)]),
+  ],
+});
+
+describe('a busy life', () => {
+  it('comes out as a colleague would write it down', () => {
+    expect(list(busy())).toEqual({
+      Personal: ['Birthday party', 'Health insurance offers', 'Lisbon trip', 'Marathon training', 'Taxes 2026', 'Wohnungssuche'],
+      Northwind: ['Billing', 'Data cleanup', 'Exports', 'Patient app', 'Reports', 'Staff portal'],
+      Contoso: ['Shop', 'Website relaunch'],
+    });
+  });
+
+  it('puts one piece of work together from several machines, repositories and projects', () => {
+    expect(inside(busy(), 'Patient app')).toMatchObject({ threads: 14, places: ['northwind/patient-app', 'northwind/patient-app-ios'] });
+    expect(inside(busy(), 'Shop')).toMatchObject({
+      threads: 21, tasks: ['SHOP-1', 'CHK-1', 'RET-1'], places: ['Shop', 'Shop – Checkout', 'Shop – Returns', 'contoso/shop-web', 'contoso/shop-api'],
+    });
+    expect(inside(busy(), 'Website relaunch')).toMatchObject({ tasks: ['WEB-1', 'WEB-2'], pulls: [7] });
+  });
+
+  it('shares one project out by what its tasks say, and guesses nothing', () => {
+    expect(inside(busy(), 'Billing')).toMatchObject({ tasks: ['NW-31', 'NW-32'], pulls: [88], places: ['Platform by start Billing', 'northwind/platform'] });
+    expect(inside(busy(), 'Staff portal')).toMatchObject({ tasks: ['NW-33', 'NW-34'], pulls: [], places: ['Platform by name Staff portal', 'northwind/platform'] });
+    expect(inside(busy(), 'Reports').tasks).toEqual(['NW-35']);
+    expect(inside(busy(), 'Exports').tasks).toEqual(['NW-36']);
+    expect(inside(busy(), 'Northwind')).toMatchObject({ tasks: ['NW-37'], pulls: [90] });
+  });
+
+  it('is the same list whatever comes first', () => {
+    const given = busy();
+    const turned = { ...given, board: [...given.board].reverse(), machines: [...given.machines].reverse().map((one) => ({ ...one, threads: [...one.threads].reverse(), projects: [...one.projects].reverse() })) };
+    expect(list(turned)).toEqual(list(given));
+  });
+
+  it('never names a machine, a folder or a repository', () => {
+    const { groups, workstreams } = sortByRules(busy());
+    for (const name of [...groups, ...workstreams].map((one) => one.name)) expect(name).not.toMatch(/studio|laptop|no project|[-_/]|\bhq\b|misc/i);
+  });
+});
+
+const workspace = (id: string, label: string, more: object = {}): WorkspaceDefinition => ({
+  id, label, description: '', threadTitlePatterns: [], commsFilePatterns: [], trackerSources: [], isolated: false, ...more,
+} as WorkspaceDefinition);
+
+/** Has a settings file with groups of their own, and one Linear team for everything at the clinic. */
+const settled = () => facts({
+  ownWorkspaces: true,
+  workspaces: [
+    workspace('clinic', 'Clinic', { threadTitlePatterns: ['clinic'], trackerSources: ['linear'], linearTeams: ['Clinic'], githubOrgs: ['clinic-labs'] }),
+    workspace('agency', 'Agency', { threadTitlePatterns: ['agency'], trackerSources: ['linear', 'plane'], fallback: true }),
+    workspace('home', 'Home', { threadTitlePatterns: ['house'] }),
+  ],
+  machines: [
+    machine('Studio', [project('api', 'clinic-api', 'clinic-labs/clinic-api'), project('app', 'clinic-app', 'clinic-labs/clinic-app'), project('all', 'projects')], [
+      thread('all', 'Clinic HQ', { made: 60, pinned: true }),
+      thread('api', 'Clinic: Patient records', { id: 'records', made: 30, issues: ['CL-1'] }), thread('api', 'Clinic: Billing', { made: 22, issues: ['CL-3'] }),
+      thread('app', 'Clinic: Booking', { id: 'booking', made: 19 }), thread('app', 'Clinic: Doctor notes', { made: 12, issues: ['CL-7'] }),
+      thread('all', 'Agency / Launch', { made: 9 }), thread('all', 'House repairs', { made: 9 }),
+      ...many(4, (letter) => thread('api', `Write test ${letter}`, { by: 'agent', under: 'records' })), ...many(4, (letter) => thread('api', `Speed ${letter}`, { by: 'agent', under: 'booking' })),
+    ]),
+    machine('Laptop', [project('site', 'launch-site', 'agency/launch-site')], [thread('site', 'Launch: press kit', { made: 5 })]),
+  ],
+  board: [
+    row('linear:linearTeams', 'Clinic', null, [
+      ['CL-1', 'Patient records: import'], ['CL-2', 'Patient records: export'], ['CL-3', 'Refund bills that were paid twice'], ['CL-4', 'Billing: VAT'], ['CL-5', 'Booking: reminders'],
+      ['CL-6', 'Reminders in booking by text message'], ['CL-7', 'Doctor notes by voice'], ['CL-8', 'Renew the domain', { by: 'Dana Reyes' }],
+    ], 'clinic'),
+    row('plane:planeProjects', 'Launch', null, [['LA-1', 'Pick a date', { by: 'Dana Reyes' }]], 'agency'),
+    row('plane:planeProjects', 'Launch - Site', null, [['LS-1', 'Hero']], 'agency'), row('plane:planeProjects', 'Launch - Press', null, [['LP-1', 'Papers to ask']], 'agency'),
+  ],
+});
+
+/** Many threads of agents, one repository for everything, a tracker with a project over the others, and a settings file with three groups. */
+const crowded = () => facts({
+  ownWorkspaces: true,
+  workspaces: [
+    workspace('acme', 'Acme', { threadTitlePatterns: ['acme'], trackerSources: ['plane'], githubOrgs: ['acme'], fallback: true }),
+    workspace('launch', 'Acme: Launch', { threadTitlePatterns: ['^launch'], githubRepos: ['acme/rocket'] }),
+    workspace('globex', 'Globex Clinic', { threadTitlePatterns: ['globex'], trackerSources: ['linear'], linearTeams: ['Globex'], githubOrgs: ['globex'] }),
+  ],
+  machines: [machine('Studio', [
+    project('all', 'platform', 'acme/platform'), project('rocket', 'rocket', 'acme/rocket'), project('engine', 'engine-core', 'acme/engine-core'), project('cart', 'cart', 'acme/cart'),
+    project('old', 'Billing-Api-V2', 'acme/Billing-Api-V2'), project('clinic', 'clinic-app', 'globex/clinic-app'), project('pod', 'podcast', 'danareyes/podcast'), project('home', 'things'),
+  ], [
+    thread('all', 'Acme HQ', { id: 'acme', pinned: true, made: 60 }),
+    ...many(4, (letter, i) => thread('all', `Move page ${letter}`, { by: 'agent', from: 'Studio:acme', branch: `boiler-shop/page-${letter}`, pulls: [['acme/platform', 40 + i, `Move page ${letter}`, `boiler-shop/page-${letter}`]] })),
+    thread('all', 'Security HQ', { id: 'security', made: 30, issues: ['SEC-1'] }), thread('all', 'KNOW HQ', { id: 'know', made: 25 }),
+    ...many(3, (letter, i) => thread('all', `Write article ${letter}`, { by: 'agent', from: 'Studio:know', issues: [`KNOW-${i + 1}`] })),
+    thread('all', 'Acme: Studio & Garden', { id: 'both', made: 25 }), thread('all', 'Lay the lawn', { by: 'agent', from: 'Studio:both', issues: ['GAR-1'] }),
+    thread('all', 'Paint the walls', { by: 'agent', from: 'Studio:both', issues: ['STU-1'] }),
+    thread('all', 'Health HQ', { id: 'health', made: 12 }), thread('all', 'Acme: Reporting', { id: 'reporting', made: 12, issues: ['DWH-1', 'DWH-2'] }),
+    thread('rocket', 'Launch: Rocket', { made: 12 }), thread('rocket', 'Launch: Security', { made: 12 }), thread('rocket', 'Launch HQ', { made: 40 }),
+    thread('engine', 'Orbit HQ', { made: 1 }), thread('cart', 'Checkout rewrite', { id: 'cart', by: 'agent', made: 9, said: 1 }),
+    ...many(5, (letter) => thread('cart', `Checkout step ${letter}`, { by: 'agent', under: 'cart' })), thread('cart', 'Read the logs', { by: 'agent' }),
+    ...many(7, (letter) => thread('old', `Tidy file ${letter}`, { by: 'agent', made: 50, moved: 45 })),
+    thread('clinic', 'Globex: Booking', { made: 30 }), thread('pod', 'Podcast', { made: 9, pinned: true }), thread('home', 'Marathon training', { made: 50 }), thread('home', 'Taxes 2026', { made: 9 }),
+  ])],
+  board: [
+    row('plane:planeProjects', 'Acme', null, [['ACME-1', 'Renew the insurance'], ['ACME-2', 'Security badge for the door']], 'acme'),
+    row('plane:planeModules', 'Newsletter', 'Acme', [['ACME-3', 'January issue'], ['ACME-4', 'Health tips for winter']], 'acme'),
+    row('plane:planeModules', 'Trade fair', 'Acme', [['ACME-5', 'Book the booth']], 'acme'),
+    row('plane:planeModules', 'Old website', 'Acme', [['ACME-6', 'Turn it off', { state: 'completed', by: 'Dana Reyes', moved: 60 }]], 'acme'),
+    row('plane:planeModules', '18 Nov 2026', 'Acme', [['ACME-7', 'Call the bank'], ['ACME-8', 'Health check of the server']], 'acme'),
+    row('plane:planeProjects', 'Studio rebuild', null, [['STU-1', 'Walls'], ['STU-2', 'Lights']], 'acme'),
+    row('plane:planeProjects', 'Garden', null, [['GAR-1', 'Lawn'], ['GAR-2', 'Health of the trees'], ['GAR-3', 'Pond'], ['GAR-4', 'Fence']], 'acme'),
+    row('plane:planeProjects', 'Knowledge base', null, [['KNOW-1', 'How we hire'], ['KNOW-2', 'How we bill'], ['KNOW-3', 'Security at home'], ['KNOW-4', 'Holidays']], 'acme'),
+    row('plane:planeProjects', 'Data warehouse', null, [['DWH-1', 'Load the orders'], ['DWH-2', 'Load the stock'], ['DWH-3', 'Security of the exports'], ['DWH-4', 'Costs']], 'acme'),
+    row('plane:planeProjects', 'Compliance', null, [['SEC-1', 'Security audit'], ['SEC-2', 'Health and safety plan']], 'acme'),
+    row('linear:linearTeams', 'Globex', null, [['GLO-1', 'Booking: reminders'], ['GLO-2', 'Booking: waiting list'], ['GLO-3', 'Doctor notes: templates'], ['GLO-4', 'Doctor notes: voice'], ['GLO-5', 'New sign at the door']], 'globex'),
+  ],
+});
+
+describe('a crowded life', () => {
+  it('has a row for each thing somebody works on, and none for a group, a date or what is over', () => {
+    expect(list(crowded())).toEqual({
+      Acme: ['Boiler shop', 'Checkout rewrite', 'Garden', 'Health', 'Knowledge base', 'Newsletter', 'Orbit', 'Reporting', 'Security', 'Studio', 'Trade fair'],
+      'Acme: Launch': ['Launch security', 'Rocket'],
+      'Globex Clinic': ['Booking', 'Doctor notes'],
+      Personal: ['Marathon training', 'Podcast', 'Taxes 2026'],
+    });
+  });
+
+  it('leaves what is about all of a group with the group', () => {
+    expect(inside(crowded(), 'Acme')).toMatchObject({ tasks: ['ACME-1', 'ACME-2', 'ACME-7', 'ACME-8'], pulls: [] });
+    expect(sortByRules(crowded()).groups.map(({ name, threads }) => [name, threads.length])).toEqual([['Acme', 1], ['Acme: Launch', 1], ['Globex Clinic', 0], ['Personal', 0]]);
+    expect(inside(crowded(), 'Boiler shop')).toMatchObject({ threads: 4, pulls: [40, 41, 42, 43], places: ['acme/platform'] });
+  });
+
+  it('puts a thread about two projects into both, and each agent into the one it works on', () => {
+    expect(inside(crowded(), 'Studio')).toMatchObject({ threads: 2, tasks: ['STU-1', 'STU-2'], places: ['Studio rebuild', 'acme/platform'] });
+    expect(inside(crowded(), 'Garden')).toMatchObject({ threads: 2, tasks: ['GAR-1', 'GAR-2', 'GAR-3', 'GAR-4'], places: ['Garden', 'acme/platform'] });
+  });
+
+  it('takes no task for a word that many titles have', () => {
+    expect(inside(crowded(), 'Security')).toMatchObject({ tasks: ['SEC-1', 'SEC-2'], places: ['Compliance', 'acme/platform'] });
+    expect(inside(crowded(), 'Health').tasks).toEqual([]);
+    expect(inside(crowded(), 'Launch security').places).toEqual(['acme/rocket']);
+  });
+
+  it('gives a project whole to the only thread that works on it', () => {
+    expect(inside(crowded(), 'Reporting').tasks).toEqual(['DWH-1', 'DWH-2', 'DWH-3', 'DWH-4']);
+    expect(inside(crowded(), 'Knowledge base')).toMatchObject({ threads: 4, tasks: ['KNOW-1', 'KNOW-2', 'KNOW-3', 'KNOW-4'] });
+  });
+
+  it('counts a thread of an agent as the person\'s once they write in it', () => {
+    expect(inside(crowded(), 'Checkout rewrite')).toMatchObject({ threads: 7, places: ['acme/cart'] });
+  });
+});
+
+describe('groups', () => {
+  it('are those of the settings file where it names them', () => {
+    const { groups } = sortByRules(settled());
+    expect(groups.map(({ key, configured }) => [key, configured])).toEqual([['clinic', 'clinic'], ['agency', 'agency'], ['home', 'home']]);
+    expect(list(settled())).toEqual({ Clinic: ['Billing', 'Booking', 'Doctor notes', 'Patient records'], Agency: ['Launch'], Home: ['House repairs'] });
+  });
+
+  it('share a team of the tracker by what its tasks say and what the threads name', () => {
+    expect(inside(settled(), 'Patient records')).toMatchObject({ tasks: ['CL-1', 'CL-2'], threads: 5 });
+    expect(inside(settled(), 'Billing').tasks).toEqual(['CL-3', 'CL-4']);
+    expect(inside(settled(), 'Booking').tasks).toEqual(['CL-5', 'CL-6']);
+    expect(inside(settled(), 'Doctor notes').tasks).toEqual(['CL-7']);
+    expect(inside(settled(), 'Clinic').tasks).toEqual(['CL-8']);
+    expect(inside(settled(), 'Launch')).toMatchObject({ tasks: ['LA-1', 'LS-1', 'LP-1'], places: ['Launch', 'Launch - Site', 'Launch - Press', 'agency/launch-site', 'projects'] });
+  });
+
+  it('keep what the person filed on the board under another one', () => {
+    const [team, ...others] = settled().board;
+    const moved = others.map((one) => ({ ...one, contextId: 'home' }));
+    expect(list({ ...settled(), machines: [], board: [team, ...moved] })).toEqual({ Clinic: ['Patient records'], Home: ['Launch'] });
+  });
+
+  it('come from the starts that titles share, and keep apart what two clients call the same', () => {
+    const clients = facts({
+      machines: [machine('Studio', [project('a', 'acme-website', 'studio-dana/acme-website'), project('b', 'globex-website', 'studio-dana/globex-website'), project('n', 'Notes')], [
+        thread('a', 'Acme - Website', { made: 20 }), thread('b', 'Globex - Website', { made: 12 }), thread('n', 'Acme - Newsletter', { made: 8 }), thread('n', 'Globex - Ads', { made: 6 }),
+        thread('n', 'Globex HQ', { made: 40, pinned: true }),
+      ])],
+    });
+    expect(list(clients)).toEqual({ Acme: ['Newsletter', 'Website'], Globex: ['Ads', 'Globex website'] });
+    expect(inside(clients, 'Website').places).toEqual(['studio-dana/acme-website']);
+    expect(inside(clients, 'Globex website').places).toEqual(['studio-dana/globex-website']);
+  });
+
+  it('come from the groups that the person made in T3', () => {
+    expect(list(facts({
+      machines: [machine('Studio', [project('a', 'monorepo', 'fabrikam/monorepo'), project('b', 'side', 'danareyes/side')], [
+        thread('a', 'Loyalty points', { group: 'Fabrikam' }), thread('a', 'Gift cards', { group: 'Fabrikam' }), thread('b', 'Podcast', { group: 'Hobby' }), thread('b', 'Synth build', { group: 'Hobby' }),
+      ])],
+    }))).toEqual({ Fabrikam: ['Gift cards', 'Loyalty points'], Hobby: ['Podcast', 'Synth build'] });
+  });
+
+  it('are none when one title alone speaks of an area', () => {
+    expect(list(facts({
+      machines: [machine('Studio', [project('a', 'projects')], [thread('a', 'Kitchen: tiles'), thread('a', 'Launch: Orbit'), thread('a', 'Website: fix the footer')])],
+    }))).toEqual({ Work: ['Kitchen tiles', 'Orbit', 'Website'] });
+  });
+});
+
+describe('repositories', () => {
+  it('stand for the work where the titles of threads are only tasks', () => {
+    expect(list(facts({
+      machines: [machine('Studio', [project('a', 'shop', 'danareyes/shop'), project('b', 'acme-web-app', 'acme/acme-web-app'), project('c', 'dotfiles', 'danareyes/dotfiles', true)], [
+        thread('a', 'Fix login redirect loop', { made: 2 }), thread('a', 'Dark mode toggle', { made: 1 }), thread('a', 'Update dependencies', { made: 6, moved: 6 }),
+        thread('b', 'Investigate slow queries', { made: 3 }), thread('c', 'Add fish shell config', { made: 20, moved: 20 }),
+      ])],
+    }))).toEqual({ Work: ['Acme web app', 'Dotfiles', 'Shop'] });
+  });
+
+  it('stay one piece of work when many threads in them look like names', () => {
+    const crowd = ['Login page redesign', 'Dark mode toggle', 'Product image zoom', 'Order history pages', 'Search typo tolerance', 'Cart reducer'];
+    expect(list(facts({ machines: [machine('Studio', [project('a', 'shop', 'northwind/shop')], crowd.map((title) => thread('a', title)))] }))).toEqual({ Work: ['Shop'] });
+  });
+
+  it('join when they only hold different parts', () => {
+    const names = ['notes-api', 'notes-web', 'notes-ios', 'recipes', 'recipe-scraper', 'weatherStation'];
+    const given = facts({ machines: [machine('Studio', names.map((name) => project(name, name, `danareyes/${name}`)), names.map((name) => thread(name, 'Fix the sync', { made: 1 })))] });
+    expect(list(given)).toEqual({ Work: ['Notes', 'Recipe scraper', 'Recipes', 'Weather station'] });
+    expect(inside(given, 'Notes').places).toEqual(['danareyes/notes-api', 'danareyes/notes-web', 'danareyes/notes-ios']);
+  });
+
+  it('take in the threads of agents that nobody can be named for', () => {
+    const given = facts({
+      machines: [machine('Studio', [project('a', 'orbit', 'danareyes/orbit')], [
+        thread('a', 'Launch: Orbit', { made: 6, pinned: true }), ...many(20, (letter, i) => thread('a', `Orbit W${i + 1}: Step ${letter}`, { by: 'agent', made: 2 })),
+      ])],
+      board: [reviews([pull('danareyes/orbit', 4, 'Change the words')])],
+    });
+    expect(list(given)).toEqual({ Work: ['Orbit'] });
+    expect(inside(given, 'Orbit')).toMatchObject({ threads: 21, pulls: [4] });
+  });
+
+  it('that several share give a pull request to whoever opened it, and to no one else', () => {
+    const given = facts({
+      machines: [machine('Studio', [project('a', 'monorepo', 'northwind/monorepo')], [
+        thread('a', 'Northwind: Loyalty points', { id: 'l' }), thread('a', 'Northwind: Gift cards'), thread('a', 'Count the points', { by: 'agent', under: 'l', pulls: [['northwind/monorepo', 5, 'Count them']] }),
+      ])],
+      board: [reviews([pull('northwind/monorepo', 5, 'Count them'), pull('northwind/monorepo', 6, 'Bump the build tools')])],
+    });
+    expect(inside(given, 'Loyalty points').pulls).toEqual([5]);
+    expect(inside(given, 'Gift cards').pulls).toEqual([]);
+    expect(inside(given, 'Northwind').pulls).toEqual([6]);
+  });
+});
+
+describe('trackers', () => {
+  it('are enough without a T3', () => {
+    const given = facts({ board: [
+      row('linear:linearProjects', 'Mobile app', 'Northwind', [['NW-1', 'Push notices']]), row('linear:linearProjects', 'Onboarding emails', 'Northwind', [['NW-2', 'Welcome mail']]),
+      row('linear:linearTeams', 'Northwind', null, [['NW-3', 'Renew the certificate', { by: 'Dana Reyes' }]]),
+    ] });
+    expect(list(given)).toEqual({ Northwind: ['Mobile app', 'Onboarding emails'] });
+    expect(inside(given, 'Northwind').tasks).toEqual(['NW-3']);
+  });
+
+  it('of a whole company show what the person works on', () => {
+    const others = many(26, (letter) => row('linear:linearProjects', `Project ${letter}${letter}${letter}`, 'Engineering', [[`EN-${letter}`, 'Do a thing', { by: 'Omar Haddad' }]]));
+    const given = facts({
+      mine: new Set(['EN-1']),
+      board: [...others, row('linear:linearProjects', 'Single sign-on', 'Engineering', [['EN-1', 'Okta'], ['EN-2', 'Google']]), row('linear:linearTeams', 'Engineering', null, [['EN-3', 'Water the plants', { by: 'Dana Reyes' }]])],
+    });
+    expect(list(given)).toEqual({ Work: ['Single sign-on'] });
+    expect(inside(given, 'Work').tasks).toEqual(['EN-3']);
+  });
+
+  it('keep what is quiet and leave out what is over', () => {
+    const at = (title: string, state: 'started' | 'completed', moved: number, by: string | null = null) => row('plane:planeProjects', title, null, [[title, 'Do a thing', { state, moved, by }]]);
+    expect(list(facts({ board: [
+      at('Open for weeks', 'started', 50), at('Open for months', 'started', 70), at('Yours for months', 'started', 70, 'Dana Reyes'), at('Done last week', 'completed', 10), at('Done long ago', 'completed', 40, 'Dana Reyes'),
+    ] }))).toEqual({ Work: ['Done last week', 'Open for weeks', 'Yours for months'] });
+  });
+
+  it('find the project of an issue when a workspace claims its whole team', () => {
+    const board = row('linear:linearTeams', 'Northwind', null, [['NW-1', 'Push notices'], ['NW-2', 'Renew the certificate']]);
+    const groups = [{ scope: 'linearTeams' as const, entity: { id: 'n', name: 'Northwind' } }, { scope: 'linearProjects' as const, entity: { id: 'm', name: 'Mobile app' } }];
+    const given = facts({ board: [{ ...board, issues: board.issues.map((issue, i) => ({ ...issue, groups: i ? groups.slice(0, 1) : groups })) }], mine: new Set(['NW-2']) });
+    expect(list(given)).toEqual({ Work: ['Mobile app'] });
+    expect(inside(given, 'Mobile app').tasks).toEqual(['NW-1']);
+    expect(inside(given, 'Work').tasks).toEqual(['NW-2']);
+  });
+});
+
+describe('folders', () => {
+  it('say nothing of the work in them', () => {
+    expect(list(facts({
+      machines: [machine('Dana’s MacBook', [project('a', 'projects'), project('b', 'Dana’s MacBook')], [
+        thread('a', 'Plan the trip to Lisbon', { made: 9 }), thread('a', 'Write a cover letter', { made: 1, pinned: true }), thread('b', 'Summarize this PDF', { made: 1 }), thread('b', 'Recetas de cocina'),
+        thread('a', 'What is a good name for a cat?', { made: 9 }), thread('a', 'https://example.com/a', { made: 9, pinned: true }), thread('a', '🎸', { made: 9 }), thread('a', 'private: letter', { made: 9 }),
+      ])],
+    }))).toEqual({ Work: ['Recetas de cocina', 'Trip to Lisbon'] });
+  });
+
+  it('are the work when their threads are only its tasks', () => {
+    expect(list(facts({
+      machines: [machine('Studio', [project('a', 'Garden plan')], [thread('a', 'Compare two hoses', { made: 1 }), thread('a', 'Order the seeds', { made: 1 })])],
+    }))).toEqual({ Work: ['Garden plan'] });
+  });
+
+  it('make a group when several pieces of work are in them', () => {
+    expect(list(facts({
+      machines: [machine('Studio', [project('a', 'Northwind')], [thread('a', 'Newsletter'), thread('a', 'Trade fair')])],
+    }))).toEqual({ Northwind: ['Newsletter', 'Trade fair'] });
+  });
+});
+
+it('has nothing to show for somebody who has nothing yet', () => {
+  expect(list(facts({}))).toEqual({});
+});

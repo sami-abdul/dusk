@@ -1,0 +1,68 @@
+import { describe, expect, it } from 'vitest';
+import { isFolder, isName, nameKey, partsOf, saysTime, shown, slugWords, spell, withoutMoment, withoutVerb } from './names.js';
+
+describe('names of work', () => {
+  it.each([
+    ['HQ: Patient app', null, 'Patient app'],
+    ['Patient app HQ', null, 'Patient app'],
+    ['🚀 Website relaunch', null, 'Website relaunch'],
+    ['[WIP] Billing', null, 'Billing'],
+    ['W13: Billing', null, 'Billing'],
+    ['2. Newsletter', null, 'Newsletter'],
+    ['Acme: Patient app', 'Acme', 'Patient app'],
+    ['[Acme] Billing', 'Acme', 'Billing'],
+    ['Acme - Billing', 'Acme', 'Billing'],
+    ['Acme | Billing (old)', 'Acme', 'Billing'],
+    ['Acme / Patient app / Sign-in', 'Acme', 'Patient app'],
+    ['Acme/Patient app', 'Acme', 'Patient app'],
+    ['Shop W13: Returns', 'Shop', 'Returns'],
+    ['CI/CD pipeline', null, 'CI/CD pipeline'],
+    ['S3 bucket cleanup', null, 'S3 bucket cleanup'],
+    ['Standup at 10:30', null, 'Standup at 10:30'],
+    ['New thread', null, ''],
+  ])('reads %s', (title, area, name) => {
+    expect(partsOf(title)).toMatchObject({ area, name });
+  });
+
+  it.each(['Patient app', 'Billing', 'Design system', 'Order history', 'Reports & Exports', 'Tax 2026', 'HR', 'Wohnungssuche', 'Recetas de cocina', '患者アプリ'])('takes %s for a name', (title) => {
+    expect(isName(title)).toBe(true);
+  });
+
+  it.each([
+    'Fix the login', 'fixing login', 'Updating docs', 'Design the login page', 'Review the new checkout flow', 'Why is the build slow?', 'Checkout is slow', 'test', 'hello', 'Untitled 3', 'DE',
+    'See #214', 'https://example.com/a', 'src/index.ts', 'Rechnungen prüfen', 'Behebe den Fehler', 'Corrige el inicio', 'ログインページのバグを修正してください', '…', '',
+  ])('takes %s for no name', (title) => {
+    expect(isName(title)).toBe(false);
+  });
+
+  it('spells out what a computer calls it', () => {
+    expect(['patient-app', 'patient_app', 'patientApp', 'PatientApp', 'qr-menu', 'ios-client', 'GitHub-tools', 'shop.git'].map((slug) => spell(slugWords(slug))))
+      .toEqual(['Patient app', 'Patient app', 'Patient app', 'Patient app', 'QR menu', 'iOS client', 'GitHub tools', 'Shop']);
+    expect(['patient-app', 'order api', 'iPhone app', 'E-mail', 'Sign-in', 'PayPal', 'Patient app', 'Acme-Web-App'].map(shown))
+      .toEqual(['Patient app', 'Order API', 'iPhone app', 'E-mail', 'Sign-in', 'PayPal', 'Patient app', 'Acme web app']);
+  });
+
+  it('says what a task is about', () => {
+    expect(['Compare health insurance offers', 'Plan the trip to Lisbon', 'Patient app', 'Fix'].map(withoutVerb)).toEqual(['health insurance offers', 'trip to Lisbon', 'Patient app', 'Fix']);
+  });
+
+  it('knows one name in several spellings', () => {
+    for (const other of ['patient-app', 'The Patient App', 'Patient apps', 'patientApp', 'Patient app 2']) expect(nameKey(other)).toBe(nameKey('Patient app'));
+    expect(nameKey('Rückgaben')).toBe(nameKey('ruckgaben'));
+    expect(nameKey('Phase 2')).not.toBe(nameKey('Phase 1'));
+    expect(nameKey('プラン')).not.toBe(nameKey('フラン'));
+  });
+
+  it('knows a folder that holds everything', () => {
+    expect(['projects', 'My stuff', 'No project', 'scratch 2', 'agent', ''].map(isFolder)).toEqual([true, true, true, true, true, true]);
+    expect(['Northwind site', 'Tax 2026', 'Home network'].map(isFolder)).toEqual([false, false, false]);
+  });
+
+  it('sees that only the time differs', () => {
+    for (const title of ['Morning check 09:30', 'Morning check 2026-12-24', 'Morning check, Monday', 'Morning check 24 Dec', 'Morning check 9 am']) {
+      expect(saysTime(title)).toBe(true);
+      expect(withoutMoment(title)).toBe('morning check');
+    }
+    expect(saysTime('Patient app 2')).toBe(false);
+  });
+});

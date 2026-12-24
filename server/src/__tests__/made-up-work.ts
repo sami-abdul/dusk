@@ -1,7 +1,7 @@
-import { isOperatorRootThread, STARTING_WORKSPACES } from '../../config.js';
-import { readWorkProject, readWorkThread, type WorkProject, type WorkThread } from '../../t3-host/work-list.js';
-import type { RuntimeConfig, StateGroup, TrackerPullRequest } from '../../types.js';
-import type { BoardRow, WorkFacts } from './facts.js';
+import { isOperatorRootThread, STARTING_WORKSPACES } from '../config.js';
+import { readWorkProject, readWorkThread, type WorkProject, type WorkThread } from '../t3-host/work-list.js';
+import type { RuntimeConfig, StateGroup, TrackerPullRequest } from '../types.js';
+import type { BoardRow, WorkFacts } from '../workstreams/found/facts.js';
 
 /** Made-up lists for the tests, in the shapes that T3 and the trackers send. */
 
@@ -23,8 +23,9 @@ interface ThreadLine {
   branch?: string;
   issues?: string[];
   pulls?: [repository: string, number: number, title: string, branch?: string][];
-  /** The thread that it is a subagent of. */
+  /** The thread that it is a subagent of, and the one at the top of them all. */
   under?: string;
+  root?: string;
   /** The thread on any machine that handed it its task, as `Studio:t1`. */
   from?: string;
 }
@@ -33,10 +34,10 @@ let count = 0;
 /** A thread as T3 sends it. */
 export function thread(project: string, title: string, line: ThreadLine = {}): WorkThread {
   const id = line.id ?? `t${++count}`;
-  const { by = 'user', source = by === 'user' ? 'web' : 'mcp', made = 10, moved = 0, said = moved, under, from } = line;
+  const { by = 'user', source = by === 'user' ? 'web' : 'mcp', made = 10, moved = 0, said = moved, under, root = under ?? id, from } = line;
   return readWorkThread({
     id, title, projectId: project, createdBy: by, creationSource: source, branch: line.branch ?? null,
-    lineage: { parentThreadId: under ?? null, relationshipToParent: under ? 'subagent' : null, rootThreadId: under ?? id },
+    lineage: { parentThreadId: under ?? null, relationshipToParent: under ? 'subagent' : null, rootThreadId: root },
     delegatedFrom: from ? { environmentId: from.split(':')[0], threadId: from.split(':')[1], title: '' } : undefined,
     pullRequests: line.pulls?.map(([repository, number, name, branch]) => ({
       host: 'github.com', repository, number, url: `https://github.com/${repository}/pull/${number}`,
@@ -45,7 +46,7 @@ export function thread(project: string, title: string, line: ThreadLine = {}): W
     issues: line.issues?.map((key) => ({ key, displayKey: key, title: key })),
     group: line.group ? { id: line.group, name: line.group } : null, pinnedAt: line.pinned ? ago(made) : null, status: 'idle', activeRunId: null,
     settledAt: line.settled ? ago(moved) : null, archivedAt: null, deletedAt: null,
-    createdAt: ago(made), updatedAt: ago(moved), latestUserAuthoredMessageAt: by === 'user' ? ago(said) : null,
+    createdAt: ago(made), latestRunCompletedAt: ago(moved), latestUserAuthoredMessageAt: by === 'user' || line.said !== undefined ? ago(said) : null,
   })!;
 }
 

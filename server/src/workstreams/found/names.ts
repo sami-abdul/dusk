@@ -24,6 +24,9 @@ const MARKS = 'hq|headquarters|command (?:cent(?:er|re)|post)|control (?:cent(?:
 const MARK_FIRST = new RegExp(`^(?:${MARKS})(?=[\\s:|/–—-])[\\s:|/–—-]*`, 'iu');
 const MARK_LAST = new RegExp(`[\\s:|/–—-]+(?:${MARKS})$`, 'iu');
 const ONLY_MARK = new RegExp(`^(?:${MARKS})$`, 'iu');
+const HEAD = /(?<![\p{L}\p{N}])(?:hq|headquarters|command (?:cent(?:er|re)|post)|control (?:cent(?:er|re)|room))(?![\p{L}\p{N}])/iu;
+/** Whether the person steers a piece of work from a thread, as from "Orbit HQ" and "Shop command centre". */
+export const isHead = (title: string) => HEAD.test(title);
 /** "W13: ", "2. " and "#4 - " number a thread, and "S3 bucket" does not. So does the end of "Shop W13". */
 const NUMBER_FIRST = /^(?:#?\d{1,3}[.)]\s+|#\d{1,4}[\s:–—-]+|\p{Lu}{1,2}\d{1,3}[a-z]?\s*[:.)–—-]\s+)(?=\S)/u;
 const NUMBER_LAST = /\s+(?:\p{Lu}{1,2}\d{1,3}[a-z]?|#\d+)$/u;
@@ -122,7 +125,7 @@ export const isName = remembered((text: string): boolean => {
   if (words.length === 1 && first.length < 3 && !SHORT.has(first)) return false;
   // A language without spaces says a whole sentence in one word.
   if (text.length > 14 && /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(text)) return false;
-  if (words.every((word) => EMPTY.has(word) || /^\d+$/.test(word)) || EMPTY_TITLE.test(text)) return false;
+  if (words.every((word) => EMPTY.has(word) || /^\d+$/.test(word)) || EMPTY_TITLE.test(text) || isPeriod(text)) return false;
   if (ASKING.has(first) || words.some((word) => TELLING.has(word))) return false;
   if (plainVerb(first).some((verb) => DO.has(verb)) || (words.length > 1 && DO_LAST.has(words.at(-1)!))) return false;
   return !(plainVerb(first).some((verb) => DO_OR_THING.has(verb)) && (words.length > 3 || POINTING.has(words[1] ?? '')));
@@ -147,9 +150,12 @@ const SPELLED = new Map(`AI API APIs AWS B2B B2C CI CLI CMS CRM CSS CSV DNS ERP 
   JSON LinkedIn LLM macOS MCP MVP NFC OCR OS PDF PHP POS PR QA QR RAG SaaS SDK SEO SMS SQL SSO SVG UI UK URL US USA UX VAT VIP VoIP VPN WhatsApp
   WordPress XML YouTube`.split(/\s+/).map((word) => [word.toLowerCase(), word]));
 
+/** Of those, the ones with a capital letter inside, which begins no new word there. */
+const ONE_WORD = new RegExp([...SPELLED.values()].filter((word) => /\p{Ll}\p{Lu}/u.test(word)).join('|'), 'gu');
+
 /** The words of a slug: `acme-webApp_v2` is acme, web, app and v2. */
 export function slugWords(slug: string): string[] {
-  return slug.replace(/\.git$/iu, '').replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, '$1 $2').split(/[^\p{L}\p{N}]+/u).filter(Boolean).map((word) => word.toLowerCase());
+  return slug.replace(/\.git$/iu, '').replace(ONE_WORD, (word) => word.toLowerCase()).replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, '$1 $2').split(/[^\p{L}\p{N}]+/u).filter(Boolean).map((word) => word.toLowerCase());
 }
 
 /** Words as a name: the first with a capital letter, and none with a hyphen between them. */
@@ -159,8 +165,8 @@ export function spell(words: readonly string[]): string {
   return SPELLED.has(words[0] ?? '') ? said : said.charAt(0).toUpperCase() + said.slice(1);
 }
 
-/** Whether a text is written like the name of a folder or a repository. */
-const isSlug = (text: string) => !/\s/u.test(text) && (/[_/]|[\p{L}\p{N}]-[\p{L}\p{N}]/u.test(text) || /^[\p{Ll}\p{N}.]+$/u.test(text)) && !/^\p{Lu}\p{Ll}+-\p{L}+$/u.test(text);
+/** Whether a text is written like the name of a folder or a repository. "E-mail", "Sign-in" and "iPhone" are words. */
+const isSlug = (text: string) => !/\s|:\/\//u.test(text) && (/[_/]|-.*-|^\p{Ll}{2,}\p{N}*\p{Lu}/u.test(text) || text === text.toLowerCase());
 
 /** The first letter small, for a word that is no longer the first. A name such as "iOS" or "CRM" stays. */
 export const inside = (text: string) => text.replace(/^\p{Lu}(?=\p{Ll}+(?:\s|$))/u, (first) => first.toLowerCase());
@@ -205,3 +211,17 @@ export const withoutMoment = remembered((title: string) =>
   flat(title.normalize('NFC').replace(PICTURES, ' ').replace(MOMENTS, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ')).toLowerCase());
 /** Whether a title names a time or a date. A bare number is none. */
 export const saysTime = (title: string) => TIMES.test(title);
+
+const PERIODS = list('sprint iteration cycle month monat quarter quartal q year jahr phase milestone version v release');
+/** A name that only says when, such as "18 Nov 2026" and "Sprint 12". */
+export const isPeriod = remembered((text: string) => withoutMoment(text).split(' ').every((word) => !word || PERIODS.has(word)));
+
+/** What stands first in a branch for every kind of work, and says nothing of it. */
+const BRANCHES = list(`feat feature features fix bug bugfix hotfix docs doc chore refactor test tests plan t3code t3 release releases ci build perf style
+  revert dependabot renovate codex claude cursor copilot gemini agent agents bot wip dev develop main master staging production draft experiment spike
+  user users task tasks issue issues ticket story epic design research support ops archive backup tmp temp pr worktree`);
+/** The name before the slash of a branch, as in `boiler-shop/fix-the-cart`. */
+export function branchStart(branch: string | null): string | null {
+  const [first, ...rest] = branch?.split('/') ?? [];
+  return first && rest.length && !BRANCHES.has(first.toLowerCase()) && slugWords(first).every((word) => !/^\d+$/.test(word)) ? first : null;
+}
