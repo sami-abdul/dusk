@@ -46,7 +46,7 @@ While the server cannot reach the machine of an open card, the card SHALL say so
 #### Scenario: A computer that sleeps
 - **WHEN** Studio has been out of reach since 14:05 and the person opens a card of an agent there
 - **THEN** the card says that Studio has been out of reach since 14:05, and that an answer waits here and goes out by itself once it is back
-- **AND** its row in the list says "Studio is out of reach"
+- **AND** its row in the list says "Out of reach" beside the name of the machine
 
 #### Scenario: T3 starts again
 - **WHEN** T3 on Studio is gone for ten seconds
