@@ -178,6 +178,36 @@ export interface EnvironmentView extends T3Environment {
   thisDevice: boolean;
 }
 
+/** A machine in Connections, as Health names it, in the same state. It has a reason only when that says more than the state. */
+export interface MachineHealth extends Pick<MachineConnection, 'state' | 'route' | 'reason'> {
+  id: string;
+  name: string;
+  kind: MachineKind;
+  /** The computer the server runs on. */
+  thisDevice: boolean;
+  /** It has had no connection for a minute or more and none is on its way, so this is more than a short break. */
+  silent: boolean;
+  /** When it last answered, for a machine that does not answer now. */
+  lastSuccessAt: string | null;
+}
+
+export const T3_LINK_STATES = ['connected', 'connecting', 'offline', 'missing'] as const;
+export type T3LinkState = (typeof T3_LINK_STATES)[number];
+
+/** How T3 stands, for Health, its badge and the strip over the other pages. */
+export interface T3Health {
+  /**
+   * `connected` while a machine answers, or while this computer's T3 is read through its history.
+   * `connecting` while the server still looks for T3 after a start, or a machine is on its way back.
+   * `offline` when there are machines and none answers. `missing` when no T3 is connected.
+   */
+  state: T3LinkState;
+  /** The T3 on this computer is another profile than this inbox's, so nothing is read from it. */
+  otherProfile: boolean;
+  /** This computer first, then the others by name. */
+  machines: MachineHealth[];
+}
+
 export interface EnvironmentLink {
   environmentId: string;
   route: RouteKind;

@@ -18,7 +18,7 @@ import { AuthError, HostError, MACHINE_SCOPES, routeOrder, type AuthSession, typ
  */
 
 /** What a machine's row says, and what puts it right. */
-const SAY = {
+export const SAY = {
   asleep: 'Asleep or offline. Wake it, then try again.',
   asleepOnTailscale: 'Asleep, offline, or Tailscale is off there. Check it, then try again.',
   readOnly: 'It can be read, but not answered.',
@@ -357,8 +357,9 @@ export class Connector {
     const state = this.state(machine);
     if (state === 'off') return { state, route: null, reason: SAY.off, fix: null };
     let attempt = this.attempt(id);
-    // It answers now, so a press that found it asleep says nothing about it any more.
+    // A press that found it asleep says nothing about it once it answers, nor one that was refused once it sleeps.
     if (attempt?.failure && (state === 'connected' ||
+        (state === 'asleep' && !here && attempt.failure.state === 'refused') ||
         (state === 'read_only' && attempt.failure.state === 'asleep' && attempt.failure !== NEEDS_HERE))) {
       this.attempts.delete(this.key(id));
       attempt = undefined;
