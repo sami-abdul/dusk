@@ -20,13 +20,11 @@ import { HideCardForm, type HideCardFormProps } from '@/components/inbox/HideCar
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { placeKeeper } from '@/components/inbox/place-keeper';
 import {
-  draftStorageKey as decisionDraftStorageKey,
   hasMultipleDecisionAsksInPlay,
-  isDraftEmpty,
   reconcileDecisionDraftAfterConflict,
   type DecisionDraft,
 } from '@/components/decision/logic';
-import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
+import { useDecisionDraft, writeStored } from '@/components/decision/useDecisionDraft';
 import { parseT3RuntimeRequest, safeT3Link, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
 import { WaitsBelow, waitsBelow } from '@/components/inbox/WaitsBelow';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
@@ -53,7 +51,6 @@ import {
   scopedDraftKey,
   sha256Hex,
   simpleTextHash,
-  writeCardDraft,
   writeScopedDraft,
 } from '@/lib/draft-store';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
@@ -457,10 +454,7 @@ export function CardDetail({
               : prev
           );
         } else {
-          writeCardDraft(
-            decisionDraftStorageKey(conflictCardId),
-            isDraftEmpty(reconciled) ? null : JSON.stringify(reconciled)
-          );
+          writeStored(conflictCardId, reconciled, freshCard.items);
         }
       })
       .catch(() => {
@@ -474,10 +468,7 @@ export function CardDetail({
         if (mountedDetailRef.current && cardRef.current.id === conflictCardId) {
           decisionRef.current.replaceDraft(fallback);
         } else {
-          writeCardDraft(
-            decisionDraftStorageKey(conflictCardId),
-            isDraftEmpty(fallback) ? null : JSON.stringify(fallback)
-          );
+          writeStored(conflictCardId, fallback, card.items);
         }
       });
   }, [messageQueue.items, messageQueue.cancelQueued, card, onSnapshot, toastLink]);

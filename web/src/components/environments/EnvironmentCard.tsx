@@ -14,7 +14,7 @@ import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { api, ApiError, formatLocalTime, replyFailure } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { closedReason } from '@/lib/closed-reason';
-import { clearScopedDraft, readScopedDraft, scopedDraftKey, writeScopedDraft } from '@/lib/draft-store';
+import { readCardDraft, writeCardDraft } from '@/lib/draft-store';
 import { askKey, openThread, type Source } from '@/lib/environments-api';
 import type { DashboardSnapshot, InboxCard, Priority, ReplyFailure } from '@/lib/types';
 
@@ -29,9 +29,16 @@ function newRequestId() {
 
 /** The last answer that set out from a card and is not known to be in T3. `missed`: it surely is not. */
 interface Tried { id: string; ask: string | null; answer: string; missed?: boolean }
-const triedKey = (card: InboxCard) => scopedDraftKey('linked', 'request', card.id);
-const noteTried = (card: InboxCard, last: Tried) => writeScopedDraft(triedKey(card), JSON.stringify(last), '');
-const triedLast = (card: InboxCard) => JSON.parse(readScopedDraft(triedKey(card), '')?.value ?? 'null') as Tried | null;
+// Its key is no draft's: the text is one, and a reload of the page loses nothing here.
+const triedKey = (card: InboxCard) => 'ci.tried.' + card.id;
+const noteTried = (card: InboxCard, last: Tried | null) => writeCardDraft(triedKey(card), last && JSON.stringify(last));
+function triedLast(card: InboxCard): Tried | null {
+  try {
+    return JSON.parse(readCardDraft(triedKey(card)) ?? 'null') as Tried | null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Notes the name a card's answer goes out under. The same words for the same ask keep it until they are
@@ -164,7 +171,7 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
       const { keptOpen, snapshot } = await api.replyCard(card.id, answer, {
         expectedAskMessageId: card.askMessageId ?? null, clientRequestId: request.id, markDone: card.kind !== 'outbound_draft',
       });
-      clearScopedDraft(triedKey(card));
+      noteTried(card, null);
       // Kept until now, so a reply that did not go out is there again.
       if (keptText(card) === text) clear();
       setReviewed(null);

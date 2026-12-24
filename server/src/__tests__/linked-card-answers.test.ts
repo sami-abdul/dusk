@@ -336,6 +336,7 @@ describe('The card of a linked machine', () => {
     await vi.waitFor(() => expect(cardOf(t3, inbox).buriedTurns).toBe(1), { timeout: 5000 });
     expect(await answer(t3, inbox, 'Use blue')).toMatchObject({ status: 200, dispatchedMessage: expect.stringContaining('Pick a colour') });
     expect(t3.answers()).toEqual([expect.stringMatching(/Pick a colour[\s\S]*Use blue$/)]);
+    expect(cardOf(t3, inbox)).toMatchObject({ status: 'done', resolutionNote: 'Use blue' });
   });
 
   it('takes an answer of twenty thousand characters as it was typed', async () => {
@@ -386,6 +387,20 @@ describe('An answer to an ask that a long run followed', () => {
     expect(t3.state.commands).toEqual([]);
   });
 
+  it('does not go out when a person may have answered it, which only a row says that Dusk cannot read', async () => {
+    const { t3, inbox } = await studio();
+    t3.state.window = 6;
+    await t3.stop();
+    t3.person('Use green.');
+    t3.otherAgent('A note.');
+    t3.goesOn(20);
+    t3.state.unreadable = true;
+    await t3.start();
+    await inbox.online();
+    expect(await answer(t3, inbox, 'Use blue')).toMatchObject({ status: 409, error: expect.stringContaining('Look in T3') });
+    expect(t3.state.commands).toEqual([]);
+  });
+
   it('does not go out when T3 has taken the ask out of the thread', async () => {
     const { t3, inbox } = await studio();
     t3.agent('Something else.');
@@ -401,11 +416,11 @@ describe('A read of a thread that does not hold the ask', () => {
     createdBy: by === 'person' ? 'user' : 'agent', createdAt: at(minute), updatedAt: at(minute),
   });
   const newest = [said('one', 30), said('two', 31), said('three', 32)];
-  /** What Dusk held before: the messages it saw, and when a person last wrote as T3's list says. */
-  const held = (wrote: number | null, ...messages: ReturnType<typeof said>[]) => {
+  /** What Dusk held before: the messages it saw, and when a person last wrote as T3's list said at `listed`. */
+  const held = (wrote: number, { listed = 40, messages = [] as ReturnType<typeof said>[] } = {}) => {
     const evidence = emptyEvidence();
     noteWindow(evidence, messages);
-    if (wrote !== null) noteHuman(evidence, at(wrote));
+    noteHuman(evidence, at(wrote), at(listed));
     return evidence;
   };
 
@@ -433,11 +448,13 @@ describe('A read of a thread that does not hold the ask', () => {
     ['waits when that was a question back from here', null, [...newest, back], held(12), asked],
     ['waits when another agent wrote last and a person did only before it', null, [...newest, note], held(1)],
     ['is answered when another agent wrote last and a person did after it', 'answered_in_t3', [...newest, note], held(12)],
-    ['waits when another agent wrote last and the person asked back from here', null, [...newest, note], held(12, back), asked],
-    ['is answered when a person wrote in T3 after they had asked back from here', 'answered_in_t3', [...newest, note], held(13, back), asked],
+    ['waits when another agent wrote last and the person asked back from here', null, [...newest, note], held(12, { messages: [back] }), asked],
+    ['is answered when a person wrote in T3 after they had asked back from here', 'answered_in_t3', [...newest, note], held(13, { messages: [back] }), asked],
     ['waits when all a person wrote is a question back to an earlier ask', null, [...newest, note], held(5), askedEarlier],
     ['is answered by a person who wrote after it, whatever they asked back before', 'answered_in_t3', [...newest, note], held(12), askedEarlier],
     ['is out of sight when another agent wrote last and nobody says when a person did', OUT_OF_SIGHT, [...newest, note]],
+    ['is out of sight when another agent wrote last and the list is from before that', OUT_OF_SIGHT, [...newest, note], held(1, { listed: 13 })],
+    ['waits when the list is as new as what that agent wrote', null, [...newest, note], held(1, { listed: 14 })],
     ['is out of sight when Dusk does not hold the question back that was sent from here', OUT_OF_SIGHT, [...newest, note], held(12), asked],
     ['is out of sight when the read names nothing the agent was sent', OUT_OF_SIGHT, newest, held(1)],
   ])('%s', (_what, result, read, before, asides) => {

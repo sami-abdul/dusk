@@ -571,6 +571,8 @@ export interface ThreadEvidence {
   windowEnd: number | null;
   /** When a person last wrote in the thread, as T3's thread list reports it. */
   humanAt: number;
+  /** How new that is: when the thread last changed, by the same list. */
+  listedAt: number;
   /** Our own messages there that answered nothing, the newest first. */
   asides?: readonly Aside[];
 }
@@ -605,7 +607,7 @@ export function inOrder(messages: readonly Message[]): { messages: readonly Mess
 }
 
 export function emptyEvidence(): ThreadEvidence {
-  return { marks: [], windowStart: null, windowEnd: null, humanAt: -Infinity };
+  return { marks: [], windowStart: null, windowEnd: null, humanAt: -Infinity, listedAt: -Infinity };
 }
 
 export function markOf(message: Message): MessageMark {
@@ -706,8 +708,10 @@ export function noteWindow(evidence: ThreadEvidence, messages: readonly Message[
   evidence.windowEnd = end;
 }
 
-export function noteHuman(evidence: ThreadEvidence, at: string | null | undefined): void {
+/** What T3's list says of a thread: when a person last wrote in it, and when it last changed. */
+export function noteHuman(evidence: ThreadEvidence, at: string | null | undefined, listedAt?: string): void {
   evidence.humanAt = Math.max(evidence.humanAt, time(at));
+  evidence.listedAt = Math.max(evidence.listedAt, time(listedAt));
 }
 
 /**
@@ -993,8 +997,9 @@ export const OUT_OF_SIGHT = 'out_of_sight';
  * and `runs`, the run list of the same read, says when the ask's run started.
  *
  * An ask older than the messages of the read still stands when the last message the agent was sent came
- * before it. When another agent sent that one, only T3's list says whether a person wrote since: `known`
- * is what this inbox holds of the thread. `asides` are our own messages there that answered nothing.
+ * before it. When another agent sent that one, only T3's list says whether a person wrote since, and only
+ * once it is as new as that message: `known` is what this inbox holds of the thread. `asides` are our own
+ * messages there that answered nothing.
  */
 export function closedIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { content?: RunOf }, messages: readonly Message[],
   runs: Iterable<RunStart> = [], known: ThreadEvidence = emptyEvidence(), asides: readonly Aside[] = []): string | null {
@@ -1007,7 +1012,9 @@ export function closedIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { co
   if (ask.kind === 'failed' || evidence.marks.some((m) => m.id === ask.askId)) return null;
   const sent = inOrder(messages).messages.findLast((m) => m.role === 'user');
   if (!sent) return OUT_OF_SIGHT;
-  if (markOf(sent).human) return null;
+  const last = markOf(sent);
+  if (last.human) return null;
+  if (known.listedAt < time(last.writtenAt)) return OUT_OF_SIGHT;
   const wrote = known.humanAt > time(ask.askAt) ? wroteAt(withAsides(known, asides), ask.askId) : known.humanAt;
   if (wrote === null || known.humanAt === -Infinity) return OUT_OF_SIGHT;
   return wrote > time(ask.askAt) ? 'answered_in_t3' : null;

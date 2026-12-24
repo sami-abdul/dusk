@@ -46,7 +46,8 @@ function readStored(cardId: string, askMessageId: string | null, questionsHash: 
 /** What is typed for a card now, as one text, in whichever view of it. */
 export const keptText = (card: InboxCard): string => typedText(readStored(card.id, card.askMessageId ?? null), card.items);
 
-function writeStored(cardId: string, draft: DecisionDraft, items: InboxCard['items']): void {
+/** Keeps what is typed for a card, for the next look at it. `items` are the ones it was typed for. */
+export function writeStored(cardId: string, draft: DecisionDraft, items: InboxCard['items']): void {
   writeCardDraft(draftStorageKey(cardId), isDraftEmpty(draft) ? null : storedDraft(draft, items));
 }
 
@@ -74,6 +75,8 @@ export function useDecisionDraft(card: InboxCard | null) {
 
   const itemsRef = useRef<InboxCard['items']>([]);
   itemsRef.current = card?.items ?? [];
+  const askRef = useRef(askMessageId);
+  askRef.current = askMessageId;
   useLayoutEffect(() => {
     if (cardId) writeStored(cardId, draft, itemsRef.current);
   }, [cardId, draft]);
@@ -385,10 +388,11 @@ export function useDecisionDraft(card: InboxCard | null) {
   );
 
   const clear = useCallback(() => {
-    const empty = emptyDraft(askMessageId);
+    // The answer that is through set out before the ask that the card may show by now.
+    const empty = emptyDraft(askRef.current);
     setDraft(empty);
     if (cardId) writeStored(cardId, empty, []);
-  }, [cardId, askMessageId]);
+  }, [cardId]);
 
   return {
     draft,
