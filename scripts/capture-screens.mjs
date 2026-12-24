@@ -10,6 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { storeCommsPeople } from './lib/comms-fixture.mjs';
+import { foundWork, standInForFinding } from './lib/found-work.mjs';
 import { bootSyntheticApp, connectPlans, openBrowser, REPO_ROOT, sleep } from './lib/synthetic-app.mjs';
 
 function readArg(name, fallback) {
@@ -22,6 +23,8 @@ const prefix = readArg('prefix', 'screen');
 
 async function main() {
   fs.mkdirSync(outDir, { recursive: true });
+  const { FoundWorkstreams } = await import(path.join(REPO_ROOT, 'server/dist/workstreams/found/service.js'));
+  standInForFinding(FoundWorkstreams, foundWork());
   const synthetic = await bootSyntheticApp();
   const browser = await openBrowser();
   const { cdp } = browser;
@@ -107,9 +110,9 @@ async function main() {
     await setTheme(false);
 
     await cdp.click('[data-nav="workstreams"]', 'Workstreams nav');
-    await cdp.waitFor(`document.querySelector('[data-workstream-title]')`, 'workstreams');
-    await cdp.clickText('Payments');
-    await cdp.waitFor(`document.body.innerText.includes('PAY-42')`, 'tracker issues');
+    await cdp.waitFor(`Boolean(document.querySelector('[data-work-row="shop"]'))`, 'workstreams');
+    await cdp.click('[data-work-row="shop"]', 'Online shop');
+    await cdp.waitFor(`Boolean(document.querySelector('[data-work-panel="shop"]'))`, 'what belongs to it');
     await shot('workstreams-light');
 
     connectPlans(synthetic);
@@ -117,7 +120,7 @@ async function main() {
     await cdp.waitFor(`document.body.innerText.includes('Everything works') && document.querySelector('[data-health-section="plans"]')`, 'health');
     await shot('health-light');
 
-    // Settings, Connectors, then the setup tour's tidying and tools screens, replayed from Settings
+    // Settings, Connectors, then the setup tour's tidying, tools and workstreams screens, replayed from Settings
     await browser.navigate(`${synthetic.baseUrl}/?view=settings&tab=connectors`);
     await cdp.waitFor(`Boolean(document.querySelector('[data-connectors-view]'))`, 'connectors view');
     await shot('settings-connectors-light');
@@ -142,6 +145,9 @@ async function main() {
     await cdp.click('[data-onb-run-check]', 'look for tools');
     await cdp.waitFor(`Boolean(document.querySelector('[data-onb-check-result]'))`, 'scan result');
     await shot('setup-tools-light');
+    await cdp.click('[data-onb-continue]', 'continue from step 4');
+    await cdp.waitFor(`Boolean(document.querySelector('[data-onb-work="list"]'))`, 'the workstreams of setup');
+    await shot('setup-workstreams-light');
     await cdp.click('[data-onb-close]', 'close the replay');
 
     // Phone: the queue, then the same urgent card
