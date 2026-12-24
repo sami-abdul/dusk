@@ -94,6 +94,7 @@ import { unsortable } from './collectors/signed-in-trackers.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
 import { applyStartingWorkspaces, fallbackWorkspaceId, STARTING_WORKSPACES_KEY, isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileOnDisk, t3ProfileProblem } from './config.js';
 import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
+import { pickedSorter } from './workstreams/found/ask-plan.js';
 import { registerFoundWorkstreamsRoutes } from './workstreams/found/routes.js';
 import { FoundWorkstreams } from './workstreams/found/service.js';
 import { workSource } from './workstreams/found/source.js';
@@ -146,7 +147,7 @@ import {
   registerOnboardingRoutes,
 } from './onboarding/index.js';
 import { inspectT3Result, pendingRequestIdentity, T3McpClient, type T3McpTransport } from './services/t3-mcp.js';
-import { sortOnceAgreed } from './services/sorting-plan.js';
+import { sortingPlan, watchSorter } from './services/sorting-plan.js';
 import { VoiceBusyError, VoiceService } from './services/voice.js';
 import { LivePages } from './live-pages.js';
 import {
@@ -2284,6 +2285,11 @@ export async function createApp(opts?: {
     tools: trackerWorkstreams,
     source: workSource({ config, store, contexts, tools: trackerWorkstreams, machines: environments }),
     settled: (ms) => environments.settled(ms),
+    // The plans and the settings of tidying are up further down. Nothing asks before that.
+    sorter: pickedSorter({
+      config, sorter: () => sortingPlan({ config, onboarding, automation }), planner: { candidates: (options) => maintenancePlanner.candidates(options) },
+      byItself: () => automation.settings.intervalMinutes > 0,
+    }),
     announce: (event) => pages.send('workstreams_found', event),
     visibilityChanged: () => sync.emitSnapshot(),
     warn: (err) => app.log.warn({ err }, 'The workstreams could not be sorted'),
@@ -2328,7 +2334,7 @@ export async function createApp(opts?: {
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
   sync.tidyingFault = (subscriptions) => maintenancePlanner.fault(automation, subscriptions);
-  const sortIfAgreed = sortOnceAgreed({ config, onboarding, automation }, () => foundWorkstreams.find());
+  const planSaved = watchSorter({ config, onboarding, automation }, () => foundWorkstreams.sorterChanged());
   // An install with no tidying plan, such as one upgraded from the rules-only choice, is asked to pick
   // one in Needs You once this device's T3 has had time to report its quota. Nothing is saved for it,
   // and nothing goes to a model until the person picks. A new install waits for setup.
@@ -2392,7 +2398,7 @@ export async function createApp(opts?: {
         onboarding.planPicked(plan && { plan, profile: settings.profile, ...(settings.sorting && { sorting: true }) });
       }
       configureAutomationTimer();
-      sortIfAgreed();
+      planSaved();
       sync.announce();
       return { ok: true, settings };
     } catch (error) {
@@ -2451,7 +2457,7 @@ export async function createApp(opts?: {
       }
       sync.announce();
     },
-    onSaved: sortIfAgreed,
+    onSaved: planSaved,
   });
 
   // Manual sync trigger
@@ -4260,8 +4266,13 @@ export async function createApp(opts?: {
     }
   });
 
+  /** A paired machine takes answers from here, and what its threads run on is set in its own T3. */
+  const setInItsT3 = (reply: FastifyReply, threadId: string, what: string) => threadId.startsWith('@') &&
+    reply.code(409).send({ error: `${what} set in T3, on the computer that runs it. Nothing was changed.` });
+
   app.post('/api/threads/:threadId/configure', async (req, reply) => {
     const { threadId } = req.params as { threadId: string };
+    if (setInItsT3(reply, threadId, 'The plan and model of this thread are')) return reply;
     if (!isValidThreadId(threadId)) {
       return reply.code(400).send({ error: 'Invalid thread identifier' });
     }
@@ -4313,6 +4324,7 @@ export async function createApp(opts?: {
 
   app.post('/api/threads/:threadId/lane', async (req, reply) => {
     const { threadId } = req.params as { threadId: string };
+    if (setInItsT3(reply, threadId, 'The lane of this thread is')) return reply;
     if (!isValidThreadId(threadId)) {
       return reply.code(400).send({ error: 'Invalid thread identifier' });
     }
@@ -5274,7 +5286,7 @@ export async function createApp(opts?: {
 
     if (res.changed) {
       // A read with the account now in use replaces the item, so the next try can go through.
-      void sync.accountChanged(item.source);
+      void sync.checkAgain(`linked:${item.source}`);
       return reply.code(409).send({ error: res.detail });
     }
     if (!res.ok) {
@@ -5525,7 +5537,7 @@ export async function createApp(opts?: {
     onChecked: (connectorId) => {
       if (!readsAtOnce) return;
       toolReads.again(connectorId);
-      void sync.accountChanged(connectorId);
+      void sync.checkAgain(`linked:${connectorId}`);
     },
     // Every tool in the old file now asks to be connected again, so all are looked at together.
     onNewFile: () => {
