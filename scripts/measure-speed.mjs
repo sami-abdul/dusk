@@ -5,7 +5,8 @@
  *   pnpm build && node scripts/measure-speed.mjs
  *
  * Options:
- *   --reader <file>     also read T3's history with this `t3-history`, as a host with the kit does
+ *   --reader <file>     also read T3's history with this `t3-history`, as a host with the kit does, or
+ *                       with the test rig's small one: --reader own
  *   --root <folder>     measure another build, such as an older one, instead of this checkout
  *   --template <file>   an empty history database made by a real T3, to measure on its own tables
  *   --seconds <n>       how long each quiet or busy stretch is measured (60)
@@ -43,6 +44,8 @@ const { values: options } = parseArgs({
 const SECONDS = Number(options.seconds);
 /** A page that connects gets one full read of T3 first. That is measured as a sync, not as a stretch. */
 const SETTLE_MS = 15_000;
+/** The phone's address in the made-up tailnet. Dusk compresses what it sends there. */
+const PHONE = '100.64.0.2';
 const STRETCHES = new Set(options.only.split(','));
 const root = path.resolve(options.root);
 const results = {};
@@ -173,6 +176,15 @@ async function run(dir, line, cleanups, stopped) {
   cleanups.push(async () => standIn.stop());
   fs.writeFileSync(path.join(data, 'environment-id'), MACHINE_ID);
   fs.writeFileSync(path.join(data, 'server-runtime.json'), JSON.stringify({ port: standIn.port }));
+  let reader = options.reader ? path.resolve(options.reader) : path.join(home, 'no-reader');
+  if (options.reader === 'own') {
+    reader = path.join(home, 'bin', 't3-history');
+    const program = path.join(REPO_ROOT, 'scripts', 't3-rig', 'machine', 't3-history.mjs');
+    fs.writeFileSync(reader, `#!/bin/sh\nexec '${process.execPath}' --disable-warning=ExperimentalWarning '${program}' "$@"\n`, { mode: 0o755 });
+  }
+  const device = (ID, address) => ({ ID, UserID: 1, TailscaleIPs: [address], Online: true });
+  const tailnet = JSON.stringify({ Self: device('laptop', '100.64.0.1'), Peer: { phone: device('phone', PHONE) }, User: { 1: { LoginName: 'dana@team.example' } } });
+  fs.writeFileSync(path.join(home, 'bin', 'tailscale'), `#!/bin/sh\nprintf %s '${tailnet}'\n`, { mode: 0o755 });
   if (options.reader) {
     writeHistoryDatabase(history, inbox, now, LARGE, options.template ?? null);
     note('history database, MB', mb(fs.statSync(history).size));
@@ -201,7 +213,7 @@ async function run(dir, line, cleanups, stopped) {
     root, dbPath, uploadsDir: path.join(dir, 'uploads'),
     config: {
       port, host: '127.0.0.1', tailscaleUrl: baseUrl, apiToken: null, t3EnvironmentId: MACHINE_ID, t3DataDir: data,
-      t3HistoryBin: options.reader ? path.resolve(options.reader) : path.join(home, 'no-reader'), t3CliBin: path.join(home, 'no-t3'),
+      t3HistoryBin: reader, t3CliBin: path.join(home, 'no-t3'),
       t3WatchEntry: path.join(home, 'no-watch.js'), wattsonDir: path.join(dir, 'kit'), vaultDir: path.join(dir, 'vault'),
       linearEnvFile: path.join(home, 'no-linear.env'), planeEnvFile: path.join(home, 'no-plane.env'), operatorNames: ['Operator'],
       operatorEmail: 'operator@team.example', excludeThreadTitlePatterns: [], prReviewerRules: [], mediaRoots: [path.join(dir, 'uploads')],
@@ -371,9 +383,11 @@ async function measurePage(baseUrl, work, server, cleanups) {
     await open('laptop again');
     await open('phone over a slow link', async () => {
       await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+      await cdp.send('Network.setExtraHTTPHeaders', { headers: { 'X-Forwarded-For': PHONE } });
       await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 60, downloadThroughput: 1_250_000, uploadThroughput: 625_000 });
       await cdp.send('Emulation.setCPUThrottlingRate', { rate: 3 });
     });
+    await cdp.send('Network.setExtraHTTPHeaders', { headers: {} });
     await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
     await cdp.setViewport({ width: 1440, height: 900 });
