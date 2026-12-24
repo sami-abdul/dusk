@@ -51,8 +51,11 @@ const STOPPED_GONE = 'Something in this batch changed or was removed during the 
 export const PLAN_CARD_ID = 'auto-health:maintenance-plan';
 /** The Needs You card that asks the person to pick a plan while none is saved. */
 export const PICK_CARD_ID = 'auto-health:pick-tidying-plan';
-/** Settings' note while tidying waits for the person's pick. The Needs You card says it too. */
-export const WAITING_NOTE = 'Tidying waits for you to pick a plan. Nothing is sent to a model until you do.';
+/**
+ * Settings' note while tidying waits for the person's pick. The Needs You card says it too. It speaks of tidying
+ * alone: a plan agreed to in a setup that is still open sorts the person's work already.
+ */
+export const WAITING_NOTE = 'Tidying waits for you to pick a plan. It sends nothing until you do.';
 const NONE_CAN = 'None of your plans can tidy right now';
 /** Settings' note while no plan can serve. */
 export const NONE_NOTE = `${NONE_CAN}. ${BRAND.name} shows a card in Needs You until one can.`;
@@ -79,6 +82,7 @@ function toolCards(added: number, closed: number): string {
 
 /** What earlier versions stored, and what is said now. The name of the product is in none of them, since it may change. */
 const OLD_WORDS: readonly (readonly [string, string])[] = [
+  ['Tidying waits for you to pick a plan. Nothing is sent to a model until you do.', WAITING_NOTE],
   ['Tidying waits for you to pick a plan. Until then only the fixed rules run, and nothing is sent to a model.', WAITING_NOTE],
   ['Tidying waits for you to pick a T3 plan. Until you do, only the fixed rules run and nothing is sent to a model.', WAITING_NOTE],
   ['No T3 subscription can tidy right now, so only the fixed rules run.', `${NONE_CAN}.`],
