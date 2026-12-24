@@ -53,6 +53,18 @@ A card SHALL open with the conversation of its thread and with its ask marked, w
 - **WHEN** T3 gives the newest messages of a thread but not the ones before them
 - **THEN** the card shows the newest ones and offers to load the earlier ones again
 
+#### Scenario: Conversation that is too long to read back whole
+- **WHEN** a person goes back so far that more was said since than Dusk reads of one conversation
+- **THEN** the card says that the conversation is too long to show from its beginning and that T3 has all of it
+
+#### Scenario: Question changed in its place
+- **WHEN** the agent changes the words of a question while its card is open
+- **THEN** the card shows the question in the words that an answer is for, and never in the words it had before
+
+#### Scenario: Very long question
+- **WHEN** a question is too long to come whole with its card
+- **THEN** the card asks for all of it and shows that when it fits the words on the card, and otherwise says that the middle could not be loaded and offers to try again
+
 #### Scenario: Message that waits for its turn
 - **WHEN** a person writes while the agent works, and much is said before the agent begins with that message
 - **THEN** the card shows that it waits, misses nothing that was said, and shows the message where the agent began with it afterwards
@@ -70,8 +82,8 @@ A card SHALL open with the conversation of its thread and with its ask marked, w
 - **THEN** the card keeps the ask and the messages it has, says that this machine cannot be reached, and goes on by itself once it is back
 
 #### Scenario: Token in a message
-- **WHEN** a message holds a token or a key in the form its service gives it
-- **THEN** the card and the conversation say that a token is hidden there
+- **WHEN** a message or the title of a thread holds a token or a key in the form its service gives it
+- **THEN** the card, the conversation and the list say that a token is hidden there
 
 #### Scenario: File on another machine
 - **WHEN** an agent of another machine names a picture or a file by its path

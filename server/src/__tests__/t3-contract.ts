@@ -118,9 +118,9 @@ const threadSnapshot = z.object({
   historyCursor: id.nullable(), hasMoreHistory: z.boolean(), latestLocalTurnOrdinal: count.nullable(),
 });
 const isSaid = (one: { type: string }) => one.type === 'user_message' || one.type === 'assistant_message';
-/** One thing in a thread as T3's parts of it list it: something that was said, or what an agent did between that. */
+/** One thing in a thread as T3's parts of it list it: something that was said, or what an agent did between that. T3 numbers them. */
 const threadThing = z.object({ item: z.object({
-  id, type: id, status: id, runId: id.nullable(), messageId: id.nullish(), createdBy: creator.nullish(), text: text.nullish(),
+  id, threadId: id, ordinal: count, type: id, status: id, runId: id.nullable(), messageId: id.nullish(), createdBy: creator.nullish(), text: text.nullish(),
   startedAt: moment.nullable(), completedAt: moment.nullable(), updatedAt: moment,
 }).refine((one) => !isSaid(one) || (one.messageId && typeof one.text === 'string' && one.startedAt), 'says which message was said, its words and when') });
 /** The newest part of a thread, and a part before it. Each names the place of the part before, or none at the beginning. */
@@ -831,6 +831,7 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       assert.equal(new Set(ids).size, ids.length, 'each message comes once');
       assert.deepEqual(working.messages.filter((one) => !ids.includes(one.id)), [], 'none that was listed before is missing');
       assert.ok(said.every((one, i) => i === 0 || said[i - 1].startedAt! <= one.startedAt!), 'they stand in the order of their time');
+      assert.ok(said.every((one, i) => one.threadId === open && (i === 0 || said[i - 1].ordinal <= one.ordinal)), 'and of their numbers in the thread');
 
       const after = (await newest()).messages.map((one) => one.id);
       assert.ok(after.length > 1 && after.length < ids.length, `a part of the messages are the newest ones: ${after.length} of ${ids.length}`);

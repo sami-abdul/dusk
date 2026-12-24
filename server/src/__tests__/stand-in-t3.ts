@@ -421,9 +421,9 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       const { id, role, runId, createdBy, text, createdAt, updatedAt } = written(held.told.id, one, turns);
       const turn = turns.find((run) => run.userMessageId === id);
       const at = turn?.startedAt ?? (['queued', 'cancelled'].includes(turn?.status) ? null : createdAt);
-      return at ? [{ id: 'turn-item:message:' + id, type: role + '_message', status: 'completed', runId, messageId: id, text,
+      return at ? [{ id: 'turn-item:message:' + id, threadId: held.told.id, type: role + '_message', status: 'completed', runId, messageId: id, text,
         ...(role === 'user' && { createdBy }), startedAt: at, completedAt: at, updatedAt }] : [];
-    }).map((item, position) => ({ position, visibility: 'local', item }));
+    }).map((item, position) => ({ position, visibility: 'local', item: { ...item, ordinal: position + 1 } }));
   }
   /**
    * All that T3 says of one thread. Not `whole`, it leaves out the messages from before the newest part, except for

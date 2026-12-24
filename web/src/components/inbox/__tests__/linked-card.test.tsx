@@ -1,6 +1,8 @@
-import { act, useState, type ComponentProps } from 'react';
+import { act, useState, type ComponentProps, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ChatBubble, type ChatBubbleProps } from '@/components/chat/ChatBubble';
+import type { ChatMessage } from '@/components/chat/grouping';
 import { clearAllCardOutboxes, createQueuedMessageItem, markQueueItemFailed, setCardOutboxItems } from '@/components/composer/useMessageQueue';
 import { SignInCard } from '@/components/environments/EnvironmentCard';
 import { buildCardChat, CardDetail } from '@/components/inbox/CardDetail';
@@ -233,16 +235,81 @@ describe('the card of a paired machine', () => {
     read = cannotRead;
     await page.show(linkedCard({ body: ASK.replace('The shop', 'The other shop') }));
     expect(askOf(page.markup())[0]).toContain('The other shop has two shades of blue.');
+  });
 
-    // Of a very long one the thread brings its start and its end, and the page asks for all of it, again once it changed.
-    const long = (about: string) => ({ cut: `It is for ${about}.\n...[truncated]...`, whole: `It is for ${about}. And so on.` });
-    for (const { cut, whole } of [long('the shop'), long('the other shop')]) {
-      read = (url) => (url.endsWith('/messages/message-ask') ? json({ ok: true, message: { ...said('message-ask', 10, whole) } })
-        : json({ ok: true, messages: [{ ...said('message-ask', 10, cut), truncated: true }], activeRun: null }));
-      await page.show(linkedCard({ body: cut, askCreatedAt: at(20) }));
-      await page.show(linkedCard({ body: cut, askCreatedAt: at(20) }, { stale: true }));
-      expect(askOf(page.markup())[0]).toContain(whole);
-    }
+  it('shows all of a very long question, and never the words it had before the agent changed it', async () => {
+    const long = (about: string) => ({ cut: `It is for ${about}.\n...[truncated]...\nAnd so on.`, whole: `It is for ${about}. It has a door. And so on.` });
+    const [asked, changed] = [long('the shop'), long('the other shop')];
+    /** What the thread has for the question: its start and its end in the list, and by itself all of it. */
+    let whole = () => json({ ok: true, message: said('message-ask', 10, asked.whole) });
+    read = (url) => (url.endsWith('/messages/message-ask') ? whole()
+      : json({ ok: true, messages: [{ ...said('message-ask', 10, asked.cut), truncated: true }], activeRun: null }));
+    const lacks = 'The middle of this long ask was shortened and could not be loaded. Retry full message';
+    const page = await open(linkedCard({ body: asked.cut }));
+    const shows = (question: string, failed: boolean) => {
+      const html = page.markup();
+      expect(askOf(html)[0]).toContain(question);
+      expect(words(html).includes(lacks)).toBe(failed);
+    };
+    shows(asked.whole, false);
+
+    // The card has the new question, and the thread still says the old one, or nothing.
+    await page.show(linkedCard({ body: changed.cut }));
+    shows('It is for the other shop. ...[truncated]... And so on.', true);
+    const retry = async () => {
+      await click(byAttr(page.view(), 'data-retry-full-ask'));
+      await settle();
+    };
+    whole = cannotRead;
+    await retry();
+    shows('It is for the other shop. ...[truncated]... And so on.', true);
+    whole = () => json({ ok: true, message: said('message-ask', 10, changed.whole) });
+    await retry();
+    shows(changed.whole, false);
+
+    // The history reader leaves out other things in a card than in its message, so its cards take what the thread has.
+    const own = await open({ ...linkedCard({ body: asked.cut }), metadata: {} });
+    expect(askOf(own.markup())[0]).toContain(changed.whole);
+  });
+
+  it('shows a message that becomes the question in its words of now, also when all of it was read before', async () => {
+    const note: ChatMessage = { id: 'message-ask', side: 'in', sender: 'Agent', sentAt: at(10), text: 'I look at both shades.\n...[truncated]...', truncated: true };
+    let shown = note;
+    let redraw = (_: number) => {};
+    const page = await mount(() => {
+      [, redraw] = useState(0);
+      const { render } = ChatBubble as unknown as { render(props: ChatBubbleProps, ref: null): ReactNode };
+      return render({ message: shown, first: true, last: true, onLoadFull: async () => 'I look at both shades. The first is light.' }, null);
+    });
+    await click(byAttr(page.view(), 'aria-expanded', false));
+    expect(words(page.markup())).toContain('The first is light.');
+    shown = { ...note, variant: 'ask', text: ASK };
+    await act(async () => redraw(1));
+    expect(askOf(page.markup())[0]).toContain('Which blue do you want?');
+    expect(page.markup()).not.toContain('The first is light.');
+  });
+
+  it('says that a conversation is too long to show from its beginning, where a further try brings nothing', async () => {
+    const newest = Array.from({ length: 16 }, (_, i) => said(`message-${i + 10}`, i + 1, `Shade ${i + 1}.`));
+    let status = 502;
+    read = (url) => (url.includes('before=') ? json({ error: 'Not given' }, status) : json({ ok: true, messages: newest, activeRun: null }));
+    const page = await open(linkedCard());
+    /** Asks for the earlier messages, and gives the line that says why there are none. */
+    const loadEarlier = async () => {
+      await click(byAttr(page.view(), 'data-load-earlier'));
+      await settle();
+      return words(page.markup().split('data-thread-state="error"')[1]!.split('</div>')[0]!);
+    };
+    expect(await loadEarlier()).toContain('Could not load earlier messages. Retry');
+    status = 413;
+    const tooLong = await loadEarlier();
+    expect(tooLong).toContain('This conversation is too long to show from its beginning. Open the thread in T3 to read all of it.');
+    expect(tooLong).not.toContain('Retry');
+    // News of the thread does not hide it.
+    await page.show(linkedCard({}, { stale: true }));
+    await page.show(linkedCard());
+    expect(words(page.markup())).toContain('This conversation is too long to show from its beginning.');
+    expect(page.markup()).toContain('Shade 16.');
   });
 
   it('sends a reply again that failed before the link brought the card, and leaves its words out of the box', async () => {

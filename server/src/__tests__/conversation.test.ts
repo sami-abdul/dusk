@@ -98,11 +98,11 @@ describe('Reading back in a conversation', () => {
     const [first] = (await conversation.page(4)).messages;
     // Twenty messages are read, and forty are kept.
     Object.assign(CONVERSATION_BOUNDS, { mostRead: JSON.stringify([first]).length * 20 });
-    /** How many messages before this one it gives, until it ends or `enough` says so. */
+    /** How many messages before this one it gives, until there are no more, it refuses or `enough` says so. */
     const before = async (place: ThreadMessageItem, enough = () => false) => {
       for (let count = 0; ; count += 4) {
         const page = await conversation.page(4, place).catch((error: unknown) => ({ error, messages: [] }));
-        if ('error' in page || enough()) return { count, ...page };
+        if ('error' in page || !page.messages.length || enough()) return { count, ...page };
         [place] = page.messages;
       }
     };

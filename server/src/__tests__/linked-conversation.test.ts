@@ -1,3 +1,4 @@
+import { isWholeOf } from '@dusk/shared/long-text';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { READER_BOUNDS } from '../adapters/t3-history.js';
 import { CONVERSATION_BOUNDS } from '../t3-host/conversation.js';
@@ -214,21 +215,25 @@ describe('The conversation of a thread on another machine', () => {
     const t3 = await anotherMachine();
     const { messages } = hold(t3, 'launch', 8);
     const long = 'All of it. '.repeat(4000).trim();
-    for (const id of [part(1, 2), part(8, 2)]) messages.find((m) => m.id === id)!.text = long;
+    const whole = new Map([[part(1, 2), long], [part(8, 4), `${long}\n\n${NEEDS('Which one?')}`]]);
+    for (const [id, text] of whole) messages.find((m) => m.id === id)!.text = text;
     Object.assign(t3.state, { window: 12 });
     const d = await dusk(t3);
     await d.shows('Launch the site');
 
     const cut = (await readBack(d, '@studio/launch')).messages.filter((m) => m.truncated);
-    expect(cut.map((m) => m.id)).toEqual([part(1, 2), part(8, 2)]);
+    expect(cut.map((m) => m.id)).toEqual([...whole.keys()]);
     expect(cut.every((m) => m.text.length < long.length)).toBe(true);
+    // The page shows all of a question when it fits the words on the card.
+    const { body: onCard } = (await d.board())['Launch the site'];
+    expect([onCard === cut[1].text, isWholeOf(whole.get(cut[1].id)!, onCard)]).toEqual([true, true]);
     // Also when nothing of the conversation was read yet, as after a restart.
     const again = await dusk(null, d.dbPath);
     await again.shows('Launch the site');
     for (const one of [d, again]) {
       for (const { id } of cut) {
         const { status, body } = await one.call('GET', `/threads/${encodeURIComponent('@studio/launch')}/messages/${encodeURIComponent(id)}`);
-        expect({ status, text: body.message?.text === long, truncated: body.message?.truncated }).toEqual({ status: 200, text: true, truncated: false });
+        expect({ status, text: body.message?.text === whole.get(id), truncated: body.message?.truncated }).toEqual({ status: 200, text: true, truncated: false });
       }
       expect((await one.call('GET', `/threads/${encodeURIComponent('@studio/launch')}/messages/nobody`)).status).toBe(404);
     }
@@ -251,16 +256,17 @@ describe('The conversation of a thread on another machine', () => {
     const words = [...hidden, ...kept].map((word) => `It is "${word}" now.`).join('\n') + beside(hidden[0]);
     const shown = [...hidden.map(() => '[masked:token]'), ...kept].map((word) => `It is "${word}" now.`).join('\n') + beside('[masked:token]');
     const t3 = await anotherMachine();
-    const { messages } = hold(t3, 'launch', 2);
+    // T3 names a thread by its first words, so a token can stand in the name too.
+    const { messages } = hold(t3, 'launch', 2, 4, { title: `Launch with ${hidden[0]}` });
     messages[0].text = words;
     messages.push(said('ask', 'assistant', `${words}\n\n${NEEDS('Keep them?')}`, 4));
     t3.state.window = 3;
     const d = await dusk(t3);
-    await d.shows('Launch the site');
+    await d.shows('Launch with [masked:token]');
 
     const { messages: all } = await readBack(d, '@studio/launch');
     expect([all[0].text, all.at(-1)!.text]).toEqual([shown, `${shown}\n\n${NEEDS('Keep them?')}`]);
-    expect((await d.board())['Launch the site'].body).toContain(shown);
+    expect((await d.board())['Launch with [masked:token]'].body).toContain(shown);
   });
 
   it('has no gap when much was said since the last look', async () => {
@@ -458,7 +464,8 @@ describe('The conversation of a thread on another machine', () => {
     Object.assign(CONVERSATION_BOUNDS, { readBackMs: 20 });
     const t3 = await anotherMachine();
     const { messages } = hold(t3, 'launch', 40);
-    Object.assign(t3.state, { window: 20, part: 1 });
+    // Twelve parts are before the newest one, and there is time for two or three with each try.
+    Object.assign(t3.state, { window: 20, part: 15, parts: () => new Promise<void>((done) => setTimeout(done, 8)) });
     const d = await dusk(t3);
     await d.shows('Launch the site');
     const { messages: [first] } = await read(d, '@studio/launch');
@@ -468,7 +475,7 @@ describe('The conversation of a thread on another machine', () => {
     while (tries.at(-1)!.status === 503) tries.push(await whole());
     expect(tries[0]).toMatchObject({ status: 503, body: { error: 'T3 is still looking for the earlier messages. Try again.' } });
     expect(tries.at(-1)).toMatchObject({ status: 200, body: { message: { text: 'Turn 1 please.' } } });
-    expect(t3.state.talk.filter((kind) => kind === 'history')).toHaveLength(180);
+    expect(t3.state.talk.filter((kind) => kind === 'history')).toHaveLength(12);
     expect(texts((await read(d, '@studio/launch', first)).messages)).toEqual(texts(messages.slice(-32, -16)));
   });
 

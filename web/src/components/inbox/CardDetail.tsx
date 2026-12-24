@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { ArrowLeft, Check, CheckCheck, Clock, ExternalLink, EyeOff, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { ChatThread } from '@/components/chat/ChatThread';
 import { DraftEditor } from '@/components/chat/DraftEditor';
-import { needsReplyContext, type DraftLaterActivity } from '@dusk/shared';
+import { isWholeOf, needsReplyContext, type DraftLaterActivity } from '@dusk/shared';
 import { isOperatorTurn } from '@/components/composer/reply-matching';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { JumpToLatest } from '@/components/chat/JumpToLatest';
@@ -647,8 +647,9 @@ export function CardDetail({
   const [askFullRetryNonce, setAskFullRetryNonce] = useState(0);
   const askItem = card.askMessageId ? timeline.messages.find((m) => m.id === card.askMessageId) : undefined;
   const { loadFull } = timeline;
-  // The agent can change its ask in place.
+  // The agent can change its ask in place, and an answer to a linked card is for the words of the card.
   const { body } = card;
+  const cardWords = source ? body?.trim() : null;
   const askFullText = askFull && askFull.id === card.askMessageId && askFull.body === body ? askFull.text : null;
   useEffect(() => {
     if (!askItem?.truncated || askFullText !== null) return;
@@ -656,10 +657,11 @@ export function CardDetail({
     setAskFullFailedId((prev) => (prev === askItem.id ? null : prev));
     loadFull(askItem.id)
       .then((text) => {
-        if (live) {
-          setAskFull({ id: askItem.id, body, text });
-          setAskFullFailedId(null);
-        }
+        if (!live) return;
+        // For a moment the thread can have other words than the card, and an answer would not be for those.
+        const fits = !cardWords || isWholeOf(text, cardWords);
+        if (fits) setAskFull({ id: askItem.id, body, text });
+        setAskFullFailedId(fits ? null : askItem.id);
       })
       .catch(() => {
         if (live) setAskFullFailedId(askItem.id);
@@ -667,7 +669,7 @@ export function CardDetail({
     return () => {
       live = false;
     };
-  }, [askItem?.id, askItem?.truncated, body, askFullText, askFullRetryNonce, loadFull]);
+  }, [askItem?.id, askItem?.truncated, body, cardWords, askFullText, askFullRetryNonce, loadFull]);
 
   const chat = useMemo(
     () =>
@@ -1454,22 +1456,26 @@ export function CardDetail({
           <span>
             {stale
               ? `${environmentName} cannot be reached right now.`
-              : timeline.error === 'earlier'
-                ? 'Could not load earlier messages.'
-                : timeline.error === 'refresh'
-                  ? 'Could not refresh this thread.'
-                  : 'Could not load thread history.'}
+              : timeline.error === 'tooLong'
+                ? 'This conversation is too long to show from its beginning. Open the thread in T3 to read all of it.'
+                : timeline.error === 'earlier'
+                  ? 'Could not load earlier messages.'
+                  : timeline.error === 'refresh'
+                    ? 'Could not refresh this thread.'
+                    : 'Could not load thread history.'}
             {timeline.error === 'refresh' && ' Showing saved messages.'}
             {timeline.error === 'initial' && ' The current ask is still here.'}
           </span>
-          <Button
-            type="button"
-            size="compact"
-            variant="secondary"
-            onClick={timeline.error === 'earlier' ? loadEarlier : () => void timeline.refresh()}
-          >
-            Retry
-          </Button>
+          {timeline.error !== 'tooLong' && (
+            <Button
+              type="button"
+              size="compact"
+              variant="secondary"
+              onClick={timeline.error === 'earlier' ? loadEarlier : () => void timeline.refresh()}
+            >
+              Retry
+            </Button>
+          )}
         </div>
       )}
 
@@ -1905,7 +1911,7 @@ export function CardDetail({
             </div>
           )}
           {!phone && draftBar}
-          {askItem?.truncated && askFull?.id !== askItem.id && askFullFailedId === askItem.id && (
+          {askItem?.truncated && askFullText === null && askFullFailedId === askItem.id && (
             <div
               role="alert"
               data-ask-full-error

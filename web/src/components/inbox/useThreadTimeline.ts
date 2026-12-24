@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { useAgainWhenBack } from '@/lib/away';
 import { subscribeLiveSnapshot, subscribeTimelineUpdated } from '@/lib/live-events';
 import { NoAnswerError } from '@/lib/reach';
@@ -88,7 +88,8 @@ export interface TimelineSnapshotState {
   activeRun: ActiveRunInfo | null;
   hasQueuedMessages: boolean;
   state: TimelineState;
-  error: 'initial' | 'earlier' | 'refresh' | null;
+  /** `tooLong`: more was said than the server reads of one conversation, so another try brings nothing. */
+  error: 'initial' | 'earlier' | 'tooLong' | 'refresh' | null;
   earlier: 'more' | 'loading' | 'none';
   epoch: number;
 }
@@ -253,7 +254,7 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
       state = 'ready';
       worked = true;
       again = false;
-      if (error !== 'earlier' || earlier === 'none') error = null;
+      if ((error !== 'earlier' && error !== 'tooLong') || earlier === 'none') error = null;
       if (!loaded) {
         loaded = true;
         epoch += 1;
@@ -284,7 +285,7 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
     const gen = ++readGeneration;
     inFlight = true;
     earlier = 'loading';
-    if (error === 'earlier') error = null;
+    if (error === 'earlier' || error === 'tooLong') error = null;
     emit();
     try {
       const cursor = messages[0];
@@ -295,10 +296,10 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
       cache.set(threadId, { messages, activeRun: rawActiveRun, exhausted: earlier === 'none' });
       if (res.messages.length) epoch += 1;
       emit();
-    } catch {
+    } catch (err) {
       if (disposed || gen !== readGeneration) return;
       earlier = 'more';
-      error = 'earlier';
+      error = err instanceof ApiError && err.status === 413 ? 'tooLong' : 'earlier';
       emit();
     } finally {
       finishRead(gen);
