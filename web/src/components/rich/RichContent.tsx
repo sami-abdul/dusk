@@ -1,7 +1,7 @@
 import { Component, createContext, memo, Suspense, useContext, type ComponentProps, type ReactNode } from 'react';
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { settleMarks, sourceOf, type MarkNode } from '@dusk/shared/markdown';
+import { numbersOf, settleMarks, sourceOf, type MarkNode } from '@dusk/shared/markdown';
 import { markdownLimits, MAX_MARKDOWN_CHARS, pageSteps, TooMuchMarkdown } from '@dusk/shared/markdown-limits';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import { InlineMediaSkeleton } from '@/components/LoadingSkeleton';
@@ -13,7 +13,7 @@ import type HtmlPreviewComponent from './HtmlPreview';
 import { childElements, codeLanguage, hastText, isElement } from './hast';
 import { ImageGallery, resolveImage, type RichImage } from './ImageCard';
 import { MdTable, MdTbody, MdTd, MdTh, MdThead, MdTr } from './MdTable';
-import { localPathFromUrl, remarkLocalMedia } from './remarkLocalMedia';
+import { localPathFromUrl, remarkLocalMedia, type MdNode } from './remarkLocalMedia';
 import { TABLE_FRAME } from './tableStyles';
 import { fileNameOf, looksLikeHtmlDocument } from './text';
 
@@ -318,6 +318,21 @@ function AsWritten({ text, links = false }: { text: string; links?: boolean }) {
 /** The marks a text leaves open, closed as one line of it closes them. */
 const remarkSettledMarks = () => (tree: MarkNode, file: { value: unknown }) => { settleMarks(tree, String(file.value)); };
 
+/** An item of a list keeps the number that was written before it, where the browser would count another one. */
+const remarkWrittenNumbers = () => (tree: MarkNode, file: { value: unknown }) => {
+  const source = String(file.value);
+  const visit = (node: MarkNode) => {
+    if (node.type === 'list' && node.ordered) {
+      const numbers = numbersOf(node, source);
+      node.children?.forEach((item: MdNode, index) => {
+        if (index > 0 && numbers[index] !== numbers[index - 1] + 1) item.data = { ...item.data, hProperties: { value: numbers[index] } };
+      });
+    }
+    node.children?.forEach(visit);
+  };
+  visit(tree);
+};
+
 /** Ends the drawing of a text that takes too much. It has to be the last plugin, see `markdownLimits`. */
 const remarkLimits = (length: number) =>
   function (this: { data: () => object }): void {
@@ -333,7 +348,7 @@ export function readMarkdown(source: string): ReactNode {
   try {
     // A plain function: called here, what it throws is caught here.
     return Markdown({
-      children: source, remarkPlugins: [remarkGfm, remarkSettledMarks, remarkLocalMedia, remarkLimits(source.length)], components: COMPONENTS, urlTransform,
+      children: source, remarkPlugins: [remarkGfm, remarkSettledMarks, remarkWrittenNumbers, remarkLocalMedia, remarkLimits(source.length)], components: COMPONENTS, urlTransform,
     });
   } catch (error) {
     if (error instanceof TooMuchMarkdown) return null;

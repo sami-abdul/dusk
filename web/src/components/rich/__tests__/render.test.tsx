@@ -199,6 +199,14 @@ describe('RichContent rendering', () => {
     expect(html).toContain('<li>beta</li>');
   });
 
+  it('keeps the numbers of a list as they were written, and counts where all are alike', () => {
+    const items = (content: string) => render(content).match(/<ol[^>]*>|<li[^>]*>/g);
+    expect(items('1. Default: the red one\n3. Not now\n\n2. Dana Reyes')).toEqual(['<ol>', '<li>', '<li value="3">', '<li value="2">']);
+    expect(items('2. Shop\n3. Home\n7. Garden\n8. Roof')).toEqual(['<ol start="2">', '<li>', '<li>', '<li value="7">', '<li>']);
+    expect(items('1. Shop\n1. Home\n1. Garden')).toEqual(['<ol>', '<li>', '<li>', '<li>']);
+    expect(items('• Shop\n  1. today\n  4. on Friday')).toEqual(['<li>', '<ol>', '<li>', '<li value="4">']);
+  });
+
   it('falls back to the code frame for CSV and HTML until their viewers load', () => {
     const csv = render('```csv\nname,amount\nPartner One,1200\n```');
     expect(csv).toContain('data-code-frame="csv"');

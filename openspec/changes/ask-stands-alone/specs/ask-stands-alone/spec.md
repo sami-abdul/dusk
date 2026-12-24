@@ -113,7 +113,7 @@ What only an earlier message of the conversation asks for SHALL fold into one li
 - **THEN** the card shows that one, a press on its answer sends it, and "Asked before" says "2 open"
 
 ### Requirement: A Numbered Line in the Reply Box Is an Answer
-On a card with several questions a line in the reply box that begins with the number of an open question SHALL show on that question at once, and SHALL let go of a button that was chosen there. The buttons of that question SHALL take no press while the line stands. Without the line the button SHALL NOT come back by itself. A line SHALL go by the number that stands on the question, and SHALL NOT go by the place of a question that shows none. A number elsewhere in a line, a number that two questions share, and any number on a card with one question SHALL be plain text. Where Dusk writes an answer to a question that has no number of its own, the agent's words SHALL name it, and Dusk on another computer SHALL count that line for the same question.
+On a card with several questions a line in the reply box that begins with the number of an open question SHALL show on that question at once, and SHALL let go of a button that was chosen there. The buttons of that question SHALL take no press while the line stands. Without the line the button SHALL NOT come back by itself. A line SHALL go by the number that stands on the question, and SHALL NOT go by the place of a question that shows none. A number elsewhere in a line, a number that two questions share, and any number on a card with one question SHALL be plain text. Where Dusk writes an answer to a question that has no number of its own, the agent's words SHALL name it, and Dusk on another computer SHALL count that line for the same question. The conversation SHALL show the numbers of a message as they were written, also out of order, and SHALL count them itself only where the writer gave each line the same one.
 
 #### Scenario: Typed instead of pressed
 - **WHEN** "Approve default" is chosen on question 2 and the person writes "2. the matt one"
@@ -124,6 +124,10 @@ On a card with several questions a line in the reply box that begins with the nu
 - **WHEN** a card shows the questions 4 and 5, and the person writes "5. blue"
 - **THEN** question 5 says "In your message: “blue”"
 - **AND** "2. blue" is plain text, although the card has a second question
+
+#### Scenario: Numbers out of order
+- **WHEN** the person presses an answer on the questions 1 and 3, writes "2. the matt one", and sends
+- **THEN** the conversation shows the lines with 1, 3 and 2, as the agent gets them
 
 #### Scenario: Questions without numbers on another computer
 - **WHEN** a plan has read that an agent asks two things without numbers, and the person answers both at one Send

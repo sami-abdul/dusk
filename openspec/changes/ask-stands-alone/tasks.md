@@ -31,6 +31,7 @@
 
 - [x] 5.1 A line with the number of a question shows there and lets go of its button
 - [x] 5.2 A line goes by the number that is shown, on the page and on the server
+- [x] 5.3 The conversation shows the numbers of a message as they were written
 
 ## 6. What became of a question
 
@@ -43,4 +44,4 @@
 
 - [x] 7.1 Pictures of the card at four sizes, light and dark, with made-up data
 - [x] 7.2 The app's own walk in a browser presses the new buttons
-- [ ] 7.3 The same presses reach two real T3 servers, once each
+- [x] 7.3 The same presses reach two real T3 servers, once each
