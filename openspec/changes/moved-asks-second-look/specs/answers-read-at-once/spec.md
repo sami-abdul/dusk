@@ -67,9 +67,9 @@ Beside Send the page SHALL say what the words do: that the card stays open, or t
 - **THEN** the item is answered, the agent gets both lines, and the card goes by what the plan reads in them
 
 ### Requirement: Words That Keep a Card Open
-A card that stays open only because the person's words move something, when nobody could read what or to which day, SHALL say so, show these words and offer Undo. It SHALL say nothing of the kind while the words are being read, and nothing for an item that shows its new day.
+A card that stays open only because the person's words move something, when nobody could read what or to which day, SHALL say so, show these words and offer Undo. It SHALL say nothing of the kind while it says that the words are being read, which is for ten seconds at most, and nothing for an item that shows its new day.
 
-Undo SHALL mean that the words move nothing, and SHALL send nothing. What they left open SHALL stay open. When nothing is open, the card SHALL close, with Undo. So SHALL a card with a single open item that nobody could read the words for, when they say more than a move and ask nothing: they were the answer to it. A card for a sign-in SHALL stay open. Undo beside words that no longer keep the card open SHALL change nothing, and the page SHALL say so.
+Undo SHALL mean that the words move nothing, and SHALL send nothing. What they left open SHALL stay open. When nothing is open, the card SHALL close, with Undo. So SHALL a card with a single open item that nobody could read the words for, when they say more than a move and ask nothing: they were the answer to it. Words beside a button for another item, or beside one that put the item off, SHALL NOT be taken for its answer. A card for a sign-in SHALL stay open. Undo beside words that no longer keep the card open SHALL change nothing, and the page SHALL say so.
 
 #### Scenario: No plan, several items
 - **WHEN** no plan can read, the person presses `Done` on the last open item of a card with several, and types "Move the first one to Tuesday after all."

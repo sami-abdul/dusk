@@ -29,6 +29,8 @@ const THANKS = /^(?:thanks|thank you|thx)[\s.!]*$/i;
 const AGREES = /^(?:(?:ok(?:ay)?|yes|yep|yeah|yup|sure|fine|good|great|perfect|agreed|approved?|accept(?:ed)?|go(?: ahead)?|do it|proceed|please(?: do)?|sounds good|all good|right|correct|no|nope)[\s,.!]*)+$/i;
 const ASKS_LEAVE = /\b(?:may|shall|should|can|could) (?:i|we)\b.*\?/i;
 const ASKS_THEM = /\b(?:can|could|would|will) you\b|\bplease\b/i;
+/** Moves more than one thing, as in "Move both to Tuesday". */
+const MOVES_SEVERAL = /^(?:please )?[a-z]+ (?:these|them|both|all) /i;
 /** Says what shall become of something that only the person can do. */
 const ORDERS = /^(?:please )?(?:cancel|drop|forget|leave|remove|do not|don'?t|stop|use|take)\b/i;
 
@@ -118,8 +120,9 @@ export function withTypedAnswers<Payload extends DecisionRequestPayload>(card: I
   const isMove = !said && movesAway(note);
   // One that the person puts on Hold, or wants to do first, can get its day from words that move something.
   const waits = movesAway(note) ? pressed.filter(({ choice, awaitOperator }) => choice === 'hold' || awaitOperator).map(({ index }) => index) : [];
-  // "Move it to Tuesday" is about what was put off in the same message, or about the only item there is.
-  const movesIt = isMove && lineThatMovesIt(note) !== null && (waits.length > 0 || card.items.length === 1);
+  // "Move it to Tuesday" is about what was put off in the same message, or about the only item there is. "Both" can be about others too.
+  const line = isMove ? lineThatMovesIt(note) : null;
+  const movesIt = line !== null && (card.items.length === 1 || (waits.length > 0 && !MOVES_SEVERAL.test(line)));
   const moved = pressed.filter((one) => movesItem(wordsOn(one)) || (movesIt && card.items.length === 1)).map(({ index }) => index);
   const isOver = new Set([...indices, ...pressed.map(({ index }) => index).filter((index) => !moved.includes(index) && !waits.includes(index))]);
   const open = card.items.map((_, index) => index).filter((index) => !isOver.has(index));

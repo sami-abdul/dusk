@@ -15,11 +15,15 @@ describe('Moving an item to another day', () => {
     // What somebody types on an item is about that item from the first word on. Further down only "it" is.
     expect(['Move the standup to Tuesday.', 'Not now.\nMove it to Tuesday.', 'Move to Tuesday\nI am away until then.'].filter((text) => !movesItem(text))).toEqual([]);
     expect(['The blue one.\nMove the standup to Tuesday.', 'Tuesday', ''].filter(movesItem)).toEqual([]);
+    // Its day can stand in the next line. A later line with a move of its own is about something else.
+    expect(movesItem('Move this one, please.\nTuesday next week is fine.')).toBe(true);
+    expect(movesItem('Move the folder to the archive.\nMove the standup to Tuesday.')).toBe(false);
   });
 
   it('has words to show for it', () => {
     expect(movingWords('All fine.\n3) reschedule to Friday\nThanks')).toBe('reschedule to Friday');
     expect(movingWords(' Move it to Tuesday ')).toBe('Move it to Tuesday');
+    expect(movingWords('2. Done.\n\nMove the first one, please.\nTuesday is fine.')).toBe('Move the first one, please.\nTuesday is fine.');
   });
 
   it('knows a day in each way that people write it', () => {

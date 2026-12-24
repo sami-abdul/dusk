@@ -446,6 +446,42 @@ describe('Words that move something, beside a button', () => {
   });
 });
 
+describe('Words that move something beside a button, and what keeps the card open', () => {
+  const TWO = { kind: 'decision' as const, items: TASKS.slice(0, 2).map((ask) => item(ask)) };
+  const ONE = { ...TWO, items: TWO.items.slice(0, 1) };
+  const STANDUP = 'Move the standup to Friday too.';
+
+  it('are shown when the day stands in the line below, and Undo closes the card', async () => {
+    const { t3, pressAll, now, keptBy, movedNothing } = await laptop(TWO, false);
+    await pressAll({ 1: { choice: 'done' } });
+    const words = 'Move the first one, please.\nTuesday next week is fine.';
+    expect(await pressAll({ 2: { choice: 'done' } }, words)).toMatchObject({ status: 200, allResolved: false });
+    expect([now().status, await keptBy()]).toEqual(['open', words]);
+    expect([await movedNothing(t3.answerIds()[1]), now().status]).toEqual([200, 'done']);
+  });
+
+  it('are no answer to an item that the button was not for, or that it put off', async () => {
+    for (const [over, choice, answers] of [[TWO, 'done', [1]], [ONE, 'hold', []]] as const) {
+      const { t3, pressAll, now, answered, keptBy, movedNothing } = await laptop(over, false);
+      await pressAll({ 1: { choice } }, STANDUP);
+      expect(await keptBy()).toBe(STANDUP);
+      expect(await movedNothing(t3.answerIds()[0])).toBe(200);
+      expect([now().status, answered().map(([number]) => number), await keptBy()]).toEqual(['open', answers, undefined]);
+    }
+  });
+
+  it('are read for an answered item too when they move both, beside a button that puts one off', async () => {
+    const { reads, pressAll, days, answered } = await laptop(TWO);
+    await pressAll({ 1: { choice: 'done' } });
+    const words = 'Move both to Tuesday next week.';
+    await pressAll({ 2: { choice: 'hold' } }, words);
+    expect(reads.asked.map(({ question }) => question.items.map(({ number, settledBy }) => [number, settledBy]))).toEqual([[[1, 'I did it.'], [2, null]]]);
+    reads.says({}, { moved: { 1: { words, day: TUESDAY }, 2: { words, day: TUESDAY } } });
+    await soon(() => expect(days()).toEqual([TUESDAY, TUESDAY]));
+    expect(answered()).toEqual([]);
+  });
+});
+
 describe('A card that stays open for words that move something', () => {
   const FILE = "Move the file to tomorrow's folder.";
   const ONE = { kind: 'decision' as const, items: [item(TASKS[0])] };

@@ -23,8 +23,16 @@ export const MOVES_IT = /^(?:please )?(?:move|shift|push|reschedule)(?: (?:it|th
 /** The line that says no more than "Move it to Tuesday". It is about what it stands beside. Null when there is none. */
 export const lineThatMovesIt = (text: string): string | null => linesOf(text).find((line) => namesDay(MOVES_IT.exec(line)?.[1] ?? '')) ?? null;
 
-/** Whether words that somebody types on an item itself move that item. An answer to it can move something else in a later line. */
-export const movesItem = (text: string): boolean => moves(linesOf(text.trim())[0]) || lineThatMovesIt(text) !== null;
+/**
+ * Whether words that somebody types on an item itself move that item. An answer to it can move something else in a later line. A move
+ * can also have its day in the line below it.
+ */
+export const movesItem = (text: string): boolean =>
+  moves(linesOf(text.trim())[0]) || lineThatMovesIt(text) !== null || (moves(text.trim()) && !linesOf(text).some(moves));
 
-/** The words that move something, for whoever wonders later why it did not go: the first such line, or all of them. */
-export const movingWords = (text: string): string => linesOf(text).find(moves) ?? text.trim();
+/** The words that move something, for whoever wonders later why it did not go: the first such line, or all from where the move begins. */
+export const movingWords = (text: string): string => {
+  const lines = linesOf(text);
+  const from = lines.findIndex((line) => MOVES.test(line));
+  return lines.find(moves) ?? (from < 0 ? text : lines.slice(from).join('\n')).trim();
+};

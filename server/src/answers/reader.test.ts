@@ -778,6 +778,37 @@ it.each([
   expect(reads.asked).toHaveLength(canRead ? 1 : 0);
 });
 
+it('holds nothing for words beside a button once the person has opened the card again that the button closed', async () => {
+  const { answers, asked, store, file, now } = reader({ waitMs: 5 });
+  const card = file('ask-1', { items: THREE.slice(0, 1) });
+  const words = wrote('Done.\n\nMove the standup to Friday too.');
+  answers.begin(card, words.text, words.at, { closes: true, close: (_messageId, at) => store.updateCardStatus(card.id, 'done', { resolutionNote: 'Done.', resolvedAt: at }) },
+    { toRead: [], mayMove: true, pressed: { 0: 'Done.' } }).sent(words.messageId, words.at);
+  // The plan takes too long, so the card goes by its button, with Undo. Then no answer comes.
+  await soon(() => expect(now(card).metadata.closedByWords).toMatchObject({ said: words.messageId }));
+  const closed = now(card);
+  store.updateCardStatus(card.id, 'open');
+  store.updateCardMetadata(card.id, {});
+  answers.takenBack(closed);
+  asked[0].answer(null);
+  await pause();
+  expect([now(card).status, answers.keptBy(now(card)), answers.isPutOff(card)]).toEqual(['open', undefined, false]);
+});
+
+it('counts a press that waited for a connection from when the person pressed, for later words that move its item', async () => {
+  const { answers, asked, says, store, file, now, folded, press } = reader();
+  const card = file('ask-1');
+  const [pressedAt, words, arrivedAt] = [soonAfter(), wrote('Move the first one to Tuesday after all.'), soonAfter()];
+  press(now(card), 1, arrivedAt, 'button 1');
+  const { answeredDecisions: answered } = now(card).metadata as { answeredDecisions: StoredAnsweredDecisionsState };
+  store.updateCardMetadata(card.id, { answeredDecisions: { ...answered, revisions: { 0: pressedAt } } });
+  answers.look(card, [words]);
+  expect(asked[0].question.items[0]).toMatchObject({ number: 1, settledBy: 'button 1' });
+  says({}, { moved: { 1: { words: 'Move the first one to Tuesday after all', day: TUESDAY } } });
+  await soon(() => expect(now(card).items[0].needed?.day).toBe(TUESDAY));
+  expect(folded(card)).toEqual([]);
+});
+
 it('keeps an ask put off when no plan can tell what was moved, or to which day, and says nothing for words that move nothing', () => {
   for (const [text, isPutOff] of [['Move it all to Tuesday next week.', true], ['1. Move to Tuesday next week.', true], ['Move the folder to the archive.', false], ['later', false]] as const) {
     const { answers, file } = reader({ canRead: () => false });

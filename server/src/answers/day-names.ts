@@ -10,6 +10,11 @@ const SHORT = {
 };
 /** Hours in Danish, days in Croatian and months in Romanian, which are words or first names in English. */
 const ALSO_ELSE = new Set(['time', 'timer', 'dana', 'luna']);
+/** Names for a day, a week and a month that are short. Some are other words elsewhere, so these count only with a word beside them. */
+const SHORT_SPAN: Partial<Record<string, string>> = {
+  nl: 'over een dag', es: 'un mes|mes que', pt: 'um mes|mes que', sv: 'om en dag', da: 'om en dag|en uge', nb: 'om en dag|en uke',
+  pl: 'dni', cs: 'dny|dni', sk: 'dni', sl: 'dni', hu: 'nap mulva', tr: 'gun sonra|gun icinde',
+};
 /** They speak of days and name none. */
 const NO_DAY = / (?:some|one|any|an?other|other|these) days?(?= )/g;
 
@@ -49,7 +54,8 @@ function read(language: string): Names {
     month: listOf(12, (index) => part('month', index, 4) + short(SHORT.month, index)),
     // Some languages say "the coming tomorrow", and people only the last word.
     ahead: listOf(3, (index) => `${near.format(index, 'day')}|${near.format(index, 'day').split(' ').at(-1)!}${short(SHORT.ahead, index)}`),
-    span: [...units, ...(['week', 'month', 'year'] as const).map((unit) => plain(near.format(1, unit)).trim()), ...(isEnglish ? SHORT.span.split(' ') : [])],
+    span: [...units, ...(['week', 'month', 'year'] as const).map((unit) => plain(near.format(1, unit)).trim()), ...(isEnglish ? SHORT.span.split(' ') : []),
+      ...(SHORT_SPAN[language]?.split('|') ?? [])],
   };
 }
 
@@ -68,7 +74,8 @@ const isMistyped = (text: string, names: readonly string[]) => text.split(' ').s
  */
 export function namesThisDay(words: string, { day, time }: { day: string; time: string | null }, writtenAt: string, number: number): boolean {
   if (/\p{L}/u.test(words) && !/\p{Script=Latin}/u.test(words)) return true;
-  const text = plain(words.replace(new RegExp(`^\\D{0,3}${number}(?!\\d)`), ' ')).replace(NO_DAY, ' ');
+  // "5." is the number of the item, and "5th" is a day.
+  const text = plain(words.replace(new RegExp(`^\\W{0,3}${number}(?:[.,):-](?!\\d)|(?=\\s|$))`), ' ')).replace(NO_DAY, ' ');
   const date = new Date(`${day}T12:00:00Z`);
   const ahead = Math.round((Date.parse(day) - Date.parse(personToday(new Date(writtenAt)))) / 86_400_000);
   const hour = time && ahead < 2 ? Number(time.slice(0, 2)) : null;

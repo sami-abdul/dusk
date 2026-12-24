@@ -14,6 +14,7 @@ it.each<[string, string, string?]>([
   ['Den Mietvertrag mache ich am 4. Januar', '2027-01-04'], ['übermorgen', '2026-12-26'], ['in zwei Wochen', '2027-01-07'], ['am Wochenende', '2026-12-26'], ['nächstes Jahr', '2027-01-04'],
   ['Lo demás mañana.', '2026-12-25'], ['lo demas manana', '2026-12-25'], ['en dos días', '2026-12-26'], ['après-demain', '2026-12-26'], ['la semaine prochaine', '2026-12-28'], ['aujourd’hui à 17h', '2026-12-24', '17:00'],
   ['w sobotę', '2026-12-26'], ['i morgon', '2026-12-25'], ['pazartesi', '2026-12-28'], ['kal', '2026-12-25'],
+  ['za trzy dni', '2026-12-27'], ['üç gün sonra', '2026-12-27'], ['om en uge', '2026-12-31'], ['en un mes', '2027-01-24'],
 ])('finds the day that "%s" names: %s', (words, day, time) => {
   expect(names(words, day, time)).toBe(true);
 });
@@ -28,6 +29,12 @@ it.each<[string, string, string?]>([
   ['Move to Tuesday', '2026-12-30'], ['on Tuesday next week', '2026-12-30'], ['nächste Woche am Dienstag', '2026-12-30'], ['tomorrow', '2026-12-28'], ['tonight', '2026-12-24', '20:00'],
 ])('finds none in "%s": %s', (words, day, time) => {
   expect(names(words, day, time)).toBe(false);
+});
+
+it('tells the number of the item from a day with the same number', () => {
+  const ofFifth = (words: string) => namesThisDay(words, { day: '2027-01-05', time: null }, WRITTEN_AT, 5);
+  expect(['on 5th', '5th', '5. on the 5th', '5/1'].filter((words) => !ofFifth(words))).toEqual([]);
+  expect(['5. later', '5) later', '5 later', '5: later'].filter(ofFifth)).toEqual([]);
 });
 
 it('leaves the day to the plan where the letters are no Latin ones', () => {
