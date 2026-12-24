@@ -268,6 +268,8 @@ describe('the way back', () => {
     await bench.connect('gitlab');
     expect(fs.readFileSync(key()).equals(fs.readFileSync(path.join(copy, 'connectors.key')))).toBe(false);
     fs.cpSync(copy, folder(), { recursive: true });
+    // The list knows it at once. It does not say that Linear refused the key.
+    expect(await tool('linear')).toMatchObject({ status: 'connected' });
     await bench.tick();
     expect(await setup()).not.toHaveProperty('closed');
     expect(await tool('linear')).toMatchObject({ status: 'connected' });
@@ -278,14 +280,18 @@ describe('the way back', () => {
 
   it('brings back no tool that was disconnected since, or connected without a saved key', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
-    await open();
-    for (const id of ['github', 'gitlab', 'outlook-zoho'] as const) await bench.connect(id);
+    const settings = fs.mkdtempSync(path.join(os.tmpdir(), 'dusk-linear-env-'));
+    const linearEnvFile = path.join(settings, 'linear.env');
+    await open({ configOverride: { linearEnvFile } });
+    for (const id of ['github', 'gitlab', 'linear', 'outlook-zoho'] as const) await bench.connect(id);
     const copy = path.join(bench.root, 'copy');
     fs.cpSync(folder(), copy, { recursive: true });
     await shut('key_missing');
     await post('/api/connectors/new-file');
     for (const id of ['gitlab', 'outlook-zoho']) await bench.disconnect(id);
     await throughTheCli();
+    fs.writeFileSync(linearEnvFile, 'LINEAR_API_KEY=key-linear-file\n');
+    expect((await post('/api/connectors/linear/connect', { method: 'settings_file' })).statusCode).toBe(200);
     fs.cpSync(copy, folder(), { recursive: true });
     // The sign-in in it has run out meanwhile.
     vi.setSystemTime(Date.now() + 2 * 3_600_000);
@@ -296,9 +302,13 @@ describe('the way back', () => {
     }
     expect((await post('/api/connectors/github/probe')).json()).toMatchObject({ ok: true });
     expect(await tool('github')).toMatchObject({ status: 'connected', authMode: 'gh_cli' });
+    expect(await tool('linear')).toMatchObject({ status: 'connected', authMode: 'settings_file' });
+    // The key Linear had in the old file is not used beside the one in its settings file.
+    expect(bench.sync.linkedAccounts!.trackerAccess().linear).toBeNull();
     const listed = (await get('/api/connectors')).json().connectors as { id: string; status: string }[];
-    expect(listed.filter((one) => one.status !== 'disconnected').map((one) => one.id)).toEqual(['github']);
+    expect(listed.filter((one) => one.status !== 'disconnected').map((one) => one.id).sort()).toEqual(['github', 'linear']);
     expect(bench.openCards()).toEqual([]);
+    fs.rmSync(settings, { recursive: true, force: true });
   });
 
   it('is the right key put back while Dusk runs with another one', async () => {

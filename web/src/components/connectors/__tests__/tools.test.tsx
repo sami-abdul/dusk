@@ -709,8 +709,11 @@ describe('saved keys and sign-ins that cannot be opened', () => {
     expect((await notice(list)).markup()).toContain(text);
   });
 
-  it('are asked for again by themselves, so the page goes on once the folder is back', async () => {
-    let now = shut();
+  it.each([
+    ['', shut],
+    [', also after a new file', () => setupOf([connectedGitHub(null), gone('linear', 'Linear')])],
+  ])('are asked for again by themselves, so the page goes on once the folder is back%s', async (_, before) => {
+    let now = before();
     const getSetup = vi.fn(async () => now);
     const list = await open({ getSetup });
     now = setupOf([connectedGitHub(null), service({ status: 'connected', intake: { state: 'read', line: 'Nothing waits on you now' }, ...account })]);

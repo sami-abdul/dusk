@@ -2,7 +2,7 @@ import { CONNECTOR_CATALOG, getConnectorCatalogEntry } from './catalog.js';
 import { savedCounts } from './closed.js';
 import type { ConnectorStore } from './store.js';
 import { nothingSaved, type EncryptedTokenStore } from './token-store.js';
-import type { ConnectorHealthEventRow, ConnectorProbeResult, ConnectorRecoveryAlertCard } from './types.js';
+import type { ConnectorHealthEventRow, ConnectorProbeResult, ConnectorRecoveryAlertCard, ConnectorStateRow } from './types.js';
 
 import { BRAND } from '@dusk/shared/brand';
 import { ghSignIn, ghTrouble, type GhSignIn } from '../adapters/gh-cli.js';
@@ -146,6 +146,10 @@ function goneWords(connectorId: string): string {
   const name = getConnectorCatalogEntry(connectorId)?.name ?? connectorId;
   return `${BRAND.name} no longer has your ${name} key or sign-in. Connect ${name} again.`;
 }
+
+/** Whether a tool waits only because its key or sign-in was gone from the file, so it goes on once that is back. */
+export const waitsForFile = (state: Pick<ConnectorStateRow, 'id' | 'status' | 'lastProbeError'> | null): boolean =>
+  state?.status === 'expired' && state.lastProbeError === goneWords(state.id);
 
 export class ConnectorHealthMonitor {
   private readonly connectorStore: ConnectorStore;
@@ -345,8 +349,7 @@ export class ConnectorHealthMonitor {
       return { status: 'expired', alertCard: card };
     }
 
-    // The person put the file back, and the tool only waited because its key or sign-in was gone.
-    if (state?.status === 'expired' && state.lastProbeError === goneWords(connectorId)) {
+    if (waitsForFile(state)) {
       this.connectorStore.upsertConnector({
         id: connectorId, tier: 'tier_b', status: 'connected', lastProbeOk: null, lastProbeError: null, updatedAt: new Date(this.now()).toISOString(),
       });

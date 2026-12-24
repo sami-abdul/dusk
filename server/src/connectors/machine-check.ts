@@ -14,7 +14,7 @@ import {
 } from './api-keys.js';
 import { getConnectorCatalogEntry } from './catalog.js';
 import { CLOSED_WHY, keptInFile, savedCounts, TOKENLESS_AUTH_MODES } from './closed.js';
-import type { HealthProbeTransport } from './health-monitor.js';
+import { waitsForFile, type HealthProbeTransport } from './health-monitor.js';
 import type { OAuthPkceManager } from './oauth-pkce.js';
 import { isSignInServiceId } from './sign-in/services.js';
 import type { ConnectorStore } from './store.js';
@@ -237,6 +237,7 @@ export class ConnectorSetup {
     let status = state?.status ?? 'disconnected';
     const tokenless = authMode !== null && TOKENLESS_AUTH_MODES.has(authMode);
     if (meta.hasToken && meta.isExpired) status = 'expired';
+    else if (meta.hasToken && waitsForFile(state)) status = 'connected';
     else if (saved && !meta.hasToken && !tokenless && (status === 'connected' || status === 'error')) status = 'expired';
     // A key that lacks what it needs to be read with, such as Plane's address, connects nothing.
     if (authMode === 'settings_file' && isSettingsFileService(id) && this.settingsFileHasKey(id) && !this.settingsFileReady(id)) {
