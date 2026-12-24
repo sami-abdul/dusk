@@ -761,12 +761,12 @@ export const api = {
       method: 'DELETE',
     }).then(assertMutationResult),
 
-  transcribeAudio: async (blob: Blob) => {
+  transcribeAudio: async (blob: Blob, signal?: AbortSignal) => {
     const fd = new FormData();
     fd.append('file', blob, 'voice.webm');
     return apiFetch<{ ok: boolean; text: string; durationSeconds: number; model: string }>(
       '/api/voice/transcribe',
-      { method: 'POST', body: fd }
+      { method: 'POST', body: fd, signal }
     );
   },
 

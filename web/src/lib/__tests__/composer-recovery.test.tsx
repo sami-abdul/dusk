@@ -42,12 +42,12 @@ describe('early boot recovery', () => {
     const message = (id: string) => html.match(new RegExp(`<template id="${id}">([^]*?)</template>`))![1];
     const button = { onclick: () => {} };
     let shown = '';
-    const root = {
+    const words = {
       replaceChildren: (text: string) => { shown = text; },
       querySelector: () => (shown.includes('<button') ? button : null),
     };
     const document = {
-      getElementById: (key: string) => key === 'root' ? root : { content: { cloneNode: () => message(key) } },
+      getElementById: (key: string) => key === 'boot-words' ? words : { content: { cloneNode: () => message(key) } },
       removeEventListener: vi.fn(),
     };
     const events = new Map<string, (event: unknown) => void>();
@@ -58,16 +58,20 @@ describe('early boot recovery', () => {
       setTimeout, clearTimeout, location: { reload },
     };
     runInNewContext(script, { document, window });
-    return { window, events, shown: () => shown, button, reload };
+    return { html, window, events, shown: () => shown, button, reload };
   }
 
-  it.each(['entry', 'vendor', 'late entry', 'start'])('shows a working reload button on %s failure', (reason) => {
+  it('has the mark and a place for its words before anything else has arrived', () => {
+    const { html } = boot();
+    expect(html).toMatch(/<div id="root">\s*<main id="boot">\s*%LOGO%\s*<div id="boot-words" role="status"><\/div>/);
+  });
+
+  it.each(['entry', 'vendor', 'looks', 'late entry', 'start'])('shows a working reload button on %s failure', (reason) => {
     const { window, events, shown, button, reload } = boot();
     if (reason === 'late entry') vi.runAllTimers();
-    const target = { vendor: { tagName: 'LINK', rel: 'modulepreload' }, start: window }[reason] ?? { tagName: 'SCRIPT' };
+    const target = { vendor: { tagName: 'LINK', rel: 'modulepreload' }, looks: { tagName: 'LINK', rel: 'stylesheet' }, start: window }[reason] ?? { tagName: 'SCRIPT' };
     events.get('error')!({ target });
     vi.runAllTimers();
-    expect(shown()).toContain('role="status"');
     expect(shown()).toContain('could not load');
     button.onclick();
     expect(reload).toHaveBeenCalledOnce();

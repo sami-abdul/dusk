@@ -547,11 +547,21 @@ describe('a time field', () => {
 
 describe('spoken answers', () => {
   it('says whether they work and how to set them up', () => {
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: () => undefined } });
+    vi.stubGlobal('MediaRecorder', class {});
     expect(renderToStaticMarkup(<VoiceSection available />)).toContain('Ready');
     const off = renderToStaticMarkup(<VoiceSection available={false} />);
     expect(off).toContain('Not set up');
     expect(off).toContain(PREPARE_DICTATION);
     // The README leads to the page that names the same one.
     expect(readFileSync(new URL('../../../../docs/features.md', import.meta.url), 'utf8')).toContain(`\n${PREPARE_DICTATION}\n`);
+  });
+
+  it('says what is missing at a plain address, where a browser gives a page no microphone', () => {
+    vi.stubGlobal('navigator', {});
+    vi.stubGlobal('window', { isSecureContext: false });
+    const here = renderToStaticMarkup(<VoiceSection available />);
+    expect(here).toContain('Not here');
+    expect(here).toContain('starts with https');
   });
 });

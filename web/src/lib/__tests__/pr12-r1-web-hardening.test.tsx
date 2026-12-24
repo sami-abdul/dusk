@@ -4864,10 +4864,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     const appSrc = readFileSync(new URL('../../App.tsx', import.meta.url), 'utf8');
     expect(appSrc).toContain('data-app-layout');
     expect(appSrc).toContain('inert={anyOverlayOpen || undefined}');
-    expect(appSrc).toContain('label="Command Palette"');
-    expect(appSrc).toContain('label="Activity Drawer"');
-    expect(appSrc).toContain('label="New Workstream"');
-    expect(appSrc).toContain('label="Keyboard shortcuts"');
+    expect(appSrc.match(/<ViewSkeleton\s+view="(?:overlay|drawer|modal)"\s+label="[^"]+"\s+onCancel=/g)).toHaveLength(4);
     const paletteSrc = readFileSync(new URL('../../components/CommandPalette.tsx', import.meta.url), 'utf8');
     expect(paletteSrc).toContain('useLayoutEffect');
     expect(paletteSrc).toContain('inputRef.current?.focus()');

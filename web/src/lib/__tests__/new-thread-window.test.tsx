@@ -66,6 +66,9 @@ beforeEach(async () => {
     addEventListener: (name: string, listener: never) => { if (name === 'keydown') keys.add(listener); },
     removeEventListener: (_name: string, listener: never) => { keys.delete(listener); },
   });
+  // A browser that can record.
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: () => undefined } });
+  vi.stubGlobal('MediaRecorder', class {});
   vi.spyOn(toast, 'success').mockReturnValue('ok');
   for (const workspace of ['all', 'work', 'home']) clearNewWorkstreamDraft(workspace);
   clearPendingWorkstreamLaunch();

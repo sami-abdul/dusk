@@ -66,9 +66,9 @@ async function ask(): Promise<Away | 'slow' | null> {
   }
 }
 
-/** Ends when Dusk answers, at once or as soon as it is there again. */
-export async function untilDuskAnswers(): Promise<void> {
-  while ((await ask()) !== null) await new Promise((done) => setTimeout(done, ASK_EVERY_MS));
+/** Ends when Dusk answers, at once or as soon as it is there again, or when nobody waits for it any more. */
+export async function untilDuskAnswers(stopped?: AbortSignal): Promise<void> {
+  while (!stopped?.aborted && (await ask()) !== null) await new Promise((done) => setTimeout(done, ASK_EVERY_MS));
 }
 
 const waiters = new Set<() => void>();

@@ -13,13 +13,13 @@
           show();
         }
         function show() {
-          var root = document.getElementById('root');
-          if (!root) {
+          var words = document.getElementById('boot-words');
+          if (!words) {
             document.addEventListener('DOMContentLoaded', show, { once: true });
             return;
           }
-          root.replaceChildren(document.getElementById(message).content.cloneNode(true));
-          var button = root.querySelector('button');
+          words.replaceChildren(document.getElementById(message).content.cloneNode(true));
+          var button = words.querySelector('button');
           if (button) button.onclick = function () { window.location.reload(); };
         }
         function stop() {
@@ -29,7 +29,7 @@
         function onError(event) {
           var el = event.target;
           // The target is the window when a script came and then failed.
-          if (el !== window && el.tagName !== 'SCRIPT' && !(el.tagName === 'LINK' && el.rel === 'modulepreload')) return;
+          if (el !== window && el.tagName !== 'SCRIPT' && !(el.tagName === 'LINK' && /^(modulepreload|stylesheet)$/.test(el.rel))) return;
           stop();
           say('boot-failure');
         }
@@ -63,27 +63,36 @@
         } catch (_) {}
       })();
     </script>
+    <style>
+      /* The first thing a slow network shows. The build puts the stylesheet of the app below it, in the body. */
+      #boot { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; padding: 1.5rem; background: %BRAND_CANVAS_LIGHT%; color: %BRAND_INK_LIGHT%; font: 1rem/1.5 system-ui, sans-serif; text-align: center; }
+      .dark #boot { background: %BRAND_CANVAS_DARK%; color: %BRAND_INK_DARK%; }
+      /* An app that is there at once does not flash. */
+      #boot svg { width: 56px; height: 56px; animation: boot 0.3s 0.35s both; }
+      #boot p { max-width: 22rem; margin: 1.25rem 0 0; }
+      #boot button { min-height: 44px; margin-top: 1rem; padding: 0 1.25rem; border: 1px solid currentColor; border-radius: 0.75rem; background: none; color: inherit; font: inherit; cursor: pointer; }
+      @keyframes boot { from { opacity: 0; } }
+    </style>
   </head>
   <body>
     <template id="boot-slow">
-      <main style="max-width:30rem;margin:15vh auto;padding:1.5rem;font:1rem/1.5 system-ui">
-        <p role="status">%BRAND_NAME% is still loading. It opens by itself.</p>
-      </main>
+      <p>%BRAND_NAME% is still loading. It opens by itself.</p>
     </template>
     <template id="boot-stuck">
-      <main style="max-width:30rem;margin:15vh auto;padding:1.5rem;font:1rem/1.5 system-ui">
-        <p role="status">%BRAND_NAME% is still loading, longer than usual. You can wait, or reload the page.</p>
-        <button type="button" data-chunk-reload style="margin-top:1rem;padding:.5rem 1rem;border:1px solid currentColor;border-radius:.5rem;cursor:pointer">Reload</button>
-      </main>
+      <p>%BRAND_NAME% is still loading, longer than usual. You can wait, or reload the page.</p>
+      <button type="button" data-chunk-reload>Reload</button>
     </template>
     <template id="boot-failure">
-      <main style="max-width:30rem;margin:15vh auto;padding:1.5rem;font:1rem/1.5 system-ui">
-        <p role="status">%BRAND_NAME% could not load. Check your connection and reload to try again.</p>
-        <button type="button" data-chunk-reload style="margin-top:1rem;padding:.5rem 1rem;border:1px solid currentColor;border-radius:.5rem;cursor:pointer">Reload</button>
-      </main>
+      <p>%BRAND_NAME% could not load. Check your connection and reload to try again.</p>
+      <button type="button" data-chunk-reload>Reload</button>
     </template>
     <div id="safe-area" aria-hidden="true"></div>
-    <div id="root"></div>
+    <div id="root">
+      <main id="boot">
+        %LOGO%
+        <div id="boot-words" role="status"></div>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

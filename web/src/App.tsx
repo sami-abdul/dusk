@@ -1284,7 +1284,7 @@ export function App() {
           <>
             {(paletteEverOpened || paletteOpen) && (
               <ChunkErrorBoundary
-                label="Command Palette"
+                label="search"
                 inline
                 resetKey={String(paletteOpen)}
                 onDismiss={() => {
@@ -1297,7 +1297,7 @@ export function App() {
                     paletteOpen ? (
                       <ViewSkeleton
                         view="overlay"
-                        label="Command Palette"
+                        label="search"
                         onCancel={() => {
                           setPaletteOpen(false);
                           setPaletteEverOpened(false);
@@ -1324,7 +1324,7 @@ export function App() {
             )}
             {(activityEverOpened || activityOpen) && (
               <ChunkErrorBoundary
-                label="Activity Drawer"
+                label="recent activity"
                 inline
                 resetKey={String(activityOpen)}
                 onDismiss={() => {
@@ -1337,7 +1337,7 @@ export function App() {
                     activityOpen ? (
                       <ViewSkeleton
                         view="drawer"
-                        label="Activity Drawer"
+                        label="recent activity"
                         onCancel={() => {
                           setActivityOpen(false);
                           setActivityEverOpened(false);
@@ -1356,7 +1356,7 @@ export function App() {
             )}
             {(newWorkstreamEverOpened || newWorkstreamOpen) && (
               <ChunkErrorBoundary
-                label="New Workstream dialog"
+                label="the window for a new workstream"
                 inline
                 resetKey={String(newWorkstreamOpen)}
                 onDismiss={() => {
@@ -1369,7 +1369,7 @@ export function App() {
                     newWorkstreamOpen ? (
                       <ViewSkeleton
                         view="modal"
-                        label="New Workstream"
+                        label="the window for a new workstream"
                         onCancel={() => {
                           setNewWorkstreamOpen(false);
                           setNewWorkstreamEverOpened(false);

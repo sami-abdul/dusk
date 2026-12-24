@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AlertTriangle, GitBranch, Loader2, Mic, MicOff, Plus, RefreshCw, Send, X } from 'lucide-react';
+import { BRAND } from '@dusk/shared/brand';
 import {
   buildFallbackProviderCatalog,
   ModelEffortPicker,
@@ -11,6 +12,7 @@ import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import { ApiError, api, isValidDashboardSnapshot } from '@/lib/api';
 import { registerUnsentWorkGuard, subscribeBlockedChunkReload } from '@/lib/chunk-recovery';
+import { whyNoRecording } from '@/lib/dictation';
 import { clearScopedDraft, readScopedDraft, scopedDraftKey, writeScopedDraft } from '@/lib/draft-store';
 import { pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
@@ -1474,15 +1476,16 @@ export function NewWorkstreamModal({
                             Clear text
                           </button>
                         )}
-                        {snapshot.voiceStatus.available && (
+                        {snapshot.voiceStatus.available && whyNoRecording() === null && (
                           <button
                             type="button"
                             onClick={() => {
                               if (voice.recording) return voice.stop();
+                              if (voice.waiting) return voice.cancel();
                               voiceStartRef.current = { scope: draftScopeRef.current, session: openSessionRef.current };
                               void voice.start();
                             }}
-                            disabled={voice.transcribing || submitting || Boolean(uncertainLaunch)}
+                            disabled={(voice.transcribing && !voice.waiting) || submitting || Boolean(uncertainLaunch)}
                             className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
                               voice.recording
                                 ? 'bg-[var(--u-urgent-strong)] text-[var(--on-urgent)]'
@@ -1496,7 +1499,9 @@ export function NewWorkstreamModal({
                             ) : (
                               <Mic className="size-3" />
                             )}
-                            {voice.transcribing
+                            {voice.waiting
+                              ? 'Discard recording'
+                              : voice.transcribing
                               ? 'Transcribing...'
                               : voice.recording
                                 ? 'Stop recording'
@@ -1523,6 +1528,9 @@ export function NewWorkstreamModal({
                       placeholder="Describe the goal, constraints, or first task for this agent..."
                       className="w-full resize-y rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] p-3 text-sm leading-relaxed text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:outline-none disabled:opacity-60"
                     />
+                    {voice.waiting && (
+                      <p role="status" className="mt-1 text-xs text-[var(--ink-secondary)]">Your recording waits until {BRAND.name} answers.</p>
+                    )}
                     {voice.error && (
                       <p className="mt-1 text-xs text-[var(--danger)]">{voice.error}</p>
                     )}

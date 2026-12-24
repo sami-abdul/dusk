@@ -1,6 +1,7 @@
 import { BRAND } from '@dusk/shared';
 import { CommandToRun } from '@/components/restart/StartByHand';
 import { ToneBadge } from '@/components/ToneBadge';
+import { noRecordingWords, whyNoRecording } from '@/lib/dictation';
 import type { DashboardSnapshot } from '@/lib/types';
 
 /** The command in `docs/features.md` under "Dictation". */
@@ -8,6 +9,7 @@ export const PREPARE_DICTATION = 'uv run --project voice voice/transcribe.py --p
 
 /** Whether answers can be spoken, and how to set that up when they cannot. */
 export function VoiceSection({ available }: Pick<DashboardSnapshot['voiceStatus'], 'available'>) {
+  const here = available && whyNoRecording() === null;
   return (
     <section
       aria-labelledby="voice-title"
@@ -23,6 +25,7 @@ export function VoiceSection({ available }: Pick<DashboardSnapshot['voiceStatus'
             <>
               Press the microphone beside an answer and speak. The computer {BRAND.name} runs on writes the words down.
               Your voice goes to no other company.
+              {!here && <span data-voice-needs className="mt-1 block text-[var(--ink)]">{noRecordingWords()}</span>}
             </>
           ) : (
             <>
@@ -44,7 +47,7 @@ export function VoiceSection({ available }: Pick<DashboardSnapshot['voiceStatus'
           </div>
         )}
       </div>
-      <ToneBadge tone={available ? 'ok' : 'neutral'} className="shrink-0">{available ? 'Ready' : 'Not set up'}</ToneBadge>
+      <ToneBadge tone={here ? 'ok' : 'neutral'} className="shrink-0">{here ? 'Ready' : available ? 'Not here' : 'Not set up'}</ToneBadge>
     </section>
   );
 }

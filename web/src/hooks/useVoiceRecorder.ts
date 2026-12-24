@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api } from '@/lib/api';
+import { microphoneWords, writeDown } from '@/lib/dictation';
 import { emptyLevels, pushLevel, rmsLevel } from '@/lib/voice-levels';
 
 const METER_INTERVAL_MS = 60;
@@ -26,6 +26,8 @@ export interface VoiceRecorderOptions {
   targetKey?: string;
   /** Called if a transcript finishes after the component unmounted or its targetKey changed. */
   onBackgroundTranscript?: (text: string, capturedTargetKey?: string) => void;
+  /** Called if a recording could not be written down after the component unmounted. */
+  onBackgroundError?: (message: string) => void;
   /** Called if an active microphone recording had to be discarded because the component unmounted. */
   onDiscardedOnUnmount?: () => void;
 }
@@ -33,7 +35,8 @@ export interface VoiceRecorderOptions {
 /**
  * Records the microphone and hands back a transcript. While it records it also measures the
  * signal, so the composer can draw a live meter (`levels`, newest on the right) and a clock
- * (`elapsedMs`). `stop` ends the take and transcribes it; `cancel` ends it and throws it away.
+ * (`elapsedMs`). `stop` ends the take and transcribes it; `cancel` throws it away, also while it is
+ * being transcribed or is `waiting` because Dusk does not answer.
  * Nothing here sends a message: the transcript goes to `onTranscript` and stays a draft.
  */
 export function useVoiceRecorder(
@@ -42,11 +45,13 @@ export function useVoiceRecorder(
 ) {
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
+  const [waiting, setWaiting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [levels, setLevels] = useState<number[]>(() => emptyLevels());
   const [elapsedMs, setElapsedMs] = useState(0);
 
   const activeTakeRef = useRef<ActiveTake | null>(null);
+  const writingRef = useRef<AbortController | null>(null);
   const liveStreamsRef = useRef<Set<MediaStream>>(new Set());
   const nextTakeIdRef = useRef(1);
   const startingRef = useRef(false);
@@ -58,6 +63,8 @@ export function useVoiceRecorder(
   onTranscriptRef.current = onTranscript;
   const onBackgroundTranscriptRef = useRef(options.onBackgroundTranscript);
   onBackgroundTranscriptRef.current = options.onBackgroundTranscript;
+  const onBackgroundErrorRef = useRef(options.onBackgroundError);
+  onBackgroundErrorRef.current = options.onBackgroundError;
   const onDiscardedOnUnmountRef = useRef(options.onDiscardedOnUnmount);
   onDiscardedOnUnmountRef.current = options.onDiscardedOnUnmount;
   const targetKeyRef = useRef(options.targetKey);
@@ -199,9 +206,10 @@ export function useVoiceRecorder(
         const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
         if (blob.size < 256) return;
         setTranscribing(true);
+        const writing = new AbortController();
+        writingRef.current = writing;
         try {
-          const res = await api.transcribeAudio(blob);
-          const clean = res.text.trim();
+          const clean = await writeDown(blob, writing.signal, (waits) => { if (!unmountedRef.current) setWaiting(waits); });
           if (unmountedRef.current || (take.targetKey !== undefined && take.targetKey !== targetKeyRef.current)) {
             if (clean) onBackgroundTranscriptRef.current?.(clean, take.targetKey);
             return;
@@ -212,11 +220,16 @@ export function useVoiceRecorder(
             setError('No speech detected.');
           }
         } catch (err) {
-          if (!unmountedRef.current) {
-            setError((err as Error).message || 'Voice transcription failed');
-          }
+          if (writing.signal.aborted) return;
+          const message = (err as Error).message || 'Voice transcription failed';
+          if (unmountedRef.current) onBackgroundErrorRef.current?.(message);
+          else setError(message);
         } finally {
-          if (!unmountedRef.current) setTranscribing(false);
+          if (writingRef.current === writing) writingRef.current = null;
+          if (!unmountedRef.current) {
+            setTranscribing(false);
+            setWaiting(false);
+          }
         }
       };
       recorder.start();
@@ -228,7 +241,7 @@ export function useVoiceRecorder(
       stopStream(stream);
       stopMeter();
       if (!unmountedRef.current) {
-        setError((err as Error).message || 'Microphone permission denied');
+        setError(microphoneWords(err));
       }
     } finally {
       startingRef.current = false;
@@ -262,13 +275,16 @@ export function useVoiceRecorder(
 
   /** End the take and transcribe it. */
   const stop = useCallback(() => finish(false), [finish]);
-  /** End the take and throw it away. */
-  const cancel = useCallback(() => finish(true), [finish]);
+  /** End the take and throw it away, also one that is written down right now. */
+  const cancel = useCallback(() => {
+    writingRef.current?.abort();
+    finish(true);
+  }, [finish]);
   const clearError = useCallback(() => setError(null), []);
 
   return useMemo(
-    () => ({ recording, transcribing, error, levels, elapsedMs, start, stop, cancel, clearError }),
-    [recording, transcribing, error, levels, elapsedMs, start, stop, cancel, clearError]
+    () => ({ recording, transcribing, waiting, error, levels, elapsedMs, start, stop, cancel, clearError }),
+    [recording, transcribing, waiting, error, levels, elapsedMs, start, stop, cancel, clearError]
   );
 }
 
