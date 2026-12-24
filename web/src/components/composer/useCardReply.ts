@@ -80,6 +80,8 @@ export function clearAllSentHistory(): void {
 
 interface UseCardReplyArgs {
   card: InboxCard;
+  /** The card as its questions show it. They hold what a plan read back while somebody is at them. */
+  shown?: InboxCard;
   decision: DecisionDraftState;
   /** Takes over what the person sends, so the box is free for the next message. */
   send: (message: Composed) => void;
@@ -97,6 +99,7 @@ interface UseCardReplyArgs {
  */
 export function useCardReply({
   card,
+  shown = card,
   decision,
   send,
   includeAskContext = false,
@@ -266,12 +269,13 @@ export function useCardReply({
   const maxCharsWith = (answers: number) => (answers === 0 ? REPLY_MAX_CHARS : MAX_REPLY_CHARS);
   const maxChars = maxCharsWith(decision.selections.length);
 
-  // The agent can ask something else on this card in the moment before a press. That press was for what stood here before.
-  const words = (card.metadata?.environment as Partial<Source> | undefined)?.textHash ?? card.body;
+  // The agent can ask something else on this card in the moment before a press. That press was for what stood here before, so
+  // the time runs from when the new questions came into view.
+  const words = (shown.metadata?.environment as Partial<Source> | undefined)?.textHash ?? shown.body;
   // The day of an item is no question. The person's own words can move it, and Undo moves it back.
   const asks = useMemo(
-    () => JSON.stringify([askId, words, card.items.map((item) => omit(item, ['needed', 'deadlineAt', 'deadlinePkt']))]),
-    [askId, words, card.items]
+    () => JSON.stringify([shown.askMessageId ?? null, words, shown.items.map((item) => omit(item, ['needed', 'deadlineAt', 'deadlinePkt']))]),
+    [shown.askMessageId, words, shown.items]
   );
   // A closed card has its text cut short, so only an open one is compared.
   const onScreen = useRef({ cardId: open ? card.id : null, asks, since: -Infinity });

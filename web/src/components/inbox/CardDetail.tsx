@@ -353,6 +353,7 @@ export function CardDetail({
 
   const reply = useCardReply({
     card,
+    shown: ask,
     decision,
     send: outbox.send,
     includeAskContext: Boolean(card.threadId) && needsReplyContext(

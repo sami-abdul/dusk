@@ -33,14 +33,15 @@ let root: Root;
 /** The pane of a card, with everything it does with an answer. */
 let pane: { decision: DecisionDraftState; reply: CardReplyState; edit: (id: string) => void } & ReturnType<typeof useSendAtOnce>;
 
-function Pane({ shown }: { shown: InboxCard }) {
-  const decision = useDecisionDraft(useAnswersOnTheirWay(shown));
+function Pane({ shown, questions }: { shown: InboxCard; questions?: InboxCard }) {
+  const decision = useDecisionDraft(useAnswersOnTheirWay(questions ?? shown));
   const { send, edit } = useOutbox(shown, decision);
-  const reply = useCardReply({ card: shown, decision, send, lanes: true });
+  const reply = useCardReply({ card: shown, shown: questions, decision, send, lanes: true });
   pane = { decision, reply, edit: (id) => edit(id, reply), ...useSendAtOnce(shown, reply) };
   return null;
 }
-const show = (shown: InboxCard) => act(async () => root.render(<Pane key={shown.id} shown={shown} />));
+/** `questions`: the card as its questions still show it. */
+const show = (shown: InboxCard, questions?: InboxCard) => act(async () => root.render(<Pane key={shown.id} shown={shown} questions={questions} />));
 const on = <Result,>(what: () => Result) => act(async () => what());
 const write = (note: string) => on(() => pane.reply.setNote(note));
 const press = () => on(() => pane.reply.submit());
@@ -183,6 +184,27 @@ describe('Send', () => {
     now += LOOK_MS;
     await press();
     expect(outgoing()).toMatchObject([{ ask: askOf(one({ body: 'Red or green?' })) }]);
+  });
+
+  it('sends nothing right after a reading came into view, however long ago the server had it', async () => {
+    let now = 10_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const reading = {
+      kind: 'ask', number: null, oneOfSeveral: false, about: '', quote: 'Red or blue?', open: false, default: null, brings: [], missing: null, priority: 'normal',
+      answers: [{ label: 'Red', says: 'red', effect: 'here', confirm: false }],
+    } as const;
+    const read = here({ items: [{ ...items[0], reading: { ...reading, brings: [], answers: [...reading.answers] } }] });
+    await show(here());
+    // Somebody is at the questions, so these stay as they are, and an answer to them goes out.
+    await show(read, here());
+    await write('Red');
+    expect(await press()).toBe(true);
+    now += 20 * LOOK_MS;
+    await show(read);
+    await write('Blue');
+    expect([await press(), outgoing().length]).toEqual([false, 1]);
+    now += LOOK_MS;
+    expect([await press(), outgoing().length]).toEqual([true, 2]);
   });
 
   it('sends at once after the words of the person moved an item to another day, and after Undo', async () => {

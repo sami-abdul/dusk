@@ -50,7 +50,7 @@
 - [x] 8.1 The rules ask for the second press also where a plan calls an answer harmless, on the page and on the server
 - [x] 8.2 The rules know "deploys" and "published", and the verb behind "Shall I"
 - [x] 8.3 No press turns into sending under a pointer when a button answered the other question
-- [ ] 8.4 The pause after "The ask changed" runs from what is shown
+- [x] 8.4 The pause after "The ask changed" runs from what is shown
 - [ ] 8.5 "Send this answer" and Send take the place of a message that was stopped
 - [ ] 8.6 An agent's own "not now" does not stand beside "Not now"
 - [ ] 8.7 A running recording counts as something in the reply box

@@ -109,6 +109,7 @@ While a plan reads what a message asks, one quiet line SHALL stand where the ans
 #### Scenario: A late reading
 - **WHEN** the reading comes while the pointer is on "Approve default"
 - **THEN** that button stays as it is, and the new answers show once the pointer has left the questions
+- **AND** a press in the first second and a half after that sends nothing and says that the ask changed, however long the server has had the reading
 
 #### Scenario: A quick reading under somebody who types
 - **WHEN** the person types an answer, and the plan has read the message two seconds later
