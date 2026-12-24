@@ -256,7 +256,8 @@ describe('linked-account feed', () => {
       });
       await started.promise;
       generation++;
-      await vi.advanceTimersByTimeAsync(4100);
+      // Its time, and the moment it then has to hand over what it found.
+      await vi.advanceTimersByTimeAsync(4600);
       const result = await feed;
       expect(result.changedConnectorIds.has('slack')).toBe(true);
       expect(result.generations.has('slack')).toBe(false);

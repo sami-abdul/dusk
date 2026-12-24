@@ -264,10 +264,10 @@ describe('a connected tool in a running app', () => {
       expect(await app.tool('linear')).toMatchObject({ status: 'connected', authMode: 'settings_file', intake: { state: 'reading' } });
       await app.sync.syncNow(false);
       expect((await app.tool('linear')).intake).toEqual({ state: 'read', line: '2 open issues are assigned to you, 1 is due' });
-      // An answer with one odd issue still brought the others.
+      // An answer with one odd issue still brought the others, and says so.
       nodes = [...nodes, { title: 'No id' }];
       await app.sync.syncNow(false);
-      expect((await app.tool('linear')).intake?.line).toBe('2 open issues are assigned to you, 1 is due');
+      expect((await app.tool('linear')).intake).toEqual({ state: 'read', line: '2 open issues are assigned to you, 1 is due. 1 open issue could not be read.' });
       status = 503;
       await app.sync.syncNow(false);
       expect((await app.tool('linear')).intake?.state).toBe('failed');

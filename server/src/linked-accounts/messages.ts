@@ -663,6 +663,8 @@ async function checkOlderMail(id: Provider, read: Read, rows: CommsItem[], scann
   return start + batch.length;
 }
 
+const timeIsUp = (signal: AbortSignal | undefined) => (signal?.reason as Error | undefined)?.name === 'TimeoutError';
+
 /** What one of a service's items is called beside the count of those that could not be read. */
 const ONE: Record<Provider, string> = { slack: 'message', missive: 'conversation', 'outlook-zoho': 'email' };
 
@@ -713,8 +715,9 @@ export function messageReaders(
         }
         return res.body;
       };
-      // A read whose time is up hands over what came until then.
       const { items, scanned, failed, missing = 0, commit } = await collect(read, ctx.signal, limitedMethods);
+      // A read whose time is up hands over what came until then. One that Dusk stopped is dropped.
+      if (!timeIsUp(ctx.signal)) ctx.signal?.throwIfAborted();
       if (authFailed || generation !== generationOf(id)) throw new Error();
       if (failed) {
         // Only the scheduling position moved. Retry failed channels on the next lap.
@@ -744,7 +747,7 @@ export function messageReaders(
     } catch (error) {
       if (authFailed && generation === generationOf(id)) return { items: [], authFailed: true };
       if (error instanceof RateLimited || limitedMethods.size > 0) return { items: [], error: 'is rate limited for now' };
-      if ((ctx.signal?.reason as Error | undefined)?.name === 'TimeoutError') return { items: [], error: 'timed out' };
+      if (timeIsUp(ctx.signal)) return { items: [], error: 'timed out' };
       return { items: [], error: answered ? UNREADABLE : 'could not be read' };
     }
   };
