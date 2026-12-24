@@ -94,6 +94,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     away: false,
     /** The person ended Dusk's session in T3. */
     signedOut: false,
+    /** Something in front of T3 lets nobody through any more, such as a sign-in page. */
+    walled: false,
     /** How far this machine's clock is behind Dusk's. */
     behindMs: 0,
     /** The answers T3 was given, in order, and the same as commands with the IDs Dusk gave them. */
@@ -107,6 +109,7 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
       res.writeHead(status, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(data));
     };
+    if (state.walled) return respond({ error: 'Sign in first' }, 403);
     if (req.url === '/.well-known/t3/environment') {
       return respond({ environmentId: id, label: name, platform: { machine: 'desktop' }, orchestrationProtocolVersion: 2 });
     }
