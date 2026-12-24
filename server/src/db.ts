@@ -1573,8 +1573,7 @@ export class Store {
       // A later run that fails in the same words as an open card is news too, as it is over the link.
       const { runId } = input.metadata;
       const isFailedAnew = existing.status === 'open' && input.status === 'open' && input.kind === 'failed_run' &&
-        Boolean(input.askMessageId) && input.askMessageId !== existing.askMessageId && inputAskMs > existingAskMs &&
-        (!runId || runId !== existing.metadata.runId);
+        input.askMessageId !== existing.askMessageId && inputAskMs > existingAskMs && (!runId || runId !== existing.metadata.runId);
       const isFreshT3AskEpisode = link ? link.askedAgain : isFailedAnew || (
         !input.metadata.t3RuntimeRequest &&
         input.status === 'open' &&

@@ -357,7 +357,7 @@ describe('The card of a run that failed on this computer, whose history Dusk rea
   });
 
   it.each([
-    ['a question', NEEDS('Choose the header'), { kind: 'decision', summary: 'Choose the header' }],
+    ['a question', NEEDS('Choose the header'), { kind: 'decision', summary: 'Choose the header', metadata: { runFailed: true } }],
     ['a report', FAILED('Check the build'), { kind: 'failed_run', summary: 'Check the build' }],
   ])('says why beside the words of its agent, as long as T3 calls it failed, on the card that the reader made of %s', async (_what, text, card) => {
     const messages = [TASK, said('build-end', 'assistant', text, 1)];
@@ -385,13 +385,22 @@ describe('The card of a run that failed on this computer, whose history Dusk rea
     // The same run says it once more.
     history.hold(failed(DISK, { updatedAt: at(5) }), [...messages, reports(3, 5, 'run:build:2')]);
     expect(await now()).toEqual([id, 'open', 'build-end-3', at(4), 2]);
+    // T3 takes the thread back to its first failure.
+    history.hold(failed(DISK, { updatedAt: at(5) }), [TASK, reports(1, 1)]);
+    expect(await now()).toEqual([id, 'open', 'build-end-1', at(4), 2]);
+    // Another run fails, and its report names no run, as with an older T3.
+    messages.push(goOn(6), { ...reports(4, 7), runId: undefined });
+    history.hold(failed(DISK, { updatedAt: at(7) }), messages);
+    expect(await now()).toEqual([id, 'open', 'build-end-4', at(7), 3]);
     await d.call('POST', `/cards/${id}/status`, { status: 'snoozed', snoozedUntil: new Date(Date.now() + 86_400_000).toISOString() });
-    history.hold(failed(DISK, { updatedAt: at(7) }), [...messages, goOn(6), reports(4, 7)]);
-    expect(await now()).toEqual([id, 'snoozed', 'build-end-3', at(4), 2]);
+    messages.push(goOn(8), reports(5, 9));
+    history.hold(failed(DISK, { updatedAt: at(9) }), messages);
+    expect(await now()).toEqual([id, 'snoozed', 'build-end-4', at(7), 3]);
     // Done was for all that had failed by then.
     await d.call('POST', `/cards/${id}/status`, { status: 'done' });
-    history.hold(failed(DISK, { updatedAt: at(9) }), [...messages, goOn(6), reports(4, 7), goOn(8), reports(5, 9)]);
-    expect(await now()).toEqual([id, 'done', 'build-end-3', at(4), 2]);
+    messages.push(goOn(10), reports(6, 11));
+    history.hold(failed(DISK, { updatedAt: at(11) }), messages);
+    expect(await now()).toEqual([id, 'done', 'build-end-4', at(7), 3]);
   });
 
   it.each([
