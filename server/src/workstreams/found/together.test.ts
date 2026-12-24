@@ -51,11 +51,12 @@ async function ask(say: (ids: Ids) => unknown) {
   await pass();
 }
 
-/** A person with this work, and what their plan makes of it. */
-async function live(life: ReturnType<typeof busy>, say: (ids: Ids) => unknown) {
+/** A person with this work, and what their plan makes of it. With null no plan may sort. */
+async function live(life: ReturnType<typeof busy>, say: ((ids: Ids) => unknown) | null) {
   [store, plan, from] = [new Store(':memory:'), new Plan(), source(life)];
+  if (!say) plan.why = { reason: 'off', note: 'Tidying is off, so no plan sorts your work.' };
   await start();
-  plan.now.answer(say);
+  if (say) plan.now.answer(say);
   await pass();
 }
 
@@ -141,14 +142,22 @@ describe('what the person changes in a list that a plan sorted', () => {
     ['a workstream made of a repository', () => found.move(CUTS, { newName: 'Cuts', groupId: 'globex' })],
     ['a project', () => found.move('plane:planeProjects:recorder', { workstreamId: id('Invoices') })],
     ['words that name a project', () => found.change(id('Invoices'), { context: 'The project Recorder is part of it.', contextWas: null })],
-  ])('stands also across the border of a client that is kept apart: %s', async (_what, change) => {
-    found.stop();
-    await live(apart(), (all) => all.same());
-    const before = picture();
-    change();
-    const now = picture();
-    expect(now).not.toEqual(before);
-    await stands(now);
+  ])('stands across the border of a client that is kept apart, with all that it has without a plan: %s', async (_what, change) => {
+    const inEach = () => {
+      const { groups, workstreams } = found.answer();
+      return Object.fromEntries(workstreams.map(({ name, groupId, counts, places }) => [name, { in: groups.find((one) => one.id === groupId)!.name, counts, places: places.map((one) => one.id).sort() }]));
+    };
+    const lists = [];
+    for (const say of [null, (all: Ids) => all.same()]) {
+      found.stop();
+      await live(apart(), say);
+      const before = inEach();
+      change();
+      lists.push(inEach());
+      expect(lists.at(-1)).not.toEqual(before);
+    }
+    expect(lists[1]).toEqual(lists[0]);
+    await stands(picture());
   });
 
   it.each(CHANGES)('leaves the list of the plan when it is taken back: %s', async (_what, change) => {
@@ -317,7 +326,8 @@ describe('what the person took out of the list', () => {
     const now = picture();
     await ask((all) => {
       const { dismissed } = all.sent;
-      expect(why === 'wrong' ? dismissed!.wrong : dismissed!.over).toEqual(why === 'wrong' ? [{ name: 'Office files', had: [all.thread('Northwind: Reports'), all.thread('Northwind: Exports')].sort() }] : ['Office files']);
+      if (why === 'out_of_date') expect(dismissed).toEqual({ over: ['Office files'] });
+      else expect(dismissed).toEqual({ wrong: [{ name: 'Office files', had: expect.arrayContaining([all.thread('Northwind: Reports'), all.thread('Northwind: Exports')]) }] });
       return why === 'wrong' ? again(all) : but(all, [{ name: 'Office files', group: all.group('Northwind'), has: [all.row('Garden shed')] }]);
     });
     const rest = () => { const { workstreams, ...more } = picture(); return { ...more, workstreams: workstreams.filter(({ name }) => name !== 'Garden shed') }; };
@@ -411,6 +421,23 @@ describe('a group that the person made', () => {
       await then();
     }
     isRight('Budget', 'Lisbon trip', 'Pension', 'Savings');
+    // The plan reads one group too.
+    expect(plan.now.ids.sent.groups.map((one) => one.name).filter((one) => ['Money', 'Finances'].includes(one))).toEqual([name]);
+  });
+
+  it('takes nothing of one that is found later, when their names differ in a number alone', async () => {
+    found.change(id('Lisbon trip'), { newGroup: 'Lantern 2' });
+    await ask((all) => all.same());
+    for (const title of ['Menu', 'Rota']) await begin('home', `Lantern: ${title}`, { made: 1 });
+    const after = { ...SORTED, Personal: ['Taxes 2026'], 'Lantern 2': ['Lisbon trip'], Lantern: ['Menu', 'Rota'] };
+    expect([names(), found.answer().unsorted]).toEqual([after, 2]);
+    // Nor does it hide that one.
+    found.changeGroup(group('Lantern 2'), { hidden: true });
+    await pass(MINUTE);
+    expect([names(), found.answer().unsorted]).toEqual([after, 2]);
+    await ask((all) => all.same());
+    expect(plan.now.ids.sent.groups.map((one) => one.name).filter((one) => one.startsWith('Lantern'))).toEqual(['Lantern']);
+    expect([names(), found.answer().unsorted]).toEqual([after, 0]);
   });
 });
 
@@ -441,13 +468,13 @@ describe('the question', () => {
     expect(sent('Bookings')).toMatchObject({ group: 'Northwind', settled: undefined, last: true });
   });
 
-  it('tells a group of the person\'s from another one whose name differs in a number alone, also when one of them is hidden', async () => {
-    const { made } = found.change(id('Lisbon trip'), { newGroup: 'Retail 2' });
-    const sentNow = async () => { await ask((all) => all.same()); return Object.fromEntries(['Online shop', 'Lisbon trip'].map((name) => [name, sent(name)?.group])); };
+  it.each([['Retail', 'Online shop'], ['Northwind', 'Billing']])('tells a group of the person\'s from another one whose name differs in a number alone, also when one of them is hidden: %s', async (name, its) => {
+    const { made } = found.change(id('Lisbon trip'), { newGroup: `${name} 2` });
+    const sentNow = async () => { await ask((all) => all.same()); return Object.fromEntries([its, 'Lisbon trip'].map((one) => [one, sent(one)?.group])); };
     const now = picture();
-    expect(await sentNow()).toEqual({ 'Online shop': 'Retail', 'Lisbon trip': 'Retail 2' });
+    expect(await sentNow()).toEqual({ [its]: name, 'Lisbon trip': `${name} 2` });
     expect(picture()).toEqual(now);
-    for (const [one, left] of [[made!, { 'Online shop': 'Retail' }], [group('Retail'), { 'Lisbon trip': 'Retail 2' }]] as const) {
+    for (const [one, left] of [[made!, { [its]: name }], [group(name), { 'Lisbon trip': `${name} 2` }]] as const) {
       const { undo } = found.changeGroup(one, { hidden: true });
       const hid = picture();
       expect([await sentNow(), picture()]).toEqual([left, hid]);

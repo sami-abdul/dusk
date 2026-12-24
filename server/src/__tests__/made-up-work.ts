@@ -233,7 +233,9 @@ export const apart = () => {
   const { workspaces, machines: [one], ...rest } = mixed();
   return {
     ...rest, workspaces: workspaces.map((group) => (group.id === 'abc' ? { ...group, githubOrgs: ['abc-laboratories'] } : group)),
-    machines: [{ ...one, threads: [...one.threads, thread('home', 'Lisbon trip', { made: 6 })] }],
+    machines: [{ ...one, threads: [
+      ...one.threads, thread('home', 'Lisbon trip', { made: 6 }), thread('portal', 'Form fields', { by: 'agent', from: 'Studio:intake', pulls: [['abc-laboratories/patient-portal', 12, 'Form fields']] }),
+    ] }],
   };
 };
 
