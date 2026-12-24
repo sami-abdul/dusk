@@ -22,7 +22,7 @@ function folderProblem(given) {
   if (!inside) return null;
   const better = path.join(os.homedir(), path.basename(ROOT));
   return `macOS does not let ${APP} work in the background from your ${inside} folder. Move it first, then install it there:\n` +
-    `  mv "${ROOT}" "${better}" && cd "${better}" && sh scripts/install.sh${chosen(given)}`;
+    `  mv ${typed(ROOT)} ${typed(better)} && cd ${typed(better)} && sh scripts/install.sh${chosen(given)}`;
 }
 
 const urlOf = ({ host, port }) => `http://${host.includes(':') && !host.startsWith('[') ? `[${host}]` : host}:${port}`;
@@ -65,7 +65,7 @@ async function install(p, given) {
   // A copy with a login service of its own is one that this mends, whatever else is installed.
   const other = servicesOf(p.root).length ? null : otherCopy(p.root);
   if (other) {
-    throw new Stop(`${APP} is already installed in ${other}. To bring that copy to the version in this folder, run:\n  ${command(p.root, `update.sh --folder "${other}"`)}`);
+    throw new Stop(`${APP} is already installed in ${other}. To bring that copy to the version in this folder, run:\n  ${command(p.root, `update.sh --folder ${typed(other)}`)}`);
   }
   // A login service knows nothing of this terminal, so a port that is set only here is kept too.
   const port = given.port ?? process.env.COMMAND_INBOX_PORT;

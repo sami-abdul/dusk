@@ -487,7 +487,7 @@ describe('What a person changed', () => {
     fs.writeFileSync(path.join(folder, 'server/dist/start.js'), '');
     fs.writeFileSync(path.join(folder, 'server/dist/build.json'), '{ "unfinished": true }');
     expect(await product.run(folder, 'update', '--yes')).toEqual({
-      code: 1, out: `The last build in ${folder} did not finish. Run pnpm build there again, then run this again:\n  ${line(folder, 'update.sh --yes')}\n`,
+      code: 1, out: `The last build in ${folder} did not finish. Run these two again:\n  cd "${folder}" && pnpm build\n  ${line(folder, 'update.sh --yes')}\n`,
     });
   });
 

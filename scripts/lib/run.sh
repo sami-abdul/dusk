@@ -8,12 +8,18 @@ root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P) || exit 1
 app=$(sed -n "s/^  name: '\(.*\)',\$/\1/p" "$root/packages/shared/src/brand.ts" | head -n 1)
 least=$(sed -n 's/.*"node": *">=\([0-9]*\).*/\1/p' "$root/package.json" | head -n 1)
 
-# A path or an option as a person can type it, with ~ for the home folder.
+# A path or an option as a person can type it, with ~ for the home folder. Without a HOME nothing is in it.
+home=${HOME:-/}
 typed() {
-  case ${1#"$HOME"/} in
-    '' | *[!A-Za-z0-9_./:=-]*) printf '"%s"' "$(printf '%s' "$1" | sed 's/[\\"$`]/\\&/g')" ;;
+  case ${1#"$home"/} in
+    '' | *[!A-Za-z0-9_./:=-]*)
+      case $1 in
+        # In double quotes a terminal still takes ! for an earlier command.
+        *!*) printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;;
+        *) printf '"%s"' "$(printf '%s' "$1" | sed 's/[\\"$`]/\\&/g')" ;;
+      esac ;;
     "$1") printf '%s' "$1" ;;
-    *) printf '~/%s' "${1#"$HOME"/}" ;;
+    *) printf '~/%s' "${1#"$home"/}" ;;
   esac
 }
 

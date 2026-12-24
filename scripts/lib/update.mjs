@@ -223,7 +223,7 @@ const list = (files) => [...files.slice(0, 12).map((name) => `  ${name}`), ...(f
 async function update(p, given) {
   const here = currentVersion(p);
   const ran = here ? folderOf(p, here) : p.root;
-  if (hasHalfABuild(p)) throw new Stop(`The last build in ${p.root} did not finish. Run pnpm build there again, then run this again:${again()}`);
+  if (hasHalfABuild(p)) throw new Stop(`The last build in ${p.root} did not finish. Run these two again:\n  cd ${typed(p.root)} && pnpm build${again()}`);
   if (!inPlace(p)) throw new Stop(`${APP} is not installed in ${p.root} yet. Run: ${command(p.root, 'install.sh')}`);
   const build = buildOf(ran);
   const now = build?.commit ? build : here ? await versionOf(ran) : null;
@@ -274,7 +274,7 @@ async function update(p, given) {
     `Your inbox and settings from before are in ${path.join(p.backups, copy)}`);
   if (kept) say(`Your own files are in ${kept}`);
   if (fs.existsSync(path.join(p.root, 'voice', '.venv')) && differs(path.join(folder, 'voice', 'uv.lock'), path.join(folderOf(p, from), 'voice', 'uv.lock'))) {
-    say(`Dictation needs newer packages. Run: cd "${p.root}" && uv run --project voice voice/transcribe.py --prepare`);
+    say(`Dictation needs newer packages. Run: cd ${typed(p.root)} && uv run --project voice voice/transcribe.py --prepare`);
   }
   say(`To return to the version before, run: ${command(p.root, 'update.sh --back')}`);
 }

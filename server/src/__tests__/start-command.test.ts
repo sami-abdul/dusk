@@ -88,12 +88,12 @@ describe('A command in a terminal whose Node.js', () => {
     fs.renameSync(root, path.join(home, 'apps'));
     root = path.join(home, 'apps');
     // Typed in the folder itself, which a new terminal is not in.
-    const words = ['--folder', path.join(home, 'my "old" $copy'), '../new.tar.gz', 'package.json', 'gone.tar.gz', '--yes'];
+    const words = ['--folder', path.join(home, 'my "old" $copy'), '../new.tar.gz', 'package.json', 'gone.tar.gz', path.join(home, "it's new!"), '--yes'];
     const line = (await type('update.sh', ...words)).split('\n').at(-2)!;
-    expect(line).toBe(`  sh ~/apps/scripts/update.sh --folder "${home}/my \\"old\\" \\$copy" ~/apps/../new.tar.gz ~/apps/package.json ~/apps/gone.tar.gz --yes`);
+    expect(line).toBe(`  sh ~/apps/scripts/update.sh --folder "${home}/my \\"old\\" \\$copy" ~/apps/../new.tar.gz ~/apps/package.json ~/apps/gone.tar.gz '${home}/it'\\''s new!' --yes`);
     // The shell of a person makes the same words of it.
     expect(execFileSync('/bin/sh', ['-c', line.replace('sh', "printf '%s\\n'")], { encoding: 'utf8', env: { HOME: home } }).trim().split('\n'))
-      .toEqual([`${root}/scripts/update.sh`, '--folder', `${home}/my "old" $copy`, `${root}/../new.tar.gz`, `${root}/package.json`, `${root}/gone.tar.gz`, '--yes']);
+      .toEqual([`${root}/scripts/update.sh`, '--folder', `${home}/my "old" $copy`, `${root}/../new.tar.gz`, `${root}/package.json`, `${root}/gone.tar.gz`, `${home}/it's new!`, '--yes']);
     // What the commands print once they run is the same line.
     const { out } = await run('--input-type=module', '-e', `
       import { again } from './scripts/lib/product.mjs';

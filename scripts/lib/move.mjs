@@ -122,7 +122,7 @@ async function move(p, named, given) {
   } catch (err) {
     say(`The old folder could not be deleted whole, and may still hold your inbox. Delete it yourself: ${p.root}\n${tail(err.message)}`);
   }
-  say('To go on in this terminal, run:', `  cd "${to}"${at ? '' : ' && sh scripts/start.sh'}`);
+  say('To go on in this terminal, run:', `  cd ${there}${at ? '' : ' && sh scripts/start.sh'}`);
 }
 
 await main(async () => {

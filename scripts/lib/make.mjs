@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { sizeOf } from './copies.mjs';
-import { again, APP } from './product.mjs';
+import { again, APP, typed } from './product.mjs';
 import { find, run, tail } from './shell.mjs';
 import { step, Stop } from './talk.mjs';
 import { buildOf, folderOf, linkShared, removeFolder } from './versions.mjs';
@@ -42,7 +42,7 @@ export function rightsProblem(folder) {
     fs.accessSync(folder, fs.constants.W_OK);
     return null;
   } catch {
-    return `You cannot write to ${folder}. If another user owns it, run: sudo chown -R "$(id -un)" "${folder}"`;
+    return `You cannot write to ${folder}. If another user owns it, run: sudo chown -R "$(id -un)" ${typed(folder)}`;
   }
 }
 

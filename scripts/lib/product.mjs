@@ -17,7 +17,10 @@ export const ROOT = path.basename(path.dirname(CODE)) === '.versions' ? path.res
 export function typed(word) {
   const home = `${os.homedir()}/`;
   const inHome = word.startsWith(home) ? word.slice(home.length) : '';
-  if (!/^[\w./:=-]+$/.test(inHome || word)) return `"${word.replace(/[\\"$`]/g, '\\$&')}"`;
+  if (!/^[\w./:=-]+$/.test(inHome || word)) {
+    // In double quotes a terminal still takes ! for an earlier command.
+    return word.includes('!') ? `'${word.replaceAll("'", "'\\''")}'` : `"${word.replace(/[\\"$`]/g, '\\$&')}"`;
+  }
   return inHome ? `~/${inHome}` : word;
 }
 

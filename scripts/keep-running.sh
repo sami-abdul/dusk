@@ -52,7 +52,13 @@ ENTRY="$ROOT/server/dist/start.js"
 typed() {
   local file="$ROOT/scripts/$1"
   case "${file#"$HOME"/}" in
-    *[!A-Za-z0-9_./:=-]*) file="\"$(printf '%s' "$file" | sed 's/[\\"$`]/\\&/g')\"" ;;
+    *[!A-Za-z0-9_./:=-]*)
+      case "$file" in
+        # In double quotes a terminal still takes ! for an earlier command.
+        *!*) file="'$(printf '%s' "$file" | sed "s/'/'\\\\''/g")'" ;;
+        *) file="\"$(printf '%s' "$file" | sed 's/[\\"$`]/\\&/g')\"" ;;
+      esac
+      ;;
     "$file") ;;
     *) file="~/${file#"$HOME"/}" ;;
   esac

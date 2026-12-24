@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { again, command, ROOT } from './product.mjs';
+import { again, command, ROOT, typed } from './product.mjs';
 import { find, run, tail } from './shell.mjs';
 import { inWords, stopped, Stop } from './talk.mjs';
 
@@ -203,9 +203,9 @@ const repositoryOf = (folder) => JSON.parse(fs.readFileSync(path.join(folder, 'p
 /** The newest commit of the branch a checkout follows, and what stands in the way of moving to it. */
 export async function newestOf(folder) {
   const branch = (await git(folder, 'branch', '--show-current')).trim();
-  if (!branch) throw new Stop('This checkout is not on a branch. Run: git switch main');
+  if (!branch) throw new Stop(`This checkout is not on a branch. Run: git -C ${typed(folder)} switch main`);
   const follows = await git(folder, 'rev-parse', '--abbrev-ref', `${branch}@{upstream}`).then((out) => out.trim(), () => null);
-  if (!follows) throw new Stop(`The branch ${branch} follows no branch to update from. Run: git switch main`);
+  if (!follows) throw new Stop(`The branch ${branch} follows no branch to update from. Run: git -C ${typed(folder)} switch main`);
   // In the terminal, because the remote may ask for a password.
   await run('git', ['-C', folder, 'fetch', '--quiet'], { terminal: true }).catch((err) => {
     throw err instanceof Stop ? err : new Stop(`The new version could not be fetched. Nothing was changed. git says:\n${tail(err.output, 4)}`);
