@@ -1300,6 +1300,30 @@ describe('individual decisions from two tabs', () => {
     expect(send.mock.calls[2][2]).toBe('3. Approved. Please proceed.');
   });
 
+  it('agrees with a default to wait only while the agent still has the same one, over both routes', async () => {
+    const { card, store, post, send } = await decisionsFixture();
+    const waits = (defaultNote: string) => ({ ...card.items[0], ask: 'Merge pull request 214?', defaultNote });
+    store.upsertCard({ ...card, sourceRef: `t3:${card.threadId}`, items: [waits('wait')] });
+    const live = vi.spyOn(t3, 'checkLiveT3ThreadAskState');
+    const agentSays = (line: string) => live.mockResolvedValue({ status: 'open', ask: { bodyText: '', block: { items: [waits(line)] } } } as never);
+    const take = (expectedDefaultAction: string) => server!.app.inject({
+      method: 'POST', url: '/api/cards/card-one/take-default',
+      payload: { expectedAskMessageId: card.askMessageId, expectedItems: [{ index: 0, expectedAsk: 'Merge pull request 214?', expectedDefaultAction }] },
+    });
+    const agree = { index: 0, choice: 'default', expectedAsk: 'Merge pull request 214?', expectedDefaultAction: 'wait', expectedPriorAnsweredAt: null };
+
+    agentSays('wait until 18:00, then I close it');
+    expect((await post([agree])).statusCode).toBe(409);
+    expect((await take('wait')).statusCode).toBe(409);
+    expect(send).not.toHaveBeenCalled();
+
+    agentSays('wait');
+    expect((await take('none')).statusCode).toBe(409);
+    expect((await take('wait')).statusCode).toBe(200);
+    expect(send.mock.calls[0][2]).toContain('Your default is fine: wait. Leave it so and ask again only when something changes.');
+    expect(store.getCardById(card.id)!.status).toBe('done');
+  });
+
   it.each(['preflight', 'dispatch'])('keeps a hold that arrives during take-default %s', async (stage) => {
     const { card, policy, store, send, current } = await decisionsFixture();
     const items = [{ ...card.items[0], defaultAction: 'Use three retries', hasDefault: true, reversible: true }];

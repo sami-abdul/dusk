@@ -16,9 +16,13 @@ The web app SHALL take the name of a card's kind, who asks, the name of its link
 - **WHEN** a card holds five questions with a default, and three of them say to wait
 - **THEN** each of the five offers "Approve default", and one button approves all five
 
-#### Scenario: A default that needs a step of the person
-- **WHEN** the default of a question sends something to a person, spends money, gives an access or deletes something
-- **THEN** the question offers "Approve default" as well, it is not among those that one button approves together, and it keeps its extra step
+#### Scenario: A default that reaches somebody or cannot be taken back
+- **WHEN** the default of a question sends something to a person, spends money, gives an access or deletes something, at once or later by itself
+- **THEN** the question offers "Approve default" as well, it is not among those that one button approves together, and the words that go out stand on the card before they are sent
+
+#### Scenario: The agent changed its default
+- **WHEN** the person approves "Default: wait", and the agent has asked the same with another default meanwhile
+- **THEN** nothing goes out, and the card shows the new default
 
 #### Scenario: A sign-in whose default is to wait
 - **WHEN** an agent asks for a sign-in with "Default: wait" and the person approves the default

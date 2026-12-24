@@ -118,13 +118,11 @@ export function extractValidAnsweredDecisions(
 }
 
 export function isDecisionItemSensitive(
-  item: Pick<NeedsOperatorItem, 'ask' | 'context' | 'hasDefault' | 'defaultAction' | 'defaultNote'>
+  item: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction'>
 ): boolean {
-  // "Wait until Friday, then I send the email to Dana" reaches them as well. "Wait, because an email cannot be taken back" does not.
-  const own = ownDefault(item);
   const classified = inferCardKindAndPriority(
     'NEEDS YOU',
-    [item.ask, item.context, item.defaultAction, own && !own.rests && own.text].filter(Boolean).join('\n'),
+    [item.ask, item.context, item.defaultAction].filter(Boolean).join('\n'),
     false
   );
   return classified.kind === 'auth_grant' || classified.kind === 'outbound_draft';

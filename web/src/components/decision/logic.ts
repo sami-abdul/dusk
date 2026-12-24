@@ -37,7 +37,10 @@ export interface RowModel {
   own: OwnDefault | null;
   /** The yes to the step of the default, or to the ask. Sign-ins and outbound messages require a separate human action. */
   accept: 'default' | 'approve' | null;
-  /** One press can take its default together with the others: it can be undone, or nothing happens by it. */
+  /**
+   * One press can take its default together with the others: it can be undone, or nothing happens by it. Not for an ask
+   * that only points at an earlier message, which the card does not show.
+   */
   safe: boolean;
   /** The operator can report the step as done by hand (sign-ins and grants). */
   canDone: boolean;
@@ -237,7 +240,8 @@ function describeItem(
   const requiresAnswer = !hasDefault && (requiresExplicitAnswer(item.ask) || isImplicitReferenceApproval(item.ask));
   const humanAction = card.kind === 'auth_grant' || card.kind === 'outbound_draft';
   const sensitive = Boolean(item.sensitive) || (humanAction && !card.items.some((row) => row.sensitive));
-  const safe = (reversible || Boolean(own?.rests)) && !sensitive && !humanAction && !card.metadata?.t3RuntimeRequest;
+  const safe = (reversible || Boolean(own?.rests)) && !sensitive && !humanAction && !card.metadata?.t3RuntimeRequest &&
+    !isImplicitReferenceApproval(item.ask);
   const accept = sensitive || requiresAnswer ? null : safe && hasDefault ? 'default' : 'approve';
   return {
     index,

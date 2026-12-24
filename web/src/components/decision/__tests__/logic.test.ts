@@ -153,6 +153,19 @@ describe('row models', () => {
     expect(safeDefaultRows([signIn, later, message], emptyDraft('msg_1'))).toEqual([]);
   });
 
+  it('asks for a press of its own when the default does something later, or the ask points at what the card does not show', () => {
+    const rows = buildRowModels(card([
+      waits('Merge pull request 214?', 'wait until Friday, then I send the email to Dana'),
+      item('Approve the plan I outlined above.', { defaultAction: 'Proceed' }),
+      waits('Which day for the photos?', 'none'),
+    ]));
+    expect(rows.map(labels)).toEqual([
+      ['Approve default', 'Approve', 'Override', 'Defer'], ['Approve default', 'Override', 'Defer'], ['Approve default', 'Override', 'Defer'],
+    ]);
+    expect(safeDefaultRows(rows, emptyDraft('msg_1')).map((row) => row.index)).toEqual([2]);
+    expect(canTakeAllDefaults(rows, emptyDraft('msg_1'))).toBe(false);
+  });
+
   it('asks again when the words of a default to wait changed since it was chosen', () => {
     const [row] = buildRowModels(card([waits('Merge pull request 214?', 'wait until Friday')]));
     expect(isRowDefaultStale(row, { choice: 'default', text: '', baseDefaultAction: 'wait' })).toBe(true);

@@ -54,20 +54,23 @@ describe('the default of a question, also when it is to wait', () => {
       .toMatchObject({ ok: true, allResolved: false, message: 'I approve the plan. Wait for me to complete this step.' });
   });
 
-  it('keeps the extra step of a default that writes to somebody later by itself', () => {
-    const [writes, cannot] = ['wait until Friday, then I send the email to Dana', 'wait, because an email to Dana cannot be taken back']
-      .map((line) => cardOf(`Needs operator: Is the text for the newsletter good?\nDefault: ${line}`));
-    expect(send(writes, [agree(0, 'wait until Friday, then I send the email to Dana')])).toMatchObject({ ok: false, status: 400 });
-    expect(send(writes, [{ index: 0, choice: 'approve', awaitOperator: true, expectedDefaultAction: '' }])).toMatchObject({ ok: true, allResolved: false });
-    expect(send(cannot, [agree(0, 'wait, because an email to Dana cannot be taken back')])).toMatchObject({ ok: true, allResolved: true });
+  it('goes out in the words of the agent when it does something later, and leaves the yes to the question as it is', () => {
+    const words = 'wait until Friday, then I send the email to Dana';
+    const card = cardOf(`Needs operator: Merge pull request 214?\nDefault: ${words}`);
+    expect(send(card, [agree(0, words)])).toMatchObject({ ok: true, allResolved: true, message: `Go with your default: ${words}` });
+    expect(send(card, [{ index: 0, choice: 'approve', expectedDefaultAction: '' }]))
+      .toMatchObject({ ok: true, allResolved: true, message: 'Approved. Please proceed.' });
   });
 
   it('is an answer for another Dusk that reads the thread, whatever the agent wrote in it', () => {
-    for (const words of ['wait', 'Wait for your answer.', 'leave it open', 'wait, the sign-in is done only by you']) {
-      const card = cardOf(`Needs operator: Merge pull request 214?\nDefault: ${words}`);
-      const answer = send(card, [agree(0, words)]);
-      if (!answer.ok) throw new Error(answer.error);
-      expect([isGeneralFollowUp(answer.message), isAuthFollowUp(answer.message), isExplicitAuthCompletion(answer.message)], words).toEqual([false, false, false]);
+    for (const words of ['wait', 'Wait for your answer.', 'leave it open', 'wait, the sign-in is done only by you', 'wait until Friday, then I ask Dana']) {
+      const one = cardOf(`Needs operator: Merge pull request 214?\nDefault: ${words}`);
+      const second = cardOf(`Needs operator: Which banner goes up?\nDefault: the winter one\nNeeds operator: Merge pull request 214?\nDefault: ${words}`);
+      for (const answer of [send(one, [agree(0, words)]), send(second, [agree(1, words)])]) {
+        if (!answer.ok) throw new Error(answer.error);
+        expect([isGeneralFollowUp(answer.message), isAuthFollowUp(answer.message), isExplicitAuthCompletion(answer.message)], answer.message).toEqual([false, false, false]);
+      }
     }
+    expect(isGeneralFollowUp('Go with your default: use the small plan\n\nCan you clarify the price first?')).toBe(true);
   });
 });

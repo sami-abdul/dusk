@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readDefaultNote } from '../index.js';
+import { agreesToWait, ownDefault, readDefaultNote } from '../index.js';
 
 describe('what a default says when it proposes no action', () => {
   it.each([
@@ -47,4 +47,36 @@ describe('what a default says when it proposes no action', () => {
     'leaves the proposal "%s" alone',
     (line) => expect(readDefaultNote(line)).toBeNull()
   );
+});
+
+describe('a default that names no step, which a person can agree with', () => {
+  const read = (line: string) => ownDefault({ hasDefault: false, defaultAction: '', defaultNote: line });
+
+  it.each([
+    'wait', 'None.', 'hold it', 'do nothing', 'no change', 'Make no changes.', 'take no action, the old rule stays', 'leave it open',
+    'wait, because a sent message cannot be taken back', 'none, I wait for you', 'none, I will wait for your answer', 'none, main is red',
+    'none. I will not send anything without you.', 'none, I hold the merge until you answer', 'wait, because only you can sign in',
+    'None (nothing is published until you say so).', 'none, merge is blocked by a red test', 'wait, I send nothing without your word',
+    'wait, because the prices and the deletion are final', 'wait because the bank needs two people',
+  ])('rests with "%s"', (line) => expect(read(line)).toEqual({ text: line, rests: true }));
+
+  it.each([
+    'wait until 18:00, then I use the small plan', 'wait until Friday', 'no change until Monday', 'use the defaults above',
+    'wait because the build is running, then I send the email to Dana', 'none. Delete the old branch on Friday',
+    'wait for your reply and delete the old backups', 'none, I merge it tonight', 'none, the agent deletes the old branch',
+    'none, the old branch goes on Friday', 'wait for you to sign in, then read the numbers', 'none, we deploy it with the next release',
+    'wait, because main is red. Otherwise I merge it.', 'none - send the reply to Dana on Monday', 'none, I wait until 18:00 and use the small plan',
+  ])('does more than rest with "%s"', (line) => expect(read(line)).toEqual({ text: line, rests: false }));
+
+  it.each(['n/a', 'N/A.', 'tbd', 'no default', 'undecided', 'to be decided', '', '  '])('is not there with "%s"', (line) => expect(read(line)).toBeNull());
+
+  it('is not one when the default is a step', () => {
+    expect(ownDefault({ hasDefault: true, defaultAction: 'use the small plan', defaultNote: null })).toBeNull();
+    expect(ownDefault({ hasDefault: true, defaultAction: 'wait', defaultNote: null })).toEqual({ text: 'wait', rests: true });
+  });
+
+  it('reads as one sentence for the agent', () => {
+    expect(agreesToWait('wait.', 2)).toBe('Item 2: your default is fine: wait. Leave it so and ask again only when something changes.');
+    expect(agreesToWait('none, main is red', null)).toBe('Your default is fine: none, main is red. Leave it so and ask again only when something changes.');
+  });
 });
