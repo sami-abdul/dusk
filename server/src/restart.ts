@@ -17,8 +17,8 @@ import { isExecutableFile } from './config.js';
  * a terminal, under launchd and under systemd, and a service manager never sees it end.
  */
 
-/** How long an orderly close may take before the new copy starts anyway. */
-const CLOSE_LIMIT_MS = 10_000;
+/** How long an orderly close may take. Then the new copy starts anyway, or the program ends when that was asked for. */
+export const CLOSE_LIMIT_MS = 10_000;
 
 /** What stops the program: Ctrl+C, a service manager, and a terminal that closes. */
 const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;

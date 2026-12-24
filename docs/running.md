@@ -41,6 +41,8 @@ sh scripts/keep-running.sh install
 
 On a Mac this writes a launchd agent, on Linux a systemd unit of your user. Neither needs `sudo`. It starts Dusk when you log in and again when it stops. On Linux run `loginctl enable-linger` once if Dusk should go on after you log out.
 
+A Mac lists it in System Settings, General, **Login Items**, by the name of the program that runs it: `node`, from Node.js Foundation if you got it from nodejs.org. Switch it off there and Dusk stops.
+
 It keeps the `node` and the `PATH` of the terminal you typed it in, so type it again after you change Node.js. It never replaces a file it did not write. `--name <name>` gives it another name than `command-inbox`.
 
 ```bash
