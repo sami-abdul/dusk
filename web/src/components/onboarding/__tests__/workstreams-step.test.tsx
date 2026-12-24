@@ -250,7 +250,7 @@ describe('what the workstreams step shows', () => {
     }));
     expect(notes(screen)).toEqual([
       'Linear waits for a new sign-in. The work from there may be old or missing.',
-      'Tower has not sent its threads yet. Its work comes in as soon as they are here.',
+      'Tower has not sent its threads yet. Until then its work may be old or missing.',
       COUNTED,
     ]);
     server.refusals.push(NO_ANSWER);

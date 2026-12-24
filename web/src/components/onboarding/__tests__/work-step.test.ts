@@ -21,8 +21,8 @@ describe('the Workstreams step in words', () => {
 
   it('names machines and tools whose work is not there, in one line for each thing that helps', () => {
     expect(missingText([])).toBeNull();
-    expect(missingText(['Studio'])).toBe('Studio has not sent its threads yet. Its work comes in as soon as they are here.');
-    expect(missingText(['Studio', 'Laptop', 'Tower'])).toBe('Studio, Laptop and Tower have not sent their threads yet. Their work comes in as soon as they are here.');
+    expect(missingText(['Studio'])).toBe('Studio has not sent its threads yet. Until then its work may be old or missing.');
+    expect(missingText(['Studio', 'Laptop', 'Tower'])).toBe('Studio, Laptop and Tower have not sent their threads yet. Until then their work may be old or missing.');
     const tools = { configured: ['github' as const, 'linear' as const, 'plane' as const], syncedAt: null };
     expect(toolTexts({ ...tools, unavailable: [] })).toEqual([]);
     // A tool that waits for a new sign-in is not read again by itself, so nothing says that it is.

@@ -98,12 +98,12 @@ export const threadsText = (work: readonly GroupedWork[]): string | null =>
   (work.some(({ rows }) => rows.some(({ counts }) => counts.threads > 0))
     ? 'Only your own open threads count, since they say what you work on. Settled ones and those that agents started stay out.' : null);
 
-/** The machines whose work is not in the list. Null when there are none. */
+/** The machines that have not sent their threads since Dusk started. Null when there are none. */
 export function missingText(missing: readonly string[]): string | null {
   if (missing.length === 0) return null;
   return missing.length === 1
-    ? `${missing[0]} has not sent its threads yet. Its work comes in as soon as they are here.`
-    : `${listed(missing)} have not sent their threads yet. Their work comes in as soon as they are here.`;
+    ? `${missing[0]} has not sent its threads yet. Until then its work may be old or missing.`
+    : `${listed(missing)} have not sent their threads yet. Until then their work may be old or missing.`;
 }
 
 /** The tools whose last read failed, in a line for each thing that helps. */
