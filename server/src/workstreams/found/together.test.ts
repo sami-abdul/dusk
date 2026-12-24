@@ -52,7 +52,7 @@ async function ask(say: (ids: Ids) => unknown) {
 }
 
 beforeEach(async () => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: Date.parse('2026-12-24T09:00:00.000Z') });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'], now: Date.parse('2026-12-24T09:00:00.000Z') });
   [store, plan, from] = [new Store(':memory:'), new Plan(), source(busy())];
   await start();
   plan.now.answer(better);

@@ -251,7 +251,8 @@ class Overlaying {
     const found = new Set([...matched.values()].map((one) => this.endOf(one)));
     const lost = kept.filter((one) => one.given && !one.given.dismissed && !found.has(one));
     if (!lost.length) return;
-    const taken = new Set([...[...found].flatMap(keysOf), ...this.threads.keys(), ...this.places.keys(), ...this.tasks.keys()]);
+    // What a look gives to one, and the person's word takes out of it again, that one did not have.
+    const taken = new Set([...[...found].flatMap((one) => keysOf(one.had ?? one)), ...this.threads.keys(), ...this.places.keys(), ...this.tasks.keys()]);
     for (const one of lost) {
       const its = this.leftOf(one, taken);
       if (!this.isOpen(its)) continue;
