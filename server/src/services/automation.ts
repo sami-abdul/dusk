@@ -519,7 +519,10 @@ export class AutomationService {
 
   private closeCard(id: string) {
     const card = this.store.getCardById(id);
-    if (card && card.status !== 'done') this.store.updateCardStatus(id, 'done', { resolutionNote: 'recovered_automatically' });
+    const resolutionNote = 'recovered_automatically';
+    // Once a plan can tidy again, the next time none can is news, also for a person who was done with this one.
+    const over = card?.status === 'done' && (id !== PLAN_CARD_ID || card.resolutionNote === resolutionNote);
+    if (card && !over) this.store.updateCardStatus(id, 'done', { resolutionNote });
   }
 
   async run(taskId?: string, scheduled = false) {
