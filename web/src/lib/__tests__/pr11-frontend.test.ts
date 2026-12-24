@@ -688,11 +688,11 @@ describe('Edge banners, T3 runtime request banner, and Automation settings norma
         effort: 'medium',
         intervalMinutes: 15,
         tasks: [
-          { id: 'reconcile_cards', enabled: true, lastStatus: 'ok', lastSummary: 'Closed 2 cards' },
+          { id: 'reconcile_cards', label: 'Clear old asks', enabled: true, lastStatus: 'ok', lastSummary: 'Cleared 2 old asks.' },
           { id: 'future_custom_sweeper', label: 'Custom Sweeper', description: 'Future task', enabled: false, lastStatus: 'idle' },
         ],
         recentRuns: [
-          { id: 'r1', taskId: 'reconcile_cards', startedAt: '2026-12-19T11:45:00.000Z', status: 'ok', summary: 'Closed 2 cards' },
+          { id: 'r1', taskId: 'reconcile_cards', startedAt: '2026-12-19T11:45:00.000Z', status: 'ok', summary: 'Cleared 2 old asks.' },
         ],
       },
     });
@@ -700,9 +700,8 @@ describe('Edge banners, T3 runtime request banner, and Automation settings norma
     expect(state.enabled).toBe(true);
     expect(state.intervalMinutes).toBe(15);
     expect(state.tasks.map((t) => t.id)).toEqual(['reconcile_cards', 'future_custom_sweeper']);
-    expect(state.tasks[0].label).toBe('Reconcile open cards');
-    expect(state.tasks[1].label).toBe('Custom Sweeper');
-    expect(state.recentRuns).toHaveLength(1);
+    expect(state.tasks.map((t) => t.label)).toEqual(['Clear old asks', 'Custom Sweeper']);
+    expect(state.recentRuns.map((run) => run.taskLabel)).toEqual(['Clear old asks']);
   });
 
   it('keeps native T3 approval requests distinct from chat sends', () => {
