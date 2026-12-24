@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, type CSSProperties, ty
 import { BRAND } from '@dusk/shared';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { PANEL_COLUMN, keptPanelWidth } from '@/lib/work-panel-width';
 
 const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
@@ -768,7 +769,7 @@ export function ViewSkeleton({
               </div>
             ))}
           </div>
-          <div className="hidden w-[clamp(300px,27.5%,344px)] shrink-0 space-y-3 border-l border-[var(--hairline)] px-5 pt-4 min-[1280px]:block">
+          <div className={cn('hidden shrink-0 space-y-3 border-l border-[var(--hairline)] px-5 pt-4 min-[1280px]:block', PANEL_COLUMN)} style={{ width: keptPanelWidth() ?? undefined }}>
             <SkeletonBone className="h-4 w-32" />
             <SkeletonBone className="h-3 w-4/5" />
             <SkeletonBone className="h-14 w-full rounded-xl" />

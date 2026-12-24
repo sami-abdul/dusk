@@ -3,7 +3,7 @@ import type { FoundTask, FoundWorkstream, FoundWorkstreamDetail, WorkPlace } fro
 import { placeKey } from './kept.js';
 import type { FoundList, Listed, ListedWorkstream } from './look.js';
 import { picks, type PlaceShare, type Share } from './shares.js';
-import { standingOf, waitsIn, type Now, type OpenAsk } from './standing.js';
+import { isoOf, standingOf, waitsIn, type Now, type OpenAsk } from './standing.js';
 
 /** What the page shows of the list: how each row stands now, where it lives and what is in it. */
 
@@ -77,5 +77,6 @@ export function detailOf(share: Share | null, now: Now): Detail {
     const { parent = null, createdAt = null, startedAt = null, doneAt = null } = issue;
     return { ...issue, mine, module: null, parent, createdAt, startedAt, doneAt };
   }).sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
-  return { waits: waitsIn(share, now), tasks, pullRequests: [...share.pulls].sort((a, b) => b.movedAt - a.movedAt).map(({ shown }) => shown) };
+  const pullRequests = [...share.pulls].sort((a, b) => b.movedAt - a.movedAt).map(({ shown, movedAt }) => ({ ...shown, movedAt: isoOf(movedAt) }));
+  return { waits: waitsIn(share, now), tasks, pullRequests };
 }
