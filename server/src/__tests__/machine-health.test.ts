@@ -103,15 +103,14 @@ describe('how T3 stands', () => {
 
 describe('the row about this computer', () => {
   const GB = 1024 ** 3;
-  const row = (patch: Parameters<typeof hostRow>[2], name = 'studio') =>
-    hostRow(name, NOW, { platform: 'linux', total: 123 * GB, free: 79 * GB, ...patch });
+  const row = (short: boolean, name = 'studio') => hostRow(name, NOW, { used: 44.3 * GB, short }, 123 * GB);
 
   it('says in plain words how much memory is in use', () => {
-    expect(row({})).toMatchObject({ name: 'studio', state: 'ok', summary: '44 of 123 GB of memory in use.', lastCheckedAt: NOW });
-    expect(row({ free: 3 * GB }).state).toBe('degraded');
+    expect(row(false)).toMatchObject({ name: 'studio', state: 'ok', summary: '44 of 123 GB of memory in use.', repairHint: null, lastCheckedAt: NOW });
+    expect(row(false, 'Studio.local').name).toBe('Studio');
   });
 
-  it('gives no memory on a Mac, whose free memory looks used up on a good day', () => {
-    expect(row({ platform: 'darwin', free: 1 * GB }, 'Studio.local')).toMatchObject({ name: 'Studio', state: 'ok', summary: '' });
+  it('says what to do when memory is short', () => {
+    expect(row(true)).toMatchObject({ state: 'degraded', repairHint: 'Memory is short. Close programs you do not need.' });
   });
 });

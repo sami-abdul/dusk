@@ -1,6 +1,7 @@
 import os from 'node:os';
 import { fallbackWorkspaceId } from '../config.js';
 import { createSourceAdapters, type SourceAdapters, type UsageRouting } from '../adapters/index.js';
+import { hostMemory, type HostMemory } from '../adapters/memory.js';
 import type { HealthCheck, InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
 import { fingerprintAsk } from './t3.js';
 
@@ -50,17 +51,14 @@ export interface HealthAndUsageResult {
 export { isActionableHealthCheck as isActionableHealthIssue, isTrackerAuthError } from '@dusk/shared/sorting';
 
 /** The memory of the computer this server runs on, for the last line of Health. */
-export function hostRow(
-  hostName: string, now: string, { platform = process.platform, total = os.totalmem(), free = os.freemem() } = {}
-): HealthCheck {
-  // macOS leaves memory it can give back at once out of its free memory, so a Mac would look full all day.
-  const used = platform === 'linux' ? total - free : null;
+export function hostRow(hostName: string, now: string, { used, short }: HostMemory, total = os.totalmem()): HealthCheck {
   const gb = (bytes: number) => Math.round(bytes / 1024 ** 3);
   return {
     id: 'host:local-resources', category: 'host', name: hostName.replace(/\.local$/i, ''),
-    state: used !== null && used / total > 0.92 ? 'degraded' : 'ok',
-    summary: used === null ? '' : `${gb(used)} of ${gb(total)} GB of memory in use.`,
-    detail: null, repairHint: null, lastCheckedAt: now, lastSuccessAt: now,
+    state: short ? 'degraded' : 'ok',
+    summary: `${gb(used)} of ${gb(total)} GB of memory in use.`,
+    detail: null, repairHint: short ? 'Memory is short. Close programs you do not need.' : null,
+    lastCheckedAt: now, lastSuccessAt: now,
   };
 }
 
@@ -989,7 +987,7 @@ export async function collectHealthAndUsage(
     failedSourcePrefixes.push('health:connector:whatsapp-bridge');
   }
 
-  health.push(hostRow(hostName, now));
+  health.push(hostRow(hostName, now, await hostMemory()));
 
   return {
     health,

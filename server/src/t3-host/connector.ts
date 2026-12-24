@@ -212,7 +212,8 @@ export class Connector {
         await paired.retry();
         await this.online(paired, attempt);
       }
-      if (paired.status === 'online' && paired.canReply) return;
+      // Its session works. A thread list that is still on its way would start over with another pairing.
+      if (paired.canReply && (paired.status === 'online' || paired.loading)) return;
       // Its session works no more or may only read, so it is paired again. Else it does not answer at all.
       if (!here && paired.status !== 'online' && paired.status !== 'sign_in') throw new LinkRefused('unreachable');
     }

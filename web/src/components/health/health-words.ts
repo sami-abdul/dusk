@@ -329,7 +329,7 @@ export function computerRows(health: readonly HealthCheck[], t3: T3Health | unde
   const host = health.find((row) => row.id === 'host:local-resources');
   const here = t3?.machines.find((machine) => machine.thisDevice)?.name ?? host?.name;
   return {
-    line: host?.summary ? `${name} runs on ${here}. ${host.summary}` : null,
+    line: host?.summary ? [`${name} runs on ${here}.`, host.summary, host.repairHint].filter(Boolean).join(' ') : null,
     more: health.filter((row) => row !== host && row.id !== 't3:profile' && !counted(row) &&
       !/^(?:linked:|connector:(?:linear|plane|whatsapp)$)/.test(row.id)),
   };

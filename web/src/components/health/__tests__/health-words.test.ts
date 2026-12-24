@@ -315,7 +315,10 @@ describe('machines, tools and plans', () => {
     ];
     expect(computerRows(health, t3([studio()])).line).toBe(`${BRAND.name} runs on Studio. 44 of 123 GB of memory in use.`);
     expect(computerRows(health, t3([])).line).toBe(`${BRAND.name} runs on studio-2. 44 of 123 GB of memory in use.`);
-    expect(computerRows([{ ...memory, summary: '' }], t3([studio()])).line).toBeNull();
+    const short = { ...memory, state: 'degraded' as const, repairHint: 'Memory is short. Close programs you do not need.' };
+    expect(computerRows([short], t3([studio()])).line)
+      .toBe(`${BRAND.name} runs on Studio. 44 of 123 GB of memory in use. Memory is short. Close programs you do not need.`);
+    expect(computerRows([], t3([studio()])).line).toBeNull();
     expect(computerRows(health, t3([studio()])).more.map((row) => row.id)).toEqual(['updater:vault']);
   });
 });
