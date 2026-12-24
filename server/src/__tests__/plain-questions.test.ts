@@ -1,5 +1,6 @@
 import { mkdirSync, rmdirSync } from 'node:fs';
 import path from 'node:path';
+import { readQuestions } from '@dusk/shared/t3-asks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import webpush from 'web-push';
 import { Store } from '../db.js';
@@ -7,10 +8,11 @@ import type { T3HostAdapter } from '../t3-host/adapter.js';
 import { EnvironmentAggregator } from '../t3-host/aggregator.js';
 import { closedIn, closureOf, emptyEvidence, EnvironmentAskStore, noteWindow, openPlainAsk, withAsides } from '../t3-host/asks.js';
 import { linkedSource } from '../t3-host/linked-source.js';
+import { questionOf } from '../t3-host/questions.js';
 import type { Message, Projection, ShellThread } from '../t3-host/types.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
 import {
-  anotherMachine, at, cleanUp, database, DONE, dusk, FAILED, later, listed, NEEDS, pair, said, type Listed, type Machine, type Said,
+  anotherMachine, at, cleanup, cleanUp, database, DONE, dusk, FAILED, later, listed, NEEDS, pair, said, type Listed, type Machine, type Said,
 } from './fixtures/linked-machine.js';
 
 afterEach(cleanUp);
@@ -62,6 +64,10 @@ const ran = (id: string, title: string, ...runs: Run[]): [Listed, Said[], Runs] 
 const hold = (t3: Machine, [row, messages, runs]: ReturnType<typeof ran>) => { t3.hold(row, messages); t3.state.runs.set(row.id, runs); };
 /** The run in which the agent asked. */
 const ASKED: Run = { says: [QUESTION] };
+/** A form of T3 that waits for an answer, and the entry with its words. */
+const FORM = { id: 'form', kind: 'user_input', status: 'pending', createdAt: at(4) };
+const WORDS = { id: 'item', requestId: FORM.id, questions: readQuestions([
+  { id: 'colour', header: 'Header', question: 'Which colour?', options: [{ label: 'Blue', description: '' }, { label: 'Green', description: '' }] }]) };
 /** The words of each alert that went out, in order. */
 const alertWords = () => vi.mocked(webpush.sendNotification).mock.calls.map(([, payload]) => JSON.parse(String(payload)) as { title: string; body: string; cardId: string });
 /** A database for a Dusk that has gone by today's rule on DONE since that minute. */
@@ -77,6 +83,31 @@ const move = (d: Dusk, { id }: InboxCard, status: 'done' | 'open') => d.call('PO
 /** Waits until the threads with an open card are these. */
 const open = (d: Dusk, ...threads: string[]) => vi.waitFor(async () => expect(await d.cards()).toEqual(threads.sort()), { timeout: 5000 });
 const byThread = async (d: Dusk, title: string) => (await d.board())[title];
+
+/** Dusk without a server and a connection. A test hands it what T3 sends, and `told` has the threads that each alert is about. */
+function byHand(store = new Store(':memory:'), status = 'online', untold: readonly InboxCard[] = []) {
+  const none = path.join(path.dirname(database()), 'none');
+  const machines = new EnvironmentAggregator({ t3EnvironmentId: 'this-device', workspaces: [], wattsonDir: none } as unknown as RuntimeConfig,
+    new EnvironmentAskStore(store.db), store);
+  cleanup.push(() => machines.stop());
+  const threadOf = (card: InboxCard) => linkedSource(card)!.threadId;
+  const told: [string, string[]][] = [];
+  const held: string[] = [];
+  machines.onReturned = (cards) => told.push([linkedSource(cards[0])!.environmentName, cards.map(threadOf).sort()]);
+  machines.onHeld = (card) => held.push(threadOf(card));
+  machines.onOpened = (card) => told.push(['one', [threadOf(card)]]);
+  machines.untold = () => untold;
+  machines.attach({ host: { id: 'studio', name: 'Studio', kind: 'desktop', enabled: true, addedAt: at(0) }, status } as unknown as T3HostAdapter);
+  const list = (...rows: Listed[]) => machines.update('studio', { type: 'snapshot', threads: rows as unknown as ShellThread[] });
+  const row = (thread: Listed) => machines.update('studio', { type: 'thread.updated', thread: thread as unknown as ShellThread });
+  /** T3 sends a thread whole, with what it asks itself and the words of that. */
+  const read = ([{ id }, messages, runs]: ReturnType<typeof ran>, runtimeRequests: object[] = [], turnItems: object[] = []) =>
+    machines.update('studio', { type: 'projection', threadId: id, projection: { messages, runs, runtimeRequests, turnItems } as unknown as Projection });
+  const asks = () => Object.fromEntries((store.db.prepare(
+    "SELECT native_thread_id || '/' || ask_id AS ask, coalesce(resolution_note, status) AS how FROM environment_asks ORDER BY ask_id",
+  ).all() as { ask: string; how: string }[]).map(({ ask, how }) => [ask, how]));
+  return { store, machines, told, held, list, row, read, asks, threadOf };
+}
 
 describe('A question an agent asks in plain words', () => {
   it('is a card with the question on top, alerts once, and is answered in its thread like any other', async () => {
@@ -292,7 +323,7 @@ describe('A question an agent asks in plain words', () => {
     expect(d.asks()).toMatchObject({ 'page/page-1-1': 'superseded_in_t3', 'page/page-2-1': 'open' });
   });
 
-  it.each([['resolved', 'answered_in_t3'], ['expired', 'open']])('is over with the form in which T3 asked the same once that is answered, and only then (%s)', async (status, left) => {
+  it.each([['resolved', 'answered_in_t3', 't3_request_completed'], ['expired', 'open', 't3_request_expired']])('is over with the form in which T3 asked the same once that is answered, and only then (%s)', async (status, left, ended) => {
     const t3 = await anotherMachine();
     const form = { id: 'form', kind: 'user_input', createdAt: at(4) };
     const day = 'Monday or Tuesday? Tell me which day you want.';
@@ -312,8 +343,50 @@ describe('A question an agent asks in plain words', () => {
     await vi.waitFor(() => expect(d.asks()).toEqual({ 'logo/logo-1-1': 'behind_another_ask', 'logo/form': 'open', 'page/form': 'open' }), { timeout: 5000 });
     goOn({ ...form, status, resolvedAt: at(5) }, { says: ['I noted it.'] });
     await vi.waitFor(() => expect(d.asks()).toEqual({
-      'logo/logo-1-1': left, 'logo/form': 't3_request_completed', 'page/form': 't3_request_completed', ...(left === 'open' && { 'page/page-1-1': left }),
+      'logo/logo-1-1': left, 'logo/form': ended, 'page/form': ended, ...(left === 'open' && { 'page/page-1-1': left }),
     }), { timeout: 5000 });
+  });
+
+  it('waits on behind a form that was answered in the Inbox until T3 says that it has the answer, and so do closing lines', () => {
+    const { store, machines, told, list, row, read, asks, threadOf } = byHand();
+    const threads = [ASKED, { says: [NEEDS('Choose the logo')] }].map((asked, n) =>
+      ran(`page-${n}`, `Page ${n}`, asked, { by: BY_ITSELF[0][1], status: 'running' }));
+    const rows = threads.map(([row]) => ({ ...row, pendingRuntimeRequest: FORM, updatedAt: FORM.createdAt }));
+    list(...rows);
+    for (const thread of threads) read(thread, [FORM], [WORDS]);
+    expect(asks()).toEqual({ 'page-0/form': 'open', 'page-0/page-0-1-1': 'behind_another_ask', 'page-1/form': 'open' });
+    expect(told.splice(0)).toEqual([['Studio', ['page-0', 'page-1']]]);
+    // T3 took both answers, and what it sends next is from before.
+    for (const card of store.listCards('open')) {
+      store.updateCardMetadata(card.id, { ...card.metadata, t3Question: { ...questionOf(card), told: [{ question: 'Which colour?', answer: ['Green'] }] } });
+      store.updateCardStatus(card.id, 'done', { resolutionNote: 'Green' });
+      machines.answered(`@studio/${threadOf(card)}/${FORM.id}`);
+    }
+    for (const one of rows) row({ ...one, updatedAt: at(5) });
+    machines.check();
+    expect([store.listCards('open'), told]).toEqual([[], []]);
+    for (const [row, messages, runs] of threads) {
+      const answer = { ...said('async-answer:form', 'user', 'Which colour?\nGreen', 6), runId: runs.at(-1)!.id };
+      read([row, [...messages, answer], runs], [{ ...FORM, status: 'resolved', resolvedAt: at(6), answers: { colour: 'Green' } }]);
+    }
+    expect(asks()).toEqual({ 'page-0/form': 'answered_in_dusk', 'page-0/page-0-1-1': 'answered_in_t3', 'page-1/form': 'answered_in_dusk' });
+    expect([store.listCards('open'), told]).toEqual([[], []]);
+  });
+
+  it('goes back behind an approval that T3 waits for once more, and has its turn again after that', () => {
+    const { store, machines, told, list, read, asks } = byHand();
+    const page = ran('page', 'New start page', ASKED, { by: BY_ITSELF[0][1], status: 'running' });
+    const approval = { ...FORM, id: 'approval', kind: 'command' };
+    const says = (status: string) => machines.update('studio', { type: 'runtime-request.updated', threadId: 'page', request: { ...approval, status } });
+    list({ ...page[0], pendingRuntimeRequest: approval, updatedAt: approval.createdAt });
+    read(page, [approval]);
+    for (const [status, how, question] of [['resolved', 't3_request_completed', 'open'], ['pending', 'open', 'behind_another_ask'], ['resolved', 't3_request_completed', 'open']]) {
+      says(status);
+      expect(asks()).toEqual({ 'page/approval': how, 'page/page-1-1': question });
+      expect(store.listCards('open')).toHaveLength(1);
+    }
+    // One alert for each of the two.
+    expect(told).toHaveLength(2);
   });
 
   it('leaves it to the closing lines where a message has them, whatever else it asks', async () => {
@@ -1066,21 +1139,9 @@ describe('A machine that was away for a week', () => {
 
   it('lets nobody wait longer than half a minute for threads that T3 is slow to read', () => {
     vi.useFakeTimers();
-    const store = new Store(':memory:');
-    const none = path.join(path.dirname(database()), 'none');
-    const machines = new EnvironmentAggregator({ t3EnvironmentId: 'this-device', workspaces: [], wattsonDir: none } as unknown as RuntimeConfig,
-      new EnvironmentAskStore(store.db), store);
-    const told: [string, string[]][] = [];
-    const thread = (card: InboxCard) => linkedSource(card)!.threadId;
-    machines.onReturned = (cards) => told.push([linkedSource(cards[0])!.environmentName, cards.map(thread).sort()]);
-    const held: string[] = [];
-    machines.onHeld = (card) => held.push(thread(card));
-    machines.onOpened = (card) => told.push(['one', [thread(card)]]);
-    machines.attach({ host: { id: 'studio', name: 'Studio', kind: 'desktop', enabled: true, addedAt: at(0) }, status: 'online' } as unknown as T3HostAdapter);
+    const { store, machines, told, held, list, read, threadOf } = byHand();
     const threads = [0, 1, 2, 3, 4].map((n) => ran(`page-${n}`, `Page ${n}`, ASKED));
-    const read = ([row, messages, runs]: ReturnType<typeof ran>) => machines.update('studio', { type: 'projection', threadId: row.id,
-      projection: { messages, runs, runtimeRequests: [] } as unknown as Projection });
-    machines.update('studio', { type: 'snapshot', threads: threads.map(([row]) => row as unknown as ShellThread) });
+    list(...threads.map(([row]) => row));
     read(threads[0]);
     read(threads[1]);
     // Dusk can stop before it tells of them, so what belongs together is known at once.
@@ -1103,17 +1164,27 @@ describe('A machine that was away for a week', () => {
     expect(told).toEqual([]);
     machines.stop();
     // After a start its cards wait for a machine that is not here yet as long, and then for nothing.
-    const next = new EnvironmentAggregator({ t3EnvironmentId: 'this-device', workspaces: [], wattsonDir: none } as unknown as RuntimeConfig,
-      new EnvironmentAskStore(store.db), store);
-    next.onReturned = machines.onReturned;
-    const noted = store.listCards('open').filter((card) => ['page-3', 'page-4'].includes(thread(card)));
-    next.untold = (id) => (id === 'studio' ? noted : []);
-    next.attach({ host: { id: 'studio', name: 'Studio', kind: 'desktop', enabled: true, addedAt: at(0) }, status: 'connecting' } as unknown as T3HostAdapter);
+    const noted = store.listCards('open').filter((card) => ['page-3', 'page-4'].includes(threadOf(card)));
+    const next = byHand(store, 'connecting', noted);
     vi.advanceTimersByTime(29_000);
-    expect([told, noted.map((card) => next.holds(card))]).toEqual([[], [true, true]]);
+    expect([next.told, noted.map((card) => next.machines.holds(card))]).toEqual([[], [true, true]]);
     vi.advanceTimersByTime(1_000);
-    expect([told, noted.map((card) => next.holds(card))]).toEqual([[['Studio', ['page-3', 'page-4']]], [false, false]]);
-    next.stop();
+    expect([next.told, noted.map((card) => next.machines.holds(card))]).toEqual([[['Studio', ['page-3', 'page-4']]], [false, false]]);
+    vi.useRealTimers();
+  });
+
+  it('waits a moment for the words of a form, and tells of that and of the rest in one alert', () => {
+    vi.useFakeTimers();
+    const { store, told, list, read } = byHand();
+    const [page, logo] = [ran('page', 'New start page', ASKED), ran('logo', 'Logo', { status: 'running' })];
+    list(page[0], { ...logo[0], pendingRuntimeRequest: FORM, updatedAt: FORM.createdAt });
+    read(page);
+    // No card can show the words of this one, which comes without them in the end.
+    read(logo, [FORM], [{ ...WORDS, questions: null }]);
+    vi.advanceTimersByTime(4_900);
+    expect([told, store.listCards('open').length]).toEqual([[], 1]);
+    vi.advanceTimersByTime(200);
+    expect(told).toEqual([['Studio', ['logo', 'page']]]);
     vi.useRealTimers();
   });
 

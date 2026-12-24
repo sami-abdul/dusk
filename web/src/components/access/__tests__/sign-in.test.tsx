@@ -65,7 +65,7 @@ describe('The page for somebody who is not let in', () => {
   it('says how to start it again instead of asking for a restart', () => {
     const html = page({ asksForToken: false, login: 'sam@example.com' });
     expect(html).toContain('>sh scripts/start.sh</code>');
-    expect(html).toContain('>scripts/keep-running.sh install</code>');
+    expect(html).toContain('>sh scripts/keep-running.sh start</code>');
     for (const lock of [{ asksForToken: false, login: 'sam@example.com' }, { asksForToken: false, login: null }, { asksForToken: true, login: null }]) {
       expect(page(lock)).not.toMatch(/restart/i);
     }
