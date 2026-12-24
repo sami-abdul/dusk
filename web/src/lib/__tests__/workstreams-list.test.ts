@@ -124,6 +124,12 @@ describe('what a workstream holds', () => {
     expect([tasks.map(({ issueKey }) => issueKey), pullRequests.map(({ number }) => number)]).toEqual([['A-1', 'A-2'], [9, 10]]);
   });
 
+  it('keeps a pull request of a task in the list that is by time, which names none beside its task', () => {
+    const under = pull(9, 'Renew the certificate');
+    const { pullRequests } = contentsOf({ tasks: [task('A-1', 'Renew the certificate', { pullRequests: [under] })], pullRequests: [under] }, today, 'newest');
+    expect(pullRequests).toEqual([under]);
+  });
+
   it('shows repositories first, and no more than a few of each kind when asked', () => {
     const places = [
       ...Array.from({ length: 15 }, (_, at) => place(`l${at}`, `Project ${at}`, { kind: 'linear' })), place('r1', 'northwind/shop'), place('t1', 'shop', { kind: 't3_project' }),

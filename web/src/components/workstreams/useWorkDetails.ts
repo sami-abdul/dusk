@@ -90,24 +90,29 @@ export function useWorkDetails(round: number, commit: RefObject<Commit | null>):
       if (now.round !== latest.current) once.current.add(key);
       return;
     }
-    if (kept.get(key)?.round === latest.current && !broken.current.has(key)) return;
+    // Says that it is being read again, in place of that it could not be read, also while others are read first
+    const again = broken.current.delete(key);
+    if (kept.get(key)?.round === latest.current && !again) return;
     line.current = [one, ...line.current.filter((other) => keyOf(other) !== key)];
     next();
-    // Says that it is being read again, in place of that it could not be read
-    if (broken.current.has(key)) redraw();
+    if (again) redraw();
   }, [next]);
 
   const askAll = useCallback((ids: readonly string[]) => {
     room.current = KEEP + ids.length;
     const waiting = new Set(line.current.map(keyOf));
+    let again = false;
     for (const id of ids) {
       const one: Chosen = { kind: 'work', id };
       const key = keyOf(one);
-      if (kept.get(key)?.round !== latest.current && !running.current.has(key) && !waiting.has(key)) line.current.push(one);
+      if (kept.get(key)?.round === latest.current || running.current.has(key) || waiting.has(key)) continue;
+      again = broken.current.delete(key) || again;
+      line.current.push(one);
     }
     // Those that a search knows nothing of yet come first
     line.current.sort((a, b) => Number(kept.has(keyOf(a))) - Number(kept.has(keyOf(b))));
     next();
+    if (again) redraw();
   }, [next]);
 
   useEffect(() => {

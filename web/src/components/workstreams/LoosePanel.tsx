@@ -54,6 +54,8 @@ export function LoosePanel({ group, detail, failed, onRetry, nowMs, page = false
   const words = useDeferredValue(query);
   const { tasks, pullRequests: pulls } = contentsOf(detail ?? { tasks: [], pullRequests: [] }, todayKey(nowMs), 'newest');
   const few = tasks.length + pulls.length <= GLANCE;
+  /** Once the list got short its field is gone, and what was typed there narrows nothing any more. */
+  const searched = few ? '' : words.trim();
   const both = !few && tasks.length > 0 && pulls.length > 0;
   const [picked, setPicked] = useState<'tasks' | 'pulls'>('tasks');
   const side = both ? picked : tasks.length > 0 ? 'tasks' : 'pulls';
@@ -133,7 +135,7 @@ export function LoosePanel({ group, detail, failed, onRetry, nowMs, page = false
       )}
       <div ref={listRef} {...hover.handlers} className="relative">
         <FluidHoverHighlight hover={hover} className="rounded-lg" />
-        {mine.length > 0 && !words.trim() && (
+        {mine.length > 0 && !searched && (
           <SideSection title="Waits on you" count={mine.length}>
             {mine.map((one, at) => {
               const { title, meta, late } = waitWords(one, nowMs);
@@ -144,7 +146,7 @@ export function LoosePanel({ group, detail, failed, onRetry, nowMs, page = false
           </SideSection>
         )}
         {detail && (
-          <SideSection title={words.trim() ? 'Found' : few ? 'What there is' : 'Newest first'} count={found.length} empty={found.length === 0 ? (words.trim() ? `Nothing matches “${words.trim()}”.` : 'Nothing is left here.') : null}>
+          <SideSection title={searched ? 'Found' : few ? 'What there is' : 'Newest first'} count={found.length} empty={found.length === 0 ? (searched ? `Nothing matches “${searched}”.` : 'Nothing is left here.') : null}>
             {found.slice(0, reach).map(line)}
             {found.length > reach && <More left={found.length - reach} onMore={() => setReach((n) => n + STEP)} />}
           </SideSection>

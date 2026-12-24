@@ -76,6 +76,12 @@ describe('the list', () => {
     const other = answer([...groups, group('empty', 'Fern & Field')], some.workstreams);
     expect(text(page(other, { workspaceFilter: 'empty', onWorkspaceFilter: nothing }))).toContain('|No work in Fern & Field yet|There is work in your other groups.|See every group|');
   });
+
+  it('says that a group is hidden only when it is', () => {
+    const gone = [row('past', 'old')];
+    expect(text(page(answer([groups[2]], gone)))).toContain('|Every group is hidden|');
+    expect(text(page(answer([groups[1], groups[2]], gone)))).toContain('|All of your work is hidden|');
+  });
 });
 
 it('has no foot while the only thing in it is being sorted', () => {

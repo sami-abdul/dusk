@@ -168,6 +168,19 @@ it('says that it reads again as soon as somebody tries again', async () => {
   expect(view.now().failed({ kind: 'work', id: 'shop' })).toBe(false);
 });
 
+it('says that it reads again also while others are read first, and for a search', async () => {
+  one.mockRejectedValueOnce(new ApiError('Broken', 500));
+  const view = await use(() => useWorkDetails(1, commit));
+  await act(async () => view.now().ask({ kind: 'work', id: 'shop' }));
+  await settle();
+  one.mockReturnValue(new Promise(() => {}));
+  await act(async () => view.now().askAll(['a', 'b', 'c', 'd']));
+  expect([view.now().failed({ kind: 'work', id: 'shop' }), view.now().missing(['shop'])]).toEqual([true, 0]);
+  await act(async () => view.now().askAll(['shop']));
+  expect([view.now().failed({ kind: 'work', id: 'shop' }), view.now().missing(['shop'])]).toEqual([false, 1]);
+  expect(one).toHaveBeenCalledTimes(5);
+});
+
 it('keeps all that a search over many workstreams reads', async () => {
   one.mockImplementation(async (id) => detailOf({ ...shop, id }));
   const ids = Array.from({ length: 230 }, (_, at) => `w${at}`);

@@ -151,9 +151,12 @@ export function WorkstreamsPage({
     if (searched) askAll(every ? every.split('\n') : []);
   }, [askAll, every, searched]);
   const unread = searched ? details.missing(ids) : 0;
+  /** What a search knows nothing of, because it could not be read. */
+  const lost = searched ? ids.filter((id) => !details.work(id) && details.failed({ kind: 'work', id })).length : 0;
 
   // ---- Nothing moves under the mouse ----
   const holding = useRef(0);
+  const letGo = useRef(() => {});
   useIsoLayoutEffect(() => {
     commit.current = (change) => {
       const list = listRef.current;
@@ -179,6 +182,7 @@ export function WorkstreamsPage({
     const list = listRef.current;
     const before = lineOf(list, one)?.getBoundingClientRect().top;
     cancelAnimationFrame(holding.current);
+    letGo.current();
     flushSync(() => {
       setMoving(true);
       change();
@@ -189,6 +193,10 @@ export function WorkstreamsPage({
     const yieldToHand = () => { mine = false; };
     list.addEventListener('wheel', yieldToHand, { passive: true });
     list.addEventListener('touchmove', yieldToHand, { passive: true });
+    letGo.current = () => {
+      list.removeEventListener('wheel', yieldToHand);
+      list.removeEventListener('touchmove', yieldToHand);
+    };
     const hold = () => {
       const line = lineOf(list, one);
       if (mine && line) list.scrollTop += line.getBoundingClientRect().top - before;
@@ -196,8 +204,7 @@ export function WorkstreamsPage({
         holding.current = requestAnimationFrame(hold);
         return;
       }
-      list.removeEventListener('wheel', yieldToHand);
-      list.removeEventListener('touchmove', yieldToHand);
+      letGo.current();
       setMoving(false);
       // What came out below the edge comes into view, as far as its own first line allows
       const box = line?.getBoundingClientRect();
@@ -246,6 +253,10 @@ export function WorkstreamsPage({
   }), []);
 
   const sideShown = side && !wide && current !== null;
+  // What was open left the list. If it comes back, it does not open over the page by itself.
+  useEffect(() => {
+    if (side && !current) setSide(false);
+  }, [side, current]);
   const closeSide = useCallback((instant = false) => {
     setSlid(instant);
     setSide(false);
@@ -327,6 +338,11 @@ export function WorkstreamsPage({
     if (searched) {
       return unread > 0 ? (
         <CenterState data-work-empty="searching" icon={ListChecks} tone="quiet" title="Looking in every workstream" line="The tasks and pull requests are being read." />
+      ) : lost > 0 ? (
+        <CenterState data-work-empty="search-lost" icon={ListChecks} tone="care" title={`Nothing found for “${words.trim()}” so far`} line={`The tasks of ${counted(lost, 'workstream')} could not be read.`}>
+          <Button type="button" size="default" variant="secondary" leadingIcon={RefreshCw} onClick={() => askAll(ids)}>Try again</Button>
+          <Button type="button" size="default" variant="secondary" onClick={() => setQuery('')}>Clear the search</Button>
+        </CenterState>
       ) : (
         <CenterState data-work-empty="search" icon={ListChecks} tone="quiet" title={`Nothing matches “${words.trim()}”`} line="Try another word, or a person, a task or a repository.">
           <Button type="button" size="default" variant="secondary" onClick={() => setQuery('')}>Clear the search</Button>
@@ -345,7 +361,7 @@ export function WorkstreamsPage({
       );
     }
     return (
-      <CenterState data-work-empty="group" icon={ListChecks} tone="quiet" title={oneGroup ? `No work in ${oneGroup} yet` : 'Every group is hidden'} line={oneGroup ? 'There is work in your other groups.' : 'Show a group in Settings, and its work comes up here.'}>
+      <CenterState data-work-empty="group" icon={ListChecks} tone="quiet" title={oneGroup ? `No work in ${oneGroup} yet` : shown.groups.length > 0 ? 'All of your work is hidden' : 'Every group is hidden'} line={oneGroup ? 'There is work in your other groups.' : 'Show a group in Settings, and its work comes up here.'}>
         {oneGroup ? everyGroup && <Button type="button" size="default" variant="secondary" onClick={everyGroup}>See every group</Button>
           : onOpenSettings && <Button type="button" size="default" variant="secondary" onClick={onOpenSettings}>Open Settings</Button>}
       </CenterState>
@@ -457,6 +473,12 @@ export function WorkstreamsPage({
           )}
           {!nothing && sections.length > 0 && unread > 0 && (
             <p role="status" className="px-3 pt-3 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">{`Looking in the tasks of ${counted(unread, 'more workstream')}.`}</p>
+          )}
+          {!nothing && sections.length > 0 && unread === 0 && lost > 0 && (
+            <p role="status" data-work-search-lost={lost} className="px-3 pt-3 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">
+              {`The tasks of ${counted(lost, 'more workstream')} could not be read.`}
+              <Button type="button" variant="ghost" className="ml-0.5 text-[var(--brand-ink)]" onClick={() => askAll(ids)}>Try again</Button>
+            </p>
           )}
           {!nothing && foot}
         </div>

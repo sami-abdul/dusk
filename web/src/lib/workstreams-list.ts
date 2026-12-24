@@ -182,7 +182,7 @@ export interface WorkContents {
   /** Open ones, and those whose pull request is still open. */
   tasks: FoundTask[];
   done: FoundTask[];
-  /** Pull requests that belong to none of these tasks. */
+  /** Pull requests that belong to none of these tasks. By time all of them, since that list names none beside its task. */
   pullRequests: TrackerPullRequest[];
 }
 
@@ -195,7 +195,7 @@ export function contentsOf({ tasks, pullRequests }: WorkInside, today: string, o
   return {
     tasks: order === 'newest' ? shown : [...shown].sort((a, b) => pressing(a, today) - pressing(b, today)),
     done: tasks.filter((task) => !shown.includes(task)),
-    pullRequests: order === 'newest' ? alone : [...alone].sort((a, b) => first(a) - first(b)),
+    pullRequests: order === 'newest' ? [...pullRequests] : [...alone].sort((a, b) => first(a) - first(b)),
   };
 }
 
