@@ -1385,7 +1385,9 @@ export function App() {
 
         {snapshot && !authRequired && (
           <>
-            <MaintenanceChat phone={phone} covered={windowOpen} onOpen={openDoor} onOpenPlan={openTidyingPlan} />
+            <ChunkErrorBoundary label="the maintenance agent" inline resetKey={String(chatOpen)} onDismiss={closeChat}>
+              <MaintenanceChat phone={phone} covered={windowOpen} onOpen={openDoor} onOpenPlan={openTidyingPlan} />
+            </ChunkErrorBoundary>
             {(paletteEverOpened || paletteOpen) && (
               <ChunkErrorBoundary
                 label="search"

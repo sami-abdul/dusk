@@ -3,7 +3,6 @@ import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, Loader2, MessageCircle, RotateCw, SquarePen, Unplug, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { CenterState } from '@/components/center-state';
-import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { Logo } from '@/components/logos/Logo';
 import { planLogo } from '@/components/logos/marks';
@@ -212,13 +211,9 @@ export function MaintenanceChat({ phone, covered, onOpen, onOpenPlan }: Maintena
             </CenterState>
           ) : (
             <>
-              <div className="flex min-h-0 flex-1 flex-col [&>[data-chunk-error-flow]]:mx-2.5">
-                <ChunkErrorBoundary label="the conversation" inline inFlow>
-                  <Suspense fallback={<Reads />}>
-                    {chat ? <Conversation messages={messages} unsent={unsent} examples={chat.examples} onOpen={onOpen} onWrite={() => box?.focus()} onGone={takeFocus} /> : <Reads />}
-                  </Suspense>
-                </ChunkErrorBoundary>
-              </div>
+              <Suspense fallback={<Reads />}>
+                {chat ? <Conversation messages={messages} unsent={unsent} examples={chat.examples} onOpen={onOpen} onWrite={() => box?.focus()} onGone={takeFocus} /> : <Reads />}
+              </Suspense>
               <div data-maintenance-foot className="shrink-0 px-2.5 pt-1 pb-[max(10px,env(safe-area-inset-bottom))]">
                 {trouble && (
                   <Banner status="warning" size="compact" className="mb-2" data-maintenance-trouble={chat!.plan.state}>
