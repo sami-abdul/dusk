@@ -24,7 +24,7 @@ import { answeredElsewhere, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_
 import { NewerInThread, newerInThread } from '@/components/inbox/NewerInThread';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { SideCardHead } from '@/components/inbox/SideCardHead';
-import { fieldIn, fieldKeeper, footIn, placeKeeper, whatIsAsked } from '@/components/inbox/place-keeper';
+import { fieldIn, fieldKeeper, footIn, placeKeeper, showSent, whatIsAsked } from '@/components/inbox/place-keeper';
 import { hasMultipleDecisionAsksInPlay } from '@/components/decision/logic';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { InTheBrowser } from '@/components/inbox/InTheBrowser';
@@ -51,7 +51,7 @@ import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { useCardKeys } from '@/hooks/useCardKeys';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useFinger } from '@/hooks/useMediaQuery';
-import { ApiError, api, formatLocalTime, safeHttpUrl, tomorrowLocalDate } from '@/lib/api';
+import { ApiError, api, failureText, formatLocalTime, safeHttpUrl, tomorrowLocalDate } from '@/lib/api';
 import { cardFace, cardHeadline, cardSource, URGENCY_TONE } from '@/lib/card-kinds';
 import { moveCards, prioritizeCard } from '@/lib/card-moves';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
@@ -71,6 +71,7 @@ import { IN_THE_BROWSER, threadWords, useOpenInT3 } from '@/lib/open-in-t3';
 import { askOf, isHeld, sendAgain, useArrived, useOutgoing } from '@/lib/outgoing';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { useCanReach } from '@/lib/reach';
+import { unlessKept, useReading, useStaysFor } from '@/lib/still-open';
 import type { DashboardSnapshot, InboxCard, Priority, RunFailure, ThreadMessageItem, TrackerItem } from '@/lib/types';
 import { getUrgencyLevel, goesOnByItself } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
@@ -654,18 +655,18 @@ export function CardDetail({
   }, [tight]);
 
   const markDone = useCallback(
-    () => actions.runAction('header:done', 'done', () => moveCards([card], 'done', { show: onSnapshot })),
+    () => unlessKept(card.id, () => actions.runAction('header:done', 'done', () => moveCards([card], 'done', { show: onSnapshot }))),
     [actions, card, onSnapshot]
   );
-  const setPriority = (priority: Priority) => {
+  const setPriority = (priority: Priority) => unlessKept(card.id, () => {
     const send = () => prioritizeCard(card, priority, onSnapshot);
     // The last choice counts, also one that is made while the one before it is still on its way.
     return actions.isBusy('header:priority') ? send() : actions.runAction('header:priority', priority, send);
-  };
-  const snooze = (snoozedUntil: string) =>
-    actions.runAction('header:snooze', 'snooze', () => moveCards([card], 'snoozed', { show: onSnapshot, snoozedUntil }));
+  });
+  const snooze = (snoozedUntil: string) => unlessKept(card.id, () =>
+    actions.runAction('header:snooze', 'snooze', () => moveCards([card], 'snoozed', { show: onSnapshot, snoozedUntil })));
 
-  const hide = () => actions.runAction('header:hide', 'hide', () => moveCards([card], 'hidden', { show: onSnapshot }));
+  const hide = () => unlessKept(card.id, () => actions.runAction('header:hide', 'hide', () => moveCards([card], 'hidden', { show: onSnapshot })));
 
   const reopen = () =>
     actions.runAction('header:reopen', 'reopen', () => moveCards([card], 'open', { show: onSnapshot }));
@@ -818,6 +819,11 @@ export function CardDetail({
   }, [busy, onBusyChange]);
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
 
+  const reading = useReading(card);
+  // What the person wrote can close the card some seconds later. Not while they write more, or have something open, and not
+  // before all of it is read: a question back opens it again.
+  useStaysFor(card.id, !leaving && (busy || decision.dirty || onItsWay || reading || snoozeOpen || priorityOpen || moreOpen), detailRef);
+
   const { link: threadLink, inBrowser: threadInBrowser, place: threadPlace } = useOpenInT3()(card.threadLink);
 
   // Decisions that still need the person: no complete answer is chosen yet, or the chosen one has to be reviewed.
@@ -886,6 +892,8 @@ export function CardDetail({
   const answersInTalk = tight || listed !== null;
   const decisionPanel = showDecisions && (
     <DecisionPanel
+      cardId={card.id}
+      reading={reading}
       state={decision}
       disabled={reply.missingFiles.length > 0}
       hasNote={reply.hasNote}
@@ -895,12 +903,24 @@ export function CardDetail({
       onSend={() => reply.submit()}
       onSendSelections={sendAtOnce}
       gone={gone}
+      onUndoMove={(index, move) => void actions.runAction(`move:${index}`, 'undo', async () => {
+        onSnapshot((await api.undoMove(card.id, index, move)).snapshot);
+      }, { onError: (err) => cardToast.error('Not moved back', { ...toastLink, description: failureText(err) }) })}
+      movingBack={(index) => actions.isBusy(`move:${index}`)}
       keysEnabled={keysEnabled}
       phone={phone}
       inTalk={tight}
       sendSlot={sendSlot}
     />
   );
+  const onSent = (row: Element): boolean => {
+    // The person is at their message now, so the view does not go back to the ask
+    settleUntil.current = 0;
+    // Where what the card still asks stands below the message, the end is past it
+    const view = answersInTalk && (decisionPanel || draftBar) ? row.closest<HTMLElement>('[role="region"]') : null;
+    if (view) showSent(view, row);
+    return view !== null;
+  };
 
   /** The room at both sides of the conversation, where the window has more than a phone. */
   const edge = side && !phone ? null : 'sm:px-5';
@@ -1320,6 +1340,7 @@ export function CardDetail({
           <OutgoingRows
             card={card}
             shown={timeline.messages}
+            onSent={onSent}
             // Words that come back bring the box of a card that shows none without them. A question of T3 has no box at all.
             onEdit={open && !answeredElsewhere(card, true) ? edit : undefined}
           />
@@ -1365,7 +1386,7 @@ export function CardDetail({
         </MessageScrollerContent>
         {tight ? (
           <WaitsBelow
-            label={waitsBelow({ decisions: showDecisions ? unchosen : 0, draft: Boolean(draftBar) })}
+            label={waitsBelow({ decisions: showDecisions ? unchosen : 0, draft: Boolean(draftBar), reading })}
             target={answersRef}
             roomy={phone}
             loading={timeline.state === 'loading'}
