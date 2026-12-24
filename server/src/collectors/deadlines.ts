@@ -71,6 +71,7 @@ const OWN_NAMES: Record<string, RegExp> = {
   BST: /^Asia\/Dhaka$/, CST: /^(?:Asia\/(?:Shanghai|Taipei|Macau)|America\/Havana)$/,
   IST: /^(?:Asia\/(?:Jerusalem|Tel_Aviv)|Europe\/Dublin)$/, PST: /^Asia\/Manila$/,
 };
+const ZONE_NAMES = Object.keys({ ...ZONE_HOURS, ...ZONE_PLACES });
 const UTC = '(?:[Uu][Tt][Cc]|[Gg][Mm][Tt])';
 // "+1", "+01", "+0100" or "+01:00", but not "+10 minutes", nor the end of "10:00 UTC-11:00 UTC".
 const OFFSET = String.raw`(?:0?\d|1[0-4])(?::?[0-5]\d)?(?!:?\d|\s*(?:%|min|h(?:ours?)?\b|${UTC}))`;
@@ -81,20 +82,37 @@ const ZONE = [
   // In "09:00-11:00" the second time is an end. A minus is a zone after a space or a bracket, or in a full "T09:00:00-05:00".
   String.raw`(?<=[\s(\[]|T\d\d:\d\d|:\d\d:\d\d(?:\.\d+)?)-(?=\d\d)${OFFSET}`,
   String.raw`Etc/GMT[+-]\d{1,2}`,
-  String.raw`(?:Africa|America|Antarctica|Asia|Atlantic|Australia|Etc|Europe|Indian|Pacific)(?:/[A-Z][\w-]+){1,2}`,
+  String.raw`(?:Africa|America|Antarctica|Asia|Atlantic|Australia|Canada|Etc|Europe|Indian|Pacific|US)(?:/[A-Z][\w-]+){1,2}`,
   UTC,
-  // In capitals only: "est." and "ist" are words.
-  ...Object.keys({ ...ZONE_HOURS, ...ZONE_PLACES }),
+  ...ZONE_NAMES,
+  // In small letters "est.", "ist" and "et" are words, except in "5pm est".
+  ...ZONE_NAMES.filter((name) => !/^(?:[EI]ST|.T|Z)$/.test(name)).map((name) => name.toLowerCase()),
+  String.raw`(?<=[AaPp][Mm]\s?)(?:est|ist|et|ct|mt|pt)`,
 ].join('|');
 const CLOCK_TOKEN = new RegExp(
   String.raw`(?:\b|(?<=\dT))(\d{1,2})(?::(\d{2})(?::\d{2}(?:\.\d+)?)?|(?=\s*[AaPp][Mm]\b))(?:\s*([AaPp][Mm]))?` +
     String.raw`(?:[*_\x60]*\s*[*_\x60(\[]*(${ZONE}))?\b`,
   'g'
 );
-/** What stands between two times that share what follows them: "09:00-11:00 UTC", "between 1:00 and 3:00 pm". */
-const SPAN = /^[*_`]*\s*(?:[-\u2013\u2014]|to|until|and|or)\s*[*_`]*$/i;
+const HAS_CLOCK = /\d(?::\d|\s*[ap]\.?m\b)/i;
 /** "5:00 p.m. ET" is one time. A dot that ends a sentence there stays. */
-const DOTTED = new RegExp(String.raw`(?<=\d\s?)([AaPp])\.([Mm])\b(?:\.(?=\S|\s+(?:[a-z\d(]|(?:${ZONE}|${DAY_TOKEN.source})\b)))?`, 'g');
+const DOTTED = new RegExp(
+  String.raw`(?<=\d\s?)([AaPp])\.([Mm])\b(?:\.(?=\S|\s+(?:[a-z\d(\u2013\u2014-]|[*_\x60]*(?:${ZONE}|${DAY_TOKEN.source})\b)))?`,
+  'g'
+);
+/** What stands between two times that share what follows them: "09:00-11:00 UTC", "between 1 and 3 pm". */
+const JOINT = String.raw`[*_\x60)\]]*\s*(?:[-\u2013\u2014]|to|until|and|or)\s*[*_\x60]*`;
+const SPAN = new RegExp(`^${JOINT}$`, 'i');
+/** The start of "1:00-3:00 pm" or "1-3 pm", with the half of the day only at the end. */
+const NO_HALF = new RegExp(
+  String.raw`(?<![A-Za-z\d:./#-])(\d{1,2})(?::(\d{2}))?(?=(${JOINT})(\d{1,2})(?::(\d{2}))?\s*([AaPp][Mm])\b)`,
+  'gi'
+);
+/** Before a bare number that is an hour: "at 2 to 5 pm", but not "option 2 - 5 pm". */
+const HOUR_NEXT = new RegExp(`(?:^|[,:(]|\\b(?:at|by|before|until|between|around|from)|${DAY_TOKEN.source})[\\s*_\`]*$`, 'i');
+const FROM = /\bfrom(\s+[*_`]*)$/i;
+const DAY_BEFORE = new RegExp(`(?:${DAY_TOKEN.source})[\\s,]*(?:at\\s+)?[*_\`]*$`, 'i');
+const DAY_AFTER = new RegExp(`^[*_\`)\\]]*\\s*(?:on\\s+)?(?:${DAY_TOKEN.source})`, 'i');
 const STRONG_FINISH_CUE = /\b(?:by|before|due|deadline|no later than)\s*:?\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
 const UNTIL_FINISH_CUE = /\buntil\s*:?\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
 const BACKGROUND_UNTIL_CUE = /\b(?:runs?|running|lasts?|lasting|continues?|continuing|stays?\s+open|scheduled|active|ongoing)\s+until\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
@@ -216,9 +234,6 @@ interface DeadlineToken {
   label: string;
   day?: string;
   clock?: RegExpMatchArray;
-  /** The half of the day and the zone the agent wrote for the clock, or for the end of its span. */
-  half?: string;
-  zone?: string;
 }
 
 interface DeadlineReading {
@@ -228,6 +243,44 @@ interface DeadlineReading {
   givesWay: boolean;
   /** True when the sentence asks the person for something, so its day is the day of the answer. */
   request: boolean;
+}
+
+/**
+ * The text with each time in one form, before anything reads it or cuts it into parts: "5 p.m. (ET)"
+ * as "5 pm ET", and a span as its start with all that stands after its end, "1-3 pm ET on Friday" as
+ * "1 pm ET on Friday". The agent goes on when the span starts.
+ */
+function plainTimes(raw: string): string {
+  if (!HAS_CLOCK.test(raw)) return raw;
+  const text = raw.replace(DOTTED, '$1$2').replace(NO_HALF, (start, hour, minute, joint, endHour, endMinute, half, at, whole) => {
+    if (hour < 1 || hour > 12 || (!minute && joint.length > 1 && !HOUR_NEXT.test(whole.slice(0, at)))) return start;
+    // "1-3 pm" starts in the afternoon, and "11-1 pm" before noon.
+    const later = (hour % 12) * 60 + Number(minute ?? 0) > (endHour % 12) * 60 + Number(endMinute ?? 0);
+    return `${start} ${!later ? half : /a/i.test(half) ? 'pm' : 'am'}`;
+  });
+  const clocks = [...text.matchAll(CLOCK_TOKEN)];
+  let plain = '';
+  let done = 0;
+  for (let index = 0; index < clocks.length; index++) {
+    const start = clocks[index];
+    const end = clocks[index + 1];
+    const before = text.slice(0, start.index);
+    plain += text.slice(done, start.index);
+    done = start.index + start[0].length;
+    const clock = start[0].replace(/[*`(\[]|_(?!\w)|(?<!\w)_/g, '').replace(/\s+/g, ' ');
+    const joint = end && text.slice(done, end.index);
+    // "Open from 09:00 until 11:00" ends at 11:00.
+    if (!joint || !SPAN.test(joint) || (/until/i.test(joint) && FROM.test(before))) {
+      plain += clock;
+      continue;
+    }
+    plain = plain.replace(FROM, 'at$1') + clock + (start[4] || !end[4] ? '' : ` ${end[4]}`);
+    done = end.index + end[0].length;
+    // In "today 22:00-02:00 tomorrow" each time has its own day.
+    if (DAY_BEFORE.test(before)) done += text.slice(done).match(DAY_AFTER)?.[0].length ?? 0;
+    index++;
+  }
+  return plain + text.slice(done);
 }
 
 const isTimeOnly = (text: string) =>
@@ -272,10 +325,9 @@ function readSentence(raw: string): { text: string; voice: Voice }[] {
   return parts.map((part, index) => says(part, index) ? { text: part, voice: 'asks' } : { text: withoutFact(part), voice: asks });
 }
 
-/** Choose a single deadline before interpreting its date, AM/PM and time zone. */
-function readDeadline(raw: string, line: Line): DeadlineReading | null {
+/** Choose a single deadline before interpreting its date, AM/PM and time zone. The times are in plain form. */
+function readDeadline(plain: string, line: Line): DeadlineReading | null {
   // The reason for a default is not when the agent goes on.
-  const plain = raw.replace(DOTTED, '$1$2');
   const text = line === 'text' ? plain : line === 'ask' ? withoutQuotes(plain) : withoutQuotes(plain).replace(REASON, ' ');
   let best: DeadlineReading | null = null;
   let request = false;
@@ -304,8 +356,7 @@ function readDeadline(raw: string, line: Line): DeadlineReading | null {
       if (/^[a-z]{3,5}$/i.test(word) && word.toLowerCase() !== 'today') return /^[A-Z]/.test(word);
       return !/^\d+\s+[a-z]/.test(word);
     });
-    const clocks = [...sentence.matchAll(CLOCK_TOKEN)];
-    for (const [index, clock] of clocks.entries()) {
+    for (const clock of sentence.matchAll(CLOCK_TOKEN)) {
       const prefix = sentence.slice(0, clock.index);
       if (isEvent(prefix) || RECURRING_CLOCK.test(prefix) || RECURRING_AFTER.test(sentence.slice(clock.index + clock[0].length))) continue;
       const clockStrongFinish = STRONG_FINISH_CUE.test(prefix) || BEFORE_EVENT_CUE.test(prefix);
@@ -334,16 +385,9 @@ function readDeadline(raw: string, line: Line): DeadlineReading | null {
       const untilFinish = clockUntilFinish || byDayUntil;
       const finish = strongFinish || untilFinish || clockBackgroundUntil || byDayBgUntil;
       const at = /\bat\s*[`"'*_(\[]*$/i.test(prefix);
-      const next = clocks[index + 1];
-      const end = next && SPAN.test(sentence.slice(clock.index + clock[0].length, next.index)) ? next : undefined;
-      // "1:00-3:00 pm" begins in the afternoon, and "11:00-1:00 pm" before noon.
-      const hour = Number(clock[1]);
-      const half = clock[3] ?? (hour && hour <= Number(end?.[1]) ? end?.[3] : undefined);
-      const zone = clock[4] ?? end?.[4];
-      if (!finish && !at && !zone && !day) continue;
+      if (!finish && !at && !clock[4] && !day) continue;
       if (voice === 'offers' && !strongFinish) continue;
-      const cleanClock = clock[0].replace(/[*`(\[]|_(?!\w)|(?<!\w)_/g, '').replace(/\s+/g, ' ').trim();
-      const label = [day, cleanClock, !clock[3] && half, !clock[4] && zone].filter(Boolean).join(' ');
+      const label = [day, clock[0]].filter(Boolean).join(' ');
       const rank = strongFinish
         ? 7
         : untilFinish
@@ -355,7 +399,7 @@ function readDeadline(raw: string, line: Line): DeadlineReading | null {
               : at
                 ? 3
                 : 2;
-      consider({ day, clock, half, zone, label }, rank, voice);
+      consider({ day, clock, label }, rank, voice);
     }
     for (const date of days) {
       const prefix = sentence.slice(0, date.index);
@@ -397,7 +441,7 @@ function clockOffsetMs(zone: string | undefined, at: number): number {
   const name = zone.toUpperCase();
   if (name in ZONE_HOURS) return OWN_NAMES[name]?.test(personTimeZone() ?? '') ? personOffsetMs(at) : ZONE_HOURS[name] * 3600_000;
   try {
-    return timeZoneOffsetMinutes(ZONE_PLACES[zone] ?? zone, new Date(at)) * 60_000;
+    return timeZoneOffsetMinutes(ZONE_PLACES[name] ?? zone, new Date(at)) * 60_000;
   } catch {
     // Not the name of a place this runtime knows.
     return personOffsetMs(at);
@@ -407,8 +451,8 @@ function clockOffsetMs(zone: string | undefined, at: number): number {
 function deadlineInstant(token: DeadlineToken | null, anchorIso?: string): string | null {
   // Immediate asks have a stable Now label, never an invented clock that turns overdue.
   if (!token || token.label === 'Now') return null;
-  const { day, clock, half, zone } = token;
-  const offsetAt = (at: number) => clockOffsetMs(zone, at);
+  const { day, clock } = token;
+  const offsetAt = (at: number) => clockOffsetMs(clock?.[4], at);
   const anchorMs = anchorIso && Number.isFinite(Date.parse(anchorIso)) ? Date.parse(anchorIso) : Date.now();
   const local = new Date(anchorMs + offsetAt(anchorMs));
   let year = local.getUTCFullYear();
@@ -417,9 +461,9 @@ function deadlineInstant(token: DeadlineToken | null, anchorIso?: string): strin
   const weekday = day ? WEEKDAY_INDEX[day.toLowerCase()] : undefined;
   let hour = clock ? Number(clock[1]) : weekday === undefined ? 23 : 18;
   const minute = clock ? Number(clock[2] ?? 0) : weekday === undefined ? 59 : 0;
-  if (half) {
+  if (clock?.[3]) {
     if (hour < 1 || hour > 12) return null;
-    hour = hour % 12 + (half.toLowerCase() === 'pm' ? 12 : 0);
+    hour = hour % 12 + (clock[3].toLowerCase() === 'pm' ? 12 : 0);
   }
   if (hour > 23 || minute > 59) return null;
   const instant = () => momentOf(Date.UTC(year, month, date, hour, minute), offsetAt);
@@ -449,11 +493,11 @@ function deadlineInstant(token: DeadlineToken | null, anchorIso?: string): strin
 }
 
 export function extractDeadlineLabel(text: string): string | null {
-  return readDeadline(text, 'text')?.token.label ?? null;
+  return readDeadline(plainTimes(text), 'text')?.token.label ?? null;
 }
 
 export function parseDeadlineToIso(text: string | null | undefined, anchorIso?: string): string | null {
-  return text ? deadlineInstant(readDeadline(text, 'text')?.token ?? null, anchorIso) : null;
+  return text ? deadlineInstant(readDeadline(plainTimes(text), 'text')?.token ?? null, anchorIso) : null;
 }
 
 const AGREES = /^(?:(?:yes|ok(?:ay)?|sure|agreed?|approved?|go\s+ahead|do\s+(?:it|so|that))\b|go\s*(?:$|[.,;!]))/i;
@@ -505,7 +549,9 @@ function agreedTime(ask: string, rawDefault: string): DeadlineToken | null {
 }
 
 /** When the agent goes on, or when it needs the answer: the earlier of the two, if both lines say so. */
-export function itemDeadline(ask: string, rawDefault: string | null, anchorIso?: string) {
+export function itemDeadline(rawAsk: string, writtenDefault: string | null, anchorIso?: string) {
+  const ask = plainTimes(rawAsk);
+  const rawDefault = writtenDefault && plainTimes(writtenDefault);
   const stated = readDeadline(ask, 'ask');
   let planned = (rawDefault && (readDeadline(rawDefault, 'default')?.token ?? agreedTime(ask, rawDefault))) || null;
   const at = (token: DeadlineToken) => Date.parse(deadlineInstant(token, anchorIso) ?? '');

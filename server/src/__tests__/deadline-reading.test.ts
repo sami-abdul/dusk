@@ -292,6 +292,9 @@ describe('a time without a zone is the person\'s own', () => {
     ['17:00 to 19:00 UTC', '17:00 UTC', '2026-12-23T17:00:00.000Z'],
     ['between 17:00 and 19:00 UTC', '17:00 UTC', '2026-12-23T17:00:00.000Z'],
     ['at 5pm \u2013 6pm ET', '5pm ET', '2026-12-23T22:00:00.000Z'],
+    ['at **17:00**-**19:00** (UTC)', '17:00 UTC', '2026-12-23T17:00:00.000Z'],
+    ['tomorrow from 09:00 to 11:00 UTC', 'tomorrow 09:00 UTC', '2026-12-24T09:00:00.000Z'],
+    ['from 17:00 until 19:00 UTC', '19:00 UTC', '2026-12-23T19:00:00.000Z'],
     ['at 20:00 +0100', '20:00 +0100', '2026-12-23T19:00:00.000Z'],
     ['at 20:00+01:00', '20:00+01:00', '2026-12-23T19:00:00.000Z'],
     ['on 2026-12-26T18:00:00-05:00', '2026-12-26 18:00:00-05:00', '2026-12-26T23:00:00.000Z'],
@@ -299,7 +302,11 @@ describe('a time without a zone is the person\'s own', () => {
     ['at 5pm ET', '5pm ET', '2026-12-23T22:00:00.000Z'],
     ['at 5 PM PT', '5 PM PT', '2026-12-24T01:00:00.000Z'],
     ['at 20:00 America/Sao_Paulo', '20:00 America/Sao_Paulo', '2026-12-23T23:00:00.000Z'],
+    ['at 18:00 US/Eastern', '18:00 US/Eastern', '2026-12-23T23:00:00.000Z'],
     ['at 09:00 JST', '09:00 JST', '2026-12-24T00:00:00.000Z'],
+    ['at 22:00 pkt', '22:00 pkt', TONIGHT],
+    ['at 5pm est', '5pm est', '2026-12-23T22:00:00.000Z'],
+    ['at 5 pm et', '5 pm et', '2026-12-23T22:00:00.000Z'],
     ['at `22:00` **PKT**', '22:00 PKT', TONIGHT],
   ])('keeps the zone it names: %s', (when, label, expected) => {
     setPersonTimeZone('Europe/Berlin');
@@ -313,11 +320,44 @@ describe('a time without a zone is the person\'s own', () => {
     ['at 9 a.m. Friday', 'Friday 9 am', '2026-12-25T08:00:00.000Z'],
     ['today, 5:00-7:00 pm', 'today 5:00 pm', '2026-12-23T16:00:00.000Z'],
     ['today, 5:00 p.m.-7:00 p.m. ET', 'today 5:00 pm ET', '2026-12-23T22:00:00.000Z'],
-    ['tomorrow, 11:00-1:00 pm', 'tomorrow 11:00', '2026-12-24T10:00:00.000Z'],
+    ['at 5:00 p.m. \u2013 7:00 p.m. ET', '5:00 pm ET', '2026-12-23T22:00:00.000Z'],
+    ['at 5 p.m. **ET**', '5 pm ET', '2026-12-23T22:00:00.000Z'],
+    ['tomorrow, 1-3 pm', 'tomorrow 1 pm', '2026-12-24T12:00:00.000Z'],
+    ['at 5-6 pm ET', '5 pm ET', '2026-12-23T22:00:00.000Z'],
+    ['between 5 and 6 pm ET', '5 pm ET', '2026-12-23T22:00:00.000Z'],
+    ['tomorrow, 11:00-1:00 pm', 'tomorrow 11:00 am', '2026-12-24T10:00:00.000Z'],
+    ['tomorrow, 9:00-12:00 pm', 'tomorrow 9:00 am', '2026-12-24T08:00:00.000Z'],
+    ['tomorrow, 11:00-1:00 am', 'tomorrow 11:00 pm', '2026-12-24T22:00:00.000Z'],
+    ['tomorrow, 12:30-1:30 am', 'tomorrow 12:30 am', '2026-12-23T23:30:00.000Z'],
     ['tomorrow, 00:30-1:00 am', 'tomorrow 00:30', '2026-12-23T23:30:00.000Z'],
+    ['tomorrow, 17:00-7 pm', 'tomorrow 17:00', '2026-12-24T16:00:00.000Z'],
+    ['with option 2 - 5 pm ET', '5 pm ET', '2026-12-23T22:00:00.000Z'],
   ])('knows the half of the day: %s', (when, label, expected) => {
     setPersonTimeZone('Europe/Berlin');
     expect(itemDeadline('Which banner goes up?', `the winter one ${when}`, asked)).toEqual({ deadlinePkt: label, deadlineAt: expected });
+  });
+
+  it('takes the day after a span for its start', () => {
+    expect(due('Europe/Berlin', 'by 09:00-11:00 on Friday')).toBe('2026-12-25T08:00:00.000Z');
+    expect(due('Europe/Berlin', 'at 17:00-19:00 tomorrow')).toBe('2026-12-24T16:00:00.000Z');
+    expect(due('Europe/Berlin', 'today 22:00-02:00 tomorrow')).toBe('2026-12-23T21:00:00.000Z');
+  });
+
+  it.each(['at 02:00-04:00 every night', 'nightly from 02:00 to 04:00 UTC', 'that was deployed at 17:00-19:00 today'])(
+    'reads no deadline in: %s', (when) => {
+      expect(due('Europe/Berlin', when)).toBeNull();
+    }
+  );
+
+  it.each([
+    ['Should I restart it by 22:00 (UTC)?', null, '2026-12-23T22:00:00.000Z'],
+    ['Should I restart it by 20:00 - 22:00 UTC?', null, '2026-12-23T20:00:00.000Z'],
+    ['Deploy at 5 p.m. tomorrow?', 'yes', '2026-12-24T16:00:00.000Z'],
+    ['Deploy at 5 p.m. ET?', 'yes', '2026-12-23T22:00:00.000Z'],
+    ['Restart it at 17:00 until 19:00 UTC?', 'yes', '2026-12-23T17:00:00.000Z'],
+  ])('reads it whole in a question: %s Default: %s', (ask, fallback, expected) => {
+    setPersonTimeZone('Europe/Berlin');
+    expect(read(ask, fallback).deadlineAt).toBe(expected);
   });
 
   it('keeps the end of a sentence after "p.m."', () => {
