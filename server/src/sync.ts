@@ -2381,13 +2381,12 @@ export class SyncEngine {
         rules
       );
       const keepManual = Boolean(card.manualPriorityOverride) && evaluated.appliedRuleIds.length === 0;
-      this.store.updateCardPriorityAndScore(
-        card.id,
-        keepManual ? card.priority : evaluated.priority,
-        keepManual ? card.score : evaluated.score,
-        evaluated.appliedRuleIds,
-        keepManual
-      );
+      const { priority, score } = keepManual ? card : evaluated;
+      // A write makes a card newer than the one a page shows, so one that the rules leave as it is gets none.
+      if (priority !== card.priority || score !== card.score || keepManual !== Boolean(card.manualPriorityOverride) ||
+        evaluated.appliedRuleIds.join() !== card.appliedRuleIds.join()) {
+        this.store.updateCardPriorityAndScore(card.id, priority, score, evaluated.appliedRuleIds, keepManual);
+      }
       if (!isCapped && evaluated.status !== card.status) {
         this.store.updateCardStatus(card.id, evaluated.status, {
           resolutionNote: evaluated.status === 'hidden' ? 'suppressed_by_rule' : null,
@@ -2448,7 +2447,10 @@ export class SyncEngine {
     const subscriptions = this.store.listSubscriptions();
     const tidyingFault = this.tidyingFault?.(subscriptions);
     const trackers = outsideHidden(allTrackers, hidden);
-    const rules = outsideHidden(allRules, hidden);
+    const groupOf = this.threadGroups();
+    // A rule about a thread names it, so it stands where the thread does, or else where it stood last.
+    const rules = hidden.size === 0 ? allRules : allRules.filter(({ matchField, matchValue, groupId }) =>
+      !isHidden({ groupId: (matchField === 'thread_id' ? groupOf(matchValue) : null) ?? groupId }, hidden));
     const recentAudit = this.store.listRecentAudit(30, hiddenIds);
 
     const openCards = cards.filter((c) => c.status === 'open');
@@ -2464,7 +2466,6 @@ export class SyncEngine {
 
     const coverage = this.store.getMeta('t3_coverage');
     // A hidden group's runs stay out too: their thread and run IDs would name its work.
-    const groupOf = this.threadGroups();
     const activeRunsByThread = Object.fromEntries(
       [...this.activeRunsByThread].filter(([threadId]) => !hidden.size || !isHidden({ groupId: groupOf(threadId) }, hidden))
     );
