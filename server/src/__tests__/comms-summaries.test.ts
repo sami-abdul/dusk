@@ -3,11 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { commsAboutSchema } from '@dusk/shared/schemas';
-import { aboutPerson } from '../comms/about.js';
+import { aboutPerson, type AboutDeps } from '../comms/about.js';
 import { LinkedWork } from '../comms/linked-work.js';
 import { CommsPeople } from '../comms/people.js';
-import { CommsSummaries, type CommsAccess } from '../comms/summaries.js';
+import { CommsSummaries } from '../comms/summaries.js';
 import { loadConfig, t3ProfileOnDisk } from '../config.js';
+import { ContextService } from '../contexts/service.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import { linkedItemCard } from '../linked-accounts/cards.js';
@@ -45,7 +46,7 @@ const point = (text: string, messages: number[], covers: string[] = []) => ({ te
 let root: string;
 let config: RuntimeConfig;
 let store: Store;
-let comms: CommsAccess;
+let comms: AboutDeps;
 let tidying: AutomationService;
 let hidden: string[];
 let made: number;
@@ -58,9 +59,11 @@ beforeEach(() => {
   hidden = [];
   made = 0;
   store = new Store(':memory:');
+  // Files each conversation under the group of its workspace.
+  new ContextService(store, config);
   comms = {
     store, people: new CommsPeople(store, config), summaries: new CommsSummaries(store), linkedWork: new LinkedWork(store), config,
-    hiddenWorkspaces: () => hidden,
+    hiddenGroups: () => new Set(hidden),
   };
   const plans = ['claude_work', 'codex_home'].map((id) => ({
     providerInstanceId: id, displayName: id === 'claude_work' ? 'Claude (Work)' : 'Codex (Home)', driver: 'claudeAgent', recommendedModel: 'm', recommendedEffort: null,
@@ -138,7 +141,7 @@ describe('what a run says', () => {
     const asked = plan();
     chat('Dana Reyes', PRICE);
     tidying.update({ enabled: false });
-    expect((await summarize()).run).toMatchObject({ status: 'ok', summary: 'Tidying is off, so no summary was written.' });
+    expect((await summarize()).run).toMatchObject({ status: 'skipped', summary: 'Turn tidying on to get summaries.' });
     expect(asked).toEqual([]);
   });
 
@@ -160,7 +163,7 @@ describe('what goes to a plan', () => {
   it('is nothing until the person picked one, and the panel still says what is open', async () => {
     const asked = plan();
     const item = chat('Dana Reyes', PRICE);
-    expect((await summarize()).run).toMatchObject({ status: 'ok', summary: 'Pick a plan to get summaries.' });
+    expect((await summarize()).run).toMatchObject({ status: 'skipped', summary: 'Pick a plan to get summaries.' });
     await tidying.run();
     expect(asked).toEqual([]);
     expect(about(item)).toMatchObject({ summary: null, waitingOnYou: [{ text: 'Can you send it by Friday?' }] });

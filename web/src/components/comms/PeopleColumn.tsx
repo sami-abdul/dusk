@@ -4,7 +4,8 @@ import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { MenuContent } from '@/components/Menu';
 import { DropdownLabel, DropdownSeparator, DropdownTrigger } from '@/components/ui/dropdown';
 import { useFluidHover } from '@/hooks/use-fluid-hover';
-import type { ChannelFilter, CommsChannelGroup, PeopleSort, PersonHit } from '@/lib/comms-people';
+import { placesOf, type ChannelFilter, type CommsChannelGroup, type PeopleSort, type PersonHit } from '@/lib/comms-people';
+import type { groupNamer } from '@/lib/groups';
 import type { IconComponent } from '@/lib/icon-context';
 import { cn } from '@/lib/utils';
 import { channelMark } from './channels';
@@ -16,8 +17,8 @@ const SORTS: { value: PeopleSort; label: string; hint: string }[] = [
   { value: 'longest_wait', label: 'Longest wait', hint: 'Longest wait first' },
 ];
 
-/** A workspace has a dot in the sidebar, and the same one here. */
-const WorkspaceDot: IconComponent = ({ size = 16, className }) => (
+/** A group has a dot in the sidebar, and the same one here. */
+const GroupDot: IconComponent = ({ size = 16, className }) => (
   <span className={cn('flex items-center justify-center', className)} style={{ width: size, height: size }}>
     <span className="size-1.5 rounded-full bg-[var(--hairline-strong)]" />
   </span>
@@ -34,9 +35,11 @@ export interface PeopleColumnProps {
   channel: ChannelFilter;
   channels: readonly { channel: CommsChannelGroup; count: number }[];
   onChannel: (channel: ChannelFilter) => void;
-  workspace: string;
-  workspaces: readonly { id: string; label: string }[];
-  onWorkspace?: (workspace: string) => void;
+  /** The group whose people these are, or `all`. */
+  group: string;
+  groups: readonly { contextId: string; label: string }[];
+  onGroup?: (group: string) => void;
+  nameOf: ReturnType<typeof groupNamer>;
   inNeedsYou: ReadonlySet<string>;
   onOpen: (hit: PersonHit) => void;
   /** Enter in the search: opens the first hit for the words as they stand, also before the rows show it. */
@@ -52,14 +55,12 @@ export interface PeopleColumnProps {
 /** The left column: find a person, narrow the list down, open them. */
 export function PeopleColumn({
   hits, openPersonId, nowMs, query, onQuery, sort, onSort, channel, channels, onChannel,
-  workspace, workspaces, onWorkspace, inNeedsYou, onOpen, onOpenFirst, empty, panelId, tabId, listRef,
+  group, groups, onGroup, nameOf, inNeedsYou, onOpen, onOpenFirst, empty, panelId, tabId, listRef,
 }: PeopleColumnProps) {
   const fingers = useFingers();
   const rowsRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(rowsRef, { axis: 'y' });
   const shownChannels = channels.filter((entry) => entry.count > 0 || entry.channel === channel);
-  const everyone = workspaces.length > 1 && workspace === 'all';
-  const labelOf = useMemo(() => new Map(workspaces.map(({ id, label }) => [id, label])), [workspaces]);
   const sharedNames = useMemo(() => {
     const seen = new Set<string>();
     const shared = new Set<string>();
@@ -68,11 +69,11 @@ export function PeopleColumn({
   }, [hits]);
 
   const channelIndex = channel === 'all' ? 0 : shownChannels.findIndex((entry) => entry.channel === channel) + 1;
-  const workspaceStart = shownChannels.length + 1;
-  const workspaceIndex = workspace === 'all' ? 0 : workspaces.findIndex(({ id }) => id === workspace) + 1;
+  const groupStart = shownChannels.length + 1;
+  const groupIndex = groups.findIndex(({ contextId }) => contextId === group) + 1;
   const active = [
     channel !== 'all' ? channel : null,
-    workspace !== 'all' && onWorkspace ? labelOf.get(workspace) ?? null : null,
+    (onGroup && groups[groupIndex - 1]?.label) ?? null,
   ].filter((label): label is string => Boolean(label));
 
   return (
@@ -137,7 +138,7 @@ export function PeopleColumn({
               align="start"
               className="w-60"
               collisionPadding={12}
-              checkedIndices={onWorkspace && workspaces.length > 1 ? [channelIndex, workspaceStart + workspaceIndex] : [channelIndex]}
+              checkedIndices={onGroup && groups.length > 1 ? [channelIndex, groupStart + groupIndex] : [channelIndex]}
             >
               <DropdownLabel>Channel</DropdownLabel>
               <MenuItem index={0} icon={MessagesSquare} label="All channels" checked={channel === 'all'} onSelect={() => onChannel('all')} />
@@ -152,20 +153,20 @@ export function PeopleColumn({
                   onSelect={() => onChannel(entry.channel)}
                 />
               ))}
-              {onWorkspace && workspaces.length > 1 && (
+              {onGroup && groups.length > 1 && (
                 <>
                   <DropdownSeparator />
-                  <DropdownLabel>Workspace</DropdownLabel>
-                  <MenuItem index={workspaceStart} icon={WorkspaceDot} label="All workspaces" checked={workspace === 'all'} onSelect={() => onWorkspace('all')} />
-                  {workspaces.map((entry, i) => (
+                  <DropdownLabel>Group</DropdownLabel>
+                  <MenuItem index={groupStart} icon={GroupDot} label="All groups" checked={group === 'all'} onSelect={() => onGroup('all')} />
+                  {groups.map(({ contextId, label }, i) => (
                     <MenuItem
-                      key={entry.id}
-                      index={workspaceStart + 1 + i}
-                      icon={WorkspaceDot}
-                      label={entry.label}
-                      data-workspace-filter={entry.id}
-                      checked={workspace === entry.id}
-                      onSelect={() => onWorkspace(entry.id)}
+                      key={contextId}
+                      index={groupStart + 1 + i}
+                      icon={GroupDot}
+                      label={label}
+                      data-group-filter={contextId}
+                      checked={group === contextId}
+                      onSelect={() => onGroup(contextId)}
                     />
                   ))}
                 </>
@@ -214,7 +215,7 @@ export function PeopleColumn({
                 query={query}
                 sort={sort}
                 inNeedsYou={inNeedsYou}
-                workspaceLabel={everyone && sharedNames.has(hit.person.name) ? labelOf.get(hit.person.workspace) ?? null : null}
+                groupLabel={group === 'all' && sharedNames.has(hit.person.name) ? nameOf(...placesOf(hit.person)) : null}
                 registerItem={hover.registerItem}
                 onOpen={onOpen}
               />

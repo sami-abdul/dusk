@@ -184,9 +184,15 @@ export class WorkList {
     this.revision = earlier.revision;
   }
 
-  /** The project that a thread is in now. */
-  projectOf(thread: string): WorkProject | null {
-    return this.projects.get(this.threads.get(thread)?.projectId ?? '') ?? null;
+  /** The repository that a project is in now. */
+  repositoryNow(projectId: string): WorkRepository | null {
+    return this.projects.get(projectId)?.repository ?? null;
+  }
+
+  /** What a thread is called now, and the project that it is in. */
+  threadNow(id: string): { title: string; project: WorkProject | null } | null {
+    const known = this.threads.get(id);
+    return known ? { title: known.title, project: this.projects.get(known.projectId ?? '') ?? null } : null;
   }
 
   get all(): Pick<MachineWork, 'projects' | 'threads'> {
