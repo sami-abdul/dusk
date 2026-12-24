@@ -1360,6 +1360,46 @@ describe('when setup opens', () => {
     expect(ctl.mode).toBe('preview');
   });
 
+  describe('in a page that stays open while Dusk is away', () => {
+    const setUp = stateDto({ status: 'completed', shouldAutoStart: false });
+    let state: OnboardingStateDto | null;
+    beforeEach(() => route({
+      'GET /api/health': () => reply({ ok: true }),
+      'GET /api/onboarding/state': () => (state ? reply({ ok: true, state }) : reply({ ok: false, error: 'Closing' }, 503)),
+    }));
+
+    it('opens setup once Dusk was started over, and not after a restart alone', async () => {
+      state = setUp;
+      await mountController();
+      await settle();
+      await comeBack();
+      expect(ctl.mode).toBeNull();
+      state = stateDto();
+      await comeBack();
+      expect(ctl.mode).toBe('first-run');
+      expect(ctl.state).toEqual(state);
+    });
+
+    it('keeps setup shut where it was closed', async () => {
+      state = stateDto();
+      await mountController();
+      await settle();
+      await call(ctl.finish, { outcome: 'closed', state: null });
+      await comeBack();
+      expect(ctl.mode).toBeNull();
+    });
+
+    it('opens setup when Dusk could not say before that it is due', async () => {
+      state = null;
+      await mountController();
+      await settle();
+      expect(ctl.mode).toBeNull();
+      state = stateDto();
+      await comeBack();
+      expect(ctl.mode).toBe('first-run');
+    });
+  });
+
   it('records a skip, and thanks the operator after a commit', async () => {
     const skipped = stateDto({ status: 'skipped', shouldAutoStart: false, mobile: { paired: false, nudgeDismissed: false, showPill: true } });
     route({

@@ -52,7 +52,6 @@ export function useOnboardingController({ enabled }: { enabled: boolean }): Onbo
   const [state, setState] = useState<OnboardingStateDto | null>(null);
   const [mode, setMode] = useState<OnboardingMode | null>(null);
   const [fromSettings, setFromSettings] = useState(false);
-  const [unread, setUnread] = useState(false);
   const [reads, setReads] = useState(1);
   const [skipLost, setSkipLost] = useState(false);
   const stateRef = useRef(state);
@@ -65,22 +64,23 @@ export function useOnboardingController({ enabled }: { enabled: boolean }): Onbo
     onboardingApi.getState().then(
       (next) => {
         if (cancelled) return;
-        setUnread(false);
+        // Setup that was due before was closed in this page, and stays closed.
+        const wasDue = stateRef.current?.shouldAutoStart;
         setState(next);
-        setMode((current) => current ?? initialMode(next, preview, letInByCode()));
+        if (!wasDue) setMode((current) => current ?? initialMode(next, preview, letInByCode()));
       },
       () => {
-        if (cancelled) return;
-        setUnread(true);
         // Without its state, onboarding stays closed unless a replay was asked for.
-        if (preview) setMode((current) => current ?? 'preview');
+        if (!cancelled && preview) setMode((current) => current ?? 'preview');
       }
     );
     return () => {
       cancelled = true;
     };
   }, [enabled, reads]);
-  useAgainWhenBack(unread, () => setReads((n) => n + 1));
+  // Dusk may have been started over while it was away. Then it has to be set up again, which this page does not know.
+  // The answer to a skip that is sent again says how setup stands as well.
+  useAgainWhenBack(true, () => { if (!skipLost) setReads((n) => n + 1); });
 
   // Once a phone is signed in, wherever its code was shown, the reminder has nothing left to say.
   useSignInChanges(() => {
