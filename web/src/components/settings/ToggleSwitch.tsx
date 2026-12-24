@@ -27,7 +27,7 @@ export function ToggleSwitch({
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={cn(
-        'relative inline-flex h-6 w-10 shrink-0 cursor-pointer items-center rounded-full border p-0.5 outline-none transition-colors after:absolute after:-inset-2.5 after:hidden focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50 pointer-coarse:after:block',
+        'relative inline-flex h-6 w-10 shrink-0 cursor-pointer items-center rounded-full border p-0.5 outline-none transition-colors after:absolute after:-inset-[11px] after:hidden focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50 pointer-coarse:after:block',
         checked
           ? 'border-[var(--brand)] bg-[var(--brand)]'
           : 'border-[var(--hairline-strong)] bg-[var(--surface-subtle)]'

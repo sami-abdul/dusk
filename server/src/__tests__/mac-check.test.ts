@@ -1,10 +1,13 @@
 import { execFileSync, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BRAND } from '@dusk/shared/brand';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /* What scripts/mac-check can get wrong without a Mac: the README it follows, its parts and its answer. */
 
@@ -14,6 +17,7 @@ const load = (file: string) => import(new URL(`../../../scripts/mac-check/lib/${
 const { commands, readme } = await load('readme.mjs');
 const { BY_ITSELF, PARTS } = await load('machines.mjs');
 const { readResults, statusName } = await load('results.mjs');
+const { download, insist, installWith } = await load('outside.mjs');
 const { Report } = await load('report.mjs');
 const { runWatched } = await load('watched.mjs');
 const plan = (...args: string[]) => execFileSync(process.execPath, [path.join(folder, 'plan.mjs'), ...args], { encoding: 'utf8', env: {} });
@@ -132,6 +136,61 @@ describe('the answer of the Mac check', () => {
   });
 });
 
+describe('what the Mac check gets from outside', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('is asked for again when a site does not answer, and the last answer is named when it never comes', async () => {
+    const answers = [null, 503, 200, 404];
+    const site = http.createServer((_, response) => {
+      const status = answers.shift();
+      if (status) response.writeHead(status).end('the file');
+      else response.destroy();
+    }).listen(0, '127.0.0.1');
+    await once(site, 'listening');
+    const url = `http://127.0.0.1:${(site.address() as AddressInfo).port}/node.pkg`;
+    expect(String(await download(url, { pauseMs: 1 }))).toBe('the file');
+    // A site that says there is no such file says so again.
+    await expect(download(url, { pauseMs: 1 })).rejects.toThrow(`${url} answered 404`);
+    expect(answers).toEqual([]);
+    site.close();
+    site.closeAllConnections();
+    await expect(download(url, { pauseMs: 1 })).rejects.toThrow(`${url}: connect ECONNREFUSED`);
+  });
+
+  it('is typed again when curl found no way, although that line ends with 0', async () => {
+    const line = 'curl -fsSL https://example.test/install.sh | bash';
+    const lost = { status: 0, output: 'curl: (6) Could not resolve host: example.test' };
+    const done = { status: 0, output: 'Installed.' };
+    const window = (...answers: { status: number | null; output: string }[]) => ({ answers, run: async () => answers.shift() });
+    expect(await installWith(window(lost, done), line, { pauseMs: 1 })).toEqual(done);
+    await expect(installWith(window(lost, lost, lost, lost), line, { pauseMs: 1 })).rejects.toThrow('Could not resolve host');
+    // It still runs, so nothing more is typed.
+    const hangs = window({ status: null, output: '' }, done);
+    await expect(installWith(hangs, line, { pauseMs: 1 })).rejects.toThrow('ended with null');
+    expect(hangs.answers).toEqual([done]);
+    // An installer that got around a lost file by itself has done its work.
+    const around = { status: 0, output: 'curl: (22) The requested URL returned error: 404\nNow using node v26.15.1' };
+    expect(await installWith(window(around), line, { pauseMs: 1 })).toEqual(around);
+  });
+
+  it('is asked for again by a program such as npm, which gives up at once, and the log shows each try', () => {
+    const answers = ['', '', 'installed'];
+    const npm = () => {
+      const answer = answers.shift();
+      if (!answer) throw new Error('ENOTFOUND');
+      return answer;
+    };
+    expect(insist(npm, { pauseMs: 1 })).toBe('installed');
+    expect(vi.mocked(console.log).mock.calls).toEqual(Array(2).fill(['Trying again in 0.001 seconds: ENOTFOUND']));
+    expect(() => insist(npm, { pauseMs: 1 })).toThrow('ENOTFOUND');
+  });
+});
+
 describe('the parts of the Mac check', () => {
   const parts = fs.readdirSync(path.join(folder, 'parts')).map((file) => path.basename(file, '.mjs')).sort();
 
@@ -168,6 +227,21 @@ describe('the parts of the Mac check', () => {
     report.finish();
     expect(Report.goOn(folder).finished).toBe(true);
     fs.rmSync(folder, { recursive: true });
+  });
+
+  it('go on when a program they ask goes away at that moment', () => {
+    // Node.js 24 before 24.23 ends with an error then, because on a Mac this throws in the middle of `fetch`.
+    // Later ones take it from there themselves, so the script also calls it by hand.
+    const script = `
+      net.Socket.prototype.setTypeOfService = () => { throw new Error('setTypeOfService EINVAL'); };
+      await import(${JSON.stringify(new URL('../../../scripts/mac-check/lib/steady-fetch.mjs', import.meta.url).href)});
+      const server = http.createServer((_, response) => response.end('It goes on.')).listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      new net.Socket().setTypeOfService(0);
+      process.stdout.write(await (await fetch('http://127.0.0.1:' + server.address().port)).text());
+      server.close();`;
+    const imports = "import { once } from 'node:events'; import http from 'node:http'; import net from 'node:net';";
+    expect(execFileSync(process.execPath, ['--input-type=module', '-e', imports + script], { encoding: 'utf8' })).toBe('It goes on.');
   });
 
   it('leave two of the five Macs free when a change on main starts them', () => {

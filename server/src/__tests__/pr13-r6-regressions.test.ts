@@ -113,6 +113,9 @@ describe('Paired-machine asks after Codex R6', () => {
     expect(runMovedOn(failedRuns, failedRunOf(stored))).toBe(false);
     expect(runMovedOn([...failedRuns, { id: 'run-2', status: 'running', startedAt: at(4) }], failedRunOf(stored))).toBe(true);
     expect(runMovedOn([...failedRuns, { id: 'run-2', status: 'failed', startedAt: at(4) }], failedRunOf(stored))).toBe(true);
+    // What T3 holds back since the failure is no newer run before it starts.
+    expect(runMovedOn([...failedRuns, { id: 'run-2', status: 'queued', startedAt: null, queueHeld: true }], failedRunOf(stored))).toBe(false);
+    expect(runMovedOn([...failedRuns, { id: 'run-2', status: 'running', startedAt: at(4), queueHeld: true }], failedRunOf(stored))).toBe(true);
     // A read that lists the run gives the stored ask its ID, and the card stays the same one.
     aggregate.update(ENV, { type: 'projection', threadId: THREAD, projection: {
       messages: [said('older', 'assistant', 'Starting the build', 1)], runtimeRequests: [], runs: failedRuns,
