@@ -61,6 +61,17 @@ On a phone a notice SHALL stand at the top of the part of the page that is seen,
 - **WHEN** a person types on an iPhone with the page pushed up, and a notice comes
 - **THEN** it stands below the head of the card, inside what is seen
 
+### Requirement: Pictures Under Fingers
+In the picture viewer two fingers SHALL zoom the picture around the point between them, and one finger SHALL move a zoomed picture. On a picture that is not zoomed a swipe sideways SHALL show the next or the previous one, and a swipe down SHALL close the viewer. A shorter swipe SHALL leave everything as it is.
+
+#### Scenario: Two drafts to choose from
+- **WHEN** a person on a phone opens the first of two pictures and swipes to the left
+- **THEN** the second picture is there, fitted to the screen
+
+#### Scenario: Reading small print
+- **WHEN** a person puts two fingers on a picture and moves them apart
+- **THEN** the picture grows, and what was between the fingers stays between them
+
 ### Requirement: Back Closes One Thing At A Time
 The back gesture SHALL close what lies on top and leave what is under it as it was: a picture, a menu, a window, what lies over a card or a conversation, the card or the conversation itself, and then the view. It SHALL leave Dusk only from the inbox. In setup it SHALL go to the screen before, and from the first one to Settings when setup was opened there.
 

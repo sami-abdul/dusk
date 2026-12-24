@@ -11,6 +11,7 @@ Large enough for a finger is not yet made for one. A phone's keyboard has no Shi
 - The tab of the inbox has the name of its screen, "Needs you".
 - A notice about the card on the screen has no "Open card".
 - A pull at the top of a list does not load the page again.
+- In the picture viewer two fingers zoom, and a swipe goes to the next picture or closes it. A notice stays on the part of the page that an iPhone shows above its keyboard.
 - "Open in T3" on a phone or a tablet opens T3's phone app, or T3's page. Before, a press did nothing there.
 - The back gesture closes what is open, one thing at a time, then goes to the inbox, and leaves only from there.
 

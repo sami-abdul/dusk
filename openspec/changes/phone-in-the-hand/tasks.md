@@ -8,6 +8,7 @@
 - [x] 1.6 No pull to load again
 - [x] 1.7 A way into T3 that a phone takes
 - [x] 1.8 Notices on the part of the page that the keyboard leaves
+- [x] 1.9 A picture under one and two fingers
 
 ## 2. Going back
 
@@ -16,6 +17,6 @@
 
 ## 3. Checks
 
-- [x] 3.1 Tests for Return, for the marked row and for the way into T3
+- [x] 3.1 Tests for Return, for the marked row, for the way into T3 and for fingers on a picture
 - [ ] 3.2 Looked at on a phone, a tablet and a computer, light and dark
 - [ ] 3.3 Back pressed in a browser from a card, a sheet, a menu, a view, a window and setup
