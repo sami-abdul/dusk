@@ -32,6 +32,16 @@ const ABLE: Partial<Record<DeviceKind, string>> = {
 };
 const useAnother = () => `Use ${ABLE[thisDevice().device] ?? 'Chrome, Edge, Firefox or Safari'} for them.`;
 
+/**
+ * macOS knows the pages in Safari by their name alone, without the port. So when another page of this
+ * computer has alerts, such as one at http://127.0.0.1:3000, Safari blocks this one also after "Allow".
+ */
+function nameTaken(): string {
+  const { hostname, port } = window.location;
+  const other = hostname === '127.0.0.1' ? 'localhost' : hostname === 'localhost' ? '127.0.0.1' : null;
+  return other ? ` If you chose Allow, another page at “${hostname}” has alerts already. Open ${BRAND.name} at http://${other}:${port} then.` : '';
+}
+
 /** Where the person takes a "no" back that they, or the browser, once gave. */
 function blockedText(): string {
   const { device, browser } = thisDevice();
@@ -41,7 +51,7 @@ function blockedText(): string {
   const allow = browser === 'safari'
     ? "Allow them in Safari's settings, under Websites, then come back here."
     : 'Press the icon left of the address, allow them there and come back here.';
-  return `Your browser blocks notifications from ${BRAND.name}. ${allow} A private window may never allow them, so use a normal one.`;
+  return `Your browser blocks notifications from ${BRAND.name}. ${allow} A private window may never allow them, so use a normal one.${browser === 'safari' ? nameTaken() : ''}`;
 }
 
 export function alertStateText(state: BrowserAlertState): string {
@@ -81,8 +91,8 @@ function signOfTheQuestion(): string | null {
   return browser === 'edge' || browser === 'chrome' ? 'crossed-out bell' : browser === 'firefox' ? 'speech bubble' : null;
 }
 
-/** macOS asks for itself about a program that shows alerts, on a card that does not look like a question. */
-const MAC_CARD = 'in the top right corner of the screen. Press Options there and choose Allow. You also find this in System Settings, under Notifications';
+/** macOS asks for itself about a program that shows alerts. Its card has no button until the pointer is on it. */
+const MAC_CARD = 'on a card in the top right corner of the screen. Point at it, press Options and choose Allow. You also find this in System Settings, under Notifications';
 
 export function asks(): AlertMessage {
   const { device, browser } = thisDevice();

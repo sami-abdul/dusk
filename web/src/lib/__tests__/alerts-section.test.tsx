@@ -258,7 +258,7 @@ describe('alerts in this browser', () => {
     askLater();
     await mount();
     await flip('browser-alerts', true);
-    expect(text()).toContain('Your Mac asks you now in the top right corner of the screen. Press Options there and choose Allow.');
+    expect(text()).toContain('Your Mac asks you now on a card in the top right corner of the screen. Point at it, press Options and choose Allow.');
     expect(text()).not.toContain('Your browser asks');
   });
 
@@ -623,7 +623,8 @@ describe('alerts in this browser', () => {
   const home = { matchMedia: () => ({ matches: true }) };
   it.each<[string, keyof typeof AGENTS, object, string]>([
     ['Chrome or Edge', 'windowsEdge', {}, 'Press the icon left of the address, allow them there and come back here. A private window may never allow them'],
-    ['Safari on a Mac', 'mac', {}, "Allow them in Safari's settings, under Websites, then come back here. A private window"],
+    ['Safari on a Mac', 'mac', { location: { hostname: 'dusk.example.com', port: '' } }, "Allow them in Safari's settings, under Websites, then come back here. A private window may never allow them, so use a normal one. Questions, approvals"],
+    ['Safari on the computer itself', 'mac', { location: { hostname: '127.0.0.1', port: '8470' } }, `If you chose Allow, another page at “127.0.0.1” has alerts already. Open ${BRAND.name} at http://localhost:8470 then.`],
     ['an iPhone that has it on the Home Screen', 'iphone', home, `This iPhone blocks notifications from ${BRAND.name}. Allow them in its settings, under Notifications`],
   ])('says where %s allows them again', async (_browser, agent, more, words) => {
     browser.permission = 'denied';
@@ -643,8 +644,8 @@ describe('alerts in this browser', () => {
 
   it.each<[keyof typeof AGENTS, object, string]>([
     ['mac', { location: { hostname: 'dusk.example.com' } }, 'allow notifications from “dusk.example.com” in System Settings, under Notifications. A Focus hides alerts too.'],
-    ['macFirefox', {}, 'your Mac may ask about this browser in the top right corner of the screen. Press Options there and choose Allow.'],
-    ['macFirefox', home, `your Mac may ask about ${BRAND.name} in the top right corner of the screen.`],
+    ['macFirefox', {}, 'your Mac may ask about this browser on a card in the top right corner of the screen. Point at it, press Options and choose Allow.'],
+    ['macFirefox', home, `your Mac may ask about ${BRAND.name} on a card in the top right corner of the screen.`],
     ['iphone', home, `allow notifications from ${BRAND.name} in the settings of this iPhone. A Focus hides alerts too.`],
     ['android', {}, 'allow notifications from this browser in the settings of this phone. “Do not disturb” hides alerts too.'],
   ])('says where to look when a test came on %s and nobody saw it', async (agent, more, words) => {
