@@ -40,6 +40,13 @@ export function calmPriority(state: ParsedClosingBlock['state'] | undefined, kin
   return state === 'RUNNING' && kind !== 'auth_grant' && PRIORITY_SEVERITY[priority] > PRIORITY_SEVERITY.normal ? 'normal' : priority;
 }
 
+/** The kind and the priority of one question by itself. */
+const classOf = (item: NeedsOperatorItem, state: 'NEEDS YOU' | 'FAILED' = 'NEEDS YOU') =>
+  inferCardKindAndPriority(state, [item.ask, item.context, item.defaultAction].filter(Boolean).join('\n'), false);
+
+/** Whether a question asks the person to sign in or to grant something. */
+export const isSignIn = (item: NeedsOperatorItem): boolean => classOf(item).kind === 'auth_grant';
+
 /** What a message asks of the person. */
 export interface ClosingAsk {
   state: ParsedClosingBlock['state'];
@@ -78,11 +85,7 @@ export function readClosingAsk(
   // Classify EVERY item (not just the first) so a sensitive secondary item (auth_grant / outbound_draft)
   // can NEVER pass as reversible or be authorized by one-tap Take Default.
   const items = block.items.map((item, idx): NeedsOperatorItem => {
-    const itemClass = inferCardKindAndPriority(
-      state,
-      [item.ask, item.context, item.defaultAction].filter(Boolean).join('\n'),
-      false
-    );
+    const itemClass = classOf(item, state);
     if (KIND_SEVERITY[itemClass.kind] > KIND_SEVERITY[kind]) kind = itemClass.kind;
     if (PRIORITY_SEVERITY[itemClass.priority] > PRIORITY_SEVERITY[priority]) priority = itemClass.priority;
     const sensitive = itemClass.kind === 'auth_grant' || itemClass.kind === 'outbound_draft';

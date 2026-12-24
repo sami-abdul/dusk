@@ -7,8 +7,8 @@
 
 ## 2. Reports
 
-- [ ] 2.1 When two points are the same, with a test for each rule
-- [ ] 2.2 What the person dealt with stays away, by the run T3 names
+- [x] 2.1 When two points are the same, with a test for each rule
+- [x] 2.2 What the person dealt with stays away, by the run T3 names
 - [ ] 2.3 The history reader follows a report from message to message, and closes it
 - [ ] 2.4 Filing: the same card, its snooze, its answers, and the card a `NEEDS YOU` takes over
 - [ ] 2.5 The connection to T3 does the same

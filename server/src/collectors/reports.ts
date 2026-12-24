@@ -1,0 +1,326 @@
+import { extractValidAnsweredDecisions } from '../services/decisions.js';
+import { closedByThread } from '../t3-host/linked-source.js';
+import type { InboxCard, NeedsOperatorItem } from '../types.js';
+import { isSignIn, reportFingerprint } from './closing-card.js';
+
+/**
+ * An agent that goes on names its open questions in every report, each time in other words. This says which
+ * question is which, what the person has dealt with, and which card shows the rest. It works on what a
+ * reader hands it, so both readers of T3 file such questions alike.
+ *
+ * In doubt a question shows: a card too many costs a press, one too few costs an answer.
+ */
+
+/** A message of a thread. */
+export interface Turn {
+  id: string;
+  at: string;
+  /** The run T3 names on it. */
+  runId: string | null;
+  /** Whether a person wrote it. */
+  person: boolean;
+  /** What its closing lines ask: nothing when they say so, null when they do not say. */
+  asks: readonly NeedsOperatorItem[] | null;
+}
+
+/** Something the person answered to a card: on it, or in words typed in T3 that closed it. */
+export interface Answer {
+  /** When it went out, by the clock that the card has it from. */
+  sentAt: string;
+  /** Where it stands among the turns. Infinity while T3 does not show it. */
+  at: number;
+}
+
+export interface Talk {
+  turns: readonly Turn[];
+  /** By the ID of the card, oldest first. */
+  said: ReadonlyMap<string, readonly Answer[]>;
+}
+
+// ---- Which question is which ----
+
+const listed = (words: string) => new Set(words.trim().split(/\s+/));
+/** Words that only ask. All count as one, so "pick the day" is "which day", and "confirm it" is not "cancel it". */
+const ASKING = listed(`pick picked choose select decide decision decisions say tell confirm confirmation answer reply respond response approve
+  approved approval approvals ok okay yes which what who when where how whether should shall want prefer choice question ask`);
+/** Words that say the opposite of the same line without them. */
+const OPPOSITE = listed('not never no without cannot off out down back');
+const FILLER = listed(`a an the this that these those it its they them their there here i we you he she me us him her my our your yours his of for to
+  in on at by with from into onto about over under as than then so if while once until till before after since between through per via up again
+  and or but nor plus also both either each any all some other another more is are was were be been being am do does did done has have had having
+  can could may might must will would need needs needed let know give get go goes going make makes please just only still yet now open wait waits
+  waiting pending left required necessary outstanding fine ready operator etc`);
+const SAYS_YES = /\b(?:sign(?:ing|ed)?[- ]?off|go[- ]ahead|green[- ]light|yes\s*(?:or|\/)\s*no|or\s+not)\b/gi;
+/** A time that moves on with every report. In a default every time does. */
+const [DEADLINE, TIME] = ['by|until|till|before', 'at|by|from|until|till|before'].map((words) => new RegExp(
+  `\\b(?:${words.split('|').map((word) => `[${word[0].toUpperCase()}${word[0]}]${word.slice(1)}`).join('|')})\\s+(?:(?:today|tomorrow|tonight)(?:\\s+at)?\\s+)?` +
+  '(?:\\d{1,2}[:.]\\d{2}(?:\\s?[ap]m)?|\\d{1,2}\\s?[ap]m)\\b(?:\\s+(?:[A-Z]{2,5}|today|tomorrow|tonight)\\b)*', 'g'));
+
+interface Words {
+  all: Set<string>;
+  /** Those that name one thing and no other: a number, a name, a file, a link, what stands in quotes. */
+  names: Set<string>;
+  opposite: string;
+}
+
+/** A word without its ending, so that "approve", "approved" and "approval" are one. */
+function stem(word: string): string {
+  let short = word;
+  for (const ending of [/(?<!s|u|i)s$/, /(?:ing|ed|ment|al|ly|ion)$/, /e+$/]) {
+    if (short.replace(ending, '').length >= 3) short = short.replace(ending, '');
+  }
+  return short.replace(/y$/, 'i').replace(/([^aeiou])\1$/, '$1');
+}
+
+const wordsKept = new Map<string, Words>();
+
+function wordsOf(text: string): Words {
+  const kept = wordsKept.get(text);
+  if (kept) return kept;
+  const all = new Set<string>();
+  const names = new Set<string>();
+  const opposite = new Set<string>();
+  const add = (word: string, isName: boolean) => {
+    all.add(word);
+    if (isName) names.add(word);
+  };
+  const plain = text.normalize('NFKC').replace(/[\u2018\u2019]/g, "'").replace(DEADLINE, ' ').replace(SAYS_YES, ' yes ');
+  if (/[?\uff1f]/.test(plain)) all.add('?');
+  let quoted = false;
+  let starts = true;
+  for (const [word] of plain.matchAll(/\S+/g)) {
+    quoted ||= /^[(*_]*["`\u201c\u201e\u00ab]/.test(word);
+    if (/https?:\/\//i.test(word)) add(word.replace(/^[^\p{L}]+|[^\p{L}\p{N}/]+$/gu, ''), true);
+    else for (const part of word.split('/')) {
+      const core = part.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+      if (/\p{N}|[\p{L}\p{N}][._@#:=+~][\p{L}\p{N}]/u.test(core)) add(core.toLowerCase(), true);
+      else {
+        // A capital letter inside a sentence, or a word in capitals.
+        const isName = quoted || /^\p{Lu}[\p{Lu}-]+$/u.test(core) || (!starts && /^\p{Lu}/u.test(core));
+        for (const one of core.toLowerCase().split(/[^\p{L}']+/u)) {
+          if (/n't$/.test(one) || OPPOSITE.has(one)) opposite.add(/^(?:off|out|down|back)$/.test(one) ? one : 'not');
+          else if (core === 'May' && isName) add('may', true);
+          else if (ASKING.has(one)) all.add('?');
+          else {
+            const base = one.replace(/'(?:s|re|ll|ve|d|m)?$/, '');
+            if (base && !FILLER.has(base)) add(stem(base), isName);
+          }
+        }
+      }
+    }
+    if (/["`\u201c\u201d\u00bb][^\p{L}\p{N}]*$/u.test(word)) quoted = false;
+    starts = /[.!?:;][^\p{L}\p{N}]*$/u.test(word);
+  }
+  const words = { all, names, opposite: [...opposite].sort().join() };
+  if (wordsKept.size >= 5000) wordsKept.clear();
+  wordsKept.set(text, words);
+  return words;
+}
+
+/** How many words say what it is about. */
+const countAbout = (words: Iterable<string>) => [...words].filter((word) => word !== '?').length;
+const inFull = (item: NeedsOperatorItem) => `${item.ask}\n${item.context ?? ''}`;
+/** The words of a question. "Approve this:" says little, so the lines below it count there as well. */
+function subjectOf(item: NeedsOperatorItem): Words {
+  const words = wordsOf(item.ask);
+  return countAbout(words.all) >= 2 || !item.context ? words : wordsOf(inFull(item));
+}
+const written = (item: NeedsOperatorItem) => inFull(item).replace(/[^\p{L}\p{N}]+/gu, ' ').trim().toLowerCase();
+/** The words that both have, or null when each has one that the other lacks. */
+function sharedBy(a: Words, b: Words): string[] | null {
+  const shared = [...a.all].filter((word) => b.all.has(word));
+  return a.opposite === b.opposite && shared.length === Math.min(a.all.size, b.all.size) ? shared : null;
+}
+
+/** How alike two questions are, from 0, which is two questions, to 1. */
+function likeness(newer: NeedsOperatorItem, older: NeedsOperatorItem): number {
+  if (written(newer) === written(older)) return 1;
+  const [a, b] = [subjectOf(newer), subjectOf(older)];
+  const shared = sharedBy(a, b);
+  const most = Math.max(a.all.size, b.all.size);
+  if (!shared || shared.length * 2 < most || countAbout(shared) < 2) return 0;
+  return [...a.names].every((name) => b.all.has(name)) ? shared.length / most : 0;
+}
+
+/** Whether a newer question is an older one in other words. */
+export const repeats = (newer: NeedsOperatorItem, older: NeedsOperatorItem) => likeness(newer, older) > 0;
+
+/** Whether it says what the older one did not: another default, or another thing in the lines below it. */
+function bringsNews(newer: NeedsOperatorItem, older: NeedsOperatorItem): boolean {
+  const defaultOf = (item: NeedsOperatorItem) => wordsOf(item.defaultAction.replace(TIME, ' '));
+  const lacks = (item: NeedsOperatorItem, { names }: Words) => {
+    const known = [wordsOf(inFull(item)).all, defaultOf(item).all];
+    return [...names].filter((name) => !known.some((words) => words.has(name)));
+  };
+  if (newer.hasDefault) {
+    const [a, b] = [defaultOf(newer), defaultOf(older)];
+    // In a few words every word counts. In many, other words are mostly the same default.
+    const differs = Math.min(a.all.size, b.all.size) <= 3 ? !sharedBy(a, b) : a.opposite !== b.opposite;
+    if (!older.hasDefault || (older.reversible && !newer.reversible) || differs || lacks(older, a).length) return true;
+  }
+  // A count in there moves on with every report. A name does not.
+  const isOther = (names: string[]) => names.some((name) => !/^[\d.,:%]+$/.test(name));
+  return isOther(lacks(older, wordsOf(newer.context ?? ''))) && isOther(lacks(newer, wordsOf(older.context ?? '')));
+}
+
+/** The same question with nothing new to it. */
+const sameness = (newer: NeedsOperatorItem, older: NeedsOperatorItem) => (bringsNews(newer, older) ? 0 : likeness(newer, older));
+/** The same question, or one about the same thing in quite other words. */
+function nearness(newer: NeedsOperatorItem, older: NeedsOperatorItem): number {
+  const alike = likeness(newer, older);
+  if (alike) return 1 + alike;
+  const [a, b] = [subjectOf(newer).all, subjectOf(older).all];
+  const share = countAbout([...a].filter((word) => b.has(word))) / Math.max(1, Math.min(countAbout(a), countAbout(b)));
+  return share >= 1 / 3 ? share : 0;
+}
+
+/** What became of each older question among the newer ones, the most alike first. Null for one that is gone. */
+function partners(older: readonly (NeedsOperatorItem | null)[], newer: readonly NeedsOperatorItem[],
+  score: (newer: NeedsOperatorItem, older: NeedsOperatorItem) => number): (NeedsOperatorItem | null)[] {
+  const pairs = older.flatMap((one, at) => (one ? newer.map((item) => ({ at, item, score: score(item, one) })) : []))
+    .filter((pair) => pair.score > 0).sort((a, b) => b.score - a.score);
+  const found: (NeedsOperatorItem | null)[] = older.map(() => null);
+  for (const { at, item } of pairs) if (!found[at] && !found.includes(item)) found[at] = item;
+  return found;
+}
+
+// ---- What the person has dealt with ----
+
+/** Whether the agent had one message when it wrote a later one: in the run of it, or in one that began after it. */
+export function hadRead(turns: readonly Pick<Turn, 'runId'>[], message: number, later: number): boolean {
+  if (message > later) return false;
+  const run = turns[later]?.runId;
+  const its = turns[message]?.runId;
+  return !run || !its || run === its || !turns.slice(0, message).some((turn) => turn.runId === run);
+}
+
+/** Notes of the buttons that close a card without an answer. */
+const PUT_AWAY = ['', 'marked_done_in_inbox', 'batch_done_in_inbox', 'manual_done'];
+/** Notes of an answer, beside the answer's own words. */
+const ANSWERED = ['operator_confirmed', 'all_decisions_answered', 'answered_in_dusk'];
+/** The note of words typed in T3, and of a thread that went on by itself. */
+const IN_T3 = 'answered_in_t3';
+
+/** What became of a card. `gone`: its thread, a rule or a pull request closed it, and nobody dealt with it. */
+function fateOf(card: InboxCard, { said }: Talk): 'open' | 'answered' | 'put away' | 'gone' {
+  const note = card.resolutionNote ?? '';
+  if (card.status === 'open' || card.status === 'snoozed') return 'open';
+  if (card.status === 'hidden') return note === 'suppressed_by_rule' ? 'gone' : 'put away';
+  if (PUT_AWAY.includes(note)) return 'put away';
+  if (note === IN_T3) return said.get(card.id)?.some((answer) => answer.sentAt === card.resolvedAt) ? 'answered' : 'gone';
+  return ANSWERED.includes(note) || !/^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(note) ? 'answered' : 'gone';
+}
+
+type NewCard = Omit<InboxCard, 'id' | 'updatedAt'>;
+/** A question of a card, with the time of the answer it had. */
+export interface Answered {
+  item: NeedsOperatorItem;
+  answeredAt: string;
+}
+
+/** Every question of a card, also those that were answered on it before it moved on to a newer message. */
+function pointsOf(card: InboxCard, fate: ReturnType<typeof fateOf>): { item: NeedsOperatorItem; answeredAt: string | null }[] {
+  const given = extractValidAnsweredDecisions(card);
+  const whole = fate === 'answered' ? card.resolvedAt : null;
+  return [...card.items.map((item, i) => ({ item, answeredAt: given[i]?.answeredAt ?? whole })),
+    ...((card.metadata.answeredBefore ?? []) as Answered[])];
+}
+
+/** What keeps a question of a new message from being shown: the card that has it, and its answer if it had one. */
+type Verdict = { card: InboxCard; answeredAt: string | null } | null;
+
+function dealtWithBy(found: NewCard, own: InboxCard | null, cards: readonly InboxCard[], talk: Talk): Verdict[] {
+  const { turns, said } = talk;
+  const placeOf = (id: string | null | undefined) => turns.findLastIndex((turn) => turn.id === id);
+  const at = placeOf(found.askMessageId) < 0 ? turns.length : placeOf(found.askMessageId);
+  const known = cards.filter((card) => card.items.length > 0 && !card.metadata.t3RuntimeRequest)
+    .map((card) => ({ card, from: placeOf(card.askMessageId) }))
+    // What became of a question last counts.
+    .sort((a, b) => b.from - a.from || Date.parse(b.card.updatedAt) - Date.parse(a.card.updatedAt));
+  const verdicts = new Map<NeedsOperatorItem, Verdict>();
+  for (const { card, from } of known) {
+    const fate = fateOf(card, talk);
+    const points = pointsOf(card, fate);
+    // The words move on from message to message, as long as every message that says what is open names it.
+    let now: (NeedsOperatorItem | null)[] = points.map(({ item }) => item);
+    for (const { asks } of turns.slice(from + 1, at)) if (asks) now = partners(now, asks, sameness);
+    now = partners(now, found.items, sameness);
+    points.forEach(({ item, answeredAt }, i) => {
+      const isOpen = fate === 'open' && !answeredAt;
+      // An answer goes out right after the time that the card keeps for it.
+      const answer = answeredAt ? said.get(card.id)?.find(({ sentAt }) => sentAt >= answeredAt) : undefined;
+      const keeps = answeredAt ? !hadRead(turns, answer?.at ?? -1, at) : isOpen ? card !== own : fate === 'put away';
+      for (const one of new Set([now[i], ...(isOpen || answeredAt ? found.items.filter((other) => sameness(other, item) > 0) : [])])) {
+        if (one && !verdicts.has(one)) verdicts.set(one, keeps ? { card, answeredAt } : null);
+      }
+    });
+  }
+  return found.items.map((item) => verdicts.get(item) ?? null);
+}
+
+// ---- Which card shows the rest ----
+
+/** Whether a message takes over the open card of what an earlier one asked, by the state word that one had. */
+export function takesOver(newer: readonly NeedsOperatorItem[], older: readonly NeedsOperatorItem[], state: 'RUNNING' | 'DONE'): boolean {
+  const named = older.map((item) => newer.some((one) => repeats(one, item)));
+  // It replaces a report, whatever it names. What a finished agent asked stays until it is answered.
+  return state === 'RUNNING' ? named.includes(true) : named.length > 0 && !named.includes(false);
+}
+
+export interface Plan {
+  /** The questions the card shows. None: this message shows no card. */
+  items: NeedsOperatorItem[];
+  /** The card that shows them, or null for a new one. Without it the store finds the card, as for any question. */
+  link?: { card: InboxCard | null; askedAgain: boolean };
+  /** Open cards that this message leaves without a question. */
+  over?: InboxCard[];
+  /** The card of earlier reports that stays as the person closed it, so that the new one takes its fingerprint. */
+  retired?: InboxCard;
+  /** Questions of this message that were answered on its card, and the agent did not know. */
+  answeredBefore?: Answered[];
+}
+
+/**
+ * Which card a message with questions goes to, and which of them it shows. `takes` is the open card that
+ * the message takes over. `cards` are all of its thread.
+ */
+export function planAsk(found: NewCard, cards: readonly InboxCard[], talk: Talk, takes: InboxCard | null = null): Plan {
+  const isReport = found.fingerprint === reportFingerprint(found.threadId!);
+  const named = cards.find((card) => card.fingerprint === found.fingerprint && card !== takes) ?? null;
+  const left = (own: InboxCard | null) => (takes && takes !== own ? { over: [takes] } : {});
+  if (!isReport && found.metadata.closingState !== 'DONE') {
+    // An agent that stops asks as always, and on the card of its report when these words have none.
+    return { items: found.items, ...left(named ? null : takes), ...(takes && !named ? { link: { card: takes, askedAgain: true } } : {}) };
+  }
+
+  const shown = cards.find((card) => card.askMessageId === found.askMessageId && card.body === found.body && !card.metadata.t3RuntimeRequest);
+  const own = shown ?? named ?? takes;
+  const fate = own && fateOf(own, talk);
+  const isClosed = fate === 'answered' || fate === 'put away';
+  // Words typed in T3 are only taken for an answer, so the card they closed goes on.
+  const goesOn = !isClosed || own?.resolutionNote === IN_T3;
+  if (own && shown) {
+    // What a message shows is decided once.
+    if (isClosed) return { items: [], ...left(own) };
+    const kept = found.items.filter((item) => own.items.some((its) => repeats(item, its)));
+    const back = closedByThread(own) !== null || ['superseded_in_t3', IN_T3].includes(own.resolutionNote ?? '');
+    return { items: kept.length ? kept : found.items, link: { card: own, askedAgain: fate === 'gone' && back }, ...left(own) };
+  }
+
+  const verdicts = dealtWithBy(found, own, cards, talk);
+  const items = found.items.filter((_, i) => !verdicts[i]);
+  if (!items.length) {
+    const over = [own, takes].filter((card, i, all) => card && fateOf(card, talk) === 'open' && all.indexOf(card) === i) as InboxCard[];
+    return over.length ? { items, over } : { items };
+  }
+  if (!own) return { items };
+  if (isReport && !goesOn) return { items, ...left(own), retired: own, link: { card: null, askedAgain: false } };
+  const answeredBefore = found.items.flatMap((item, i) => {
+    const answeredAt = verdicts[i]?.card === own ? verdicts[i]?.answeredAt : null;
+    return answeredAt ? [{ item, answeredAt }] : [];
+  });
+  const plan = { items, ...left(own), ...(answeredBefore.length ? { answeredBefore } : {}) };
+  const before = partners(own.items, items, nearness);
+  const isNew = (item: NeedsOperatorItem) => !before.includes(item) && (own.status === 'snoozed' || isSignIn(item));
+  return { ...plan, link: { card: own, askedAgain: fate !== 'open' || items.some(isNew) } };
+}

@@ -23,14 +23,18 @@ All reports of a thread have one fixed fingerprint, so every step that looks for
 ### 2. What replaces a report
 A later message with a `Needs operator:` line, whatever its state word, and every `NEEDS YOU`. A state word alone, without the line, says nothing about the points. A `DONE` without it closes a report by the same rules as any question. A message that says "none" and only answers a question back from the person closes nothing. When a `NEEDS YOU`, a `DONE` or a `FAILED` asks a point of the report again, it takes over the card. Else the report's card closes.
 
+A wish is taken over only by a message that names all its points, because nothing replaces it as a later report does.
+
 ### 3. A wish is a question of its own
 It has its own card, closes like any question, and a report does not replace it. A wish that asks the same again takes over the card of the one before. Wishes from before the first start with the rule for `DONE` are not shown, so the update brings no wave.
 
 ### 4. Two points are the same when nothing speaks against it
-`repeats` compares the words that name something, without word endings and filler. Numbers, names and quoted words of the newer point must stand in the older one. If each side has a word the other lacks, the two are not the same. In doubt a point is shown: a card too many costs a press, one too few costs an answer. Only the snooze uses a looser rule, because a wrong guess there delays a point and does not lose it.
+`repeats` compares the words that name something, without word endings and filler. Words that only ask, such as "pick" and "which", count as one. Numbers, names and quoted words of the newer point must stand in the older one. If each side has a word the other lacks, the two are not the same. In doubt a point is shown: a card too many costs a press, one too few costs an answer. Only the snooze uses a looser rule, because a wrong guess there delays a point and does not lose it.
 
 ### 5. What the person dealt with stays away
-Decided once, when a report or a wish is first filed. A point is left out when an older open card of the thread already asks it. It is also left out when the person answered it and the run that wrote the report cannot have read that answer, by the run T3 names on each message. If they marked it done or hid it without an answer, it stays away for as long as every message with the line still names it. When the agent drops it and asks later, it shows again. An answer to one point of an open card moves on with that point until the agent has read it.
+Decided once, when a report or a wish is first filed. A point is left out when an older open card of the thread already asks it. It is also left out when the person answered it and the run that wrote the report cannot have read that very answer, by the run T3 names on each message. The card keeps such a point with the time of its answer, so the next report of that run leaves it out as well, and the first one that knew the answer shows it again. If the person marked a point done or hid it without an answer, it stays away for as long as every message with the line still names it. When the agent drops it and asks later, or names another default, it shows again.
+
+A card that the person closed on the card stays closed, with its answer, and the next report gets a new one. A card that its thread closed opens again, and so does one that words typed in T3 closed, because those are only taken for an answer.
 
 ### 6. Alerts
 A card under `RUNNING` alerts only for a sign-in or a grant, whatever priority a rule gives it, and only for asks from after the first start with this version. A new sign-in on a card that was already there alerts as well. A card under `DONE` never alerts. A `NEEDS YOU` that takes over a report's card alerts like any other.
