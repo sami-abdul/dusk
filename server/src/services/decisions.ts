@@ -1,6 +1,9 @@
 import {
   hashDecisionItem,
+  itemPrefix,
   legacyHashDecisionItem,
+  offeredPress,
+  offeredWords,
   type DecisionChoice,
   type DecisionSelectionInput,
   type StoredAnsweredDecision,
@@ -379,6 +382,16 @@ export function validateAndComposeDecisions(
       };
     }
 
+    if (d.choice === 'offered') {
+      const press = offeredPress(item.reading, d.offered);
+      if (!press || !card.askReading || d.reading !== card.askReading.id) {
+        return { ok: false, status: 409, error: `Item ${itemNum} offers other answers by now. Refresh and pick one again.` };
+      }
+      if (press.confirm && !d.confirmed) {
+        return { ok: false, status: 400, error: `Item ${itemNum} reaches somebody else or cannot be taken back, so confirm it once more.` };
+      }
+    }
+
     if (d.choice === 'override' && !(d.overrideText ?? '').trim()) {
       return {
         ok: false,
@@ -406,7 +419,7 @@ export function validateAndComposeDecisions(
   for (const d of sortedDecisions) {
     const item = card.items[d.index];
     const itemNum = item.itemNumber ?? d.index + 1;
-    const numPrefix = multi ? `${itemNum}. ` : '';
+    const numPrefix = multi ? itemPrefix(item, d.index) : '';
     let line = '';
     let storedText = '';
 
@@ -429,12 +442,15 @@ export function validateAndComposeDecisions(
     } else if (d.choice === 'hold') {
       storedText = 'Defer for now. Do not act on this yet.';
       line = `${numPrefix}${storedText}`;
+    } else if (d.choice === 'offered') {
+      storedText = offeredWords(item, d)!;
+      line = `${numPrefix}${storedText}`;
     }
 
     if (line) summaryLines.push(line);
 
     selected.revisions[d.index] = nowIso;
-    if (d.choice !== 'hold' && !d.awaitOperator) {
+    if (d.choice !== 'hold' && !d.awaitOperator && d.offered !== 'missing') {
       selected.items[d.index] = {
         choice: d.choice,
         text: storedText,

@@ -3,6 +3,8 @@ import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
 import { formatDueChip, type DueChipInfo } from '@/lib/urgency';
 import {
   isImplicitReferenceApproval,
+  itemPrefix,
+  offeredWords,
   proposedDefaultAction,
   readDefaultNote,
   requiresExplicitAnswer,
@@ -46,6 +48,8 @@ export interface RowModel {
   answered: StoredAnswer | null;
   /** Latest server revision timestamp for this item (advances on answers and defers), or null if untouched. */
   revision: string | null;
+  /** What the picked plan read of this item. */
+  reading?: NeedsOperatorItem['reading'];
 }
 
 export interface RowDraft {
@@ -253,6 +257,7 @@ function describeItem(
     deadline: { deadlineAt: item.deadlineAt ?? null, deadlinePkt: item.deadlinePkt ?? null },
     answered,
     revision,
+    ...(item.reading && { reading: item.reading }),
   };
 }
 
@@ -281,6 +286,7 @@ export const CHOICE_LABELS: Record<DecisionChoice, string> = {
   override: 'Override',
   hold: 'Defer',
   done: 'Completed',
+  offered: 'Answer',
 };
 
 /** The line under an ask that says what the agent does next: a lead, and its own words after it. */
@@ -830,23 +836,26 @@ export function decisionContextCard<
   return ask ? { ...card, summary: ask } : card;
 }
 
+/** Whether an item stays open after this answer: it is deferred, waits for the person, or asks for what is missing. */
+const leavesItOpen = (s: DecisionSelection): boolean => s.choice === 'hold' || Boolean(s.awaitOperator) || s.offered === 'missing';
+
 /** Whether sending these selections answers every item and so closes the card. */
 export function willResolve(rows: RowModel[], selections: DecisionSelection[]): boolean {
   if (rows.length === 0) return false;
-  if (selections.some((s) => s.choice === 'hold' || s.awaitOperator)) return false;
+  if (selections.some(leavesItOpen)) return false;
   const sent = new Set(selections.map((s) => s.index));
   return rows.every((row) => sent.has(row.index) || row.answered !== null);
 }
 
 /** How many items stay open after sending these selections. */
 export function remainingAfter(rows: RowModel[], selections: DecisionSelection[]): number {
-  const closing = new Set(selections.filter((s) => s.choice !== 'hold' && !s.awaitOperator).map((s) => s.index));
-  const holding = new Set(selections.filter((s) => s.choice === 'hold' || s.awaitOperator).map((s) => s.index));
+  const closing = new Set(selections.filter((s) => !leavesItOpen(s)).map((s) => s.index));
+  const holding = new Set(selections.filter(leavesItOpen).map((s) => s.index));
   return rows.filter((row) => holding.has(row.index) || (!closing.has(row.index) && row.answered === null)).length;
 }
 
 function decisionLine(row: RowModel, selection: DecisionSelection, multi: boolean): string {
-  const prefix = multi ? `${row.number}. ` : '';
+  const prefix = multi ? itemPrefix({ itemNumber: row.number, reading: row.reading }, row.index) : '';
   if (selection.awaitOperator) return `${prefix}I approve the plan. Wait for me to complete this step.`;
   switch (selection.choice) {
     case 'default':
@@ -859,6 +868,8 @@ function decisionLine(row: RowModel, selection: DecisionSelection, multi: boolea
       return `${prefix}Completed.`;
     case 'hold':
       return `${prefix}Defer for now. Do not act on this yet.`;
+    case 'offered':
+      return `${prefix}${offeredWords(row, selection) ?? ''}`;
   }
 }
 

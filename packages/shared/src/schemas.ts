@@ -6,6 +6,7 @@
  */
 
 import { z } from 'zod';
+import { askItemSchema, askReadingSchema } from './contracts/asks.schema.js';
 import { commsPersonSchema } from './contracts/comms.schema.js';
 import { contextVisibilityStateSchema } from './contracts/contexts.schema.js';
 import { t3HealthSchema } from './contracts/environments.schema.js';
@@ -24,6 +25,7 @@ import {
 } from './types.js';
 
 export * from './contracts/access.schema.js';
+export * from './contracts/asks.schema.js';
 export * from './contracts/comms.schema.js';
 export * from './contracts/environments.schema.js';
 export * from './contracts/found-workstreams.schema.js';
@@ -76,6 +78,7 @@ export const needsOperatorItemSchema = z.object({
   sensitive: z.boolean().optional(),
   deadlinePkt: nullableText,
   deadlineAt: nullableText.optional(),
+  reading: askItemSchema.optional(),
 }) satisfies z.ZodType<NeedsOperatorItem>;
 
 export const inboxCardSchema = z.object({
@@ -119,6 +122,8 @@ export const inboxCardSchema = z.object({
   metadata: z.record(z.unknown()),
   updatedAt: z.string(),
   reopenedAt: z.string().optional(),
+  askReading: askReadingSchema.optional(),
+  askReadSince: z.string().optional(),
 }) satisfies z.ZodType<InboxCard>;
 
 // ---- Workstreams ----
@@ -571,10 +576,13 @@ export const cardDecideRequestSchema = z.object({
     .array(
       z.object({
         index: z.number().int().min(0).max(50),
-        choice: z.enum(['default', 'approve', 'override', 'hold', 'defer', 'done'])
+        choice: z.enum(['default', 'approve', 'override', 'hold', 'defer', 'done', 'offered'])
           .transform((choice) => choice === 'defer' ? 'hold' as const : choice),
         awaitOperator: z.boolean().optional(),
         overrideText: z.string().max(4000).optional(),
+        offered: z.union([z.number().int().min(0).max(20), z.enum(['default', 'missing'])]).optional(),
+        reading: z.string().max(64).optional(),
+        confirmed: z.boolean().optional(),
         expectedDefaultAction: z.string().max(4000).optional(),
         expectedAsk: z.string().max(4000).optional(),
         expectedContext: z.string().max(4000).nullable().optional(),

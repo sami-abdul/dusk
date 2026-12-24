@@ -6,18 +6,29 @@
  * answers look stale, so treat each input format as a storage format.
  */
 
-import type { EnvironmentSource, InboxCard, NeedsOperatorItem } from './types.js';
+import type { AskItem, EnvironmentSource, InboxCard, NeedsOperatorItem, OfferedAnswer } from './types.js';
 
 // Available in Node and in every browser. Declared here because shared code loads neither set of types.
 declare const TextEncoder: new () => { encode(input: string): Uint8Array };
 
-export type DecisionChoice = 'default' | 'approve' | 'override' | 'hold' | 'done';
+/** `offered` is an answer that the picked plan read in the message, see `contracts/asks.ts`. */
+export type DecisionChoice = 'default' | 'approve' | 'override' | 'hold' | 'done' | 'offered';
 
 /** One answer. The `expected*` fields say what the operator saw, so a stale answer gets a 409. */
 export interface DecisionSelection {
   index: number;
   choice: DecisionChoice;
+  /** With `offered`, for a message to a person: the text that went out, when the operator changed it. */
   overrideText?: string;
+  /**
+   * With `offered`: which of `answers` of the item, or its default. `missing` asks the agent for what the item points at
+   * and the thread does not hold, and leaves the item open.
+   */
+  offered?: number | 'default' | 'missing';
+  /** With `offered`: the `id` of the reading that the operator saw. */
+  reading?: string;
+  /** With `offered`: the operator pressed once more, for an answer with `confirm`. */
+  confirmed?: boolean;
   /** Approve the plan only. The operator still has to complete the external step. */
   awaitOperator?: boolean;
   /** Required for `default` and `approve`: the exact default the operator saw. */
@@ -233,6 +244,46 @@ export function legacyHashDecisionItem(
   return sha1Hex(
     `${item.ask.trim().toLowerCase()}|${(item.defaultAction ?? '').trim().toLowerCase()}`
   ).slice(0, 16);
+}
+
+// ---- Answers that the picked plan read in the message ----
+
+/** What the agent hears once a message to a person went out. */
+export const sentWords = (to: string | null, text: string): string => `I sent ${to ? `${to} ` : ''}this text: “${text.trim()}”`;
+
+/** The press that `offered` names. Null when this item has none of that name. */
+export function offeredPress(
+  reading: AskItem | undefined,
+  offered: DecisionSelection['offered']
+): Pick<OfferedAnswer, 'says' | 'confirm'> | null {
+  if (!reading || offered === undefined) return null;
+  if (offered === 'missing') return reading.missing && { says: reading.missing.says, confirm: false };
+  return (offered === 'default' ? reading.default : reading.answers[offered]) ?? null;
+}
+
+/** So much of an item's own words names it to the agent when the message gave it no number. */
+const NAMED_BY = 80;
+
+function named(quote: string): string {
+  const words = quote.replace(/\s+/g, ' ').trim();
+  return words.length <= NAMED_BY ? words : `${words.slice(0, NAMED_BY).replace(/\s+\S*$/, '')}...`;
+}
+
+/** How a reply names one of several items: by the number that the agent gave it, else by the agent's own words. */
+export function itemPrefix({ itemNumber, reading }: Pick<NeedsOperatorItem, 'itemNumber' | 'reading'>, index: number): string {
+  const number = reading ? reading.number : itemNumber ?? index + 1;
+  return number === null ? `On “${named(reading!.quote)}”: ` : `${number}. `;
+}
+
+/** What an `offered` answer says to the agent, without the name of its item. Null when the item has no such answer. */
+export function offeredWords(
+  { reading }: Pick<NeedsOperatorItem, 'reading'>,
+  { offered, overrideText }: Pick<DecisionSelection, 'offered' | 'overrideText'>
+): string | null {
+  const press = offeredPress(reading, offered);
+  if (!press) return null;
+  const message = typeof offered === 'number' && reading!.kind === 'do' && reading!.brings.find(({ what }) => what === 'message');
+  return message && overrideText?.trim() ? sentWords(message.to, overrideText) : press.says;
 }
 
 // ---- Questions T3 asks through its own prompt ----

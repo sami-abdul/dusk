@@ -4,7 +4,7 @@ import {
   CONNECTOR_SEND_POLICIES, defaultOnboardingPreferences, HOST_CAPABILITY_NAMES,
   LAST_SAVED_STEP, LIVE_EVENT_NAMES, mergePreferences, ONBOARDING_STEP_COUNT, ONBOARDING_STEP_IDS, onboardingStepNumber, ROUTE_KINDS, ROUTE_LABELS,
   savedStep, stepSavedAs,
-  type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState, type AutomationTaskConfig,
+  type ActiveRunInfo, type AskItem, type AskReading, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState, type AutomationTaskConfig,
   type CommsAbout, type CommsItem, type CommsMessage, type CommsPerson, type ContextVisibilityState, type ContextVisibilityUpdate, type DashboardSnapshot, type EnvironmentPatch, type EnvironmentRoute,
   type FoundWorkstream, type FoundWorkstreamDetail, type WorkGroup, type WorkGroupDetail, type WorkPlace, type WorkstreamsAnswer, type WorkstreamsChanged,
   type HealthCheck, type HealthResponse, type HostCapabilities, type InboxCard, type LinkedEnvironment, type NeedsOperatorItem,
@@ -21,6 +21,8 @@ describe('schemas and types', () => {
   // Checked by the compiler in `pnpm typecheck`: a field added on one side only fails here.
   it('describe the same fields', () => {
     expectTypeOf<Out<typeof schemas.activeRunInfoSchema>>().toEqualTypeOf<ActiveRunInfo>();
+    expectTypeOf<Out<typeof schemas.askItemSchema>>().toEqualTypeOf<AskItem>();
+    expectTypeOf<Out<typeof schemas.askReadingSchema>>().toEqualTypeOf<AskReading>();
     expectTypeOf<Out<typeof schemas.auditEntrySchema>>().toEqualTypeOf<AuditEntry>();
     expectTypeOf<Out<typeof schemas.automationRunRecordSchema>>().toEqualTypeOf<AutomationRunRecord>();
     expectTypeOf<Out<typeof schemas.automationSettingsStateSchema>>().toEqualTypeOf<AutomationSettingsState>();
