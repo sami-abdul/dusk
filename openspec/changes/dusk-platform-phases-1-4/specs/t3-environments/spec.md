@@ -4,7 +4,7 @@ Connects Dusk to one or more T3 servers over whichever route works at that momen
 ## ADDED Requirements
 
 ### Requirement: Environments with Several Routes
-The server SHALL support any number of T3 environments, each with one or more routes. A route SHALL be one of Local, LAN, Tailscale or T3 Connect, tried in that order unless the operator has chosen a preferred route, which is tried first. T3's own environment ID SHALL be the identity, so two routes that report the same T3 environment SHALL be treated as one environment. A check of a route SHALL give up after a few seconds, so a route that hangs cannot stall the others.
+The server SHALL support any number of T3 environments, each with one or more routes. A route SHALL be one of Local, Tailscale, LAN or T3 Connect, tried in that order unless the operator has chosen a preferred route, which is tried first. T3's own environment ID SHALL be the identity, so two routes that report the same T3 environment SHALL be treated as one environment. A check of a route SHALL give up after a few seconds, so a route that hangs cannot stall the others.
 
 #### Scenario: Active route stops answering
 - **WHEN** the active route of an environment fails and another of its routes is healthy
@@ -22,8 +22,8 @@ The server SHALL support any number of T3 environments, each with one or more ro
 - **WHEN** the operator adds a Tailscale address for a server already connected over LAN
 - **THEN** the address becomes a second route of the existing environment and no card is duplicated
 
-### Requirement: Sign-In or Direct Pairing
-The operator SHALL be able to connect an environment by signing in through T3 Connect or by pairing with it directly. T3 Connect sign-in SHALL use a device code: the browser receives only a short-lived sign-in handle, the code to enter and an HTTPS address on T3's own domain, and one sign-in pairs one machine. Direct pairing SHALL accept a pairing link, or a pairing code together with the machine's address. Credentials SHALL stay on the server, sealed per environment, route and address with a key file that only the service user can read, and SHALL NOT appear in API responses, live events, logs or the browser.
+### Requirement: Direct Pairing
+The operator SHALL be able to connect an environment by pairing with it directly, with no account. Direct pairing SHALL accept a pairing link, or a pairing code together with the machine's address. Credentials SHALL stay on the server, sealed per environment, route and address with a key file that only the service user can read, and SHALL NOT appear in API responses, live events, logs or the browser.
 
 #### Scenario: Direct pairing
 - **WHEN** the operator pairs with a T3 server directly
@@ -32,10 +32,6 @@ The operator SHALL be able to connect an environment by signing in through T3 Co
 #### Scenario: Pairing code without an address
 - **WHEN** the operator enters a pairing code and no machine address
 - **THEN** pairing is refused with a message that asks for the address, and nothing is stored
-
-#### Scenario: Build without T3 Connect
-- **WHEN** the installation has no T3 Connect client ID
-- **THEN** the interface shows no sign-in button and no note that sign-in is off, and offers direct pairing
 
 #### Scenario: Credential expires
 - **WHEN** an environment rejects its stored credential

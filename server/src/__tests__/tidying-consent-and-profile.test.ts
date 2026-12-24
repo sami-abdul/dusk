@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { TIDYING_DISCLOSURE } from '@dusk/shared';
-import { loadConfig, t3ProfileOnDisk, t3ProfileMismatch } from '../config.js';
+import { loadConfig, t3ProfileOnDisk, T3_PROFILE_MISMATCH } from '../config.js';
 import { Store } from '../db.js';
 import * as llm from '../services/automation-llm.js';
 import { AutomationService, PICK_CARD_ID, PLAN_CARD_ID } from '../services/automation.js';
@@ -131,7 +131,7 @@ describe('tidying keeps to the bound T3 profile', () => {
     fs.rmSync(file('invocation'));
     profile('profile-b');
     const refused = await run(cfg);
-    expect(refused).toEqual({ ok: false, error: t3ProfileMismatch('profile-a'), refused: true });
+    expect(refused).toEqual({ ok: false, error: T3_PROFILE_MISMATCH, refused: true });
     expect(fs.existsSync(file('invocation'))).toBe(false);
   });
 
@@ -154,7 +154,7 @@ describe('tidying keeps to the bound T3 profile', () => {
       t3Limits: async () => [limits('claude-main', 10)],
       listSubscriptions: () => [],
       canRun: () => true,
-      profileProblem: () => t3ProfileMismatch('profile-a'),
+      profileProblem: () => T3_PROFILE_MISMATCH,
       t3TtlMs: 0,
     });
     expect((await guarded.candidates()).candidates).toEqual([]);
@@ -165,10 +165,10 @@ describe('tidying keeps to the bound T3 profile', () => {
     const assist = vi.spyOn(llm, 'runStructuredLlm');
     expect(await automation.choosePlan()).toEqual({ provider: '', model: '', effort: null });
     expect(automation.settings.provider).toBe('claude-main');
-    expect(automation.settings.providerNote).toBe(`Tidying is paused. ${t3ProfileMismatch('profile-a')}`);
+    expect(automation.settings.providerNote).toBe(`Tidying is paused. ${T3_PROFILE_MISMATCH}`);
     // Settings shows the pause before any pass, and offers no plan while paused.
     expect(new AutomationService(store, cfg, () => ({}) as never, guarded).settings).toMatchObject({
-      providerNote: `Tidying is paused. ${t3ProfileMismatch('profile-a')}`, suggestedPlan: null,
+      providerNote: `Tidying is paused. ${T3_PROFILE_MISMATCH}`, suggestedPlan: null,
     });
     expect(store.getCardById(PLAN_CARD_ID)).toBeFalsy();
     expect(store.getCardById(PICK_CARD_ID)).toBeFalsy();

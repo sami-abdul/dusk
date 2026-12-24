@@ -57,6 +57,8 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
     /** T3's list speaks of the newest message already, and a read does not hold it yet. */
     hidesNewest: false,
     title: 'Header colour', updatedAt: at(0), archivedAt: null as string | null,
+    /** What the session may do, as the code it was paired with allows. */
+    scopes: ['orchestration:read', 'orchestration:operate'],
     /** The question or approval that T3 waits on. */
     pending: null as object | null,
     /** The row of the list has a shape that this Dusk does not know. */
@@ -95,7 +97,7 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
       return respond({ environmentId: id, label: id, platform: { machine: 'desktop' }, orchestrationProtocolVersion: 2 });
     }
     if (req.headers.authorization !== 'Bearer ' + token) return respond({}, 401);
-    if (req.url === '/api/auth/session') return respond({ authenticated: true, scopes: ['orchestration:read', 'orchestration:operate'] });
+    if (req.url === '/api/auth/session') return respond({ authenticated: true, scopes: state.scopes });
     if (req.url === '/api/auth/websocket-ticket/rpc') return respond({ ticket: 'ticket-1', expiresAt: new Date(Date.now() + 60_000).toISOString() });
     respond({}, 404);
   });
@@ -150,7 +152,7 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
   const sent = () => messages.filter((m) => m.role === 'user').slice(1);
   return {
     id, askId, state, stop, start: () => listen(port), finish: () => finish(), origin: 'http://127.0.0.1:' + port,
-    session: { token, scopes: ['orchestration:read', 'orchestration:operate'], expiresAt: Date.now() + 3_600_000 },
+    session: { token, scopes: state.scopes, expiresAt: Date.now() + 3_600_000 },
     /** The agent writes, and the thread list says that the thread changed. */
     agent(text: string) { const messageId = say('assistant', text); update(); return messageId; },
     /** The agent of another thread writes to this one, as `t3 thread send` does. */
@@ -195,6 +197,7 @@ export function pair(t3: FakeT3, dbPath: string, { history = false, scopes = t3.
     routes: [{ kind: 'local', origin: t3.origin, latencyMs: null, mode: 'rpc', health: 'unknown', successes: 0, checkedAt: null, lastSuccessAt: null }],
   };
   new EnvironmentStore(seed.db, dbPath).pair(machine, 'local', { ...t3.session, scopes });
+  t3.state.scopes = scopes;
   seed.close();
 }
 
