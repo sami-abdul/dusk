@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Every Push Is Tested On GitHub
-While the repository is public, each push to a branch SHALL run the type check, every test, the build, a start of the built app and the look at it in a browser on GitHub's Linux machines, with Node and pnpm versions the README names, and SHALL publish one commit status named `dusk/tests` on exactly the pushed commit.
+While the repository is public, each push to a branch, except one that would only repeat tests, SHALL run the type check, every test, the build, a start of the built app and the look at it in a browser on GitHub's Linux machines, with Node and pnpm versions the README names, and SHALL publish one commit status named `dusk/tests` on exactly the pushed commit.
 
 #### Scenario: Everything passes
 - **WHEN** a push passes the type check, every test, the build, the start and the look at the app in a browser
@@ -39,12 +39,43 @@ While the repository is public, each push to a branch SHALL run the type check, 
 - **WHEN** a branch gets another push while its tests run
 - **THEN** the older run is cancelled and publishes no pass
 
+### Requirement: A Push That Would Repeat Tests Runs Nothing
+A push to `main` that holds exactly the files with which a commit has passed, in one of the last hundred runs, SHALL take its green status from that commit, name it, and run nothing. While the repository variable `MERGE_LINE` is `true`, a push whose newest commit only merges `main` into a commit that has passed SHALL get a green status that begins with `Not run`, and run nothing. Nothing SHALL land on such a status. Every other push, every push of the merge line, every run that somebody asks for or starts again, and every push that cannot be judged SHALL run in full. The same SHALL hold for `dusk/commands`.
+
+#### Scenario: What was tested lands
+- **WHEN** `main` gets the files with which a commit has passed
+- **THEN** its status is green at once and says `The same files as the tested` and the short name of that commit
+
+#### Scenario: It brings other packages
+- **WHEN** such a push to `main` brings a lock file whose packages no run on `main` has put aside yet
+- **THEN** everything runs, because every branch takes its packages from there
+
+#### Scenario: Main comes into a branch that has passed
+- **WHEN** somebody merges `main` into a branch that has passed, and git needs no help with it
+- **THEN** the status is green, begins with `Not run`, and whoever waits for the answer goes on
+
+#### Scenario: Somebody solved the merge
+- **WHEN** the merge holds other files than git makes of its two parents alone
+- **THEN** everything runs
+
+#### Scenario: Main comes into a branch that has not passed
+- **WHEN** the branch had failed, was still being tested or never tested when `main` came in
+- **THEN** everything runs
+
+#### Scenario: The same commit comes again
+- **WHEN** such a merge is pushed again, and has an answer from its own tests
+- **THEN** a pass stays as it is and nothing runs, and after a failure everything runs
+
+#### Scenario: Somebody wants it tested all the same
+- **WHEN** a run that was left out is started again
+- **THEN** everything runs, and that answer counts
+
 ### Requirement: A Change To The Commands Is Tried Before It Lands
-While the repository is public, GitHub's machines SHALL try the install and update commands for each push that changes a file they are made of or read, as `.github/workflows/commands.yml` lists them, and for any branch on request, and SHALL publish the commit status `dusk/commands` on exactly the commit they tried. A pull request that changes one of the listed files SHALL land only after the commands have passed with those files as they land.
+While the repository is public, GitHub's machines SHALL try the install and update commands for each push that changes a file they are made of or read, as `.github/workflows/commands.yml` lists them, except one that would only repeat tests, and for any branch on request, and SHALL publish the commit status `dusk/commands` on exactly the commit they tried. A pull request that changes one of the listed files SHALL land only after the commands have passed with those files as they land.
 
 #### Scenario: Main changed the commands too
 - **WHEN** a pull request changes a listed file, and a merge with main brings another change to one
-- **THEN** the commands are tried again, on the merge commit
+- **THEN** the commands are tried again before it lands: on the merge commit, or, when that push was left out, on the commit that the merge line makes of the two
 
 #### Scenario: Main brings nothing for the commands
 - **WHEN** the last run of such a pull request passed, and a merge with main changes no listed file
