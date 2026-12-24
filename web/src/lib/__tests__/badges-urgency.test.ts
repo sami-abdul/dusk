@@ -4,7 +4,7 @@ import { resolveWorkspaceFilter } from '@/App';
 import { InboxQueue } from '@/components/inbox/InboxQueue';
 import { WorkstreamsView } from '@/components/WorkstreamsView';
 import {
-  clearAllScopedDrafts, preserveRetiredWorkspaceDrafts, readScopedDraft, scopedDraftKey, writeScopedDraft,
+  answerDraftKey, clearAllScopedDrafts, forgetEndedAnswers, preserveRetiredWorkspaceDrafts, readScopedDraft, scopedDraftKey, writeScopedDraft,
 } from '../draft-store';
 import { describe, expect, it } from 'vitest';
 import {
@@ -384,6 +384,22 @@ describe('live workspace and queue rendering', () => {
     expect(readScopedDraft(scopedDraftKey('ws-beta', 'comms-revision', comm.id), 'v1')?.value).toBe('Revise this');
     expect(readScopedDraft(scopedDraftKey('ws-beta', 'comms-draft', comm.id), 'v2')?.value).toBe('Newer draft');
     expect(readScopedDraft(scopedDraftKey('ws-beta', 'card-draft', card.id), 'v1')).toBeNull();
+    clearAllScopedDrafts();
+  });
+
+  it('forgets what was chosen for a question of T3 once that is over, and keeps it while an answer can still go out', () => {
+    const asked = (id: string, change: Partial<InboxCard>, told?: object[]) =>
+      makeCard({ id, ...change, metadata: { t3Question: { requestId: 'request-1', mark: 'mark-1', questions: [], told } } });
+    const cards = [
+      asked('cancelled', { status: 'done', resolutionNote: 't3_request_cancelled' }, []),
+      asked('expired', { status: 'done', resolutionNote: 't3_request_expired' }, []),
+      asked('answered', { status: 'done', resolutionNote: 'Dark' }, [{ question: 'Which blue?', answer: ['Dark'] }]),
+      asked('waits', { status: 'open', resolutionNote: null }),
+      asked('closed by hand', { status: 'done', resolutionNote: 'marked_done_in_inbox' }),
+    ];
+    for (const card of cards) writeScopedDraft(answerDraftKey(card, 'request-1'), '{}', 'mark-1');
+    forgetEndedAnswers({ cards });
+    expect(cards.filter((card) => readScopedDraft(answerDraftKey(card, 'request-1'), 'mark-1')).map(({ id }) => id)).toEqual(['waits', 'closed by hand']);
     clearAllScopedDrafts();
   });
 });

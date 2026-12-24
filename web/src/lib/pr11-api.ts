@@ -1,5 +1,6 @@
 import {
   ApiError,
+  apiFetch,
   assertMutationResult,
   assertStartThreadResult,
   isValidDashboardSnapshot,
@@ -465,13 +466,15 @@ export function normalizeProviderCatalogPayload(res: unknown): ProviderCatalogEn
   return out;
 }
 
-/** What the app asks the server about plans, T3's own questions and background tidying. */
+const ofMachine = (environmentId?: string) => (environmentId ? `?environment=${encodeURIComponent(environmentId)}` : '');
+
+/** What the app asks the server about plans and background tidying. */
 export const pr11Api = {
-  /** Fetches and normalizes the dynamic T3 provider + model + effort option catalog. */
-  getProviderCatalog: async (): Promise<ProviderCatalogEntry[]> => {
+  /** The plans of a machine, with their models and efforts. Without one, those of this computer's own T3. */
+  getProviderCatalog: async (environmentId?: string): Promise<ProviderCatalogEntry[]> => {
     const res = await pr11Fetch<
       { providers?: unknown[]; catalog?: unknown[] } | unknown[]
-    >('/api/providers/catalog');
+    >(`/api/providers/catalog${ofMachine(environmentId)}`);
     return normalizeProviderCatalogPayload(res);
   },
 
@@ -480,29 +483,6 @@ export const pr11Api = {
     const res = await pr11Fetch<unknown>('/api/providers/catalog');
     return { providers: normalizeProviderCatalogPayload(res), profile: catalogProfileOf(res) };
   },
-
-  /** Submits structured answers to a pending T3 native user-input request via documented MCP. */
-  respondPendingRequest: (
-    threadId: string,
-    requestId: string,
-    payload: {
-      answers: Record<string, string>;
-      expectedQuestionsHash: string;
-      clientRequestId?: string;
-    }
-  ) =>
-    pr11Fetch<{
-      ok: boolean;
-      resolved: boolean;
-      stillPending: boolean;
-      snapshot: DashboardSnapshot;
-    }>(
-      `/api/threads/${encodeURIComponent(threadId)}/requests/${encodeURIComponent(requestId)}/respond`,
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }
-    ).then(assertMutationResult),
 
   /** Configures a thread's provider, model, and optional thinking level / effort. */
   configureThreadWithEffort: (
@@ -527,8 +507,9 @@ export const pr11Api = {
       }
     ).then(assertMutationResult),
 
-  /** Starts a new T3 thread with optional effort/thinking level. */
+  /** Starts a thread, on a machine or without one through this computer's `t3` command. */
   startThreadWithEffort: (payload: {
+    environmentId?: string;
     projectId: string;
     message: string;
     title?: string;
@@ -541,7 +522,7 @@ export const pr11Api = {
     clientRequestId?: string;
     confirmNotDelivered?: boolean;
   }) =>
-    pr11Fetch<{
+    apiFetch<{
       ok: boolean;
       threadId: string | null;
       threadLink: string | null;
@@ -549,6 +530,7 @@ export const pr11Api = {
     }>('/api/threads/start', {
       method: 'POST',
       body: JSON.stringify({
+        environmentId: payload.environmentId,
         projectId: payload.projectId,
         message: payload.message,
         title: payload.title,
@@ -580,9 +562,9 @@ export const pr11Api = {
     return plans as unknown as TidyingPlans;
   },
 
-  /** The room in every plan T3 names, as it says now, by the plan's ID. Empty while T3 does not answer. */
-  getPlanRooms: async (): Promise<Record<string, PlanQuota>> => {
-    const raw = await pr11Fetch<unknown>('/api/providers/room');
+  /** The room in every plan T3 names, as it says now, by the plan's ID, of a machine or of this computer. Empty while T3 does not answer. */
+  getPlanRooms: async (environmentId?: string): Promise<Record<string, PlanQuota>> => {
+    const raw = await pr11Fetch<unknown>(`/api/providers/room${ofMachine(environmentId)}`);
     const rooms = isRecord(raw) ? raw.rooms : null;
     if (!isRecord(rooms) || !Object.values(rooms).every(isPlanQuota)) {
       throw new ApiError('Unexpected room of the plans', 200, false);

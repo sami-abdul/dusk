@@ -195,6 +195,9 @@ export const t3ProjectSchema = z.object({
   workspace: z.string(),
   defaultProvider: nullableText,
   defaultModel: nullableText,
+  defaultOptions: z.record(z.string(), z.string()).optional(),
+  environmentId: z.string().optional(),
+  worktree: z.boolean().optional(),
 }) satisfies z.ZodType<T3Project>;
 
 export const t3CoverageSchema = z.object({
@@ -545,6 +548,17 @@ export const cardReplyRequestSchema = z.object({
     .default([]),
 });
 
+/** `POST /api/cards/:id/answer`: what a person chose in T3's own form, for the request and the words their page showed. */
+export const cardAnswerRequestSchema = z.object({
+  requestId: z.string().min(1).max(500),
+  mark: z.string().regex(/^[a-f0-9]{64}$/),
+  // Some agents name a question by all its words.
+  answers: z.record(z.string().min(1).max(60_000), z.object({
+    picks: z.array(z.number().int().min(0)).max(500),
+    own: z.string().max(REPLY_MAX_CHARS).nullable(),
+  }).strict()),
+}).strict();
+
 /** `POST /api/cards/:id/decide`. */
 export const cardDecideRequestSchema = z.object({
   decisions: z
@@ -675,6 +689,7 @@ export const commsActionRequestSchema = z.object({
 export { LATER_ACTIVITY_CODE } from './later-activity.js';
 
 export type CardReplyRequest = z.output<typeof cardReplyRequestSchema>;
+export type CardAnswerRequest = z.output<typeof cardAnswerRequestSchema>;
 export type CardDecideRequest = z.output<typeof cardDecideRequestSchema>;
 export type TakeDefaultRequest = z.output<typeof takeDefaultRequestSchema>;
 export type CardStatusRequest = z.output<typeof cardStatusRequestSchema>;

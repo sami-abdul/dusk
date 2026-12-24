@@ -17,9 +17,11 @@ Types and rules that the server and the web app have to agree on.
 | `@dusk/shared/drafts` | How a draft stands in an agent's message, and which drafts a card shows |
 | `@dusk/shared/reply-context` | The context added to a reply |
 | `@dusk/shared/state-changes` | What changed between two states of the app, and how a page applies it |
+| `@dusk/shared/git-ref` | Which names a new thread may start its branch from |
 | `@dusk/shared/later-activity` | The question asked before a draft is sent when something came after it |
 | `@dusk/shared/long-text` | How a very long message is cut for a card and for a page |
 | `@dusk/shared/restart` | What the server says about starting itself again |
+| `@dusk/shared/t3-asks` | What an agent asks with T3's own form, and what counts as an answer |
 | `@dusk/shared/whatsapp` | The states of the WhatsApp connection on a Mac, and its chat list |
 | `@dusk/shared/about` | What the server says about the version that runs |
 

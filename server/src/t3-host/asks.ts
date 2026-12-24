@@ -3,6 +3,8 @@ import { isOver, isScheduledPrompt, parseClosingBlock, type DraftBlock } from '.
 import { collected, DRAFT_START } from '../collectors/thread-drafts.js';
 import type { Store } from '../db.js';
 import type { NeedsOperatorItem } from '../types.js';
+import type { ToldAnswer } from '@dusk/shared/t3-asks';
+import type { KeptQuestion } from './questions.js';
 import type { Message, Run } from './types.js';
 
 /**
@@ -47,6 +49,8 @@ export interface AskContent {
   buriedTurns?: number;
   /** For a closing block: the run that ended with it failed, so this one card says both. */
   runFailed?: boolean;
+  /** For a question that T3 waits on: its words. Null while T3 has not sent them, or when a card cannot show all of them. */
+  question?: KeptQuestion | null;
 }
 
 /**
@@ -178,9 +182,11 @@ export function anchorOf(ask: Pick<StoredAsk, 'askId'> & { closure?: Closure | n
  * Whether a full read from T3 that shows a closed ask still open may open it again. A closure that
  * is not a person's answer may be undone. A person's answer may not, unless all there is
  * of it is a message of the ask's own moment that the read lists before the ask: that message
- * answered something earlier, and reached this inbox after the ask did.
+ * answered something earlier, and reached this inbox after the ask did. A question or an approval of T3's
+ * own is looked at here only when T3 asks it anew, and then no earlier answer counts.
  */
 function reopenable(ask: StoredAsk, listedFirst: ReadonlySet<string>): boolean {
+  if (ask.kind === 'request') return true;
   const { closure } = ask;
   if (closure?.answered) return Boolean(closure.tie && closure.by && listedFirst.has(closure.by));
   return REOPENABLE.has(ask.resolutionNote ?? '');
@@ -305,6 +311,25 @@ export class EnvironmentAskStore {
       `UPDATE environment_asks SET status = 'done', resolved_at = ?, resolution_note = ?, closure_json = ?, updated_at = ?
          WHERE id = ? AND (status = 'open' OR resolution_note = ?)`
     ).run(now, note, writeClosure(closure), now, id, LEFT_LIST).changes) > 0;
+  }
+
+  /**
+   * Closes a question or an approval with how T3 says it ended, and with what was answered. One that closed because T3
+   * did not name it any more takes what T3 says of its end since.
+   */
+  over(id: string, note: string, told: readonly ToldAnswer[] = []): boolean {
+    const now = new Date().toISOString();
+    return Number(this.db.prepare(
+      `UPDATE environment_asks SET status = 'done', resolved_at = coalesce(resolved_at, ?), resolution_note = ?, updated_at = ?,
+         content_json = CASE WHEN json_type(content_json, '$.question') = 'object' THEN json_set(content_json, '$.question.told', json(?)) ELSE content_json END
+         WHERE id = ? AND kind = 'request' AND (status = 'open' OR resolution_note IN (?, ?))`
+    ).run(now, note, now, JSON.stringify(told), id, LEFT_LIST, NOT_PENDING).changes) > 0;
+  }
+
+  /** A thread's questions and approvals of which nobody knows yet how they ended, whether they are over or not. */
+  unclear(environmentId: string, nativeThreadId: string): StoredAsk[] {
+    return (this.db.prepare(`SELECT * FROM environment_asks WHERE environment_id = ? AND native_thread_id = ? AND kind = 'request'
+      AND (status = 'open' OR resolution_note = ?)`).all(environmentId, nativeThreadId, NOT_PENDING) as Row[]).map(rowToAsk);
   }
 
   /** Opens again an ask that closed only with its thread. */

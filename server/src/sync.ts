@@ -63,6 +63,7 @@ import type { PushService } from './services/push.js';
 import type { VoiceService } from './services/voice.js';
 import { linkedSource } from './t3-host/linked-source.js';
 import type { PlanReport } from './t3-host/plan-checks.js';
+import { questionOf } from './t3-host/questions.js';
 import { computerName } from './this-computer.js';
 import type { WhatsAppIntake } from './whatsapp/intake.js';
 import type {
@@ -1613,7 +1614,7 @@ export class SyncEngine {
 
   private async syncAll(notifyPush: boolean, { cached = false, accounts = true } = {}): Promise<void> {
     const startedAt = performance.now();
-    const reads = accounts ? this.accountReads.start({ notify: notifyPush }) : null;
+    const reads = accounts ? this.accountReads.start({ notify: notifyPush, timed: cached }) : null;
     await this.runOrJoinPass(notifyPush, cached);
     if (!reads || this.closing) return;
     this.watchT3During(reads, notifyPush);
@@ -2336,6 +2337,14 @@ export class SyncEngine {
     this.announce();
   }
 
+  /** The card of a question says what set out for these very words while nobody knows whether that arrived. */
+  private withTriedAnswer(card: InboxCard): InboxCard {
+    const question = card.status === 'open' || card.status === 'snoozed' ? questionOf(card) : null;
+    const tried = question && card.threadId ? this.store.answers.get(card.threadId, question.requestId) : null;
+    return tried?.drafts && tried.mark === question?.mark
+      ? { ...card, metadata: { ...card.metadata, t3Question: { ...question, tried: tried.drafts, ...(tried.taken && { taken: true }) } } } : card;
+  }
+
   /**
    * What the app shows. Hidden contexts are left out here and nowhere earlier, so collectors,
    * automation and the stored rows treat them like any other.
@@ -2350,7 +2359,7 @@ export class SyncEngine {
     );
     // Tell the client which items the decide endpoint treats as sensitive, with the same rule.
     const cards = shownCards.map((card) => {
-      const hydrated = ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests));
+      const hydrated = this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests)));
       return hydrated.items.length === 0
         ? hydrated
         : {

@@ -1,7 +1,7 @@
 import { request as http } from 'node:http';
 import { request as https } from 'node:https';
-import { BRAND } from '@dusk/shared/brand';
 import { z } from 'zod';
+import { clientName } from '../this-computer.js';
 import { socketOptions, type Target } from './address.js';
 import { AuthError, BASE_SCOPES, HostError, authSession, descriptor, ticket, type AuthSession } from './types.js';
 
@@ -70,15 +70,21 @@ export async function describe(to: Target, signal: AbortSignal, expected?: strin
 /** T3 gives one answer to a code that is wrong, spent or too old. */
 export const CODE_REFUSED = 'That pairing code is wrong, already used or too old. Make a new one in T3, then try again.';
 
-/** Trades a pairing code for a session. T3 grants what was asked for, as far as the code allows. */
-export async function exchange(to: Target, code: string, signal: AbortSignal, requested: readonly string[] = BASE_SCOPES) {
+/**
+ * Trades a pairing code for a session. T3 grants what was asked for, as far as the code allows. In its list of clients
+ * T3 shows the name a code brings, and the client's own only for a code without one. A code a person made, `theirs`,
+ * can bring any, such as `t3 pair`. Below it T3 shows what the client says it runs on, so the client's name goes there too.
+ */
+export async function exchange(to: Target, code: string, signal: AbortSignal, requested: readonly string[] = BASE_SCOPES, theirs = false) {
+  const name = clientName();
   let raw: unknown;
   try {
     raw = await checkedJson(to, '/oauth/token', signal, { body: new URLSearchParams({
       grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
       requested_token_type: 'urn:ietf:params:oauth:token-type:access_token',
       subject_token_type: 'urn:t3:params:oauth:token-type:environment-bootstrap',
-      subject_token: code, client_label: BRAND.name, client_device_type: 'desktop', scope: requested.join(' '),
+      subject_token: code, client_label: name, ...(theirs ? { client_os: name } : {}), client_device_type: 'desktop',
+      scope: requested.join(' '),
     }) });
   } catch (error) {
     throw error instanceof AuthError ? new AuthError(CODE_REFUSED) : error;
@@ -88,7 +94,7 @@ export async function exchange(to: Target, code: string, signal: AbortSignal, re
   }).parse(raw);
   const scopes = result.scope.split(' ');
   if (!scopes.includes('orchestration:read')) throw new AuthError('That pairing code cannot read threads. Make a new one in T3, then try again.');
-  return authSession.parse({ token: result.access_token, scopes, expiresAt: Date.now() + result.expires_in * 1000 });
+  return authSession.parse({ token: result.access_token, scopes, expiresAt: Date.now() + result.expires_in * 1000, name });
 }
 
 export function authorization(session: AuthSession): Record<string, string> {

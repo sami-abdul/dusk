@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { emailAddressIn, groupCommsPeople } from '@dusk/shared/comms-people';
+import { readQuestions } from '@dusk/shared/t3-asks';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { withoutFolders } from '../actions/t3-dispatch.js';
 import type { WhatsAppMacAdapter } from '../adapters/whatsapp-mac.js';
 import {
   classifyStoredCommsItem, collectVaultComms, extractLastMessages, isAutomatedSender, isOperatorSender, looksLikeHtml, openMessages,
@@ -22,6 +24,7 @@ import { canSafelySupersede, cardResolutions } from '../services/card-dedup.js';
 import { readDefaultNote, requiresExplicitAnswer } from '../services/decision-policy.js';
 import { formatReplyContextSummary } from '../services/reply-context.js';
 import { closedIn, markOf } from '../t3-host/asks.js';
+import { asksTheSame, headline, keep, told } from '../t3-host/questions.js';
 import { shellThread, type Message } from '../t3-host/types.js';
 import type { CommsItem, CommsMessage, InboxCard, RuntimeConfig } from '../types.js';
 import { WhatsAppIntake } from '../whatsapp/intake.js';
@@ -134,6 +137,11 @@ describe('a rule reads a hard text in little time', () => {
     'the question that goes out with an answer': (text) => formatReplyContextSummary(text),
     'a link to sign in': (text) => cardResolutions(twice(`Sign in to https://id.example/x?a=${text}`, { kind: 'auth_grant' })),
     'a text with links': (text) => restoreThreadLinks(NOTHING, 'thread-1', [`[masked:high-entropy] https://id.example/${text}`]),
+    'a question in the form of T3': (text) => {
+      // One of more than 60,000 letters is not read at all.
+      const asked = readQuestions([{ id: 'q', question: `${text} [masked:token]`, options: [] }]);
+      return asked && [keep('r', 'i', asked), headline(asked), told(asked, { q: text }), asksTheSame({ requestId: 'r', mark: '', questions: asked }, asked, true)];
+    },
   };
   it.each(Object.entries(WHOLE))('%s', (_, rule) => expect(slowText(rule, [1_000, 20_000, 60_000])).toBeNull());
 
@@ -167,6 +175,7 @@ describe('a rule reads a hard text in little time', () => {
     ['an answer to a request for two things', 'approve it and ', (run) => openMessages(talk([said(`${run}.x?`), said('Approved the invoice.', true, 'm2')]), ['Operator'])],
     ['an answer about a call', 'w-', (run) => openMessages(talk([said('Can you approve the budget?'), said(`Approved the call ${run}`, true, 'm2')]), ['Operator'])],
     ['a file that somebody attached', 'please find ', (run) => openQuestions({ conversationKey: 'k', messages: [said(run, true)] }, ['Operator'])],
+    ['a folder in what the t3 command said', '"C:/a', (run) => withoutFolders(run)],
     ['the end of a mail', '.', (run) => classifyStoredCommsItem(talk([said(`Thanks.\nGet Outlook for a${run}\rx`)], 'Email'), ['Operator'], [])],
   ];
   it.each(BEGUN)('%s', (_, run, read) => expect(cost(() => read(filled(run, 60_000)))).toBeLessThan(1_000));
@@ -374,7 +383,7 @@ describe('what a mail or a chat says', () => {
     });
     const value = [mail('m1', `a@${'.'.repeat(40_000)} `), mail('m2', 'dana@northwind.example')];
     const before = process.cpuUsage();
-    const { items } = await messageReaders(() => 1).readers['outlook-zoho'](
+    const { items } = await messageReaders(() => 1)['outlook-zoho'](
       { connectorId: 'outlook-zoho', via: 'oauth', token: 'made-up', settings: {}, account: null },
       { http: async () => ({ status: 200, body: { value } }), ghApi: async () => null },
     );
