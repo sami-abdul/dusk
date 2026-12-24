@@ -312,13 +312,16 @@ export default async function run(report, { repo, out, home, temp }) {
   let undo;
   await report.point(startOver, async () => {
     const command = leaving('start-over.sh');
+    const met = faults.length;
     const answer = await agree(terminal, command);
     check(answer.status === 0, `$ ${command}\n${said(answer)}`);
-    await page.goto(BASE, { waitUntil: 'domcontentloaded' });
-    await page.locator('[data-onboarding]').waitFor({ timeout: 20_000 });
-    await shot('8-started-over');
     undo = /run: (sh \S*scripts\/start-over\.sh --with \S+)/.exec(answer.output)?.[1];
     check(undo, `It does not say how to take the old inbox back.\n${said(answer)}`);
+    await page.goto(BASE, { waitUntil: 'domcontentloaded' });
+    // The page was open until now, and an empty inbox does not know the thread it asked about. That is no fault.
+    faults.push(...faults.splice(met).filter((one) => !/^404 GET \/api\/threads\/|status of 404 /.test(one)));
+    await page.locator('[data-onboarding]').waitFor({ timeout: 20_000 });
+    await shot('8-started-over');
     return `$ ${command}\n${said(answer)}`;
   }, { needs: ready });
 
@@ -328,7 +331,7 @@ export default async function run(report, { repo, out, home, temp }) {
     await holdsStill(last, again);
     await opens('9-took-it-back');
     return `$ ${undo}\n${said(again)}`;
-  }, { needs: startOver });
+  }, { needs: undo ? ready : startOver });
 
   const removed = 'Remove it, and keep what is mine';
   let kept;
@@ -452,9 +455,7 @@ export default async function run(report, { repo, out, home, temp }) {
 
   await report.point('The page met no fault', () => {
     fs.writeFileSync(path.join(out, 'page-faults.txt'), faults.join('\n'));
-    // The page is open as someone starts over, and an empty inbox does not know the thread it asks about.
-    const unknown = (one) => /^404 GET \/api\/threads\/|status of 404 /.test(one) && one.endsWith(`in "${startOver}"`);
-    const real = realFaults(faults).filter((one) => !unknown(one));
+    const real = realFaults(faults);
     check(real.length === 0, real.join('\n'));
   }, { needs: ready });
 
