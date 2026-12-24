@@ -177,7 +177,7 @@ export function closingCard(
 }
 
 /** How a card is filed whose every item the person's own words settled before it was one: done, with those words. Null for any other. */
-export function closedByWords({ kind, metadata }: Pick<InboxCard, 'kind' | 'metadata'>): Pick<InboxCard, 'status' | 'resolutionNote' | 'resolvedAt'> | null {
+export function doneByWords({ kind, metadata }: Pick<InboxCard, 'kind' | 'metadata'>): Pick<InboxCard, 'status' | 'resolutionNote' | 'resolvedAt'> | null {
   const closed = metadata.closedByWords as ClosedByWords | undefined;
   return closed ? {
     status: 'done', resolutionNote: kind === 'auth_grant' ? 'operator_confirmed' : closed.words.slice(0, 140), resolvedAt: closed.at,

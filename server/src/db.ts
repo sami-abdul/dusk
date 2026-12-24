@@ -67,6 +67,16 @@ function nextCardVersion(previous: string, nowMs = Date.now()): string {
 const isBeforeReopening = (at: string, reopenedAt: string | null | undefined): boolean =>
   Boolean(reopenedAt) && !(Date.parse(at) > Date.parse(reopenedAt!));
 
+/** What the items of a card ask, from how they are stored. */
+function asksIn(itemsJson: string | null): string[] {
+  try {
+    const items = JSON.parse(itemsJson || '[]') as { ask?: unknown }[];
+    return Array.isArray(items) ? items.flatMap((item) => (typeof item?.ask === 'string' && item.ask.trim() ? [item.ask.trim()] : [])) : [];
+  } catch {
+    return [];
+  }
+}
+
 /** A card that opens, or that something else closes, is no longer closed by the person's words. */
 const NOT_BY_WORDS = "metadata_json = json_remove(metadata_json, '$.closedByWords')";
 
@@ -918,22 +928,20 @@ export class Store {
     const rows = this.db.prepare(
       "SELECT summary, title, items_json FROM cards WHERE thread_id = ? AND id != ? AND status = 'open'"
     ).all(threadId, cardId) as Array<{ summary: string; title: string; items_json: string }>;
-    const out: string[] = [];
-    for (const row of rows) {
-      const base = (row.summary || row.title || '').trim();
-      if (base) out.push(base);
-      try {
-        const items = JSON.parse(row.items_json || '[]') as Array<{ ask?: string }>;
-        if (Array.isArray(items)) {
-          for (const it of items) {
-            if (typeof it?.ask === 'string' && it.ask.trim()) out.push(it.ask.trim());
-          }
-        }
-      } catch {
-        // Ignore malformed items_json
-      }
-    }
-    return out;
+    return rows.flatMap((row) => [(row.summary || row.title || '').trim(), ...asksIn(row.items_json)].filter(Boolean));
+  }
+
+  /** What the agent of a card asked after it and still waits for, or did when the person wrote, the last of it first. */
+  asksAfter({ id, threadId, askCreatedAt }: Pick<InboxCard, 'id' | 'threadId' | 'askCreatedAt'>, writtenAt: string): string[] {
+    const rows = this.db.prepare(
+      `SELECT summary, title, items_json, status, ask_created_at, resolved_at FROM cards
+       WHERE thread_id = ? AND id != ? AND json_extract(metadata_json, '$.t3RuntimeRequest') IS NULL ORDER BY ask_created_at DESC LIMIT 20`
+    ).all(threadId, id) as { summary: string; title: string; items_json: string; status: string; ask_created_at: string; resolved_at: string | null }[];
+    const [from, to] = [Date.parse(askCreatedAt), Date.parse(writtenAt)];
+    return rows.filter((row) => {
+      const at = Date.parse(row.ask_created_at);
+      return at > from && at <= to && (row.status === 'open' || row.status === 'snoozed' || Date.parse(row.resolved_at ?? '') >= to);
+    }).map((row) => asksIn(row.items_json).join(' / ') || (row.summary || row.title || '').trim()).filter(Boolean);
   }
 
   hasWaitingNativePrompt(threadId: string): boolean {

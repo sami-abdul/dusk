@@ -13,7 +13,7 @@ import { isImplicitReferenceApproval, pointsToOtherDefaults, proposedDefaultActi
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
-import { closedByWords, closingCard, draftLines, readClosingAsk, type ClosingAsk } from './closing-card.js';
+import { closingCard, doneByWords, draftLines, readClosingAsk, type ClosingAsk } from './closing-card.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { outOfTime, readTogether, type Row, type T3Answer } from './t3-joined-reads.js';
@@ -8275,7 +8275,7 @@ async function readT3History(
         : cardResolutions(candidates, pullRequestsByThread);
     const openCandidates: (typeof candidates)[number][] = [];
     for (const card of candidates) {
-      const settled = closedByWords(card);
+      const settled = doneByWords(card);
       if (settled) {
         cards.push({ ...card, ...settled });
         continue;

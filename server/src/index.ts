@@ -9,7 +9,7 @@ import type { T3ProviderLimits } from './t3-host/provider-limits.js';
 import { asksTheSame, choicesFor, choseTheSame, howItEnded, maskIn, questionOf, told, type KeptQuestion } from './t3-host/questions.js';
 import { replyIds, startIds, type ReplyIds } from './t3-host/reply-ids.js';
 import { HostError, textHash, threadId as t3Id, UnknownOutcome } from './t3-host/types.js';
-import { AnswerReader, type WordsOnTheirWay } from './answers/reader.js';
+import { AnswerReader, closedByWords, type WordsOnTheirWay } from './answers/reader.js';
 import { answerPrompt, answerSchema, answerValidator, type ReadAnswer } from './answers/question.js';
 import { PlanAtOnce } from './services/ask-at-once.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
@@ -114,6 +114,7 @@ import {
   extractValidAnsweredDecisions,
   hashDecisionItem,
   mergeDecisionProgress,
+  isPressedAfter,
   staleDecisionError,
   validateAndComposeDecisions,
 } from './services/decisions.js';
@@ -1613,8 +1614,14 @@ export async function createApp(opts?: {
     store.repliesInOwnWords(card.id, seen)]);
 
   /** Whether a plan read that the person's own words settled the last of this card. They can go on all the same. */
-  const isClosedByWords = (card: InboxCard) => card.status === 'done' && Boolean(card.metadata.closedByWords);
+  const isClosedByWords = (card: InboxCard) => card.status === 'done' && closedByWords(card) !== undefined;
   const takesAnswer = (card: InboxCard) => card.status === 'open' || isClosedByWords(card);
+  /** How long after a press its answer still goes out on a card that the person's words have closed. */
+  const PRESS_IS_NEW_MS = 60_000;
+  const closedMeanwhile = (card: InboxCard) => ({
+    error: `This card closed with what you wrote: “${closedByWords(card)!.words.slice(0, 80)}”. Look at it again before you send this.`,
+    dispatchFailedBeforeDelivery: true,
+  });
 
   /** Whether a card still shows an ask, as it was before its answer went out. The link may close it for that very answer. */
   function stillShows(fresh: InboxCard | null, asked: InboxCard): fresh is InboxCard {
@@ -3041,7 +3048,10 @@ export async function createApp(opts?: {
       }
       const decideRequestKey = clientRequestKey(body.clientRequestId, 'decide', id);
       const expectedItemHashes = card.items.map((it) => hashDecisionItem(it));
-      const composed = validateAndComposeDecisions(card, body, uploadsDir);
+      // An older press does not go out after the words that closed the card: the agent may have gone on with them.
+      if (!arrived && isClosedByWords(card) && (body.waitedMs ?? 0) > PRESS_IS_NEW_MS) return reply.code(409).send(closedMeanwhile(card));
+      const pressedAt = body.waitedMs === undefined ? null : Date.now() - body.waitedMs;
+      const composed = validateAndComposeDecisions(card, body, uploadsDir, pressedAt);
       if (!composed.ok) {
         return arrived ? finished() : reply.code(composed.status).send({ error: composed.error });
       }
@@ -3052,9 +3062,8 @@ export async function createApp(opts?: {
       const progressFor = (latest: InboxCard) => {
         const current = extractDecisionProgress(latest);
         for (const { index } of body.decisions) {
-          // A press wins over what a plan read in the person's words meanwhile.
-          if (current.revisions[index] !== validated.revisions[index] && current.items[index]?.by !== 'words') {
-            return staleDecisionError(latest.items[index].itemNumber ?? index + 1);
+          if (current.revisions[index] !== validated.revisions[index] && !isPressedAfter(current.items[index], pressedAt)) {
+            return staleDecisionError(latest.items[index].itemNumber ?? index + 1, current.items[index]);
           }
         }
         return {
@@ -3273,8 +3282,8 @@ export async function createApp(opts?: {
       const source = linkedSource(card);
       const refused = source && refuseLinked(card, source, body);
       if (refused) return reply.code(409).send(refused);
-      if (!takesAnswer(card)) {
-        return reply.code(409).send({ error: `Card is already ${card.status}` });
+      if (card.status !== 'open') {
+        return reply.code(409).send(isClosedByWords(card) ? closedMeanwhile(card) : { error: `Card is already ${card.status}` });
       }
       if (
         body?.expectedAskMessageId !== undefined &&
@@ -3301,16 +3310,15 @@ export async function createApp(opts?: {
       let sentAt: string | undefined;
       let nextAnswered: unknown = null;
       const initialProgress = extractDecisionProgress(card);
-      // Preserve previously answered items and dispatch defaults ONLY for remaining pending items. The press also wins
-      // over what a plan read in the person's words, where their page still showed the item as open.
-      const shownOpen = new Set((body?.expectedItems ?? []).map((entry) => entry.index));
-      const isPending = (idx: number, { items } = initialProgress) => !items[idx] || (items[idx].by === 'words' && shownOpen.has(idx));
-      const pendingIndices = card.items.map((_it, idx) => idx).filter((idx) => isPending(idx));
       const sameRevisions = (latest: InboxCard) => {
-        const now = extractDecisionProgress(latest);
-        return card.items.every((_, index) => now.revisions[index] === initialProgress.revisions[index] || isPending(index, now));
+        const { revisions } = extractDecisionProgress(latest);
+        return card.items.every((_, index) => revisions[index] === initialProgress.revisions[index]);
       };
       if (card.items.length > 0) {
+        // Preserve previously answered items and dispatch defaults ONLY for remaining pending items
+        const pendingIndices = card.items
+          .map((_it, idx) => idx)
+          .filter((idx) => !initialProgress.items[idx]);
         if (pendingIndices.length === 0) {
           return reply.code(400).send({ error: 'All decision items on this card are already answered.' });
         }
@@ -3437,7 +3445,7 @@ export async function createApp(opts?: {
         if (await blockWaitingPrompt(reply, card.threadId)) return reply;
         if (
           await blockStaleLiveT3Ask(reply, card, {
-            selectedIndices: pendingIndices,
+            selectedIndices: card.items.map((_it, idx) => idx).filter((idx) => !initialProgress.items[idx]),
             checkAllItems: card.items.length === 0,
             rejectAppendedItems: true,
           })
@@ -3447,6 +3455,7 @@ export async function createApp(opts?: {
         const beforeDispatch = store.getCardById(id);
         if (
           beforeDispatch?.threadId !== card.threadId ||
+          beforeDispatch.status !== 'open' ||
           !cardAskStillMatches(beforeDispatch, expectedAskMsgId, expectedItemHashes) ||
           !sameRevisions(beforeDispatch) ||
           changed()

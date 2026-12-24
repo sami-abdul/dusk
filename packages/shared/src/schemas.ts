@@ -595,6 +595,11 @@ export const cardDecideRequestSchema = z.object({
     .optional()
     .default([]),
   markDone: z.boolean().optional(),
+  /**
+   * How long ago the person pressed, since an answer can wait for a connection. No time of day, because the page's clock may
+   * stand wrong. A press wins over what the person wrote before it, and over nothing they wrote later.
+   */
+  waitedMs: z.number().int().min(0).optional(),
   clientRequestId: z.string().min(1).max(128).optional(),
   confirmNotDelivered: z.boolean().optional().default(false),
 });
