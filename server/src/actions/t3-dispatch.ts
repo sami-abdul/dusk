@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
+import { isGitName } from '@dusk/shared';
 import { askerStillIn, SIGNED_OUT } from '../access/asker.js';
 import { t3CliBaseArgs, t3CliProblem } from '../adapters/t3-cli.js';
 import { type T3McpClient, t3MutationStatus } from '../services/t3-mcp.js';
@@ -10,7 +11,6 @@ const execFileAsync = promisify(execFile);
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 const THREAD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{1,127}$/;
 const IDENT_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
-const GIT_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
 const OPTION_ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const OPTION_VALUE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const MAX_OPTIONS = 24;
@@ -55,21 +55,6 @@ export function isValidProjectId(projectId: string): boolean {
 
 export function isValidProviderOrModel(value: string): boolean {
   return IDENT_RE.test(value);
-}
-
-export function isValidGitRef(ref: string): boolean {
-  if (!GIT_REF_RE.test(ref)) return false;
-  if (
-    ref.includes('..') ||
-    ref.includes('//') ||
-    ref.includes('@{') ||
-    ref.endsWith('/') ||
-    ref.endsWith('.') ||
-    ref.endsWith('.lock')
-  ) {
-    return false;
-  }
-  return true;
 }
 
 /** The installed command does not take what it was called with, and would say the same again. */
@@ -433,7 +418,7 @@ export async function startT3Thread(
       failedBeforeDelivery: true,
     };
   }
-  if (opts.worktree && !isValidGitRef(opts.worktree.trim())) {
+  if (opts.worktree && !isGitName(opts.worktree.trim())) {
     return {
       ok: false,
       threadId: null,
@@ -452,7 +437,7 @@ export async function startT3Thread(
         failedBeforeDelivery: true,
       };
     }
-    if (!isValidGitRef(opts.branch.trim())) {
+    if (!isGitName(opts.branch.trim())) {
       return {
         ok: false,
         threadId: null,

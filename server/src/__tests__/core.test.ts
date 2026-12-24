@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { extractStartedThreadId, isValidGitRef, isValidProjectId } from '../actions/t3-dispatch.js';
+import { isGitName } from '@dusk/shared';
+import { extractStartedThreadId, isValidProjectId } from '../actions/t3-dispatch.js';
 import {
   classifyCommsAttention,
   classifyStoredCommsItem,
@@ -1562,11 +1563,11 @@ Summary intro paragraph for the weekly call.
     expect(isValidProjectId('.')).toBe(false);
     expect(isValidProjectId('../etc')).toBe(false);
     expect(isValidProjectId('--help')).toBe(false);
-    expect(isValidGitRef('origin/main')).toBe(true);
-    expect(isValidGitRef('feat/my-branch')).toBe(true);
-    expect(isValidGitRef('-flag')).toBe(false);
-    expect(isValidGitRef('main..evil')).toBe(false);
-    expect(isValidGitRef('refs/heads/foo.lock')).toBe(false);
+    expect(isGitName('origin/main')).toBe(true);
+    expect(isGitName('feat/my-branch')).toBe(true);
+    expect(isGitName('-flag')).toBe(false);
+    expect(isGitName('main..evil')).toBe(false);
+    expect(isGitName('refs/heads/foo.lock')).toBe(false);
 
     const { app } = await createApp({
       dbPath: ':memory:',

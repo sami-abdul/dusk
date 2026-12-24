@@ -633,7 +633,7 @@ export class RpcClient {
         await this.call('orchestration.launchThread', command, { interrupt: false, ms: LAUNCH_MS })).threadId;
     } catch (error) {
       if (error instanceof HostError && error.status === 502) throw error;
-      throw new UnknownOutcome('T3 did not answer, so it is not known whether the thread started.', 503);
+      throw new UnknownOutcome('T3 did not answer.', 503);
     }
   }
 

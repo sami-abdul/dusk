@@ -37,7 +37,6 @@ import { ZodError, z } from 'zod';
 import {
   configureT3Thread,
   dispatchToT3Thread,
-  isValidGitRef,
   isValidProjectId,
   isValidProviderOrModel,
   isValidT3Options,
@@ -158,7 +157,7 @@ import {
 import { createReplyDelivery } from './linked-accounts/reply.js';
 import { DATA_DIR, forgetRunning, localUrl, noteRunning, startParent, StartProblem } from './start-checks.js';
 import { SyncEngine } from './sync.js';
-import type { AboutResponse } from '@dusk/shared';
+import { isGitName, type AboutResponse } from '@dusk/shared';
 import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, WorkstreamSource,
 } from './types.js';
@@ -3903,11 +3902,11 @@ export async function createApp(opts?: {
         options: modelOptions,
         worktree: z.preprocess(
           emptyToUndefined,
-          z.string().trim().refine(isValidGitRef, 'Invalid worktree base ref').optional()
+          z.string().trim().refine(isGitName, 'Invalid worktree base ref').optional()
         ),
         branch: z.preprocess(
           emptyToUndefined,
-          z.string().trim().refine(isValidGitRef, 'Invalid branch name').optional()
+          z.string().trim().refine(isGitName, 'Invalid branch name').optional()
         ),
         clientRequestId: z.preprocess(
           emptyToUndefined,
@@ -3991,7 +3990,7 @@ export async function createApp(opts?: {
       if (inFlightThreadStartRequests.has(startRequestKey) ||
           !reserveRequest(startRequestKey, { retryUncertain: body.confirmNotDelivered })) {
         return reply.code(409).send({
-          error: 'This start went out already. Look in T3 whether the thread is there before you start it again.',
+          error: 'This start went out already.',
         });
       }
       inFlightThreadStartRequests.add(startRequestKey);
@@ -4019,7 +4018,7 @@ export async function createApp(opts?: {
       return reply
         .code(res.timedOut ? 504 : 502)
         .send({
-          error: res.stderr || 'T3 did not start the thread. Look in T3 whether it is there before you try again.',
+          error: res.stderr || 'T3 did not say which thread it started.',
           ...(preDelivery ? { dispatchFailedBeforeDelivery: true } : {}),
         });
     }
