@@ -3,7 +3,7 @@
 import { z } from 'zod';
 import {
   WORK_BUILD_STAGES, WORK_CONTEXT_MAX, WORK_HOLD_KINDS, WORK_NAME_MAX, WORK_PLACE_KINDS, WORKSTREAM_DISMISSALS, WORKSTREAM_STANDINGS,
-  WORKSTREAM_WAIT_KINDS, WORKSTREAMS_WITHOUT_PLAN,
+  WORKSTREAM_WAIT_KINDS, WORKSTREAMS_WITHOUT_PLAN, pullBuild,
   type DismissedWorkstream, type FoundTask, type FoundWorkstream, type FoundWorkstreamDetail, type WorkAgent, type WorkBuild, type WorkBuildChange,
   type WorkBuildCounts, type WorkBuildsAnswer, type WorkGroup, type WorkGroupChange, type WorkGroupDetail, type WorkGroupMake, type WorkHold,
   type WorkMessage, type WorkMessageChange, type WorkMessagesAnswer, type WorkModule, type WorkPlace, type WorkPlaceMove, type WorkProgress,
@@ -17,6 +17,8 @@ const count = z.number().int().nonnegative();
 const webUrl = z.string().max(2_000).regex(/^https?:\/\/[^\s/]/i, 'Only http and https open from here.');
 /** One that has a thread or an address in it, as long as an address of this server takes it. */
 const longId = z.string().min(1).max(1_400);
+/** What a message or a reminder is about, as `WorkMessage.about` names it. A bare key could be a task of two accounts. */
+const aboutId = longId.regex(/^(?:workstream$|(?:task|thread):[^\s]|pull:https?:\/\/[^\s])/, 'Say which task or build this is about by its ID.');
 
 export const workGroupSchema = z.object({
   id: z.string(),
@@ -130,9 +132,9 @@ export const workBuildSchema = z.object({
   startedAt: z.string().nullable(),
   movedAt: z.string().nullable(),
   landedAt: z.string().nullable(),
-}).refine(({ id, pull }) => id.startsWith('pull:') === (pull !== null), 'A build with a pull request goes by it, and no other one does.')
+}).refine(({ id, pull }) => (pull ? id === pullBuild(pull.url) : id.startsWith('thread:')), 'A build with a pull request goes by it, and no other one does.')
   // The person can say that it has no task, so `taskBy` can stand alone.
-  .refine(({ task, taskId, taskBy }) => (task === null) === (taskId === null) && (task === null || taskBy !== null), 'A build says which task it has, and how that is known.') satisfies z.ZodType<WorkBuild>;
+  .refine(({ task, taskId, taskBy }) => (task === null) === (taskId === null) && (task === null ? taskBy === null || taskBy === 'person' : taskBy !== null), 'A build says which task it has, and how that is known.') satisfies z.ZodType<WorkBuild>;
 
 export const workModuleSchema = z.object({
   id: z.string(),
@@ -285,10 +287,10 @@ export const workBuildChangeSchema = z.union([
 ]) satisfies z.ZodType<WorkBuildChange>;
 
 export const workMessageChangeSchema = z.union([
-  z.object({ about: longId }).strict(),
+  z.object({ about: aboutId }).strict(),
   z.object({ link: z.enum(['confirmed', 'not_about_it']) }).strict(),
 ]) satisfies z.ZodType<WorkMessageChange>;
 
-export const workReminderMakeSchema = z.object({ about: longId, to: id }).strict() satisfies z.ZodType<WorkReminderMake>;
+export const workReminderMakeSchema = z.object({ about: aboutId, to: id }).strict() satisfies z.ZodType<WorkReminderMake>;
 
 export const workstreamsUndoSchema = z.object({ undo: id }).strict() satisfies z.ZodType<WorkstreamsUndo>;
