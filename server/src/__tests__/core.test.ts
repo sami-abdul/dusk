@@ -541,17 +541,15 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     });
     expect(ssrfPush.statusCode).toBe(400);
 
-    // 6. Hide-with-rule persists, and deleting the rule cleanly reopens the card
+    // 6. A rule that hides persists, and deleting it cleanly reopens the card
     const hideRes = await app.inject({
       method: 'POST',
-      url: `/api/cards/${card.id}/status`,
+      url: '/api/rules',
       payload: {
-        status: 'hidden',
-        rememberRule: {
-          matchField: 'keyword',
-          matchValue: 'deploy target',
-          reason: 'Handled automatically by CI',
-        },
+        ruleType: 'suppress',
+        matchField: 'keyword',
+        matchValue: 'deploy target',
+        reason: 'Handled automatically by CI',
       },
     });
     expect(hideRes.statusCode).toBe(200);
@@ -797,26 +795,20 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     expect(raisedCard.priority).toBe('normal');
     expect(raisedCard.score).toBeGreaterThanOrEqual(60);
 
-    // 4. Hiding with remember + edited non-matching keyword keeps the card hidden
+    // 4. A card hidden by hand stays hidden when a rule comes that does not match it
     const hideCard = store.upsertCard({
       ...baseCardInput(),
       fingerprint: 'fp_nonmatch_hide',
       threadId: 'thread-hide-1',
     }).card;
-    const hideRes = await app.inject({
+    await app.inject({ method: 'POST', url: `/api/cards/${hideCard.id}/status`, payload: { status: 'hidden' } });
+    const ruleRes = await app.inject({
       method: 'POST',
-      url: `/api/cards/${hideCard.id}/status`,
-      payload: {
-        status: 'hidden',
-        rememberRule: {
-          matchField: 'keyword',
-          matchValue: 'totally_unrelated_phrase_xyz',
-          reason: 'Skip unrelated alerts',
-        },
-      },
+      url: '/api/rules',
+      payload: { ruleType: 'suppress', matchField: 'keyword', matchValue: 'totally_unrelated_phrase_xyz' },
     });
-    expect(hideRes.statusCode).toBe(200);
-    expect(hideRes.json().snapshot.cards.find((c: InboxCard) => c.id === hideCard.id).status).toBe(
+    expect(ruleRes.statusCode).toBe(200);
+    expect(ruleRes.json().snapshot.cards.find((c: InboxCard) => c.id === hideCard.id).status).toBe(
       'hidden'
     );
 

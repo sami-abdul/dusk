@@ -233,9 +233,9 @@ Close and Tomorrow on a tracker item SHALL wait a few seconds with an Undo befor
 ### Requirement: Hiding Once Is The Normal Choice
 Hide SHALL hide the one card. A rule that hides later cards SHALL be made only in a second step that names what it hides. The same SHALL hold for a priority that applies to later cards.
 
-#### Scenario: Hide with two keys
-- **WHEN** the person presses X and then Enter
-- **THEN** that card is hidden and no rule exists
+#### Scenario: Hide with one key
+- **WHEN** the person presses X
+- **THEN** that card is hidden, no rule exists, and the notice offers one for its thread
 
 ### Requirement: Rules Are Named And Can Be Overruled
 A card hidden by a rule SHALL name the rule in words and SHALL offer to remove it. A card the person reopened SHALL stay open, whatever rules match it.

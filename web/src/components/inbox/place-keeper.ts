@@ -7,6 +7,10 @@ export function fieldIn(view: Element): Element | null {
   return active && view.contains(active) && active.matches('input, textarea') ? active : null;
 }
 
+/** Where a message ends in the conversation, however far that is scrolled. */
+export const footIn = (view: HTMLElement, row: Element): number =>
+  row.getBoundingClientRect().bottom - view.getBoundingClientRect().top + view.scrollTop;
+
 /**
  * Keeps the field that a person types in where it stands in the view, whatever joins or grows above it:
  * the rest of the conversation, the full text of a long question, a picture.
