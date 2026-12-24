@@ -1,9 +1,9 @@
 import { READER_BOUNDS, localHistoryState, type LocalHistoryState } from '../adapters/t3-history.js';
-import { closingCard, draftLines, readClosingAsk, readPlainQuestion, type ClosingAsk } from '../collectors/closing-card.js';
+import { closingCard, readClosingAsk, readPlainQuestion, type ClosingAsk } from '../collectors/closing-card.js';
 import { parseClosingBlock } from '../collectors/t3.js';
+import { collected, draftFacts, draftNames } from '../collectors/thread-drafts.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
-import { readableText } from '../long-texts.js';
 import { personTimeZone } from '../person-time.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { askPushAlias, pushKey, runKey } from '../services/push.js';
@@ -156,6 +156,11 @@ export class LinkedCards {
     return closed;
   }
 
+  /** Whether the link brings what this machine's threads say. The history reader does for this computer, until the link took over. */
+  keeps(environmentId: string): boolean {
+    return environmentId !== this.config.t3EnvironmentId || this.tookOver;
+  }
+
   /** Every open and snoozed card. */
   private unfinished(): InboxCard[] {
     return [...this.store.listCards('open'), ...this.store.listCards('snoozed')];
@@ -237,7 +242,9 @@ export class LinkedCards {
       linkedSource(card)?.textHash === linkedSource(words)?.textHash && linkedSource(card)?.askId === ask.askId) return this.done(ask, card.id);
 
     const { priority, score, status, appliedRuleIds } = evaluateCardWithRules(words, this.store.listRules());
-    const alerted = card && !askedAgain && this.store.hasPushBeenSent(pushKey(card));
+    // An earlier version named the card by its ask.
+    const byAsk = ask.id + ':' + ask.askAt;
+    const alertedAs = card && !askedAgain ? [byAsk, pushKey(card)] : [byAsk];
     const filed = this.store.upsertCard({
       ...words, priority, score, status, appliedRuleIds, resolutionNote: status === 'hidden' ? 'suppressed_by_rule' : null,
       id: this.store.getCardById(ask.id) ? undefined : ask.id,
@@ -247,12 +254,13 @@ export class LinkedCards {
     // The agent asked again, in the same words, what a person had opened again: this card shows the new ask alone.
     const before = card && linkedSource(card);
     if (before && before.askId !== ask.askId) this.asks.resolve(shownAsk(before), 'superseded_in_t3');
-    // An earlier version named the card by its ask. An ask that alerted then, or before this inbox kept
-    // every ask, is no news, nor is a card that was worded anew.
+    // An ask that alerted before, also under another name, or from before this inbox kept every ask, is no news.
     const until = ask.kind === 'plain' ? this.oldUntil.plain
       : ask.kind === 'closing' && tellsOfFailure(ask) ? this.oldUntil.reports : this.oldUntil.asks;
-    const old = time(ask.askAt) <= until || this.store.hasPushBeenSent(ask.id + ':' + ask.askAt);
-    if (old || alerted) this.store.markPushSent(pushKey(filed.card), filed.card.id);
+    const isFromBefore = time(ask.askAt) <= until;
+    const old = isFromBefore || this.store.hasPushBeenSent(byAsk);
+    if (isFromBefore) this.store.markPushSent(pushKey(filed.card), filed.card.id);
+    else this.store.carryPush(alertedAs, pushKey(filed.card), filed.card.id);
     // Nor is what waited on another machine before the person connected that, where dozens can wait at
     // once. This holds for the ask alone: when the agent asks the same again later, the card alerts.
     const waited = ask.environmentId !== this.config.t3EnvironmentId && time(ask.askAt) < time(machine.addedAt);
@@ -424,14 +432,14 @@ export class LinkedCards {
     const report = this.untiedReport(ask);
     // Words that turned out to be another run's report are not this run's, which only failed.
     const all = content.untiedReport && !report ? FAILED_RUN : content.body;
-    const text = readableText(all);
+    const { text, drafts } = collected(all);
     if (text !== all) environment.textHash = textHash(all);
     const messageId = ask.kind === 'request' ? null : isPlaceholder(ask) ? report : ask.askId;
     const writtenAt = content.writtenAt ?? ask.askAt;
     const block = messageId && ask.kind !== 'plain' ? parseClosingBlock(text, writtenAt) : null;
     const said = block?.state === 'NEEDS YOU' || block?.state === 'FAILED'
-      ? readClosingAsk(threadId, content.threadTitle, text, block)
-      : ask.kind === 'plain' ? readPlainQuestion(threadId, content.threadTitle, text, { ask: content.summary, offer: Boolean(content.offer) })
+      ? readClosingAsk(threadId, content.threadTitle, text, block, drafts)
+      : ask.kind === 'plain' ? readPlainQuestion(threadId, content.threadTitle, text, { ask: content.summary, offer: Boolean(content.offer) }, drafts)
         : unread(ask, text === FAILED_RUN ? FAILED_RUN : content.summary);
     return {
       ...closingCard(said, {
@@ -439,7 +447,8 @@ export class LinkedCards {
         workspace: classifyWorkspace(this.config, content.threadTitle), text, messageId, createdAt: writtenAt,
         buriedTurns: content.buriedTurns ?? 0,
       }),
-      metadata: { environment, closingState: said.state, ...draftLines(said), ...(content.runFailed ? { runFailed: true } : {}),
+      metadata: { environment, closingState: said.state, ...(content.runFailed ? { runFailed: true } : {}),
+        ...draftFacts(messageId, said.drafts, draftNames(threadId, (id) => this.store.threadDrafts(id))),
         // Without a value it also takes the words from before off the card, once T3 asks something that no card can show.
         ...(ask.kind === 'request' ? { t3Question: content.question ?? undefined, t3SignIn: content.signIn ?? undefined } : {}) },
     };
@@ -469,7 +478,7 @@ function unread(ask: StoredAsk, summary: string): ClosingAsk {
 
 /** What a card notes of its ask that the link does not know itself, such as what the history reader read. */
 function otherFacts(card: InboxCard): Record<string, unknown> {
-  const { environment, closingState, draftBody, draftContact, draftChannel, runFailed, answeredDecisions, changedItemIndices,
-    remainingCount, closedByThread: before, ...facts } = card.metadata;
+  const { environment, closingState, draftId, draftIds, draftBody, draftContact, draftChannel, runFailed, answeredDecisions,
+    changedItemIndices, remainingCount, closedByThread: before, ...facts } = card.metadata;
   return facts;
 }
