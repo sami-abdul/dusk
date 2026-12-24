@@ -1,6 +1,7 @@
 import { answersFor, answersMark, answersText, questionsMark, toldAnswers, type CardQuestion, type T3Drafts, type T3Question, type ToldAnswer } from '@dusk/shared/t3-asks';
 import { cutText } from '../long-texts.js';
 import { NOT_PENDING } from './asks.js';
+import { SIGN_IN_ENDS } from './sign-ins.js';
 import type { TriedAnswer } from './tried-answers.js';
 import { hide } from './types.js';
 
@@ -126,6 +127,7 @@ export const REQUEST_ENDS = { expired: 't3_request_expired', cancelled: 't3_requ
 export function howItEnded({ status, answers }: { status?: string | null; answers?: Record<string, unknown> | null },
   tried: Pick<TriedAnswer, 'answers' | 'drafts'> | null, shown?: readonly T3Question[]): string {
   if (status === 'expired' || status === 'cancelled') return REQUEST_ENDS[status];
+  if (status && Object.hasOwn(SIGN_IN_ENDS, status)) return SIGN_IN_ENDS[status as keyof typeof SIGN_IN_ENDS];
   if (!answers) return NOT_PENDING;
   const sent = shown && tried?.drafts ? answersFor(shown, tried.drafts) : null;
   const isOurs = tried?.answers === answersMark(answers) || (sent !== null && shownAs(answersText(answers), answersText(sent)));
