@@ -191,7 +191,9 @@
   .work-line[data-brief] { grid-template: "mark name says out" auto / 18px minmax(0, 1fr) auto auto; }
   .work-line[data-brief] > .work-line-name { -webkit-line-clamp: 1; }
   .work-line[data-brief] > .work-line-says { margin-left: 6px; line-height: 18px; white-space: nowrap; }
-  .work-line[data-brief] > .work-line-out { width: 13px; margin-left: -2px; overflow: hidden; justify-content: flex-end; }
+  .work-line[data-brief] > .work-line-out { margin-left: -2px; }
+  /* The sign says that the line leads out, and what its tool calls it stands behind that */
+  .work-line[data-brief] > .work-line-out > span:not(:last-child) { display: none; }
 }
 
 /* A pull request. The whole of it leads to its page */

@@ -7,7 +7,7 @@ import { ApiError } from '@/lib/api';
 import { errorWords } from '@/lib/comms-words';
 import { cn } from '@/lib/utils';
 import { forgetTypedContext, keepTypedContext, typedContext } from '@/lib/work-context-typed';
-import { MORE_IN_PANEL } from './WorkPanel';
+import { MORE_IN_PANEL } from './PanelFailed';
 
 const useIsoLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 

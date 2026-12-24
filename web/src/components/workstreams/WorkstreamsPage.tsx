@@ -51,11 +51,17 @@ const SLIDE = {
   away: (instant: boolean) => ({ x: '100%', transition: instant ? { duration: 0 } : spring.moderate.exit }),
 };
 
+/** The part of the panel that was asked for, and of which workstream. Another one begins with what needs the person. */
+interface AskedPart {
+  of: string;
+  part: PanelPart;
+}
+
 /** How the page was left, so that coming back to it finds it the same. */
 interface Left {
   tab: WorkTab;
   chosen: Chosen | null;
-  part: PanelPart | null;
+  part: AskedPart | null;
   open: string | null;
   quiet: ReadonlySet<string>;
   scroll: number;
@@ -129,8 +135,7 @@ export function WorkstreamsPage({
   const [tab, setTab] = useState(left.tab);
   const [query, setQuery] = useState('');
   const [chosen, setChosen] = useState(left.chosen);
-  /** The part of the panel that was asked for. Another workstream begins with what needs the person. */
-  const [part, setPart] = useState(left.part);
+  const [asked, setAsked] = useState(left.part);
   /** The one whose tasks show under its row. */
   const [open, setOpen] = useState(left.open);
   const [quiet, setQuiet] = useState(left.quiet);
@@ -176,8 +181,9 @@ export function WorkstreamsPage({
     if (current && !same(current, chosen)) setChosen(current);
   }, [current, chosen]);
   useEffect(() => {
-    left = { ...left, tab, chosen: current, part, open, quiet };
-  }, [tab, current, part, open, quiet]);
+    left = { ...left, tab, chosen: current, part: asked, open, quiet };
+  }, [tab, current, asked, open, quiet]);
+  const part = asked && current?.kind === 'work' && asked.of === current.id ? asked.part : null;
   const latest = useRef({ phone, wide, current, part });
   latest.current = { phone, wide, current, part };
   // The focus goes along, for example when a change is taken back, so that the next key means the one that is marked
@@ -304,7 +310,7 @@ export function WorkstreamsPage({
   /** Shows one in the panel. Nothing in the list moves. */
   const openWork = useCallback((id: string) => {
     setChosen({ kind: 'work', id });
-    setPart(null);
+    setAsked(null);
     if (!latest.current.wide) showSide();
   }, []);
   /** Shows its pull requests. A second press goes back to what needs the person. */
@@ -312,7 +318,7 @@ export function WorkstreamsPage({
     const { current: was, part: now, wide: beside } = latest.current;
     const one: Chosen = { kind: 'work', id };
     setChosen(one);
-    setPart(beside && now === 'pulls' && same(was, one) ? null : 'pulls');
+    setAsked(beside && now === 'pulls' && same(was, one) ? null : { of: id, part: 'pulls' });
     if (!beside) showSide();
   }, []);
   const foldWork = useCallback((id: string) => steady({ kind: 'work', id }, () => setOpen((now) => (now === id ? null : id))), [steady]);
@@ -385,7 +391,7 @@ export function WorkstreamsPage({
     setQuery('');
     setTab('all');
     setChosen({ kind: 'work', id });
-    setPart(null);
+    setAsked(null);
     if (phone) return showSide();
     // Among the quiet ones it would stay behind their line
     if (standing === 'quiet') setQuiet((now) => (now.has(its) ? now : new Set(now).add(its)));
@@ -407,7 +413,7 @@ export function WorkstreamsPage({
   const goTo = (id: string) => {
     const one: Chosen = { kind: 'work', id };
     if (!phone) setChosen(one);
-    setPart(null);
+    setAsked(null);
     focusLine(listRef.current, one);
     lineOf(listRef.current, one)?.querySelector<HTMLElement>('.work-row')?.scrollIntoView({ block: 'nearest' });
   };
@@ -450,6 +456,8 @@ export function WorkstreamsPage({
   };
   const write = (one: Chosen) => {
     setChosen(one);
+    // The field stands where the panel says what it is about
+    setAsked({ of: one.id, part: 'about' });
     if (!wide) showSide();
     setWriting(one);
   };
@@ -567,7 +575,7 @@ export function WorkstreamsPage({
       if (!into) return;
       // Where the page shows one group, the other one may stand in none that is shown
       if (!shown.rows.some((one) => one.id === into.id)) return leave(own, mergeWork(own, into));
-      void changes.make({ ...mergeWork(own, into), ...goingTo({ kind: 'work', id: into.id }, phone ? null : into.id) });
+      void changes.make({ ...mergeWork(own, into), ...goingTo({ kind: 'work', id: into.id }, open === own.id ? null : open) });
       if (!phone) goTo(into.id);
     } else if (what.do === 'dismiss') {
       const into = what.how.why === 'duplicate' ? workOf(what.how.of) : undefined;
@@ -602,6 +610,13 @@ export function WorkstreamsPage({
   useWorkKeys({
     step,
     search: () => searchRef.current?.focus(),
+    fold: (out) => {
+      const one = aimed();
+      const own = !phone && one?.kind === 'work' ? workOf(one.id) : undefined;
+      if (!own || own.counts.tasks === 0 || out === (open === own.id)) return false;
+      foldWork(own.id);
+      return true;
+    },
     escape: () => {
       if (sideShown) closeSide();
       else if (open && !phone && order.some(({ id }) => id === open)) steady({ kind: 'work', id: open }, () => setOpen(null));
@@ -651,17 +666,17 @@ export function WorkstreamsPage({
   );
   const panel = current?.kind === 'group' && group ? (
     <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-3 pb-[max(32px,env(safe-area-inset-bottom))] max-md:px-2.5 max-md:pt-1">
-    <GroupPanel
-      key={`group:${group.id}`}
-      group={group}
-      title={!phone && title}
-      context={contextFor(current, group)}
-      detail={details.group(group.id)}
-      failed={details.failed(current)}
-      onRetry={retry}
-      nowMs={nowMs}
-      sought={sought?.id === group.id ? sought : null}
-    />
+      <GroupPanel
+        key={`group:${group.id}`}
+        group={group}
+        title={!phone && title}
+        context={contextFor(current, group)}
+        detail={details.group(group.id)}
+        failed={details.failed(current)}
+        onRetry={retry}
+        nowMs={nowMs}
+        sought={sought?.id === group.id ? sought : null}
+      />
     </div>
   ) : panelRow && (
     <WorkPanel
@@ -674,7 +689,7 @@ export function WorkstreamsPage({
       onRetry={() => ask({ kind: 'work', id: panelRow.id })}
       nowMs={nowMs}
       part={part}
-      onPart={setPart}
+      onPart={(next) => setAsked({ of: panelRow.id, part: next })}
       onOpenCard={onOpenCard}
       onPlaceMenu={(button, place) => openMenu({ kind: 'work', id: panelRow.id }, button, { from: 'panel', place, page: place ? 'place' : 'add', end: place !== undefined })}
       heldPlace={menu?.from === 'panel' ? menu.place : null}

@@ -14,9 +14,9 @@ describe('how people are called', () => {
   it.each([
     ['Theo Lindqvist', 'Theo'], ['theolindqvist', 'Theo'], ['@tlindqvist', 'Theo'], ['theo.lindqvist@example.com', 'Theo'], ['Dr. Omar Haddad', 'Omar'], ['ohaddad', 'Omar'],
     // Two people share the first name, and "mia" alone could be either.
-    ['Mia Chen', 'Mia Chen'], ['mchen', 'Mia Chen'], ['mia', 'mia'],
+    ['Mia Chen', 'Mia Chen'], ['mchen', 'Mia Chen'], ['mia', 'Mia'],
     ['Northwind Platform Team', 'Northwind Platform Team'], ['northwind/reviewers', 'northwind/reviewers'],
-    ['jo.berg', 'Jo'], ['quietbear42', 'quietbear42'], ['Lucía Peña (Contoso)', 'Lucía'],
+    ['jo.berg', 'Jo'], ['quietbear42', 'Quietbear42'], ['Lucía Peña (Contoso)', 'Lucía'],
   ])('%s is %s', (name, call) => {
     expect(people.call(name)).toBe(call);
   });

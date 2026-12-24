@@ -82,6 +82,16 @@ describe('a search', () => {
     expect(found('northwind/prices')).toEqual([['prices', 'northwind/prices']]);
   });
 
+  it('finds somebody who has something to do there, and says what, also where the row does not name them', () => {
+    const wait = { on: 'Theo', kind: 'review' as const, text: 'Checkout in one step', ref: '#214', since: null, url: null };
+    const holds = (id: string) => (id === 'shop' ? { ...inside(id)!, waits: [{ ...wait, on: 'you' }, wait, { ...wait, kind: 'late' as const, text: 'Return policy page', ref: 'NW-131' }] } : undefined);
+    const by = (query: string) => list({ query, inside: holds }).flatMap(({ rows: hits }) => hits.map((hit) => hit.found));
+    expect(by('theo')).toEqual([{ kind: 'pull_request', ref: '#214', text: 'Theo: Checkout in one step' }]);
+    expect(by('policy theo')).toEqual([{ kind: 'task', ref: 'NW-131', text: 'Theo: Return policy page' }]);
+    // The thing itself, once nobody is asked for
+    expect(by('checkout')).toEqual([{ kind: 'pull_request', ref: '#214', text: 'Checkout in one step' }]);
+  });
+
   it('finds a workstream by what it is about without a line for it, and nothing for other words', () => {
     expect(found('1998')).toEqual([['archive', null]]);
     expect(found('zebra')).toEqual([]);

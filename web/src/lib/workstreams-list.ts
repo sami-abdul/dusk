@@ -95,7 +95,7 @@ export const tasksWith = (query: string, tasks: readonly FoundTask[]) => tasks.f
 export const pullsWith = (query: string, pulls: readonly TrackerPullRequest[]) => pulls.filter((pull) => holds(searchWords(query), pullTexts(pull)));
 
 /** What a workstream holds beyond its row, once it is read. */
-export type WorkInside = Pick<FoundWorkstreamDetail, 'tasks' | 'pullRequests'>;
+export type WorkInside = Pick<FoundWorkstreamDetail, 'tasks' | 'pullRequests'> & Partial<Pick<FoundWorkstreamDetail, 'waits'>>;
 
 /** Null when the words stand nowhere in it. */
 function hitFor(row: FoundWorkstream, groupName: string, words: readonly string[], inside: WorkInside | undefined): WorkHit | null {
@@ -105,10 +105,14 @@ function hitFor(row: FoundWorkstream, groupName: string, words: readonly string[
   const behind = [row.context, row.about, ...row.places.map(({ name }) => name)];
   const tasks = inside?.tasks ?? [];
   const pulls = inside?.pullRequests ?? [];
-  if (!holds(words, [...seen, ...behind, ...tasks.flatMap(taskTexts), ...pulls.flatMap(pullTexts)])) return null;
+  const waits = (inside?.waits ?? []).filter(({ on }) => on !== 'you');
+  if (!holds(words, [...seen, ...behind, ...waits.map(({ on }) => on), ...tasks.flatMap(taskTexts), ...pulls.flatMap(pullTexts)])) return null;
   // The thing that explains it best: one that holds every word the row does not show
   const missing = words.filter((word) => !holds([word], seen));
   if (row.context && holds(missing, [row.context])) return { row, found: { kind: 'context', ref: null, text: partWith(missing, row.context) } };
+  // Before the thing itself, because the row does not say who has something to do there
+  const wait = waits.find(({ on, text, ref }) => missing.some((word) => holds([word], [on])) && holds(missing, [on, text, ref]));
+  if (wait) return { row, found: { kind: wait.kind === 'review' ? 'pull_request' : 'task', ref: wait.ref, text: `${wait.on}: ${wait.text}` } };
   const task = tasks.find((one) => holds(missing, taskTexts(one)));
   if (task) return { row, found: taskFound(task) };
   const pull = pulls.find((one) => holds(missing, pullTexts(one)));

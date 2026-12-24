@@ -11,9 +11,10 @@ import { fullMoment, shortAge } from '@/lib/comms-words';
 import type { FoundTask, TrackerPullRequest, WorkGroup, WorkGroupDetail } from '@/lib/types';
 import { contentsOf, pillsInOrder, pullsWith, tasksWith } from '@/lib/workstreams-list';
 import { pillWords, taskState, todayKey, waitWords } from '@/lib/workstreams-words';
+import { MORE_IN_PANEL, PanelFailed } from './PanelFailed';
 import { SearchField } from './SearchField';
 import { TaskMark } from './WorkMarks';
-import { MORE_IN_PANEL, PanelFailed, WAIT_ICON } from './WorkPanel';
+import { WAIT_ICON } from './WorkPanel';
 
 /** How many lines are added at a time. A group can hold hundreds of them. */
 const STEP = 40;

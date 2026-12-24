@@ -28,7 +28,7 @@ export function WorkLine({ mark, title, says, saysTitle, bad = false, out: { lab
     <div ref={ref} className="work-line" {...data}>
       <span className="work-line-mark">{mark}</span>
       {href ? <a className="work-line-name" href={href} {...tab} {...whenCut(title)}>{title}</a> : <span className="work-line-name" {...whenCut(title)}>{title}</span>}
-      <span className="work-line-out">{label}{href && <ArrowUpRight strokeWidth={1.8} aria-hidden />}</span>
+      <span className="work-line-out"><span>{label}</span>{href && <ArrowUpRight strokeWidth={1.8} aria-hidden />}</span>
       {says && <span className="work-line-says" data-bad={bad ? '' : undefined} title={saysTitle || undefined}>{says}</span>}
     </div>
   );

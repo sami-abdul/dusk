@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { AlarmClock, ArrowRight, CalendarClock, ChevronDown, ChevronRight, Ellipsis, GitPullRequest, Inbox, MessageSquare, Plus, RefreshCw, type LucideIcon } from 'lucide-react';
+import { AlarmClock, ArrowRight, CalendarClock, Check, ChevronDown, ChevronRight, Ellipsis, GitPullRequest, Inbox, MessageSquare, Plus, type LucideIcon } from 'lucide-react';
 import { Button, TabsItem, useTabSize } from '@/components/comms/controls';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { SkeletonBone } from '@/components/LoadingSkeleton';
@@ -14,6 +14,7 @@ import { placeName } from '@/lib/workstreams-changes';
 import { placesInOrder } from '@/lib/workstreams-list';
 import { PLACE_TOOLS, briefWaitWords, counted, movedWords, partWords, statusLine, waitLineWords } from '@/lib/workstreams-words';
 import { NameField, type NameFieldProps } from './NameField';
+import { MORE_IN_PANEL, PanelFailed } from './PanelFailed';
 import { WorkLine } from './WorkLine';
 import { WorkPulls } from './WorkPulls';
 import { FirstFew, WorkItems } from './WorkItems';
@@ -25,8 +26,6 @@ export const WAIT_ICON: Record<WorkstreamWait['kind'], LucideIcon> = { review: G
 /** How many places of one kind show before the rest has to be asked for. */
 const PLACES_EACH = 3;
 const FEW_WAITS = 5;
-/** Puts the words of a button under those of the lines above it. */
-export const MORE_IN_PANEL = '-ml-1 max-md:-ml-2 pointer-coarse:-ml-2';
 
 export interface PanelTitleProps {
   name: string;
@@ -72,15 +71,6 @@ export function PanelTitle({ name, under, onMenu, moves = false, renaming = null
           <Ellipsis />
         </Button>
       )}
-    </div>
-  );
-}
-
-export function PanelFailed({ children, onRetry }: { children: string; onRetry: () => void }) {
-  return (
-    <div data-work-panel-failed className="mt-4 flex items-center justify-between gap-2 rounded-xl bg-[var(--surface-subtle)] px-3 py-2 text-[12px] leading-[17px] text-[var(--ink-secondary)]">
-      <span>{children}</span>
-      <Button type="button" variant="ghost" leadingIcon={RefreshCw} onClick={onRetry}>Try again</Button>
     </div>
   );
 }
@@ -266,6 +256,9 @@ export function WorkPanel({ title, part, onPart, onOpenCard, ...about }: WorkPan
   const { row, detail, failed, onRetry, nowMs, page = false } = about;
   const tabSize = useTabSize();
   const needs = row.asks + (detail?.waits ?? []).filter(({ on }) => on === 'you').length;
+  /** Something here needed the person, so the panel says when nothing is left. */
+  const [needed, setNeeded] = useState(false);
+  if (needs > 0 && !needed) setNeeded(true);
   const counts: Record<PanelPart, number> = { needs, pulls: row.counts.pullRequests, about: 0 };
   // Until it is read, the row knows whether something needs the person
   const there: Record<PanelPart, boolean> = { needs: needs > 0 || (!detail && row.standing === 'needs_you'), pulls: counts.pulls > 0, about: true };
@@ -291,7 +284,17 @@ export function WorkPanel({ title, part, onPart, onOpenCard, ...about }: WorkPan
       >
         {shown === 'needs' && <NeedsPart row={row} detail={detail} failed={failed} onRetry={onRetry} nowMs={nowMs} onOpenCard={onOpenCard} />}
         {shown === 'pulls' && <WorkPulls detail={detail} count={counts.pulls} failed={failed} onRetry={onRetry} nowMs={nowMs} beside={othersIn(detail)} />}
-        {shown === 'about' && <AboutPart {...about} page={page} />}
+        {shown === 'about' && (
+          <>
+            {needed && !there.needs && (
+              <p role="status" data-work-none-left className="flex items-center gap-2 px-2 pt-3 pb-1 text-[13px] leading-[18px] text-[var(--ink-secondary)]">
+                <Check className="size-3.5 shrink-0 text-[var(--ok)]" strokeWidth={2.2} aria-hidden />
+                Nothing waits on you here.
+              </p>
+            )}
+            <AboutPart {...about} page={page} />
+          </>
+        )}
       </div>
     </div>
   );

@@ -4,8 +4,8 @@ import { safeHttpUrl } from '@/lib/api';
 import type { FoundWorkstreamDetail } from '@/lib/types';
 import { contentsOf, pullTurn } from '@/lib/workstreams-list';
 import { pullWords, reviewersOf, todayKey } from '@/lib/workstreams-words';
+import { PanelFailed } from './PanelFailed';
 import { PullMark } from './WorkMarks';
-import { PanelFailed } from './WorkPanel';
 
 const tab = { target: '_blank', rel: 'noopener noreferrer' } as const;
 /** While the list is read, no more bones than show at once. */

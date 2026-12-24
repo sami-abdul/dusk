@@ -6,10 +6,11 @@ import type { WorkstreamsAnswer } from '@/lib/types';
 import { GroupPanel } from '../GroupPanel';
 import { WorkItems } from '../WorkItems';
 import { WorkPanel } from '../WorkPanel';
+import { WorkRow } from '../WorkRow';
 import { WorkstreamsPage, forgetWorkPageForTest } from '../WorkstreamsPage';
 
 const nothing = () => {};
-const text = (html: string) => html.replace(/<style.*?<\/style>/gs, '').replace(/<[^>]+>/g, '|').replaceAll('&amp;', '&').replaceAll(/[| ]*\|[| ]*/g, '|');
+const text = (html: string) => html.replace(/<style.*?<\/style>/gs, '').replace(/<[^>]+>/g, '|').replaceAll('&amp;', '&').replaceAll('&#x27;', "'").replaceAll(/[| ]*\|[| ]*/g, '|');
 
 function page(of: WorkstreamsAnswer, more: Partial<ComponentProps<typeof WorkstreamsPage>> = {}) {
   const work = { answer: of, round: 1, failed: false, reading: false, checking: false, asking: false, again: nothing, checkNow: nothing, sort: nothing, change: vi.fn() };
@@ -17,7 +18,7 @@ function page(of: WorkstreamsAnswer, more: Partial<ComponentProps<typeof Workstr
 }
 const rowOf = (html: string, id: string) => text(html.slice(html.indexOf(`data-work-row="${id}"`)).split('</article>')[0]);
 const panelOf = (props: Partial<ComponentProps<typeof WorkPanel>> & Pick<ComponentProps<typeof WorkPanel>, 'row'>) =>
-  renderToStaticMarkup(<WorkPanel detail={detailOf(props.row)} failed={false} onRetry={nothing} nowMs={NOW} {...props} />);
+  renderToStaticMarkup(<WorkPanel detail={detailOf(props.row)} failed={false} onRetry={nothing} nowMs={NOW} part={null} onPart={nothing} {...props} />);
 
 const groups = [group('north', 'Northwind', { loose: { tasks: 120, pullRequests: 125 } }), group('harbor', 'Harbor Studio'), group('old', 'Old projects', { hidden: true })];
 const shop = row('shop', 'north', {
@@ -41,6 +42,19 @@ describe('the list', () => {
     // Theo and Tamara start with the same letter
     expect(html).toContain('|Th|Ta|Waits on Theo and Tamara|');
     expect(html).toContain('|3h|');
+  });
+
+  it('has an arrow for the tasks and a button for the pull requests, each only where there are some', () => {
+    const [act, held] = [{ onOpen: nothing, onFold: nothing, onPulls: nothing, onNear: nothing, onMenu: nothing, onNamed: nothing, registerItem: nothing }, { held: false, naming: false, drags: false }];
+    const line = (counts: { tasks: number; pullRequests: number }, open: boolean | null = false, pulls = false) =>
+      renderToStaticMarkup(<WorkRow hit={{ row: { ...shop, counts: { threads: 1, ...counts } }, found: null }} index={0} chosen={pulls} open={open} pulls={pulls} groupName={null} nowMs={NOW} {...held} {...act} />);
+    const both = line({ tasks: 7, pullRequests: 1 });
+    expect(both).toMatch(/class="work-arrow" aria-expanded="false" aria-label="7 tasks of Online shop"/);
+    expect(both).toMatch(/data-work-pulls="1" aria-pressed="false" aria-label="1 pull request of Online shop"/);
+    expect(line({ tasks: 7, pullRequests: 1 }, true, true)).toMatch(/aria-expanded="true".*aria-pressed="true"/);
+    // On a phone nothing unfolds
+    expect(line({ tasks: 7, pullRequests: 1 }, null)).not.toContain('work-arrow');
+    expect(line({ tasks: 0, pullRequests: 0 })).not.toMatch(/work-arrow|data-work-pulls/);
   });
 
   it('folds the quiet ones behind one line, and holds many loose things in another', () => {
@@ -178,11 +192,11 @@ describe('what stands above and in place of the list', () => {
 
 describe('the panel', () => {
   it('begins with the group and with what the person wrote, and with what a tool says until then', () => {
-    const about = { ...shop, about: 'The shop where people order coffee.' };
+    const about = { ...shop, asks: 0, standing: 'moving' as const, status: 'Theo reviews the checkout.', about: 'The shop where people order coffee.' };
     const before = page(answer(groups, [about]));
-    expect(text(before)).toContain('|Online shop|Northwind|The shop where people order coffee.|Add context|Two reviews wait for you.|');
+    expect(text(before)).toContain('|Online shop|Northwind|The shop where people order coffee.|Add context|Theo reviews the checkout.|');
     const after = text(page(answer(groups, [{ ...about, context: 'The new shop.\nTheo reviews.' }])));
-    expect(after).toContain('|Online shop|Northwind|Context|The new shop.\nTheo reviews.|Two reviews wait for you.|');
+    expect(after).toContain('|Online shop|Northwind|Context|The new shop.\nTheo reviews.|Theo reviews the checkout.|');
     expect(after).not.toContain('where people order');
     expect(after).not.toContain('Add context');
   });
@@ -193,23 +207,67 @@ describe('the panel', () => {
     { on: 'you', kind: 'late', text: 'Return policy page', ref: 'NW-131', since: '2026-12-22', url: null },
   ] as const;
 
-  it('puts the own review first and keeps the other person behind it', () => {
-    const html = text(panelOf({ row: shop, detail: detailOf(shop, { waits: [...waits] }), onOpenCard: nothing }));
-    expect(html).toContain('|Waits on you|4|2 questions in Needs you|Answer them there|Review: Checkout in one step|#214 · last moved 2 hours ago|Return policy page|NW-131 · was due on Tuesday|');
-    expect(html).toContain('|You wait for|1|Th|Theo reviews: Checkout in one step|');
-    expect(html).toContain('|Next step|Review the checkout|');
+  const busy = { ...shop, counts: { threads: 1, tasks: 2, pullRequests: 6 } };
+  const tabsIn = (html: string) => [...html.matchAll(/data-work-part-tab="(\w+)"/g)].map(([, name]) => name);
+  const shownIn = (html: string) => html.match(/data-work-part="(\w+)"/)?.[1];
+
+  it('begins with what needs the person, and says what others have to do under About', () => {
+    const detail = detailOf(busy, { waits: [...waits] });
+    const html = panelOf({ row: busy, detail, onOpenCard: nothing });
+    expect([tabsIn(html), shownIn(html)]).toEqual([['needs', 'pulls', 'about'], 'needs']);
+    expect(text(html)).toContain('|Needs you 4|');
+    expect(text(html)).toContain('|Pull requests 6|');
+    expect(text(html)).toContain('|2 questions in Needs you|Answer them there|Checkout in one step|#214|Your review, moved 2 hours ago|Return policy page|NW-131|Was due on Tuesday|');
+    expect(text(html)).not.toContain('Theo');
+    const about = text(panelOf({ row: busy, detail, part: 'about' }));
+    expect(about).toContain("|You wait for|1|Th|Checkout in one step|#214|Waiting on Theo's review, last moved 2 hours ago|");
+    expect(about).toContain('|Next step|Review the checkout|');
   });
 
-  it('never says that nothing waits before it has read it', () => {
+  it('has no switch where there is only one thing to see, and shows About for a part that is gone', () => {
     const quiet = row('stores', 'north', { standing: 'quiet' });
-    expect(text(panelOf({ row: quiet, detail: undefined }))).not.toContain('Nothing waits on you.');
-    expect(text(panelOf({ row: quiet }))).toContain('|Nothing waits on you.|');
-    expect(text(panelOf({ row: quiet, detail: undefined, failed: true }))).toContain('|What waits in it could not be read.|Try again|');
+    expect([tabsIn(panelOf({ row: quiet })), shownIn(panelOf({ row: quiet }))]).toEqual([[], 'about']);
+    const merged = panelOf({ row: { ...busy, asks: 0, standing: 'moving', counts: { threads: 1, tasks: 2, pullRequests: 0 } }, part: 'pulls' });
+    expect([tabsIn(merged), shownIn(merged)]).toEqual([[], 'about']);
   });
 
-  it('says on a phone too that what it shows is from before', () => {
-    expect(text(panelOf({ row: shop, failed: true, page: true }))).toContain('|This is from before. It could not be read again.|Try again|');
-    expect(text(panelOf({ row: shop, detail: undefined, failed: true, page: true })).match(/Try again/g)).toHaveLength(1);
+  it('goes by the row until it has read what waits there', () => {
+    const late = { ...busy, asks: 0 };
+    const html = panelOf({ row: late, detail: undefined });
+    expect([tabsIn(html), shownIn(html)]).toEqual([['needs', 'pulls', 'about'], 'needs']);
+    expect(html).toContain('aria-label="Reading what waits"');
+    expect(text(html)).not.toMatch(/Needs you \d/);
+    expect(text(panelOf({ row: late, detail: undefined, failed: true }))).toContain('|What waits in it could not be read.|Try again|');
+  });
+
+  it('says in each part, on a phone too, that what it shows is from before', () => {
+    for (const part of ['needs', 'pulls', 'about'] as const) {
+      expect(text(panelOf({ row: busy, part, failed: true, page: true }))).toContain('|This is from before. It could not be read again.|Try again|');
+      expect(text(panelOf({ row: busy, part, detail: undefined, failed: true, page: true })).match(/Try again/g)).toHaveLength(1);
+    }
+  });
+
+  it('lists every pull request, what needs something first, with who reviews it and the task it is for', () => {
+    const [cards, tools, texts] = [pull(209, 'Gift cards', [waitsOn('theolindqvist')]), pull(88, 'Newer library', [pill('checks_failing')]), pull(58, 'New texts', [pill('ready_to_merge')])];
+    const detail = detailOf(busy, {
+      waits: [{ on: 'Theo', kind: 'review', text: cards.title, ref: '#209', since: ago(72), url: cards.url }],
+      tasks: [task('NW-138', 'Gift cards', { pullRequests: [cards] })], pullRequests: [texts, cards, tools, { ...pull(7, 'No page'), url: 'javascript:alert(1)' }],
+    });
+    const html = panelOf({ row: busy, detail, part: 'pulls' });
+    expect([...html.matchAll(/data-work-pull="(\d+)" data-turn="(\w+)"/g)].map(([, number, turn]) => `${number} ${turn}`)).toEqual(['88 stuck', '209 others', '58 ready', '7 open']);
+    expect(text(html)).toContain("|Newer library|#88|Tests failing|Th|Gift cards|#209|Waiting on Theo's review, last moved on Monday.|For NW-138|New texts|#58|Ready to merge|");
+    expect(html.match(/<a [^>]*href=/g)).toHaveLength(3);
+    // As many bones as there will be lines, up to a screen of them
+    expect(panelOf({ row: busy, detail: undefined, part: 'pulls' }).match(/data-skeleton-bone/g)).toHaveLength(12);
+    expect(text(panelOf({ row: busy, detail: undefined, failed: true, part: 'pulls' }))).toContain('|The pull requests could not be read.|Try again|');
+  });
+
+  it('has the tasks under About where no row unfolds them: on a phone, and once all are done', () => {
+    const done = detailOf(busy, { tasks: [task('NW-3', 'Old one', { stateGroup: 'completed' })] });
+    const at = (tasks: number, page: boolean) => text(panelOf({ row: { ...busy, counts: { ...busy.counts, tasks } }, detail: done, part: 'about', page }));
+    expect(at(1, false)).not.toContain('1 done');
+    expect(at(0, false)).toContain('|No task is open.|1 done|');
+    expect(at(1, true)).toContain('|1 done|');
   });
 
   it('shows no place where there is none, and says the last move once', () => {
@@ -221,7 +279,7 @@ describe('the panel', () => {
 
   it('shows the first few places of each kind, all on demand, and never claims a whole project for a part of it', () => {
     const many = Array.from({ length: 15 }, (_, at) => place(`l${at}`, `Project ${at}`, { kind: 'linear', part: { by: 'start', text: 'Shop' }, shared: true }));
-    const html = panelOf({ row: { ...shop, places: [...many, place('r', 'northwind/shop-web')] } });
+    const html = panelOf({ row: { ...shop, places: [...many, place('r', 'northwind/shop-web')] }, part: 'about' });
     expect(html.match(/data-work-place=/g)).toHaveLength(4);
     expect(html.indexOf('northwind/shop-web')).toBeLessThan(html.indexOf('Project 0'));
     expect(text(html)).toContain('|Show all 16|');
@@ -229,7 +287,7 @@ describe('the panel', () => {
   });
 
   it('has a menu for each place, and one to add another also where there is none', () => {
-    const html = panelOf({ row: shop, onPlaceMenu: nothing, heldPlace: 'shop-place', drags: true });
+    const html = panelOf({ row: shop, part: 'about', onPlaceMenu: nothing, heldPlace: 'shop-place', drags: true });
     expect(html).toMatch(/data-work-place-line="shop-place" data-work-held="" draggable="true"/);
     expect(html).toContain('aria-label="Change northwind/shop"');
     expect(text(html)).toContain('|Add a repository or project|');
@@ -237,7 +295,8 @@ describe('the panel', () => {
   });
 
   it('opens no link that is not one to a web page', () => {
-    const html = panelOf({ row: { ...shop, next: { text: 'Go', url: 'javascript:alert(1)' }, places: [place('r', 'x', { url: 'file:///etc' })] } });
+    const html = panelOf({ row: { ...shop, next: { text: 'Go', url: 'javascript:alert(1)' }, places: [place('r', 'x', { url: 'file:///etc' })] }, part: 'about' });
+    expect(text(html)).toContain('|Go|');
     expect(html).not.toMatch(/href="(javascript|file)/);
   });
 });
@@ -251,13 +310,11 @@ describe('the tasks of an open row', () => {
     task('NW-3', 'Old one', { stateGroup: 'completed', stateName: 'Done' }),
   ];
 
-  it('shows a task with its state, its people and its pull request, the own review first', () => {
+  it('shows a task with its state and whose it is, and leaves the pull requests to the panel', () => {
     const html = text(items({ inside: { tasks, pullRequests: [tasks[0].pullRequests[0], pull(88, 'Newer library')] } }));
-    expect(html).toContain('|NW-1|Gift cards|Review by you|#209|Waits on Theo|#209|In review|PR|Priya Raman|');
-    expect(html).toContain('|NW-2|Return policy|Late since Tuesday|You|');
-    expect(html).toContain('|Pull requests without a task|1|#88|Newer library|Open|');
-    expect(html).toContain('|1 done|');
-    expect(html).not.toContain('|NW-3|');
+    expect(html).toContain('|NW-1|Gift cards|In review|PR|Priya Raman|NW-2|Return policy|Late since Tuesday|You|1 done|');
+    expect(html).not.toMatch(/#209|#88|NW-3/);
+    expect(text(items({ inside: { tasks, pullRequests: [] }, titled: true }))).toContain('|Tasks|2|NW-1|');
   });
 
   it('shows the first few of many, as many bones as lines, and says when it could not be read', () => {
