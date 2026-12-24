@@ -1,13 +1,13 @@
 import type { Store } from '../../db.js';
 import { cutText } from '../../long-texts.js';
 import type { EnvironmentAggregator, LastWords, MachineWords } from '../../t3-host/aggregator.js';
-import { time } from '../../t3-host/asks.js';
+import { saysDone, time, type MessageMark } from '../../t3-host/asks.js';
 import { scoped } from '../../t3-host/linked-cards.js';
 import type { Ending } from '../../t3-host/types.js';
 import type { FinishedWork, FoundWorkstreamDetail } from '../../types.js';
 import { DAY } from '../found/facts.js';
 import { firstLook } from './first-look.js';
-import { headOf, lineOf, LOOK_CHARS, WHAT_CHARS } from './report.js';
+import { headOf, lineOf, LOOK_CHARS, URL_CHARS, WHAT_CHARS } from './report.js';
 import { FinishedStore, pieceId, type StoredPiece } from './store.js';
 
 /*
@@ -71,7 +71,7 @@ export class Finished {
   /** What stands, as it is stored. */
   private known?: readonly StoredPiece[];
   /** What T3 was asked for and when it may be asked again: how a thread came to its newest message, or what the message of a piece says. */
-  private readonly asked = new Map<string, { messageId: string; tries: number; again: number }>();
+  private readonly asked = new Map<string, { messageId: string; isRunning: boolean; tries: number; again: number }>();
   /** The threads that T3 is asked about now, by machine. */
   private readonly due = new Map<string, Set<string>>();
   /** What the plan said of each thread when it was last taken in. */
@@ -97,10 +97,10 @@ export class Finished {
     for (const piece of this.stored()) {
       const [ref, thread] = [refOfPiece(piece), this.threads.get(refOfPiece(piece))];
       if (thread && isOver(piece, thread, asks.get(ref))) this.end(piece.id);
-      else if (thread && !piece.hasReport && this.isDue(piece.id, piece.messageId)) this.ask(ref, thread);
+      else if (thread && !piece.hasReport && this.isDue(piece.id, piece.messageId, thread)) this.ask(ref, thread);
     }
     for (const [ref, thread] of this.threads) {
-      if (this.isNew(thread, asks.get(ref)) && this.isDue(ref, thread.said!.id)) this.ask(ref, thread);
+      if (this.isNew(thread, asks.get(ref)) && this.isDue(ref, thread.said!.id, thread)) this.ask(ref, thread);
     }
   }
 
@@ -140,12 +140,24 @@ export class Finished {
     return this.store.seen();
   }
 
-  /** A piece that was finished once, what its thread goes by here, and whether its agent has finished nothing newer. */
-  find(id: string): { piece: StoredPiece; thread: string; isNewest: boolean } | null {
+  /** A piece that was finished once, and what its thread goes by here. */
+  find(id: string): { piece: StoredPiece; thread: string } | null {
     const piece = this.store.get(id);
     // Of one whose machine was disconnected nothing is known any more.
-    if (!piece?.what) return null;
-    return { piece, thread: this.threadOf(piece), isNewest: this.store.of([refOfPiece(piece)])[0]?.id === id };
+    return piece?.what ? { piece, thread: this.threadOf(piece) } : null;
+  }
+
+  /**
+   * Whether the agent has finished something newer than this piece, by the newest message of it that T3 has just now. As long
+   * as nobody can say what a newer report is worth, it counts: what the person writes there would take it off the list unseen.
+   */
+  hasNewer(piece: StoredPiece, said: MessageMark | null): boolean {
+    const ref = refOfPiece(piece);
+    if (this.store.of([ref])[0]?.id !== piece.id) return true;
+    if (!said || !saysDone(said) || time(said.finishedAt) <= time(piece.at)) return false;
+    const asked = this.asked.get(ref);
+    const isJudged = this.deps.told?.(piece.environmentId, piece.threadId)?.upTo === said.id || (asked?.messageId === said.id && asked.again === Infinity);
+    return !isJudged;
   }
 
   /** The person answered it, or it is over in another way. */
@@ -206,10 +218,10 @@ export class Finished {
       this.deps.told?.(environmentId, threadId)?.upTo !== said!.id && !this.store.get(pieceId(environmentId, threadId, said!.id));
   }
 
-  /** Whether T3 may be asked for this now. When it is too early, the next look is at the right time. */
-  private isDue(what: string, messageId: string): boolean {
+  /** Whether T3 may be asked for this now. When it is too early, the next look is at the right time. What was missing can come with the end of the run. */
+  private isDue(what: string, messageId: string, { isRunning }: Thread): boolean {
     const before = this.asked.get(what);
-    if (before?.messageId !== messageId || before.again <= Date.now()) return true;
+    if (before?.messageId !== messageId || before.again <= Date.now() || (before.again < Infinity && before.isRunning !== isRunning)) return true;
     this.wake(before.again);
     return false;
   }
@@ -242,7 +254,7 @@ export class Finished {
     const messageOf = (messageId: string) => ending?.messages.find(({ id }) => id === messageId);
     for (const { id, messageId } of this.stored().filter((piece) => !piece.hasReport && refOfPiece(piece) === ref)) {
       const text = messageOf(messageId)?.text;
-      this.note(id, messageId, !text);
+      this.note(id, messageId, thread, !text);
       if (text) this.write((store) => store.keepReport(id, cutText(text, REPORT_CHARS)));
     }
     const ask = this.asks().get(ref);
@@ -250,18 +262,18 @@ export class Finished {
     const { environmentId, id: threadId, wroteAt, said } = thread;
     const known = { threadId, wroteAt, pieceAt: time(this.store.of([ref])[0]?.at), readTo: this.deps.told?.(environmentId, threadId)?.upTo };
     const found = ending && messageOf(said!.id) ? firstLook(ending, known, Date.now()) : 'later';
-    this.note(ref, said!.id, found === 'later');
+    this.note(ref, said!.id, thread, found === 'later');
     // It can stand in a message from before the newest one.
     if (!found || found === 'later' || isOld(found.at) || isOver(found, thread, ask)) return;
     this.file(thread, { ...found, what: headOf(found.text), look: null, by: 'rule' }, cutText(found.text, REPORT_CHARS));
   }
 
   /** Remembers that T3 was asked for this, and that it has more to say `later`. */
-  private note(what: string, messageId: string, later: boolean): void {
+  private note(what: string, messageId: string, { isRunning }: Thread, later: boolean): void {
     const before = this.asked.get(what);
-    const tries = before?.messageId === messageId ? before.tries + 1 : 1;
+    const tries = before?.messageId === messageId && before.isRunning === isRunning ? before.tries + 1 : 1;
     const again = later ? Date.now() + Math.min(AGAIN_MS * 2 ** (tries - 1), AGAIN_MOST_MS) : Infinity;
-    this.asked.set(what, { messageId, tries, again });
+    this.asked.set(what, { messageId, isRunning, tries, again });
     this.wake(again);
   }
 
@@ -299,7 +311,8 @@ export class Finished {
     const { environmentId, id: threadId, title, machine } = thread;
     const { messageId, at, url, look, by } = piece;
     this.write((store) => store.file({
-      environmentId, threadId, messageId, machine, thread: title, what: lineOf(piece.what ?? title, WHAT_CHARS) || 'Done', look: look && lineOf(look, LOOK_CHARS), url, at, by,
+      environmentId, threadId, messageId, machine, thread: title, what: lineOf(piece.what ?? title, WHAT_CHARS) || 'Done', look: look && lineOf(look, LOOK_CHARS),
+      url: url && url.length <= URL_CHARS ? url : null, at, by,
     }, report, new Date().toISOString()));
     this.deps.changed();
   }

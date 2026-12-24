@@ -128,16 +128,37 @@ const HOW_THINGS_ARE = new RegExp(
   'i'
 );
 
+const inOneLine = (raw: string) => raw.replace(/\s+/g, ' ').replace(/[\u2018\u2019]/g, "'").trim().replace(NO_CHANGE, 'none');
+
 /** Nothing happens by such a line: "wait", "I wait for you", "none, because main is red". In doubt it is not one of them. */
-function onlyRests(raw: string): boolean {
-  const text = raw.replace(/\s+/g, ' ').replace(/[\u2018\u2019]/g, "'").trim().replace(NO_CHANGE, 'none');
+const onlyRests = (raw: string): boolean => !proposedDefaultAction(inOneLine(raw)) && changesNothing(inOneLine(raw));
+
+function changesNothing(text: string): boolean {
   // What was cut off could be a step.
-  if (text.endsWith('…') || proposedDefaultAction(text) || AGENT_ACTS.test(text) || NAMES_A_STEP.test(text)) return false;
+  if (text.endsWith('…') || AGENT_ACTS.test(text) || NAMES_A_STEP.test(text)) return false;
   const [lead, ...reasons] = text.split(CLAUSES).filter(Boolean);
   return WAITING.test(lead) && ![NAMES_A_TIME, UNTIL_SOMETHING, WAITS_FOR_SOMETHING, AND_MORE].some((more) => more.test(lead)) &&
     reasons.every((clause) => HOW_THINGS_ARE.test(clause) &&
       (/^(?:because|since|as(?! soon\b))\b/i.test(clause) ||
         ![NAMES_A_DAY, UNTIL_SOMETHING, COMES_BY_ITSELF].some((more) => more.test(clause))));
+}
+
+/** "keep watching it", "keep an eye on it" */
+const KEEPS_ON = /\bkeep(?:ing|s)? (?:an eye\b|(?!(?:a?wait|hold|paus)ing\b)\w+ing\b)/i;
+/** "No merge" says no more than "none", and "the pull request stays open" no more than "stay open". A number is no time here. */
+const HOW_IT_STAYS: readonly [RegExp, string][] = [
+  [/#\d+/g, '#'],
+  [/^no(?: (?:further|additional|more|other))?(?: [\w-]+|\W*$)/i, 'none'],
+  [/^(?:\S+ ){1,4}(?:stays?|remains?)\b/i, 'stay'],
+];
+
+/**
+ * Whether an agent that asks for nothing goes on by itself, by its default line. By "none" and "wait" it does not, and neither by
+ * a line that only says how things stay, such as "leave the pull request open". In doubt it goes on.
+ */
+export function goesOnBy(raw: string): boolean {
+  const text = HOW_IT_STAYS.reduce((line, [found, word]) => line.replace(found, word), inOneLine(raw));
+  return /[\p{L}\p{N}]/u.test(text) && !SAYS_NONE.test(bareAction(text)) && (KEEPS_ON.test(text) || !changesNothing(text));
 }
 
 /** "n/a", "tbd" and "no default" say that there is none. */

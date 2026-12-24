@@ -98,6 +98,10 @@ describe('"Say what to change"', () => {
     expect(t3.state.answers).toEqual(['shop: Make it blue, please.']);
     expect([await row(), await count()]).toMatchObject([{ finished: [] }, 0]);
     expect((await inbox.call('GET', `/workstreams/${shop.id}`)).body.finishedBefore).toMatchObject([{ id }]);
+    // Nor does the agent get it twice once its machine is gone, and the page still hears that it has it.
+    expect((await inbox.call('DELETE', '/environments/studio')).status).toBe(200);
+    expect(await reply(id, 'Make it blue, please.', { clientRequestId })).toMatchObject({ status: 200, body: { ok: true, dispatchedMessage: 'Make it blue, please.' } });
+    expect(t3.state.answers).toHaveLength(1);
     const audit = inbox.store.db.prepare(`SELECT target_type AS type, target_id AS target, summary, detail FROM audit_log WHERE action = 't3_reply'`).all();
     expect(audit).toEqual([{ type: 'thread', target: '@studio/shop', summary: expect.stringContaining('Northwind: Shop'), detail: 'Make it blue, please.' }]);
   }, 30_000);
@@ -131,6 +135,17 @@ describe('"Say what to change"', () => {
     expect(await reply(id, 'Make it blue, please.')).toMatchObject({ status: 409, body: { error: expect.stringContaining('finished something newer'), dispatchFailedBeforeDelivery: true } });
     expect(t3.state.answers).toEqual([]);
     expect((await row()).finished).toHaveLength(1);
+  }, 30_000);
+
+  it('is refused as well while T3 has yet to look at what the agent did last', async () => {
+    const { t3, row, isDone, reply } = await start();
+    const [{ id }] = (await isDone()).finished;
+    // Another agent wrote there, and nobody knows yet whether anything came of it.
+    const [theirs, report] = piece(2, 10, `The menu is tidy now.\n\n${DONE}`);
+    t3.hold(listed('shop', 'Northwind: Shop', { latestRunId: 'run-2', updatedAt: at(15) }), [...piece(1, 0, FASTER), { ...theirs, createdBy: 'agent', senderThreadId: 'returns' }, report]);
+    t3.state.runs.set('shop', [run(1, 0), { ...run(2, 10), completedAt: new Date().toISOString() }]);
+    expect(await reply(id, 'Make it blue, please.')).toMatchObject({ status: 409, body: { error: expect.stringContaining('finished something newer'), dispatchFailedBeforeDelivery: true } });
+    expect([t3.state.answers, (await row()).finished]).toMatchObject([[], [{ id }]]);
   }, 30_000);
 
   it('waits until a question of T3 in the same thread is answered, which no message does', async () => {

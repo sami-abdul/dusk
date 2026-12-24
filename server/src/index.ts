@@ -3122,6 +3122,8 @@ export async function createApp(opts?: {
       const earlier = await earlierTry(req, reply, attempt);
       if (earlier === 'answered') return reply;
       const found = finished.find(id);
+      // Its machine can have been disconnected since the agent got this.
+      if (!found && earlier?.state === 'recorded') return alreadySent(attempt, earlier.sent, message);
       if (!found) return reply.code(404).send({ error: 'This finished work is no longer here, so nothing was sent. Reload to see what is.' });
       const { piece, thread } = found;
       const about = { targetType: 'thread', targetId: thread, summary: sentFrom.reply({ threadTitle: piece.thread, title: piece.what }) } as const;
@@ -3150,9 +3152,9 @@ export async function createApp(opts?: {
       const sent = await sendByName(req, reply, {
         attempt, ids, earlier, words, openAsk, to: { threadId: thread, askMessageId: null },
         refused: environments.machineKeepsBack(piece.environmentId, piece.machine) ?? comesFirst,
-        send: () => environments.write(piece, words, ids, () => {
+        send: () => environments.write(piece, words, ids, (said) => {
           finished.look();
-          return finished.find(id)?.isNewest ? null : new HostError('The agent has finished something newer there. Nothing was sent. Look at that first.', 409);
+          return finished.hasNewer(piece, said) ? new HostError('The agent has finished something newer there. Nothing was sent. Look at that first.', 409) : null;
         }),
       });
       if (!sent) return reply;

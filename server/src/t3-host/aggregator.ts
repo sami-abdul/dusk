@@ -189,6 +189,7 @@ export interface LastWords {
   undone: { after: number; until: number };
   /** The person put the thread away in T3 for a while. */
   isSnoozed: boolean;
+  isRunning: boolean;
 }
 /** The same for all of the person's own threads on one machine. */
 export type MachineWords = Pick<MachineThreadList, 'environmentId' | 'label' | 'state' | 'arrived'> & { threads: LastWords[] };
@@ -1507,7 +1508,7 @@ export class EnvironmentAggregator {
       threads: [...threads.values()].filter(({ row }) => !row.isAgents).map(({ row, evidence: { marks, humanAt, undone } }) => {
         const said = lastSaid(marks);
         return {
-          id: row.id, title: row.title, isSnoozed: lasts(row.snoozedUntil), undone,
+          id: row.id, title: row.title, isSnoozed: lasts(row.snoozedUntil), isRunning: Boolean(row.activeRunId), undone,
           said: said && { id: said.id, at: said.finishedAt, isDone: saysDone(said) },
           wroteAt: marks.reduce((at, mark) => (mark.human ? Math.max(at, mark.at) : at), humanAt),
         };

@@ -58,13 +58,14 @@ export function firstLook(ending: Ending, { threadId, wroteAt, pieceAt, readTo }
     const before = turn(said.slice(0, index).findLast(saysDone));
     const its = runs.slice(Math.min(before + 1, at), at + 1).filter((one) => one === run || (time(one.completedAt) > wrote && time(one.startedAt) >= pieceAt));
     const since = its[0]?.startedAt;
-    const [pull] = thread.pullRequests.filter(({ source, linkedAt }) => (source === 'created' || source === 'agent') && since && time(linkedAt) >= time(since))
-      .sort((a, b) => time(b.linkedAt) - time(a.linkedAt));
+    const pulls = thread.pullRequests.filter(({ source, linkedAt }) => (source === 'created' || source === 'agent') && since && time(linkedAt) >= time(since));
     const looks = checkpoints.filter(({ runId }) => its.some(({ id }) => id === runId));
     const { text } = messages.find(({ id }) => id === report.id)!;
     const named = namedIn(text);
     // T3 cannot look at the files of every run, for example when the agent works in another folder. That says nothing either way.
-    if (pull || looks.some(({ isRead, files }) => isRead && files > 0) || named.isThere) return { messageId: report.id, at: report.finishedAt, text, url: pull?.url ?? named.url };
+    if (pulls.length || looks.some(({ isRead, files }) => isRead && files > 0) || named.isThere) {
+      return { messageId: report.id, at: report.finishedAt, text, url: (pulls.length === 1 ? pulls[0].url : null) ?? named.url };
+    }
     if (run && !looks.some(({ runId }) => runId === run.id) && now - time(run.completedAt) < LOOKED_MS) return 'later';
   }
   return null;

@@ -9,7 +9,7 @@ import {
 } from '../config.js';
 import { cutText, keeping, readableText, shortTitle, withoutLongBlanks } from '../long-texts.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
-import { isImplicitReferenceApproval, ownDefault, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
+import { goesOnBy, isImplicitReferenceApproval, ownDefault, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
@@ -50,7 +50,7 @@ export interface ParsedClosingBlock {
   state: 'NEEDS YOU' | 'DONE' | 'RUNNING' | 'FAILED';
   items: NeedsOperatorItem[];
   hadExplicitAskLine: boolean;
-  /** In a block that asks for nothing: its default names something that the agent does next, and not only "none" or that it waits. */
+  /** In a block that asks for nothing: by its default the agent does something next by itself. */
   goesOn?: boolean;
 }
 
@@ -131,10 +131,6 @@ function defaultNote(rawDef: string | null | undefined): Pick<NeedsOperatorItem,
   // The mark tells `ownDefault` that a part is missing, which can hold a step.
   return { defaultNote: text.length > 500 ? `${text.slice(0, 499)}…` : text };
 }
-
-/** Whether the agent does something by this default. With "none", "-", "wait" and "none, because main is red" nothing happens. */
-const namesStep = (rawDef: string): boolean => !/^(?:no\b)?[^\p{L}\p{N}]*$/iu.test(rawDef) &&
-  (Boolean(proposedDefaultAction(rawDef)) || ownDefault({ defaultAction: '', defaultNote: rawDef })?.rests === false);
 
 function splitInlineNumbered(text: string): string[] | null {
   const trimmed = text.trim();
@@ -2439,7 +2435,7 @@ export function parseClosingBlock(
     const defMatch = line.match(/^Default:\s*(.+)$/i);
     if (defMatch) {
       const defText = defMatch[1].trim();
-      goesOn ||= namesStep(defText);
+      goesOn ||= goesOnBy(defText);
       if (currentAsk) {
         currentDef = currentDef ? `${currentDef} ${defText}` : defText;
       }

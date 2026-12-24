@@ -19,7 +19,7 @@ import type { InboxCard, RuntimeConfig } from '../types.js';
 import { answerQuestion } from './answer-question.js';
 import { T3HostAdapter, cannotAnswer, discoverLocal, localCredential, localCredentialProblem, readLinked, type Linked } from './adapter.js';
 import { EnvironmentAggregator, listState, threadOf } from './aggregator.js';
-import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
+import { EnvironmentAskStore, lastSaid, markOf, oldAsksUntil, type MessageMark } from './asks.js';
 import { ConnectOffers } from './connect-offers.js';
 import { Connector, hasTailscale, onTailscale } from './connector.js';
 import type { Conversation } from './conversation.js';
@@ -40,7 +40,7 @@ import { badCode, TAILSCALE_OFF } from './address.js';
 import { CODE_REFUSED, describe, directTarget, exchange, verifySession, type Target } from './transport.js';
 import { AuthError, BASE_SCOPES, HostError, LOCAL_SCOPES, MACHINE_SCOPES, UnknownOutcome, environment, environmentId,
   pairRequest, patchRequest, routeOrder, threadId, type AuthSession, type Descriptor, type Ending, type Environment, type PairRequest,
-  type Route, type StreamEvent } from './types.js';
+  type Projection, type Route, type StreamEvent } from './types.js';
 
 type Dependencies = {
   config: RuntimeConfig;
@@ -1321,16 +1321,17 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     },
     /**
      * Writes to a thread of a machine over the link, under IDs of ours, without an ask that it answers. It also goes into a
-     * settled thread, which T3 then opens again. `look` says what keeps it back once T3 says that it does not have it. It
-     * fails as an answer to a card does.
+     * settled thread, which T3 then opens again. `look` says what keeps it back once T3 says that it does not have it, by
+     * the newest message of the agent that T3 has. It fails as an answer to a card does.
      */
     async write({ environmentId, threadId, machine }: { environmentId: string; threadId: string; machine: string }, text: string,
-      { commandId, messageId }: ReplyIds, look: () => HostError | null): Promise<string> {
+      { commandId, messageId }: ReplyIds, look: (said: MessageMark | null) => HostError | null): Promise<string> {
       const adapter = hosts.get(environmentId);
       const name = adapter?.host.name ?? machine;
       try {
         if (!adapter) throw unreachable(name);
-        return (await adapter.whole(adapter.dispatch({ environmentId, threadId, text, requestId: commandId, confirmed: true }, messageId, look, true))).messageId;
+        const lookAt = ({ messages }: Projection) => look(lastSaid(messages.map((message) => markOf(message, threadId))));
+        return (await adapter.whole(adapter.dispatch({ environmentId, threadId, text, requestId: commandId, confirmed: true }, messageId, lookAt, true))).messageId;
       } catch (error) {
         throw notSent(error, name);
       }
