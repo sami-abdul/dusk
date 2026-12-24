@@ -23,4 +23,4 @@
 - [x] 4.1 Tests for each rule above
 - [x] 4.2 Dusk's own code with the real Antigravity in the closed container
 - [x] 4.3 The first real answer on a signed-in plan
-- [ ] 4.4 Pictures of the setup step and of Settings, before and after
+- [x] 4.4 Pictures of the setup step and of Settings, before and after

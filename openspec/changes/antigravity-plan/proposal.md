@@ -31,5 +31,5 @@ Tidying sends messages that other people wrote, so a plan may join only when a r
 - `server/src/comms/summaries.ts`: somebody whose messages are too long for the plan holds up nobody else.
 - `server/src/config.ts`: where T3 keeps the programs it installed itself.
 - `web/src/components/tidying/NoPlans.tsx`: the words.
-- `server/src/__tests__/`, `web/src/components/tidying/__tests__/`: tests of all of this, with a made-up Antigravity.
+- `server/src/__tests__/`, `server/src/workstreams/found/ask-plan.test.ts`, `web/src/components/tidying/__tests__/`: tests of all of this, with a made-up Antigravity.
 - `openspec/changes/every-plan-in-the-list/specs/background-tidying/spec.md`, `openspec/changes/tidying-step/specs/onboarding/spec.md`: words that named only Claude and Codex.
