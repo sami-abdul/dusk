@@ -24,6 +24,7 @@ The Workstreams page shows one row for each repository and each tracker project,
 ### Modified Capabilities
 - `tracker-workstreams`: the board of tracker projects and its filters make room for the page.
 - `contexts`: a workstream belongs to a group of the found list, not to a context picked on the older board.
+- `command-inbox`: Workstreams shows what the person works on, where it showed the projects of the trackers.
 
 ## Impact
 
