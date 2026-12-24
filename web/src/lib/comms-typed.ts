@@ -1,4 +1,6 @@
-import { clearScopedDraft, moveScopedDraft, readScopedDraft, scopedDraftKey, sha256Hex, typedSlotOf, writeScopedDraft } from './draft-store';
+import {
+  clearScopedDraft, collectScopedDraftKeys, readScopedDraft, scopedDraftKey, sha256Hex, typedSlotOf, writeScopedDraft,
+} from './draft-store';
 import type { CommsItem } from './types';
 
 /**
@@ -11,17 +13,20 @@ type Draft = Pick<CommsItem, 'id' | 'workspace' | 'threadId' | 'contact' | 'chan
 const draftKey = (item: Pick<CommsItem, 'id' | 'workspace'>) => scopedDraftKey(item.workspace, 'comms-draft', item.id);
 const noteKey = (item: Pick<CommsItem, 'id' | 'workspace'>) => scopedDraftKey(item.workspace, 'comms-revision', item.id);
 
-/**
- * A message keeps its ID when its account goes to another workspace, so a reply to it is kept under the
- * ID alone. An earlier version kept it under the workspace, and what stands there comes along.
- */
-function underItsId({ id, workspace }: Pick<CommsItem, 'id' | 'workspace'>, kind: string): string {
-  const key = scopedDraftKey('global', kind, id);
-  moveScopedDraft(scopedDraftKey(workspace, kind, id), key);
-  return key;
+// A message keeps its ID when its account goes to another workspace, so a reply to it is kept under the ID alone.
+export const replyKey = ({ id }: Pick<CommsItem, 'id'>) => scopedDraftKey('global', 'comms-reply', id);
+const openedKey = ({ id }: Pick<CommsItem, 'id'>) => scopedDraftKey('global', 'comms-reply-opened', id);
+
+// An earlier version kept it under the workspace too, and the message may be in another one by now. So
+// everything it left comes along once, when the page opens, and is never looked for there again.
+for (const key of collectScopedDraftKeys()) {
+  const [, kind, id] = /::(comms-reply(?:-opened)?)::(.+)$/s.exec(key) ?? [];
+  const to = kind && scopedDraftKey('global', kind, id);
+  if (!to || to === key) continue;
+  const left = readScopedDraft(key, '');
+  clearScopedDraft(key);
+  if (left) writeScopedDraft(to, left.value, '');
 }
-export const replyKey = (item: Pick<CommsItem, 'id' | 'workspace'>) => underItsId(item, 'comms-reply');
-const openedKey = (item: Pick<CommsItem, 'id' | 'workspace'>) => underItsId(item, 'comms-reply-opened');
 
 export const draftTextKey = draftKey;
 export const revisionNoteKey = noteKey;

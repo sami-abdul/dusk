@@ -3,8 +3,9 @@ import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AutomationSettingsView, resetAutomationSettingsCoordinatorForTest } from '@/components/AutomationSettingsView';
-import { byAttr, byType, call, click, findAll, hasAttr, mount, settle, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
+import { byAttr, byType, call, click, comeBack, findAll, hasAttr, mount, settle, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
 import { FluidProvider } from '@/lib/fluid-provider';
+import { NoAnswerError } from '@/lib/reach';
 import type { DashboardSnapshot, WorkspaceDefinition } from '@/lib/types';
 import { WhatsAppSetupRow } from '@/components/whatsapp/WhatsAppSetupRow';
 import { ConnectorsView, type AccountsApi, type ConnectorsViewProps } from '../ConnectorsView';
@@ -170,9 +171,9 @@ describe('which workspace shows the items of an account', () => {
   it('offers no choice where there is none to make', async () => {
     const one = { workspaces: [WORKSPACES[0]] };
     expect((await open(one)).moreHtml('github')).toBe('');
-    // Unless what comes in goes to a workspace that is gone since.
-    const gone = await open({ ...one, accounts: { getOverview: async () => overviewOf({ connectors: [account('github', chosen('removed-since'))] }) } });
-    expect(gone.offers('github')).toEqual(['the workspace that fits', 'Northwind', '[a workspace that is gone]']);
+    // Also for an account that was given one when there were more.
+    const given = overviewOf({ connectors: [account('github', chosen('removed-since'))] });
+    expect((await open({ ...one, accounts: { getOverview: async () => given } })).moreHtml('github')).toBe('');
     // An account that brings nothing in yet.
     expect((await open({ services: [connected('github', 'GitHub', { intake: null })] })).moreHtml('github')).toBe('');
   });
@@ -221,24 +222,25 @@ describe('which workspace shows the items of an account', () => {
     expect(page.moreHtml('slack')).toContain('Could not save that.');
   });
 
-  it('keeps several workspaces chosen on an older version, counts hidden ones instead of naming them, and says which are gone', async () => {
+  it('keeps several workspaces chosen on an older version, and counts hidden ones instead of naming them', async () => {
     const routed = async (id: string, category: ConnectorPublicItem['category'], ...ids: string[]) =>
       open({ hiddenWorkspaceIds: ['secret-client'], accounts: { getOverview: async () => overviewOf({ connectors: [account(id, { category, ...chosen(...ids) })] }) } });
     const github = await routed('github', 'code_and_trackers', 'northwind', 'products', 'secret-client');
     expect(github.offers('github')).toEqual(['the workspace that fits', 'Northwind', 'Products', '[Northwind, Products and 1 hidden workspace]']);
     expect(github.moreHtml('github')).not.toContain('secret-client');
-    const kept = async (...ids: string[]) => (await routed('github', 'code_and_trackers', ...ids)).offers('github').at(-1);
-    expect(await kept('northwind', 'removed-since')).toBe('[Northwind and a workspace that is gone]');
-    expect(await kept('secret-client', 'removed-since', 'removed-too')).toBe('[1 hidden workspace and 2 workspaces that are gone]');
+    // One that was removed since counts no more, as if it had not been chosen.
+    expect((await routed('github', 'code_and_trackers', 'northwind', 'removed-since')).offers('github')).toEqual(['the workspace that fits', '[Northwind]', 'Products']);
+    expect((await routed('github', 'code_and_trackers', 'removed-since')).offers('github')).toEqual(['[the workspace that fits]', 'Northwind', 'Products']);
     // Of several, messages go only to the first.
     expect((await routed('slack', 'client_and_team_comms', 'northwind', 'products')).offers('slack')).toEqual(['[Northwind]', 'Products']);
     expect((await routed('slack', 'client_and_team_comms', 'secret-client')).offers('slack')).toEqual(['Northwind', 'Products', '[1 hidden workspace]']);
-    expect((await routed('slack', 'client_and_team_comms', 'removed-since')).offers('slack')).toEqual(['Northwind', 'Products', '[a workspace that is gone]']);
+    expect((await routed('slack', 'client_and_team_comms', 'removed-since', 'northwind')).offers('slack')).toEqual(['[Northwind]', 'Products']);
+    expect((await routed('slack', 'client_and_team_comms', 'removed-since')).offers('slack')).toEqual(['Northwind', '[Products]']);
   });
 
   it('shows the list without the choice when the accounts could not be read, and asks for them until they come', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const down = async () => Promise.reject(new TypeError('Failed to fetch'));
+    const down = async () => Promise.reject(new Error('HTTP 500'));
     const getOverview = vi.fn(async () => overviewOf()).mockImplementationOnce(down).mockImplementationOnce(down);
     const page = await open({ accounts: { getOverview } });
     expect(page.screen.markup()).toContain('3 things in GitHub wait on you');
@@ -250,6 +252,15 @@ describe('which workspace shows the items of an account', () => {
     expect(page.offers('github')).toHaveLength(3);
     await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
     expect(getOverview).toHaveBeenCalledTimes(3);
+  });
+
+  it('asks for the accounts at once when Dusk is back', async () => {
+    const getOverview = vi.fn(async () => overviewOf()).mockRejectedValueOnce(new NoAnswerError(null));
+    const page = await open({ accounts: { getOverview } });
+    expect(page.moreHtml('github')).toBe('');
+    await comeBack();
+    expect(page.offers('github')).toHaveLength(3);
+    expect(getOverview).toHaveBeenCalledTimes(2);
   });
 });
 

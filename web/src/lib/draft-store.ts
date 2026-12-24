@@ -134,8 +134,7 @@ export function subscribeDraftMigrations(
   };
 }
 
-/** Text that already stands at `to` is never replaced. Then both stay where they are. */
-export function moveScopedDraft(from: string, to: string): boolean {
+function moveScopedDraft(from: string, to: string): boolean {
   if (from === to) return false;
   const draft = readDraftRecord(from);
   if (!draft || readDraftRecord(to)) return false;
@@ -158,7 +157,7 @@ export function moveScopedDraft(from: string, to: string): boolean {
   return true;
 }
 
-function collectScopedDraftKeys(prefix: string): string[] {
+export function collectScopedDraftKeys(prefix = DRAFT_PREFIX): string[] {
   const keys = new Set<string>();
   for (const key of memoryDrafts.keys()) {
     if (key.startsWith(prefix)) keys.add(key);

@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { BRAND } from '@dusk/shared/brand';
-import { toolState, type ConnectorSetupResponse, type ConnectorsOverviewResponse, type ToolIntake } from '@dusk/shared/types';
+import {
+  toolState, type ConnectorSetupResponse, type ConnectorsOverviewResponse, type ToolIntake, type WorkspaceDefinition,
+} from '@dusk/shared/types';
 import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { agentMcpFilePaths, parseCodexToml, parseJsonMcp, readAgentMcpFiles } from '../adapters/agent-mcp-files.js';
@@ -20,6 +22,7 @@ import {
 } from '../connectors/index.js';
 import { linkedItemCard, signInAlertCard } from '../linked-accounts/cards.js';
 import { ruleMatchesCard } from '../services/preferences.js';
+import type { RuntimeConfig } from '../types.js';
 import { accountsBench, type AccountsBench } from './fakes/bench.js';
 import { make, slackTs } from './fakes/services.js';
 
@@ -509,6 +512,45 @@ describe('an account in the running app', () => {
     expect(now().map((item) => item.state)).toEqual(['waiting', 'waiting']);
   });
 
+  it('goes where nothing is chosen once its workspace is removed, and stays there', async () => {
+    const place = (id: string, patch: Partial<WorkspaceDefinition> = {}): WorkspaceDefinition =>
+      ({ id, label: id, description: '', threadTitlePatterns: [], commsFilePatterns: [], trackerSources: [], ...patch });
+    // The title of a message's card would file the card here.
+    const left = [place('care', { threadTitlePatterns: ['direct message'] }), place('main', { fallback: true })];
+    const configOverride: Partial<RuntimeConfig> = { workspaces: [...left, place('launch')] };
+    bench = await accountsBench({ configOverride });
+    bench.services.slack.channels = [
+      direct('D1', 'Can you check the offer?'), direct('D2', 'Can you call me back?'), direct('D3', 'Can you send the invoice?'),
+    ];
+    bench.services.github.review = [make.githubPull(7)];
+    for (const id of ['slack', 'github'] as const) {
+      await bench.connect(id);
+      await showIn(id, 'launch');
+    }
+    expect(await bench.until(() => places().length === 4 && places().every((id) => id === 'launch'))).toBe(true);
+    const answered = bench.store.listComms().find((item) => item.preview.includes('call me'))!;
+    expect(bench.store.resolveCommsEvent(answered, 'resolved_by_reconciler')).toBe(true);
+
+    configOverride.workspaces = left;
+    await bench.restart();
+    // First no read brings a message, and then every read brings all of them again.
+    for (const instead of [() => ({ status: 503 }), undefined, undefined]) {
+      bench.services.services.slack.instead = instead;
+      await bench.tick();
+      expect(bench.store.listComms().map((item) => item.workspace)).toEqual(['main', 'main', 'main']);
+      expect(places()).toEqual(['main', 'main', 'main']);
+    }
+    expect(bench.store.getCommsById(answered.id)).toMatchObject({ state: 'waiting' });
+
+    // A card that stands elsewhere than its message counts as a change, so open pages hear when it moves.
+    const settled = bench.store.linkedAccountState('slack');
+    bench.store.db.prepare("UPDATE cards SET workspace = 'care' WHERE channel = 'Slack'").run();
+    expect(bench.store.linkedAccountState('slack')).not.toBe(settled);
+    expect(bench.store.moveLinkedComms('slack', 'main')).toBe(true);
+    expect(bench.store.linkedAccountState('slack')).toBe(settled);
+    expect(bench.store.moveLinkedComms('slack', 'main')).toBe(false);
+  });
+
   it('is read again after a check its service answered, and a good read ends a check that failed', async () => {
     bench = await accountsBench();
     const github = bench.services.services.github;
@@ -739,6 +781,17 @@ describe('connecting on the spot', () => {
     expect(() => runtime.sendGuard.issueConfirmationToken({ connectorId: 'slack', recipient: '#general', body: 'hi' } as never)).toThrow(
       /connected with a key/
     );
+  });
+
+  it('says in both lists that a new sign-in is needed once the stored key is gone, also after a check that failed', async () => {
+    const { app, runtime, connect, list } = setup({ probe: async () => ({ status: 200, ok: true, body: '{"ok":true,"user":"me","team":"Team"}' }) });
+    expect((await connect('slack', { method: 'api_key', values: { apiKey: SECRET } })).statusCode).toBe(200);
+    runtime.tokenStore.deleteToken('slack');
+    for (const status of ['connected', 'error'] as const) {
+      runtime.connectorStore.upsertConnector({ id: 'slack', tier: 'tier_b', status, authMode: 'api_key' });
+      const overview: ConnectorsOverviewResponse = (await app.inject({ method: 'GET', url: '/api/connectors' })).json();
+      expect([tool(await list(), 'slack').status, overview.connectors.find((c) => c.id === 'slack')?.status]).toEqual(['expired', 'expired']);
+    }
   });
 
   it('probes a stored key the same way it was checked, and alerts when the key is refused', async () => {

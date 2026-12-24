@@ -168,7 +168,7 @@ Connecting a tool SHALL start a read of it at once. Until a read that began afte
 - **THEN** the row still says that Dusk is reading
 
 ### Requirement: Tools in Settings
-Settings, Connectors SHALL show the list of the tools step: the same scan, rows, states, logos and words. A connected tool whose items go to a workspace the person can choose SHALL say which workspace shows them, and SHALL let the person pick one. A tool whose issues go to a workspace by their team or project, such as Linear and Plane, SHALL offer no such choice. What an account already brought SHALL move with the choice. When the last check or read of an account failed, its row SHALL say so and offer to check it again. The page SHALL offer nothing that Dusk does not use. What an older version stored that nothing reads SHALL be listed apart from the tools, only so that the person can remove it, and nothing SHALL ask for a new sign-in to it. A suggestion in the inbox SHALL name only a tool that can be connected on this computer, and SHALL open the page at that tool.
+Settings, Connectors SHALL show the list of the tools step: the same scan, rows, states, logos and words. A connected tool whose items go to a workspace the person can choose SHALL say which workspace shows them, and SHALL let the person pick one. A tool whose issues go to a workspace by their team or project, such as Linear and Plane, SHALL offer no such choice. What an account already brought SHALL move with the choice. A chosen workspace that was removed since SHALL count no more, as if it had not been chosen. When the last check or read of an account failed, its row SHALL say so and offer to check it again. The page SHALL offer nothing that Dusk does not use. What an older version stored that nothing reads SHALL be listed apart from the tools, only so that the person can remove it, and nothing SHALL ask for a new sign-in to it. A suggestion in the inbox SHALL name only a tool that can be connected on this computer, and SHALL open the page at that tool.
 
 #### Scenario: Opened from a suggestion
 - **WHEN** a card mentions Jira, Jira is not connected, and the person presses the suggestion
@@ -207,12 +207,12 @@ Settings, Connectors SHALL show the list of the tools step: the same scan, rows,
 - **THEN** the reply still stands in the field of that message
 
 #### Scenario: Several workspaces chosen on an older version
-- **WHEN** an account goes to two workspaces, a hidden one and one that was removed since
-- **THEN** the row names the two, counts the hidden one without naming it, says that one is gone, and keeps them until the person picks another
+- **WHEN** an account goes to two workspaces and a hidden one
+- **THEN** the row names the two, counts the hidden one without naming it, and keeps them until the person picks another
 
-#### Scenario: A workspace that is gone
-- **WHEN** an account goes to a workspace that was removed since, and one workspace is left
-- **THEN** its row says that the workspace is gone and lets the person pick the one that is left
+#### Scenario: The chosen workspace is removed
+- **WHEN** the workspace chosen for Slack is taken out of Dusk's settings file and Dusk starts again
+- **THEN** every message and card of Slack goes to the workspace that takes what no other one claims and stays there, the row names that one, and what was answered or settled stays so
 
 #### Scenario: Last check failed
 - **WHEN** Slack did not answer the last check and the person presses "Check again"

@@ -10,7 +10,7 @@ import {
   writeDraftText,
   writeReply,
 } from '@/lib/comms-typed';
-import { preserveRetiredWorkspaceDrafts, scopedDraftKey, writeScopedDraft } from '@/lib/draft-store';
+import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { draft, snapshotOf } from './comms-builders';
 
 function storage(): Storage {
@@ -138,11 +138,20 @@ describe('what was typed and not sent', () => {
     expect([readReply(moved), readReply(asked), replyOpenedWith(asked)]).toEqual(['', '', null]);
   });
 
-  it('is found where an earlier version kept a reply, and does not come back once it is sent', () => {
-    const asked = { id: `asked-${thread}`, workspace: 'studio' };
-    writeScopedDraft(scopedDraftKey('studio', 'comms-reply', asked.id), 'Typed before the update', '');
-    expect(readReply(asked)).toBe('Typed before the update');
-    writeReply(asked, '');
-    expect(readReply(asked)).toBe('');
+  it('comes along from an earlier version, whatever workspace its message is in now, and stays gone once it is sent', async () => {
+    const asked = { id: 'linked:slack:D1:17', workspace: 'northwind' };
+    const stored = (workspace: string, kind: string, value: string) =>
+      sessionStorage.setItem(`ci.edit.${workspace}::${kind}::${asked.id}`, JSON.stringify({ value, sourceHash: '', updatedAt: 1 }));
+    stored('global', 'comms-reply', 'Typed before I went back to that version');
+    stored('studio', 'comms-reply', 'Typed before the update');
+    stored('studio', 'comms-reply-opened', '["m1"]');
+    const openPage = () => {
+      vi.resetModules();
+      return import('@/lib/comms-typed');
+    };
+    const page = await openPage();
+    expect([page.readReply(asked), [...page.replyOpenedWith(asked)!]]).toEqual(['Typed before the update', ['m1']]);
+    page.writeReply(asked, '');
+    expect([(await openPage()).readReply(asked), sessionStorage.length]).toEqual(['', 0]);
   });
 });

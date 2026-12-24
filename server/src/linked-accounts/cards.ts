@@ -20,6 +20,11 @@ export function connectorName(connectorId: string): string {
   return getConnectorCatalogEntry(connectorId)?.name ?? connectorId;
 }
 
+/** The workspaces chosen for an account. One that was removed since counts no more, so nothing goes to it. */
+function chosenWorkspaces({ workspaces }: Pick<RuntimeConfig, 'workspaces'>, route: WorkspaceRoute): string[] {
+  return route.mode === 'selected' ? route.workspaceIds.filter((id) => workspaces.some((ws) => ws.id === id)) : [];
+}
+
 /**
  * The workspace a card goes to. A connector routed to chosen workspaces uses the first of them that
  * the item's text matches, or else the first one. Otherwise the item is filed like a thread title.
@@ -31,8 +36,8 @@ export function linkedItemWorkspace(
 ): string {
   const text = [item.title, item.where].filter(Boolean).join(' ');
   const guess = classifyWorkspace(config, text);
-  if (route.mode !== 'selected' || route.workspaceIds.length === 0) return guess;
-  return route.workspaceIds.includes(guess) ? guess : route.workspaceIds[0];
+  const chosen = chosenWorkspaces(config, route);
+  return chosen.length === 0 || chosen.includes(guess) ? guess : chosen[0];
 }
 
 /**
@@ -40,7 +45,7 @@ export function linkedItemWorkspace(
  * that takes what no other claims. What a sender wrote never decides it.
  */
 export function messageWorkspace(config: Pick<RuntimeConfig, 'workspaces'>, route: WorkspaceRoute): string {
-  return (route.mode === 'selected' ? route.workspaceIds[0] : undefined) ?? fallbackWorkspaceId(config);
+  return chosenWorkspaces(config, route)[0] ?? fallbackWorkspaceId(config);
 }
 
 /** One Needs You card for one linked-account item. */

@@ -847,7 +847,7 @@ describe('Phase 4 — Deduplicated Expired-Token Recovery Alerts & Auto-Clear', 
   });
 });
 
-describe('Phase 4 — Workspace Routing & Contextual Nudge Dismissal', () => {
+describe('Phase 4: Workspace Routing & Contextual Nudge Dismissal', () => {
   it('lists every tool of the catalog, persists routing, and dismisses nudges', async () => {
     const { app } = await createApp({
       dbPath: ':memory:',

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { BRAND, toolState, type ConnectorsOverviewResponse, type WorkspaceRoute } from '@dusk/shared';
 import '../onboarding/onboarding.css';
 import { SectionLabel } from '@/components/SectionLabel';
+import { useAgainWhenBack } from '@/lib/away';
 import { connectorsApi } from '@/lib/connectors-api';
 import type { WorkspaceDefinition } from '@/lib/types';
 import { NO_PICKS } from '../whatsapp/chat-picks';
@@ -51,20 +52,30 @@ function useAccounts(api: AccountsApi) {
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   // The list has no place for a failure here, so the accounts are asked for until they come.
+  const [unread, setUnread] = useState(false);
+  const [reads, setReads] = useState(1);
+  const askAgain = () => setReads((n) => n + 1);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let off = false;
-    const ask = () =>
-      void api.getOverview().then(
-        (next) => off || setOverview(next),
-        () => off || (timer = setTimeout(ask, ASK_AGAIN_MS))
-      );
-    ask();
+    api.getOverview().then(
+      (next) => {
+        if (off) return;
+        setUnread(false);
+        setOverview(next);
+      },
+      () => {
+        if (off) return;
+        setUnread(true);
+        timer = setTimeout(askAgain, ASK_AGAIN_MS);
+      }
+    );
     return () => {
       off = true;
       clearTimeout(timer);
     };
-  }, [api]);
+  }, [api, reads]);
+  useAgainWhenBack(unread, askAgain);
 
   const say = (id: string, text: string) => setErrors((prev) => ({ ...prev, [id]: text }));
 
@@ -127,16 +138,16 @@ function ShowsIn({
   hiddenIds: readonly string[];
   onChoose: (workspaceId: string) => void;
 }) {
-  const picked = route.mode === 'selected' ? route.workspaceIds : messages && usual ? [usual] : [];
-  const chosen = messages ? picked.slice(0, 1) : picked;
+  const label = (ws: string) => workspaces.find((known) => known.id === ws)?.label;
+  // One that was removed since counts no more.
+  const picks = route.mode === 'selected' ? route.workspaceIds.filter((ws) => hiddenIds.includes(ws) || label(ws) !== undefined) : [];
+  const chosen = messages ? [picks[0] ?? usual].filter((ws) => ws !== null) : picks;
   if (messages && chosen.length === 0) return null;
-  const names = chosen.flatMap((ws) => workspaces.find((known) => known.id === ws)?.label ?? []);
-  // Several were chosen on an older version of this page, or one that is hidden or gone since.
-  const kept = chosen.length > 1 || names.length < chosen.length;
-  const hidden = chosen.filter((ws) => hiddenIds.includes(ws)).length;
-  const gone = chosen.length - names.length - hidden;
+  const names = chosen.flatMap((ws) => label(ws) ?? []);
+  const hidden = chosen.length - names.length;
+  // Several were chosen on an older version of this page, or one that is hidden since.
+  const kept = chosen.length > 1 || hidden > 0;
   if (hidden > 0) names.push(`${hidden} hidden workspace${hidden === 1 ? '' : 's'}`);
-  if (gone > 0) names.push(gone === 1 ? 'a workspace that is gone' : `${gone} workspaces that are gone`);
   const fits = 'the workspace that fits';
   return (
     <label className="tool-shows">
@@ -218,16 +229,13 @@ export function ConnectorsView({ workspaces, hiddenWorkspaceIds = [], openTool =
             slot={whatsapp.slot}
             more={({ id, name, intake }) => {
               const account = overview?.connectors.find((c) => c.id === id);
-              if (!account || !intake || BY_THEIR_PROJECT.has(id)) return null;
-              const route = picked[id] ?? account.routing;
-              // With one workspace there is a choice only for an account that was given one, which may be gone since.
-              if (!choice && route.mode !== 'selected') return null;
+              if (!choice || !account || !intake || BY_THEIR_PROJECT.has(id)) return null;
               return (
                 <>
                   <ShowsIn
                     id={id}
                     name={name}
-                    route={route}
+                    route={picked[id] ?? account.routing}
                     messages={account.category === 'client_and_team_comms'}
                     usual={overview!.defaultWorkspaceId}
                     workspaces={workspaces}

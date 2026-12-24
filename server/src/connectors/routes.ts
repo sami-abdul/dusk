@@ -232,7 +232,7 @@ function buildPublicConnectorItems(deps: ConnectorRouteDeps): ConnectorPublicIte
     const tokenless = !tokenMeta.hasToken && state?.authMode != null && TOKENLESS_AUTH_MODES.has(state.authMode);
     if (tokenMeta.hasToken && tokenMeta.isExpired) {
       status = 'expired';
-    } else if (!tokenMeta.hasToken && !tokenless && status === 'connected') {
+    } else if (!tokenMeta.hasToken && !tokenless && (status === 'connected' || status === 'error')) {
       status = 'expired';
     }
 
@@ -275,7 +275,7 @@ function buildPublicConnectorItems(deps: ConnectorRouteDeps): ConnectorPublicIte
 }
 
 export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRouteDeps): void {
-  // GET /api/connectors — full catalog + connection status + live probe badges + Tier C + privacy policy
+  // GET /api/connectors: every tool with its account and the workspaces chosen for it, and servers from older versions
   app.get('/api/connectors', async (_req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     deps.healthMonitor.scanAllConnectors();
@@ -442,7 +442,7 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
     return { ok: probe.ok, probe } satisfies ConnectorProbeResponse;
   });
 
-  // PATCH /api/connectors/:id/routing — assigns connector (Tier B/C) to specific workspaces or `all`
+  // PATCH /api/connectors/:id/routing: which workspaces an account's items go to, or `all`
   app.patch('/api/connectors/:id/routing', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const { id } = req.params as { id: string };
