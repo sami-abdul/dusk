@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { insist } from './outside.mjs';
-import { pointNow } from './report.mjs';
+import { isClosed, pointNow } from './report.mjs';
 
 const PLAYWRIGHT = '1.66.1';
 
@@ -25,6 +25,10 @@ export function installBrowsers(temp) {
   };
 }
 
+/** Before a fault that is none: the check had closed what the page asked, and the page got over it. The list still shows it. */
+const EXPECTED = 'as it should be: ';
+const WHILE_CLOSED = ' while the check had it closed';
+
 /**
  * A page that notes what a person would only see as "it does not work": errors, and requests that fail, each with
  * the point it came in.
@@ -41,16 +45,32 @@ export async function openPage(browser, { width = 1440, height = 900, dark = fal
   const page = await context.newPage();
   const faults = [];
   const notes = [];
+  const requested = new Set();
   const met = (fault) => faults.push(`${fault}, in "${pointNow()}"`);
   const where = () => new URL(page.url()).search || new URL(page.url()).pathname;
   page.on('pageerror', (err) => met(`error on the page: ${err.message}`));
+  page.on('request', (request) => requested.add(request.url()));
   page.on('console', (message) => {
     if (message.type() !== 'error') return;
+    const { url } = message.location();
     if (/^WebGL: context lost/.test(message.text())) notes.push(`${message.text()} on ${where()}`);
-    else met(`console: ${message.text()}`);
+    else if (!/^Failed to load resource:/.test(message.text())) met(`console: ${message.text()}`);
+    // What the page asked for is noted below. This is what the browser asks for by itself, such as an icon.
+    else if (!requested.has(url)) met(`console: ${message.text()} at ${url}`);
   });
   page.on('response', (response) => {
-    if (response.status() >= 400) met(`${response.status()} ${response.request().method()} ${new URL(response.url()).pathname}`);
+    const { pathname } = new URL(response.url());
+    // The machine that Dusk asks for this conversation.
+    const machine = /^\/api\/threads\/%40(.+?)%2F[^/]+\/messages$/.exec(pathname)?.[1];
+    if (response.status() >= 400) {
+      const away = machine && isClosed(machine) && [502, 503].includes(response.status());
+      met(`${response.status()} ${response.request().method()} ${pathname}${away ? WHILE_CLOSED : ''}`);
+    } else if (machine) {
+      // The page can read that machine's conversations again.
+      faults.forEach((one, at) => {
+        if (/^50/.test(one) && one.includes(`/%40${machine}%2F`) && one.includes(WHILE_CLOSED)) faults[at] = `${EXPECTED}${one}`;
+      });
+    }
   });
   page.on('requestfailed', (request) => {
     const reason = request.failure()?.errorText ?? '';
@@ -60,8 +80,8 @@ export async function openPage(browser, { width = 1440, height = 900, dark = fal
   return { page, faults, notes, close: () => context.close() };
 }
 
-/** What an open page met, without what a restart cuts off: it asks for that again. Each once for a point. */
-export const realFaults = (faults) => [...new Set(faults)].filter((one) => !/ERR_CONNECTION_REFUSED|ERR_CONNECTION_RESET|ERR_EMPTY_RESPONSE|ERR_INCOMPLETE_CHUNKED_ENCODING/.test(one));
+/** What an open page met, without what it got over by itself, such as what a restart cuts off. Each once for a point. */
+export const realFaults = (faults) => [...new Set(faults)].filter((one) => !one.startsWith(EXPECTED) && !/ERR_CONNECTION_REFUSED|ERR_CONNECTION_RESET|ERR_EMPTY_RESPONSE|ERR_INCOMPLETE_CHUNKED_ENCODING/.test(one));
 
 const MAIN_BUTTON = '[data-onb-step] :is([data-onb-continue], [data-onb-finish])';
 

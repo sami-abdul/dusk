@@ -91,6 +91,9 @@ export interface AlertRefusal {
   at: string;
 }
 
+/** The tag of a test alert, by which the page that sent it knows it again. */
+export const TEST_ALERT_TAG = 'command-inbox-test';
+
 /** `POST /api/push/test`. */
 export interface TestAlertResult {
   sent: number;
@@ -242,8 +245,8 @@ export interface TidyingPlans {
   /** Best first: the order tidying tries them in. */
   candidates: MaintenanceModelCandidate[];
   /**
-   * The plans that are on in T3 and tidying cannot use, in T3's order. Without a candidate, the Claude and
-   * Codex plans that are off there or were never set up follow. Absent from an older server.
+   * The plans that are on in T3 and tidying cannot use, in T3's order. Without a candidate, the ones that are
+   * off there or were never set up follow, if tidying could run on them. Absent from an older server.
    */
   leftOut?: LeftOutPlan[];
   /** The plan the person picked before, which tidying runs on now. Null while none is picked. */

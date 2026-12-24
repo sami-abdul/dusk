@@ -5,7 +5,7 @@ import { Button } from '@/components/comms/controls';
 import { listWords } from '@/components/connectors/tool-words';
 import type { WorkstreamsAnswer, WorkstreamSource } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { TOOL_NAMES, counted } from '@/lib/workstreams-words';
+import { TOOL_NAMES, counted, lookingWords } from '@/lib/workstreams-words';
 
 function Note({ kind, children, action, onAction, name }: {
   kind: 'busy' | 'plain' | 'warn'; children: ReactNode; action?: string | false; onAction?: () => void; name: string;
@@ -31,6 +31,8 @@ export interface WorkNotesProps {
   answer: Pick<WorkstreamsAnswer, 'finding' | 'tools'>;
   /** The list on the page is from before, because the last read of it did not work. */
   failed: boolean;
+  /** Work stands on the page already. A look that runs meanwhile is said in the title bar, where it moves nothing. */
+  listed: boolean;
   onReadAgain: () => void;
   onSort: () => void;
   onOpenPlan?: () => void;
@@ -38,21 +40,20 @@ export interface WorkNotesProps {
 }
 
 /** Above the list, and only what somebody has to know to read it right. */
-export function WorkNotes({ answer: { finding, tools }, failed, onReadAgain, onSort, onOpenPlan, onOpenConnectors }: WorkNotesProps) {
+export function WorkNotes({ answer: { finding, tools }, failed, listed, onReadAgain, onSort, onOpenPlan, onOpenConnectors }: WorkNotesProps) {
   const { state, by, reason, note, missing } = finding;
   const plan = finding.plan ?? 'Your plan';
   const signedOut = tools.signedOut ?? [];
   const unread = tools.unavailable.filter((tool) => !signedOut.includes(tool));
   const names = (list: readonly WorkstreamSource[]) => listWords(list.map((tool) => TOOL_NAMES[tool]));
-  const looking = state === 'reading' || state === 'asking';
+  const looking = lookingWords(finding);
   // A plan that is full or silent may answer the next time. The others need a choice of the person first.
   const settle = reason === 'no_plan' || reason === 'not_agreed' || reason === 'off' ? onOpenPlan : onSort;
   const press = reason === 'no_plan' ? 'Choose a plan' : reason === 'not_agreed' || reason === 'off' ? 'Open Settings' : 'Try again';
   return (
     <>
       {failed && <Note name="unread" kind="warn" action="Try again" onAction={onReadAgain}>{`${BRAND.name} did not answer. This is the list from before.`}</Note>}
-      {state === 'reading' && <Note name="reading" kind="busy">Looking through your threads, repositories and projects.</Note>}
-      {state === 'asking' && <Note name="asking" kind="busy">{`${plan} is sorting your work. Go on, the list changes when it is done.`}</Note>}
+      {looking && !listed && <Note name={state} kind="busy">{looking.long}</Note>}
       {state === 'failed' && (
         <Note name="failed" kind="warn" action={press} onAction={settle}>
           {`${note ?? `${plan} could not sort the list.`}${by ? ' This is the list from before.' : ''}`}
@@ -63,7 +64,9 @@ export function WorkNotes({ answer: { finding, tools }, failed, onReadAgain, onS
           {note ?? `Without a plan, ${BRAND.name} can only sort by repository and project.`}
         </Note>
       )}
-      {missing.length > 0 && <Note name="missing" kind="plain">{`The threads of ${listWords(missing)} have not arrived yet. That work is missing here.`}</Note>}
+      {missing.length > 0 && (
+        <Note name="missing" kind="plain">{`The threads of ${listWords(missing)} have not arrived yet. ${missing.length > 1 ? 'Their' : 'Its'} work here may be old or missing.`}</Note>
+      )}
       {signedOut.map((tool) => (
         <Note key={tool} name={`signed-out-${tool}`} kind="warn" action="Sign in" onAction={onOpenConnectors && (() => onOpenConnectors(tool))}>
           {`${TOOL_NAMES[tool]} waits for a new sign-in. What it shows here may be old.`}

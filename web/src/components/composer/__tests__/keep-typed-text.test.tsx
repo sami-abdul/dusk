@@ -348,3 +348,76 @@ describe('the line that says the ask changed', () => {
     await page.close();
   });
 });
+
+describe('dictated words that come after the person left the card or the agent asked again', () => {
+  const arrive = async (page: Page, askMessageId: string, words: string, question?: string | null) => {
+    const { appendVoiceTranscriptToStoredCardDraft } = await import('@/lib/draft-store');
+    await act(page, () => appendVoiceTranscriptToStoredCardDraft('card-1', askMessageId, words, undefined, question));
+  };
+
+  it('join the text of the card that is open again, and the next letter does not write over them', async () => {
+    installSessionStorage();
+    const page = await loadPage();
+    await page.show(cardA());
+    await act(page, () => page.seen.reply!.setNote('Blue,'));
+    await page.show(other());
+    await page.show(cardA());
+    await arrive(page, askA, 'and make it bold');
+    expect(page.seen.reply!.note).toBe('Blue, and make it bold');
+    expect(page.seen.reply!.askChangedLine).toBeNull();
+    await act(page, () => page.seen.reply!.setNote(`${page.seen.reply!.note}.`));
+    await page.show(other());
+    await page.show(cardA());
+    expect(page.seen.reply!.note).toBe('Blue, and make it bold.');
+    await page.close();
+  });
+
+  it.each([['', 'Blue, and make it bold.'], ['Which size?', 'Which size? Blue, and make it bold.']])(
+    'stay with the newer ask beside %j, marked, and leave its choices alone', async (typed, both) => {
+      installSessionStorage();
+      const page = await loadPage();
+      await page.show(cardB());
+      if (typed) {
+        await act(page, () => page.seen.reply!.setNote(typed));
+        await act(page, () => page.seen.decision!.setChoice(0, 'approve'));
+      }
+      await arrive(page, askA, 'Blue, and make it bold.');
+      expect(page.seen.reply!.note).toBe(both);
+      expect(page.seen.reply!.askChangedLine).toBe('text');
+      expect(page.seen.decision!.draft.rows['0']?.choice).toBe(typed ? 'approve' : undefined);
+      await page.close();
+    });
+
+  it.each([
+    ['open', ''], ['open', 'Which size?'], ['closed', ''], ['closed', 'Which size?'],
+  ])('are marked when a linked machine\'s ask has other words by then, with the card %s and %j in it', async (at, typed) => {
+    installSessionStorage();
+    const page = await loadPage();
+    const { questionOf } = await import('@/components/decision/useDecisionDraft');
+    const linked = (body: string) => ({ ...cardA(), body, metadata: { environment: { environmentName: 'Studio' } } }) as ReturnType<typeof card>;
+    const [before, now] = [linked('Red or blue?'), linked('Red, blue or green?')];
+    await page.show(before);
+    await page.show(at === 'open' ? now : other());
+    if (typed) {
+      await page.show(now);
+      await act(page, () => page.seen.reply!.setNote(typed));
+      if (at === 'closed') await page.show(other());
+    }
+    await arrive(page, askA, 'Blue.', questionOf(before));
+    if (at === 'closed') await page.show(now);
+    expect(page.seen.reply!.note).toBe([typed, 'Blue.'].filter(Boolean).join(' '));
+    expect(page.seen.reply!.askChangedLine).toBe('text');
+    await page.close();
+  });
+
+  it('of another card change nothing in the open one', async () => {
+    installSessionStorage();
+    const page = await loadPage();
+    await page.show(other());
+    await arrive(page, askA, 'Blue, and make it bold.');
+    expect(page.seen.reply!.note).toBe('');
+    await page.show(cardA());
+    expect(page.seen.reply!.note).toBe('Blue, and make it bold.');
+    await page.close();
+  });
+});

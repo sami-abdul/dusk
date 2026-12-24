@@ -8,7 +8,7 @@ import { personOffsetMs, personTimeZone } from '../person-time.js';
 import {
   arrayOf, INTERRUPTED, objectSchema, prompt, stringSchema, withoutLinksAndKeys, type LlmResult, type SendCheck,
 } from '../services/automation-llm.js';
-import type { CommsItem, CommsMessage, CommsOpenPoint, CommsSummary } from '../types.js';
+import type { CommsItem, CommsMessage, CommsOpenPoint, CommsPerson, CommsSummary } from '../types.js';
 import { clipAsk, messageKey, openWith, type AboutDeps, type FoundPoint, type Side } from './about.js';
 import { withoutSlackMarks, type PersonDetails, type StoredRow } from './people.js';
 
@@ -296,11 +296,6 @@ export class CommsSummaries {
   }
 }
 
-/** The people in Comms as the page and tidying read them, and what the person hid. */
-export interface CommsAccess extends AboutDeps {
-  hiddenWorkspaces: () => readonly string[];
-}
-
 export interface Plan {
   /** As the person knows it from T3. */
   name: string;
@@ -308,8 +303,8 @@ export interface Plan {
   ask: <T>(prompt: string, schema: Record<string, unknown>, validator: z.ZodType<T>, allow: SendCheck) => Promise<LlmResult<T>>;
   /** Why nothing may go out now, or null. */
   permit: SendCheck;
-  /** The workspaces it may read of. */
-  shown: () => ReadonlySet<string>;
+  /** Whether it may read of someone in this workspace. It never reads what stands in a hidden group. */
+  mayRead: (person: Pick<CommsPerson, 'workspace'>) => boolean;
   signal: AbortSignal;
 }
 
@@ -317,42 +312,47 @@ export interface Plan {
  * Writes a summary for the people who wait and have none for their messages as they are now, the newest
  * first. Its result names nobody.
  */
-export async function summarizeWhoWaits(comms: CommsAccess, { name, ask, permit, shown, signal }: Plan): Promise<{ summary: string; error?: string }> {
-  const { store, people, summaries, linkedWork } = comms;
+export async function summarizeWhoWaits(comms: AboutDeps, { name, ask, permit, mayRead, signal }: Plan): Promise<{ summary: string; error?: string }> {
+  const { store, people, summaries, linkedWork, hiddenGroups } = comms;
   const start = Date.now();
   const itemOf = (itemId: string) => {
     const item = store.getCommsById(itemId);
     return item && withoutSlackMarks(item);
   };
-  const look = (personId: string) => {
-    const details = people.detailsOf(personId);
+  const look = (personId: string, hidden?: ReadonlySet<string>) => {
+    const details = people.detailsOf(personId, hidden);
     const covered = details && coveredBy(details, linkedWork.callsOf(details), itemOf);
     return covered ? { details, covered } : null;
   };
-  const waiting = people.list([], 0).flatMap(({ id }) => look(id) ?? []);
-  summaries.keepOnly(waiting.map(({ covered }) => covered.state));
-  const mayRead = shown();
+  const whoWaits = (hidden?: ReadonlySet<string>) => people.list(hidden, 0).flatMap(({ id }) => look(id, hidden) ?? []);
+  const waiting = whoWaits(hiddenGroups());
+  // What was written stays while a group is hidden, for when it is shown again.
+  summaries.keepOnly([...waiting, ...whoWaits()].map(({ covered }) => covered.state));
   let calls = 0;
   let written = 0;
   const report = () => (written === 0 ? 'No new summary.' : `Wrote ${written} ${written === 1 ? 'summary' : 'summaries'} of who waits.`);
   for (const { details: { person }, covered } of waiting) {
-    if (!mayRead.has(person.workspace) || !summaries.isDue(covered, start)) continue;
+    if (!mayRead(person) || !summaries.isDue(covered, start)) continue;
     if (calls === CALLS_A_RUN || Date.now() - start > RUN_MS) break;
     const stop = permit();
     if (stop) return { summary: `${report()} ${stop}` };
     if (summaries.isDayFull(Date.now())) return { summary: `${report()} No more for now: ${CALLS_A_DAY} a day is the limit.` };
     // Null once they wrote again, were answered, hidden or taken out.
     const asBefore = () => {
-      const now = shown().has(person.workspace) ? look(person.id) : null;
+      const now = mayRead(person) ? look(person.id, hiddenGroups()) : null;
       return now?.covered.state === covered.state ? now.details : null;
     };
     const details = asBefore();
     if (!details) continue;
     const { prompt: question, schema, validator, toSummary } = questionAbout(covered, people.teamOf(person.workspace), openWith(details, comms));
-    calls++;
     const result = await ask(question, schema, validator, () => permit() ?? (asBefore() ? null : 'These messages changed.'));
-    if (result.ok || result.sent) summaries.countCall(Date.now());
+    if (result.ok || result.sent) {
+      calls++;
+      summaries.countCall(Date.now());
+    }
     if (signal.aborted) return { summary: report(), error: INTERRUPTED };
+    // Nothing went out. Another plan may take them all, so the next run looks again.
+    if (!result.ok && result.tooLong) continue;
     if (!result.ok && !result.unusable && !result.refused) {
       // Most likely it is the plan and not these messages. The next run tells: it starts with somebody else.
       if (result.sent) summaries.failed(covered, Date.now());

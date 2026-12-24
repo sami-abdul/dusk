@@ -18,6 +18,9 @@ import { Button } from '@/components/ui/button';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import { subscribeBlockedChunkReload } from '@/lib/chunk-recovery';
+import { whyNoRecording } from '@/lib/dictation';
+import { followGroups } from '@/lib/draft-store';
+import { groupNamer } from '@/lib/groups';
 import type { ModelEffortSelection, ProviderCatalogEntry } from '@/lib/pr11-types';
 import { unreachable, useCanReach } from '@/lib/reach';
 import { spring } from '@/lib/springs';
@@ -37,7 +40,7 @@ const FIELD = cn(
 );
 
 interface Shown {
-  /** The workspace the window was opened for. Its text is kept under it. */
+  /** The filter the window was opened under, a group or `all`. Its text is kept under it. */
   scope: string;
   form: ThreadForm;
   pending: PendingStart | null;
@@ -45,7 +48,7 @@ interface Shown {
   refusal: string | null;
 }
 
-/** What an opening shows. A start that is not settled comes first, whatever workspace is in view, and never the text kept for that one. */
+/** What an opening shows. A start that is not settled comes first, whatever group is in view, and never the text kept for that one. */
 function opening(workspaceFilter: string): Shown {
   const pending = pendingStart();
   const scope = pending?.scope ?? workspaceFilter;
@@ -153,35 +156,48 @@ export function NewWorkstreamModal({
     field?.setSelectionRange(field.value.length, field.value.length);
   }
 
-  // The workspace a recording began in, with what was picked there. Its words belong there, wherever the
+  // The words of a recording belong to the group it was spoken in, with what was picked there, wherever the
   // person has gone by the time they are written down.
-  const recorded = useRef<Pick<Shown, 'scope' | 'form'> | null>(null);
-  const voice = useVoiceRecorder((words) => {
-    const from = recorded.current ?? now.current;
-    recorded.current = null;
+  const recorded = useRef(new Map<string, ThreadForm>());
+  const takeWords = (words: string, from = scope) => {
     const withWords = ({ message }: ThreadForm) => (message.trim() ? `${message} ${words}` : words);
-    if (latest.current.open && now.current.scope === from.scope && !now.current.pending) {
+    if (latest.current.open && now.current.scope === from && !now.current.pending) {
       change({ message: withWords(now.current.form) });
       setTimeout(focusForm, 30);
       return;
     }
-    const kept = readDraft(from.scope) ?? { ...from.form, title: '', message: '' };
-    writeDraft(from.scope, { ...kept, message: withWords(kept), startId: undefined });
+    const kept = readDraft(from) ?? { ...(recorded.current.get(from) ?? now.current.form), title: '', message: '' };
+    writeDraft(from, { ...kept, message: withWords(kept), startId: undefined });
     toast.info('What you said is kept for the new thread', { description: words.slice(0, 90) });
+  };
+  const sayNoWords = (why: string) => { toast.error('Voice note not captured', { description: why }); };
+  const voice = useVoiceRecorder(takeWords, {
+    place: `new-thread:${scope}`, targetKey: scope, onBackgroundTranscript: takeWords, onBackgroundError: sayNoWords,
   });
+  const { error: noWords, clearError } = voice;
+  // A closed window shows no reason, so one that comes then is told outside it.
+  useEffect(() => {
+    if (!noWords || latest.current.open) return;
+    sayNoWords(noWords);
+    clearError();
+  }, [noWords, clearError]);
   const speaking = voice.recording || voice.transcribing;
 
-  // Only an opening reads what is kept. The workspace in view may change behind an open window, such as by a notice.
+  // Only an opening reads what is kept. The group in view may change behind an open window, such as by a notice.
   useLayoutEffect(() => {
     if (!open) return;
+    // A start that was refused since the last news left its text where its group was before.
+    followGroups(snapshot);
     const next = opening(workspaceFilter);
     show(next);
     const { title, useWorktree, worktreeRef, branchName } = next.form;
     setMore(Boolean(title || useWorktree || worktreeRef || branchName));
     setUpdated(false);
     return () => {
+      // Also when the page takes the window away. What comes after that is kept for the next one.
+      latest.current.open = false;
       // The words so far are written down, for the project that was picked last where they were said.
-      if (recorded.current?.scope === now.current.scope) recorded.current.form = now.current.form;
+      recorded.current.set(now.current.scope, now.current.form);
       voice.stop();
       voice.clearError();
     };
@@ -223,7 +239,7 @@ export function NewWorkstreamModal({
   const problem = !canReach ? `${unreachable()} Your text stays here until ${BRAND.name} answers again.`
     : !place ? 'No machine is connected. Connect one in Settings, Connections.'
     : place.closed ? place.closed.line
-    : gone ? 'That project is gone from T3. Pick another one.'
+    : gone ? 'That project is not in the list any more. Pick another one.'
     : !project && hasText(form) ? 'Pick a project.'
     : over > 0 ? `The message is ${over.toLocaleString()} ${over === 1 ? 'character' : 'characters'} too long. Shorten it before you start.`
     : badName ? `A branch cannot be named “${badName}”. Use letters, digits and . _ / - only.`
@@ -273,8 +289,7 @@ export function NewWorkstreamModal({
     });
   };
 
-  const several = snapshot.workspaces.length > 1;
-  const labelOf = (id: string) => snapshot.workspaces.find((workspace) => workspace.id === id)?.label ?? id;
+  const groupOf = useMemo(() => groupNamer(snapshot), [snapshot]);
 
   return (
     <AnimatePresence>
@@ -346,9 +361,10 @@ export function NewWorkstreamModal({
                       {!project && (pending
                         ? <option value={target.projectId}>{pending.project}</option>
                         : <option value="" disabled>Pick a project</option>)}
-                      {place?.projects.map(({ id, title, workspace }) => (
-                        <option key={id} value={id}>{several ? `${title} (${labelOf(workspace)})` : title}</option>
-                      ))}
+                      {place?.projects.map((one) => {
+                        const group = groupOf(one);
+                        return <option key={one.id} value={one.id}>{group ? `${one.title} (${group})` : one.title}</option>;
+                      })}
                     </select>
                   </Labelled>
                   <div className={cn('min-w-0', places.length > 1 && 'sm:col-span-2')}>
@@ -383,7 +399,7 @@ export function NewWorkstreamModal({
                           Clear text
                         </Button>
                       )}
-                      {snapshot.voiceStatus.available && (
+                      {snapshot.voiceStatus.available && whyNoRecording() === null && (
                         <Button
                           type="button"
                           variant={voice.recording ? 'destructive' : 'ghost'}
@@ -394,7 +410,6 @@ export function NewWorkstreamModal({
                             if (voice.recording) return voice.stop();
                             // The words belong to the project on the screen, as typed ones do.
                             change({});
-                            recorded.current = { scope, form: now.current.form };
                             void voice.start();
                           }}
                         >
@@ -418,6 +433,14 @@ export function NewWorkstreamModal({
                     placeholder="Say what the agent should do."
                     className={cn(FIELD, 'h-auto min-h-28 resize-y py-2.5 text-[14px] leading-[21px]')}
                   />
+                  {voice.transcribing && (
+                    <div className="mt-1 flex items-center justify-between gap-2">
+                      <p role="status" className={cn(HINT, 'text-[var(--ink-secondary)]')}>
+                        {voice.waiting && `Your recording waits until ${BRAND.name} answers. `}The thread can start once it is written down.
+                      </p>
+                      <Button type="button" variant="ghost" size="compact" className="shrink-0" onClick={voice.cancel}>Discard recording</Button>
+                    </div>
+                  )}
                   {voice.error && <p role="alert" className={cn(HINT, 'mt-1 text-[var(--u-urgent-ink)]')}>{voice.error}</p>}
                 </div>
 

@@ -175,7 +175,7 @@ export function isExecutableFile(file: string): boolean {
 }
 
 /** The folder T3 keeps `userdata`, `bin` and `runtime` in, for the data folder this server reads. */
-function t3HomeFor(dataDir: string, env: NodeJS.ProcessEnv, homeDir: string): string {
+export function t3HomeFor(dataDir: string, env: NodeJS.ProcessEnv = process.env, homeDir: string = os.homedir()): string {
   return path.basename(dataDir) === 'userdata' ? path.dirname(dataDir) : defaultT3Home(env, homeDir);
 }
 

@@ -293,7 +293,7 @@ describe('the panel under a row', () => {
   });
 
   it('says why only a key will do here, above the form for it', async () => {
-    const reason = 'A workspace here picks Linear issues by initiative, which Dusk can read only with a key.';
+    const reason = 'Your settings file picks Linear issues by initiative, which Dusk can read only with a key.';
     const panel = await show({ methods: ['api_key'], noSignIn: reason });
     expect(order(panel.markup())).toEqual(['api_key']);
     expect(panel.markup().indexOf(reason)).toBeGreaterThan(-1);

@@ -12,6 +12,7 @@ import type {
 } from '../types.js';
 import { listContexts } from '../contexts/service.js';
 import { personToday } from '../person-time.js';
+import { FoundWorkstreams } from '../workstreams/found/service.js';
 import type { TrackerWorkspace } from '../workstreams/sources.js';
 
 type NewCard = Omit<InboxCard, 'id' | 'updatedAt'>;
@@ -189,8 +190,8 @@ describe('context list', () => {
   it('groups workspaces that name the same context', () => {
     expect(listContexts([services, alpha, launch])).toEqual([
       {
-        id: 'Studio', label: 'Studio', description: 'Studio: Services, Studio: Launch',
-        workspaceIds: ['services', 'launch'],
+        // The names of its workspaces stay off the page, which knows only groups.
+        id: 'Studio', label: 'Studio', description: null, workspaceIds: ['services', 'launch'],
       },
       { id: 'alpha', label: 'Context Alpha', description: 'Client delivery', workspaceIds: ['alpha'] },
     ]);
@@ -212,7 +213,7 @@ describe('context list', () => {
   it('adds a workspace to the one its context names, under that label', () => {
     const extra = workspace('extra', 'Extra', { context: 'alpha' });
     expect(listContexts([alpha, extra])).toEqual([{
-      id: 'alpha', label: 'Context Alpha', description: 'Context Alpha, Extra', workspaceIds: ['alpha', 'extra'],
+      id: 'alpha', label: 'Context Alpha', description: null, workspaceIds: ['alpha', 'extra'],
     }]);
   });
 
@@ -224,14 +225,14 @@ describe('context list', () => {
           hidden: false, backgroundSyncActive: true, activeItemCount: 0, updatedAt: null,
         },
         {
-          contextId: 'Studio', label: 'Studio', description: 'Studio: Services, Studio: Launch',
-          workspaceIds: ['services', 'launch'],
+          contextId: 'Studio', label: 'Studio', description: null, workspaceIds: ['services', 'launch'],
           hidden: false, backgroundSyncActive: true, activeItemCount: 0, updatedAt: null,
         },
       ],
       hiddenContextIds: [],
       hiddenWorkspaceIds: [],
-      backgroundSyncNote: 'Hidden workspaces stay up to date.',
+      movedGroups: {},
+      backgroundSyncNote: 'Hidden groups stay up to date.',
     });
 
     configure([alpha, workspace('beta', 'Context Beta')]);
@@ -414,16 +415,16 @@ describe('snapshot of a hidden context', () => {
     expect(listed(await setHidden('Studio', true))).toEqual(['third', 'second', 'first']);
   });
 
-  it('keeps host alerts in view while any context is', async () => {
+  it('keeps host alerts in view whatever is hidden, and names no group for them', async () => {
     addCard('expired-sign-in', 'services', { kind: 'auth_grant', sourceRef: 'health:sub-auth:slot' });
     addAudit('card', 'expired-sign-in');
     const hidden = await setHidden('Studio', true);
-    expect(hidden.cards).toMatchObject([{ id: 'expired-sign-in', workspace: 'alpha' }]);
+    expect(hidden.cards).toMatchObject([{ id: 'expired-sign-in', workspace: 'services', groupId: null }]);
     expect(hidden.recentAudit).toMatchObject([{ targetId: 'expired-sign-in' }]);
     expect(hidden.counts.needsYou).toBe(1);
     expect(hidden.contextVisibility.contexts[1].activeItemCount).toBe(0);
-    expect(server.store.getCardById('expired-sign-in')?.workspace).toBe('services');
-    expect((await setHidden('alpha', true)).cards).toEqual([]);
+    expect(server.store.getCardById('expired-sign-in')?.groupId).toBe('Studio');
+    expect((await setHidden('alpha', true)).cards).toMatchObject([{ id: 'expired-sign-in', groupId: null }]);
   });
 
   it('can be empty, with every context still listed', async () => {
@@ -507,6 +508,49 @@ describe('a tracker issue that moves between contexts', () => {
     // Only the closed card's history still names it; nothing open in view does.
     expect(synced.cards.filter((c) => c.status !== 'done' && JSON.stringify(c).includes('MOVE-1'))).toEqual([]);
     expect(synced.counts.dueTrackerMe).toBe(0);
+  });
+});
+
+describe('a card that counts due tasks of a shown and of a hidden group', () => {
+  const closing = {
+    alone: (id: string) => ({ url: `/api/cards/${id}/status`, payload: { status: 'done' } }),
+    'with others': (id: string) => ({ url: '/api/cards/batch-status', payload: { ids: [id], status: 'done' } }),
+  };
+
+  // The list has the tasks of the shop in another group than the settings file, which files them all under Alpha.
+  beforeEach(() => {
+    vi.spyOn(FoundWorkstreams.prototype, 'filing').mockReturnValue({
+      version: 99, groups: [{ id: 'alpha', name: 'Alpha', hidden: false }, { id: 'Studio', name: 'Studio', hidden: false }], went: {},
+      groupOf: () => null, groupOfPlace: (place) => (place.kind === 'task' && place.key.startsWith('SHOP') ? 'Studio' : null),
+    });
+  });
+
+  it('makes a rule that Settings lists, also when the group of its workspace is the hidden one', async () => {
+    await setHidden('alpha', true);
+    sources.trackers = [tracker('APP-1', 'alpha'), tracker('SHOP-1', 'alpha')];
+    const [card] = (await server.sync.syncNow()).cards;
+    expect(card).toMatchObject({ kind: 'tracker_triage', title: '1 tracker item due (1 overdue)' });
+    const rememberRule = { matchField: 'sender', matchValue: card.sender, reason: 'No due tasks' };
+    const hidden = await server.app.inject({ method: 'POST', url: `/api/cards/${card.id}/status`, payload: { status: 'hidden', rememberRule } });
+    expect(hidden.json().snapshot.rules).toMatchObject([{ reason: 'No due tasks', groupId: 'Studio' }]);
+  });
+
+  it.each(['alone', 'with others'] as const)('stays closed when the person closed it %s, until that group is shown', async (how) => {
+    const due = ({ cards }: DashboardSnapshot) => cards.filter(({ kind }) => kind === 'tracker_triage').map(({ status, title }) => [status, title]);
+    const read = async (...items: TrackerItem[]) => {
+      sources.trackers = items;
+      return due(await server.sync.syncNow());
+    };
+    await setHidden('Studio', true);
+    expect(await read(tracker('APP-1', 'alpha'), tracker('SHOP-1', 'alpha'))).toEqual([['open', '1 tracker item due (1 overdue)']]);
+
+    const [{ id }] = (await snapshot()).cards;
+    const done = await server.app.inject({ method: 'POST', ...closing[how](id) });
+    expect(due(done.json().snapshot)).toEqual([['done', '1 tracker item due (1 overdue)']]);
+    const later = [tracker('APP-1', 'alpha'), tracker('SHOP-1', 'alpha', { stateName: 'In Progress' }), tracker('SHOP-2', 'alpha')];
+    expect(await read(...later)).toEqual([['done', '1 tracker item due (1 overdue)']]);
+    await setHidden('Studio', false);
+    expect(await read(...later)).toEqual([['open', '3 tracker items due (3 overdue)']]);
   });
 });
 

@@ -2,13 +2,16 @@ import { BRAND } from '@dusk/shared/brand';
 import type { WorkstreamsFinding } from '../../types.js';
 import { layOver } from './last.js';
 import type { Sight } from './look.js';
-import { sortByPlan, type Ask, type WhyNot } from './plan.js';
-import type { Slices } from './slices.js';
+import { sortByPlan, type Ask, type PlanAsked, type WhyNot } from './plan.js';
+import type { Sorted } from './rules.js';
+import { asSaid, type Known, type Said } from './said.js';
+import { atOnce } from './slices.js';
 import type { FoundStore, StoredPlanning } from './store.js';
 
 /*
  * Decides when the picked plan is asked to sort the work, and lays its last answer over every later look. A question
  * takes a while and some of the plan's room. So no look waits for one, and none goes out by itself when nothing is new.
+ * Both the question and the answer are about the list as the person has it, with all that they changed.
  */
 
 /** The least time between two questions that nobody asked for. */
@@ -43,6 +46,8 @@ export interface PlanningDependencies {
   sorter?: Sorter;
   /** The groups that the person hides now. */
   hidden: () => ReadonlySet<string>;
+  /** What is kept of the workstreams and the groups now, with all that the person said of them. */
+  known: () => Known;
   /** A question went out, or got no answer. */
   changed: () => void;
   /** An answer is there, and waits for a look to lay it over the list. */
@@ -64,9 +69,14 @@ export interface Looked {
 const NEVER: StoredPlanning = { version: 1, last: null, plan: null, planId: null, failure: null, isDue: false, isWanted: false, askedAt: 0, fails: 0 };
 const NOT_YET: WhyNot = { reason: 'no_answer', note: 'Your plan has not sorted your work yet.' };
 const BROKEN: WhyNot = { reason: 'no_answer', note: `Something went wrong while ${BRAND.name} sorted your work.` };
-const nothing = () => undefined;
 const none: ReadonlySet<string> = new Set();
 const areSame = (some: ReadonlySet<string>, others: ReadonlySet<string>) => some.size === others.size && [...some].every((one) => others.has(one));
+
+/** The list as the person has it, with the groups by the names that were found, and beside those what the person calls them. */
+const forPlan = ({ sorted, settled, core, called }: Said): Pick<PlanAsked, 'settled' | 'core' | 'called'> & { sorted: Sorted } => ({
+  sorted: { ...sorted, groups: sorted.groups.map((group) => ({ ...group, name: called.get(group.key)?.found ?? group.name })) },
+  settled, core, called: new Map([...called].map(([key, { name }]) => [key, name])),
+});
 
 export class Planning {
   private stored: StoredPlanning;
@@ -74,7 +84,6 @@ export class Planning {
   /** The last look as the rules sorted it, and what it came to. */
   private sight: Sight | null = null;
   private looked: Looked = { asked: false, readyAt: 0, unsorted: 0, rows: 0 };
-  private unplaced = none;
   /** There is nothing to ask about. */
   private isIdle = false;
   /** Stops the question that is out or about to go out. */
@@ -108,35 +117,33 @@ export class Planning {
     return { ...now, state: last ? 'failed' : 'done', ...why };
   }
 
-  /** The threads and places that no plan has placed since they came. Empty when none may. */
-  get fresh(): ReadonlySet<string> {
-    return this.unplaced.size && !this.deps.sorter?.refusal() ? this.unplaced : none;
+  /** Whether what no plan has placed waits for one. It does not when none may sort. */
+  get counts(): boolean {
+    return !this.deps.sorter?.refusal();
   }
 
-  /** Whether the last answer has this group, and so its name. */
-  hasGroup(key: string): boolean {
-    return this.stored.last?.groups.some((group) => group.key === key) ?? false;
+  /** What the last answer calls a group, when it has that one. */
+  nameOf(key: string): string | undefined {
+    return this.stored.last?.groups.find((group) => group.key === key)?.name;
   }
 
-  /** Lays the last answer over what the rules made of a look. */
-  *laying(sight: Sight): Slices<Sight> {
-    const { facts, work, sorted } = sight;
+  /** Lays the last answer over what the rules made of a look. `fresh` are the threads and places that no plan has placed since they came. */
+  lay(sight: Sight, known: Known): { sight: Sight; fresh: ReadonlySet<string> } {
+    const { facts, work } = sight;
     const { last } = this.stored;
+    if (!last) return { sight, fresh: none };
+    const said = asSaid(sight, known);
     try {
-      const laid = last && (yield* layOver(facts, work, { sorted, settled: nothing, hidden: facts.hidden }, last));
-      // Until now this was about the list on screen, which stands until the look is done.
-      this.unplaced = new Set([...laid?.fresh ?? []].filter(([, group]) => !facts.hidden.has(group)).map(([key]) => key));
-      // One that came meanwhile waits for the next look.
-      if (!this.run && last === this.stored.last) this.asked = null;
-      return laid ? { ...sight, sorted: laid.sorted } : sight;
+      const { sorted, fresh } = atOnce(layOver(facts, work, { ...forPlan(said), hidden: facts.hidden }, last));
+      // From now on the answer is in the list.
+      if (!this.run) this.asked = null;
+      return { sight: { ...sight, sorted: said.whole(sorted) }, fresh: new Set([...fresh].filter(([, group]) => !facts.hidden.has(group)).map(([key]) => key)) };
     } catch (err) {
       this.deps.warn?.(err);
-      this.unplaced = none;
-      if (last !== this.stored.last) return sight;
       // No later look could go on with it either.
       this.keep({ last: null, plan: null, failure: BROKEN });
       if (!this.run) this.asked = null;
-      return sight;
+      return { sight, fresh: none };
     }
   }
 
@@ -227,11 +234,16 @@ export class Planning {
     else this.begin(sight).catch((err: unknown) => warn?.(err));
   }
 
-  private async begin({ facts, work, sorted }: Sight): Promise<void> {
+  private async begin(sight: Sight): Promise<void> {
+    const { facts, work } = sight;
     const run = new AbortController();
     [this.run, this.hiddenThen] = [run, facts.hidden];
     const { last } = this.stored;
-    const got = await sortByPlan(facts, work, sorted, { last, settled: nothing, hidden: facts.hidden, ask: this.ask!, signal: run.signal }).catch((err: unknown) => {
+    const ask = async () => {
+      const { sorted, ...theirs } = forPlan(asSaid(sight, this.deps.known()));
+      return sortByPlan(facts, work, sorted, { ...theirs, last, hidden: facts.hidden, ask: this.ask!, signal: run.signal });
+    };
+    const got = await ask().catch((err: unknown) => {
       this.deps.warn?.(err);
       return { plan: null, why: BROKEN, last };
     });
