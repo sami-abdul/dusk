@@ -14,6 +14,7 @@ const load = (file: string) => import(new URL(`../../../scripts/mac-check/lib/${
 const { commands, readme } = await load('readme.mjs');
 const { PARTS } = await load('machines.mjs');
 const { readResults, statusName } = await load('results.mjs');
+const { Report } = await load('report.mjs');
 const { runWatched } = await load('watched.mjs');
 const plan = (...args: string[]) => execFileSync(process.execPath, [path.join(folder, 'plan.mjs'), ...args], { encoding: 'utf8', env: {} });
 
@@ -118,11 +119,13 @@ describe('the parts of the Mac check', () => {
     expect([...guide.matchAll(/^\| `([\w-]+)` \|/gm)].map((match) => match[1]).sort()).toEqual(parts);
   });
 
-  it('end by themselves, or are stopped with what they started when they say nothing any more', async () => {
+  it.each([
+    ['breaks off', 'echo "No disk is left." >&2; exit 3', { status: 3, hung: false, errors: 'No disk is left.' }],
+    ['says nothing any more', 'wait', { status: 'SIGKILL', hung: true, errors: '' }],
+  ])('leave nothing running when one %s', async (_when, then, wanted) => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-'));
     const started = path.join(folder, 'started');
-    expect(await runWatched('/bin/sh', ['-c', 'exit 3'], { quietMs: 60_000 })).toEqual({ status: 3, hung: false });
-    expect(await runWatched('/bin/sh', ['-c', `sleep 60 & echo $! > '${started}'; wait`], { quietMs: 1500 })).toEqual({ status: null, hung: true });
+    expect(await runWatched('/bin/sh', ['-c', `sleep 60 & echo $! > '${started}'; ${then}`], { quietMs: 1500 })).toEqual(wanted);
     const pid = Number(fs.readFileSync(started, 'utf8'));
     fs.rmSync(folder, { recursive: true });
     await expect.poll(() => {
@@ -132,6 +135,17 @@ describe('the parts of the Mac check', () => {
         return false;
       }
     }).toBe(false);
+  });
+
+  it('keep the points they had when they broke off', async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-'));
+    expect(Report.goOn(folder)).toMatchObject({ finished: false, points: [] });
+    const report = new Report('A part', folder);
+    await report.point('The first one', () => 'done');
+    expect(Report.goOn(folder)).toMatchObject({ part: 'A part', finished: false, points: [{ title: 'The first one', state: 'ok' }] });
+    report.finish();
+    expect(Report.goOn(folder).finished).toBe(true);
+    fs.rmSync(folder, { recursive: true });
   });
 
   it('run on the kind of Mac that was asked for, and an unknown one is refused by name', () => {

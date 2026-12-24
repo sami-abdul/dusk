@@ -53,6 +53,7 @@ export class T3OnMac extends T3Server {
   constructor({ app, home, temp }) {
     super({ base: path.join(home, '.t3'), code: path.join(home, 'code'), temp, name: 'laptop' });
     this.app = app;
+    this.command = path.join(home, '.t3', 'bin', 't3');
     this.program = `${app}/Contents/MacOS/${execFileSync('defaults', ['read', `${app}/Contents/Info`, 'CFBundleExecutable'], { encoding: 'utf8' }).trim()}`;
   }
 
@@ -74,6 +75,14 @@ export class T3OnMac extends T3Server {
     return this.answered(from, seconds);
   }
 
+  /** Opens it for the first time and waits for the `t3` command it writes then. Returns the seconds until its server answers. */
+  async firstStart() {
+    const seconds = await this.start();
+    check(seconds !== null, "T3's server does not answer after two minutes.");
+    for (let i = 0; i < 100 && !fs.existsSync(this.command); i++) await sleep(200);
+    return seconds;
+  }
+
   /** Quits the app, as Cmd+Q does, and waits until all of it is gone. Returns how many processes stayed. */
   async stop() {
     this.disconnect();
@@ -85,15 +94,17 @@ export class T3OnMac extends T3Server {
   }
 }
 
-/** The app, put in place and opened for the first time, with the `t3` command it writes then. */
-export async function openT3({ home, temp }) {
-  const { version, app } = await installT3App(temp);
-  const t3 = new T3OnMac({ app, home, temp });
-  // An earlier part on this machine may have used it.
+/** The app in Applications, never opened: when an earlier part on this machine used it, that is taken away. */
+export async function freshT3({ home, temp }) {
+  const there = fs.readdirSync('/Applications').find((name) => /^T3 Code.*\.app$/.test(name));
+  const t3 = new T3OnMac({ app: there ? path.join('/Applications', there) : (await installT3App(temp)).app, home, temp });
   await t3.stop();
   t3.forget();
-  check((await t3.start()) !== null, "T3's server does not answer after two minutes.");
-  t3.command = path.join(home, '.t3', 'bin', 't3');
-  for (let i = 0; i < 100 && !fs.existsSync(t3.command); i++) await sleep(200);
-  return { t3, version };
+  return t3;
+}
+
+export async function openT3(places) {
+  const t3 = await freshT3(places);
+  await t3.firstStart();
+  return { t3, version: t3.runtime().serverVersion };
 }

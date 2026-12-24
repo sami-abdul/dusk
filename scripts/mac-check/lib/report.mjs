@@ -21,7 +21,7 @@ export class Report {
     fs.mkdirSync(out, { recursive: true });
   }
 
-  /** Goes on with what a part that was stopped had reported to this folder. */
+  /** What a part has reported to this folder. One that was stopped is not `finished`, and can be gone on with. */
   static goOn(out) {
     let before = {};
     try {
@@ -30,8 +30,7 @@ export class Report {
       // It was stopped before its first point, or while it wrote.
     }
     const report = new Report(before.part ?? path.basename(out), out);
-    report.points = before.points ?? [];
-    return report;
+    return Object.assign(report, { points: before.points ?? [], finished: before.finished ?? false });
   }
 
   /**

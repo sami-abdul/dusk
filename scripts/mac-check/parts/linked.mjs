@@ -233,7 +233,7 @@ export default async function run(report, { repo, out, home, temp }) {
       wake();
     }
     const woke = Date.now();
-    const since = () => `${((Date.now() - woke) / 1000).toFixed(1)} s`;
+    const since = () => (Date.now() - woke) / 1000;
     const card = await cardOf(threads['Choose the new sign for the door'], 60);
     check(card, 'What the second machine asked meanwhile did not reach the inbox within a minute.');
     const arrived = since();
@@ -245,13 +245,16 @@ export default async function run(report, { repo, out, home, temp }) {
     // The server slept as well, so what it says of this Mac may be from before. A new ask shows that it is back.
     laptop.disconnect();
     const here = await newAsk(laptop, 'Rename the export file');
+    const back = since();
     await staysFor(20);
     await shot('9-after-sleep');
     const said = (await page.evaluate(() => window.saidOnTop)).map(([at, text]) => `${((at - woke) / 1000).toFixed(1)} s: ${text || 'nothing more'}`);
-    const asked = ['Choose the new sign for the door', 'Rename the export file'].map((name) => threads[name]);
-    const more = (await cards()).filter((one) => !known.has(one.id) && !asked.some((id) => JSON.stringify(one).includes(id)));
+    const now = await cards();
+    const wanted = ['Choose the new sign for the door', 'Rename the export file'].map((name) => now.find((one) => JSON.stringify(one).includes(threads[name]))?.id);
+    const more = now.filter((one) => !known.has(one.id) && !wanted.includes(one.id));
     const states = [(await machine(thisMac))?.status, (await machine(isStudio))?.status];
-    const story = `What the second machine asked meanwhile was in ${APP} ${arrived} after waking and on the open page after ${shown}. On this Mac ${here}. The line on top of the page said: ${said.join(', ') || 'nothing'}.`;
+    const story = `What the second machine asked meanwhile was in ${APP} ${arrived.toFixed(1)} s after waking and on the open page after ${shown.toFixed(1)} s. On this Mac ${here} and ${back.toFixed(1)} s after waking. The line on top of the page said: ${said.join(', ') || 'nothing'}.`;
+    check(back < 60, `${story}\nThis Mac should be back within a minute.`);
     check(states.every((one) => one === 'online'), `${story}\nAt the end this Mac is ${states[0]} and the second machine ${states[1]}.`);
     check(more.length === 0, `${story}\nCards that came with waking: ${more.map((one) => `"${one.title}" (${one.kind})`).join(', ')}`);
     check((await page.locator('[data-away-strip]').count()) === 0, `${story}\nThat line is still there.`);

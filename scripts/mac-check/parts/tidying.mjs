@@ -41,22 +41,6 @@ export default async function run(report, { repo, out, home, temp }) {
   });
   const asked = () => service.asked.filter((one) => one.words.includes(OURS));
 
-  const runs = `${APP} runs as a login service`;
-  await report.point(runs, async () => {
-    await installNodeFromItsSite(temp);
-    await takeAway(home);
-    // T3 begins anew below, and the server reads who this Mac's T3 is when it starts.
-    fs.rmSync(path.join(home, '.t3'), { recursive: true, force: true });
-    buildApp({ repo, folder, temp });
-    fs.rmSync(path.join(folder, 'data'), { recursive: true, force: true });
-    terminal = await Terminal.open({ log: path.join(out, 'terminal.txt'), home });
-    await terminal.run(`cd ${JSON.stringify(folder)}`);
-    const answer = await terminal.run(INSTALL, { timeoutMs: 90_000 });
-    check(answer.status === 0 && (await waitFor(true, { seconds: 60 })) !== null, said(answer));
-    browser = await installBrowsers(temp).chrome.launch();
-    ({ page } = await openPage(browser));
-  });
-
   const signedIn = 'Claude Code from its maker, with a sign-in in the Keychain';
   await report.point(signedIn, async () => {
     const claude = await installClaude({ log: path.join(out, 'terminal-claude.txt'), home });
@@ -88,6 +72,20 @@ export default async function run(report, { repo, out, home, temp }) {
     check(auth?.status === 'authenticated', `T3 ${version} says of Claude Code: ${words}`);
     return `T3 ${version}: ${words}`;
   }, { needs: signedIn });
+
+  const runs = `${APP} runs as a login service`;
+  await report.point(runs, async () => {
+    await installNodeFromItsSite(temp);
+    await takeAway(home);
+    buildApp({ repo, folder, temp });
+    fs.rmSync(path.join(folder, 'data'), { recursive: true, force: true });
+    terminal = await Terminal.open({ log: path.join(out, 'terminal.txt'), home });
+    await terminal.run(`cd ${JSON.stringify(folder)}`);
+    const answer = await terminal.run(INSTALL, { timeoutMs: 90_000 });
+    check(answer.status === 0 && (await waitFor(true, { seconds: 60 })) !== null, said(answer));
+    browser = await installBrowsers(temp).chrome.launch();
+    ({ page } = await openPage(browser));
+  });
 
   const picked = 'Setup offers the plan, and tidying gets it';
   await report.point(picked, async () => {

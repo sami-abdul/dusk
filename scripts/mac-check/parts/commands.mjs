@@ -7,6 +7,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 import { APP } from '../../lib/product.mjs';
 import { ADDRESS, answers, job, listener, SERVICE, UNINSTALL, waitFor } from '../lib/app.mjs';
 import { agree, build, said, takeAway } from '../lib/commands.mjs';
@@ -35,16 +36,24 @@ export default async function run(report, { repo, out, home, temp }) {
 
   const trial = path.join(repo, 'scripts', 'ci', 'try-commands.mjs');
   const results = path.join(out, 'trial');
+  fs.mkdirSync(results, { recursive: true });
   const child = spawn('/usr/local/bin/node', [trial, results], {
     cwd: repo, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin' },
   });
   let text = '';
-  for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', (part) => (text += part));
-  await new Promise((resolve) => child.once('close', resolve));
-  fs.mkdirSync(results, { recursive: true });
-  fs.writeFileSync(path.join(results, 'said.txt'), text);
-  const passed = [...text.matchAll(/^✓ (.*) \((\d+) s\)$/gm)];
-  for (const [, name, seconds] of passed) await report.point(`The trial: ${name}`, () => `${seconds} s`);
+  const keep = (part) => {
+    text += part;
+    fs.writeFileSync(path.join(results, 'said.txt'), text);
+  };
+  child.once('error', (err) => keep(err.message));
+  child.stderr.setEncoding('utf8').on('data', keep);
+  const ended = new Promise((resolve) => child.once('close', resolve));
+  for await (const line of createInterface({ input: child.stdout })) {
+    keep(`${line}\n`);
+    const [, name, seconds] = /^✓ (.*) \((\d+) s\)$/.exec(line) ?? [];
+    if (name) await report.point(`The trial: ${name}`, () => `${seconds} s`);
+  }
+  await ended;
   const file = path.join(results, 'commands.json');
   const failed = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).failed : [{ name: 'it runs to its end', message: text.slice(-3000) }];
   for (const { name, message } of failed) {

@@ -9,7 +9,7 @@ import { answerCard, goToStep, installBrowsers, openPage, walkScreens, walkSetup
 import { takeAway } from '../lib/commands.mjs';
 import { cardOf, cards, machine, machineIs, thisMac } from '../lib/inbox.mjs';
 import { check } from '../lib/report.mjs';
-import { lookAtScreen } from '../lib/screen.mjs';
+import { tryToLook } from '../lib/screen.mjs';
 import { installT3App, T3OnMac } from '../lib/t3-mac.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 
@@ -18,15 +18,8 @@ export const title = `${APP} with the real T3 for Mac`;
 export default async function run(report, { repo, out, home, temp }) {
   const folder = path.join(home, 'dusk');
   const START = 'node server/dist/start.js';
-  /** Takes a picture of the screen. Without one the point goes on, and says so. */
-  const picture = (name) => {
-    try {
-      lookAtScreen(path.join(out, `${name}.jpg`), { temp });
-      return '';
-    } catch (err) {
-      return `\n${err.message}`;
-    }
-  };
+  /** Takes a picture of the screen. Returns nothing, or why there is none. */
+  const picture = (name) => tryToLook(path.join(out, `${name}.jpg`), { temp }).missing;
   const tidy = (text) => text.replaceAll(home, '~');
 
   let terminal;

@@ -7,7 +7,7 @@ import { ADDRESS, answers, api, BASE, buildApp, INSTALL, job, listener, SERVICE,
 import { said, takeAway } from '../lib/commands.mjs';
 import { BREW, BREW_PROFILE, installNodeFromItsSite, NVM_VERSION } from '../lib/node.mjs';
 import { check } from '../lib/report.mjs';
-import { lookAtScreen } from '../lib/screen.mjs';
+import { tryToLook } from '../lib/screen.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 
 export const title = `Keep ${APP} running`;
@@ -204,11 +204,12 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: 'Remove and install right away, ten times' });
 
   await report.point('What macOS shows about the new background item', async () => {
-    lookAtScreen(path.join(out, 'desktop-after-install.jpg'), { temp });
+    const { missing } = tryToLook(path.join(out, 'desktop-after-install.jpg'), { temp });
     const { stdout } = spawnSync('sudo', ['sfltool', 'dumpbtm'], { encoding: 'utf8', timeout: 30_000 });
     fs.writeFileSync(path.join(out, 'background-items.txt'), stdout ?? '');
     const items = (stdout ?? '').split(/^\s*#\d+:/m).filter((item) => item.includes(SERVICE));
-    return items.map((item) => item.split('\n').filter((line) => /Name|Developer|Type|Disposition|Identifier|Executable/.test(line)).map((line) => line.trim()).join('\n')).join('\n--\n') || 'macOS lists no item for it';
+    const lines = items.map((item) => item.split('\n').filter((line) => /Name|Developer|Type|Disposition|Identifier|Executable/.test(line)).map((line) => line.trim()).join('\n'));
+    return `${lines.join('\n--\n') || 'macOS lists no item for it'}${missing}`;
   });
 
   await report.point('The log of the service holds no error', () => {

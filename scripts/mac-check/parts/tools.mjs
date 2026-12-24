@@ -13,7 +13,7 @@ import { fromLaunchd } from '../lib/launchd.mjs';
 import { installApp, openApp } from '../lib/mac-apps.mjs';
 import { BREW, BREW_PROFILE, installNodeFromItsSite } from '../lib/node.mjs';
 import { check, Skip } from '../lib/report.mjs';
-import { lookAtScreen } from '../lib/screen.mjs';
+import { tryToLook } from '../lib/screen.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 
 export const title = `The tools ${APP} finds on a Mac`;
@@ -96,7 +96,7 @@ export default async function run(report, { repo, out, home, temp }) {
       openApp(`/Applications/${app}.app`);
     }
     await sleep(25_000);
-    lookAtScreen(path.join(out, 'apps-opened.jpg'), { temp, secret: true });
+    const { missing } = tryToLook(path.join(out, 'apps-opened.jpg'), { temp, secret: true });
     for (const [, app] of apps) spawnSync('osascript', ['-e', `tell application "${app}" to quit`], { timeout: 20_000 });
     await sleep(3000);
     const { nameLong, dataFolderName } = JSON.parse(fs.readFileSync('/Applications/Grok Build.app/Contents/Resources/app/product.json', 'utf8'));
@@ -105,7 +105,7 @@ export default async function run(report, { repo, out, home, temp }) {
       return tidy(list.trim().split('\n').sort().join(', ')) || 'none';
     };
     grok = dataFolderName;
-    return [`Claude: ${files(path.join(support, 'Claude'))}`, `${nameLong}: ${files(path.join(support, nameLong))}`, `~/${grok}: ${files(path.join(home, grok))}`].join('\n');
+    return `Claude: ${files(path.join(support, 'Claude'))}\n${nameLong}: ${files(path.join(support, nameLong))}\n~/${grok}: ${files(path.join(home, grok))}${missing}`;
   });
   await report.point('Tools added in the settings of both apps', () => {
     // As their guides have it: "Edit Config" in Claude, and mcp.json in the settings folder of Grok Build.
@@ -173,19 +173,21 @@ export default async function run(report, { repo, out, home, temp }) {
     return `In that window gh is ${program || 'not found'}.\n${text}`;
   }, { needs: `${APP} as a service on a Mac where nobody signed in to anything` });
 
-  // Nobody opened the app here and gave it its rights, so it has no answer. This looks at what it tries to be.
+  // Nobody opened the app here and gave it its rights, so it cannot say who else is in the network. Its
+  // version it says without them.
   await report.point(`Asked as ${APP} asks it, Tailscale's app is a command and not a window`, async () => {
     installApp('tailscale-app', '/Applications/Tailscale.app');
     // Run by Node.js, as the server runs it: a program that launchd starts itself is always the window.
-    const asked = (extra) => fromLaunchd(['/usr/local/bin/node', '-e', `
+    const asked = (args, extra) => fromLaunchd(['/usr/local/bin/node', '-e', `
       const { spawnSync } = require('node:child_process');
       const env = { ...process.env, ...${JSON.stringify(extra)} };
-      const { status, signal, stdout, stderr } = spawnSync('/Applications/Tailscale.app/Contents/MacOS/Tailscale', ['status', '--json'], { encoding: 'utf8', timeout: 5000, env });
+      const { status, signal, stdout, stderr } = spawnSync('/Applications/Tailscale.app/Contents/MacOS/Tailscale', ${JSON.stringify(args)}, { encoding: 'utf8', timeout: 5000, env });
       console.log(\`ended with \${status ?? signal}: \${(stdout + stderr).trim().slice(0, 400)}\`);
     `], { temp, env: { HOME: home, PATH: '/usr/bin:/bin' } });
-    const [command, plain] = [await asked({ TAILSCALE_BE_CLI: '1' }), await asked({})];
-    const lines = `As ${APP} asks it, it ${command.output}\nWithout the word to act as a command, it ${plain.output}`;
-    check(!/GUI/.test(command.output) && /GUI/.test(plain.output), lines);
+    const COMMAND = { TAILSCALE_BE_CLI: '1' };
+    const [version, status, plain] = [await asked(['version'], COMMAND), await asked(['status', '--json'], COMMAND), await asked(['version'], {})];
+    const lines = `Asked for its version it ${version.output}\nAsked as ${APP} asks it, it ${status.output}\nWithout the word to act as a command, it ${plain.output}`;
+    check(/^ended with 0: \d+\.\d+\.\d+/.test(version.output) && !/GUI/.test(status.output) && /GUI/.test(plain.output), lines);
     return lines;
   });
 

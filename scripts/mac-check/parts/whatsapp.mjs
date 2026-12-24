@@ -12,7 +12,7 @@ import { takeAway } from '../lib/commands.mjs';
 import { installApp, openApp } from '../lib/mac-apps.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
 import { check } from '../lib/report.mjs';
-import { clickOn, lookAtScreen } from '../lib/screen.mjs';
+import { clickOn, lookAtScreen, tryToLook } from '../lib/screen.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 import { ANSWERED, chatsFile, OPEN, whatsappFolder, writeChats } from '../lib/whatsapp-file.mjs';
 
@@ -23,7 +23,6 @@ const WHATSAPP = '/Applications/WhatsApp.app';
 export default async function run(report, { repo, out, home, temp }) {
   const folder = path.join(home, 'dusk');
   const container = whatsappFolder(home);
-  const look = (name, options) => lookAtScreen(path.join(out, `${name}.jpg`), { temp, ...options });
   let terminal;
   let browser;
   let page;
@@ -44,7 +43,8 @@ export default async function run(report, { repo, out, home, temp }) {
     let others = true;
     if (!done) {
       others = await fetch(`${BASE}/api/health`, { signal: AbortSignal.timeout(4000) }).then((r) => r.ok, () => false);
-      screen = look(`while-waiting-${Date.now()}`, { secret: true }).text;
+      const { text, missing } = tryToLook(path.join(out, `while-waiting-${Date.now()}.jpg`), { temp, secret: true });
+      screen = text || missing.trim();
     }
     return { ...(await answer), others, screen };
   };
@@ -108,7 +108,7 @@ export default async function run(report, { repo, out, home, temp }) {
     let now;
     for (let i = 1; i <= 12; i++) {
       await sleep(5000);
-      now = look(`4-whatsapp-${i}`, { secret: true });
+      now = lookAtScreen(path.join(out, `4-whatsapp-${i}.jpg`), { temp, secret: true });
       if (now.codes > 0) {
         const took = ((Date.now() - from) / 1000).toFixed(0);
         return `The code came after ${took} s. It is covered in the picture and was not read.\n${pressed.join('\n')}\n${files()}\n-- the panel meanwhile:\n${page ? await turns('not_opened', '3-panel-at-the-code') : 'there is none'}`;

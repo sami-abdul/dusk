@@ -12,15 +12,15 @@ The repository SHALL carry a check that runs on a clean Mac and does what a pers
 - **THEN** the check names that command or section as failed
 
 ### Requirement: One Failure Hides No Other
-The check SHALL report every point on its own and go on after a failure. Points that need a failed one SHALL be reported as not reached, never as passed. A part that says nothing for 20 minutes SHALL be stopped with what it started, and SHALL count as failed.
+The check SHALL report every point on its own and go on after a failure. Points that need a failed one SHALL be reported as not reached, never as passed. A part that breaks off or says nothing for 20 minutes SHALL be stopped with what it started, and SHALL count as failed with the reason.
 
 #### Scenario: Two faults
 - **WHEN** two independent points fail in one run
 - **THEN** the result names both
 
-#### Scenario: A part hangs
-- **WHEN** a program that a part started never answers
-- **THEN** the result names that part as failed with the points it had reported, and the parts after it run on the same Mac
+#### Scenario: A part hangs or breaks off
+- **WHEN** a program that a part started never answers, or the part itself ends early
+- **THEN** the result names that part as failed with the points it had reported and the reason, and the parts after it run on the same Mac
 
 ### Requirement: Quiet, Safe And Public Runs
 A run SHALL end green and publish its outcome as the commit status `dusk/mac`, unless the repository's setting asks for red runs. It SHALL use no secret and no account, SHALL give a fork nothing, SHALL use only GitHub's own actions pinned to a commit, and SHALL NOT run in a private repository. It SHALL NOT store T3's program in the repository, a cache or a result.

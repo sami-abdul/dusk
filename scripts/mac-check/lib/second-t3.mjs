@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { check } from './report.mjs';
-import { installT3App, T3OnMac } from './t3-mac.mjs';
+import { freshT3 } from './t3-mac.mjs';
 import { RIG, T3Server } from './t3-server.mjs';
 import { sleep } from './terminal.mjs';
 
@@ -108,21 +108,14 @@ export class SecondT3 extends T3Server {
 
 /** T3 for Mac and a second T3, both open for the first time and with names of their own. */
 export async function openBothT3({ home, temp, out, route }) {
-  const there = fs.readdirSync('/Applications').find((name) => /^T3 Code.*\.app$/.test(name));
-  const app = there ? path.join('/Applications', there) : (await installT3App(temp)).app;
-  const laptop = new T3OnMac({ app, home, temp });
-  laptop.command = path.join(home, '.t3', 'bin', 't3');
+  const laptop = await freshT3({ home, temp });
   const studio = new SecondT3({ home, temp, command: laptop.command, route });
-  // An earlier part on this machine may have used them.
-  await laptop.stop();
-  for (const one of [laptop, studio]) one.forget();
+  studio.forget();
   try {
     studio.prepare();
     // T3's app and Dusk read this when they start. A real second machine has a certificate everyone knows.
     spawnSync('launchctl', ['setenv', 'NODE_EXTRA_CA_CERTS', studio.authority]);
-    const first = await laptop.start();
-    check(first !== null, "T3's server does not answer after two minutes.");
-    for (let i = 0; i < 100 && !fs.existsSync(laptop.command); i++) await sleep(200);
+    const first = await laptop.firstStart();
     const second = await studio.start();
     await laptop.run(['environment', 'name', 'Laptop']);
     await studio.run(['environment', 'name', 'Studio']);

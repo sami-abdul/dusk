@@ -38,6 +38,15 @@ export function lookAtScreen(file, { temp, secret = false }) {
   }
 }
 
+/** The same for a point that is about something else. Without a picture it goes on, and `missing` says why. */
+export function tryToLook(file, options) {
+  try {
+    return { text: lookAtScreen(file, options).text, missing: '' };
+  } catch (err) {
+    return { text: '', missing: `\n${err.message}` };
+  }
+}
+
 /** Clicks on words that `lookAtScreen` read, such as a button of another program, as a mouse does. */
 export function clickOn({ text, x, y }, temp) {
   const place = [x, y].map((one) => String(Math.round(one)));
