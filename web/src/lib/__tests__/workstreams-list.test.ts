@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { FoundWorkstream, WorkstreamNeed } from '@/lib/types';
+import type { FoundWorkstream, WorkGroup, WorkstreamNeed } from '@/lib/types';
 import {
-  contentsOf, countWork, firstToShow, groupsNamed, listWork, needAlone, needsIn, orderOf, otherPlaces, otherWork, partShown, partsOf, partWith, pillsInOrder, placesInOrder,
+  contentsOf, countWork, firstToShow, groupsNamed, listWork, needsAlone, needsIn, orderOf, otherPlaces, otherWork, partShown, partsOf, partWith, pillsInOrder, placesInOrder,
   pullsWith, pullTurn, rowsInOrder, shownWork, stopsIn, takeIn, type ListedWork, type WorkSection,
 } from '@/lib/workstreams-list';
 import { looseLine } from '@/lib/workstreams-words';
@@ -110,10 +110,43 @@ describe('when the person is needed', () => {
     expect(names(list({}, shown))).toEqual(['north evening ready tuesday undated moves', 'harbor late noon friday rests (sleeps)']);
   });
 
-  it('moves up by itself at midnight, but not while the list keeps its places', () => {
+  it('moves up by itself at midnight, also while the list keeps its places', () => {
     const [tomorrow, order] = [{ nowMs: NOW + 86_400_000 }, orderOf(list({ tab: 'needs_you' }, shown))];
     expect(byDay(tomorrow).slice(0, 2)).toEqual(['Overdue overdue 3 late noon evening', 'Today today 2 friday +harbor']);
-    expect(byDay({ ...tomorrow, order })).toEqual(byDay());
+    expect(byDay({ ...tomorrow, order })).toEqual(byDay(tomorrow));
+  });
+
+  it('goes under an earlier day at once and keeps its place there, but stays where it is while it is dealt with or has more time', () => {
+    const order = orderOf(list({ tab: 'needs_you' }, shown));
+    const others = ['Overdue overdue 1 late', 'Tomorrow later 2 friday +harbor', 'No date no_date 1 undated'];
+    /** Every day but those that are always the same. */
+    const with1 = (nextNeeded: WorkstreamNeed | null, its = on(25, { what: 'Renew the certificate' })) => {
+      const of = shownWork({ groups: [groups[0], { ...groups[1], nextNeeded: its }], workstreams: dated.map((one) => (one.id === 'tuesday' ? { ...one, nextNeeded } : one)) });
+      const sections = list({ tab: 'needs_you', order }, of);
+      takeIn(order, sections);
+      return byDay({ order }, of).filter((line) => !others.includes(line));
+    };
+    const here = ['Today today 2 noon evening', 'Tue 29 Dec later 2 tuesday rests'];
+    expect([with1(on(29)), with1(on(30)), with1(null)]).toEqual([here, here, here]);
+    // Its agent asks something now, and once that is answered it is not Tuesday again under the hand of the person
+    const moved = ['Today today 3 noon evening tuesday', 'Tue 29 Dec later 1 rests'];
+    expect([with1(need('Pick a colour', { now: true })), with1(on(29)), with1(null)]).toEqual([moved, moved, moved]);
+    // The line of a group goes too
+    expect(with1(null, on(20))).toEqual(['Overdue overdue 2 late +harbor', ...moved.slice(0, 1), 'Tomorrow later 1 friday', ...moved.slice(1)]);
+  });
+
+  it('keeps its places in a group whatever its rows need the person for', () => {
+    const order = orderOf(list({}, shown));
+    const asked = { ...shown, rows: shown.rows.map((one) => (one.id === 'moves' ? { ...one, standing: 'needs_you' as const, nextNeeded: need('Pick a colour', { now: true }) } : one)) };
+    expect(names(list({ order }, asked))[0]).toBe('north evening ready tuesday undated moves');
+    expect(names(list({}, asked))[0]).toBe('north moves evening ready tuesday undated');
+  });
+
+  it('lists the work of a server that says nothing of it', () => {
+    const before = ({ nextNeeded: _next, thenNeeded: _then, ...one }: FoundWorkstream | WorkGroup) => one;
+    const old = { groups: shown.groups.map((one) => before(one) as WorkGroup), rows: [row('asks', 'north', { standing: 'needs_you' }), row('moves', 'north')].map((one) => before(one) as FoundWorkstream) };
+    expect([names(list({}, old)), names(list({ tab: 'needs_you' }, old)), countWork(old, NOW).needs_you]).toEqual([['north asks moves'], ['no_date asks'], 1]);
+    expect(names(list({ query: 'moves' }, old))).toEqual(['north moves']);
   });
 
   it('keeps the line of a group where it is once that is dealt with, also of one that came in since', () => {
@@ -161,8 +194,8 @@ describe('when the person is needed', () => {
   it('begins with a line of its own what stands in no review or task, and counts that', () => {
     const wait = { on: 'you', kind: 'late' as const, text: 'Return policy page', ref: 'NW-131', since: null, url: null, about: 'task:nw-131' };
     const alone = (one: WorkstreamNeed | null, waits: (typeof wait)[] | null = [wait]) => {
-      const [its, detail] = [{ asks: 1, nextNeeded: one }, waits ? { waits } : undefined];
-      return [needAlone(its, detail)?.what ?? null, needsIn(its, detail)];
+      const [beside, detail] = [one ? [one] : [], waits ? { waits } : undefined];
+      return [needsAlone(beside, detail)[0]?.what ?? null, needsIn({ asks: 1, beside }, detail)];
     };
     expect(alone(on(29))).toEqual(['File the grant', 3]);
     expect([alone(on(29, { about: 'task:nw-131' })), alone(null)]).toEqual([[null, 2], [null, 2]]);
@@ -406,7 +439,10 @@ describe('what a workstream holds', () => {
   });
 
   it('begins the panel with the first part that has something in it, and takes a part that was asked for while there is one', () => {
-    const at = (more: Partial<FoundWorkstream>, on: string | null = null) => partsOf(row('shop', 'north', more), on === null ? undefined : { waits: [{ on, kind: 'late', text: 'x', ref: null, since: null, url: null, about: null }] });
+    const at = (more: Partial<FoundWorkstream>, on: string | null = null) => {
+      const one = row('shop', 'north', more);
+      return partsOf({ ...one, beside: one.nextNeeded ? [one.nextNeeded] : [] }, on === null ? undefined : { waits: [{ on, kind: 'late', text: 'x', ref: null, since: null, url: null, about: null }] });
+    };
     const pulls = { counts: { threads: 1, tasks: 0, pullRequests: 2 } };
     expect([at({ asks: 1, ...pulls }), at(pulls, 'you'), at(pulls, 'Theo'), at({}, 'Theo')]).toEqual([['needs', 'pulls', 'about'], ['needs', 'pulls', 'about'], ['pulls', 'about'], ['about']]);
     // Before it is read, the row is all that is known. What needs the person and stands in no list has a line of its own

@@ -208,6 +208,28 @@ describe('what stands above and in place of the list', () => {
     expect([text(before('never')).includes('|No workstreams yet|'), before('reading').includes('data-work-first')]).toEqual([true, true]);
   });
 
+  it('says over the list how much is overdue and when the person is needed next, each with a press of its own', () => {
+    const [late, grant] = [need('Pay the printer', { day: '2026-11-24' }), need('File the grant', { day: '2026-12-29' })];
+    const over = (of: WorkstreamsAnswer) => { const html = page(of); return html.slice(html.indexOf('class="work-nextup"'), html.indexOf('role="tabpanel"')); };
+    const both = over(answer(groups, [{ ...shop, nextNeeded: late, thenNeeded: grant }]));
+    expect(text(both)).toContain('|1 overdue|Next:|Tue 29 Dec|,|Online shop|: File the grant|');
+    expect(both.match(/<button/g)).toHaveLength(2);
+    const [alone, none] = [{ ...shop, nextNeeded: late }, row('stores', 'north')].map((one) => over(answer(groups, [one])));
+    expect(text(alone)).toContain('|1 overdue|Nothing else has a date.|');
+    expect(text(none)).toContain('|Nothing needs you.|');
+    expect([alone, none].map((html) => html.match(/<button/g)?.length ?? 0)).toEqual([1, 0]);
+  });
+
+  it('says that it is still looking until the first look is through, and nothing of it beside a server of before', () => {
+    const unread = page({ ...some, finding: { ...some.finding, state: 'reading', unread: true } });
+    expect(rowOf(unread, 'talk')).toContain('|Still looking|');
+    expect(rowOf(unread, 'shop')).toContain('|Needs you now|');
+    const before = <T extends { nextNeeded: unknown; thenNeeded: unknown }>({ nextNeeded: _next, thenNeeded: _then, ...one }: T) => one as unknown as T;
+    const old = page({ ...some, groups: some.groups.map(before), workstreams: some.workstreams.map(before) });
+    expect(rowOf(old, 'talk')).toContain('|Talk in Lisbon|');
+    expect(old).not.toMatch(/Nothing for you|Nothing needs you|work-nextup"/);
+  });
+
   it('shows the first look, and what to do when it found nothing', () => {
     const none = answer([], []);
     const first = page({ ...none, finding: { ...none.finding, state: 'reading', by: null } });
@@ -274,6 +296,12 @@ describe('the panel', () => {
     // The one that the person came for is marked, and nothing is where they came for no single one
     expect(listed.match(/data-work-asked/g)).toHaveLength(1);
     expect(panelOf({ row: task, detail: detailOf(task, { waits: [...waits] }) })).not.toContain('data-work-asked');
+    // What is ahead stands there beside what is late, and can be what they came for
+    const both = { ...task, thenNeeded: { ...grant, about: 'task:nw-140' } };
+    const ahead = panelOf({ row: both, detail: detailOf(both, { waits: [...waits] }), needed: 'task:nw-140' });
+    expect(text(ahead)).toContain('|Needs you 3|');
+    expect(ahead).toMatch(/data-work-asked=""[^>]*>(?:(?!data-work-wait).)*File the grant/);
+    expect(ahead.match(/data-work-asked/g)).toHaveLength(1);
   });
 
   it('names a question that the person put off with its day, and shows its card among the others once it was asked for', () => {

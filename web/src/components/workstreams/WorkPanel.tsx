@@ -13,10 +13,10 @@ import { useOpenInT3 } from '@/lib/open-in-t3';
 import type { FinishedWork, FoundWorkstream, FoundWorkstreamDetail, InboxCard, WorkstreamNeed, WorkstreamWait } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { placeName } from '@/lib/workstreams-changes';
-import { needAlone, needsIn, partShown, partsOf, placesInOrder, type PanelPart } from '@/lib/workstreams-list';
+import { needsAlone, needsIn, partShown, partsOf, placesInOrder, type PanelPart } from '@/lib/workstreams-list';
 import { needWords, whatOf } from '@/lib/workstreams-need';
 import { PLACE_TOOLS, briefWaitWords, movedWords, partWords, statusLine, waitLineWords } from '@/lib/workstreams-words';
-import { needBeside } from './asks';
+import { needsBeside } from './asks';
 import { NameField, type NameFieldProps } from './NameField';
 import { MORE_IN_PANEL, PanelFailed } from './PanelFailed';
 import { NoneLeft, PanelParts, useNeeded } from './PanelParts';
@@ -125,8 +125,10 @@ function WaitLine({ wait, beside, asked = false, index, register, nowMs, childre
 }
 
 /** What the person is needed for next, where no question, review or task there says it: a day that an agent named, or a question that they put off. */
-function NeedLine({ need, onOpen, index, register, nowMs }: {
+function NeedLine({ need, asked, onOpen, index, register, nowMs }: {
   need: WorkstreamNeed;
+  /** The person asked for this one. */
+  asked: boolean;
   /** Shows the question that they put off right here. */
   onOpen?: () => void;
   index: number; register: RegisterLine; nowMs: number;
@@ -136,6 +138,7 @@ function NeedLine({ need, onOpen, index, register, nowMs }: {
   return (
     <WorkLine
       data-work-wait="you"
+      data-work-asked={asked ? '' : undefined}
       mark={<CalendarClock className="size-3.5 text-[var(--ink-tertiary)]" strokeWidth={1.8} aria-hidden />}
       title={whatOf(need)}
       says={when}
@@ -153,32 +156,35 @@ export interface NeedsPartProps extends Pick<WorkAsksProps, 'of' | 'cards' | 'na
   asks: AsksFromApp | null;
   /** Undefined until it is read. */
   detail: Pick<FoundWorkstreamDetail, 'waits'> | undefined;
-  /** What the person is needed for next and no question says. The review or the task that it means stands first. */
-  next: WorkstreamNeed | null;
-  /** The review or the task that the person asked for, marked among the others. */
+  /** What the person is needed for next and no question says. The review or the task that the first one means stands first. */
+  beside: readonly WorkstreamNeed[];
+  /** The review or the task that the person asked for, marked among the others and before them. */
   needed?: string | null;
-  /** Shows the question that the person put off, which is what they are needed for next. */
-  onPutOff?: () => void;
+  /** Shows a question that the person put off. */
+  onPutOff?: (need: WorkstreamNeed) => void;
   failed: boolean;
   onRetry: () => void;
 }
 
 /** What needs the person there: the questions, answered right here as in Needs you, and the reviews and the late and due tasks. */
-export function NeedsPart({ asks, detail, next, needed = null, onPutOff, failed, onRetry, ...questions }: NeedsPartProps) {
+export function NeedsPart({ asks, detail, beside, needed = null, onPutOff, failed, onRetry, ...questions }: NeedsPartProps) {
   const { cards, nowMs } = questions;
   const ref = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(ref, { axis: 'y' });
-  const isNext = ({ about }: WorkstreamWait) => about !== null && about === next?.about;
-  const mine = (detail?.waits ?? []).filter(({ on }) => on === 'you').sort((a, b) => Number(isNext(b)) - Number(isNext(a)));
-  const alone = needAlone({ nextNeeded: next }, detail);
-  const rest = (alone || mine.length > 0 || failed) && (
+  const isAsked = ({ about }: Pick<WorkstreamWait, 'about'>) => needed !== null && about === needed;
+  const place = (wait: WorkstreamWait) => (isAsked(wait) ? 0 : wait.about !== null && wait.about === beside[0]?.about ? 1 : 2);
+  const mine = (detail?.waits ?? []).filter(({ on }) => on === 'you').sort((a, b) => place(a) - place(b));
+  const alone = needsAlone(beside, detail);
+  const rest = (alone.length > 0 || mine.length > 0 || failed) && (
     <>
       <div ref={ref} {...hover.handlers} className="relative">
         <FluidHoverHighlight hover={hover} className="rounded-lg" />
-        {alone && <NeedLine need={alone} onOpen={asks && alone.card ? onPutOff : undefined} index={0} register={hover.registerItem} nowMs={nowMs} />}
+        {alone.map((need, at) => (
+          <NeedLine key={at} need={need} asked={isAsked(need)} onOpen={asks && need.card && onPutOff ? () => onPutOff(need) : undefined} index={at} register={hover.registerItem} nowMs={nowMs} />
+        ))}
         <FirstFew of={mine} few={FEW_WAITS} className={MORE_IN_PANEL}>
           {(shown) => shown.map((wait, at) => (
-            <WaitLine key={`${wait.kind}:${wait.ref}:${at}`} wait={wait} asked={needed !== null && wait.about === needed} index={at + 1} register={hover.registerItem} nowMs={nowMs} />
+            <WaitLine key={`${wait.kind}:${wait.ref}:${at}`} wait={wait} asked={isAsked(wait)} index={alone.length + at} register={hover.registerItem} nowMs={nowMs} />
           ))}
         </FirstFew>
       </div>
@@ -319,7 +325,7 @@ export interface WorkPanelProps {
   /** The review or the task that the person asked for with "Needs you" in the row. */
   needed?: string | null;
   /** Shows the question that the person put off among the ones that wait. */
-  onPutOff?: () => void;
+  onPutOff?: NeedsPartProps['onPutOff'];
   /** What a card takes from the app. Null where none can be answered. */
   asks?: AsksFromApp | null;
   /** The last question or finished piece was dealt with, and the person was in it. */
@@ -344,7 +350,7 @@ const NO_CARDS: readonly InboxCard[] = [];
 export function WorkPanel({ title, part, onPart, cards = NO_CARDS, needed: askedFor, onPutOff, asks = null, onLeave, onGood, left, said, ...about }: WorkPanelProps) {
   const { row, detail, failed, onRetry, nowMs, onOpenConversation, page = false } = about;
   // From the cards that the app holds, so one that was answered is gone at once
-  const own = { ...row, asks: cards.length, nextNeeded: needBeside(row.nextNeeded, cards, asks?.snapshot.cards ?? NO_CARDS) };
+  const own = { ...row, asks: cards.length, beside: needsBeside(row, cards, asks?.snapshot.cards ?? NO_CARDS) };
   const needs = needsIn(own, detail);
   const needed = useNeeded(needs + row.finished.length);
   const pulls = row.counts.pullRequests;
@@ -390,7 +396,7 @@ export function WorkPanel({ title, part, onPart, cards = NO_CARDS, needed: asked
       )}
     >
       {needed && !parts.includes('needs') && !parts.includes('done') && part !== 'pulls' && part !== 'messages' && part !== 'about' && <NoneLeft />}
-      {shown === 'needs' && <NeedsPart of={row.id} cards={cards} asks={asks} onLeave={onLeave} detail={detail} next={own.nextNeeded} needed={askedFor} onPutOff={onPutOff} failed={failed} onRetry={onRetry} nowMs={nowMs} />}
+      {shown === 'needs' && <NeedsPart of={row.id} cards={cards} asks={asks} onLeave={onLeave} detail={detail} beside={own.beside} needed={askedFor} onPutOff={onPutOff} failed={failed} onRetry={onRetry} nowMs={nowMs} />}
       {piece && (
         <WorkDone
           row={row}

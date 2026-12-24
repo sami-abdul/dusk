@@ -30,10 +30,10 @@ import {
 import {
   WORK_TABS, contentsOf, countWork, firstToShow, inTab, listWork, orderOf, partShown, partsOf, rests, rowsInOrder, shownWork, stopsIn, takeIn, type PanelPart, type WorkTab,
 } from '@/lib/workstreams-list';
-import { nextLineOf, onTheirClock } from '@/lib/workstreams-need';
+import { needsInOrder, nextLineOf, noNeedYet, onTheirClock } from '@/lib/workstreams-need';
 import { counted, lookingWords, todayKey } from '@/lib/workstreams-words';
 import { DismissedList, HiddenGroups } from './AwayList';
-import { needBeside, putOffIn, waitingIn, waitingOf, withKept, type PutOff } from './asks';
+import { needsBeside, putOffIn, waitingIn, waitingOf, withKept, type PutOff } from './asks';
 import { ContextField } from './ContextField';
 import { GroupPanel } from './GroupPanel';
 import { LeftWordsNote } from './LeftWordsNote';
@@ -158,7 +158,7 @@ export function WorkstreamsPage({
   /** What the person wrote to is with its agent as soon as T3 has the words, before the server's list says so. */
   const answer = useMemo(() => {
     const told = answered(new Set(arrivals.flatMap(({ piece }) => piece ?? [])))(changes.answer);
-    return { ...told, workstreams: told.workstreams.map((one) => onTheirClock(one, listMs)) };
+    return { ...told, groups: told.groups.map((one) => needsInOrder(one, listMs)), workstreams: told.workstreams.map((one) => onTheirClock(one, listMs)) };
   }, [changes.answer, arrivals, listMs]);
   const hoverRef = useRef<HTMLDivElement>(null);
   const sideRef = useRef<HTMLElement>(null);
@@ -231,7 +231,7 @@ export function WorkstreamsPage({
   const groupOf = (id: string) => answer.groups.find((one) => one.id === id);
   const looking = lookingWords(answer.finding);
   /** The line of a group for what it needs the person for, also once they have dealt with that. */
-  const hasLine = ({ id, nextNeeded }: WorkGroup) => nextNeeded !== null || Boolean(order?.needs.has(id));
+  const hasLine = ({ id, nextNeeded }: WorkGroup) => Boolean(nextNeeded || order?.needs.has(id));
   /** Nothing was found so far, in any group. Until the first look is over every question is in no workstream, and that look matters more. */
   const nothing = answer.workstreams.length === 0
     && answer.groups.every((one) => one.loose.tasks + one.loose.pullRequests === 0 && (answer.finding.foundAt === null || !hasLine(one)));
@@ -258,11 +258,11 @@ export function WorkstreamsPage({
   const putOff = needed?.putOff;
   const waiting = useMemo(() => {
     if (!held) return [];
-    const now = group ? waitingIn(group, answer.workstreams, held) : panelRow ? waitingOf(panelRow.askCards, held) : [];
+    const now = group ? waitingIn(group, answer, held) : panelRow ? waitingOf(panelRow.askCards, held) : [];
     const open = before.current.place === place ? withKept(now, before.current.ids, held) : now;
     const later = putOff && !open.some(({ id }) => id === putOff.id) && putOffIn(held, putOff);
     return later ? [...open, later] : open;
-  }, [held, place, group, panelRow, answer.workstreams, putOff]);
+  }, [held, place, group, panelRow, answer, putOff]);
   useEffect(() => {
     before.current = { place, ids: new Set(waiting.map(({ id }) => id)) };
   }, [place, waiting]);
@@ -273,7 +273,7 @@ export function WorkstreamsPage({
   const { left: unsent, drop: dropUnsent } = useWordsBack({ rows: answer.workstreams, round, again: work.again, spare: looked?.card });
   const said = useWorkMessages(onOpenConversation && (wide || side) ? panelRow?.id : undefined);
   const parts = panelRow
-    ? partsOf({ ...panelRow, asks: waiting.length, nextNeeded: needBeside(panelRow.nextNeeded, waiting, held ?? []) }, details.work(panelRow.id), said.any)
+    ? partsOf({ ...panelRow, asks: waiting.length, beside: needsBeside(panelRow, waiting, held ?? []) }, details.work(panelRow.id), said.any)
     : [];
   /** Its pull requests are what the panel shows just now. */
   const pullsShown = !phone && (wide || side) && panelRow !== undefined && partShown(parts, part) === 'pulls';
@@ -527,7 +527,7 @@ export function WorkstreamsPage({
     if (wentTo.current === wanted) return;
     const there = waiting.some(({ id }) => id === wanted) ? current : null;
     const holder = there ? undefined : shown.rows.find(({ askCards }) => askCards.includes(wanted));
-    const groupHolder = there || holder || !held ? undefined : shown.groups.find((g) => waitingIn(g, answer.workstreams, held).some(({ id }) => id === wanted));
+    const groupHolder = there || holder || !held ? undefined : shown.groups.find((g) => waitingIn(g, answer, held).some(({ id }) => id === wanted));
     if (there || holder || groupHolder) {
       wentTo.current = wanted;
       choose(holder ? { kind: 'work', id: holder.id } : groupHolder ? { kind: 'group', id: groupHolder.id } : there, null);
@@ -536,7 +536,7 @@ export function WorkstreamsPage({
     }
     // Already known to live in a hidden or filtered-out workstream: drop it instead of jumping when the filter clears.
     if (answer.workstreams.some(({ askCards }) => askCards.includes(wanted))) onWanted?.();
-  }, [choose, wanted, onWanted, waiting, current, shown, held, answer.workstreams, scope, wide, side]);
+  }, [choose, wanted, onWanted, waiting, current, shown, held, answer, scope, wide, side]);
 
   // ---- By keyboard ----
   /** Leaves a question for the line that it belongs to. */
@@ -556,7 +556,10 @@ export function WorkstreamsPage({
   /** The one with the focus, or else the one that is chosen. */
   const aimed = () => focusedLine() ?? current;
   const goTo = (one: Chosen) => {
-    if (!phone) (one.kind === 'group' ? chooseNeed : choose)(one);
+    if (!phone) {
+      if (one.kind === 'group') chooseNeed(one);
+      else choose(one);
+    }
     focusLine(listRef.current, one);
     const line = lineOf(listRef.current, one);
     (line?.querySelector<HTMLElement>('.work-row') ?? line)?.scrollIntoView({ block: 'nearest' });
@@ -757,30 +760,35 @@ export function WorkstreamsPage({
       if (into) bring(what.place, into);
     } else if (what.do === 'alone') apart(own, what.place);
   };
-  /** Shows what the person is needed for there next, or what is finished and waits for their look. */
-  const chooseNeed = (one: Chosen) => {
-    const need = (one.kind === 'work' ? workOf(one.id) : groupOf(one.id))?.nextNeeded ?? null;
+  /** Shows what the person is needed for there next, or what is finished and waits for their look. `asked` is something else that they are needed for there. */
+  const chooseNeed = (one: Chosen, asked?: WorkstreamNeed) => {
+    const need = asked ?? (one.kind === 'work' ? workOf(one.id) : groupOf(one.id))?.nextNeeded ?? null;
     choose(one, { of: one.id, part: need ? 'needs' : 'done' });
     const later = need?.card && held?.find(({ id, status }) => id === need.card && status === 'snoozed');
     setNeeded(need && { ...need, putOff: later ? { id: later.id, until: later.snoozedUntil } : null });
   };
-  const openNeed = (one: Chosen) => {
-    chooseNeed(one);
+  const openNeed = (one: Chosen, need?: WorkstreamNeed) => {
+    chooseNeed(one, need);
     if (!wide) showSide();
   };
   /** The line over the list also names what this tab or this search leaves out. */
-  const openNext = (one: Chosen) => {
+  const openNext = (one: Chosen, need: WorkstreamNeed) => {
     if (!phone && !lineOf(listRef.current, one)) {
       setQuery('');
       setTab('needs_you');
     }
-    openNeed(one);
+    openNeed(one, need);
     if (!phone) setArriving(true);
+  };
+  /** That tab begins with what is overdue. */
+  const openOverdue = () => {
+    setQuery('');
+    showTab('needs_you');
   };
   /** Goes into the question that is open there, or to the words about what is finished. False when neither waits. */
   const answerIn = (one: Chosen, own: FoundWorkstream | undefined): boolean => {
     if (!held) return false;
-    const asks = (own ? waitingOf(own.askCards, held) : waitingIn(one, answer.workstreams, held)).length > 0;
+    const asks = (own ? waitingOf(own.askCards, held) : waitingIn(one, answer, held)).length > 0;
     if (!asks && !own?.finished.length) return false;
     // What is finished comes before a question that has time, unless the panel shows that one just now
     const later = shown.rows.some(({ id, standing }) => id === one.id && standing === 'done') && !(same(one, current) && partShown(parts, part) === 'needs');
@@ -816,6 +824,7 @@ export function WorkstreamsPage({
   const onMenu = useCallback((one: Chosen, at: HTMLElement | Point) => lineActs.current.openMenu(one, at), []);
   const onNamed = useCallback((one: Chosen, name: string | null, byKey: boolean) => lineActs.current.rename(one, name, byKey), []);
   const onNeed = useCallback((one: Chosen) => lineActs.current.openNeed(one), []);
+  const none = useMemo(() => noNeedYet(answer.finding), [answer.finding]);
   useWorkKeys({
     step,
     search: () => searchRef.current?.focus(),
@@ -879,7 +888,7 @@ export function WorkstreamsPage({
   const questions = {
     cards: waiting,
     needed: needed?.about,
-    onPutOff: current ? () => openNeed(current) : undefined,
+    onPutOff: current ? (need: WorkstreamNeed) => openNeed(current, need) : undefined,
     asks: asks && { ...asks, ...(needed?.card && { wanted: needed.card, onWanted: hasOpened }), keysEnabled: asks.keysEnabled && (wide || sideShown) },
     onLeave: backToLine,
   };
@@ -983,7 +992,8 @@ export function WorkstreamsPage({
     <WorkNotes answer={answer} failed={work.failed} listed={!nothing} onReadAgain={work.again} onSort={work.sort} onOpenPlan={onOpenPlan} onOpenConnectors={onOpenConnectors} />
   );
   /** It stays in sight while the list scrolls. A phone has no room for that. */
-  const nextUp = !nothing && <NextUp next={nextLineOf(shown, listMs)} onPress={openNext} />;
+  const nextLine = nothing ? null : nextLineOf({ ...shown, finding: answer.finding }, listMs);
+  const nextUp = nextLine && <NextUp line={nextLine} onOverdue={openOverdue} onNext={openNext} />;
   const unsorted = looking || nothing ? 0 : answer.unsorted;
   // Once nothing is listed the field of the search is gone, so what was typed in it holds nothing back
   const foot = (tab === 'all' || allAway) && (nothing || !searched) && (unsorted > 0 || gone.length > 0 || hiddenGroups.length > 0) && (
@@ -1075,6 +1085,7 @@ export function WorkstreamsPage({
                 phone={phone}
                 unfolded={quiet}
                 unsent={unsent}
+                none={none}
                 moving={moving}
                 nowMs={listMs}
                 hoverRef={hoverRef}

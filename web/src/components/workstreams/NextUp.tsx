@@ -1,27 +1,40 @@
 import { ArrowRight, CalendarClock, Check } from 'lucide-react';
 import { whenCut } from '@/lib/cut-text';
+import type { WorkstreamNeed } from '@/lib/types';
 import type { NextLine } from '@/lib/workstreams-need';
 import { StandingMark } from './WorkMarks';
 import type { Chosen } from './useWorkDetails';
 
-/** One line over the list: when the person is needed next in everything that it shows, where, and for what. A press opens that. */
-export function NextUp({ next: { tone, lead, when, of, what }, onPress }: { next: NextLine; onPress: (one: Chosen) => void }) {
-  const Calm = tone === 'later' ? CalendarClock : Check;
+export interface NextUpProps {
+  line: NextLine;
+  /** To what is overdue, which has a heading of its own. */
+  onOverdue: () => void;
+  onNext: (of: Chosen, need: WorkstreamNeed) => void;
+}
+
+/**
+ * One line over the list with the two things that the person wants to know there: how much of it is overdue, and when they
+ * are needed next from now on, where and for what. Each opens on its own.
+ */
+export function NextUp({ line: { overdue, tone, lead, next }, onOverdue, onNext }: NextUpProps) {
+  const Calm = tone === 'none' ? Check : CalendarClock;
   const words = (
     <>
       <span className="work-nextup-mark">
-        {tone === 'overdue' || tone === 'due' ? <StandingMark standing="needs_you" /> : <Calm className="size-[15px]" strokeWidth={tone === 'later' ? 1.8 : 2.2} aria-hidden />}
+        {tone === 'due' ? <StandingMark standing="needs_you" /> : <Calm className="size-[15px]" strokeWidth={tone === 'none' ? 2.2 : 1.8} aria-hidden />}
       </span>
-      <span className="work-nextup-words" {...whenCut(of ? `${of.name}: ${what}` : lead)}>
-        {lead}{of && <> <span className="work-nextup-when">{when}</span>, <span className="work-nextup-of">{of.name}</span>{what && `: ${what}`}</>}
+      <span className="work-nextup-words" {...whenCut(next ? `${next.of.name}: ${next.what}` : lead)}>
+        {lead}{next && <> <span className="work-nextup-when">{next.when}</span>, <span className="work-nextup-of">{next.of.name}</span>{next.what && `: ${next.what}`}</>}
       </span>
     </>
   );
-  if (!of) return <p className="work-nextup" data-work-nextup={tone}>{words}</p>;
+  const go = <ArrowRight className="size-[14px] shrink-0" strokeWidth={2} aria-hidden />;
   return (
-    <button type="button" className="work-nextup" data-work-nextup={tone} onClick={() => onPress(of)}>
-      {words}
-      <ArrowRight className="size-[14px] shrink-0" strokeWidth={2} aria-hidden />
-    </button>
+    <div className="work-nextup" data-work-nextup={tone}>
+      {overdue > 0 && <button type="button" className="work-nextup-late" data-work-overdue={overdue} onClick={onOverdue}>{overdue} overdue{go}</button>}
+      {next
+        ? <button type="button" className="work-nextup-next" onClick={() => onNext(next.of, next.need)}>{words}{go}</button>
+        : <p className="work-nextup-next">{words}</p>}
+    </div>
   );
 }

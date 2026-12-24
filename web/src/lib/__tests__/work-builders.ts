@@ -26,8 +26,8 @@ export const place = (id: string, name: string, more: Partial<WorkPlace> = {}): 
 });
 /** What a workstream or a group needs the person for next. */
 export const need = (what: string, more: Partial<WorkstreamNeed> = {}): WorkstreamNeed => ({ what, now: false, day: null, at: null, is: 'by', card: null, about: null, url: null, ...more });
-const told = (standing: WorkstreamStanding): Pick<FoundWorkstream, 'standing' | 'apart' | 'nextNeeded'> =>
-  (standing === 'needs_you' ? { standing, apart: 'moving', nextNeeded: need('Answer it', { now: true }) } : { standing, apart: standing, nextNeeded: null });
+const told = (standing: WorkstreamStanding): Pick<FoundWorkstream, 'standing' | 'apart' | 'nextNeeded' | 'thenNeeded'> =>
+  (standing === 'needs_you' ? { standing, apart: 'moving', nextNeeded: need('Answer it', { now: true }), thenNeeded: null } : { standing, apart: standing, nextNeeded: null, thenNeeded: null });
 /** The same one, once it stands like that. */
 export const stands = (one: FoundWorkstream, standing: WorkstreamStanding): FoundWorkstream => ({ ...one, ...told(standing) });
 /** One that needs the person needs them now, unless `nextNeeded` says something else. */
@@ -38,10 +38,10 @@ export const row = (id: string, groupId: string, { standing = 'moving', ...more 
 export const detailOf = (of: FoundWorkstream, more: Partial<FoundWorkstreamDetail> = {}): FoundWorkstreamDetail => ({
   ...of, finished: [], finishedBefore: [], waits: [], tasks: [], pullRequests: [], modules: [], builds: [], older: null, ...more,
 });
-export const group = (id: string, name = id, more: Partial<WorkGroup> = {}): WorkGroup => ({ id, name, hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 }, nextNeeded: null, ...more });
+export const group = (id: string, name = id, more: Partial<WorkGroup> = {}): WorkGroup => ({ id, name, hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 }, askCards: [], nextNeeded: null, thenNeeded: null, ...more });
 export const answer = (groups: WorkGroup[], workstreams: FoundWorkstream[], more: Partial<WorkstreamsAnswer> = {}): WorkstreamsAnswer => ({
   groups, workstreams, dismissed: [], unsorted: 0,
-  finding: { state: 'done', by: 'plan', plan: 'Studio Max', reason: null, note: null, foundAt: ago(1), missing: [] },
+  finding: { state: 'done', by: 'plan', plan: 'Studio Max', reason: null, note: null, foundAt: ago(1), unread: false, missing: [] },
   tools: { configured: ['github', 'linear'], syncedAt: ago(0.05), unavailable: [] }, ...more,
 });
 

@@ -1,8 +1,9 @@
 import { plainWords } from '@dusk/shared/markdown';
 import {
-  calendarDayOf, compareCardWhen, formatClock, formatWeekdayDay, resolveWhenPoint, whenWordsInSentence, type CardWhen,
+  calendarDayOf, compareNextWhen, compareWhenPoints, formatClock, formatWeekdayDay, resolveWhenPoint, whenWordsInSentence, type CardWhen,
 } from '@dusk/shared/when-needed';
-import type { FoundWorkstream, WorkGroup, WorkstreamNeed } from './types';
+import { BRAND } from '@dusk/shared';
+import type { FoundWorkstream, WorkGroup, WorkstreamNeed, WorkstreamsFinding } from './types';
 
 /**
  * When the person is needed next in their work, and for what. The server names the day, and only the page knows the clock
@@ -11,8 +12,15 @@ import type { FoundWorkstream, WorkGroup, WorkstreamNeed } from './types';
 
 export const whenOf = (need: WorkstreamNeed | null, nowMs: number): CardWhen => resolveWhenPoint(need, nowMs);
 
+/** The two needs of a row or a group in the order of this clock. Near midnight a server that knows another zone can have them the other way round. */
+export function needsInOrder<T extends Pick<WorkGroup, 'nextNeeded' | 'thenNeeded'>>(one: T, nowMs: number): T {
+  const { nextNeeded: first, thenNeeded: second } = one;
+  return first && second && compareWhenPoints(second, first, nowMs) < 0 ? { ...one, nextNeeded: second, thenNeeded: first } : one;
+}
+
 /** One that needs the person on a later day alone stands as its work does. "Needs you" is what waits now or today. */
-export function onTheirClock(row: FoundWorkstream, nowMs: number): FoundWorkstream {
+export function onTheirClock(told: FoundWorkstream, nowMs: number): FoundWorkstream {
+  const row = needsInOrder(told, nowMs);
   if (!row.nextNeeded) return row;
   const standing = whenOf(row.nextNeeded, nowMs).countsToday ? 'needs_you' : row.apart;
   return standing === row.standing ? row : { ...row, standing };
@@ -56,33 +64,50 @@ export function needWords(need: WorkstreamNeed, nowMs: number): NeedWords {
 
 /** Said where nothing needs the person, so that the place is never empty. */
 export const NO_NEED: NeedWords = { tone: 'none', when: 'Nothing for you', what: null };
+/** The page of today beside a server of before, which says nothing of it. Then nobody can say that nothing needs them. */
+const UNTOLD: NeedWords = { ...NO_NEED, when: '' };
+
+type Looked = Pick<WorkstreamsFinding, 'unread' | 'state'>;
+/** What stands there instead until the first look since the start is through. Before that nobody has seen the tasks and the reviews. */
+export const noNeedYet = ({ unread, state }: Looked): NeedWords => (!unread ? NO_NEED : { ...NO_NEED, when: state === 'failed' ? 'Not known yet' : 'Still looking' });
 
 /** What every row says of it, always at the same place. */
-export const rowNeed = ({ nextNeeded, apart, finished: [piece] }: Pick<FoundWorkstream, 'nextNeeded' | 'apart' | 'finished'>, nowMs: number): NeedWords =>
+export const rowNeed = ({ nextNeeded, apart, finished: [piece] }: Pick<FoundWorkstream, 'nextNeeded' | 'apart' | 'finished'>, nowMs: number, none = NO_NEED): NeedWords =>
   nextNeeded ? needWords(nextNeeded, nowMs)
-    : apart === 'done' && piece ? { tone: 'look', when: 'Ready for you', what: piece.look } : NO_NEED;
+    : apart === 'done' && piece ? { tone: 'look', when: 'Ready for you', what: piece.look } : nextNeeded === undefined ? UNTOLD : none;
 
-export interface NextLine {
-  tone: 'overdue' | 'due' | 'later' | 'none';
-  /** What stands before the time, or the whole line when nothing is to come. */
-  lead: string;
-  when: string;
-  /** Where: a workstream, or a group for what is in none of its workstreams. */
-  of: { kind: 'work' | 'group'; id: string; name: string } | null;
-  what: string;
+/** Where something needs the person: in a workstream, or in a group for what is in none of its workstreams. */
+export interface NeedPlace {
+  kind: 'work' | 'group';
+  id: string;
+  name: string;
 }
 
-/** The line over the list: when the person is needed next in all of it, where, and for what. */
-export function nextLineOf({ groups, rows }: { groups: readonly WorkGroup[]; rows: readonly FoundWorkstream[] }, nowMs: number): NextLine {
+/** The line over the list. It says two things: how much is overdue, and when the person is needed next from now on. */
+export interface NextLine {
+  /** How many lines stand under "Overdue". */
+  overdue: number;
+  /** `due`: now or today. `none`: nothing needs them at all. */
+  tone: 'due' | 'later' | 'none';
+  /** What stands before the time, or all there is to say when nothing is ahead. */
+  lead: string;
+  next: { of: NeedPlace; need: WorkstreamNeed; when: string; what: string } | null;
+}
+
+/** Null when the server says nothing of it, since an older one runs. */
+export function nextLineOf({ groups, rows, finding }: { groups: readonly WorkGroup[]; rows: readonly FoundWorkstream[]; finding: Looked }, nowMs: number): NextLine | null {
   const all = [...rows.map((of) => ({ of, kind: 'work' as const })), ...groups.map((of) => ({ of, kind: 'group' as const }))];
-  const [first] = all.flatMap(({ of, kind }) => (of.nextNeeded ? [{ of: { kind, id: of.id, name: of.name }, need: of.nextNeeded, at: whenOf(of.nextNeeded, nowMs) }] : []))
-    .sort((a, b) => compareCardWhen(a.at, b.at));
-  const standing = first?.at.heading.standing;
-  if (!first || standing === 'no_date') return { tone: 'none', lead: first ? 'Nothing needs you today.' : 'Nothing needs you.', when: '', of: null, what: '' };
-  const later = standing === 'later';
-  return {
-    tone: standing === 'today' ? 'due' : first.at.heading.standing === 'overdue' ? 'overdue' : 'later',
-    lead: later ? 'Nothing needs you today. Next:' : 'Next for you:',
-    when: whenInWords(first.need, nowMs), of: first.of, what: whatOf(first.need),
-  };
+  if (all.some(({ of: { nextNeeded } }) => nextNeeded === undefined)) return null;
+  const needs = all.flatMap(({ of, kind }) => [of.nextNeeded, of.thenNeeded].flatMap((need) => (need ? [{ of: { kind, id: of.id, name: of.name }, need, at: whenOf(need, nowMs) }] : [])));
+  const overdue = all.filter(({ of }) => whenOf(of.nextNeeded, nowMs).heading.standing === 'overdue').length;
+  const [first] = needs.filter(({ at: { heading } }) => heading.standing === 'today' || heading.standing === 'later').sort((a, b) => compareNextWhen(a.at, b.at));
+  const next = first ? { of: first.of, need: first.need, when: whenInWords(first.need, nowMs), what: whatOf(first.need) } : null;
+  if (first?.at.countsToday) return { overdue, tone: 'due', lead: 'Next:', next };
+  if (finding.unread) {
+    const looking = finding.state === 'failed' ? 'The last look did not work.' : `${BRAND.name} is still looking.`;
+    return { overdue, tone: 'later', lead: next ? `${looking} So far:` : looking, next };
+  }
+  if (next) return { overdue, tone: 'later', lead: overdue > 0 ? 'Next:' : 'Nothing needs you today. Next:', next };
+  if (overdue > 0) return { overdue, tone: 'later', lead: 'Nothing else has a date.', next };
+  return { overdue, tone: 'none', lead: needs.length > 0 ? 'Nothing needs you today.' : 'Nothing needs you.', next };
 }
