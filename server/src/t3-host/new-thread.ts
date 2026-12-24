@@ -165,5 +165,6 @@ export function whyNotStarted(said: string | undefined, { worktree, branch }: Ne
   if (/^Project .* is not a Git repository/.test(said ?? '') || /^Git cannot use the repository/.test(said ?? '')) {
     return `Git cannot give ${project} on ${machine} a worktree. Start the thread in the project's folder.`;
   }
+  if (/^Provider instance .* is disabled/.test(said ?? '')) return `That plan is turned off for ${project} on ${machine}. Pick another one.`;
   return `T3 on ${machine} could not start the thread. Try again, or start it in T3.`;
 }

@@ -601,6 +601,10 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     if (before) return made(before, true);
     const project = projects.get(projectId);
     if (!project || threads.has(threadId)) return refused('Failed to launch thread');
+    const { instanceId } = modelSelection;
+    if (!state.plans.some((one) => one.instanceId === instanceId && one.enabled !== false)) {
+      return refused(`Provider instance "${instanceId}" is disabled for project ${projectId}.`);
+    }
     const own = place.type === 'worktree';
     if (own) {
       const [{ branches }, { baseRef, branch }, where] = [state, place, `project "${project.title}"`];

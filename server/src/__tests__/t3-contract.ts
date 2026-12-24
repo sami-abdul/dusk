@@ -787,19 +787,20 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
     }),
   },
   {
-    name: 'gives a new thread a worktree of its own from the branch its project is on, and makes no thread where that cannot be',
+    name: 'gives a new thread a worktree of its own from the branch its project is on, and makes no thread where that or its plan cannot be',
     check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
       const { thread: other } = await line.value(THREAD, readOf(t3.threads.open));
       const list = line.request(SHELL, SHORT_LIST);
       const { snapshot } = await line.until('the list', () => line.values(list)[0]);
       const { workspaceRoot: cwd } = snapshot.projects.find((one: Json) => one.id === other.projectId);
       const { refName } = fits(z.object({ refName: id }), await line.value(FOLDER, { cwd, localOnly: true }), 'the branch of a project');
-      for (const [strategy, words] of [
-        [worktree('no-such-branch'), 'Base ref "no-such-branch" does not resolve to a commit in project '],
-        [worktree(refName, refName), `Branch "${refName}" already exists in project `],
-        [worktree(refName, `${refName}/pots`), `Branch "${refName}/pots" cannot be created in project `],
+      const noPlan = { ...other, modelSelection: { instanceId: 'no-such-plan', model: 'any' } };
+      for (const [refused, words] of [
+        [start(other, 'Paint the pots, please.', worktree('no-such-branch')), 'Base ref "no-such-branch" does not resolve to a commit in project '],
+        [start(other, 'Paint the pots, please.', worktree(refName, refName)), `Branch "${refName}" already exists in project `],
+        [start(other, 'Paint the pots, please.', worktree(refName, `${refName}/pots`)), `Branch "${refName}/pots" cannot be created in project `],
+        [start(noPlan, 'Paint the pots, please.'), 'Provider instance "no-such-plan" is disabled for project '],
       ] as const) {
-        const refused = start(other, 'Paint the pots, please.', strategy);
         const { _tag, error } = await line.refusal(LAUNCH, refused);
         assert.deepEqual([_tag, error._tag], ['Fail', 'OrchestrationV2ThreadLaunchError']);
         assert.ok(error.message.startsWith(words), error.message);

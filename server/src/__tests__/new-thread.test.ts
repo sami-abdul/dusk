@@ -126,7 +126,7 @@ describe('What goes to T3', () => {
       why(`Base ref "spring" does not resolve to a commit in ${where}.`),
       why('Branch "winter" already exists in project "Garden shop".'), why('Branch "winter" cannot be created in project "Garden shop": branch "winter/sale" exists.'),
       why(`Project ${where.slice(8)} is not a Git repository.`), why(`Git cannot use the repository of ${where}, so it cannot get a worktree.`),
-      why('Failed to launch thread'), why(undefined),
+      why('Provider instance "work" is disabled for project 7bf77761-4f59-4789-94d3-76f28e391eb4.'), why('Failed to launch thread'), why(undefined),
     ];
     expect(all).toEqual([
       'Garden shop on Studio has no branch or commit “spring”. Pick another one to start from.',
@@ -134,6 +134,7 @@ describe('What goes to T3', () => {
       'Garden shop on Studio has a branch that “winter” cannot stand beside. Pick another name.',
       'Git cannot give Garden shop on Studio a worktree. Start the thread in the project\'s folder.',
       'Git cannot give Garden shop on Studio a worktree. Start the thread in the project\'s folder.',
+      'That plan is turned off for Garden shop on Studio. Pick another one.',
       'T3 on Studio could not start the thread. Try again, or start it in T3.',
       'T3 on Studio could not start the thread. Try again, or start it in T3.',
     ]);
