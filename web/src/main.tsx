@@ -1,6 +1,7 @@
 // These two run before the rest: a code leaves the address, and what a signed-out page left behind goes.
 import { useLinkCode } from './lib/sign-in-link';
 import './lib/forget';
+import './lib/plain-glass';
 import '@fontsource-variable/geist';
 import '@fontsource-variable/geist-mono';
 import { StrictMode, useLayoutEffect } from 'react';
