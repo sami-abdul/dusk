@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { inspect } from 'node:util';
+import { asClosed, SignInsClosedError } from './closed.js';
 import type { StoredAppRegistration, StoredOAuthToken, TokenMetadataSummary } from './types.js';
 
 const VAULT_VERSION = 1;
@@ -210,6 +211,11 @@ export function redactTokenSecrets<T>(value: T): T {
   return walk(value) as T;
 }
 
+/** What the store says of a tool with nothing saved. */
+export const nothingSaved = (): TokenMetadataSummary => ({
+  hasToken: false, tokenType: null, scopes: [], expiresAt: null, obtainedAt: null, accountLabel: null, authMode: null, isExpired: false,
+});
+
 /**
  * Local AES-256-GCM encrypted token vault for Dusk Tier B OAuth PKCE connectors.
  *
@@ -218,6 +224,8 @@ export function redactTokenSecrets<T>(value: T): T {
  * - Every write generates a fresh random 12-byte IV and authenticates ciphertext with GCM tag + AAD.
  * - Master key and vault files are written atomically with `0o600` permissions.
  * - `toJSON()` and `util.inspect` never reveal plaintext tokens or key material.
+ *
+ * While the vault cannot be opened, every read and save of it fails with a `SignInsClosedError`.
  */
 export class EncryptedTokenStore {
   readonly vaultDir: string | null;
@@ -284,17 +292,15 @@ export class EncryptedTokenStore {
       return this.cachedMasterKey;
     }
 
-    const existing = this.readKeyFile();
-    if (existing) return existing;
-
-    if (!createIfMissing) return null;
+    this.cachedMasterKey = this.readKeyFile();
+    if (this.cachedMasterKey || !createIfMissing) return this.cachedMasterKey;
 
     // The key is only ever added, never written over: a key another start wrote first is used.
     const freshKey = crypto.randomBytes(KEY_BYTES);
     if (!exclusiveWritePrivateFile(this.keyPath, freshKey.toString('base64') + '\n')) {
-      const theirs = this.readKeyFile();
-      if (!theirs) throw new Error('Connector vault master key vanished while it was created');
-      return theirs;
+      this.cachedMasterKey = this.readKeyFile();
+      if (!this.cachedMasterKey) throw new Error('Connector vault master key vanished while it was created');
+      return this.cachedMasterKey;
     }
     this.cachedMasterKey = freshKey;
     return freshKey;
@@ -309,7 +315,6 @@ export class EncryptedTokenStore {
       throw new Error('Corrupted connector vault master key length');
     }
     dropSharedBits(this.keyPath!);
-    this.cachedMasterKey = key;
     return key;
   }
 
@@ -428,18 +433,68 @@ export class EncryptedTokenStore {
       if (!key) return {};
       return this.decryptEnvelope(this.memoryEnvelope, key);
     }
-
-    // Only a vault that is not there is empty; one that cannot be read throws, so a save after this
-    // never writes a vault with fewer sign-ins over it.
-    const raw = readIfPresent(this.vaultPath);
-    if (raw === null) return {};
-
-    const key = this.resolveMasterKey(false);
-    if (!key) {
-      throw new Error('Connector token vault exists but master key is missing');
+    try {
+      return this.readVault(this.vaultPath);
+    } catch (err) {
+      throw asClosed(err);
     }
+  }
+
+  /**
+   * What the vault file holds. Only a vault that is not there is empty; one that cannot be read throws,
+   * so a save after this never writes a vault with fewer sign-ins over it. A key that cannot be read
+   * throws without a vault too, as nothing could be saved with it.
+   */
+  private readVault(vaultPath: string): Record<string, StoredOAuthToken> {
+    const raw = readIfPresent(vaultPath);
+    const key = this.resolveMasterKey(false);
+    if (raw === null) return {};
+    if (!key) throw new SignInsClosedError('key_missing');
     const envelope = JSON.parse(raw) as EncryptedVaultEnvelope;
-    return this.decryptEnvelope(envelope, key);
+    try {
+      return this.decryptEnvelope(envelope, key);
+    } catch (err) {
+      // The person may have put both files back while Dusk ran with another key.
+      const onDisk = this.injectedMasterKey ? null : this.readKeyFile();
+      if (!onDisk || onDisk.equals(key)) throw err;
+      const records = this.decryptEnvelope(envelope, onDisk);
+      this.cachedMasterKey = onDisk;
+      return records;
+    }
+  }
+
+  /** Why the vault cannot be opened, or null when it can. One that is not there yet can. */
+  closed(): SignInsClosedError | null {
+    try {
+      this.loadAll();
+      return null;
+    } catch (err) {
+      return asClosed(err);
+    }
+  }
+
+  /** Called before anything that ends in a save, so nobody signs in or pastes a key for nothing. */
+  assertOpen(): void {
+    this.loadAll();
+  }
+
+  /**
+   * Puts the vault that cannot be opened aside, under a name with the time, so the next save starts a
+   * new one. A key that can be read stays, and one that cannot goes aside too. Nothing is deleted, and
+   * a vault that opens by now is left alone.
+   */
+  startNewFile(nowMs = Date.now()): void {
+    this.withVaultLock(() => {
+      if (!this.vaultPath || !this.closed()) return;
+      const aside = `.old-${new Date(nowMs).toISOString().replace(/[:.]/g, '-')}`;
+      if (this.vaultPresent()) fs.renameSync(this.vaultPath, this.vaultPath + aside);
+      this.cachedMasterKey = null;
+      try {
+        this.readKeyFile();
+      } catch {
+        fs.renameSync(this.keyPath!, this.keyPath! + aside);
+      }
+    });
   }
 
   private saveAll(records: Record<string, StoredOAuthToken>): void {
@@ -460,6 +515,7 @@ export class EncryptedTokenStore {
     // Under the vault lock the key is settled before the vault is read, so another start's sign-in
     // is in what is read here, and the save keeps it.
     const previous = this.withVaultLock(() => {
+      this.assertOpen();
       this.resolveMasterKey(!this.vaultPath || !this.vaultPresent());
       const all = this.loadAll();
       const before = all[token.connectorId];
@@ -511,6 +567,7 @@ export class EncryptedTokenStore {
   /** Stores a registration, or forgets it when given null. */
   setRegistration(name: string, registration: StoredAppRegistration | null): void {
     this.withVaultLock(() => {
+      this.assertOpen();
       this.resolveMasterKey(!this.vaultPath || !this.vaultPresent());
       const all = this.loadAll();
       if (registration) all[REGISTRATION_PREFIX + name] = { ...registration } as unknown as StoredOAuthToken;
@@ -524,18 +581,7 @@ export class EncryptedTokenStore {
    */
   getTokenMetadata(connectorId: string, nowMs = Date.now()): TokenMetadataSummary {
     const record = this.getToken(connectorId);
-    if (!record) {
-      return {
-        hasToken: false,
-        tokenType: null,
-        scopes: [],
-        expiresAt: null,
-        obtainedAt: null,
-        accountLabel: null,
-        authMode: null,
-        isExpired: false,
-      };
-    }
+    if (!record) return nothingSaved();
     const expiresMs = record.expiresAt ? Date.parse(record.expiresAt) : NaN;
     const isExpired = Number.isFinite(expiresMs) && expiresMs <= nowMs;
     return {
@@ -548,5 +594,15 @@ export class EncryptedTokenStore {
       authMode: record.authMode,
       isExpired,
     };
+  }
+
+  /** `getTokenMetadata`, or null while the vault cannot be opened and nobody can tell. */
+  lookUp(connectorId: string, nowMs = Date.now()): TokenMetadataSummary | null {
+    try {
+      return this.getTokenMetadata(connectorId, nowMs);
+    } catch (err) {
+      if (err instanceof SignInsClosedError) return null;
+      throw err;
+    }
   }
 }

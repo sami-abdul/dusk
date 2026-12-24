@@ -1,8 +1,8 @@
 import os from 'node:os';
 import {
-  toolState, type ConnectMethod, type ConnectRequest, type ConnectorAuthMode, type ConnectorSetupResponse,
+  READY_METHODS, toolState, type ConnectMethod, type ConnectRequest, type ConnectorAuthMode, type ConnectorSetupResponse,
   type ConnectorSetupService, type DuskComputer, type MachineCheckResult, type MachineCheckSourceResult,
-  type ToolIntake,
+  type ToolIntake, type ToolState,
 } from '@dusk/shared/types';
 import { BRAND } from '@dusk/shared/brand';
 import { readAgentMcpFiles, type AgentMcpFile } from '../adapters/agent-mcp-files.js';
@@ -12,11 +12,12 @@ import {
   SETUP_BLURBS, SETUP_SERVICE_ORDER, type ApiKeyValues,
 } from './api-keys.js';
 import { getConnectorCatalogEntry } from './catalog.js';
+import { CLOSED_WHY, keptInFile, TOKENLESS_AUTH_MODES } from './closed.js';
 import type { HealthProbeTransport } from './health-monitor.js';
 import type { OAuthPkceManager } from './oauth-pkce.js';
 import { isSignInServiceId } from './sign-in/services.js';
 import type { ConnectorStore } from './store.js';
-import type { EncryptedTokenStore } from './token-store.js';
+import { nothingSaved, type EncryptedTokenStore } from './token-store.js';
 
 /**
  * The list of tools: the scan of this computer, where each tool stands, and connecting one on the
@@ -54,9 +55,6 @@ export class ConnectorSetupError extends Error {
     super(message);
   }
 }
-
-/** Connections that keep no token in Dusk's store. */
-export const TOKENLESS_AUTH_MODES: ReadonlySet<ConnectorAuthMode> = new Set(['gh_cli', 'settings_file']);
 
 /**
  * The account a stored label names. Some sign-in answers name none, and the store then keeps the
@@ -110,6 +108,9 @@ function agentWords(file: AgentMcpFile, tools: string[], others: number): Pick<M
   const names = others > 0 ? [...tools, `${others} more`] : tools;
   return { state: 'found', summary: `Uses ${names.length > 1 ? `${names.slice(0, -1).join(', ')} and ` : ''}${names[names.length - 1]}` };
 }
+
+/** Tools the person connected come first, then found ones, then the rest. */
+const RANK: Readonly<Record<ToolState, number>> = { connected: 0, locked: 0, sign_in_again: 0, found: 1, not_connected: 2 };
 
 export class ConnectorSetup {
   private last: Scan | null = null;
@@ -192,8 +193,20 @@ export class ConnectorSetup {
     return this.settingsFileHasKey(id) && (this.deps.settingsFileUsable?.(id) ?? true);
   }
 
-  /** The ways a tool can be connected on this computer now, best first. None for a tool Dusk does not read yet. */
+  /**
+   * The ways a tool can be connected on this computer now, best first. While the saved keys and
+   * sign-ins cannot be opened, only those that save none are left, and none for a tool that has one
+   * there: it could not be taken away, and would be back with the file.
+   */
   methods(id: string): ConnectMethod[] {
+    const ways = this.ways(id);
+    if (ways.length === 0 || !this.deps.tokenStore.closed()) return ways;
+    if (keptInFile(this.deps.connectorStore.getConnector(id))) return [];
+    return ways.filter((way) => (READY_METHODS as readonly ConnectMethod[]).includes(way));
+  }
+
+  /** Every way this computer has to connect a tool. None for a tool Dusk does not read yet. */
+  private ways(id: string): ConnectMethod[] {
     const methods: ConnectMethod[] = [];
     if (!isSetupService(id)) return methods;
     const oauth = this.deps.oauthManager.isOAuthConfigured(id);
@@ -208,22 +221,22 @@ export class ConnectorSetup {
 
   /** Whether the list shows this tool: there is a way to connect it here, or a connection is stored. */
   private offered(id: string): boolean {
-    if (this.methods(id).length > 0) return true;
-    const state = toolState(this.service(id));
-    return state === 'connected' || state === 'sign_in_again';
+    return this.ways(id).length > 0 || RANK[toolState(this.service(id))] === 0;
   }
 
   service(id: string): ConnectorSetupService {
     const entry = getConnectorCatalogEntry(id);
     if (!entry) throw new ConnectorSetupError(404, 'Unknown service.');
     const state = this.deps.connectorStore.getConnector(id);
-    const meta = this.deps.tokenStore.getTokenMetadata(id, this.now());
+    // Null while nobody can look at what is saved. The tool then stays as it was.
+    const saved = this.deps.tokenStore.lookUp(id, this.now());
+    const meta = saved ?? nothingSaved();
     let authMode = meta.authMode ?? state?.authMode ?? null;
     let accountLabel = meta.accountLabel ?? state?.accountLabel ?? null;
     let status = state?.status ?? 'disconnected';
     const tokenless = authMode !== null && TOKENLESS_AUTH_MODES.has(authMode);
     if (meta.hasToken && meta.isExpired) status = 'expired';
-    else if (!meta.hasToken && !tokenless && (status === 'connected' || status === 'error')) status = 'expired';
+    else if (saved && !meta.hasToken && !tokenless && (status === 'connected' || status === 'error')) status = 'expired';
     // A key that lacks what it needs to be read with, such as Plane's address, connects nothing.
     if (authMode === 'settings_file' && isSettingsFileService(id) && this.settingsFileHasKey(id) && !this.settingsFileReady(id)) {
       [status, authMode, accountLabel] = ['disconnected', null, null];
@@ -234,8 +247,10 @@ export class ConnectorSetup {
       [status, authMode, accountLabel] = ['connected', 'settings_file', `${id}.env`];
     }
     accountLabel = accountName(accountLabel, authMode);
+    const kept = keptInFile(state) && authMode !== 'settings_file' && !meta.hasToken;
+    const locked = kept && !saved;
     let intake: ToolIntake | null = null;
-    if (status === 'connected' || status === 'error') {
+    if (!locked && (status === 'connected' || status === 'error')) {
       const read = this.deps.read?.(id) ?? null;
       if (read === 'refused') status = 'expired';
       else intake = read;
@@ -258,6 +273,8 @@ export class ConnectorSetup {
       usedBy: [...(this.last?.usedBy.get(id) ?? [])],
       intake,
       ...(leftover ? { leftover } : {}),
+      ...(locked ? { locked } : {}),
+      ...(kept && saved ? { gone: true } : {}),
     };
   }
 
@@ -278,12 +295,13 @@ export class ConnectorSetup {
 
   overview(): ConnectorSetupResponse {
     const services = SETUP_SERVICE_ORDER.filter((id) => getConnectorCatalogEntry(id) && this.offered(id)).map((id) => this.service(id));
-    const rank = { connected: 0, sign_in_again: 0, found: 1, not_connected: 2 };
-    services.sort((a, b) => rank[toolState(a)] - rank[toolState(b)]);
+    services.sort((a, b) => RANK[toolState(a)] - RANK[toolState(b)]);
     const { last } = this;
+    const { closed, folder } = this.saved();
     const scanAllowed = this.deps.connectorStore.isScanAllowed();
     return {
       services,
+      ...(closed ? { closed: { reason: closed.reason, why: CLOSED_WHY[closed.reason], folder } } : {}),
       lastCheck: last && { checkedAt: last.checkedAt, sources: last.sources },
       scanAllowed,
       scanDue: scanAllowed && (!last || this.now() - Date.parse(last.checkedAt) > SCAN_FRESH_MS),
@@ -291,9 +309,27 @@ export class ConnectorSetup {
     };
   }
 
+  private saved() {
+    const { tokenStore } = this.deps;
+    return { closed: tokenStore.closed(), folder: tokenStore.vaultDir ?? '' };
+  }
+
+  /** Puts a new file in the place of the saved keys and sign-ins that cannot be opened. The old one stays beside it. */
+  startNewFile(): void {
+    try {
+      this.deps.tokenStore.startNewFile(this.now());
+    } catch (err) {
+      console.warn('[connectors] a new file for keys and sign-ins could not be started:', err);
+      throw new ConnectorSetupError(409, `${BRAND.name} could not start a new file in ${this.saved().folder}. Check that it may write there, then try again.`);
+    }
+  }
+
   async connect(id: string, request: ConnectRequest): Promise<ConnectorSetupService> {
     const entry = getConnectorCatalogEntry(id);
     if (!entry || !isSetupService(id)) throw new ConnectorSetupError(404, 'Unknown service.');
+    // Said before anybody is asked: a key could not be saved, and one that is there could not be replaced.
+    const replaces = keptInFile(this.deps.connectorStore.getConnector(id));
+    if (request.method === 'api_key' || replaces) this.deps.tokenStore.assertOpen();
     // Taken before anything is awaited. A Disconnect or another account connected while the check
     // runs moves it on, and then this check's account is not saved over the one there now.
     const generation = this.deps.connectorStore.getGeneration(id);
@@ -398,8 +434,9 @@ export class ConnectorSetup {
     const entry = getConnectorCatalogEntry(id)!;
     const nowIso = new Date(this.now()).toISOString();
     this.deps.connectorStore.bumpGeneration(id, nowIso);
-    // A key stored earlier for this service is replaced by the new way in.
-    this.deps.tokenStore.deleteToken(id);
+    // A key stored earlier for this service is replaced by the new way in. `connect` made sure that
+    // none is in a file that cannot be opened.
+    if (!this.deps.tokenStore.closed()) this.deps.tokenStore.deleteToken(id);
     this.deps.connectorStore.upsertConnector({
       id,
       tier: 'tier_b',

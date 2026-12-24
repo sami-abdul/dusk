@@ -61,6 +61,9 @@ export const connectorsApi = {
       method: 'POST',
       body: JSON.stringify(yes ? { consent: true } : {}),
     }),
+  /** Starts a new file when the saved keys and sign-ins cannot be opened. The old one is kept. */
+  startNewFile: () =>
+    connectorFetch<ConnectorSetupResponse>('/api/connectors/new-file', { method: 'POST', body: JSON.stringify({}) }),
   connect: (connectorId: string, request: ConnectRequest) =>
     connectorFetch<ConnectResponse>(`/api/connectors/${encodeURIComponent(connectorId)}/connect`, {
       method: 'POST',

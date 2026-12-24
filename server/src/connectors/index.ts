@@ -29,6 +29,7 @@ export * from './mcp-import.js';
 export * from './routes.js';
 export * from './url-secrets.js';
 export * from './api-keys.js';
+export * from './closed.js';
 export * from './machine-check.js';
 
 /**
@@ -51,6 +52,8 @@ export interface CreateConnectorRuntimeOptions {
   onRouted?: (connectorId: string) => void;
   /** Called after the person had an account checked and its service answered. */
   onChecked?: (connectorId: string) => void;
+  /** Called after the person started a new file for keys and sign-ins. */
+  onNewFile?: () => void;
   /** The workspace that takes what no other one claims, for the page that says where messages go. */
   defaultWorkspaceId?: () => string;
   db: DatabaseSync;
@@ -191,6 +194,7 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     onConnected: opts.onConnected,
     onRouted: opts.onRouted,
     onChecked: opts.onChecked,
+    onNewFile: opts.onNewFile,
     defaultWorkspaceId: opts.defaultWorkspaceId,
     defaultOrigin: opts.defaultOrigin,
   };

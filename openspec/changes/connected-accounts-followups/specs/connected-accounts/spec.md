@@ -116,8 +116,32 @@ An alert for an account that an older build filed twice SHALL close once the new
 - **THEN** one of them is left after the first sync
 
 ### Requirement: Unreadable Saved Sign-Ins Are Explained
-When the saved sign-ins cannot be opened, the server SHALL say what is wrong and what to do next, in Settings and in Health, and SHALL go on with everything that needs no sign-in.
+When the saved keys and sign-ins cannot be opened, the server SHALL say what is wrong and what to do next, in setup, in Settings, in Health and on one card, SHALL keep every tool in the list, and SHALL go on with everything that needs none of them. It SHALL NOT delete or replace the file without a press of the person.
 
 #### Scenario: Key file missing
-- **WHEN** the key that opens the saved sign-ins is missing
-- **THEN** Settings and Health name the missing file and the next step, and T3's asks keep coming
+- **WHEN** the key that opens the saved keys and sign-ins is missing
+- **THEN** setup, Settings, Health and one card name the missing file and the next step, and T3's asks keep coming
+
+#### Scenario: Tools that need nothing from the file
+- **WHEN** the file cannot be opened, Linear is connected with a key in it and GitHub through its own program
+- **THEN** Linear is listed as not read now with its cards as they were, and GitHub is read as before
+
+#### Scenario: A press that needs the file
+- **WHEN** the person connects or disconnects a tool, or changes an item of one, while the file cannot be opened
+- **THEN** nothing is sent or saved, and the answer says in plain words what is wrong and where to put it right
+
+#### Scenario: The folder is put back
+- **WHEN** the person puts the right files back while the server runs
+- **THEN** the tools are read again without a restart and without a new sign-in, and the card closes by itself
+
+#### Scenario: A new file
+- **WHEN** the person presses for a new file
+- **THEN** the old one stays in the same folder under another name, a new one is started, and each tool that lost its key asks for it in its own row
+
+#### Scenario: The file opens again before the press arrives
+- **WHEN** the press for a new file arrives after the old one can be opened again
+- **THEN** nothing is moved
+
+#### Scenario: One account cannot be read for another reason
+- **WHEN** the server fails on one account before it has asked the service
+- **THEN** only that account is reported, and its row does not go on saying that it is being read

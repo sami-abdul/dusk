@@ -202,13 +202,17 @@ describe('linked mail and chat', () => {
     await sync.syncNow(false);
     expect(postForm).toHaveBeenCalledTimes(3);
     expect(store.listComms()[0].channel).toBe('Outlook');
-    vi.spyOn(sync.linkedAccounts!, 'collect').mockRejectedValueOnce(new Error('store unavailable'));
+    const { collect } = sync.linkedAccounts!;
+    const broken = vi.spyOn(sync.linkedAccounts!, 'collect').mockImplementation(async (config, opts) => {
+      if (opts?.only === 'outlook-zoho') throw new Error('store unavailable');
+      return collect(config, opts);
+    });
+    const outlook = () => store.listHealthChecks().find(h => h.id === 'linked:outlook-zoho')?.state;
     await sync.syncNow(false);
-    const health = store.listHealthChecks();
-    expect(health.find(h => h.id === 'linked:collection')?.state).toBe('degraded');
-    expect(health.some(h => h.id === 'linked:outlook-zoho')).toBe(true);
+    expect(outlook()).toBe('degraded');
+    broken.mockRestore();
     await sync.syncNow(false);
-    expect(store.listHealthChecks().some(h => h.id === 'linked:collection')).toBe(false);
+    expect(outlook()).toBe('ok');
   });
 
   it('keeps a failed read, raises one sign-in alert per rejected account and refuses stale replies', async () => {

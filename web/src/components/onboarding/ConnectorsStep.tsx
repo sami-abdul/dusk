@@ -68,7 +68,7 @@ export function ConnectorsStep({
         </div>
 
         <div className="onb-float-foot">
-          <span className="onb-foot-note">{services.length > 0 && connected === 0 ? 'Connect any of these now or later in Settings.' : ''}</span>
+          <span className="onb-foot-note">{services.length > 0 && connected === 0 && !tools.setup?.closed ? 'Connect any of these now or later in Settings.' : ''}</span>
           <button type="button" className="onb-btn" data-variant="glow" data-onb-continue aria-keyshortcuts="Enter" onClick={onContinue}>
             Continue {!touch && <kbd className="onb-cap" aria-hidden="true">↵</kbd>}
           </button>

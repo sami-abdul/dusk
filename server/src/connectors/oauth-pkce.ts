@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { BRAND } from '@dusk/shared/brand';
 import { getConnectorCatalogEntry } from './catalog.js';
+import { keptInFile } from './closed.js';
 import type { ConnectorStore } from './store.js';
 import type { EncryptedTokenStore } from './token-store.js';
 import type { ConnectorCatalogEntry, OAuthStartResult, StoredOAuthToken, TokenMetadataSummary } from './types.js';
@@ -414,6 +415,7 @@ export class OAuthPkceManager {
       }
     }
     const clientId = this.requireClientId(entry);
+    this.tokenStore.assertOpen();
 
     this.pruneExpired();
     if (this.pending.size >= MAX_PENDING_STATES) {
@@ -803,6 +805,9 @@ export class OAuthPkceManager {
     if (!entry) {
       throw new OAuthPkceError(404, 'UNKNOWN_CONNECTOR', `Unknown connector: ${connectorId}`);
     }
+    // What is in a file that cannot be opened cannot be deleted, and would be back with it.
+    const closed = this.tokenStore.closed();
+    if (closed && keptInFile(this.connectorStore.getConnector(entry.id))) throw closed;
 
     // Every sign-in still open for this connector stops working, and the new generation makes any
     // exchange, refresh or health check already in flight discard its result.
@@ -818,8 +823,8 @@ export class OAuthPkceManager {
 
     // The local token goes in the same step, before the provider is asked, so nothing can read or
     // refresh it while that call is out. A slow or unreachable revoke endpoint changes nothing here.
-    const existing = this.tokenStore.getToken(connectorId);
-    const wiped = this.tokenStore.deleteToken(connectorId);
+    const existing = closed ? null : this.tokenStore.getToken(connectorId);
+    const wiped = !closed && this.tokenStore.deleteToken(connectorId);
     this.connectorStore.forgetAccount(entry.id, nowIso);
     this.connectorStore.recordHealthEvent({
       connectorId: entry.id,

@@ -1,6 +1,6 @@
 import {
   BRAND, readyMethod, toolState,
-  type ConnectMethod, type ConnectorSetupService, type DuskComputer, type ReadyConnectMethod, type ToolState,
+  type ClosedSignIns, type ConnectMethod, type ConnectorSetupService, type DuskComputer, type ReadyConnectMethod, type ToolState,
 } from '@dusk/shared';
 
 export { onDuskComputer } from '@/lib/dusk-computer';
@@ -97,7 +97,8 @@ function signInAgain(service: ConnectorSetupService): Pick<ToolWords, 'line' | '
       other: hasKey && panel.length > 0 ? besideKey(panel) : null,
     };
   }
-  const line = authMode === 'api_key' ? `${name} no longer accepts this key` : `Your ${name} sign-in ran out`;
+  const line = service.gone ? `${BRAND.name} no longer has this ${authMode === 'api_key' ? 'key' : 'sign-in'}`
+    : authMode === 'api_key' ? `${name} no longer accepts this key` : `Your ${name} sign-in ran out`;
   if (authMode !== 'api_key' && methods.includes('oauth')) {
     return { line, note: null, main: again({ kind: 'sign_in' }), other: panel.includes('api_key') ? 'Use a key' : null };
   }
@@ -123,6 +124,8 @@ export function toolWords(service: ConnectorSetupService, place: string): ToolWo
           ? 'The last check of this account did not work.' : service.intake ? null : service.blurb,
         main: null, other: null,
       };
+    case 'locked':
+      return { state, pill: { tone: 'high', text: 'Not read now' }, line: connectedLine(service), note: null, main: null, other: null };
     case 'sign_in_again':
       return { state, pill: { tone: 'high', text: 'Sign in again' }, ...signInAgain(service) };
     case 'found': {
@@ -150,8 +153,22 @@ export function toolWords(service: ConnectorSetupService, place: string): ToolWo
   }
 }
 
+/** Above the list while the saved keys and sign-ins cannot be opened: why, what stands still, and the two ways back. */
+export function closedWords({ reason, why, folder }: ClosedSignIns, services: readonly ConnectorSetupService[], place: string) {
+  const names = services.filter((service) => toolState(service) === 'locked').map((service) => service.name);
+  const unread = names.length > 0 ? `${listWords(names)} ${names.length > 1 ? 'are' : 'is'} not read, and ` : '';
+  return {
+    title: `${BRAND.name} cannot open your saved keys and sign-ins`,
+    what: `${why} Until that is put right, ${unread}no new key or sign-in can be saved.`,
+    back: reason === 'no_access'
+      ? { before: `Let ${BRAND.name} read the folder `, folder, after: ` on ${place} again. This page then goes on by itself.` }
+      : { before: 'If you have a copy of the folder ', folder, after: `, put it back on ${place}. This page then goes on by itself.` },
+    anew: 'Or start a new file and connect your tools again. The old one stays in that folder.',
+  };
+}
+
 /** Asked in the row before anything is disconnected: what stops, and what is left as it is. */
-export function disconnectWords(service: Pick<ConnectorSetupService, 'id' | 'name' | 'authMode' | 'status' | 'methods'>): string {
+export function disconnectWords(service: Pick<ConnectorSetupService, 'id' | 'name' | 'authMode' | 'status' | 'methods' | 'gone'>): string {
   const { id, name, authMode, methods } = service;
   // Nothing is read any more with a sign-in that stopped working, so only the account goes.
   const over = service.status === 'expired';
@@ -162,7 +179,7 @@ export function disconnectWords(service: Pick<ConnectorSetupService, 'id' | 'nam
     case 'settings_file':
       return over && !methods.includes('settings_file') ? `${stops}.` : `${stops}. The key stays in ${id}.env.`;
     case 'api_key':
-      return `${stops} and deletes its key.`;
+      return service.gone ? `${stops}.` : `${stops} and deletes its key.`;
     default:
       return over ? `${stops}.` : `${stops} and signs out.`;
   }

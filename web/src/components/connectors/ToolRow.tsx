@@ -4,9 +4,9 @@ import type { ConnectorSetupService } from '@dusk/shared';
 import '../onboarding/onboarding.css';
 import { ConnectPanel } from './ConnectPanel';
 import { ToolLogo } from '../logos/Logo';
-import { disconnectWords, panelMethods, signsInAtOnce, toolWords, type ToolWords } from './tool-words';
+import { closedWords, disconnectWords, panelMethods, signsInAtOnce, toolWords, type ToolWords } from './tool-words';
 import './tool-rows.css';
-import type { ToolRowState, Tools } from './useTools';
+import { NEW_FILE, type ToolRowState, type Tools } from './useTools';
 
 /** One tool in the list: its logo, its name with its state, what to know, and what to press. */
 export function ToolRow({
@@ -236,6 +236,36 @@ export function ServiceRow({
   );
 }
 
+/** Says why the saved keys and sign-ins cannot be opened, and how to go on. It goes away by itself once they can. */
+export function ClosedNotice({ tools, place }: { tools: Pick<Tools, 'setup' | 'services' | 'row' | 'startNewFile'>; place: string }) {
+  const { setup, services, startNewFile } = tools;
+  if (!setup?.closed) return null;
+  const { title, what, back, anew } = closedWords(setup.closed, services ?? [], place);
+  const { busy, error } = tools.row(NEW_FILE);
+  return (
+    <section className="tools-closed" aria-labelledby="tools-closed-title" data-tools-closed={setup.closed.reason}>
+      <strong id="tools-closed-title" role="alert">
+        {title}
+      </strong>
+      <p>{what}</p>
+      <p>
+        {back.before}
+        <code>{back.folder}</code>
+        {back.after}
+      </p>
+      <p>{anew}</p>
+      <button type="button" className="onb-btn" data-size="xs" data-new-file aria-disabled={busy || undefined} onClick={() => void startNewFile()}>
+        {busy ? 'Starting…' : 'Start a new file'}
+      </button>
+      {error && (
+        <p className="onb-status" data-tone="warn" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
 /**
  * Every tool in one list. `slot` places a row that another part of Dusk draws, such as WhatsApp's.
  * `more` adds something to the row of a connected tool.
@@ -270,6 +300,7 @@ export function ToolList({
           </button>
         </div>
       )}
+      {rows && <ClosedNotice tools={tools} place={place} />}
       {rows ? (
         <ul className="onb-svc-list" aria-label="Your tools">
           {rows}

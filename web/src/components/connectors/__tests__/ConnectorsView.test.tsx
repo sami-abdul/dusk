@@ -73,6 +73,7 @@ const saves: AccountsApi['updateRouting'] = async (connectorId, route) => ({ ok:
 async function open({ services = SERVICES, accounts = {}, mac, ...props }: Partial<ConnectorsViewProps> & { services?: ConnectorSetupService[]; accounts?: Partial<AccountsApi>; mac?: boolean } = {}) {
   const toolsApi: ToolsApi = {
     getSetup: vi.fn(async () => setupOf(services, mac)), runMachineCheck: vi.fn(), connect: vi.fn(), revoke: vi.fn(), probe: vi.fn(), startOAuth: vi.fn(),
+    startNewFile: vi.fn(),
   };
   const accountsApi: AccountsApi = {
     getOverview: vi.fn(async () => overviewOf()), updateRouting: vi.fn(saves), deleteRemoteMcp: vi.fn(async () => ({}) as never),

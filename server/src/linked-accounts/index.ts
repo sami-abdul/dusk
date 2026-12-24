@@ -1,5 +1,7 @@
 import { OAuthPkceError } from '../connectors/oauth-pkce.js';
+import { SETUP_SERVICE_ORDER } from '../connectors/api-keys.js';
 import { CONNECTOR_CATALOG, getConnectorCatalogEntry } from '../connectors/catalog.js';
+import { keptInFile, SignInsClosedError } from '../connectors/closed.js';
 import type { ConnectorRouteDeps } from '../connectors/routes.js';
 import { signedInTracker } from '../collectors/signed-in-trackers.js';
 import type { LinkedTrackerAccess } from '../collectors/trackers.js';
@@ -23,9 +25,16 @@ export * from './readers.js';
 export interface LinkedAccountsProvider {
   /** Every connector there is, connected or not. One without a reader can still wait for a new sign-in. */
   connectorIds(): readonly string[];
+  /** Whether the person connected this account, also when it waits for a new sign-in. */
+  linked(connectorId: string): boolean;
   /** Renew expired grants before the readers take their credential snapshots. */
   refreshExpired(only?: string): Promise<void>;
-  /** Linear and Plane keys from linked accounts, for the tracker collectors, and the GitHub account, for Workstreams. */
+  /** Why the saved keys and sign-ins cannot be opened, and the connected tools whose one is there. Null when they can. */
+  closed(): { error: SignInsClosedError; ids: string[] } | null;
+  /**
+   * Linear and Plane keys from linked accounts, for the tracker collectors, and the GitHub account, for
+   * Workstreams. A tracker whose key is in a file that cannot be opened waits, as for a new sign-in.
+   */
   trackerAccess(): { linear: LinkedTrackerAccess | null; plane: LinkedTrackerAccess | null; github: LinkedGitHub | null };
   /** Reads the linked accounts, or one of them, and returns its cards, health and sign-in alerts. */
   collect(config: Pick<RuntimeConfig, 'workspaces'>, opts?: Pick<LinkedCollectOptions, 'only' | 'signal' | 'onRead'>): Promise<LinkedFeedResult>;
@@ -66,12 +75,25 @@ export function createLinkedAccountsProvider(
     ...messageReaders(id => runtime.connectorStore.getGeneration(id), opts.openMessages),
     ...opts.readers,
   };
+  const closed = () => {
+    const error = runtime.tokenStore.closed();
+    return error && { error, ids: SETUP_SERVICE_ORDER.filter((id) => keptInFile(runtime.connectorStore.getConnector(id))) };
+  };
+  /** One account's credential. None while the file it is in cannot be opened. */
+  const credentialOf = (id: string): LinkedCredential | undefined => {
+    try {
+      return credentials.list(id).find((one) => one.connectorId === id);
+    } catch (err) {
+      if (err instanceof SignInsClosedError) return undefined;
+      throw err;
+    }
+  };
   /** A tracker with no key to send: a browser sign-in, or an account that waits for a new one. */
   const withoutKey = (tracker: 'linear' | 'plane', cred: LinkedCredential | undefined): LinkedTrackerAccess | null => {
     if (signIn && cred?.via === 'sign_in' && cred.generation !== undefined) {
       return { generation: cred.generation, signedIn: signedInTracker(signIn, tracker, cred.generation) };
     }
-    return runtime.connectorStore.getConnector(tracker)?.status === 'expired'
+    return runtime.connectorStore.getConnector(tracker)?.status === 'expired' || closed()?.ids.includes(tracker)
       ? { waiting: true, generation: runtime.connectorStore.getGeneration(tracker) }
       : null;
   };
@@ -79,6 +101,10 @@ export function createLinkedAccountsProvider(
   const attempted = new Map<string, string>();
   return {
     connectorIds: () => CONNECTOR_CATALOG.map((entry) => entry.id),
+    linked(connectorId) {
+      const status = runtime.connectorStore.getConnector(connectorId)?.status ?? 'disconnected';
+      return status !== 'disconnected' && status !== 'disabled';
+    },
     async refreshExpired(only) {
       // Refresh before the tracker and messaging readers take their credential snapshots.
       // A missing or rejected refresh token still goes through the sign-in alert path.
@@ -103,11 +129,9 @@ export function createLinkedAccountsProvider(
         }
       }));
     },
+    closed,
     trackerAccess() {
-      const all = credentials.list();
-      const linear = all.find((c) => c.connectorId === 'linear');
-      const plane = all.find((c) => c.connectorId === 'plane');
-      const github = all.find((c) => c.connectorId === 'github');
+      const [linear, plane, github] = ['linear', 'plane', 'github'].map(credentialOf);
       const linearAuth = linearAuthorization(linear);
       return {
         linear: linearAuth ? { authorization: linearAuth, generation: linear?.generation } : withoutKey('linear', linear),

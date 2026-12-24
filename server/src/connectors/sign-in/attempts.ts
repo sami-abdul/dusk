@@ -154,6 +154,7 @@ export class SignInAttempts {
     if (!this.deps.allowedOrigins.has(origin)) throw new SignInRequestError(400, 'Open this page at the address you use for it, and try again.');
     const reason = this.deps.noSignIn(id);
     if (reason) throw new SignInRequestError(409, `${reason}.`);
+    this.deps.tokenStore.assertOpen();
     this.dropOld();
     const attempt = this.underWay(id, origin) ?? this.begin(id, origin);
     if (attempt.state === 'ready') attempt.back = this.returnsHere(id, origin) ? 'here' : 'paste';
