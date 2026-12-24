@@ -31,6 +31,7 @@ import { T3SignIn } from '@/components/inbox/T3SignIn';
 import { WaitsBelow, waitsBelow } from '@/components/inbox/WaitsBelow';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
 import { TimelineSkeleton } from '@/components/LoadingSkeleton';
+import { InlineMarkdown } from '@/components/MarkdownText';
 import { Menu, MenuContent } from '@/components/Menu';
 import { FilesOn } from '@/components/rich/RichContent';
 import { askWords, stripDraftBlocks } from '@/components/rich/text';
@@ -1177,7 +1178,7 @@ export function CardDetail({
                           <li key={item.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded-lg bg-[var(--surface-raised)] px-2.5 py-1.5">
                             <span className="font-mono text-[11.5px] text-[var(--ink-secondary)]">{item.issueKey}</span>
                             {/* The title keeps room for its words, and what does not fit beside it goes on the next line. */}
-                            <span className="min-w-0 flex-[1_1_10rem] text-[12.5px] wrap-anywhere text-[var(--ink)]">{item.title}</span>
+                            <span className="min-w-0 flex-[1_1_10rem] text-[12.5px] wrap-anywhere text-[var(--ink)]"><InlineMarkdown plainLinks text={item.title} /></span>
                             <span className={`text-[11.5px] ${item.isOverdue ? 'text-[var(--u-urgent-ink)]' : 'text-[var(--ink-tertiary)]'}`}>
                               {item.stateName}
                               {item.dueDate ? ` · due ${item.dueDate}` : ''}

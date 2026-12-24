@@ -1,5 +1,6 @@
 import { pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '@dusk/shared';
 import { DRAFT_BLOCK } from '@dusk/shared/drafts';
+import { linesOf } from '@dusk/shared/markdown';
 import type { NeedsOperatorItem } from '@/lib/types';
 
 const CLOSING_WORD = /^(\*\*)?(?:NEEDS YOU|DONE|RUNNING|FAILED)\1$/;
@@ -94,29 +95,6 @@ export function stripDraftBlocks(body: string, drafts: readonly string[]): strin
   return [...kept, body.slice(from)].map((part) => part.trim()).filter(Boolean).join('\n\n') || body;
 }
 
-/** The lines of a text, and whether each stands in a fenced block, also one in a list or a quote. The marks of the block count as in it. */
-function linesOf(body: string): { line: string; fenced: boolean }[] {
-  let fence: string | null = null;
-  return body.split('\n').map((line) => {
-    const trimmed = line.trim();
-    const marks = trimmed.match(/^(?:(?:[-+*>]|\d{1,9}[.)])[ \t]*)*(`{3,}(?!.*`)|~{3,})/)?.[1];
-    if (!marks) return { line, fenced: fence !== null };
-    if (fence === null) fence = marks;
-    else if (marks.startsWith(fence) && trimmed.endsWith(marks)) fence = null;
-    return { line, fenced: true };
-  });
-}
-
-/**
- * Messages from chat apps often list with a typed bullet (`•`), which Markdown reads as plain
- * text. Rewrite those to `-` so they render as a list. Lines inside a fenced block are left
- * exactly as written.
- */
-export function normalizeTypedBullets(body: string): string {
-  if (!body.includes('•')) return body;
-  return linesOf(body).map(({ line, fenced }) => (fenced ? line : line.replace(/^(\s*)•\s+/, '$1- '))).join('\n');
-}
-
 /** A `Default:` with its own list below it. */
 const DEFAULT_LIST = /^(?:\*\*)?Default(?:\*\*:|:\*\*|:)[ \t]*$/i;
 
@@ -127,42 +105,6 @@ const DEFAULT_LIST = /^(?:\*\*)?Default(?:\*\*:|:\*\*|:)[ \t]*$/i;
 export function separateDefaults(body: string): string {
   if (!/\nDefault|\n\*\*Default/i.test(body)) return body;
   return linesOf(body).map(({ line, fenced }) => (!fenced && DEFAULT_LIST.test(line) ? `\n${line}` : line)).join('\n');
-}
-
-/** The longest text drawn as Markdown. A longer one is a log or a whole file. */
-export const MAX_MARKDOWN_CHARS = 60_000;
-/** A line whose quotes, lists and footnotes stand a hundred deep in each other, or one of a list that has as many steps of indent. */
-const DEEP_LINE = /^(?:[ \t]{200,}(?:>|[-+*][ \t]|\d{1,9}[.)][ \t])|(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t])|\[\^[^\]\s]+\]:)){100})/;
-/** A line of nothing but `- - -` or `* * *`, which is a rule and no list. */
-const RULE = /^[ \t]*([-*])[ \t]*(?:\1[ \t]*)+$/;
-/** Each closing bracket with no opening one before it makes the reader of Markdown look through the whole text. */
-const MAX_LOOSE_BRACKETS = 1_000;
-/** Each block of code gets a frame with buttons of its own. */
-const FENCES = /^[ \t]{0,20}(?:```|~~~)/gm;
-const MAX_FENCES = 600;
-
-/**
- * Whether a text is shown as it was written, without its marks turned into a page. Lists in lists
- * and quotes in quotes, thousands deep, end the drawing of a page in an error, and a text without an
- * end keeps the browser busy for as long as it takes.
- */
-export function isTooMuchMarkdown(text: string): boolean {
-  if (text.length > MAX_MARKDOWN_CHARS) return true;
-  if ((text.match(FENCES)?.length ?? 0) > MAX_FENCES) return true;
-  let open = 0;
-  let loose = 0;
-  for (const { line, fenced } of linesOf(text)) {
-    if (fenced) continue;
-    if (DEEP_LINE.test(line) && !RULE.test(line)) return true;
-    for (const mark of line) {
-      if (mark === '[') open++;
-      else if (mark === ']') {
-        if (open > 0) open--;
-        else if (++loose > MAX_LOOSE_BRACKETS) return true;
-      }
-    }
-  }
-  return false;
 }
 
 export type LocalMediaKind = 'image' | 'table' | 'html';

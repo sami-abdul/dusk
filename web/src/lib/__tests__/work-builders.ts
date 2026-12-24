@@ -1,5 +1,5 @@
 import { NO_BUILDS } from '@dusk/shared';
-import type { FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace, WorkstreamsAnswer } from '@/lib/types';
+import type { FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, WorkGroup, WorkPlace, WorkstreamsAnswer } from '@/lib/types';
 
 /** Made-up workstreams for the tests of the Workstreams page. */
 
@@ -10,8 +10,8 @@ const LABELS: Partial<Record<ReviewPill['kind'], string>> = { review_by_you: 'PR
 export const pill = (kind: ReviewPill['kind'], label = LABELS[kind] ?? kind): ReviewPill => ({ kind, label });
 export const waitsOn = (...people: string[]) => pill('blocked_on_reviewer', `PR open · Code review blocked on ${people.join(', ')}`);
 
-export const pull = (number: number, title: string, pills: ReviewPill[] = [pill('open')], repository = 'northwind/shop-web'): TrackerPullRequest => ({
-  repository, number, title, url: `https://example.com/${repository}/pull/${number}`, reviewers: [], pills,
+export const pull = (number: number, title: string, pills: ReviewPill[] = [pill('open')], repository = 'northwind/shop-web'): FoundPullRequest => ({
+  repository, number, title, url: `https://example.com/${repository}/pull/${number}`, reviewers: [], pills, movedAt: null,
 });
 export const task = (issueKey: string, title: string, more: Partial<FoundTask> = {}): FoundTask => ({
   id: issueKey.toLowerCase(), issueKey, title, url: `https://example.com/${issueKey}`, stateName: 'To do', stateGroup: 'unstarted', stateColor: null,

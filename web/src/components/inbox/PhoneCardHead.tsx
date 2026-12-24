@@ -1,5 +1,6 @@
 import type { ReactNode, RefObject } from 'react';
 import { ArrowLeft, Check, Ellipsis, ExternalLink, EyeOff, Globe, Layers } from 'lucide-react';
+import { plainWords } from '@dusk/shared/markdown';
 import { PhoneSheet } from '@/components/PhoneSheet';
 import { SignalMeter } from '@/components/SignalMeter';
 import { Button } from '@/components/ui/button';
@@ -137,7 +138,7 @@ export function PhoneCardHead({
           <Ellipsis />
         </Button>
       )}
-      <PhoneSheet open={more} title={headline} from={moreRef} onClose={() => onMore(false)}>
+      <PhoneSheet open={more} title={plainWords(headline)} from={moreRef} onClose={() => onMore(false)}>
         {open && onSnooze && (
           <Group label="Snooze until">
             <div className="grid grid-cols-2 gap-2">

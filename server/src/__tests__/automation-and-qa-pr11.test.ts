@@ -768,8 +768,8 @@ describe('Structured provider checks', () => {
         '-c', 'model_reasoning_effort=high', '--output-schema', call.schemaPath, '-']);
       expect(fs.existsSync(call.schemaPath)).toBe(false);
     } else {
-      expect(call.args.slice(0, 7)).toEqual(['--print', '--output-format', 'json', '--json-schema', JSON.stringify(schema),
-        '--tools', '']);
+      expect(call.args.slice(0, 8)).toEqual(['--print', '--output-format', 'stream-json', '--verbose', '--json-schema',
+        JSON.stringify(schema), '--tools', '']);
       expect(call.args.slice(-4)).toEqual(['--model', model.model, '--effort', 'high']);
     }
     fs.writeFileSync(file('output'), 'untrusted bad output');
