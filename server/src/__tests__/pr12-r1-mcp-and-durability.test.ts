@@ -985,10 +985,12 @@ process.stdout.write(JSON.stringify(rows));
       updated_at TEXT, payload_json TEXT, archived_at TEXT, deleted_at TEXT
     );
     CREATE TABLE orchestration_v2_projection_turn_items (
-      turn_item_id TEXT PRIMARY KEY, thread_id TEXT, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT
+      turn_item_id TEXT PRIMARY KEY, thread_id TEXT, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT,
+      run_id TEXT AS (json_extract(payload_json, '$.runId'))
     );
     CREATE TABLE orchestration_v2_projection_messages (
-      message_id TEXT PRIMARY KEY, thread_id TEXT, role TEXT, created_at TEXT, payload_json TEXT
+      message_id TEXT PRIMARY KEY, thread_id TEXT, role TEXT, created_at TEXT, payload_json TEXT,
+      run_id TEXT AS (json_extract(payload_json, '$.runId'))
     );
     CREATE TABLE orchestration_v2_projection_runs (
       run_id TEXT, thread_id TEXT, provider_instance_id TEXT, provider TEXT, status TEXT, requested_at TEXT,
@@ -1820,7 +1822,10 @@ describe('durable client request IDs', () => {
   const sentBefore = ({ url }: { url: string }) => (url.startsWith('/api/cards/') ? 200 : 409);
 
   async function fixture({ missingReader = false } = {}) {
-    if (!missingReader && !fs.existsSync(file('history.cjs'))) stubEmptyHistory();
+    if (!missingReader && !fs.existsSync(file('history.cjs'))) {
+      stubEmptyHistory();
+      vi.spyOn(t3, 'findOwnT3Message').mockResolvedValue(null);
+    }
     const dbPath = file('requests.sqlite');
     const start = async () => {
       const { sync } = await open(undefined, dbPath);
@@ -2364,6 +2369,8 @@ describe('durable client request IDs', () => {
     const action = { url: mutations[1].url, body: { message: 'Confirmed sent.', confirmSent: true } };
     send.mockResolvedValueOnce(lost);
     expect((await submit(action)).statusCode).toBe(502);
+    // As a version before notes about drafts left it.
+    server!.store.db.prepare('UPDATE dispatched_replies SET draft_id = NULL, message_hash = ?').run(t3.hashReplyText('Confirmed sent.'));
     server!.store.upsertCommsItem({
       ...server!.store.getCommsById('draft-one')!, id: 'draft-two', fullText: 'Second draft', sourceMessageId: 'ask-two',
     });
@@ -2676,13 +2683,17 @@ describe('durable client request IDs', () => {
       launch.mockResolvedValueOnce(failure);
       send.mockResolvedValueOnce(failure);
     }
-    expect((await submit(mutation)).statusCode).toBe(502);
+    // Each page asks for its own change. The same one from another page waits until the operator has looked.
+    const press = (id: string) => submit({
+      ...mutation, body: { ...mutation.body, ...('revisionNote' in mutation.body && { revisionNote: `Change ${id}` }) },
+    }, id);
+    expect((await press('one')).statusCode).toBe(502);
     expect(keys()).toEqual([]);
-    expect((await submit(mutation)).statusCode).toBe(504);
-    expect((await submit(mutation, 'two')).statusCode).toBe(502);
-    expect((await submit(mutation, 'three')).statusCode).toBe(502);
+    expect((await press('one')).statusCode).toBe(504);
+    expect((await press('two')).statusCode).toBe(502);
+    expect((await press('three')).statusCode).toBe(502);
     await restart();
-    for (const id of ['one', 'two', 'three']) expect((await submit(mutation, id)).statusCode).toBe(409);
+    for (const id of ['one', 'two', 'three']) expect((await press(id)).statusCode).toBe(409);
     expect(send.mock.calls.length + launch.mock.calls.length).toBe(4);
   });
 

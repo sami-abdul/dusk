@@ -18,14 +18,16 @@ const answer = (t3: FakeT3, inbox: Inbox, message: string, requestId: string = r
   send(inbox, cardOf(t3, inbox, ask), 'reply', { message, clientRequestId: requestId, ...more });
 
 /** Dusk, linked to Studio, where one thread asks for something. */
-async function studio(options: Parameters<typeof startInbox>[1] = {}, text?: string) {
-  const t3 = await fakeT3('studio', 'Pick a colour', text);
+async function studio(options: Parameters<typeof startInbox>[1] = {}, text?: string, ask = 'Pick a colour') {
+  const t3 = await fakeT3('studio', ask, text);
   const inbox = await startInbox(t3, options);
-  await inbox.shows('Pick a colour');
+  await inbox.shows(ask);
   return { t3, inbox };
 }
 const THREE = ['Three things are yours.', '', 'NEEDS YOU', 'Needs operator: 1. Pick a colour 2. Pick a size 3. Pick a font',
   'Default: 1. use blue 2. use large 3. use sans'].join('\n');
+const PLAN = 'Hello Dana, here is the full plan for Friday.';
+const DRAFT = `**Draft for Dana Reyes, Email**\n\n${PLAN}\n\nNEEDS YOU\nNeeds operator: Send the email to Dana Reyes\nDefault: hold it`;
 
 describe('An answer to another machine is one message in its T3', () => {
   it('sends the same answer again when T3 took it and the connection broke before it said so, and T3 has it once', async () => {
@@ -216,18 +218,23 @@ describe('An answer to another machine is one message in its T3', () => {
       expect(t3.answers()).toHaveLength(1);
     });
 
-  it('has one message for a draft that is confirmed in two windows', async () => {
-    const { t3, inbox } = await studio();
+  it('has one message for a draft that is confirmed in two windows, and it names the draft', async () => {
+    const { t3, inbox } = await studio({}, DRAFT, 'Send the email to Dana Reyes');
     const card = cardOf(t3, inbox);
-    inbox.store.db.prepare("UPDATE cards SET kind = 'outbound_draft' WHERE id = ?").run(card.id);
+    expect(card).toMatchObject({ kind: 'outbound_draft', metadata: { draftContact: 'Dana Reyes', draftChannel: 'Email', draftBody: PLAN } });
+    t3.agent('I wait for your word.');
+    await vi.waitFor(() => expect(cardOf(t3, inbox).buriedTurns).toBe(1), { timeout: 5000 });
     const confirm = () => send(inbox, card, 'reply', { message: 'Confirmed sent.', confirmSent: true, clientRequestId: randomUUID() });
+    t3.state.next = 'command lost';
+    expect(await confirm()).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+    await inbox.online();
     t3.state.next = 'answer lost';
     expect(await confirm()).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
     await inbox.online();
     expect(await confirm()).toMatchObject({ status: 200, ok: true });
     expect(await confirm()).toMatchObject({ status: 200, ok: true });
-    expect(t3.answers()).toHaveLength(1);
-    expect(cardOf(t3, inbox).status).toBe('done');
+    expect(t3.answers()).toEqual([`Sent message to Dana Reyes. This is about your Email draft that reads "${PLAN}".`]);
+    expect(cardOf(t3, inbox)).toMatchObject({ status: 'done', resolutionNote: 'Confirmed sent.' });
   });
 
   it('is not sent over the link after a try through the `t3` command that may have arrived', async () => {

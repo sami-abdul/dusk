@@ -1,5 +1,5 @@
 import { READER_BOUNDS, localHistoryState, type LocalHistoryState } from '../adapters/t3-history.js';
-import { closingCard, readClosingAsk, type ClosingAsk } from '../collectors/closing-card.js';
+import { closingCard, draftLines, readClosingAsk, type ClosingAsk } from '../collectors/closing-card.js';
 import { asCollectedText, parseClosingBlock } from '../collectors/t3.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
@@ -357,7 +357,7 @@ export class LinkedCards {
         workspace: classifyWorkspace(this.config, content.threadTitle), text, messageId, createdAt: writtenAt,
         buriedTurns: content.buriedTurns ?? 0,
       }),
-      metadata: { environment, closingState: said.state, ...(content.runFailed ? { runFailed: true } : {}) },
+      metadata: { environment, closingState: said.state, ...draftLines(said), ...(content.runFailed ? { runFailed: true } : {}) },
     };
   }
 }
@@ -382,7 +382,7 @@ function unread(ask: StoredAsk, summary: string): ClosingAsk {
 
 /** What a card notes of its ask that the link does not know itself, such as what the history reader read. */
 function otherFacts(card: InboxCard): Record<string, unknown> {
-  const { environment, closingState, runFailed, answeredDecisions, changedItemIndices, remainingCount, closedByThread: before,
-    ...facts } = card.metadata;
+  const { environment, closingState, draftBody, draftContact, draftChannel, runFailed, answeredDecisions, changedItemIndices,
+    remainingCount, closedByThread: before, ...facts } = card.metadata;
   return facts;
 }
