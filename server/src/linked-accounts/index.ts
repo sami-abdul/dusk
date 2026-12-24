@@ -63,6 +63,8 @@ export interface LinkedAccountsOptions {
   credentials?: LinkedCredentialSource;
   /** The longest one account's read may take. Tests shorten it. */
   limitMs?: number;
+  /** How long a reply can be taken back. Tests shorten it. */
+  undoMs?: number;
 }
 
 export function createLinkedAccountsProvider(
