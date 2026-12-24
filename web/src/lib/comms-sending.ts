@@ -1,10 +1,10 @@
 import { BRAND } from '@dusk/shared/brand';
-import { REPLY_UNDO_MS } from '@dusk/shared/comms-people';
+import { commsDisplayName, REPLY_UNDO_MS } from '@dusk/shared/comms-people';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { newTryId } from './access-api';
 import { ApiError } from './api';
 import { lockReply, readReplyLock, unlockReply } from './comms-reply-lock';
-import { readReply, writeReply } from './comms-typed';
+import { isReplyByAgent, markReplyByAgent, readReply, writeReply } from './comms-typed';
 import { errorWords } from './comms-words';
 import { connectorsApi } from './connectors-api';
 import type { CommsItem, OutgoingReply, ReplyFate } from './types';
@@ -37,7 +37,8 @@ export function openConversationsWith(open: (commsId: string) => void): void {
 }
 
 /** Who gets it. Slack's own word for them is an ID. */
-export const recipientOf = (item: Pick<CommsItem, 'contact' | 'linkedReply'>): string => item.contact.trim() || item.linkedReply?.recipient || 'them';
+export const recipientOf = (item: Pick<CommsItem, 'contact' | 'linkedReply'>): string =>
+  commsDisplayName(item.contact) || item.linkedReply?.recipient || 'them';
 
 /** One toast tells all of a reply, and a change keeps what it does not name. */
 const noteOf = (replyId: string) => ({ id: `reply:${replyId}`, description: undefined, action: undefined, duration: SAID_MS });
@@ -52,20 +53,39 @@ export function mayHaveArrived(error: unknown): boolean {
   return error.status >= 500 && error.status !== 501;
 }
 
-/** Lets go of a reply here. Its words stay in the box only when nothing went out. */
-function settle(item: CommsItem, isOut: boolean): void {
+/** What this window has in the box beside the words of a reply. Two windows can have words for the same conversation. */
+export function wordsBeside(item: CommsItem, text: string): string {
+  const [own, of] = [readReply(item), text.trim()];
+  if (own.trim() === of) return '';
+  // As `takeBack` puts them there
+  return own.startsWith(`${of}\n\n`) ? own.slice(of.length + 2) : own;
+}
+
+export type SentWords = Pick<OutgoingReply, 'id' | 'text' | 'byAgent'>;
+
+/** Puts the words of a reply into the box. An agent's are read over again there. */
+function putBack(item: CommsItem, text: string, byAgent?: boolean): void {
+  writeReply(item, text);
+  if (byAgent) markReplyByAgent(item);
+}
+
+/** Lets go of a reply here. Once it is out, `left` is what stays in the box. */
+function settle(item: CommsItem, left?: string): void {
   busy.delete(item.id);
-  if (isOut) writeReply(item, '');
+  if (left !== undefined) writeReply(item, left);
   unlockReply(item.id);
 }
 
-/** Has the server drop a reply, unless it is out. Without an answer the lock stays, and the next state asks again. */
-async function drop(item: CommsItem, replyId: string, didNotArrive = false): Promise<ReplyFate | null> {
+/**
+ * Has the server drop a reply. When it is out already, only `left` stays in the box. Without an answer the lock stays,
+ * and the next state asks again.
+ */
+async function drop(item: CommsItem, replyId: string, left: string, didNotArrive = false): Promise<ReplyFate | null> {
   busy.add(item.id);
   try {
     const request = { commsId: item.id, replyId, ...(didNotArrive && { didNotArrive }) };
     const { fate } = await connectorsApi.undoReply(item.linkedReply!.connectorId, request, AbortSignal.timeout(LIMIT_MS));
-    settle(item, fate !== 'undone');
+    settle(item, fate === 'undone' ? undefined : left);
     return fate;
   } catch {
     busy.delete(item.id);
@@ -75,10 +95,12 @@ async function drop(item: CommsItem, replyId: string, didNotArrive = false): Pro
 
 /** Sends a reply, which goes out a moment later. False when nothing does, and then the words are still in the box. */
 export async function sendReply(item: CommsItem, text: string): Promise<boolean> {
-  const { connectorId, recipient, subject } = item.linkedReply!;
+  const { connectorId, recipient, subject, outgoing } = item.linkedReply!;
   const payload = { commsId: item.id, recipient, subject, body: text };
   const replyId = newTryId();
-  writeReply(item, text);
+  // One that came back can be sent again as it is, and then the box is empty
+  const byAgent = isReplyByAgent(item) || outgoing?.byAgent;
+  putBack(item, text, byAgent);
   const { at } = lockReply(item.id, undefined, { replyId });
   busy.add(item.id);
   let left = false;
@@ -86,11 +108,11 @@ export async function sendReply(item: CommsItem, text: string): Promise<boolean>
     const signal = AbortSignal.timeout(LIMIT_MS);
     const { confirmationToken } = await connectorsApi.reviewReply(connectorId, payload, signal);
     left = true;
-    await connectorsApi.confirmReply(connectorId, payload, confirmationToken, { replyId, signal });
+    await connectorsApi.confirmReply(connectorId, payload, confirmationToken, { replyId, byAgent, signal });
   } catch (error) {
     let fate: ReplyFate | null = 'undone';
-    if (left && mayHaveArrived(error)) fate = await drop(item, replyId);
-    else settle(item, false);
+    if (left && mayHaveArrived(error)) fate = await drop(item, replyId, '');
+    else settle(item);
     if (fate === 'undone') toast.error('Nothing was sent', { ...noteOf(replyId), description: errorWords(error), duration: LONG_MS });
     else pressed.add(replyId);
     if (fate === null) {
@@ -107,7 +129,7 @@ export async function sendReply(item: CommsItem, text: string): Promise<boolean>
     ...noteOf(replyId),
     // A little longer than Undo works, so that the same toast says that it is out
     duration: REPLY_UNDO_MS + 1_000,
-    action: { label: 'Undo', onAction: () => void takeBack(item, { id: replyId, text }) },
+    action: { label: 'Undo', onAction: () => void takeBack(item, { id: replyId, text, byAgent }) },
   });
   return true;
 }
@@ -132,7 +154,7 @@ export async function saveInOutlook(item: CommsItem, text: string): Promise<bool
     }
     return false;
   }
-  settle(item, true);
+  settle(item, '');
   toast.success('Draft saved in Outlook', { description: 'Open Outlook and send it there.' });
   return true;
 }
@@ -146,17 +168,16 @@ const TOO_LATE: Record<Exclude<ReplyFate, 'undone'>, string> = {
  * Takes a reply back. Its words come back into the box of its conversation, which opens. `didNotArrive`: the person
  * looked, and it is not there.
  */
-export async function takeBack(item: CommsItem, { id, text }: Pick<OutgoingReply, 'id' | 'text'>, didNotArrive = false): Promise<void> {
+export async function takeBack(item: CommsItem, { id, text, byAgent }: SentWords, didNotArrive = false): Promise<void> {
   if (busy.has(item.id)) return;
-  const own = readReply(item);
-  // With its lock the words are still here
-  if (readReplyLock(item.id)?.replyId !== id && own.trim() !== text.trim()) {
-    writeReply(item, own.trim() ? `${text.trimEnd()}\n\n${own}` : text);
-  }
+  const others = wordsBeside(item, text);
+  // Now and not with the answer, which a page that closes never hears
+  putBack(item, others.trim() ? `${text.trim()}\n\n${others}` : text, byAgent);
   lockReply(item.id, undefined, { replyId: id, step: 'back' });
-  const fate = await drop(item, id, didNotArrive);
+  const fate = await drop(item, id, others, didNotArrive);
+  // From here on the person knows. Without an answer they hear it later
+  if (fate) pressed.delete(id);
   if (fate === 'undone') {
-    pressed.delete(id);
     toast.dismiss(noteOf(id).id);
     openConversation(item.id);
   } else if (fate === null) {
@@ -170,11 +191,16 @@ export async function takeBack(item: CommsItem, { id, text }: Pick<OutgoingReply
 
 /** Asks again what became of a reply, because no answer came, or its page was closed. */
 async function askAgain(item: CommsItem, replyId: string): Promise<void> {
-  const fate = await drop(item, replyId);
+  const { outgoing } = item.linkedReply!;
+  const there = outgoing?.id === replyId ? outgoing.text : '';
+  // The window with the words can be closed by now
+  if (there && !readReply(item).trim()) putBack(item, there, outgoing?.byAgent);
+  const fate = await drop(item, replyId, there && wordsBeside(item, there));
   if (fate !== 'undone') return;
   pressed.delete(replyId);
   toast.warning(`Nothing was sent to ${recipientOf(item)}`, {
-    ...noteOf(replyId), description: 'Your words are in the box of the conversation.', action: openAction(item), duration: LONG_MS,
+    ...noteOf(replyId), action: openAction(item), duration: LONG_MS,
+    description: readReply(item).trim() ? 'Your words are in the box of the conversation.' : 'You wrote it in another window. When that is closed, write it again.',
   });
 }
 
@@ -217,12 +243,15 @@ function say(item: CommsItem, { id, state, why }: OutgoingReply): void {
 export function followReplies(comms: readonly CommsItem[]): void {
   for (const item of comms) {
     if (!item.linkedReply) continue;
-    const { outgoing } = item.linkedReply;
-    const lock = busy.has(item.id) ? null : readReplyLock(item.id);
-    if (lock?.replyId) {
-      if (lock.step !== 'back' && outgoing?.id === lock.replyId) settle(item, true);
+    const { outgoing, answer } = item.linkedReply;
+    if (!busy.has(item.id)) {
+      const lock = readReplyLock(item.id);
+      const words = outgoing?.text || answer?.text || '';
+      // Another window may have settled the lock, and a loaded page then still has the words
+      const isOut = outgoing?.state === 'sent' && words !== '' && readReply(item).trim() === words.trim();
+      if (outgoing && lock?.step !== 'back' && (lock?.replyId === outgoing.id || isOut)) settle(item, words && wordsBeside(item, words));
       // Until then it can still be coming from another window
-      else if (lock.step === 'back' || Date.now() - Date.parse(lock.at) > OLD_MS) void askAgain(item, lock.replyId);
+      else if (lock?.replyId && (lock.step === 'back' || Date.now() - Date.parse(lock.at) > OLD_MS)) void askAgain(item, lock.replyId);
     }
     if (outgoing) say(item, outgoing);
   }

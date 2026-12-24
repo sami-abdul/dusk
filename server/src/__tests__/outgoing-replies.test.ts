@@ -82,9 +82,9 @@ describe('a reply that goes out with one press', () => {
   it('comes back with the reason when the service refuses it, and its card stays', async () => {
     const { press, outgoing, card, listed, post } = await asked(A_MOMENT);
     post.mockResolvedValueOnce({ status: 200, body: { ok: false, error: 'missing_scope' } });
-    await press('reply-0001');
+    await press('reply-0001', { byAgent: true });
     await vi.waitFor(() => expect(outgoing()).toMatchObject({
-      state: 'back', text: reply, why: 'Reconnect this account with permission to reply.',
+      state: 'back', text: reply, why: 'Reconnect this account with permission to reply.', byAgent: true,
     }));
     expect(listed()[0]).toBe('you');
     expect(card()).toBe('open');
@@ -245,6 +245,18 @@ describe('a stop while a reply waits', () => {
     expect(after.replies.undo({ commsId: asks.id, replyId: 'reply-0001' })).toBe('undone');
     await pass(60_000);
     expect(handed).toEqual([]);
+  });
+
+  it('leaves one that comes while it stops to the next start, and waits no longer when the clock was set back', async () => {
+    const before = start();
+    before.replies.stop();
+    expect(press(before.replies)).toEqual({ taken: true });
+    await pass(10_000);
+    expect(handed).toEqual([]);
+    clock -= 3_600_000;
+    start();
+    await pass(5_000);
+    expect(handed).toEqual(['Thursday.']);
   });
 
   it('gives it back when nobody expects it any more, after a longer stop and after sleep', async () => {

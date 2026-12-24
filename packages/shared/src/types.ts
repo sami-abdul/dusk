@@ -246,6 +246,8 @@ export interface OutgoingReply {
   state: 'waiting' | 'going' | 'sent' | 'unsure' | 'back';
   /** Why nothing went out, in words for the person. */
   why?: string;
+  /** An agent wrote the words. In the box they are read over again. */
+  byAgent?: boolean;
 }
 
 /** What the server says when a reply is taken back: it does not go out, or it is too late for that. */

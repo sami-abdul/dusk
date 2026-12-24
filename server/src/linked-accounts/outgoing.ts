@@ -60,25 +60,29 @@ export function createOutgoingReplies({ store, delivery, changed, now = Date.now
   };
 
   const wait = (item: Answerable, reply: OutgoingReply) => {
+    // What waits then stays for the next start
+    if (isStopped) return;
+    // Never longer than that, also when the clock was set back since
+    const left = Math.min(undoMs, Math.max(0, Date.parse(reply.goesAt) - now()));
     timers.set(item.id, setTimeout(() => {
       timers.delete(item.id);
       const sending = send(item, reply)
         .catch((err) => console.warn('[comms] What became of a reply could not be stored:', err))
         .finally(() => underWay.delete(sending));
       underWay.add(sending);
-    }, Math.max(0, Date.parse(reply.goesAt) - now())));
+    }, left));
   };
 
   return {
     /** Takes a confirmed reply, which goes out in a moment. */
-    take(request: ReplyRequest & { replyId: string }): Refusal | { taken: true } {
+    take(request: ReplyRequest & { replyId: string; byAgent?: boolean }): Refusal | { taken: true } {
       if (refused.delete(request.replyId)) return TAKEN_BACK;
       const item = delivery.accept(request);
       if ('error' in item) return item;
       const at = now();
       const reply: OutgoingReply = {
         id: request.replyId, text: request.body, at: new Date(at).toISOString(),
-        goesAt: new Date(at + undoMs).toISOString(), state: 'waiting',
+        goesAt: new Date(at + undoMs).toISOString(), state: 'waiting', ...(request.byAgent && { byAgent: true }),
       };
       store.setOutgoingReply(item.id, reply);
       wait(item, reply);
@@ -114,7 +118,7 @@ export function createOutgoingReplies({ store, delivery, changed, now = Date.now
       }
     },
 
-    /** What waits stays for the next start. */
+    /** Nothing goes out after this. */
     stop(): void {
       isStopped = true;
       for (const timer of timers.values()) clearTimeout(timer);

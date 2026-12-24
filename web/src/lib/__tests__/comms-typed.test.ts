@@ -142,11 +142,12 @@ describe('what was typed and not sent', () => {
 
   it('counts as an agent’s words until the box is empty, however much of them is changed', () => {
     const asked = { id: `by-agent-${thread}`, workspace: 'studio' };
+    const moved = { ...asked, workspace: 'northwind' };
     writeReply(asked, 'Thursday works.');
     expect(isReplyByAgent(asked)).toBe(false);
     markReplyByAgent(asked);
     writeReply(asked, 'Friday works.');
-    expect(isReplyByAgent({ ...asked, workspace: 'northwind' })).toBe(true);
+    expect(isReplyByAgent(moved)).toBe(true);
     writeReply(asked, ' ');
     expect(isReplyByAgent(asked)).toBe(false);
   });

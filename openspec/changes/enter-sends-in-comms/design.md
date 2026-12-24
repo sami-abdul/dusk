@@ -10,8 +10,8 @@ A reply to a person goes to somebody outside, and nobody can take it back once i
 - **"Going out" is stored before the service is called.** After a stop in the middle nobody knows whether the reply arrived, so it is never sent again by itself.
 - **Half a minute after a restart, and no longer.** An update takes a few seconds, and the reply still goes out as expected. After a night with the computer asleep it would surprise both sides.
 - **Undo answers with what is true:** taken back, going out, out, or not known. It also refuses a reply that has not come yet, so a page that got no answer can ask with the same call, and the reply then goes out once or not at all.
-- **The words stay in the browser until the page shows what the server keeps.** Until then the reply is locked there. A page that closes at any moment loses no words and sends none twice.
-- **An agent's words are marked when they are put into the box**, and the mark goes when the box is empty. Alternative rejected: comparing the words with the draft, because one changed letter would drop the slide.
+- **The words stay in the browser until the page shows what the server keeps.** Until then the reply is locked there, for every window of the browser. A page that is loaded again at any moment loses no words and sends none twice.
+- **An agent's words are marked when they are put into the box**, and the mark goes when the box is empty. The reply carries it too, so it comes back with the words. Alternative rejected: comparing the words with the draft, because one changed letter would drop the slide.
 - **Outlook does not wait.** It only saves a draft, which the person can drop there.
 
 ## Risks / Trade-offs

@@ -252,6 +252,7 @@ export const commsItemSchema = z.object({
       goesAt: z.string(),
       state: z.enum(['waiting', 'going', 'sent', 'unsure', 'back']),
       why: z.string().optional(),
+      byAgent: z.boolean().optional(),
     }).optional(),
   }).optional(),
   id: z.string(),

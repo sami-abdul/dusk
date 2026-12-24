@@ -16,7 +16,7 @@ In Comms, Enter or the button beside the box SHALL send a reply that the person 
 - **THEN** one reply goes out
 
 ### Requirement: Five Seconds To Take It Back
-The server SHALL keep a reply for five seconds before it hands it to the service, and SHALL send it once at most. Until then the person SHALL be able to take it back from the notice, whatever they look at, and from the conversation. Undo SHALL put the words back into the box, before anything typed there since, and SHALL lead to the conversation. When it is too late, Undo SHALL say so. The card of the conversation in Needs You SHALL stay open until the reply is out.
+The server SHALL keep a reply for five seconds before it hands it to the service, and SHALL send it once at most. Until then the person SHALL be able to take it back from the notice, whatever they look at, and from the conversation. Undo SHALL put the words back into the box, before anything typed there since, and SHALL lead to the conversation. When it is too late, Undo SHALL say so. What another window has typed for the same message SHALL stay there. The card of the conversation in Needs You SHALL stay open until the reply is out.
 
 #### Scenario: Undo
 - **WHEN** the person presses Undo within five seconds
@@ -35,7 +35,7 @@ A reply SHALL go out also when the page that sent it is closed. After a restart,
 
 #### Scenario: The page is closed
 - **WHEN** the person presses Enter and closes the page at once
-- **THEN** the reply goes out after five seconds, or it never reached the server and its words are still in the box when the page opens again
+- **THEN** the reply goes out after five seconds, or it never reached the server and the next page says that nothing was sent
 
 #### Scenario: An update in between
 - **WHEN** Dusk restarts within the five seconds and is back ten seconds later
@@ -61,7 +61,7 @@ The window that sent a reply SHALL say when it is out. Every browser SHALL say o
 - **THEN** the conversation says "Not sure it arrived", and the reply does not go out a second time
 
 ### Requirement: An Agent's Words Keep The Slide
-Words that an agent wrote SHALL go to a person only after the person has read them over and slid, also when the person put them into the box of their own reply and changed them there. This SHALL last until the box is empty.
+Words that an agent wrote SHALL go to a person only after the person has read them over and slid, also when the person put them into the box of their own reply and changed them there. This SHALL last until the box is empty. When such a reply is taken back or does not go out, its words SHALL be read over again.
 
 #### Scenario: A draft that closed is used below
 - **WHEN** the person puts the words of a closed draft into the box and presses Enter

@@ -9,7 +9,7 @@ import { api } from '@/lib/api';
 import { isOnItsWay } from '@/lib/comms';
 import type { SentReply } from '@/lib/comms-people';
 import { readReplyLock, subscribeReplyLocks, unlockReply } from '@/lib/comms-reply-lock';
-import { recipientOf, saveInOutlook, sendReply, takeBack } from '@/lib/comms-sending';
+import { recipientOf, saveInOutlook, sendReply, takeBack, wordsBeside, type SentWords } from '@/lib/comms-sending';
 import { isReplyByAgent, readReply, writeReply } from '@/lib/comms-typed';
 import { errorWords, whenWords } from '@/lib/comms-words';
 import { sha256Hex } from '@/lib/draft-store';
@@ -68,6 +68,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
   useEffect(() => {
     if (wasLocked.current && !lock) {
       setBodyState(readReply(item));
+      setByAgent(isReplyByAgent(item));
       setReadingOver(false);
       goTo.current = 'field';
     }
@@ -118,7 +119,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
     goTo.current = 'slider';
     setReadingOver(true);
   };
-  const undo = (reply: { id: string; text: string }, didNotArrive = false) => work('undo', () => takeBack(item, reply, didNotArrive));
+  const undo = (reply: SentWords, didNotArrive = false) => work('undo', () => takeBack(item, reply, didNotArrive));
   /** The operator looked and found the reply there: the conversation is answered. */
   const itArrived = (text: string, at: string) => work('arrived', async () => {
     try {
@@ -132,7 +133,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
         });
         onSnapshot(res.snapshot);
       }
-      writeReply(item, '');
+      writeReply(item, wordsBeside(item, text));
       unlockReply(item.id);
       if (!savesDraft) onSent({ itemId: item.id, text, at });
     } catch (error) {
@@ -152,7 +153,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
     const isGoing = outgoing?.state === 'going';
     // Until the server has it, its words stand nowhere else
     const isHeld = !isOnItsWay(outgoing) && lock?.step !== 'taken';
-    const reply = isOnItsWay(outgoing) ? outgoing : { id: lock!.replyId!, text: body };
+    const reply: SentWords = isOnItsWay(outgoing) ? outgoing : { id: lock!.replyId!, text: body };
     return (
       <ComposerFrame
         data-linked-reply

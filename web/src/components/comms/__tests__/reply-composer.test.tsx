@@ -8,7 +8,7 @@ import { api } from '@/lib/api';
 import { settleReplies } from '@/lib/comms-begun-replies';
 import { lockReply, pruneReplyLocks, readReplyLock } from '@/lib/comms-reply-lock';
 import { followReplies, openConversationsWith } from '@/lib/comms-sending';
-import { markReplyByAgent, readReply, writeReply } from '@/lib/comms-typed';
+import { isReplyByAgent, markReplyByAgent, readReply, writeReply } from '@/lib/comms-typed';
 import { sha256Hex } from '@/lib/draft-store';
 import type { CommsItem, OutgoingReply } from '@/lib/types';
 import { ago, chat, NOW, snapshotOf } from '@/lib/__tests__/comms-builders';
@@ -197,12 +197,19 @@ describe('a reply in a linked account', () => {
     expect(opened).toEqual([]);
   });
 
-  it('puts its words back above what was typed since', async () => {
+  it('leaves what another window has typed for the same message', async () => {
     const view = await open();
-    await send(view);
-    const { replyId } = sends()[0];
-    await view.follow(withReply(view.item, { id: replyId as string, state: 'waiting' }));
     writeReply(view.item, 'And one more thing.');
+    await act(async () => void lockReply(view.item.id, undefined, { replyId: 'reply-from-before', step: 'taken' }));
+    await view.follow(withReply(view.item, { state: 'waiting' }));
+    expect([chip(view), readReply(view.item), readReplyLock(view.item.id)]).toEqual(['Sending', 'And one more thing.', null]);
+    fate = async () => json({ fate: 'going' });
+    await press(button(view, 'data-undo-reply'));
+    expect(readReply(view.item)).toBe('And one more thing.');
+    // Once more after an Undo without an answer
+    fate = noAnswer;
+    await press(button(view, 'data-undo-reply'));
+    fate = async () => json({ fate: 'undone' });
     await press(button(view, 'data-undo-reply'));
     expect(readReply(view.item)).toBe(`${WORDS}\n\nAnd one more thing.`);
   });
@@ -257,6 +264,32 @@ describe('a reply in a linked account', () => {
     expect([readReply(item), chip(view)]).toEqual(['', 'Sending']);
     expect(undos()).toEqual([]);
     expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('leaves the box of a page that was loaded meanwhile once it is out', async () => {
+    const view = await open();
+    writeReply(view.item, WORDS);
+    await view.follow(withReply(view.item, { state: 'waiting' }));
+    expect(readReply(view.item)).toBe(WORDS);
+    const sent = withReply(view.item, { text: '', state: 'sent' });
+    await view.follow({ ...sent, linkedReply: { ...sent.linkedReply!, answer: { text: WORDS, at: ago(0) } } });
+    expect(readReply(view.item)).toBe('');
+  });
+
+  it('says where its words are when the window that sent it is closed', async () => {
+    const view = await open();
+    await act(async () => void lockReply(view.item.id, new Date(Date.now() - 60_000).toISOString(), { replyId: 'of-a-closed-window' }));
+    await view.follow(view.item);
+    expect(toast.warning).toHaveBeenLastCalledWith('Nothing was sent to Mira Holt', expect.objectContaining({
+      description: 'You wrote it in another window. When that is closed, write it again.',
+    }));
+    // Undo had no answer there, and the server still has the words
+    await act(async () => void lockReply(view.item.id, undefined, { replyId: 'reply-from-before', step: 'back' }));
+    await view.follow(withReply(view.item, { state: 'back', byAgent: true }));
+    expect([readReply(view.item), isReplyByAgent(view.item)]).toEqual([WORDS, true]);
+    expect(toast.warning).toHaveBeenLastCalledWith('Nothing was sent to Mira Holt', expect.objectContaining({
+      description: 'Your words are in the box of the conversation.',
+    }));
   });
 
   it('stays open for another try when the server says that nothing went out', async () => {
@@ -353,6 +386,26 @@ describe('a reply in a linked account', () => {
       await act(async () => (slider(view)!.onConfirm as () => Promise<void>)());
       expect(sends()).toHaveLength(1);
       expect(chip(view)).toBe('Sending');
+    });
+
+    it('is read over again after Undo, in every window', async () => {
+      const view = await begun();
+      await press(button(view, 'data-send-reply'));
+      await act(async () => (slider(view)!.onConfirm as () => Promise<void>)());
+      const { replyId, byAgent } = sends()[0] as { replyId: string; byAgent: boolean };
+      expect(byAgent).toBe(true);
+      await view.unmount();
+      const again = await open(view.item);
+      await again.follow(withReply(view.item, { id: replyId, state: 'waiting', byAgent }));
+      expect(isReplyByAgent(view.item)).toBe(false);
+      await press(button(again, 'data-undo-reply'));
+      await again.follow(view.item);
+      expect(button(again, 'data-send-reply')!['data-send-reply']).toBe('read-over');
+      // One that did not go out is sent again as it is, and stays an agent's
+      const back = await open();
+      await back.follow(withReply(back.item, { state: 'back', why: 'x', byAgent: true }));
+      await press(button(back, 'data-send-again'));
+      expect(sends().at(-1)).toMatchObject({ byAgent: true });
     });
 
     it('gives the slider back when nothing went out', async () => {

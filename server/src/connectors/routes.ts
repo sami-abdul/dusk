@@ -174,6 +174,7 @@ const guardedSendSchema = z
     initiator: z.string().max(64).optional(),
     /** Made with the press. The reply then waits a moment, in which it can be taken back. */
     replyId: replyId.optional(),
+    byAgent: z.boolean().optional(),
   })
   .strict();
 

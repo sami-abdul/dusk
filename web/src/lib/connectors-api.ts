@@ -48,9 +48,11 @@ export const connectorsApi = {
     }),
 
   /** With a `replyId` the server takes the reply and sends it a moment later. Outlook saves it as a draft at once. */
-  confirmReply: (id: string, payload: ReplyPayload, confirmationToken: string, { replyId, signal }: { replyId?: string; signal?: AbortSignal } = {}) =>
+  confirmReply: (
+    id: string, payload: ReplyPayload, confirmationToken: string, { signal, ...more }: { replyId?: string; byAgent?: boolean; signal?: AbortSignal } = {}
+  ) =>
     connectorFetch<{ taken?: boolean; draftSaved?: boolean }>(`/api/connectors/${encodeURIComponent(id)}/send`, {
-      method: 'POST', body: JSON.stringify({ ...payload, replyId, confirmationToken, initiator: 'human', humanConfirmed: true }), signal,
+      method: 'POST', body: JSON.stringify({ ...payload, ...more, confirmationToken, initiator: 'human', humanConfirmed: true }), signal,
     }),
 
   undoReply: (id: string, request: { commsId: string; replyId: string; didNotArrive?: boolean }, signal?: AbortSignal) =>
