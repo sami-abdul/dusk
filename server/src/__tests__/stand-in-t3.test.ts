@@ -75,8 +75,9 @@ describe('The stand-in answers as T3 does', () => {
 });
 
 /**
- * Each of these threads was built on a T3 0.1.17 and on a 0.1.18, and read there in both ways. The shared checks only ask
- * for what this app needs of such a read, because a T3 that sent more would break nothing.
+ * Each of these threads was built on a T3 0.1.17 and on a 0.1.18, and read there for less and by watching it. Reads for the
+ * whole were made on a 0.1.18, and 0.1.17 picks the messages for those by the same rule. The shared checks only ask for what
+ * this app needs of such a read, because a T3 that sent more would break nothing.
  */
 describe('The stand-in leaves out of a long thread what T3 was seen to leave out', () => {
   interface Turn { by?: 'user' | 'agent'; says: string[]; tools?: number; status?: string }

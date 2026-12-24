@@ -42,7 +42,7 @@ Before it stops the running version, `update.sh` SHALL load the new one and let 
 - **THEN** the old version is never stopped
 
 ### Requirement: Works However Dusk Runs
-An update SHALL work while Dusk runs under launchd, under systemd, or in a terminal through `pnpm start`, and SHALL leave it running the same way. A login service that starts Dusk again and again, because it ends each time, SHALL count as running. When Dusk does not run, the update SHALL not start it. When Dusk runs in a way the command cannot stop and start, it SHALL say what to do and change nothing. A restart asked for on the page SHALL start the version in place.
+An update SHALL work while Dusk runs under launchd, under systemd, or in a terminal through `pnpm start`, and SHALL leave it running the same way. A login service that starts Dusk again and again, because it ends each time, SHALL count as running. When Dusk does not run, the update SHALL not start it, and SHALL say how to start it in the terminal and, where the computer can do that, at every login. When Dusk runs in a way the command cannot stop and start, it SHALL say what to do and change nothing. A restart asked for on the page SHALL start the version in place.
 
 #### Scenario: Running in a terminal
 - **WHEN** Dusk runs through `pnpm start` in one terminal and `update.sh` runs in another
