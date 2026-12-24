@@ -112,10 +112,11 @@ export function WorkPanel({
   const listRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(listRef, { axis: 'y' });
   const [everyPlace, setEveryPlace] = useState(false);
-  const { asks, askCards, next, places, standing, waitsOn } = row;
+  const { asks, askCards, next, places, standing } = row;
   const waits = detail?.waits ?? [];
   const mine = waits.filter(({ on }) => on === 'you');
   const theirs = waits.filter(({ on }) => on !== 'you');
+  const others = theirs.map(({ on }) => on);
   const own = mine.length + asks;
   const status = statusLine(row, nowMs);
   const moved = movedWords(row.movedAt, nowMs);
@@ -130,7 +131,7 @@ export function WorkPanel({
         index={index++}
         register={hover.registerItem}
         icon={WAIT_ICON[one.kind]}
-        lead={one.on === 'you' ? undefined : <WorkFace name={one.on} beside={waitsOn} small />}
+        lead={one.on === 'you' ? undefined : <WorkFace name={one.on} beside={others} small />}
         data-work-wait={one.on === 'you' ? 'you' : 'them'}
         text={title}
         meta={meta}

@@ -249,8 +249,8 @@ type FoundNode = PrNode & { repository: { nameWithOwner: string } };
 interface WaitingAnswer {
   data?: { viewer?: { login: string }; asked?: { nodes?: (FoundNode | null)[] }; own?: { nodes?: (FoundNode | null)[] } } | null;
 }
-/** What makes a pull request of the person's own their turn. One that only waits for someone else has none of these. */
-const YOUR_TURN: ReviewPill['kind'][] = ['changes_requested', 'checks_failing', 'conflicts', 'approved', 'ready_to_merge'];
+/** What makes a pull request the turn of whoever made it. One that only waits for someone else has none of these. */
+export const YOUR_TURN: ReviewPill['kind'][] = ['changes_requested', 'checks_failing', 'conflicts', 'approved', 'ready_to_merge'];
 /** GitHub works out whether a pull request can be merged once it is asked. This is the time it gets for that. */
 export const MERGE_STATE_MS = 3_000;
 const undecided = (pr: GitHubPr) => pr.waitsFor === 'step' && !pr.isDraft && pr.mergeStateStatus === 'UNKNOWN';
