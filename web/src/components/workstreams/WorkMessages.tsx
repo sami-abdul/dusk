@@ -29,7 +29,7 @@ function About({ title, number, messages, nowMs }: { title: string; number: numb
         <span className="min-w-0 truncate">{title}</span>
         {number && <span className="shrink-0 text-[11.5px] text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 400' }}>{`#${number}`}</span>}
       </h3>
-      {earlier > 0 && <Button type="button" variant="ghost" className="-ml-1" onClick={() => setAll(true)}>{`${earlier} earlier`}</Button>}
+      {earlier > 0 && <Button type="button" variant="ghost" className="-ml-1 max-md:-ml-2 pointer-coarse:-ml-2" onClick={() => setAll(true)}>{`${earlier} earlier`}</Button>}
       <ol className="work-messages">
         {messages.slice(earlier).map(({ id, channel, direction, person, text, at, why }) => {
           const Mark = channelMark(channel);

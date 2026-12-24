@@ -209,7 +209,9 @@
   .work-build-line[data-brief] { grid-template: "mark name says out" auto / 18px minmax(0, 1fr) auto auto; }
   .work-build-line[data-brief] > .work-build-name { -webkit-line-clamp: 1; }
   .work-build-line[data-brief] > .work-build-says { margin-left: 6px; line-height: 18px; white-space: nowrap; }
-  .work-build-line[data-brief] > .work-build-out { width: 13px; margin-left: -2px; overflow: hidden; justify-content: flex-end; }
+  .work-build-line[data-brief] > .work-build-out { margin-left: -2px; }
+  /* The sign says that the line leads out, and what its tool calls it stands behind that */
+  .work-build-line[data-brief] > .work-build-out > span:not(:last-child) { display: none; }
 }
 
 /* A pull request. The whole of it leads to its page, and the thread that builds it lies above that */
