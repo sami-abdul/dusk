@@ -6,7 +6,7 @@ export const TABLE_FRAME =
 
 /** The toolbar row above the scroll area. */
 export const TABLE_TOOLBAR =
-  'flex min-h-9 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--hairline)] py-1 pr-1 pl-3';
+  'flex min-h-9 pointer-coarse:min-h-11 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--hairline)] py-1 pr-1 pl-3';
 
 /** Small mono caption: row and column counts, page ranges. */
 export const TABLE_CAPTION = 'font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)]';

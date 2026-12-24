@@ -18,7 +18,7 @@ import { pr11Api } from '@/lib/pr11-api';
 
 const ASK_ID = 'tidying-plan-ask';
 /** A plan's name can be long, so the label may take more lines rather than run out of the card. */
-const SAVE_BUTTON = 'mt-3 h-auto min-h-9 max-w-full shrink-0 whitespace-normal py-2 [overflow-wrap:anywhere] sm:mt-0 sm:max-w-1/2';
+const SAVE_BUTTON = 'mt-3 h-auto min-h-9 pointer-coarse:min-h-11 max-w-full shrink-0 whitespace-normal py-2 [overflow-wrap:anywhere] sm:mt-0 sm:max-w-1/2';
 
 /** A pick as Settings saves it, with the T3 profile its list was read under and what the page said it does. */
 export interface PlanChange {
