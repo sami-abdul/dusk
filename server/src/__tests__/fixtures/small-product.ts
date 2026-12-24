@@ -176,7 +176,8 @@ export class SmallProduct {
   get env(): NodeJS.ProcessEnv {
     return {
       PATH: `${path.join(this.dir, 'bin')}:/usr/bin:/bin`, HOME: this.home, STAND_IN_STATE: this.state,
-      ...(this.system !== 'none' && { KEEP_RUNNING_OS: this.system }), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
+      // Without a login service it is a Linux, also when the test runs on a Mac: every Mac has launchd.
+      KEEP_RUNNING_OS: this.system === 'none' ? 'Linux' : this.system, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
       ...this.terminal,
     };
   }

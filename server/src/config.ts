@@ -291,11 +291,9 @@ export function t3ProfileState(config: ProfileConfig): T3ProfileState {
   return found === 'local' ? 'unreadable' : found === bound ? 'bound' : 'mismatch';
 }
 
-/** What setup and Connections say when the T3 on this computer is another profile than the inbox's. */
-export function t3ProfileMismatch(bound: string): string {
-  return `This ${BRAND.name} data folder belongs to the T3 profile ${bound}. The T3 on this computer is a different profile. ` +
-    `To use it, start ${BRAND.name} with a fresh data folder.`;
-}
+/** What every screen says when the T3 on this computer is another profile than the inbox's. The README leads to the section it names. */
+export const T3_PROFILE_MISMATCH = `T3 on this computer is not the one ${BRAND.name} was set up with, so its threads are not shown. ` +
+  `Open the T3 you used before, or see "Use another T3" in ${BRAND.name}'s README.`;
 
 /** Why nothing runs on this device's T3 while its profile cannot be read. */
 export const T3_PROFILE_UNREADABLE = 'T3 on this computer cannot be identified, so this device is offline. Start T3 and try again.';
@@ -306,7 +304,7 @@ export const T3_PROFILE_UNREADABLE = 'T3 on this computer cannot be identified, 
  */
 export function t3ProfileProblem(config: ProfileConfig): string | null {
   const state = t3ProfileState(config);
-  if (state === 'mismatch') return t3ProfileMismatch(config.t3BoundEnvironmentId!);
+  if (state === 'mismatch') return T3_PROFILE_MISMATCH;
   return state === 'unreadable' ? T3_PROFILE_UNREADABLE : null;
 }
 
