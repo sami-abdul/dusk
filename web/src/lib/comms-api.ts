@@ -26,4 +26,7 @@ export const commsApi = {
     const activity = answer.state === 'later' ? readDraftLaterActivity(answer.laterActivity) : null;
     return activity ? { state: 'later', activity } : { state: 'unknown' };
   },
+
+  /** Says that the question about it now stands on the screen, so no sync closes the draft before it is answered. */
+  laterAsked: (id: string) => apiFetch<unknown>(`/api/comms/${segment(id)}/later-activity?asked=1`),
 };

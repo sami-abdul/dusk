@@ -105,6 +105,8 @@ export interface T3Dispatch {
   failedBeforeDelivery?: boolean;
   /** T3 could not be reached just now. The same message may go out later without anyone looking. */
   repeat?: boolean;
+  /** T3, or a check of the thread, said no. Another way would not change that. */
+  refused?: boolean;
 }
 
 export async function dispatchToT3Thread(
