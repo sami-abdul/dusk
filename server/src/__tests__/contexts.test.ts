@@ -12,6 +12,7 @@ import type {
 } from '../types.js';
 import { listContexts } from '../contexts/service.js';
 import { personToday } from '../person-time.js';
+import { FoundWorkstreams } from '../workstreams/found/service.js';
 import type { TrackerWorkspace } from '../workstreams/sources.js';
 
 type NewCard = Omit<InboxCard, 'id' | 'updatedAt'>;
@@ -507,6 +508,36 @@ describe('a tracker issue that moves between contexts', () => {
     // Only the closed card's history still names it; nothing open in view does.
     expect(synced.cards.filter((c) => c.status !== 'done' && JSON.stringify(c).includes('MOVE-1'))).toEqual([]);
     expect(synced.counts.dueTrackerMe).toBe(0);
+  });
+});
+
+describe('a card that counts due tasks of a shown and of a hidden group', () => {
+  const closing = {
+    alone: (id: string) => ({ url: `/api/cards/${id}/status`, payload: { status: 'done' } }),
+    'with others': (id: string) => ({ url: '/api/cards/batch-status', payload: { ids: [id], status: 'done' } }),
+  };
+
+  it.each(['alone', 'with others'] as const)('stays closed when the person closed it %s, until that group is shown', async (how) => {
+    // The list has these tasks in another group than the settings file, which files them all under Alpha.
+    vi.spyOn(FoundWorkstreams.prototype, 'filing').mockReturnValue({
+      version: 99, groups: [{ id: 'alpha', name: 'Alpha', hidden: false }, { id: 'Studio', name: 'Studio', hidden: false }], went: {},
+      groupOf: () => null, groupOfPlace: (place) => (place.kind === 'task' && place.key.startsWith('SHOP') ? 'Studio' : null),
+    });
+    const due = ({ cards }: DashboardSnapshot) => cards.filter(({ kind }) => kind === 'tracker_triage').map(({ status, title }) => [status, title]);
+    const read = async (...items: TrackerItem[]) => {
+      sources.trackers = items;
+      return due(await server.sync.syncNow());
+    };
+    await setHidden('Studio', true);
+    expect(await read(tracker('APP-1', 'alpha'), tracker('SHOP-1', 'alpha'))).toEqual([['open', '1 tracker item due (1 overdue)']]);
+
+    const [{ id }] = (await snapshot()).cards;
+    const done = await server.app.inject({ method: 'POST', ...closing[how](id) });
+    expect(due(done.json().snapshot)).toEqual([['done', '1 tracker item due (1 overdue)']]);
+    const later = [tracker('APP-1', 'alpha'), tracker('SHOP-1', 'alpha', { stateName: 'In Progress' }), tracker('SHOP-2', 'alpha')];
+    expect(await read(...later)).toEqual([['done', '1 tracker item due (1 overdue)']]);
+    await setHidden('Studio', false);
+    expect(await read(...later)).toEqual([['open', '3 tracker items due (3 overdue)']]);
   });
 });
 

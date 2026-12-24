@@ -3644,6 +3644,7 @@ export async function createApp(opts?: {
         : (body.note ?? 'hidden_by_operator');
     }
 
+    const { title } = body.status === 'done' ? contexts.dropHiddenTasks(card) : card;
     store.updateCardStatus(card.id, body.status, {
       snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
       resolutionNote,
@@ -3662,7 +3663,7 @@ export async function createApp(opts?: {
       action: `card_${body.status}`,
       targetType: 'card',
       targetId: card.id,
-      summary: `Marked "${card.title.slice(0, 60)}" as ${body.status}`,
+      summary: `Marked "${title.slice(0, 60)}" as ${body.status}`,
       detail: body.rememberRule?.reason ?? body.note ?? body.snoozedUntil ?? null,
     });
 
@@ -3723,6 +3724,9 @@ export async function createApp(opts?: {
               expectedUpdatedAt: state?.updatedAt,
               expectedAskMessageId: state?.askMessageId,
             })) return null;
+      }
+      if (body.status === 'done') {
+        for (const card of ids.flatMap((id) => store.getCardById(id) ?? [])) contexts.dropHiddenTasks(card);
       }
       const updated = store.batchUpdateCardStatus(ids, body.status, {
         snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,

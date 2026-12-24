@@ -184,6 +184,11 @@ export class WorkList {
     this.revision = earlier.revision;
   }
 
+  /** The repository that a project is in now. */
+  repositoryNow(projectId: string): WorkRepository | null {
+    return this.projects.get(projectId)?.repository ?? null;
+  }
+
   /** What a thread is called now, and the project that it is in. */
   threadNow(id: string): { title: string; project: WorkProject | null } | null {
     const known = this.threads.get(id);

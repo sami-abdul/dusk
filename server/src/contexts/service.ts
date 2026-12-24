@@ -54,6 +54,12 @@ export function cardsForView(cards: readonly InboxCard[], hiddenGroups: Readonly
   });
 }
 
+/** The due tasks that a card counts, and those of them that the app shows: the ones of no hidden group. */
+function tasksOn({ metadata, taskGroups = {} }: InboxCard, hiddenGroups: ReadonlySet<string>) {
+  const all = Array.isArray(metadata.trackerItemIds) ? metadata.trackerItemIds.map(String) : [];
+  return { all, shown: all.filter((id) => !isHidden({ groupId: taskGroups[id] }, hiddenGroups)) };
+}
+
 /**
  * A card that counts due tasks, as the app shows it: without the tasks of hidden groups, also those that are done by
  * now. Null when each of its tasks is hidden.
@@ -61,14 +67,12 @@ export function cardsForView(cards: readonly InboxCard[], hiddenGroups: Readonly
 export function dueCardForView(
   card: InboxCard, tasks: ReadonlyMap<string, TrackerItem>, hiddenGroups: ReadonlySet<string>, rules: PreferenceRule[]
 ): InboxCard | null {
-  const ids = Array.isArray(card.metadata.trackerItemIds) ? card.metadata.trackerItemIds.map(String) : [];
-  const { taskGroups = {} } = card;
-  const kept = ids.filter((id) => !isHidden({ groupId: taskGroups[id] }, hiddenGroups));
-  if (kept.length === ids.length) return card;
-  if (kept.length === 0) return null;
+  const { all, shown } = tasksOn(card, hiddenGroups);
+  if (shown.length === all.length) return card;
+  if (shown.length === 0) return null;
   return {
-    ...withDueItems(card, kept, kept.flatMap((id) => tasks.get(id) ?? []), rules),
-    taskGroups: Object.fromEntries(Object.entries(taskGroups).filter(([id]) => kept.includes(id))),
+    ...withDueItems(card, shown, shown.flatMap((id) => tasks.get(id) ?? []), rules),
+    taskGroups: Object.fromEntries(Object.entries(card.taskGroups ?? {}).filter(([id]) => shown.includes(id))),
   };
 }
 
@@ -98,7 +102,7 @@ export class ContextService {
   private settings: { workspaces: readonly WorkspaceDefinition[]; contextOf: ReadonlyMap<string, string> } | null = null;
 
   constructor(
-    store: Store,
+    private readonly store: Store,
     private readonly config: Pick<RuntimeConfig, 'workspaces' | 't3EnvironmentId'>,
     sources: () => GroupSources | null = settingsOnly(config)
   ) {
@@ -153,6 +157,17 @@ export class ContextService {
         ? new Map([[change.contextId, change.hidden]])
         : new Map(known.map((id) => [id, change.hiddenContextIds.includes(id)]))
     );
+  }
+
+  /**
+   * Takes the due tasks of hidden groups off a card that the person is done with. They saw none of them on it, and what
+   * is not on it comes up once its group is shown. Returns the card as it is then.
+   */
+  dropHiddenTasks(card: InboxCard): InboxCard {
+    const { all, shown } = tasksOn(card, this.hiddenGroups());
+    if (shown.length === 0 || shown.length === all.length) return card;
+    this.store.keepTrackerItems(card.id, shown);
+    return this.store.getCardById(card.id)!;
   }
 
   /** The groups in the order of the page, each with the workspaces of the settings file it is made of. */

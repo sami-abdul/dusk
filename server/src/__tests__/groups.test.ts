@@ -270,7 +270,8 @@ describe('another list', () => {
     listed({ threads: { [`${HERE}/t-1`]: 'group_h', [`${LAPTOP}/t-2`]: 'group_h' } });
     look();
     contexts.update({ contextId: 'group_h', hidden: true });
-    store.replaceWorkstreams([stream('t-1')]);
+    // The reader of T3's history gives its rows an ID of their own.
+    store.replaceWorkstreams([stream('t-1', { id: 'ws_t-1' })]);
     addCard('laptop', onLaptop('t-2'));
     listed({ away: [HERE, LAPTOP] });
     restart();

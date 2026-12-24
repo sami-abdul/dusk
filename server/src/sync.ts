@@ -243,6 +243,7 @@ export class SyncEngine {
       store, config,
       provider: () => this.linkedAccounts,
       healthAlertsOn: () => isAutomationTaskEnabled(store, 'triage_degraded_health'),
+      hiddenGroups: () => this.contexts.hiddenGroups(),
       onFiled: (filed) => this.accountFiled(filed),
     });
   }

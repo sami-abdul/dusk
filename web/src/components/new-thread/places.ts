@@ -57,17 +57,19 @@ export function startPlaces(
   { projects = [], t3, contextVisibility }: Pick<DashboardSnapshot, 'projects' | 't3' | 'contextVisibility'>,
   before: readonly StartPlace[] = [],
 ): StartPlace[] {
-  const hides = Boolean(contextVisibility?.hiddenContextIds.length);
+  const hidden = contextVisibility?.hiddenContextIds ?? [];
   const machines = t3?.machines ?? [];
   const here = machines.find(({ thisDevice }) => thisDevice)?.id ?? HERE;
   const on = (id: string) => {
     const listed = projects.filter((project) => (project.environmentId ?? here) === id);
     const answers = machines.find((machine) => machine.id === id)?.state === 'connected';
-    return listed.length || answers ? listed : before.find((place) => place.id === id)?.projects ?? [];
+    if (listed.length || answers) return listed;
+    // The group of one from before can be hidden since.
+    return before.find((place) => place.id === id)?.projects.filter(({ groupId }) => !groupId || !hidden.includes(groupId)) ?? [];
   };
   const places = machines.map((machine): StartPlace => {
     const own = on(machine.id);
-    return { id: machine.id, name: machine.name, projects: own, closed: closedWords(machine, own, t3?.otherProfile ?? false, hides) };
+    return { id: machine.id, name: machine.name, projects: own, closed: closedWords(machine, own, t3?.otherProfile ?? false, hidden.length > 0) };
   });
   const own = here === HERE ? on(HERE) : [];
   const name = onDuskComputer() ? 'This computer' : `The computer ${BRAND.name} runs on`;

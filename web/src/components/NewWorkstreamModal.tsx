@@ -18,6 +18,7 @@ import { Button } from '@/components/ui/button';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import { subscribeBlockedChunkReload } from '@/lib/chunk-recovery';
+import { followGroups } from '@/lib/draft-store';
 import { groupNamer } from '@/lib/groups';
 import type { ModelEffortSelection, ProviderCatalogEntry } from '@/lib/pr11-types';
 import { unreachable, useCanReach } from '@/lib/reach';
@@ -175,6 +176,8 @@ export function NewWorkstreamModal({
   // Only an opening reads what is kept. The group in view may change behind an open window, such as by a notice.
   useLayoutEffect(() => {
     if (!open) return;
+    // A start that was refused since the last news left its text where its group was before.
+    followGroups(snapshot);
     const next = opening(workspaceFilter);
     show(next);
     const { title, useWorktree, worktreeRef, branchName } = next.form;
@@ -224,7 +227,7 @@ export function NewWorkstreamModal({
   const problem = !canReach ? `${unreachable()} Your text stays here until ${BRAND.name} answers again.`
     : !place ? 'No machine is connected. Connect one in Settings, Connections.'
     : place.closed ? place.closed.line
-    : gone ? 'That project is gone from T3. Pick another one.'
+    : gone ? 'That project is not in the list any more. Pick another one.'
     : !project && hasText(form) ? 'Pick a project.'
     : over > 0 ? `The message is ${over.toLocaleString()} ${over === 1 ? 'character' : 'characters'} too long. Shorten it before you start.`
     : badName ? `A branch cannot be named “${badName}”. Use letters, digits and . _ / - only.`

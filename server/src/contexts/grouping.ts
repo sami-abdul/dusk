@@ -1,6 +1,7 @@
 import type { WorkspaceRoute } from '../connectors/types.js';
 import type { Store } from '../db.js';
 import { pushKey } from '../services/push.js';
+import type { WorkRepository } from '../t3-host/work-list.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
 import type { Filing } from '../workstreams/found/filing.js';
 
@@ -12,7 +13,7 @@ export interface GroupSources {
 }
 
 /** The group of a thread or of a T3 project, or of what has only a workspace. */
-export type GroupOf = (workspace: string, what?: { machine: string } & ({ id: string } | { project: string })) => string | null;
+export type GroupOf = (workspace: string, what?: { machine: string } & ({ id: string } | { project: string; repository: WorkRepository | null })) => string | null;
 
 /** The stored rows that stand in a group, and what each says besides its workspace of where that is. */
 const FILED = {
@@ -119,7 +120,8 @@ export class Grouping {
       if (!what) return this.settle(null, null, workspace);
       const { machine } = what;
       if ('project' in what) {
-        return this.settle(list?.groupOfPlace({ kind: 't3_project', environmentId: machine, projectId: what.project }), null, workspace);
+        const { project: projectId, repository } = what;
+        return this.settle(list?.groupOfPlace({ kind: 't3_project', environmentId: machine, projectId, repository }), null, workspace);
       }
       const filed = list?.groupOf(machine, what.id);
       const stood = filed === undefined ? this.besides(keyOf(what, this.config.t3EnvironmentId)) : null;
@@ -199,7 +201,7 @@ export class Grouping {
     const rows = this.store.db
       .prepare(
         `SELECT group_id, workspace FROM cards WHERE thread_id = $thread AND group_id IS NOT NULL
-         UNION SELECT group_id, workspace FROM workstreams WHERE id = $thread AND group_id IS NOT NULL`
+         UNION SELECT group_id, workspace FROM workstreams WHERE thread_id = $thread AND group_id IS NOT NULL`
       )
       .all({ thread }) as { group_id: string; workspace: string }[];
     return rows.find((row) => row.group_id !== this.contextOf(row.workspace))?.group_id ?? null;

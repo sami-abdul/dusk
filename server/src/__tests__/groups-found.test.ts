@@ -163,7 +163,7 @@ it('puts every ask of a linked machine under its group of the Workstreams page, 
   };
   const plain = async () => (await cards()).map(({ groupId: _group, ...rest }) => rest);
   /** The group of each project that a new thread can start in. */
-  const projects = async () => (await first.call('GET', '/snapshot')).body.projects.map(({ title, groupId }: T3Project) => [title, groupId]);
+  const projects = async (of = first) => (await of.call('GET', '/snapshot')).body.projects.map(({ title, groupId }: T3Project) => [title, groupId]);
   const find = async () => {
     await first.call('POST', '/workstreams/find');
     await vi.waitFor(async () => expect((await first.call('GET', '/workstreams')).body.finding.state).toBe('done'), { timeout: 5000 });
@@ -196,6 +196,11 @@ it('puts every ask of a linked machine under its group of the Workstreams page, 
   await first.call('PATCH', '/settings/contexts', { contextId: northwind, hidden: false });
 
   await first.close();
+  // Nobody has looked since this start. The project is where the list from before has the work in its repository.
+  const early = await dusk(null, first.dbPath);
+  await vi.waitFor(async () => expect(await projects(early)).toEqual([['website', northwind]]), { timeout: 5000 });
+  await early.close();
+
   t3.state.away = true;
   t3.drop();
   const again = await dusk(null, first.dbPath);

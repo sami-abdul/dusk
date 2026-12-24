@@ -51,6 +51,7 @@ Hidden, counted and named by group:
 - `server/src/collectors/tracker-triage.ts`: the card of due tasks leaves out those of a hidden group
 - `server/src/collectors/signed-in-trackers.ts`: one sentence about a tracker account said "workspace"
 - `server/src/linked-accounts/cards.ts`: a chosen account route is a group
+- `server/src/linked-accounts/account-reads.ts`: a due task of a hidden group brings back no card that the person closed
 - `server/src/services/automation.ts`: tidying reads nothing of a hidden group
 - `packages/shared`: `groupId` on the rows, and the groups in page order
 - `web/`: the filter and the words

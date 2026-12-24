@@ -20,5 +20,5 @@
 ## 4. Proof
 
 - [x] 4.1 A command that counts the cards of each group before and after on a copy, with a form that names nothing
-- [ ] 4.2 Two linked T3 servers, on a wide screen and a phone
+- [x] 4.2 Two linked T3 servers, on a wide screen and a phone
 - [x] 4.3 5,000 threads and 500 cards

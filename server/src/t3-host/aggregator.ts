@@ -631,13 +631,14 @@ export class EnvironmentAggregator {
   /** The projects of every machine where threads start over the connection, by their title, with the plan T3 would pick now. */
   private projects(): T3Project[] {
     const [now, groupOf] = [Date.now(), this.groups()];
-    return [...this.hosts].filter(([, { adapter }]) => adapter.startsThreads).flatMap(([id, { projects, plans, settings, threads }]) => {
+    return [...this.hosts].filter(([, { adapter }]) => adapter.startsThreads).flatMap(([id, { adapter, projects, plans, settings, threads }]) => {
       const machine = settings && setupOf(settings, plans, [...threads.values()].map(({ row }) => row));
       return [...projects.keys()].flatMap((projectId) => this.project(id, projectId) ?? [])
         .sort((a, b) => a.title.localeCompare(b.title))
         .map((project) => {
           const workspace = classifyWorkspace(this.config, project.title);
-          return { ...listedProject(machine, project, workspace, id, now), groupId: groupOf(workspace, { machine: id, project: project.id }) };
+          const groupId = groupOf(workspace, { machine: id, project: project.id, repository: adapter.work.repositoryNow(project.id) });
+          return { ...listedProject(machine, project, workspace, id, now), groupId };
         });
     });
   }

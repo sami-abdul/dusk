@@ -90,6 +90,10 @@ The switches in Settings SHALL list the groups of the page. A hidden group SHALL
 - **WHEN** a thread in a hidden group asks something new
 - **THEN** the card is stored, no alert is sent, and the card is there once the group is shown
 
+#### Scenario: Done with a card of due tasks
+- **WHEN** a card shows a due task of "Acme", another due task is in the hidden group "Northwind", and the person marks the card done
+- **THEN** the card stays done whatever happens to the task of "Northwind", and that task comes up once "Northwind" is shown
+
 #### Scenario: Hidden before the update
 - **WHEN** a context of the settings file was hidden and Dusk is updated
 - **THEN** the group with its name is hidden, and its cards are in no list

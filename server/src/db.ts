@@ -658,6 +658,7 @@ export class Store {
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_cards_listed
         ON cards(status, updated_at, group_id, source_ref, resolution_note, priority, score, due_at, ask_created_at, thread_id, id);
+      CREATE INDEX IF NOT EXISTS idx_workstreams_thread ON workstreams(thread_id);
       CREATE INDEX IF NOT EXISTS idx_comms_listed ON comms_items(direction, state, updated_at, group_id, workspace, id);
     `);
 
@@ -3054,7 +3055,7 @@ export class Store {
   }
 
   /** Writes a triage card again with only the items `keep` names, from what the store holds of them. */
-  private keepTrackerItems(id: string, keep: readonly string[]): void {
+  keepTrackerItems(id: string, keep: readonly string[]): void {
     const card = this.getCardById(id);
     if (!card) return;
     const rows = keep.map((itemId) => this.getTrackerItemById(itemId)).filter((t): t is TrackerItem => Boolean(t));

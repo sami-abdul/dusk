@@ -83,6 +83,9 @@ describe('where a thread can start', () => {
     const away = machine('env-studio', { state: 'asleep', silent: true });
     expect(startPlaces({ projects: [], t3: t3(away) }, before)[0].projects).toEqual([app]);
     expect(startPlaces({ projects: [], t3: t3(machine('env-studio')) }, before)[0].projects).toEqual([]);
+    const inHarbor = [{ ...before[0], projects: [{ ...app, groupId: 'group_h' }] }];
+    const contextVisibility = { contexts: [], hiddenContextIds: ['group_h'], hiddenWorkspaceIds: [] };
+    expect(startPlaces({ projects: [], t3: t3(away), contextVisibility }, inHarbor)[0].projects).toEqual([]);
     const own = startPlaces({ projects: [project('p-own', 'Orchard')] });
     expect(startPlaces({ projects: [] }, own)).toEqual(own);
   });

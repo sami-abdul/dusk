@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { listContexts } from '../../contexts/service.js';
+import type { WorkRepository } from '../../t3-host/work-list.js';
 import type { WorkGroup } from '../../types.js';
 import { mayHold, projectPlace, repositoryId, type WorkFacts } from './facts.js';
 import type { FoundList, Listed } from './look.js';
@@ -24,7 +25,8 @@ export interface FiledThread {
 export type FiledPlace =
   | { kind: 'repository'; key: string }
   | { kind: 'task'; tracker: 'linear' | 'plane'; key: string }
-  | { kind: 't3_project'; environmentId: string; projectId: string };
+  /** `repository` is the one it is in now, as its machine says, for a project that was not looked at since the start. */
+  | { kind: 't3_project'; environmentId: string; projectId: string; repository?: WorkRepository | null };
 
 /** It never changes: a new list, or a group that the person changed, brings a new one. */
 export interface Filing {
@@ -199,7 +201,10 @@ export class Filer {
     const notKnown = (isAway: (list: FoundList) => boolean) => (!list || isAway(list) ? undefined : null);
     const groupAt = (place: FiledPlace): Maybe<string> => {
       if (place.kind === 'task') return tasks.get(`${place.tracker}:${place.key.toUpperCase()}`) ?? notKnown(({ away }) => away.tools.has(place.tracker));
-      if (place.kind === 't3_project') return places.get(projects.get(`${place.environmentId}:${place.projectId}`) ?? projectPlace(place.environmentId, { id: place.projectId, repository: null }));
+      if (place.kind === 't3_project') {
+        const { environmentId, projectId: id, repository = null } = place;
+        return places.get(projects.get(`${environmentId}:${id}`) ?? projectPlace(environmentId, { id, repository }));
+      }
       const id = repositoryId(place.key);
       if (places.has(id)) return places.get(id);
       return contextNaming(facts(), { repository: place.key.split('/').slice(1).join('/') }) ?? notKnown(({ away }) => away.machines.size > 0 || away.tools.has('github'));
