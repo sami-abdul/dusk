@@ -783,6 +783,10 @@ export async function createApp(opts?: {
       ? { id, threadId, sourceMessageId: sourceMessageId ?? null, contact, channel, fullText, createdAt } : null;
   }
 
+  /** Whether T3's connection is what shows this thread: it is another machine's, or nothing reads this device's history. */
+  const shownByLink = (threadId: string) =>
+    threadId.startsWith('@') || (localHistoryState(config) === 'unreadable' && environments.localPaired());
+
   type ThreadRefusal = { status: number; error: string; detail?: string };
   const refuseThread = (reply: FastifyReply, { status, ...why }: ThreadRefusal) =>
     reply.code(status).send({ ...why, dispatchFailedBeforeDelivery: true });
@@ -794,7 +798,7 @@ export async function createApp(opts?: {
    */
   async function openDraftThread(threadId: string, toSend: boolean): Promise<{ live: ThreadRead | null } | ThreadRefusal> {
     const excluded = { status: 403, error: 'Thread is excluded by policy' };
-    if (environments.shows(threadId)) {
+    if (shownByLink(threadId)) {
       try {
         const live = await environments.read(threadId, { toSend });
         return isExcludedThreadTitle(config, live.title) ? excluded : { live };
@@ -891,12 +895,12 @@ export async function createApp(opts?: {
     | { state: 'unreadable' };
 
   /** Whether T3 can be asked what a thread holds. Without that the operator is asked to look there. */
-  const canLookUp = (threadId: string) => environments.shows(threadId) || t3HistoryAvailable(config);
+  const canLookUp = (threadId: string) => shownByLink(threadId) || t3HistoryAvailable(config);
 
   /** The note of a try, as T3 has it now. Undefined while T3 cannot say. */
   async function findNote(threadId: string, note: NoteTry, words: string, live: ThreadRead | null = null) {
     if (live) return live.note(note, words);
-    if (!environments.shows(threadId)) return findOwnT3Message(config, threadId, note, words);
+    if (!shownByLink(threadId)) return findOwnT3Message(config, threadId, note, words);
     return environments.read(threadId).then((read) => read.note(note, words), () => undefined);
   }
 

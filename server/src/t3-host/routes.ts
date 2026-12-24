@@ -7,7 +7,7 @@ import type {
   EnvironmentDisconnected, EnvironmentPaired, EnvironmentView, LinkedEnvironment, MachineKind, OpenInT3, ReplyFailure, RouteHint, SetupMap,
 } from '@dusk/shared/types';
 import { dispatchToT3Thread, type T3Dispatch } from '../actions/t3-dispatch.js';
-import { historyReadWithin, localHistoryReadable, localHistoryState, t3HistoryAvailable } from '../adapters/t3-history.js';
+import { historyReadWithin, localHistoryReadable, t3HistoryAvailable } from '../adapters/t3-history.js';
 import { t3AppInstalled, t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
 import { endT3Session, listT3Links, t3SessionId } from '../adapters/t3-links.js';
 import { checkLocalHistory, t3WrittenAt } from '../collectors/t3.js';
@@ -1220,9 +1220,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const { adapter, id } = machineOf(key);
       return (adapter && asks.standing(adapter.host.id, id).findLast((ask) => ask.kind === 'closing' || ask.kind === 'plain')?.askId) ?? null;
     },
-    /** Whether T3's connection is what shows this thread: it is another machine's, or nothing reads this device's history. */
-    shows: (key: string): boolean => key.startsWith('@') ||
-      (localHistoryState(config) === 'unreadable' && localAdapter()?.paired === true),
+    /** Whether this device is connected with its own T3, also while that one does not answer. */
+    localPaired: () => localAdapter()?.paired === true,
     /**
      * A thread as T3 has it now, for a draft in it. It fails with why the thread cannot be read, and with `toSend`
      * also with why no note can go there. Only a 503 passes by itself.
