@@ -1,7 +1,7 @@
 import { BRAND } from '@dusk/shared/brand';
 import type { LinkedEnvironmentStatus, MachineConnection } from '@dusk/shared/types';
 import { tailscaleAddresses, tailscaleBin } from '../adapters/tailscale.js';
-import { t3InstallState, t3NotAnsweringMessage, t3Run } from '../adapters/t3-install.js';
+import { t3InstallState, t3NotAnsweringMessage, t3Run, withoutT3 } from '../adapters/t3-install.js';
 import { t3ProfileProblem, t3ProfileState } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
 import { discoverLocal, localCredentialProblem, type Linked, type T3HostAdapter } from './adapter.js';
@@ -35,6 +35,8 @@ export const SAY = {
   code: 'T3 did not accept its own code. Try again.',
   silent: 'It did not answer. Try again.',
   failed: 'It could not be connected. Try again.',
+  absent: 'No T3 Code here.',
+  unopened: 'T3 Code is here, but it has not been opened yet.',
 } as const;
 
 /** What no press puts right. The person makes a pairing link in T3 instead. */
@@ -503,6 +505,11 @@ export class Connector {
   async here(): Promise<MachineConnection> {
     const attempt = this.attempt(this.deps.config.t3EnvironmentId);
     if (attempt && !attempt.failure) return connecting;
+    // A T3 that was never here is missing to nobody. Its files say it, so T3 is not asked.
+    if (withoutT3(this.deps.config)) {
+      this.hereSilent = false;
+      return { state: 'absent', route: null, reason: t3InstallState(this.deps.config) === 'not_opened' ? SAY.unopened : SAY.absent, fix: null };
+    }
     if (!this.hereCheck || Date.now() - this.hereCheck.at > 2_000) this.hereCheck = { at: Date.now(), done: this.lookHere() };
     const now = await this.hereCheck.done;
     this.hereSilent = now.state === 'asleep';

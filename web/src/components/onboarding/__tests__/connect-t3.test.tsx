@@ -835,7 +835,7 @@ describe('the connect screen', () => {
       connect: vi.fn(), scan: vi.fn(), reload: vi.fn(), pair: vi.fn(async () => ''),
     };
     const props = {
-      machines, plan: connectPlan(machines), touch: false, onContinue: vi.fn(), onWithout: vi.fn(), onBack: vi.fn(),
+      machines, plan: connectPlan(machines), missing: null, touch: false, onAsk: vi.fn(), onContinue: vi.fn(), onWithout: vi.fn(), onBack: vi.fn(),
     };
     const screen = await mount(() => ConnectT3Step({ live: true, ...props }));
     expect(screen.markup()).toContain(CONNECT_COPY);

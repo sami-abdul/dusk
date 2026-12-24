@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, type ReactNode } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { CircleAlert, Moon, Sun, X } from 'lucide-react';
-import { BRAND } from '@dusk/shared';
+import { BRAND, T3_DOWNLOAD } from '@dusk/shared';
 import { DuskLogo } from '@/components/DuskLogo';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
@@ -14,7 +14,7 @@ import { spring } from '@/lib/springs';
 import type { DashboardSnapshot } from '@/lib/types';
 import { agreedPlan } from '../tidying/plans';
 import type { Saver } from '../whatsapp/WhatsAppSetupRow';
-import { connectPlan, REPLAY_PLAN } from './connect-step';
+import { connectPlan, REPLAY_PLAN, waitPlan } from './connect-step';
 import { ConnectorsStep } from './ConnectorsStep';
 import { ConnectT3Step } from './ConnectT3Step';
 import {
@@ -63,6 +63,7 @@ import { SampleInboxStep } from './SampleInboxStep';
 import { SCENIC_SKY_STYLE } from './scenic';
 import { tidyingFootInView } from './tidying-foot';
 import { TidyingStep } from './TidyingStep';
+import { useMissingT3 } from './use-missing-t3';
 import { describeTarget, useSampleInbox } from './useSampleInbox';
 import { WorkstreamsStep } from './WorkstreamsStep';
 import './onboarding.css';
@@ -401,21 +402,27 @@ export function OnboardingFlow({
     flowRef.current = { ...flowRef.current, hasT3 };
     dispatch({ type: 't3', hasT3 });
   }, [hasT3]);
-  const plan = firstRun ? connectPlan(machines) : REPLAY_PLAN;
-  const connectRef = useRef({ machines, plan });
-  connectRef.current = { machines, plan };
+  const { missing, ask } = useMissingT3({ machines, t3: machines.t3 ?? state?.environment.t3, open: flow.step === 2, live: firstRun });
+  const plan = !firstRun ? REPLAY_PLAN : missing ? waitPlan(missing) : connectPlan(machines);
+  const connectRef = useRef({ machines, plan, missing });
+  connectRef.current = { machines, plan, missing };
   /** Set while the main button connects machines: setup goes on once they are, to the next step or to the one that was pressed. */
   const opensNext = useRef<{ step?: number } | null>(null);
   /** The main button, and the marker of any later step, which opens that step in place of the next one. */
   const leaveConnect = useCallback((step?: number) => {
     if (flowRef.current.step !== 2) return;
-    const { machines: now, plan: { main } } = connectRef.current;
-    if (main.kind === 'connect') {
+    const { machines: now, plan: { main }, missing: noT3 } = connectRef.current;
+    // Who has gone on without T3 before goes on to a later step again. There is nothing here to finish first.
+    if (noT3 && step) go(step);
+    else if (main.kind === 'get') {
+      window.open(T3_DOWNLOAD, '_blank', 'noopener,noreferrer');
+      ask();
+    } else if (main.kind === 'connect') {
       opensNext.current = { step };
       now.connect(main.ids);
     } else if (main.kind === 'reload') now.reload();
     else if (main.kind !== 'wait') go(step ?? screenBeside(flowRef.current, 2, 1));
-  }, [go]);
+  }, [ask, go]);
   // It runs for as long as a machine connects, also while the button already offers another one.
   const pressEnded = plan.main.kind !== 'wait' && !machines.machines?.some(isConnecting);
   const allConnected = plan.main.kind === 'continue';
@@ -614,7 +621,10 @@ export function OnboardingFlow({
           live={firstRun}
           machines={machines}
           plan={plan}
+          missing={missing}
+          hostName={state?.environment.hostLabel}
           touch={touch}
+          onAsk={ask}
           onContinue={() => leaveConnect()}
           onWithout={() => next(2)}
           onBack={() => back(2)}

@@ -43,6 +43,8 @@ export interface Machines {
 
 const connecting: MachineConnection = { state: 'connecting', route: null, reason: null, fix: null };
 
+const hidden = () => typeof document !== 'undefined' && document.hidden;
+
 /** What is said under the list. Words about a press are old once one of its machines stands otherwise than it did on the page then. */
 interface Note { words: string; ids: readonly string[]; stood: string }
 const stand = (map: SetupMap | null, ids: readonly string[]) =>
@@ -107,11 +109,24 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
     if (!answers || waiting || (!open && !moving)) return;
     const timer = setTimeout(() => {
       // A tab nobody looks at asks for nothing until something is under way, or it is looked at again.
-      if (!moving && typeof document !== 'undefined' && document.hidden) setAnswers((n) => n + 1);
+      if (!moving && hidden()) setAnswers((n) => n + 1);
       else reload();
     }, moving ? MACHINES_MOVING_MS : MACHINES_RECHECK_MS);
     return () => clearTimeout(timer);
   }, [answers, moving, open, reload, waiting]);
+
+  // Somebody who comes back to this page, as from installing T3, sees at once how things stand.
+  useEffect(() => {
+    if (!open || waiting) return;
+    const look = () => { if (!hidden()) reload(); };
+    const page = typeof document === 'undefined' ? null : document;
+    window.addEventListener('focus', look);
+    page?.addEventListener('visibilitychange', look);
+    return () => {
+      window.removeEventListener('focus', look);
+      page?.removeEventListener('visibilitychange', look);
+    };
+  }, [open, reload, waiting]);
 
   const connect = useCallback((ids: readonly string[]) => {
     setNote(null);
