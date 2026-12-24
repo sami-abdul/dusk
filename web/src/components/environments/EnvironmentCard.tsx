@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { ArrowLeft, CheckCheck, Clock, ExternalLink, EyeOff, RotateCcw, Send, SlidersHorizontal } from 'lucide-react';
-import { findCommsPerson, isPendingDraft, REPLY_MAX_CHARS } from '@dusk/shared';
-import { DraftComposer } from '@/components/comms/DraftComposer';
-import { draftConfirmKey } from '@/components/comms/useDraftActions';
+import { REPLY_MAX_CHARS } from '@dusk/shared';
+import { CardDrafts } from '@/components/comms/CardDrafts';
 import { AskChangedLine } from '@/components/composer/AskChangedLine';
 import { buildExpectedReplyItems } from '@/components/composer/useCardReply';
 import { typedText, withTypedText } from '@/components/decision/logic';
@@ -17,8 +16,7 @@ import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { api, ApiError, formatLocalTime, replyFailure } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { closedReason } from '@/lib/closed-reason';
-import { rememberDraft } from '@/lib/comms-held-drafts';
-import { draftOfCard, type CommsPerson } from '@/lib/comms-people';
+import type { CommsPerson } from '@/lib/comms-people';
 import { readCardDraft, sha256Hex, writeCardDraft } from '@/lib/draft-store';
 import { askKey, openThread, type Source } from '@/lib/environments-api';
 import { useCanReach } from '@/lib/reach';
@@ -141,14 +139,9 @@ function LinkedCardActions({ card, onSnapshot }: { card: InboxCard; onSnapshot(s
   </div>;
 }
 
-const NO_DRAFTS: readonly CommsItem[] = [];
-const NOBODY: readonly CommsPerson[] = [];
-/** A card closes with its draft, and what was typed is kept, so there is nothing left to do here. */
-const nothing = () => {};
-
-export function EnvironmentCard({ card, comms = NO_DRAFTS, people = NOBODY, stamp = '', onBack, onSnapshot }: {
+export function EnvironmentCard({ card, comms, people, stamp = '', onBack, onSnapshot }: {
   card: InboxCard;
-  /** Every conversation of the snapshot. The draft that this card is about is one of them. */
+  /** Every conversation of the snapshot. The drafts that this card is about are some of them. */
   comms?: readonly CommsItem[];
   /** Everybody in Comms. */
   people?: readonly CommsPerson[];
@@ -158,13 +151,6 @@ export function EnvironmentCard({ card, comms = NO_DRAFTS, people = NOBODY, stam
 }) {
   const source = card.metadata.environment as Source;
   const online = useCanReach();
-  const message = useMemo(() => draftOfCard(card, comms), [card, comms]);
-  const waiting = useMemo(() => new Set(comms.filter(isPendingDraft).map(({ id }) => id)), [comms]);
-  // The card goes when its draft closes. One that was copied here goes on in Comms, which asks whether it was sent.
-  const person = useMemo(() => (message && findCommsPerson(people, message.id)?.person) ?? null, [message, people]);
-  useEffect(() => {
-    if (message && person) rememberDraft({ item: message, person, place: `${person.workspace}:${person.id}` });
-  }, [message, person]);
   // What was typed is kept for Undo and a later look, in the place where the full card keeps it: this
   // computer's own card is shown there while its history can be read, and here while it cannot.
   const { draft, replaceDraft, clear } = useDecisionDraft(card);
@@ -234,8 +220,7 @@ export function EnvironmentCard({ card, comms = NO_DRAFTS, people = NOBODY, stam
     {source.signIn ? <a className="text-brand-ink" href="?view=settings&tab=connections">Manage connections</a>
       : <div className="max-w-prose whitespace-pre-wrap break-words leading-relaxed">{card.body}</div>}
     {!source.signIn && !source.request && card.status === 'open' && <>
-      {message && <DraftComposer key={draftConfirmKey(message)} item={message} closed={false} waiting={waiting} to={message.contact} account={null}
-        offline={!online} stamp={stamp} onSnapshot={onSnapshot} onConfirmed={nothing} onUnsaved={nothing} />}
+      <CardDrafts card={card} comms={comms} people={people} offline={!online} stamp={stamp} onSnapshot={onSnapshot} />
       {source.readOnly && !text ? <p data-read-only>{source.environmentName} can be read, but not answered from here.{' '}
           <a className="text-brand-ink" href="?view=settings&tab=connections">Allow replies in Connections</a></p>
         : state === 'sent' ? <p role="status">Reply sent to {source.environmentName}.</p>

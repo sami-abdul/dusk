@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { canCheckAgain, isHostAlert, onlyClosesByItself } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import { matchesDraftBodyHash, normalizeDraftReceiptBodyHash, sha256Hex } from '@dusk/shared/decisions';
-import { draftIdsOf } from '@dusk/shared/drafts';
+import { DRAFT_BLOCK, draftIdsOf } from '@dusk/shared/drafts';
 import type { DraftCheckAnswer } from '@dusk/shared/later-activity';
 import { consentFor, KEEP_NOTHING_HEADER, type ReplyFailure } from '@dusk/shared/types';
 import {
@@ -58,7 +58,6 @@ import { t3InstallState, t3StartLine } from './adapters/t3-install.js';
 import { sameWords } from './collectors/masked-words.js';
 import {
   DISPATCH_MATCH_MS,
-  DRAFT_BLOCK,
   checkLiveT3ThreadAskState,
   checkThreadExclusionStatus,
   forgetKeptThreads,
@@ -2687,7 +2686,7 @@ export async function createApp(opts?: {
         finalMessage = answer.words;
         const sent = await sendOverLink(req, reply, { card, source, attempt, ids, earlier, ...answer, leavesOpen: keptOpen });
         if (!sent) return reply;
-        if (draftId) store.releaseDraft(draftId);
+        store.releaseDraftsOf(card);
         const shown = keptOpen ? stillShows(store.getCardById(id), card) : finish(card, unquotedMessage, sent.sentAt);
         store.recordAudit({
           action: 't3_reply', targetType: 'card', targetId: id, summary: `Replied to ${card.threadTitle ?? card.threadId}`,
@@ -2991,7 +2990,7 @@ export async function createApp(opts?: {
             }
           }
           recordFailedAttempt(requestKey, forget);
-          if (draftId) store.holdDraft(draftId);
+          store.holdDraftsOf(card);
           if (preDelivery && nativePromptLock && claimedPrompt) {
             try {
               store.clearT3ConfirmReceipts(nativePromptLock.uncertainKeys);
@@ -3052,7 +3051,7 @@ export async function createApp(opts?: {
         expectedItemHashes,
         body.confirmSent
       );
-      if (draftId) store.releaseDraft(draftId);
+      store.releaseDraftsOf(card);
       if (!keptOpen && (stillSameAsk || draft?.id)) {
         try {
           store.transaction(() => {

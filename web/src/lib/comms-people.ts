@@ -10,6 +10,7 @@ import {
   type CommsPerson,
   type CommsPersonConversation,
 } from '@dusk/shared';
+import { draftIdsOf } from '@dusk/shared/drafts';
 import { isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { typedSlotOf } from './draft-store';
@@ -44,13 +45,13 @@ const flat = (value: string) => value.trim().replace(/\s+/g, ' ');
 const text = (value: unknown) => (typeof value === 'string' ? value : null);
 
 /**
- * Whether a card is about this draft. A card names its draft by ID, or else by thread, contact, channel
- * and body, so two asks in one thread stay apart. With the ID the two may name the thread differently, as
- * they do for a thread of a linked machine.
+ * Whether a card is about this draft. A card names its drafts by ID, or else one by thread, contact,
+ * channel and body, so two asks in one thread stay apart. With the ID the two may name the thread
+ * differently, as they do for a thread of a linked machine.
  */
 function isAbout(card: InboxCard, item: CommsItem): boolean {
-  const linkedId = text(card.metadata?.commsId) ?? text(card.metadata?.draftId);
-  if (linkedId) return linkedId === item.id;
+  const named = draftIdsOf(card.metadata);
+  if (named.length > 0) return named.includes(item.id);
   if (card.threadId !== item.threadId) return false;
   const contact = text(card.metadata?.draftContact) ?? card.sender ?? '';
   if (flat(contact).toLowerCase() !== flat(item.contact).toLowerCase()) return false;
@@ -61,10 +62,13 @@ function isAbout(card: InboxCard, item: CommsItem): boolean {
   return !(item.sourceMessageId && card.askMessageId && item.sourceMessageId !== card.askMessageId);
 }
 
-/** The draft in Comms that a card asks a person to send, while it waits. */
-export function draftOfCard(card: InboxCard, comms: readonly CommsItem[]): CommsItem | null {
-  if (card.kind !== 'outbound_draft' || !card.threadId) return null;
-  return comms.find((item) => isPendingDraft(item) && item.threadId && isAbout(card, item)) ?? null;
+/** The drafts in Comms that a card asks a person to send, while they wait, in the order they were written. */
+export function draftsOfCard(card: InboxCard, comms: readonly CommsItem[]): CommsItem[] {
+  if (card.kind !== 'outbound_draft' || !card.threadId) return [];
+  const waiting = comms.filter((item) => isPendingDraft(item) && item.threadId && isAbout(card, item));
+  const named = draftIdsOf(card.metadata);
+  // Without an ID the first one that fits is meant
+  return named.length > 0 ? waiting.sort((a, b) => named.indexOf(a.id) - named.indexOf(b.id)) : waiting.slice(0, 1);
 }
 
 /** Drafts with an open card in Needs you. */

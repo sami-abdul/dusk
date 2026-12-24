@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { draftIdsOf } from '@dusk/shared/drafts';
+import { DRAFT_BLOCK, draftIdsOf } from '@dusk/shared/drafts';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
 import { classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle, isOperatorRootThread, type ThreadOrigin } from '../config.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
@@ -2462,10 +2462,6 @@ export interface DraftBlock {
   body: string;
   raw: string;
 }
-
-/** The person, the channel and the words of a draft. The channel starts at its first letter, so a space has one place only. */
-export const DRAFT_BLOCK =
-  /\*\*Draft for ([^,\n*]+),\s*([^*\s][^*\n]*)?\*\*\s*\n+([\s\S]*?)(?=\n(?:Used:|Assumed:|(?:\*\*)?(?:NEEDS YOU|DONE)|\*\*Draft for)|$)/g;
 
 export function extractDraftBlocks(text: string): DraftBlock[] {
   const results: DraftBlock[] = [];

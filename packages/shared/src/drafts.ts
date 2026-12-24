@@ -1,4 +1,11 @@
-/** What the server and the page both have to know of the drafts that a card shows. */
+/** What the server and the page both have to know of the drafts that agents write for people. */
+
+/**
+ * A draft in an agent's message: the person, the channel and the words. The channel starts at its first
+ * letter, so a space has one place only.
+ */
+export const DRAFT_BLOCK =
+  /\*\*Draft for ([^,\n*]+),\s*([^*\s][^*\n]*)?\*\*\s*\n+([\s\S]*?)(?=\n(?:Used:|Assumed:|(?:\*\*)?(?:NEEDS YOU|DONE)|\*\*Draft for)|$)/g;
 
 const text = (value: unknown): string | null => (typeof value === 'string' && value ? value : null);
 

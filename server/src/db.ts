@@ -1008,6 +1008,15 @@ export class Store {
     return draftIdsOf(metadata).some((id) => this.isDraftHeld(id));
   }
 
+  /** The same for every draft that a card shows: a reply on the card is about them all. */
+  holdDraftsOf({ metadata }: Pick<InboxCard, 'metadata'>): void {
+    for (const id of draftIdsOf(metadata)) this.holdDraft(id);
+  }
+
+  releaseDraftsOf({ metadata }: Pick<InboxCard, 'metadata'>): void {
+    for (const id of draftIdsOf(metadata)) this.releaseDraft(id);
+  }
+
   /**
    * Notes, before a reply goes out, the ask that still waits after it, or none. To T3 every reply is a
    * person's message, so a paired link would otherwise take a question back for the answer.
@@ -1720,6 +1729,7 @@ export class Store {
     const card = this.getCardById(id);
     if (status === 'done' && opts?.resolvedAt && card?.kind === 'outbound_draft' && typeof card.metadata.draftId === 'string') {
       this.answerDraft(card.metadata.draftId, id, opts.resolvedAt);
+      this.releaseDraftsOf(card);
     }
     return card;
   }
@@ -2161,21 +2171,22 @@ export class Store {
    * stays confirmed.
    */
   moveDraftsWithCards(cardIds: readonly string[]): void {
-    const shown = cardIds.flatMap((id) => {
+    const forgetAnswer = this.db.prepare('UPDATE dispatched_replies SET answered_draft_id = NULL WHERE answered_draft_id = ?');
+    for (const id of cardIds) {
       const card = this.getCardById(id);
-      return card?.kind === 'outbound_draft' ? draftIdsOf(card.metadata).map((draftId) => ({ card, draftId })) : [];
-    });
-    for (const { card, draftId } of shown) {
-      const draft = this.getCommsById(draftId);
-      if (draft?.direction !== 'outbound_draft') continue;
+      if (card?.kind !== 'outbound_draft') continue;
       const closed = card.status === 'done' || card.status === 'hidden';
-      if (draft.state === (closed ? 'pending_review' : 'archived')) {
-        this.updateCommsState(draft.id, closed ? 'archived' : 'pending_review');
+      let answered = false;
+      for (const draftId of draftIdsOf(card.metadata)) {
+        const draft = this.getCommsById(draftId);
+        if (draft?.direction !== 'outbound_draft') continue;
+        if (draft.state === (closed ? 'pending_review' : 'archived')) {
+          this.updateCommsState(draftId, closed ? 'archived' : 'pending_review');
+        }
+        if (!closed && forgetAnswer.run(draftId).changes) answered = true;
       }
-      if (closed) continue;
-      // A sync that is reading now still knows the answer, so the draft is held.
-      const taken = this.db.prepare('UPDATE dispatched_replies SET answered_draft_id = NULL WHERE answered_draft_id = ?').run(draft.id);
-      if (taken.changes) this.holdDraft(draft.id);
+      // A sync that is reading now still knows the answer, so the drafts are held.
+      if (answered) this.holdDraftsOf(card);
     }
   }
 
@@ -3646,7 +3657,7 @@ export class Store {
         `SELECT id FROM comms_items
          WHERE ((direction = 'inbound' AND state = 'needs_reply')
             OR (direction = 'outbound_draft' AND state = 'pending_review')) AND ${shown}
-         ORDER BY updated_at DESC`
+         ORDER BY updated_at DESC, rowid`
       )
       .all(...hiddenWorkspaces);
     const others = this.db

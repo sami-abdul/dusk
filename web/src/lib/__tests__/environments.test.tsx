@@ -1,7 +1,8 @@
-import { act, useState } from 'react';
+import { act, useState, type ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REPLY_MAX_CHARS, type PairRequest, type SetupMapMachine } from '@dusk/shared';
+import { CardDrafts } from '@/components/comms/CardDrafts';
 import { AddEnvironmentModal } from '@/components/environments/AddEnvironmentModal';
 import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
 import { EnvironmentsListView, MachineButton, type Controls } from '@/components/environments/EnvironmentsListView';
@@ -377,6 +378,36 @@ describe('a card from another machine', () => {
     expect(detail([message], { ...card, status: 'done' })).not.toContain('data-draft-composer');
   });
 
+  it('has every draft of its message, as they were written, until each is dealt with, as the full card has them', () => {
+    const { message, card } = drafted();
+    const second = { ...message, id: 'dana-second', fullText: 'Hi Dana, want to see the shop?' };
+    const metadata = { ...card.metadata, draftIds: ['dana-draft', 'dana-second'], draftBody: message.fullText };
+    const body = ['Two ways to say it.', ...[message, second].map((one) => `**Draft for Dana Reyes, WhatsApp**\n\n${one.fullText}`),
+      'NEEDS YOU\nNeeds operator: Which one shall I send?'].join('\n\n');
+    const shown = { ...card, metadata, body, askMessageId: 'asks', askCreatedAt: message.createdAt };
+    const linked = (comms: CommsItem[]) => render(<EnvironmentCard onBack={() => {}} onSnapshot={() => {}} card={shown} comms={comms} />);
+    const full = (comms: CommsItem[]) => render(<CardDetail card={{ ...shown, metadata: { ...metadata, environment: undefined } }} snapshot={
+      { cards: [], workstreams: [], workspaces: [], projects: [], health: [], comms, subscriptions: [], trackers: [], rules: [],
+        voiceStatus: { available: false, model: 'none' } } as unknown as DashboardSnapshot}
+      nowMs={Date.parse(message.createdAt)} workspaceLabel={null} threadCount={1} threadFilterActive={false} onToggleThreadFilter={() => {}}
+      keysEnabled={false} onSnapshot={() => {}} onOpenHealth={() => {}} onBack={() => {}} />);
+    const fields = (html: string) => [...html.matchAll(/<textarea[^>]*data-draft-editor[^>]*>([^<]*)</g)].map((match) => match[1]);
+    for (const page of [linked, full]) {
+      const both = page([second, message]);
+      expect(fields(both)).toEqual([message.fullText, second.fullText]);
+      expect(both.match(/data-confirm-slider/g)).toHaveLength(2);
+      expect(both).toContain('aria-label="Draft 2 of 2"');
+      const last = page([second, { ...message, state: 'approved' }]);
+      expect(fields(last)).toEqual([second.fullText]);
+      expect(last).not.toContain('aria-label="Draft 1 of');
+    }
+    // The question stands above them once, without their words.
+    const html = full([message, second]);
+    expect(html.split(message.fullText)).toHaveLength(2);
+    expect(html).toContain('Two ways to say it.');
+    expect(html).toContain('Ask the agent to revise a draft');
+  });
+
   describe('the buttons of a paired machine\'s card', () => {
     afterEach(async () => {
       await unmountAll();
@@ -428,7 +459,9 @@ describe('a card from another machine', () => {
       vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
       stubWindow();
       const { message, card } = drafted();
-      await mount(() => EnvironmentCard({ card, comms: [message], people: groupCommsPeople([message]), onBack: () => {}, onSnapshot: () => {} }));
+      const page = await mount(() => EnvironmentCard({ card, comms: [message], people: groupCommsPeople([message]), onBack: () => {}, onSnapshot: () => {} }));
+      const drafts = byType(page.view(), CardDrafts) as ComponentProps<typeof CardDrafts>;
+      await mount(() => CardDrafts(drafts));
       expect(heldDrafts(readHolds())).toEqual([]);
       holdDraft(message.id, { mayBeOut: true });
       expect(heldDrafts(readHolds())).toMatchObject([{ item: message, person: { name: 'Dana Reyes' } }]);

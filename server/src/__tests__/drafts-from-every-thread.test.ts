@@ -1,5 +1,6 @@
 import { rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import type { CommsPerson } from '@dusk/shared';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { READER_BOUNDS } from '../adapters/t3-history.js';
 import { extractDraftBlocks } from '../collectors/t3.js';
@@ -204,6 +205,8 @@ describe('Two drafts for one person in one message', () => {
       const both = await listed(d);
       expect(both.map((item) => item.fullText)).toEqual(OPTIONS);
       const ids = both.map((item) => item.id);
+      const [person] = (await d.call('GET', '/snapshot')).body.people as CommsPerson[];
+      expect(person.conversations.map(({ itemId }) => itemId)).toEqual(ids);
       const [card] = cards(d);
       expect(card.metadata).toMatchObject({ draftIds: ids, draftId: ids[0], draftBody: OPTIONS[0] });
 
