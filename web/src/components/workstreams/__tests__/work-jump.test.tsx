@@ -4,15 +4,19 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { answer, group, row } from '@/lib/__tests__/work-builders';
 import { useWorkJump } from '../useWorkJump';
 
-vi.mock('@/components/liquid-glass/glass-toast', () => ({ toast: vi.fn() }));
+vi.mock('@/components/liquid-glass/glass-toast', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
-const lists = { before: answer([group('north')], [row('shop', 'north')]), now: answer([group('north')], [row('shop', 'north'), row('stores', 'north')]) };
+const old = group('old', 'Old projects', { hidden: true });
+const lists = {
+  before: answer([group('north'), old], [row('shop', 'north'), row('archive', 'old')]),
+  now: answer([group('north'), { ...old, hidden: false }], [row('shop', 'old'), row('stores', 'north'), row('archive', 'old')]),
+};
 const goTo = vi.fn();
-const went = () => goTo.mock.calls.map(([{ id }]) => id);
+const went = () => goTo.mock.calls.map(([{ id, groupId }]) => `${id} in ${groupId}`);
 /** What was picked, as the app keeps it until the page has gone there. */
 let jump: { id: string } | null = null;
 const onJumped = vi.fn(() => { jump = null; });
-const show = (list: keyof typeof lists, reading: boolean) => () => useWorkJump({ answer: lists[list], reading }, { jump, onJumped }, goTo);
+const show = (list: keyof typeof lists, reading: boolean, failed = false) => () => useWorkJump({ answer: lists[list], reading, failed }, { jump, onJumped }, goTo);
 let view: Awaited<ReturnType<typeof mount>>;
 
 beforeEach(() => {
@@ -24,19 +28,23 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it('goes once to the workstream that was picked, whatever is read after that', async () => {
+it('goes at once to the workstream that was picked, and once more when the newest list has it in another group', async () => {
   jump = { id: 'shop' };
   view = await mount(show('before', true));
+  expect([went(), onJumped.mock.calls.length]).toEqual([['shop in north'], 0]);
   await view.again(show('now', false));
-  expect([went(), onJumped.mock.calls.length]).toEqual([['shop'], 1]);
+  expect([went(), onJumped.mock.calls.length]).toEqual([['shop in north', 'shop in old'], 1]);
+  // Whatever is read after that
+  await view.again(show('before', true));
+  expect(went()).toHaveLength(2);
 });
 
-it('waits for the newest list when the one that stands there does not have it yet', async () => {
-  jump = { id: 'stores' };
+it.each([['is new', 'stores', 'north'], ['was in a hidden group', 'archive', 'old']])('waits for the newest list for one that %s', async (_, id, its) => {
+  jump = { id };
   view = await mount(show('before', true));
   expect([went(), onJumped.mock.calls.length]).toEqual([[], 0]);
-  await view.again(show('now', true));
-  expect([went(), onJumped.mock.calls.length]).toEqual([['stores'], 1]);
+  await view.again(show('now', false));
+  expect([went(), onJumped.mock.calls.length]).toEqual([[`${id} in ${its}`], 1]);
   expect(toast).not.toHaveBeenCalled();
 });
 
@@ -47,4 +55,12 @@ it('says so when it is gone by then', async () => {
   expect(toast).not.toHaveBeenCalled();
   await view.again(show('now', false));
   expect([went(), vi.mocked(toast).mock.calls]).toEqual([[], [['This workstream is not in your list']]]);
+});
+
+it('does not call it gone when the list could not be read', async () => {
+  jump = { id: 'stores' };
+  view = await mount(show('before', true));
+  await view.again(show('before', false, true));
+  expect([went(), onJumped.mock.calls.length, vi.mocked(toast).mock.calls.length]).toEqual([[], 1, 0]);
+  expect(vi.mocked(toast.error).mock.calls).toEqual([['This workstream could not be opened', { description: 'Your list could not be read.' }]]);
 });

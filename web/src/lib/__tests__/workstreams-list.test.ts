@@ -109,10 +109,18 @@ describe('a search', () => {
       .filter(({ loose }) => loose).map(({ id, loose, looseFound }) => [id, loose, looseFound]);
     const first = { kind: 'task', ref: 'NW-140', text: 'Renew the certificate' };
     expect(looseOf('certificate')).toEqual([['north', { tasks: 2, pullRequests: 1 }, { first, words: 'certificate' }]]);
-    // The name of the group narrows it down, and finds nothing by itself
-    expect(looseOf('northwind 41')).toEqual([['north', { tasks: 0, pullRequests: 1 }, { first: { kind: 'pull_request', ref: '#41', text: 'Certificate from a file' }, words: '41' }]]);
-    expect(looseOf('northwind')).toEqual([]);
     expect(looseOf('certificate', 'moving')).toEqual([]);
+  });
+
+  it('lets the name of a group narrow down what belongs to no workstream, and finds by that name only what has it too', () => {
+    const big = [groups[0], group('harbor', 'Harbor Studio', { loose: { tasks: 2, pullRequests: 0 } })];
+    const without = (id: string) => (id === 'harbor' ? { tasks: [task('HS-3', 'Studio lights'), task('HS-4', 'Door sign')], pullRequests: [] } : undefined);
+    const looseOf = (query: string, all = big) => list({ query, without }, shownWork({ groups: all, workstreams: rows })).flatMap(({ looseFound }) => (looseFound ? [[looseFound.first.ref, looseFound.words]] : []));
+    expect(looseOf('harbor sign')).toEqual([['HS-4', 'sign']]);
+    expect(looseOf('stud')).toEqual([['HS-3', 'stud']]);
+    expect(looseOf('harbor')).toEqual([]);
+    // All of it went to workstreams since it was read
+    expect(looseOf('sign', groups)).toEqual([]);
   });
 
   it('cuts a long text before the words that it was found by, whatever their accents', () => {

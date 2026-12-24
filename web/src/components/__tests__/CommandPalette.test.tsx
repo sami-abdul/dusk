@@ -190,7 +190,9 @@ describe('the command palette', () => {
       row('shop', 'north', { name: 'Online shop', context: 'Theo knows the tax rules.', places: [place('p1', 'northwind/security-headers')] }),
       row('hidden', 'old', { name: 'Security of old' }),
     ]));
-    await open([]);
+    await open([], ['Repair the shop']);
+    // All of them would leave no room for the threads
+    expect(Object.values(shown()).map(({ group: kind }) => kind)).toEqual(['Action', 'Action', 'Navigation', 'Thread']);
     await typeWords('security');
     const lines = () => Object.values(shown()).map(({ id, group: kind, sublabel }) => [id, kind, sublabel]);
     expect(lines()).toEqual([
