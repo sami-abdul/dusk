@@ -28,7 +28,7 @@ Priority reads from a four-bar signal meter together with colour, never from col
 | Low | 1 | `#8A91A3` | `#7B8190` |
 | Done, healthy | none | `#2E8540` | `#6DCB84` |
 
-- An urgent row also carries a faint tint wash (`--u-urgent-wash`). One with a deadline stands under "Due" and has an `Urgent` badge as well. Under "Urgent" the heading says it.
+- An urgent row also carries a faint tint wash (`--u-urgent-wash`) and an `Urgent` badge.
 - Each level has a fill (`--u-*`), a text colour that passes on its own soft fill (`--u-*-ink`), a soft fill (`--u-*-soft`) and an edge (`--u-*-edge`).
 - `web/src/lib/__tests__/contrast.test.ts` holds every text and pill pair to WCAG AA, 4.5:1, in both themes. Add the pair there when adding a colour.
 
@@ -50,6 +50,7 @@ Use an installed component before writing a control by hand.
 
 ## The card list
 
+- Open cards stand under day headings on the person's own clock (`packages/shared/src/when-needed.ts`): `Overdue`, `Today`, `Tomorrow`, each later day in the first two weeks (`Tue 29 Dec`), each month from the third week on (`January`), and `No date` last for offers and undated reviews. Today also holds what waits right now without a date. The Needs you counter counts Overdue and Today only. When nothing is left for today, one calm line above the first heading says when the next ask comes. Midnight advances the list on its own (`useDayClock`), while holding order steady while a pointer, touch or keyboard focus rests inside the queue.
 - Headings and rows are one list. Whatever leaves fades at once and gives up its place, and all that stood below moves up together. Another tab, group or filter shows its list without motion.
 - The plate alone marks the open row, and it glides from row to row. Every headline has the same weight, so opening a card never changes the height of its row.
 - The list keeps its place. When the open card leaves, the next one below opens. The list scrolls only when the open row is out of sight.

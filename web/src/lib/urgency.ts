@@ -9,15 +9,27 @@ export {
   goesOnByItself,
   formatDueChip,
   formatElapsedShort,
+  formatNextNeededLine,
+  formatWhenChip,
+  isNeededTodayOrOverdue,
+  msUntilNextMidnight,
   sortOpenCards,
   groupOpenCards,
   getWorkstreamBlockingMap,
   sortBlockedWorkstreams,
+  whenCardNeeded,
+  whenItemNeeded,
 } from '@dusk/shared';
 export type {
+  CardWhen,
+  ItemWhen,
   UrgencyLevel,
   DueChipInfo,
   OpenCardSection,
+  WhenBucketKind,
+  WhenHeading,
+  WhenPoint,
+  WhenStanding,
   WorkstreamBlockingMeta,
 } from '@dusk/shared';
 

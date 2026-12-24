@@ -1,4 +1,5 @@
 import { isHostAlert } from '@dusk/shared';
+import { plainWords } from '@dusk/shared/markdown';
 import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react';
 import { AnimatePresence, LayoutGroup, motion, useIsPresent } from 'motion/react';
 import { Check, CheckCheck, Clock, RotateCcw, Search, X } from 'lucide-react';
@@ -22,10 +23,12 @@ import type { CardStatus, InboxCard } from '@/lib/types';
 import {
   formatDueChip,
   formatElapsedShort,
+  formatNextNeededLine,
   getRemainingDecisionItems,
   getUrgencyLevel,
   getUrgencyStyle,
   type OpenCardSection,
+  type WhenBucketKind,
 } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
 import { OutboxMark } from './OutboxMark';
@@ -94,8 +97,8 @@ function QueueRow({
   // A card in Later shows its deadline only when that passes before the card is back.
   const due = !alert && deadline.ms !== null &&
     (open || (back !== null && deadline.ms > nowMs && deadline.ms < Date.parse(back))) ? deadline : null;
-  // Under "Urgent" the heading says it.
-  const urgentPill = open && urgency.showPill && deadline.ms !== null;
+  // Day headings replace "Urgent", so every open urgent card carries its own Urgent pill.
+  const urgentPill = open && urgency.showPill;
   const how = closed ? howClosed(card) : null;
   const trackerCount =
     card.kind === 'tracker_triage' && Array.isArray(card.metadata?.trackerItemIds)
@@ -229,7 +232,14 @@ function QueueRow({
   );
 }
 
-const SECTION_TONE: Record<string, SectionTone> = { urgent: 'urgent', due: 'high', waiting: 'muted' };
+const SECTION_TONE: Record<WhenBucketKind, SectionTone> = {
+  overdue: 'urgent',
+  today: 'high',
+  tomorrow: 'muted',
+  day: 'muted',
+  month: 'muted',
+  no_date: 'muted',
+};
 
 /**
  * The cards of one tab in one group, narrowed down by a filter. Another list is another
@@ -240,6 +250,7 @@ function QueueList({
   statusTab,
   cards,
   sections,
+  nothingToday,
   activeCardId,
   hidden,
   selectMode,
@@ -251,6 +262,8 @@ function QueueList({
   statusTab: QueueStatusTab;
   cards: InboxCard[];
   sections: OpenCardSection[] | null;
+  /** Shown at the top of the open list when no card is Overdue or Today. */
+  nothingToday: string | null;
   activeCardId: string | null;
   /** On a tablet the open card stands in place of the list. */
   hidden: boolean;
@@ -361,40 +374,52 @@ function QueueList({
           </p>
         )
       ) : (
-        <div
-          ref={listRef}
-          {...hover.handlers}
-          className={cn('relative flex flex-col gap-0.5', sections && '-mt-2')}
-        >
-          <FluidHoverHighlight hover={hover} className="rounded-xl" />
-          {/* Headings and rows are one list, so whatever leaves gives up its place at once and all
-              that stood below moves up together. */}
-          <AnimatePresence mode="popLayout" initial={false}>
-            {sections
-              ? sections.flatMap((section) => [
-                  <motion.div
-                    key={`section-${section.id}`}
-                    data-queue-section={section.id}
-                    layout="position"
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0, transition: spring.fast.exit }}
-                    transition={spring.moderate}
-                    className="px-2.5 pt-3 pb-1"
-                  >
-                    <SectionLabel
-                      as="div"
-                      tone={SECTION_TONE[section.id] ?? 'muted'}
-                      count={section.cards.length}
+        <>
+          {nothingToday && (
+            <p
+              data-nothing-today
+              role="status"
+              className="mb-1.5 rounded-xl border border-[var(--hairline)] bg-[var(--surface-raised)] px-3 py-2 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]"
+            >
+              {nothingToday}
+            </p>
+          )}
+          <div
+            ref={listRef}
+            {...hover.handlers}
+            className={cn('relative flex flex-col gap-0.5', sections && !nothingToday && '-mt-2')}
+          >
+            <FluidHoverHighlight hover={hover} className="rounded-xl" />
+            {/* Headings and rows are one list, so whatever leaves gives up its place at once and all
+                that stood below moves up together. */}
+            <AnimatePresence mode="popLayout" initial={false}>
+              {sections
+                ? sections.flatMap((section) => [
+                    <motion.div
+                      key={`section-${section.id}`}
+                      data-queue-section={section.id}
+                      data-queue-section-kind={section.kind}
+                      layout="position"
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0, transition: spring.fast.exit }}
+                      transition={spring.moderate}
+                      className="px-2.5 pt-3 pb-1"
                     >
-                      {section.label}
-                    </SectionLabel>
-                  </motion.div>,
-                  ...section.cards.map((card) => row(card, rowIndex++, hover.registerItem)),
-                ])
-              : cards.map((card, index) => row(card, index, hover.registerItem))}
-          </AnimatePresence>
-        </div>
+                      <SectionLabel
+                        as="div"
+                        tone={SECTION_TONE[section.kind] ?? 'muted'}
+                        count={section.cards.length}
+                      >
+                        {section.label}
+                      </SectionLabel>
+                    </motion.div>,
+                    ...section.cards.map((card) => row(card, rowIndex++, hover.registerItem)),
+                  ])
+                : cards.map((card, index) => row(card, index, hover.registerItem))}
+            </AnimatePresence>
+          </div>
+        </>
       )}
     </div>
   );
@@ -414,12 +439,14 @@ export interface InboxQueueProps {
   threadFilter: { threadId: string; title: string } | null;
   onClearThreadFilter: () => void;
   cards: InboxCard[];
-  /** The open queue in its Due, Urgent and Waiting groups. Null on the other tabs. */
+  /** The open queue grouped by day (Overdue, Today, Tomorrow, day, month, No date). Null on the other tabs. */
   sections: OpenCardSection[] | null;
   activeCardId: string | null;
   /** False where a finger works the list and it has the screen to itself: no card is open there. */
   marksOpenCard?: boolean;
   nowMs: number;
+  /** Called when pointer, touch or focus enters or leaves the queue, so midnight rollover never moves rows under the hand. */
+  onInteractChange?: (interacting: boolean) => void;
   workspaceLabelFor: ((card: InboxCard) => string | null) | null;
   selectMode: boolean;
   selectedIds: Set<string>;
@@ -450,6 +477,7 @@ export function InboxQueue({
   activeCardId,
   marksOpenCard = true,
   nowMs,
+  onInteractChange,
   workspaceLabelFor,
   selectMode,
   selectedIds,
@@ -468,6 +496,27 @@ export function InboxQueue({
   const filter = `${threadFilter?.threadId ?? ''}|${query.trim().toLowerCase()}`;
   const filtered = filter !== '|';
   const listKey = `${placeKey}|${filter}`;
+  const interactingRef = useRef({ pointer: false, touch: false, focus: false, reported: false });
+  const syncInteracting = useCallback(() => {
+    const state = interactingRef.current;
+    const active = state.pointer || state.touch || state.focus;
+    if (active !== state.reported) {
+      state.reported = active;
+      onInteractChange?.(active);
+    }
+  }, [onInteractChange]);
+  useEffect(() => () => {
+    if (interactingRef.current.reported) {
+      interactingRef.current.reported = false;
+      onInteractChange?.(false);
+    }
+  }, [onInteractChange]);
+
+  const nothingToday =
+    statusTab === 'open' && !filtered && cards.length > 0 && sections !== null &&
+    !sections.some((section) => section.kind === 'overdue' || section.kind === 'today')
+      ? formatNextNeededLine(cards[0], plainWords(cardHeadline(cards[0])), nowMs)
+      : null;
 
   const row = (card: InboxCard, index: number, registerItem: RegisterItem) => (
     <QueueRow
@@ -490,6 +539,38 @@ export function InboxQueue({
       data-inbox-queue
       aria-label="Needs you queue"
       inert={covered || undefined}
+      onPointerEnter={(event) => {
+        if (event.pointerType !== 'touch') {
+          interactingRef.current.pointer = true;
+          syncInteracting();
+        }
+      }}
+      onPointerLeave={() => {
+        interactingRef.current.pointer = false;
+        syncInteracting();
+      }}
+      onTouchStart={() => {
+        interactingRef.current.touch = true;
+        syncInteracting();
+      }}
+      onTouchEnd={() => {
+        interactingRef.current.touch = false;
+        syncInteracting();
+      }}
+      onTouchCancel={() => {
+        interactingRef.current.touch = false;
+        syncInteracting();
+      }}
+      onFocus={() => {
+        interactingRef.current.focus = true;
+        syncInteracting();
+      }}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          interactingRef.current.focus = false;
+          syncInteracting();
+        }
+      }}
       className={cn(
         hiddenOnMobile ? 'hidden lg:flex' : 'flex',
         'min-h-0 w-full flex-1 flex-col border-[var(--hairline)] lg:w-[360px] lg:flex-none lg:border-r'
@@ -676,6 +757,7 @@ export function InboxQueue({
           statusTab={statusTab}
           cards={cards}
           sections={sections}
+          nothingToday={nothingToday}
           activeCardId={activeCardId}
           hidden={hiddenOnMobile}
           selectMode={selectMode}
