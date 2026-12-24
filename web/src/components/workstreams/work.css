@@ -106,6 +106,8 @@
 @media not all and (pointer: coarse) {
   .work-place:hover > .work-dots { opacity: 1; }
   .work-place:is(:hover, [data-work-held], :has(.work-dots:focus-visible)) [data-side-end] { opacity: 0; }
+  /* One without a page has no arrow, so its name leaves the room for the menu itself */
+  .work-place > :first-child:not(a) { padding-right: 30px; }
 }
 
 /* What is dragged stays pale where it was, a small card goes along with the mouse, and what takes it is marked */

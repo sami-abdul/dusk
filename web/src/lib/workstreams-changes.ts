@@ -158,8 +158,9 @@ export const movePlaceInto = (place: WorkPlace, into: Pick<FoundWorkstream, 'id'
 });
 
 /** What a person might call the work in a place: "Shop web" for "northwind/shop-web". They can type another name at once. */
-export const nameOfPlace = ({ name, part }: WorkPlace): string =>
-  capital((part?.text ?? name.split('/').at(-1)!).replace(/[-_.\s]+/g, ' ').trim() || name).slice(0, WORK_NAME_MAX);
+export const nameOfPlace = ({ kind, name, part }: WorkPlace): string =>
+  // Only a repository has its owner before the stroke. A project can be called "Web/Android app".
+  capital((part?.text ?? (kind === 'repository' ? name.split('/').at(-1)! : name)).replace(/[-_.\s]+/g, ' ').trim() || name).slice(0, WORK_NAME_MAX);
 
 /** No two in a group have the same name, so that one gets a number. */
 function freeName(name: string, others: readonly Pick<FoundWorkstream, 'name'>[]): string {

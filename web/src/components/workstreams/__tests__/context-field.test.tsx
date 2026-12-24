@@ -194,3 +194,20 @@ it('saves what the person was still typing when the field goes away', async () =
   await view.unmount();
   expect(onSave).toHaveBeenCalledTimes(1);
 });
+
+it('says that it is saved when the field before it leaves the page only later', async () => {
+  const answers: ((error: unknown) => void)[] = [];
+  onSave.mockImplementation(() => new Promise((done) => { answers.push(done); }));
+  await press(button('Add context'));
+  await type('Half a sent');
+  // As a window gets wide, the panel slides away while the one beside the list is there already
+  const before = view;
+  view = await mount(field());
+  expect(find(view.now(), (props) => props.role === 'alert')).toBeTruthy();
+  await before.unmount();
+  expect(onSave.mock.calls).toEqual([['Half a sent', null]]);
+  expect(find(view.now(), (props) => props.role === 'alert')).toBeNull();
+  await act(async () => answers[0](null));
+  await view.again(field({ value: 'Half a sent' }));
+  expect([shown(), typedContext('work', 'shop')]).toEqual(['written', null]);
+});

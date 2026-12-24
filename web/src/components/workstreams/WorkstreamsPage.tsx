@@ -507,15 +507,21 @@ export function WorkstreamsPage({
   const apart = (own: FoundWorkstream, place: WorkPlace) => {
     const into = groupOf(own.groupId);
     if (!into) return;
+    const { undone } = goingTo(null, null);
+    /** Until the new one is there the page goes nowhere, so one that is refused has nowhere to come back from. */
+    let there = false;
     void changes.make({
       ...placeAlone(place, into, answer.workstreams.filter(({ groupId }) => groupId === into.id), (id) => {
         const made: Chosen = { kind: 'work', id };
+        there = true;
         // Among the quiet ones it would stand behind their line
         setQuiet((now) => new Set(now).add(into.id));
         setChosen(made);
         requestAnimationFrame(() => startNaming(made, 'row'));
       }),
-      undone: goingTo(null, null).undone,
+      undone: () => {
+        if (there) undone?.();
+      },
     });
   };
   const act = ({ kind, id, from }: Pick<OpenMenu, 'kind' | 'id' | 'from'>, what: WorkAct) => {
@@ -588,8 +594,7 @@ export function WorkstreamsPage({
   const drags = !useFingers();
   const placeOf = (id: string) => panelRow?.places.find((place) => place.id === id);
   const onDragStart = useWorkDrag({
-    // The link of a place can be dragged by a long press too, and a finger has the menu
-    nameOf: ({ kind, id }) => (drags ? (kind === 'work' ? workOf(id) : placeOf(id))?.name : null),
+    nameOf: ({ kind, id }) => (kind === 'work' ? workOf(id) : placeOf(id))?.name,
     // A pinned one keeps its group, so nothing can be put among the pinned ones
     takes: ({ kind, id }, target) => (kind === 'place' ? target !== panelRow?.id : target !== workOf(id)?.groupId && groupOf(target) !== undefined),
     onDrop: ({ kind, id }, target) => {
