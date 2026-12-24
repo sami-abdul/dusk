@@ -3,6 +3,7 @@ import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { CircleAlert, Moon, Sun, X } from 'lucide-react';
 import { BRAND } from '@dusk/shared';
 import { DuskLogo } from '@/components/DuskLogo';
+import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useMachines } from '@/hooks/use-machines';
 import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
@@ -96,6 +97,8 @@ function onPickedCard(target: EventTarget | null): boolean {
 
 export interface OnboardingFlowProps {
   mode: OnboardingMode;
+  /** Settings lies under it. Going back from the first screen leads there, and leaves the page otherwise. */
+  fromSettings?: boolean;
   /** The saved onboarding state, or null when it could not be read (a replay still works). */
   state: OnboardingStateDto | null;
   /** Which browsers get alerts, and how this page keeps its own among them. */
@@ -112,6 +115,12 @@ const STAGE_VARIANTS = {
   exit: (direction: number) => ({ opacity: 0, x: direction * -28 }),
 };
 
+/** A screen's own place in the browser's history, so that the back gesture does what the Back button does. */
+function ScreenInHistory({ onBack }: { onBack: () => unknown }) {
+  useBackLayer(BACK.setup, true, onBack);
+  return null;
+}
+
 /**
  * Dusk's six-screen setup over a twilight backdrop. In a first run every choice saves as a draft
  * and "Open Dusk" commits them; Skip or Escape ends setup without changing anything. A preview
@@ -119,6 +128,7 @@ const STAGE_VARIANTS = {
  */
 export function OnboardingFlow({
   mode,
+  fromSettings = false,
   state,
   pushStatus,
   alerts,
@@ -668,6 +678,15 @@ export function OnboardingFlow({
         data-onboarding={mode}
         style={SCENIC_SKY_STYLE}
       >
+        {(fromSettings || !firstRun) && <ScreenInHistory onBack={skip} />}
+        {ONBOARDING_STEPS.slice(1, flow.step).map((s, i) => (
+          // While setup is being saved, or when the screen before this one is still on its way, it stays.
+          <ScreenInHistory key={s.id} onBack={() => (finishing.current || flowRef.current.step !== i + 2 ? false : back(i + 2))} />
+        ))}
+        {flow.step === 1 && demo.state.view !== 'list' && (
+          // The sample card stays open while it listens.
+          <ScreenInHistory onBack={() => (demo.state.voicePhase === 'listening' ? false : demo.dispatch({ type: 'back' }))} />
+        )}
         <div className="onb-window">
           <header className="onb-chrome">
             <div className="onb-brand">

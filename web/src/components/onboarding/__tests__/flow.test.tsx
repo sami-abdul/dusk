@@ -1346,6 +1346,9 @@ describe('when setup opens', () => {
     await call(ctl.finish, { outcome: 'closed', state: null });
     expect(ctl.mode).toBeNull();
     expect(win.history.replaceState).toHaveBeenCalledWith(null, '', '/inbox');
+    // The page then goes back to the entry that setup was opened on, which has the flag too.
+    win.listeners.get('popstate')!.forEach((heard) => heard({}));
+    expect(win.history.replaceState).toHaveBeenCalledTimes(2);
     expect(http).toHaveBeenCalledTimes(1);
   });
 
@@ -1458,13 +1461,14 @@ describe('when setup opens', () => {
     });
     await mountController();
     await settle();
-    expect(ctl.mode).toBeNull();
+    expect(ctl).toMatchObject({ mode: null, fromSettings: false });
     await call(ctl.openPreview);
-    expect(ctl.mode).toBe('preview');
+    expect(ctl).toMatchObject({ mode: 'preview', fromSettings: true });
     await call(ctl.finish, { outcome: 'closed', state: null });
+    expect(ctl).toMatchObject({ mode: null, fromSettings: false });
     await call(ctl.restart);
     expect(sent('POST /api/onboarding/reset')).toEqual([{}]);
-    expect(ctl.mode).toBe('first-run');
+    expect(ctl).toMatchObject({ mode: 'first-run', fromSettings: true });
     expect(ctl.state).toEqual(fresh);
   });
 });
