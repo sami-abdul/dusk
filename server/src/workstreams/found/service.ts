@@ -112,6 +112,9 @@ interface Last {
   seen?: string;
 }
 
+/** What is asked and what is put off, as one text. After a start it is the one for nothing, so a first look at nothing is no news. */
+const asText = (asks: readonly unknown[], asksPutOff: readonly unknown[], tasksPutOff: readonly unknown[]) => JSON.stringify([asks, asksPutOff, tasksPutOff]);
+
 /** Knows what the person is working on, and keeps what they changed about it. */
 export class FoundWorkstreams {
   private readonly saved: FoundStore;
@@ -120,7 +123,7 @@ export class FoundWorkstreams {
   /** The list as open windows last heard of it, to tell them only of a change. */
   private told = '';
   /** The questions that waited when something was new the last time, and what was put off. */
-  private asked = '';
+  private asked = asText([], [], []);
   private midnight?: NodeJS.Timeout;
   private isStopped = false;
   /** How many workstreams have finished work, as they heard it. */
@@ -419,7 +422,7 @@ export class FoundWorkstreams {
   /** All that is asked and put off, as one text, to tell whether any of it is new. An ask can move to another day and stay open. */
   private askedNow(): string {
     const { source } = this.deps;
-    return JSON.stringify([source.asks(), source.asksPutOff(), [...source.tasksPutOff()]]);
+    return asText(source.asks(), source.asksPutOff(), [...source.tasksPutOff()]);
   }
 
   /** A new day can need the person in another row, whether anything else happens or not. */
