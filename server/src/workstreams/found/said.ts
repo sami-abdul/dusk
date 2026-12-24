@@ -1,12 +1,11 @@
 import { listContexts } from '../../contexts/service.js';
 import type { WorkFacts } from './facts.js';
-import { foundKey } from './groups.js';
 import { isTracker, joinPlaces, type KeptWorkstream, type Things } from './kept.js';
-import { endsOf, lay, thingsOf, type Laid, type Overlay } from './lay.js';
+import { endsOf, lay, thingsOf, type Laid, type Overlay, type Part } from './lay.js';
 import type { Sight } from './look.js';
 import { mentions, type Mentions } from './mentions.js';
 import { groupNamed } from './named.js';
-import { nameKey, plainKey } from './names.js';
+import { areAlike, nameKey, plainKey } from './names.js';
 import { isChanged, type Settled } from './question.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 import type { PlaceShare } from './shares.js';
@@ -44,7 +43,9 @@ class GroupIds {
     });
     this.giveAll(({ key }) => this.stored.find((one) => one.key === key && this.isFree(one)));
     // The person can make a group before Dusk finds it, or give its name to one of the settings file.
-    this.giveAll(({ name }) => this.stored.find((one) => this.isFree(one) && [one.givenName, one.foundName].some((known) => known !== null && nameKey(known) === nameKey(name))));
+    for (const isIts of [(known: string, name: string) => plainKey(known) === plainKey(name), areAlike]) {
+      this.giveAll(({ name }) => this.stored.find((one) => this.isFree(one) && [one.givenName, one.foundName].some((known) => known !== null && isIts(known, name))));
+    }
   }
 
   /** One that has another name now is where most of its workstreams were. The others are new. */
@@ -64,12 +65,15 @@ class GroupIds {
     return this.contexts.has(id) || this.stored.some((one) => one.id === id && !one.configured) || [...this.of.values()].includes(id);
   }
 
-  /** The groups by their IDs, as a look would name them: also one that this look has nothing in, and with the name that the person gave. */
+  /**
+   * The groups by their IDs, as a look would name them: also one that this look has nothing in, and with the name that the
+   * person gave. One that they made has its ID for a key: a look would find "Acme 2" by that of "Acme".
+   */
   sayings(): Map<string, { key: string; name: string; configured: string | null }> {
-    const given = new Map(this.stored.map(({ id, givenName }) => [id, givenName]));
+    const [given, keys] = [new Map(this.stored.map(({ id, givenName }) => [id, givenName])), new Set(this.sorted.groups.map(({ key }) => key))];
     const all = new Map(this.stored.flatMap(({ id, key, givenName, foundName, configured }) => {
       const name = givenName ?? foundName;
-      return configured || name === null ? [] : [[id, { key: key ?? foundKey(name), name, configured: null as string | null }] as const];
+      return configured || name === null ? [] : [[id, { key: key === null || keys.has(key) ? id : key, name, configured: null as string | null }] as const];
     }));
     for (const { key, name } of this.sorted.groups) all.set(this.of.get(key)!, { key, name: given.get(this.of.get(key)!) ?? name, configured: null });
     for (const [id, label] of this.contexts) all.set(id, { key: id, name: given.get(id) ?? label, configured: id });
@@ -201,6 +205,9 @@ export function asSaid(sight: Sight, known: Known): Said {
   // The settings file can lack a group by now that one was in.
   const keyOf = (id: string) => sayings.get(id)?.key ?? sorted.groups[0].key;
   const isOwn = (ref: string) => Number(work.threads.get(ref)!.own);
+  /** The groups that a part is of. What the person put into one is of the group that the settings file or they say. */
+  const groupsOf = ({ group, foundIn = [], threads, places }: Part) => (group !== null ? [group, ...foundIn]
+    : [...places.map(({ id }) => id), ...threads.map((ref) => work.threads.get(ref)!.place ?? '')].flatMap((id) => work.places.get(id)?.setting ?? []));
   const rowOf = (laid: Laid): SortedWorkstream => {
     const { one, row } = laid;
     const names = [one?.given?.name, row?.name ?? one!.name, ...row?.others ?? []].filter((name) => name !== undefined);
@@ -208,7 +215,9 @@ export function asSaid(sight: Sight, known: Known): Said {
     const { threads } = things.get(laid)!;
     // A title that names it speaks for it also where it has all of the project by now.
     const places = joinPlaces(laid.parts.flatMap((part) => part.places));
-    return { name, namedBy: row?.namedBy ?? one!.namedBy, others, group: keyOf(groups.get(laid)!), threads: [...threads].sort((a, b) => isOwn(b) - isOwn(a)), places };
+    const group = keyOf(groups.get(laid)!);
+    const foundIn = [...new Set(laid.parts.flatMap(groupsOf))].filter((other) => other !== group);
+    return { name, namedBy: row?.namedBy ?? one!.namedBy, others, group, ...(foundIn.length ? { foundIn } : {}), threads: [...threads].sort((a, b) => isOwn(b) - isOwn(a)), places };
   };
   const isBare = ({ threads, places }: Things) => threads.length + places.length === 0;
   // One without anything in it says nothing, unless the person wrote about it.

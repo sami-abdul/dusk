@@ -20,6 +20,8 @@ export interface SortedWorkstream {
   /** What else it is called, the best first. */
   others: string[];
   group: string;
+  /** The other groups that something in it is of, by their keys, when the person put it there. It stays in there also when one of them is kept apart. */
+  foundIn?: readonly string[];
   /** The person's threads in it, and then those that work for them. */
   threads: string[];
   places: PlaceShare[];

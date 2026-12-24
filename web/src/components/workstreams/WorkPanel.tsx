@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react';
-import { AlarmClock, ArrowRight, CalendarClock, ChevronRight, GitPullRequest, Inbox, MessageSquare, RefreshCw, type LucideIcon } from 'lucide-react';
+import { useRef, useState, type ReactNode } from 'react';
+import { AlarmClock, ArrowRight, CalendarClock, ChevronDown, ChevronRight, Ellipsis, GitPullRequest, Inbox, MessageSquare, RefreshCw, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/comms/controls';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { SkeletonBone } from '@/components/LoadingSkeleton';
@@ -11,7 +11,9 @@ import type { FoundWorkstream, FoundWorkstreamDetail, WorkstreamWait } from '@/l
 import { cn } from '@/lib/utils';
 import { placesInOrder } from '@/lib/workstreams-list';
 import { PLACE_TOOLS, counted, movedWords, partWords, statusLine, waitWords } from '@/lib/workstreams-words';
+import { NameField, type NameFieldProps } from './NameField';
 import { FirstFew, WorkItems } from './WorkItems';
+import type { MenuPage } from './WorkMenu';
 import { PlaceMark, WorkFace } from './WorkMarks';
 
 export const WAIT_ICON: Record<WorkstreamWait['kind'], LucideIcon> = { review: GitPullRequest, late: AlarmClock, due: CalendarClock, answer: MessageSquare };
@@ -21,12 +23,50 @@ const FEW_WAITS = 5;
 /** Puts the words of a button under those of the lines above it. */
 export const MORE_IN_PANEL = '-ml-1 max-md:-ml-2 pointer-coarse:-ml-2';
 
-/** The name of what the panel is about, and what that belongs to. A page on a phone has its own. */
-export function PanelTitle({ name, under }: { name: string; under: string }) {
+export interface PanelTitleProps {
+  name: string;
+  /** Its group, or how much work a group has. */
+  under: string;
+  /** Opens the menu, or the part of it that picks another group. Left out where nothing can be changed. */
+  onMenu?: (page: MenuPage, button: HTMLElement) => void;
+  /** Whether `under` is a group that a press can change. */
+  moves?: boolean;
+  /** Set while the name is typed here. */
+  renaming?: Omit<NameFieldProps, 'value' | 'className'> | null;
+  /** The title of a page on a phone, beside the button that goes back. */
+  page?: boolean;
+  /** Leaves room for the button that closes the panel. */
+  closes?: boolean;
+}
+
+/** The name of what the panel is about, what that belongs to, and the menu of what can be done with it. */
+export function PanelTitle({ name, under, onMenu, moves = false, renaming = null, page = false, closes = false }: PanelTitleProps) {
+  const [title, group] = page ? ['text-[15.5px] leading-[20px]', 'text-[12.5px] leading-[17px]'] : ['text-[15px] leading-[22px]', 'text-[12px] leading-[18px]'];
   return (
-    <div className="px-2">
-      <h2 className="text-[15px] leading-[22px] break-words text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>{name}</h2>
-      <p className="truncate text-[12px] leading-[18px] text-[var(--ink-tertiary)]">{under}</p>
+    <div data-work-about className={cn('flex min-w-0 items-start gap-1', page ? 'flex-1 items-center' : 'pl-2', closes && 'pr-8')}>
+      <div className="min-w-0 flex-1">
+        {renaming
+          ? <NameField {...renaming} value={name} className={cn(title, '-ml-[7px] w-[calc(100%+7px)] px-1.5')} />
+          : <h2 className={cn(title, 'break-words text-[var(--ink)]', page && 'line-clamp-2')} style={{ fontVariationSettings: '"wght" 620' }}>{name}</h2>}
+        {moves && onMenu ? (
+          <button
+            type="button"
+            data-work-in-group
+            aria-label={`In ${under}. Move it to another group`}
+            aria-haspopup="menu"
+            className={cn(group, 'relative flex max-w-full cursor-pointer items-center gap-0.5 rounded-[5px] text-[var(--ink-tertiary)] outline-none after:absolute after:-inset-x-1.5 after:-inset-y-1 hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]')}
+            onClick={(event) => onMenu('move', event.currentTarget)}
+          >
+            <span className="truncate">{under}</span>
+            <ChevronDown className="size-3 shrink-0" strokeWidth={2} aria-hidden />
+          </button>
+        ) : <p className={cn(group, 'truncate text-[var(--ink-tertiary)]')}>{under}</p>}
+      </div>
+      {onMenu && (
+        <Button type="button" size="icon-compact" variant="ghost" data-work-dots="panel" aria-label={`Change ${name}`} aria-haspopup="menu" className={page ? undefined : '-mt-0.5'} onClick={(event) => onMenu('all', event.currentTarget)}>
+          <Ellipsis />
+        </Button>
+      )}
     </div>
   );
 }
@@ -42,7 +82,10 @@ export function PanelFailed({ children, onRetry }: { children: string; onRetry: 
 
 export interface WorkPanelProps {
   row: FoundWorkstream;
-  groupName: string;
+  /** Its name and its group, where the page has no title of its own for them. */
+  title?: ReactNode;
+  /** What the person says it is about. */
+  context?: ReactNode;
   /** Null until it is read. What the list knows shows at once. */
   detail: FoundWorkstreamDetail | undefined;
   failed: boolean;
@@ -55,7 +98,7 @@ export interface WorkPanelProps {
 }
 
 /** Everything about one workstream: where it stands, what waits on whom, what comes next and where it lives. */
-export function WorkPanel({ row, groupName, detail, failed, onRetry, nowMs, onOpenCard, page = false }: WorkPanelProps) {
+export function WorkPanel({ row, title, context, detail, failed, onRetry, nowMs, onOpenCard, page = false }: WorkPanelProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(listRef, { axis: 'y' });
   const [everyPlace, setEveryPlace] = useState(false);
@@ -90,8 +133,8 @@ export function WorkPanel({ row, groupName, detail, failed, onRetry, nowMs, onOp
 
   return (
     <div data-work-panel={row.id}>
-      {!page && <PanelTitle name={row.name} under={groupName} />}
-      {row.about && <p className="px-2 pt-1.5 text-[13px] leading-[19px] text-[var(--ink-secondary)] max-md:text-[14px] max-md:leading-[20px]">{row.about}</p>}
+      {title}
+      {context}
       <div
         data-work-stands={standing}
         className={cn(

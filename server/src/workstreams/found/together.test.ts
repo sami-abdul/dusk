@@ -232,6 +232,25 @@ describe('what the plan said', () => {
   });
 });
 
+describe('a group that the person made', () => {
+  it('is the one that a later look finds under its name, with all that the plan put into it', async () => {
+    const { made } = found.change(id('Lisbon trip'), { newGroup: 'Money' });
+    await begin('home', 'Pension letters', { made: 1 });
+    await ask((all) => but(all, [{ name: 'Pension', group: all.group('Money'), has: [all.row('Pension letters')] }]));
+    const isRight = (...money: string[]) => {
+      expect(names()).toEqual({ ...SORTED, Personal: ['Taxes 2026'], Money: money });
+      expect(found.answer().groups.filter(({ name }) => name === 'Money').map((one) => one.id)).toEqual([made]);
+    };
+    isRight('Lisbon trip', 'Pension');
+    for (const title of ['Money / Budget', 'Money / Savings']) await begin('home', title, { made: 1 });
+    for (const then of [restart, () => ask((all) => all.same()), restart]) {
+      isRight('Budget', 'Lisbon trip', 'Pension', 'Savings');
+      await then();
+    }
+    isRight('Budget', 'Lisbon trip', 'Pension', 'Savings');
+  });
+});
+
 describe('the question', () => {
   /** What it says of one row. */
   const sent = (name: string) => {
@@ -257,6 +276,21 @@ describe('the question', () => {
     expect(sent('Office files')).toMatchObject({ group: 'Northwind', settled: true, threads: expect.arrayContaining(['Northwind: Billing', 'Northwind: Exports', 'Northwind: Reports']) });
     expect(sent('Lisbon trip')).toMatchObject({ group: 'Northwind', settled: true });
     expect(sent('Bookings')).toMatchObject({ group: 'Northwind', settled: undefined, last: true });
+  });
+
+  it('tells a group of the person\'s from another one whose name differs in a number alone, also when one of them is hidden', async () => {
+    const { made } = found.change(id('Lisbon trip'), { newGroup: 'Retail 2' });
+    const sentNow = async () => { await ask((all) => all.same()); return Object.fromEntries(['Online shop', 'Lisbon trip'].map((name) => [name, sent(name)?.group])); };
+    const now = picture();
+    expect(await sentNow()).toEqual({ 'Online shop': 'Retail', 'Lisbon trip': 'Retail 2' });
+    expect(picture()).toEqual(now);
+    for (const [one, left] of [[made!, { 'Online shop': 'Retail' }], [group('Retail'), { 'Lisbon trip': 'Retail 2' }]] as const) {
+      const { undo } = found.changeGroup(one, { hidden: true });
+      const hid = picture();
+      expect([await sentNow(), picture()]).toEqual([left, hid]);
+      found.changeGroup(one, { hidden: false });
+      expect([undo, picture()]).toEqual([expect.any(String), now]);
+    }
   });
 
   it('is answered over what the person changed meanwhile, and none of that is undone', async () => {

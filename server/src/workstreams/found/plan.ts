@@ -4,7 +4,7 @@ import { Answering, answerSchema, type Answered } from './answer.js';
 import type { Work, WorkFacts } from './facts.js';
 import { joinPlaces, keysOf, without } from './kept.js';
 import { keeping, layOver, unsentOf, type LastList } from './last.js';
-import { nameKey } from './names.js';
+import { nameKey, plainKey } from './names.js';
 import { asking, type Asked } from './question.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 import type { Said } from './said.js';
@@ -62,8 +62,8 @@ export async function sortByPlan(
   const first = { settled, fresh: laid.fresh, sorted: { ...theirs.sorted, groups: theirs.sorted.groups.map((group) => ({ ...group, name: called.get(group.key) ?? group.name })) } };
   const still = new Set(first.sorted.workstreams.filter((row) => laid.still?.has(was(row)!)));
   // A group that has the name of a hidden one now is that one to the person, although Dusk found it by itself. One that they named so is not.
-  const names = new Set([...first.sorted.groups, ...groups, ...last?.groups ?? []].filter(({ key }) => hidden.has(key)).map(({ name }) => nameKey(name)));
-  const away = new Set([...hidden, ...first.sorted.groups.filter(({ key, name }) => !called.has(key) && names.has(nameKey(name))).map(({ key }) => key)]);
+  const names = new Set([...first.sorted.groups, ...groups, ...last?.groups ?? []].filter(({ key }) => hidden.has(key)).map(({ name }) => plainKey(name)));
+  const away = new Set([...hidden, ...first.sorted.groups.filter(({ key, name }) => !called.has(key) && names.has(plainKey(name))).map(({ key }) => key)]);
   const question = await inTurns(asking(facts, work, { ...first, still, hidden: away }));
   if (!question.rows.size && !question.things.size) return { sorted: first.sorted, plan: null, why: null, last };
   const answer = await ask(question.text, question.schema, answerSchema, signal);
@@ -71,7 +71,7 @@ export async function sortByPlan(
   // Like a row, a group that stood in the last list keeps the name that the person has read until now, and so does one that they named.
   const stood = new Set([...last?.groups.map(({ key }) => key) ?? [], ...called.keys()]);
   const said = { ...answer.data, groups: answer.data.groups.filter(({ id }) => !stood.has(question.groups.get(id) ?? '')) };
-  const after = await inTurns(new Answering(facts, work, first.sorted, question, said, { groups: [...sorted.groups, ...groups], hidden }).result());
+  const after = await inTurns(new Answering(facts, work, first.sorted, question, said, { groups: [...sorted.groups, ...groups], hidden, given: new Set(called.keys()) }).result());
   return { sorted: after.sorted, plan: answer.plan, why: null, last: keeping(asFound(after, laid.sorted, theirs, called), work, unsentOf({ ...first, hidden }, work, question, last)) };
 }
 

@@ -153,11 +153,11 @@ class Matching {
 
 /**
  * The rules' list, with what they found under the name that a plan gave to another group in that group, since titles
- * say what the person reads. What the person hid stays apart from what they see.
+ * say what the person reads. What the person hid stays apart from what they see, and so does a group that they named.
  */
-function underOneName(sorted: Sorted, last: LastList, hidden: ReadonlySet<string>): Sorted {
+function underOneName(sorted: Sorted, last: LastList, { hidden, called }: { hidden: ReadonlySet<string>; called: ReadonlyMap<string, string> }): Sorted {
   const [here, known] = [sorted, last].map(({ groups }) => new Set(groups.map(({ key }) => key)));
-  const goesTo = new Map(sorted.groups.filter(({ key, configured }) => !configured && !known.has(key)).flatMap(({ key, name }) => {
+  const goesTo = new Map(sorted.groups.filter(({ key, configured }) => !configured && !known.has(key) && !called.has(key)).flatMap(({ key, name }) => {
     const its = last.groups.find((one) => here.has(one.key) && nameKey(one.name) === nameKey(name));
     return its && (!hidden.has(key) || hidden.has(its.key)) ? [[key, its.key] as const] : [];
   }));
@@ -183,7 +183,7 @@ export interface LaidOver {
  * Neither list has anything in it that the person said. That goes on top.
  */
 export function* layOver(facts: WorkFacts, work: Work, { sorted: found, hidden, called = new Map() }: Pick<Asked, 'sorted' | 'hidden'> & Pick<PlanAsked, 'called'>, last: LastList): Slices<LaidOver> {
-  const sorted = underOneName(found, last, hidden);
+  const sorted = underOneName(found, last, { hidden, called });
   const given = [...called].map(([key, name]) => ({ key, name }));
   const matching = new Matching(work, last, (group) => [...sorted.groups, ...given].flatMap(({ key, name }) => (key === group ? name : [])));
   const asked = yield* numbering(work, { sorted, settled: () => undefined, hidden: new Set() });
@@ -233,7 +233,7 @@ export function* layOver(facts: WorkFacts, work: Work, { sorted: found, hidden, 
     workstreams: last.workstreams.flatMap((row) => { const its = has.get(row); return its ? [{ name: nameOf(row), group: idOf(row.group), has: its }] : []; }),
   };
   const stood = new Map(last.groups.map(({ key }) => [idOf(key), key]));
-  const { sorted: laid, said } = yield* new Answering(facts, work, sorted, asked, answer, { groups: [...last.groups, ...given], stood, hidden }).result();
+  const { sorted: laid, said } = yield* new Answering(facts, work, sorted, asked, answer, { groups: [...last.groups, ...given], stood, hidden, given: new Set(called.keys()) }).result();
   const isOwnNow = owning(laid.workstreams);
   const still = new Set(laid.workstreams.filter((row) => {
     const best = row.namedBy === 'plan' ? matching.best(row, isOwnNow) : null;

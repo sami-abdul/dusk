@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { faceLetters, looseLine, movedWords, namesInShort, partWords, pillWords, statusLine, taskState, waitWords } from '@/lib/workstreams-words';
+import {
+  dismissedWords, faceLetters, lookingWords, looseLine, movedWords, namesInShort, partWords, pillWords, statusLine, taskState, waitWords,
+} from '@/lib/workstreams-words';
 import { NOW, ago, pill, place, row, task, waitsOn } from './work-builders';
 
 const bare = { places: [], status: null, counts: { threads: 700, tasks: 0, pullRequests: 0 } };
@@ -36,6 +38,22 @@ describe('the words of a workstream', () => {
     expect(faceLetters('Theo', ['Theo', 'Mira'])).toBe('Th');
     // One name is the start of the other
     expect(['Dan', 'Dana'].map((name) => faceLetters(name, ['Dan', 'Dana']))).toEqual(['Da', 'Dn']);
+  });
+});
+
+describe('the words of the list', () => {
+  it('says why one is gone, and which one a duplicate went to as long as that has a name', () => {
+    const nameOf = (id: string) => (id === 'shop' ? 'Online shop' : undefined);
+    expect(dismissedWords({ why: 'out_of_date', of: null }, nameOf)).toBe('Out of date');
+    expect(dismissedWords({ why: 'duplicate', of: 'shop' }, nameOf)).toBe('Part of “Online shop”');
+    expect(dismissedWords({ why: 'duplicate', of: 'gone' }, nameOf)).toBe('Duplicate');
+  });
+
+  it('says what a look does, and nothing once it is done', () => {
+    expect(lookingWords({ state: 'asking', plan: 'Studio Max' })).toEqual({ short: 'Sorting', long: 'Studio Max is sorting your work. Go on, the list changes when it is done.' });
+    expect(lookingWords({ state: 'asking', plan: null })?.long).toMatch(/^Your plan is sorting/);
+    expect(lookingWords({ state: 'reading', plan: null })?.short).toBe('Looking again');
+    expect(lookingWords({ state: 'done', plan: 'Studio Max' })).toBeNull();
   });
 });
 

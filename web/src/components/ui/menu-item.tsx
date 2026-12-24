@@ -146,6 +146,10 @@ export interface MenuItemProps extends HTMLAttributes<HTMLDivElement> {
    *  ("⌥←", "Ctrl+K") or the keys as an array. Display only: the menu
    *  binds nothing. */
   shortcut?: string | readonly string[];
+  /** A sentence under the label that says what the item does. The row grows with it. */
+  description?: string;
+  /** Quiet words at the end of the row, such as where the thing of this name belongs. */
+  hint?: string;
 }
 
 const MenuItem = forwardRef<HTMLDivElement, MenuItemProps>(
@@ -161,6 +165,8 @@ const MenuItem = forwardRef<HTMLDivElement, MenuItemProps>(
       leading,
       destructive = false,
       shortcut,
+      description,
+      hint,
       className,
       onClick,
       ...props
@@ -204,6 +210,7 @@ const MenuItem = forwardRef<HTMLDivElement, MenuItemProps>(
       // compresses rows to fit instead of scrolling.
       `relative z-10 flex ${sizeClasses.control} shrink-0 items-center ${sizeClasses.gap} ${shape.item} ${sizeClasses.itemPx} cursor-pointer outline-none`,
       disabled && "opacity-50 pointer-events-none",
+      description && "h-auto items-start py-2",
       className
     );
 
@@ -244,6 +251,7 @@ const MenuItem = forwardRef<HTMLDivElement, MenuItemProps>(
             label clips with an ellipsis instead of wrapping into the next
             row. The padding pair extends the clip box past the trim so
             ascenders and descenders aren't shaved. */}
+        <span className={description ? "flex min-w-0 flex-1 flex-col gap-[7px] pt-[3px]" : "contents"}>
         <span className={cn("inline-grid min-w-0 flex-1", sizeClasses.text)}>
           <span
             className="col-start-1 row-start-1 invisible truncate pt-[0.25em] -mt-[0.25em] pb-[0.25em] -mb-[0.25em] [text-box:trim-both_cap_alphabetic]"
@@ -272,6 +280,13 @@ const MenuItem = forwardRef<HTMLDivElement, MenuItemProps>(
             {label}
           </span>
         </span>
+        {description && (
+          <span className="text-[12px] leading-[16px] text-muted-foreground">{description}</span>
+        )}
+        </span>
+        {hint && (
+          <span className="max-w-[45%] shrink-0 truncate text-[12px] leading-none pb-px text-muted-foreground">{hint}</span>
+        )}
         {/* initial={false}: a row checked at mount shows the finished
             check instead of drawing it, so default selections don't
             animate on page load. */}
@@ -335,7 +350,8 @@ const MenuItem = forwardRef<HTMLDivElement, MenuItemProps>(
           <div
             ref={mergeRef}
             data-fluid-hover-index={index}
-            aria-label={label}
+            aria-label={hint ? `${label}, ${hint}` : label}
+            aria-description={description}
             className={itemClassName}
             {...props}
           />

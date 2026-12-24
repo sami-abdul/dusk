@@ -3,12 +3,13 @@ import type { WorkstreamsFinding } from '../../types.js';
 import { foundKey } from './groups.js';
 import { keysOf, type KeptWorkstream } from './kept.js';
 import { dismissedOf, listOf, looking, rowsOf, type Before, type FoundList, type Listed, type Sight } from './look.js';
+import { plainKey } from './names.js';
 import { Planning, type Sorter } from './planning.js';
 import { Memory } from './seen.js';
 import { looseOf } from './shown.js';
 import { inTurns } from './slices.js';
 import type { WorkSource } from './source.js';
-import type { FoundStore, StoredList } from './store.js';
+import type { FoundStore, StoredGroup, StoredList } from './store.js';
 
 /*
  * Decides when to look at the person's work again, and keeps the list in between, also over a restart. A look costs
@@ -250,13 +251,17 @@ export class Finder {
   }
 
   /**
-   * The keys of the groups that the person hid. One of the settings file has its ID for a key. Each takes in what is found
-   * under the name that they read of it, which can be one that they gave or that a plan did.
+   * The keys of the groups that the person hid. One of the settings file has its ID for a key, and one that they made can
+   * have that. Each takes in what is found under the name that they read of it, which can be one that they gave or that a
+   * plan did. But when they made an "Acme 2" beside "Acme", they hid only the one.
    */
   private hidden(): Set<string> {
-    const hidden = this.deps.saved.hiddenGroups();
-    const stored = this.deps.saved.groups().filter(({ id }) => hidden.has(id));
-    return new Set([...hidden, ...stored.flatMap(({ key, foundName, givenName }) => [...(key ? [key] : []), ...[foundName, givenName].flatMap((name) => (name ? [foundKey(name)] : []))])]);
+    const [hidden, stored] = [this.deps.saved.hiddenGroups(), this.deps.saved.groups()];
+    const isAnothers = (name: string, before: readonly StoredGroup[]) =>
+      before.some((one) => !hidden.has(one.id) && one.key === foundKey(name) && plainKey(one.givenName ?? one.foundName ?? '') !== plainKey(name));
+    return new Set([...hidden, ...stored.flatMap(({ id, key, foundName, givenName }, i) => (hidden.has(id) ? [
+      ...(key ? [key] : []), ...(foundName ? [foundKey(foundName)] : []), ...(givenName && !isAnothers(givenName, stored.slice(0, i)) ? [foundKey(givenName)] : []),
+    ] : []))]);
   }
 
   /** All that a look goes by. Whether a plan can be asked is thought over after each one, so that is in it too. */

@@ -13,8 +13,10 @@
   cursor: pointer;
   -webkit-user-select: none;
   user-select: none;
+  -webkit-touch-callout: none;
 }
-[data-work-chosen] > .work-row { background: var(--selected); }
+[data-work-chosen] > .work-row, .work-group[data-work-chosen] { background: var(--selected); }
+[data-work-held]:not([data-work-chosen]) > .work-row, .work-group[data-work-held]:not([data-work-chosen]) { background: var(--hover); }
 .work-mark { grid-area: mark; display: grid; place-items: center; height: 20px; }
 .work-mark > * { grid-area: 1 / 1; transition: opacity 0.1s, rotate 0.16s; }
 .work-chevron { opacity: 0; color: var(--ink-secondary); }
@@ -46,6 +48,8 @@
 /* The ring of the focus goes around the whole row. The words under it keep their tooltips */
 .work-name::after { content: ""; position: absolute; inset: 0; border-radius: 11px; pointer-events: none; }
 .work-name:focus-visible::after { outline: 2px solid var(--brand); outline-offset: -2px; }
+/* The name as it is typed, its letters where they stood before */
+.work-name-field { position: relative; z-index: 1; width: calc(100% + 7px); height: 22px; margin: -1px 0 -1px -7px; padding: 0 6px; font-size: 13.5px; line-height: 20px; font-variation-settings: "wght" 530; }
 .work-word { display: block; overflow: hidden; color: var(--ink-tertiary); font-size: 12px; line-height: 17px; text-overflow: ellipsis; white-space: nowrap; }
 [data-standing="needs_you"] > .work-row .work-standing { color: var(--brand-ink); font-variation-settings: "wght" 570; }
 
@@ -59,8 +63,42 @@
 .work-on { grid-area: on; display: flex; align-items: center; gap: 6px; height: 20px; color: var(--ink-secondary); font-size: 12px; white-space: nowrap; }
 /* Side by side and not one over the other, because both letters of a face have to be read */
 .work-faces { display: flex; gap: 2px; }
-.work-end { grid-area: end; display: flex; justify-content: flex-end; align-items: center; height: 20px; }
+.work-end { position: relative; grid-area: end; display: flex; justify-content: flex-end; align-items: center; height: 20px; }
 .work-when { color: var(--ink-tertiary); font-family: var(--font-mono); font-size: 11px; white-space: nowrap; }
+
+/* The menu of a line. It takes the place of the time once the mouse is over the row. Some browsers name no kind of pointer
+   for a mouse, for example on a machine that is worked from afar, so only a finger is asked for */
+.work-dots { display: none; flex: none; place-items: center; width: 26px; height: 26px; border-radius: 7px; color: var(--ink-secondary); cursor: pointer; outline: none; }
+.work-end > .work-dots { position: absolute; top: -3px; right: -4px; }
+@media not all and (pointer: coarse) {
+  .work-dots { display: grid; opacity: 0; }
+  .work-dots:hover, [data-work-held] .work-dots { background: var(--active); color: var(--ink); }
+  .work-dots:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+  .work-dots:focus-visible, .work-row:hover .work-dots, .work-group:hover .work-dots, [data-work-held] .work-dots { opacity: 1; }
+  .work-row:hover .work-when, [data-work-held] .work-when, .work-end:has(.work-dots:focus-visible) .work-when { opacity: 0; }
+}
+
+/* The name of a group and its menu */
+.work-group {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 4px 0 12px;
+  border-radius: 9px;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.work-group[data-work-group-line] { cursor: pointer; }
+.work-group-name { display: block; min-width: 0; min-height: 0; overflow: hidden; border-radius: 4px; color: var(--ink); font-size: 13px; line-height: 20px; font-variation-settings: "wght" 620; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: inherit; outline: none; }
+.work-group-name::after { content: ""; position: absolute; inset: 0; border-radius: 9px; pointer-events: none; }
+.work-group-name:focus-visible::after { outline: 2px solid var(--brand); outline-offset: -2px; }
+.work-group-count { color: var(--ink-tertiary); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.work-group .work-name-field { width: 240px; font-size: 13px; font-variation-settings: "wght" 620; }
+.work-group > .work-dots { margin-left: auto; }
 
 /* What a workstream holds, unfolded under its row */
 .work-more { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
@@ -115,6 +153,7 @@
   .work-on-words { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .work-more > div > div { padding-left: 36px; }
   .work-fold { gap: 10px; padding: 0 10px; }
+  .work-group { padding-left: 10px; }
 }
 
 /* Task lines where there is little room: the state and the pull requests stand under the title */
@@ -125,6 +164,8 @@
   .work-item-face { grid-area: 1 / 4; }
   .work-item-rest { display: flex; flex-flow: row wrap; grid-column: 2 / -1; gap: 4px 10px; align-items: center; }
   .work-item-pills { flex-wrap: wrap; }
+  /* A finger that hits the title above it means the task */
+  .work-item-pills > a::after { top: -3px; }
   .work-item-state { order: -1; margin-left: 0; line-height: 18px; }
 }
 
@@ -132,6 +173,12 @@
 @media (max-width: 767px), (pointer: coarse) {
   .work-fold { height: 44px; font-size: 13px; }
   .work-item { min-height: 44px; }
+  .work-group { height: 44px; padding-right: 0; }
+  .work-name-field, .work-group .work-name-field { height: 44px; margin-block: -12px; font-size: 16px; }
+}
+/* A finger has no way to be over a line. A group has its menu in sight, a workstream on the page that opens */
+@media (pointer: coarse) {
+  .work-group > .work-dots { display: grid; width: 44px; height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
