@@ -1471,7 +1471,7 @@ export function CardDetail({
           !phone &&
             '[@media(max-height:500px)]:min-h-[120px] [@media(max-height:500px)]:max-h-[55dvh] [@media(max-height:500px)]:shrink-0 max-sm:[@media(max-height:680px)]:min-h-[120px] max-sm:[@media(max-height:680px)]:max-h-[38dvh] max-sm:[@media(max-height:680px)]:shrink-0'
         )}
-        viewportClassName="px-3 pt-3 pb-4 sm:px-5"
+        viewportClassName={cn('px-3 pt-3 pb-4 sm:px-5', waits && question && 'pb-[max(16px,env(safe-area-inset-bottom))]')}
       >
         <MessageScrollerContent
           className={cn('mx-auto w-full max-w-[820px]', phone && '[&_button]:scroll-mb-20')}
@@ -1711,13 +1711,14 @@ export function CardDetail({
         </div>
       )}
 
-      {/* Row 3: decisions and the reply field, docked — bounded height keeps header, chat & Send visible */}
+      {/* Row 3: decisions and the reply field, docked — bounded height keeps header, chat & Send visible. A question
+          of T3 has its form in the conversation, and nothing here. */}
       <div
         data-detail-dock
         className={
           phone
-            ? 'flex max-h-[62%] shrink-0 flex-col overflow-y-auto overscroll-contain border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2 pb-[max(8px,env(safe-area-inset-bottom))]'
-            : 'flex max-h-[min(60dvh,500px)] shrink-0 flex-col border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2.5 pb-3 sm:px-5 [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:overflow-visible [@media(max-height:500px)]:py-2 max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:overflow-visible'
+            ? 'flex max-h-[62%] shrink-0 flex-col overflow-y-auto overscroll-contain border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2 pb-[max(8px,env(safe-area-inset-bottom))] has-[>div:empty]:hidden'
+            : 'flex max-h-[min(60dvh,500px)] shrink-0 flex-col border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2.5 pb-3 sm:px-5 [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:overflow-visible [@media(max-height:500px)]:py-2 max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:overflow-visible has-[>div:empty]:hidden'
         }
       >
         {/* On a phone the dock scrolls, so its column keeps its height, and the padding at the foot with it */}
@@ -1911,12 +1912,12 @@ export function CardDetail({
                 </Button>
               </div>
             )}
-          {phone ? <div ref={setSendSlot} className="shrink-0 empty:hidden" /> : decisionPanel}
+          {phone ? !waits && <div ref={setSendSlot} className="shrink-0 empty:hidden" /> : decisionPanel}
           {waits && !question && !runtimeRequest && (
             <AnswerInT3 words={source ? 'Answer this one in T3.' : 'This question cannot be shown here. Answer it in T3.'} threadUrl={threadUrl} />
           )}
           {source && open && !inT3 && <LinkedReply card={card} decision={decision} onSnapshot={onSnapshot} />}
-          {!source && !(waits && !runtimeRequest) && <div data-composer-dock className="shrink-0">
+          {!source && (!waits || runtimeRequest) && <div data-composer-dock className="shrink-0">
             {activeSendingItem && (
               <div
                 role="status"

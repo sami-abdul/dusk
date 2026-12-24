@@ -352,7 +352,7 @@ describe('a card from another machine', () => {
 
     /** The box under the conversation of a card. */
     const openBox = (card: InboxCard) =>
-      mount(() => LinkedReply({ card, decision: useDecisionDraft(card), threadUrl: null, onSnapshot: () => {} }));
+      mount(() => LinkedReply({ card, decision: useDecisionDraft(card), onSnapshot: () => {} }));
 
     /** A card on the page. The server gives the answers in turn, and `sent` holds what the page asked of it. */
     const opened = async (answers: (Response | Error)[], first = askCard()) => {
@@ -371,7 +371,7 @@ describe('a card from another machine', () => {
       const open = () => mount(() => {
         const [, count] = useState(0);
         now.redraw = () => count((n) => n + 1);
-        return LinkedReply({ card: now.card, decision: useDecisionDraft(now.card), threadUrl: null, onSnapshot: shown });
+        return LinkedReply({ card: now.card, decision: useDecisionDraft(now.card), onSnapshot: shown });
       });
       return { sent, told, shown, now, open, page: await open() };
     };
