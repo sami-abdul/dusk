@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { cn } from '@/lib/utils';
+
+const useIsoLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
 export interface NameFieldProps {
   value: string;
@@ -22,13 +24,10 @@ export function NameField({ value, label, max, placeholder, className, onDone }:
     over.current = true;
     onDone(name?.replace(/\s+/g, ' ').trim() ?? null, byKey);
   };
-  useEffect(() => {
-    // A frame later, when the menu that led here has let go of the focus
-    const frame = requestAnimationFrame(() => {
-      field.current?.focus();
-      field.current?.select();
-    });
-    return () => cancelAnimationFrame(frame);
+  // At once, while the tap still counts that brings up the keyboard of a phone
+  useIsoLayoutEffect(() => {
+    field.current?.focus();
+    field.current?.select();
   }, []);
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing) return;

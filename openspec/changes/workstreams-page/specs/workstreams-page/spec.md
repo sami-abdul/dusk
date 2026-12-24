@@ -104,7 +104,7 @@ The person SHALL be able to write in their own words what a workstream or a grou
 - **THEN** its row shows, with the part of the context that holds them
 
 ### Requirement: Put The Work In Order
-The person SHALL be able to rename, pin and merge a workstream, move it to another or a new group, rename and hide a group, and move a repository or project to another workstream or make it one of its own. Each SHALL be in a menu behind three dots. On a computer a right-click, a key and, for moves, dragging SHALL do the same, and on a phone the menu SHALL also open while a finger rests on the row. A change SHALL show at once, and a refused one SHALL go back and say why. A note SHALL offer Undo, and a key SHALL take back the last change. Wherever the names of workstreams stand alone, as in the lists to move and to merge, each SHALL have its group beside it.
+The person SHALL be able to rename, pin and merge a workstream, move it to another or a new group, rename and hide a group, and move a repository or project to another workstream or make it one of its own. Each SHALL be in a menu behind three dots. On a computer a right-click, a key and, for moves, dragging SHALL do the same, and on a phone the menu SHALL also open while a finger rests on the row. A change SHALL show at once, and a refused one SHALL go back and say why. A note SHALL offer Undo, and a key SHALL take back the last change. After a change the next key SHALL mean the workstream that was changed, wherever it stands now, and after an undo the one that is back. Wherever the names of workstreams stand alone, as in the lists to move and to merge, each SHALL have its group beside it.
 
 #### Scenario: Merge
 - **WHEN** the person merges "Price list" into "Online shop"
@@ -129,6 +129,10 @@ The person SHALL be able to rename, pin and merge a workstream, move it to anoth
 #### Scenario: A repository of its own
 - **WHEN** the person makes a repository a workstream of its own
 - **THEN** it stands in the list and its name can be typed at once
+
+#### Scenario: With the keyboard alone
+- **WHEN** the person pins the workstream with the focus, which goes to the top by that, and presses the same key again
+- **THEN** the pin comes off that one again
 
 #### Scenario: The server refuses
 - **WHEN** a change is refused or Dusk does not answer
