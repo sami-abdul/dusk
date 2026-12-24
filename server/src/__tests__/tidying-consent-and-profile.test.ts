@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { TIDYING_DISCLOSURE } from '@dusk/shared';
-import { loadConfig, t3ProfileOnDisk, T3_PROFILE_MISMATCH } from '../config.js';
+import { loadConfig, t3ProfileOnDisk, T3_PROFILE_MISMATCH, T3_PROFILE_UNREADABLE } from '../config.js';
 import { Store } from '../db.js';
 import * as llm from '../services/automation-llm.js';
 import { AutomationService, PICK_CARD_ID, PLAN_CARD_ID } from '../services/automation.js';
@@ -123,7 +123,7 @@ describe('tidying keeps to the bound T3 profile', () => {
     expect(resolveProviderHomePath(cfg, 'claude-main')).toEqual(refused);
     expect(llm.tidyingProblem(cfg, 'claude-main')).toEqual(refused);
     fs.rmSync(file('environment-id'));
-    expect(resolveProviderHomePath(cfg, 'claude-main')).toEqual(refused);
+    expect(resolveProviderHomePath(cfg, 'claude-main')).toEqual({ reason: T3_PROFILE_UNREADABLE, advice: null });
   });
 
   it('checks again when the model is about to run, and starts no provider', async () => {

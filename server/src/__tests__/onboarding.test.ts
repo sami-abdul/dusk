@@ -726,7 +726,7 @@ describe('onboarding scan preview', () => {
     expect(sample).toMatchObject({ source: 'synthetic', t3Connected: false, readOnly: true, machines: [] });
     expect(sample.totals).toEqual({ userThreads: 15, buriedAsks: 4, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } });
     // What went wrong with the plans is said on the tidying step, not among the threads.
-    expect(sample.maintenance).toEqual({ candidates: [], inUse: null, profile: expect.any(String), notes: [T3_NO_ANSWER.none] });
+    expect(sample.maintenance).toEqual({ candidates: [], leftOut: [], inUse: null, profile: expect.any(String), notes: [T3_NO_ANSWER.none] });
     expect(sample.notes).toEqual([]);
   });
 
@@ -1140,8 +1140,8 @@ describe('the plans tidying can run on', () => {
   it('names the others with the reason, except one that is off while there is a plan to pick', () => {
     const named = { shortBadge: expect.any(String), accentColor: null };
     expect(list().leftOut).toEqual([
-      { providerInstanceId: 'other', displayName: 'other', driver: 'antigravity', ...named, reason: 'Tidying runs on Claude and Codex plans only.', advice: null },
-      { providerInstanceId: 'nobin', displayName: 'nobin', driver: 'claudeAgent', ...named, ...noProgram },
+      { providerInstanceId: 'other', displayName: 'OTHER', driver: 'antigravity', ...named, reason: 'Tidying runs on Claude and Codex plans only.', advice: null },
+      { providerInstanceId: 'nobin', displayName: 'NOBIN', driver: 'claudeAgent', ...named, ...noProgram },
     ]);
   });
 
