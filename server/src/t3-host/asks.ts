@@ -847,30 +847,25 @@ function isForAgent(mark: MessageMark, earlier: readonly MessageMark[]): boolean
  * Looks for what a thread asks in plain words, from its newest message back, by when each was begun: T3 can touch
  * an old one again. `ask` is the newest question, or while there is none, the newest offer. Nothing that the agent
  * does after it takes it back, and an agent does much by itself: a test in the background ends, a task of a
- * schedule starts, another agent writes. `end` is the message that dealt with all before it: a person's, closing
- * lines, or one of our `asides` once the agent has replied to it.
+ * schedule starts, another agent writes. `end` is the message that dealt with all before it: a person's, or closing
+ * lines. A question that the person asked back is no answer, and what the agent replies to it is none either.
  *
  * A message counts whole when its run got through and ended with it. When the agent went on after it in that run,
  * or was cut short, only a question that is surely for the person counts.
  */
 function searchPlain(evidence: ThreadEvidence): { ask: MessageMark | null; end: MessageMark | null } {
-  const { asides = [], runStatus = () => undefined } = evidence;
+  const { runStatus = () => undefined } = evidence;
   const wrote = Math.max(wroteAt(evidence) ?? -Infinity, evidence.formAt);
   const newestFirst = evidence.marks.map((mark, index) => ({ mark, index })).filter(({ mark }) => !mark.streaming)
     .sort((a, b) => time(b.mark.writtenAt) - time(a.mark.writtenAt) || b.index - a.index).map(({ mark }) => mark);
-  /** The runs that wrote something, and those of them that got through. Without a name, a run is all since the last message sent. */
+  /** The runs that wrote something. Without a name, a run is all since the last message sent. */
   const wroteIn = new Set<string>();
-  const gotThrough = new Set<string>();
   let turn = 0;
   let offer: MessageMark | null = null;
   for (const [at, mark] of newestFirst.entries()) {
     if (mark.human) return { ask: offer, end: mark };
     if (wrote > mark.at) break;
-    if (mark.sent) {
-      const replied = mark.runId ? gotThrough.has(mark.runId) : gotThrough.size > 0;
-      if (replied && asides.some(({ id }) => id === mark.id)) return { ask: offer, end: mark };
-      turn++;
-    }
+    if (mark.sent) turn++;
     if (!mark.agent || !mark.length) continue;
     if (mark.closing && takesOver(mark.closing)) return { ask: offer, end: mark };
     const run = mark.runId ?? `turn ${turn}`;
@@ -879,7 +874,6 @@ function searchPlain(evidence: ThreadEvidence): { ask: MessageMark | null; end: 
     const status = runStatus(mark);
     if (GOES_ON.has(status) || status === UNDONE) continue;
     const whole = ends && !CUT_SHORT.has(status);
-    if (!CUT_SHORT.has(status)) gotThrough.add(run);
     if (!mark.plain || !(whole || mark.plain.sure) || isForAgent(mark, newestFirst.slice(at + 1))) continue;
     if (!mark.plain.offer) return { ask: mark, end: null };
     offer ??= mark;
@@ -1100,7 +1094,7 @@ export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed =
       (time(mark.writtenAt) === began && index >= 0 && marks.indexOf(mark) > index);
     const { ask: newest, end } = searchPlain(evidence);
     // It closes with what dealt with every question before it, or with a newer one, which an offer is not.
-    if (end && !end.human && isLater(end)) return end.sent ? { note: 'answered_in_dusk', answered: true, by: end.id } : { note: 'superseded_in_t3' };
+    if (end && !end.human && isLater(end)) return { note: 'superseded_in_t3' };
     if (newest && isLater(newest) && (!newest.plain?.offer || ask.content?.offer)) return { note: 'superseded_in_t3' };
     // The agent changed the message into something else, or the person went back to before it.
     const isGone = own ? !own.streaming && !own.plain : isUndone(evidence, ask.content?.writtenAt ?? ask.askAt);

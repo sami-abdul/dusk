@@ -429,25 +429,48 @@ describe('What an agent does after its question', () => {
     await open(d, 'other', 'page');
   });
 
-  it('closes a question that the person asked back about in the Inbox, once the agent has replied', async () => {
+  it('keeps a question that the person asked back about in the Inbox, also once the agent has replied, until it is answered', async () => {
     const t3 = await anotherMachine();
     hold(t3, ran('page', 'New start page', ASKED));
     const d = await dusk(t3);
     await open(d, 'page');
-    expect(await d.answer('page', 'Can you publish it on Monday?')).toEqual([200, undefined]);
-    // The question goes to the agent, and the card stays until there is a reply.
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+    const { id } = await byThread(d, 'New start page');
+    expect(await d.answer('page', 'What does it cost?')).toEqual([200, undefined]);
     expect(await d.cards()).toEqual(['page']);
     const [{ messageId, text }] = t3.state.commands;
     const by = { id: messageId, text };
-    hold(t3, ran('page', 'New start page', ASKED, { by, status: 'running' }));
-    t3.drop();
-    await vi.waitFor(() => expect(t3.state.subscribed).toContain('page'), { timeout: 5000 });
+    const goesOn = (run: Run) => {
+      const now = ran('page', 'New start page', ASKED, { by, ...run });
+      hold(t3, now);
+      t3.send(t3.updated(now[0]));
+    };
+    goesOn({ status: 'running' });
+    await vi.waitFor(() => expect(t3.state.subscribed).toContain('page'));
     await later();
     expect(await d.cards()).toEqual(['page']);
-    hold(t3, ran('page', 'New start page', ASKED, { by, says: ['Done, it goes out on Monday.'] }));
+    // Whether to publish it is as open as before, and the person knows of it.
+    const reads = t3.state.reads.length;
+    goesOn({ says: ['Five euros a month.'] });
+    await vi.waitFor(() => expect(t3.state.reads.length).toBeGreaterThan(reads));
+    await later();
+    expect(await byThread(d, 'New start page')).toMatchObject({ id, status: 'open' });
+    expect(d.alerts).toHaveLength(1);
+    expect(await d.answer('page', 'Then publish it.')).toEqual([200, undefined]);
+    expect([await d.cards(), t3.state.answers.length]).toEqual([[], 2]);
+  });
+
+  it('puts what the agent asks in its reply in the place of that question', async () => {
+    const t3 = await anotherMachine();
+    hold(t3, ran('page', 'New start page', ASKED));
+    const d = await dusk(t3);
+    await open(d, 'page');
+    await d.answer('page', 'What does it cost?');
+    const [{ messageId, text }] = t3.state.commands;
+    hold(t3, ran('page', 'New start page', ASKED, { by: { id: messageId, text }, says: ['Five euros a month. Which plan do you want, the small or the large one?'] }));
     t3.drop();
-    await open(d);
-    expect(await byThread(d, 'New start page')).toMatchObject({ status: 'done', resolutionNote: 'answered_in_dusk' });
+    await vi.waitFor(() => expect(d.asks()).toEqual({ 'page/page-1-1': 'superseded_in_t3', 'page/page-2-1': 'open' }), { timeout: 5000 });
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(2));
   });
 });
 

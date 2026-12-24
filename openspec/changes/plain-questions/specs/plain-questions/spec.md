@@ -43,7 +43,7 @@ When the message says that the asked work is done and only offers more, a card f
 - **THEN** the card stands at the end of the list and no alert is sent
 
 ### Requirement: A Question Stays Until It Is Dealt With
-The newest question that an agent asked since the person last wrote in its thread SHALL stay on the list, whatever the agent does after it. A message of the person SHALL close it, a newer question of the agent SHALL take its place, and closing lines that say how the thread stands SHALL close it or take its place. `RUNNING` SHALL NOT close it. An offer SHALL NOT take the place of a question.
+The newest question that an agent asked since the person last wrote in its thread SHALL stay on the list, whatever the agent does after it. A message of the person SHALL close it, a newer question of the agent SHALL take its place, and closing lines that say how the thread stands SHALL close it or take its place. `RUNNING` SHALL NOT close it. An offer SHALL NOT take the place of a question. A question that the person asks back in the Inbox SHALL NOT close it, and neither SHALL what the agent replies to that.
 
 What an agent, the system or a schedule puts into the thread SHALL NOT count as a message of the person, also when T3 names the person who made the schedule as its author.
 
@@ -64,8 +64,12 @@ What an agent, the system or a schedule puts into the thread SHALL NOT count as 
 - **THEN** the card closes and Closed says that it was answered in T3
 
 #### Scenario: The person asks back in the Inbox
-- **WHEN** the person answers the card with a question, and the agent replies to it
-- **THEN** the card stays until the agent has replied, and closes then
+- **WHEN** the person answers "Should I publish it?" with "What does it cost?", and the agent replies "Five euros a month."
+- **THEN** the card stays without a second alert, until the person answers it or puts it away
+
+#### Scenario: The reply asks something itself
+- **WHEN** the agent replies "Five euros a month. Which plan do you want, the small or the large one?"
+- **THEN** the card shows that question, and it alerts
 
 #### Scenario: Closing lines after it
 - **WHEN** the agent later ends a message with `DONE`
