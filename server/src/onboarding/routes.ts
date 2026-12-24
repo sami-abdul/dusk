@@ -30,6 +30,8 @@ export interface OnboardingRouteDeps {
    * leaves the commit in place, so a retry or a restart applies it again.
    */
   onCommit?: (preferences: OnboardingPreferences) => void | Promise<void>;
+  /** Called after every save, those while setup still runs too, for what starts as soon as a choice is made. */
+  onSaved?: () => void;
   environment?: () => OnboardingEnvironment;
 }
 
@@ -110,7 +112,9 @@ export function registerOnboardingRoutes(app: FastifyInstance, deps: OnboardingR
   app.patch('/api/onboarding/state', async (req, reply) => {
     const body = onboardingStatePatchSchema.parse(withoutRetired(req.body));
     try {
-      return { ok: true, state: dto(deps.store.patch(body)) };
+      const record = deps.store.patch(body);
+      deps.onSaved?.();
+      return { ok: true, state: dto(record) };
     } catch (err) {
       if (err instanceof OnboardingConflictError) {
         return reply.code(409).send({ ok: false, error: err.message, state: dto(err.current) });
@@ -150,10 +154,13 @@ export function registerOnboardingRoutes(app: FastifyInstance, deps: OnboardingR
         app.log.warn('Onboarding preferences were saved but not fully applied');
       }
     }
+    deps.onSaved?.();
     return { ok: true, state: dto(result.record), applied, applyError };
   });
 
   app.post('/api/onboarding/reset', async () => {
-    return { ok: true, state: dto(deps.store.reset()) };
+    const record = deps.store.reset();
+    deps.onSaved?.();
+    return { ok: true, state: dto(record) };
   });
 }
