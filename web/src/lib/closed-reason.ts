@@ -49,5 +49,6 @@ export function howClosed({ status, resolutionNote: note }: Pick<InboxCard, 'sta
   return isCode(note) || note.startsWith('default: ') ? capital(reason) : `“${reason}”`;
 }
 
-/** When a card was closed. For one without that time it is when it last changed. */
-export const closedAt = (card: Pick<InboxCard, 'resolvedAt' | 'updatedAt'>): string => card.resolvedAt ?? card.updatedAt;
+/** When a card was closed. One that a rule hid as it came in has no such time, and any change of a rule writes to it again. */
+export const closedAt = (card: Pick<InboxCard, 'status' | 'resolvedAt' | 'updatedAt' | 'askCreatedAt'>): string =>
+  card.resolvedAt ?? (card.status === 'hidden' ? card.askCreatedAt : card.updatedAt);

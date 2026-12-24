@@ -17,12 +17,13 @@ export function NewerInThread({ card, onOpen }: { card: InboxCard; onOpen: () =>
   const strip = useRef<HTMLDivElement>(null);
   // It can come while a person reads. What they read stays where it is on the screen, and so it does when it goes.
   useLayoutEffect(() => {
-    const view = strip.current?.parentElement?.querySelector<HTMLElement>('[role="region"]');
-    if (!strip.current || !view) return;
-    const height = strip.current.offsetHeight;
-    view.scrollTop += height;
+    const el = strip.current;
+    const view = el?.parentElement?.querySelector<HTMLElement>('[role="region"]');
+    if (!el || !view) return;
+    view.scrollTop += el.offsetHeight;
     return () => {
-      view.scrollTop -= height;
+      // Measured again: on a turned phone its words may stand on another number of lines by now.
+      view.scrollTop -= el.offsetHeight;
     };
   }, []);
   return (

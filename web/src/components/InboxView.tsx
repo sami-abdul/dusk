@@ -671,7 +671,6 @@ export function InboxView({
         nowMs={nowMs}
         // An alert is about what every workspace runs on, so it names none.
         workspaceLabelFor={showWorkspace ? (card) => (isHostAlert(card) ? null : wsLabelMap.get(card.workspace) ?? card.workspace) : null}
-        ownMachineId={snapshot.t3?.machines.find((machine) => machine.thisDevice)?.id ?? null}
         selectMode={selectMode}
         selectedIds={selectedIds}
         selectedCount={selectedVisibleIds.length}

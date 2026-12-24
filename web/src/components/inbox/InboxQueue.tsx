@@ -64,7 +64,6 @@ function QueueRow({
   selectMode,
   checked,
   workspaceLabel,
-  ownMachineId,
   outboxBadge,
   registerItem,
   onSelect,
@@ -79,7 +78,6 @@ function QueueRow({
   checked: boolean;
   /** Shown when the queue mixes workspaces. */
   workspaceLabel: string | null;
-  ownMachineId: string | null;
   outboxBadge: CardOutboxBadge | null;
   registerItem: RegisterItem;
   onSelect: () => void;
@@ -101,8 +99,10 @@ function QueueRow({
   const open = card.status === 'open';
   // An alert has no deadline, and its sender is the machine or the tool itself.
   const alert = isHostAlert(card);
-  const { environmentId, environmentName, stale } = card as Partial<Source>;
-  const machine = !alert && environmentId !== ownMachineId ? environmentName : undefined;
+  const { environmentName, stale } = card as Partial<Source>;
+  // Only a card that came over a link has a source. What this computer read by itself names no machine, and neither does its own link.
+  const source = card.metadata?.environment as Source | undefined;
+  const machine = !alert && source && !source.thisDevice ? environmentName : undefined;
   const closed = card.status === 'done' || card.status === 'hidden';
   const at = closed ? closedAt(card) : card.askCreatedAt;
   const back = card.status === 'snoozed' ? card.snoozedUntil : null;
@@ -456,8 +456,6 @@ export interface InboxQueueProps {
   marksOpenCard?: boolean;
   nowMs: number;
   workspaceLabelFor: ((card: InboxCard) => string | null) | null;
-  /** The computer Dusk runs on. Its cards name no machine, so another one stands out. */
-  ownMachineId?: string | null;
   selectMode: boolean;
   selectedIds: Set<string>;
   selectedCount: number;
@@ -486,7 +484,6 @@ export function InboxQueue({
   marksOpenCard = true,
   nowMs,
   workspaceLabelFor,
-  ownMachineId = null,
   selectMode,
   selectedIds,
   selectedCount,
@@ -514,7 +511,6 @@ export function InboxQueue({
       selectMode={selectMode}
       checked={selectedIds.has(card.id)}
       workspaceLabel={workspaceLabelFor ? workspaceLabelFor(card) : null}
-      ownMachineId={ownMachineId}
       outboxBadge={outboxBadges.get(card.id) ?? null}
       registerItem={registerItem}
       onSelect={() => (selectMode ? onToggleSelected(card.id) : onOpenCard(card.id))}

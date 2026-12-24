@@ -60,13 +60,6 @@ function NotSent({ failure: { error, repeat, mayHaveArrived } }: { failure: Repl
   </Banner>;
 }
 
-export function MachineBadge({ item }: { item: object }) {
-  const { environmentName, stale } = item as Partial<Source>;
-  return environmentName ? <span className="text-xs text-ink-secondary">
-    {environmentName}{stale && <strong className="text-[var(--u-high-ink)]"> · Out of date</strong>}
-  </span> : null;
-}
-
 /** The reply box under the conversation of a paired machine's thread. */
 export function LinkedReply({ card, keysEnabled, decision, onSnapshot }: {
   card: InboxCard;

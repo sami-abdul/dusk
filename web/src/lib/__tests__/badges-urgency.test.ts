@@ -305,12 +305,12 @@ describe('urgency sorting and grouping', () => {
 describe('live workspace and queue rendering', () => {
   const noop = () => {};
   /** The list in the shape a person sees: each row by the ID of its card. */
-  const list = (statusTab: 'open' | 'later' | 'closed', cards: InboxCard[], now: string, ownMachineId: string | null = null) => {
+  const list = (statusTab: 'open' | 'later' | 'closed', cards: InboxCard[], now: string) => {
     const nowMs = Date.parse(now);
     const html = renderToStaticMarkup(createElement(InboxQueue, {
       hiddenOnMobile: false, placeKey: `${statusTab}|all`, statusTab, onStatusTab: noop, query: '', onQuery: noop,
       threadFilter: null, onClearThreadFilter: noop, cards, sections: statusTab === 'open' ? groupOpenCards(cards, nowMs) : null,
-      activeCardId: null, nowMs, workspaceLabelFor: null, ownMachineId, selectMode: false, selectedIds: new Set<string>(),
+      activeCardId: null, nowMs, workspaceLabelFor: null, selectMode: false, selectedIds: new Set<string>(),
       selectedCount: 0, batchBusy: false,
       onToggleSelectMode: noop, onToggleSelected: noop, onSelectAll: noop, onBatch: noop, onOpenCard: noop,
     }));
@@ -342,27 +342,29 @@ describe('live workspace and queue rendering', () => {
   });
 
   it('names the sender of an alert once and shows no deadline for it', () => {
-    const from = (environmentId: string, environmentName: string, card: Partial<InboxCard>) =>
-      ({ ...makeCard(card), environmentId, environmentName });
     const cards = [
-      from('t3-laptop', 'Laptop', { id: 'machine', kind: 'auth_grant', title: 'Connect Laptop again', sender: 'Laptop', metadata: { environment: { signIn: true } } }),
+      { ...makeCard({ id: 'machine', kind: 'auth_grant', title: 'Connect Laptop again', sender: 'Laptop', metadata: { environment: { signIn: true } } }), environmentName: 'Laptop' } as InboxCard,
       makeCard({ id: 'plan', source: 'health', kind: 'auth_grant', title: 'Gemini is signed out', sender: 'Gemini', dueAt: '2026-12-19T08:00:00Z', metadata: { checkId: 'sub-auth:Gemini' } }),
     ];
-    const { row } = list('open', cards, '2026-12-18T05:00:00Z', 't3-here');
+    const { row } = list('open', cards, '2026-12-18T05:00:00Z');
     expect(row('machine').match(/Laptop/g)).toHaveLength(2); // Its sender, and its title.
     expect(row('plan')).not.toMatch(/Due|deadline/);
   });
 
   it('names another machine apart from the thread, and leaves out the computer it runs on', () => {
-    const from = (id: string, environmentId: string, environmentName: string, stale = false) =>
-      ({ ...makeCard({ id, threadTitle: 'Checkout page' }), environmentId, environmentName, stale });
-    const cards = [from('there', 't3-laptop', 'Laptop'), from('away', 't3-studio', 'Studio', true),
-      from('here', 't3-here', 'This device'), from('here-away', 't3-here', 'This device', true)];
-    const { row } = list('open', cards, '2026-12-18T10:30:00Z', 't3-here');
+    const from = (id: string, environmentName: string, metadata: InboxCard['metadata'], stale = false) =>
+      ({ ...makeCard({ id, threadTitle: 'Checkout page', metadata }), environmentName, stale }) as InboxCard;
+    const linked = (thisDevice: boolean) => ({ environment: { thisDevice } });
+    const cards = [from('there', 'Laptop', linked(false)), from('away', 'Studio', linked(false), true),
+      from('here', 'Desk', linked(true)), from('here-away', 'Desk', linked(true), true),
+      // Its threads are read here while only other machines are in Connections, so the card has no source.
+      from('here-read', 'This device', {})];
+    const { row } = list('open', cards, '2026-12-18T10:30:00Z');
     expect(row('there')).toBe('Checkout page · Laptop 30m Summary');
     expect(row('away')).toBe('Checkout page · Studio · Out of date 30m Summary');
     expect(row('here')).toBe('Checkout page 30m Summary');
     expect(row('here-away')).toBe('Checkout page · Out of date 30m Summary');
+    expect(row('here-read')).toBe(row('here'));
   });
 
   it('says in Later when a card is back, and its deadline only when that passes before', () => {
@@ -388,7 +390,8 @@ describe('live workspace and queue rendering', () => {
       closed('words', { resolutionNote: 'Blue, please' }), closed('default', { resolutionNote: 'default: Keep the layout' }),
       closed('hidden', { status: 'hidden', resolutionNote: 'hidden_by_operator' }),
       closed('rule', { status: 'hidden', resolutionNote: 'suppressed_by_rule' }), closed('no time', { resolvedAt: null }),
-      { ...closed('away', {}), environmentId: 't3-studio', environmentName: 'Studio', stale: true } as InboxCard];
+      closed('hidden as it came', { status: 'hidden', resolutionNote: 'suppressed_by_rule', resolvedAt: null }),
+      { ...closed('away', { metadata: { environment: { thisDevice: false } } }), environmentName: 'Studio', stale: true } as InboxCard];
     const { html, row } = list('closed', cards, '2026-12-18T10:30:00Z');
     expect(row('by hand')).toBe('Checkout page 1h Summary');
     expect(row('in t3')).toBe('Checkout page 1h Summary Answered in T3');
@@ -397,6 +400,7 @@ describe('live workspace and queue rendering', () => {
     expect(row('hidden')).toBe('Checkout page 1h Summary Hidden');
     expect(row('rule')).toBe('Checkout page 1h Summary Hidden by a rule');
     expect(row('no time')).toBe('Checkout page 10m Summary');
+    expect(row('hidden as it came')).toBe('Checkout page 2d Summary Hidden by a rule');
     expect(row('away')).toBe('Checkout page · Studio 1h Summary');
     expect(html).toContain('title="Closed 18 Dec, 14:30"');
   });
