@@ -512,8 +512,9 @@ export function validateAndComposeDecisions(
       };
     }
 
-    if (d.choice === 'hold' && d.until && !laterDay(d.until, null, new Date(pressedAt ?? Date.now()).toISOString())) {
-      return { ok: false, status: 400, error: `Pick a day after today for question ${itemNum}, within a year.` };
+    // The day can have come since the press, when that waited for a computer, or already be here in the zone of this server.
+    if (d.choice === 'hold' && d.until && d.until !== personToday() && !laterDay(d.until, null, new Date().toISOString())) {
+      return { ok: false, status: 400, error: `Pick another day for question ${itemNum}. That one is over, or more than a year away.` };
     }
 
     if (d.choice === 'override' && !(d.overrideText ?? '').trim()) {

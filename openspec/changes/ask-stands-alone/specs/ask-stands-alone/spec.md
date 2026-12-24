@@ -17,6 +17,11 @@ A card SHALL show each thing that an agent asks in a box of its own: what is ask
 - **THEN** the agent reads the text that went out
 - **AND** the change is still in its place when that answer could not go out
 
+#### Scenario: Another answer while the text is open
+- **WHEN** the person changes the text and then picks "Not now" or another answer, also with a key
+- **THEN** the text closes and that answer shows as chosen
+- **AND** what was changed is there again once the text is opened
+
 ### Requirement: One Press for the Only Question
 With one question in view a press on an answer SHALL send it, and its button SHALL say where the answer stands when it did not go out. It SHALL only choose the answer when the reply box holds text, a file or a lane, and when it is a yes to a question that no plan has read. With several questions a press SHALL choose, and one Send SHALL take all chosen answers along in one message. The words for the agent SHALL stand on the card before they go out, unless the button says all of them. While a pointer, a finger or the focus is at the questions, no press SHALL turn from choosing into sending.
 
@@ -49,7 +54,7 @@ An answer that reaches a person, money or an access, that cannot be taken back, 
 - **THEN** nothing is chosen, and the keyboard is on the button that opened it
 
 ### Requirement: Not Now Asks Until When
-"Not now" SHALL ask until when, in a menu with tomorrow, Monday, a day to pick and "Without a day", and SHALL say there what it does. On a Sunday the menu SHALL name that Monday once, as tomorrow. A day SHALL be one after today and within a year. The question SHALL stay open, stand under that day in Needs you, and show the day with Undo, which gives it its old day back. The agent SHALL get the day in words, and that it is not to act on this yet. No DONE of the agent SHALL close such a question before the person has answered it or the agent asks the same anew. "Without a day" SHALL take an earlier day off. An offer that nothing waits for has nothing to put off.
+"Not now" SHALL ask until when, in a menu with tomorrow, Monday, a day to pick and "Without a day", and SHALL say there what it does. On a Sunday the menu SHALL name that Monday once, as tomorrow. The menu SHALL offer only days after today and within a year. A press that waited for a computer SHALL still go out on its day, and SHALL be refused once that day is over. The question SHALL stay open, stand under that day in Needs you, and show the day with Undo, which gives it its old day back. The agent SHALL get the day in words, and that it is not to act on this yet. No DONE of the agent SHALL close such a question before the person has answered it or the agent asks the same anew. "Without a day" SHALL take an earlier day off. An offer that nothing waits for has nothing to put off.
 
 #### Scenario: Until Tuesday
 - **WHEN** the person presses "Not now" on Friday, picks 29 December, and one question is in view

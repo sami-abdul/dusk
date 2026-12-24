@@ -1048,6 +1048,13 @@ describe('a question that the plan read', () => {
     expect(refused([items[0], read('Send Nora the text', { number: 4 })], 'reading-2')).toMatchObject({ rows: {}, note: '4. We take both.' });
     // The agent gave it no number, so it knows none.
     expect(refused([items[0], read('Send Nora the text', { number: null })], 'reading-2')).toMatchObject({ rows: {}, note: 'We take both.' });
+    // Another answer went out than the one that has the text, and the question is another one by now.
+    const [skip] = rowsOf([read('Send Nora the text', { number: 4, answers: [SENT, { label: 'Skip it', says: 'skip it', ...ANSWERS }], brings: [TEXT] })]);
+    const instead: DecisionDraft = { ...emptyDraft('msg_1'), rows: { 0: { ...chosenAs(skip.presses[1]), text: '', changed: 'We take both.' } } };
+    expect(reconcileDecisionDraftAfterConflict({
+      currentDraft: emptyDraft('msg_1'), previousDraft: instead, submittedDecisions: [selectionFor(skip, skip.presses[1], instead)],
+      refreshedCard: { ...card([read('Send Dana the text', { number: 4 })]), status: 'open' },
+    })).toMatchObject({ rows: {}, note: 'We take both.' });
     const later = (now: NeedsOperatorItem[]) => parseStoredDraft(storedDraft({ ...draft, note: '' }, now), 'msg_2').note;
     expect([later(items), later([items[0], read('Send Nora the text', { number: null })])]).toEqual(['4. We take both.', 'We take both.']);
   });

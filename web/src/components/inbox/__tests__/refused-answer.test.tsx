@@ -150,6 +150,23 @@ describe('an answer that the server refuses', () => {
     // The ask is the same, so no line says that it changed.
     expect(box()).toEqual({ note: '1. Dark green.', rows: { 1: expect.objectContaining({ choice: 'override', text: 'Keep the old logo.' }) }, line: null });
   });
+
+  it('gives way to a "Not now" with another day, which goes out with the day that was picked last', async () => {
+    const one = asked('ask-day', [question('Which colour for the header?', 1)]);
+    const put = (until: string) => [{
+      index: 0, choice: 'hold' as const, until, expectedAsk: 'Which colour for the header?', expectedContext: '', expectedPriorAnsweredAt: null,
+    }];
+    const decide = vi.spyOn(api, 'decideCard').mockRejectedValueOnce(refusal(MOVED));
+    vi.spyOn(api, 'getSnapshot').mockResolvedValue(snapshotOf(one));
+    await open(one);
+    await act(async () => void questions().onSendSelections(put('2026-12-28')));
+    await stopped(MOVED);
+    decide.mockResolvedValueOnce({ ok: true, messageId: 'm2', askSuperseded: false, allResolved: false, dispatchedMessage: '', snapshot: snapshotOf(one) });
+    await act(async () => void questions().onSendSelections(put('2026-12-29')));
+    await act(async () => vi.waitFor(() => expect(decide).toHaveBeenCalledTimes(2), { interval: 1 }));
+    expect(decide.mock.calls.map(([, { decisions }]) => decisions)).toEqual([put('2026-12-28'), put('2026-12-29')]);
+    await act(async () => vi.waitFor(() => expect(outgoing()).toEqual([]), { interval: 1 }));
+  });
 });
 
 describe('the defaults, taken at one press', () => {

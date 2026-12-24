@@ -338,6 +338,27 @@ describe('what a question brings', () => {
     expect(sent.mock.calls[0][0]).toMatchObject([{ offered: 0, overrideText: 'We take both.' }]);
   });
 
+  it('closes the open text for "Not now" and for any other answer, also by a key, and keeps what was changed', async () => {
+    const { row, rowProps, part, putOff, press, state } = await questions(asked([SEND, REVIEW]));
+    const isOpen = async () => hasAttr((await row(0)).view(), 'data-changed-text');
+    await act(async () => state().setChanged(0, 'We take both.'));
+    expect([await isOpen(), await part(0, NotNowMenu)]).toEqual([true, undefined]);
+    // H opens the menu where the text was, and Escape brings the text back.
+    await act(async () => rowProps(0).onAsksUntil!('menu'));
+    expect([await isOpen(), (await part(0, NotNowMenu)).open]).toEqual([false, true]);
+    await act(async () => rowProps(0).onAsksUntil!('shut'));
+    expect(await isOpen()).toBe(true);
+    await act(async () => rowProps(0).onAsksUntil!('menu'));
+    await putOff(0, null);
+    expect([await isOpen(), (await part(0, NotNowMenu)).until, state().draft.rows[0].changed]).toEqual([false, null, 'We take both.']);
+    // Whoever wants the text back gets it with a press, and "Done" takes the place of the other answer.
+    const shown = await row(0);
+    await click(byAttr(shown.view(), 'data-change-text'));
+    expect(byAttr(shown.view(), 'data-changed-text').value).toBe('We take both.');
+    await press(0, 'offered:0');
+    expect([await isOpen(), state().selections]).toMatchObject([true, [{ choice: 'offered', offered: 0, overrideText: 'We take both.' }]]);
+  });
+
   it('has the words of the agent beside a sentence that shares none of them', async () => {
     const quote = 'Shall I take the **matt** one?';
     const { row } = await questions(asked([read('Which finish should the front have?', { quote, reworded: true }), read('Which colour?', { quote: 'Which colour?' })]));

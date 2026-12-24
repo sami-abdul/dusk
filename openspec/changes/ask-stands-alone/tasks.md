@@ -41,5 +41,6 @@
 
 ## 7. Proof
 
-- [ ] 7.1 Pictures of the card at three sizes, light and dark, with made-up data
-- [ ] 7.2 The app's own walk in a browser presses the new buttons
+- [x] 7.1 Pictures of the card at four sizes, light and dark, with made-up data
+- [x] 7.2 The app's own walk in a browser presses the new buttons
+- [ ] 7.3 The same presses reach two real T3 servers, once each

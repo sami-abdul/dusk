@@ -3283,7 +3283,7 @@ export async function createApp(opts?: {
         const current = extractDecisionProgress(latest);
         for (const { index } of body.decisions) {
           if (current.revisions[index] !== validated.revisions[index] && !isPressedAfter(current.items[index], known)) {
-            return staleDecisionError(latest.items[index].itemNumber ?? index + 1, current.items[index]);
+            return staleDecisionError(shownNumber(latest.items[index], index) ?? index + 1, current.items[index]);
           }
         }
         return {

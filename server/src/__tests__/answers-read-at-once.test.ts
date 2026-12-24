@@ -274,7 +274,7 @@ describe('An item that the person moves to another day', () => {
     expect(await holds(LAST)).toMatchObject({ status: 200 });
     expect(await holds()).toMatchObject({ status: 200 });
     expect(days()).toEqual([LAST, null, null]);
-    expect(await holds(dayIn(0))).toMatchObject({ status: 400, error: 'Pick a day after today for question 1, within a year.' });
+    expect(await holds(dayIn(-1))).toMatchObject({ status: 400, error: 'Pick another day for question 1. That one is over, or more than a year away.' });
     expect(await holds('Tuesday')).toMatchObject({ status: 400 });
     expect(days()).toEqual([LAST, null, null]);
     expect(await holds(null)).toMatchObject({ status: 200 });

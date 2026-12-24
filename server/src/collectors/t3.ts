@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { askedWords } from '@dusk/shared/decisions';
 import { DRAFT_BLOCK, draftIdsOf } from '@dusk/shared/drafts';
 import { movesAway } from '@dusk/shared/moves';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
@@ -5294,8 +5295,8 @@ export function theirAsk(words: PersonsWords, { at, ask }: AskedAt, others: read
   return { ...words, to, isElsewhere: true, ...(isMaybe ? { isMaybe } : {}) };
 }
 
-/** What an ask is called, and what it asks for. */
-const asksOf = (ask: OpenAsk): string[] => [ask.summary, ...ask.items.map((item) => item.ask)];
+/** What an ask is called, and what it asks for. An item that a plan read is quoted in the agent's own words. */
+const asksOf = (ask: OpenAsk): string[] => [ask.summary, ...ask.items.flatMap((item) => (item.reading ? [item.ask, askedWords(item)] : item.ask))];
 
 function doesHeaderName(headerText: string, candidates: readonly string[]): boolean {
   const preservePathCase = /[._/#]/.test(headerText);

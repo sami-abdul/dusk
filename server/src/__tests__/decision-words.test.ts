@@ -82,12 +82,16 @@ describe('the words of an answer, read in the thread by another Dusk', () => {
     }
   });
 
-  it.each([['today', 0], ['yesterday', -1], ['in more than a year', 400]])('"Not now" takes no day that is %s', (_when, days) => {
+  it('"Not now" takes no day that is over, that no calendar has, or that is more than a year away', () => {
     const card = { id: 'card', kind: 'decision', askMessageId: 'ask', items: [item('How many retries?')], metadata: {} } as unknown as InboxCard;
-    const holds = (until: string) => validateAndComposeDecisions(card, { expectedAskMessageId: 'ask', decisions: [{ index: 0, choice: 'hold', until }] }, '');
-    const refused = { ok: false, status: 400, error: 'Pick a day after today for question 1, within a year.' };
-    expect(holds(dayIn(days))).toEqual(refused);
-    expect(holds('2027-02-30')).toEqual(refused);
+    const holds = (until: string, pressedAt: number | null = null) =>
+      validateAndComposeDecisions(card, { expectedAskMessageId: 'ask', decisions: [{ index: 0, choice: 'hold', until }] }, '', pressedAt);
+    const refused = { ok: false, status: 400, error: 'Pick another day for question 1. That one is over, or more than a year away.' };
+    for (const day of [dayIn(-1), dayIn(400), '2027-02-30', 'Tuesday']) expect(holds(day)).toEqual(refused);
+    // It was pressed days ago and waited for a computer. By now the day has come, or is over.
+    const daysAgo = Date.now() - 3 * 86_400_000;
+    expect(holds(dayIn(0), daysAgo)).toMatchObject({ ok: true, message: putOffWords(dayIn(0)) });
+    expect(holds(dayIn(-1), daysAgo)).toEqual(refused);
   });
 
   it('"Done" closes a single step, and one step of several leaves the others open', () => {

@@ -889,7 +889,7 @@ export function reconcileDecisionDraftAfterConflict(args: ConflictedDraft): Deci
   }));
 
   const refused = Object.fromEntries(submittedDecisions.map(({ index, choice, overrideText = '' }) =>
-    [index, choice === 'offered' ? { choice, text: '', changed: overrideText } : { ...previousDraft?.rows[index], choice, text: overrideText }]));
+    [index, { ...previousDraft?.rows[index], choice, ...(choice !== 'offered' ? { text: overrideText } : { text: '', ...(overrideText && { changed: overrideText }) }) }]));
   const numbers = refreshedCard.items.map(shownNumber);
   const numbersThen = submittedNumbers ?? numbers;
   const since = typedText({ ...currentDraft, rows: placeless(currentDraft.rows) },

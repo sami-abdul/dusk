@@ -47,7 +47,7 @@ function messagesOf(card: InboxCard): Message[] {
 }
 
 /** What the agent gets of some answers. */
-const said = (answers: DecisionSelection[]) => JSON.stringify(answers.map(({ index, choice, offered, overrideText }) => [index, choice, offered, overrideText]));
+const said = (answers: DecisionSelection[]) => JSON.stringify(answers.map(({ index, choice, offered, until, overrideText }) => [index, choice, offered, until, overrideText]));
 /** What their questions were when they were given. The server refuses an answer for good once that is no longer so. */
 const given = (answers: DecisionSelection[]) => JSON.stringify(answers.map(
   ({ reading, expectedAsk, expectedContext, expectedDefaultAction, expectedPriorAnsweredAt }) =>

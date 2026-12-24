@@ -138,9 +138,11 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
     back.current = null;
     el.focus();
   };
+  /** Another answer or "Not now" is picked, here or by a key. It takes the place of the open text, which stays as it was changed. */
+  const isElse = asksUntil !== null || (draft.choice !== null && !chosenPress(row, draft)?.sent);
   useEffect(() => {
-    if (!pending) setOpened(false);
-  }, [pending]);
+    if (!pending || isElse) setOpened(false);
+  }, [pending, isElse]);
   const { reading } = row;
   const number = multi && row.numbered ? row.number : null;
   const said = row.answered && wordsOf(row.answered);
@@ -224,7 +226,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
   const sent = answers.find((press) => press.sent);
   const message = sent && reading?.brings.find(({ what }) => what === 'message');
   /** The text for somebody is open, to be changed before it is sent. */
-  const editing = Boolean(message) && !reads && (opened || draft.changed !== undefined);
+  const editing = Boolean(message) && !reads && (opened || (draft.changed !== undefined && !isElse));
   const text = draft.changed ?? message?.text ?? '';
 
   const small = cn('[overflow-wrap:anywhere]', roomy ? 'text-[13.5px] leading-[19px]' : 'text-[12.5px] leading-[18px]');
