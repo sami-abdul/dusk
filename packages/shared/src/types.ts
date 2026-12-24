@@ -10,6 +10,7 @@ import type { CommsPerson } from './contracts/comms.js';
 import type { ContextVisibilityState } from './contracts/contexts.js';
 import type { T3Health } from './contracts/environments.js';
 import type { WorkstreamsFoundEvent } from './contracts/found-workstreams.js';
+import type { Needed } from './contracts/needed.js';
 import type { AlertRefusal, AlertSettings, TidyingFault } from './contracts/onboarding.js';
 import type { PageAlert } from './contracts/page-alerts.js';
 import type { WorkstreamsUpdatedEvent } from './contracts/workstreams.js';
@@ -21,6 +22,7 @@ export * from './contracts/comms.js';
 export * from './contracts/connectors.js';
 export * from './contracts/environments.js';
 export * from './contracts/found-workstreams.js';
+export * from './contracts/needed.js';
 export * from './contracts/onboarding.js';
 export * from './contracts/page-alerts.js';
 export * from './contracts/sign-in.js';
@@ -78,6 +80,8 @@ export interface NeedsOperatorItem {
   sensitive?: boolean;
   deadlinePkt: string | null;
   deadlineAt?: string | null;
+  /** When the person is needed for it, where somebody read that. It goes before `deadlineAt`, which the rules found. */
+  needed?: Needed | null;
   /** What the picked plan read of this item. Only on a card with `askReading`. */
   reading?: AskItem;
 }
@@ -135,6 +139,18 @@ export interface InboxCard {
   /** Since when the picked plan reads that message. The buttons wait for it for `ASK_READ_WAIT_MS` at most. */
   askReadSince?: string;
 }
+
+/** Why the run of a card failed, as T3 says it. The server puts it in `metadata.failure`. */
+export interface RunFailure {
+  /** In T3's own words, or null when it gives none. */
+  reason: string | null;
+  /** When the limit of the plan that stopped the run is over. */
+  limitEndsAt?: string;
+  /** T3 has the agent go on by itself then. */
+  goesOn?: boolean;
+}
+/** How the card of a failed run begins when its agent left no word on it. */
+export const RUN_STOPPED = 'The run stopped';
 
 export interface OpenPullRequest {
   repository: string;

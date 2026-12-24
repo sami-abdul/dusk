@@ -2794,9 +2794,9 @@ describe('Upgrade from main', () => {
   const at = (minutes: number) => new Date(Date.parse(date) + minutes * 60_000).toISOString();
   const note = { id: 'later-note', role: 'assistant' as const, updatedAt: at(5), text: 'Trying the build again.' };
   // A run that fails before it starts writes nothing. What the thread holds stays as it was.
-  for (const { how, fails, body } of [
-    { how: 'before it starts', fails: { latestRunStartedAt: null, updatedAt: at(4) }, body: 'Run failed' },
-    { how: 'without a report', fails: { latestRunStartedAt: at(4), latestVisibleMessage: note, updatedAt: at(6) }, body: note.text },
+  for (const { how, fails } of [
+    { how: 'before it starts', fails: { latestRunStartedAt: null, updatedAt: at(4) } },
+    { how: 'without a report', fails: { latestRunStartedAt: at(4), latestVisibleMessage: note, updatedAt: at(6) } },
   ]) {
     it(`keeps an old failed run one card with no new alert through a restart, and gives the next run its own card and one alert when it fails ${how}`, async () => {
       Object.assign(READER_BOUNDS, { askWaitMs: 400 });
@@ -2846,9 +2846,9 @@ describe('Upgrade from main', () => {
       await new Promise((resolve) => setTimeout(resolve, 900));
       expect(shown(app)).toEqual([card.id, second].sort());
       expect(alerted().map((c) => c.id)).toEqual([second]);
-      // run-1's report is run-1's: run-2's card and its alert take no words from it.
+      // run-1's report is run-1's: run-2's card and its alert take no words from it, nor from what was said since.
       for (const c of [app.sync.buildSnapshot().cards.find((one) => one.id === second), ...alerted()]) {
-        expect([c?.summary, c?.body]).toEqual(['Run failed', body]);
+        expect([c?.summary, c?.body]).toEqual(['The run stopped', 'The run stopped. T3 does not say why.']);
       }
       await app.close();
     }, 20_000);

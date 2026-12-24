@@ -303,11 +303,14 @@ const COMPONENTS = {
   'local-file': InlineLocalFile,
 } as unknown as Components;
 
-/** A text as it was written, line by line. */
-function AsWritten({ text }: { text: string }) {
+/** A web address among plain words, without the sign that ends their sentence. Brackets that it opens and closes are part of it. */
+const WEB_ADDRESS = /(https?:\/\/(?:[^\s<>"'`()]|\([^\s<>"'`()]*\))*(?:[^\s<>"'`().,:;!?\]}]|\([^\s<>"'`()]*\)))/;
+
+/** A text as it was written, line by line. With `links`, its web addresses open. */
+function AsWritten({ text, links = false }: { text: string; links?: boolean }) {
   return (
     <p data-as-written className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-      {text}
+      {links ? text.split(WEB_ADDRESS).map((part, i) => (i % 2 ? <Anchor key={i} href={part}>{part}</Anchor> : part)) : text}
     </p>
   );
 }
@@ -372,6 +375,8 @@ export interface RichContentProps {
   className?: string;
   /** Tighter type for previews and side panels. */
   compact?: boolean;
+  /** Words that were never Markdown, such as an error. They show as they were written, and their links open. */
+  asWritten?: boolean;
 }
 
 /**
@@ -380,16 +385,15 @@ export interface RichContentProps {
  * viewer, code in the code frame and HTML in a locked preview. Raw HTML in a message is never
  * rendered: it shows as the text it is. So does a whole message that is too much for Markdown.
  */
-export const RichContent = memo(function RichContent({ content, className, compact = false }: RichContentProps) {
+export const RichContent = memo(function RichContent({ content, className, compact = false, asWritten = false }: RichContentProps) {
   const text = content.replace(/\r\n?/g, '\n');
-  const source = sourceOf(text);
   return (
     <div
       data-rich-content
       className={cn('typeset ci-prose min-w-0', compact && 'typeset-compact ci-prose-compact', className)}
     >
       <MessageBoundary text={text}>
-        <MarkdownOrAsWritten source={source} text={text} />
+        {asWritten ? <AsWritten text={text} links /> : <MarkdownOrAsWritten source={sourceOf(text)} text={text} />}
       </MessageBoundary>
     </div>
   );
