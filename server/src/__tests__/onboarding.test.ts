@@ -12,8 +12,7 @@ import {
   OnboardingAwarePushService,
 } from '../onboarding/apply.js';
 import { quietHoursToPkt, timeZoneOffsetMinutes } from '../onboarding/quiet-hours.js';
-import { encodeQr, qrRows, type QrMatrix } from '../onboarding/qr.js';
-import { buildPairPayload, installLinksFromEnv, toStateDto } from '../onboarding/routes.js';
+import { toStateDto } from '../onboarding/routes.js';
 import {
   applyClusterOverrides,
   assertReadOnlySql,
@@ -347,7 +346,7 @@ describe('onboarding store: draft, commit, replay', () => {
     const draft = onboarding.patch({ currentStep: 3, workspaceOverrides: [{ clusterId: 'ws:a', label: 'Alpha' }] });
     onboarding.complete({ expectedVersion: draft.version });
     onboarding.reset();
-    onboarding.issuePairCode(600);
+    onboarding.phoneSignedIn();
     expect(tables()).toEqual(before);
     store.close();
   });
@@ -401,76 +400,28 @@ describe('onboarding store: draft, commit, replay', () => {
   });
 });
 
-describe('onboarding store: mobile pairing codes', () => {
-  it('redeems a code once, by QR token or typed short code', () => {
-    const { store, onboarding } = clockStore();
-    const first = onboarding.issuePairCode(600);
-    expect(first.shortCode).toMatch(/^[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}$/);
-    expect(first.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    // Only hashes are stored.
-    const raw = JSON.stringify(store.db.prepare('SELECT * FROM onboarding_pair_codes').all());
-    expect(raw).not.toContain(first.token);
-    expect(raw).not.toContain(first.shortCode);
-
-    expect(onboarding.redeemPairCode(first.token)).toBe(true);
-    expect(onboarding.redeemPairCode(first.token)).toBe(false);
-    expect(onboarding.read().mobilePaired).toBe(true);
-
-    const second = onboarding.issuePairCode(600);
-    expect(onboarding.redeemPairCode(second.shortCode.toLowerCase().replace('-', ' '))).toBe(true);
-    store.close();
-  });
-
-  it('revokes older codes on reissue and refuses expired ones', () => {
-    const { store, onboarding, advance } = clockStore();
-    const first = onboarding.issuePairCode(600);
-    const second = onboarding.issuePairCode(600);
-    expect(onboarding.redeemPairCode(first.token)).toBe(false);
-    expect(onboarding.activePairCode()?.id).toBe(second.id);
-    advance(601_000);
-    expect(onboarding.activePairCode()).toBeNull();
-    expect(onboarding.redeemPairCode(second.token)).toBe(false);
-    expect(onboarding.redeemPairCode('')).toBe(false);
-    expect(onboarding.redeemPairCode('x'.repeat(500))).toBe(false);
-    // Day-old rows are purged on the next issue.
-    advance(25 * 3_600_000);
-    onboarding.issuePairCode(600);
-    expect((store.db.prepare('SELECT COUNT(*) AS n FROM onboarding_pair_codes').get() as { n: number }).n).toBe(1);
-    expect(onboarding.read().mobilePaired).toBe(false);
-    store.close();
-  });
-
-  it('marks the phone paired without making the setup window\'s draft look stale', () => {
+describe('onboarding store: a phone signed in', () => {
+  it('is kept without making the setup window\'s draft look stale', () => {
     const { store, onboarding } = clockStore();
     const saved = onboarding.patch({ currentStep: 2, expectedVersion: 0 });
-    const code = onboarding.issuePairCode(600);
-    expect(onboarding.redeemPairCode(code.shortCode)).toBe(true);
+    onboarding.phoneSignedIn();
     expect(onboarding.read()).toMatchObject({ mobilePaired: true, version: saved.version });
     // The setup window still holds the version it saved with, and its next save goes through.
     expect(onboarding.patch({ currentStep: 3, expectedVersion: saved.version })).toMatchObject({ currentStep: 3, mobilePaired: true });
 
     // A row deleted by hand is recreated before the flag is set.
     store.db.exec('DELETE FROM onboarding_state');
-    expect(onboarding.redeemPairCode(onboarding.issuePairCode(600).token)).toBe(true);
+    onboarding.phoneSignedIn();
     expect(onboarding.read().mobilePaired).toBe(true);
     store.close();
   });
 
-  it('builds a payload with the host and the token, URL-encoded', () => {
-    expect(buildPairPayload('https://box.example.ts.net:8470', 'abc_-1')).toBe(
-      'dusk://pair?v=1&host=https%3A%2F%2Fbox.example.ts.net%3A8470&code=abc_-1'
-    );
-  });
-
-  it('reads install links only from https environment values', () => {
-    expect(installLinksFromEnv({})).toEqual({ appStore: null, testFlight: null, android: null });
-    expect(
-      installLinksFromEnv({
-        DUSK_MOBILE_IOS_URL: 'https://apps.example.com/dusk',
-        DUSK_MOBILE_TESTFLIGHT_URL: 'javascript:alert(1)',
-        DUSK_MOBILE_ANDROID_URL: 'http://insecure.example.com',
-      })
-    ).toEqual({ appStore: 'https://apps.example.com/dusk', testFlight: null, android: null });
+  it('drops the codes that earlier builds kept', () => {
+    const { store } = clockStore();
+    store.db.exec('CREATE TABLE onboarding_pair_codes (id TEXT PRIMARY KEY)');
+    new OnboardingStore(store);
+    expect(store.db.prepare("SELECT name FROM sqlite_master WHERE name LIKE '%pair_codes%'").all()).toEqual([]);
+    store.close();
   });
 });
 
@@ -1326,8 +1277,8 @@ describe('reading provider limits from T3', () => {
     expect(parsed).toEqual([
       { instanceId: 'claudeAgent', driver: 'claudeAgent', enabled: true, status: 'ready', auth: 'authenticated', limits: {
         windows: [
-          { kind: 'session', label: 'Session', usedPercent: 33.4, resetsAt: null },
-          { kind: 'other', label: 'Odd', usedPercent: 100, resetsAt: '2026-12-23T00:00:00.000Z' },
+          { id: 'w1', kind: 'session', label: 'Session', usedPercent: 33.4, resetsAt: null },
+          { id: 'w2', kind: 'other', label: 'Odd', usedPercent: 100, resetsAt: '2026-12-23T00:00:00.000Z' },
         ], needsUsageAccess: false, unavailable: null } },
       { instanceId: 'codex', driver: 'codex', enabled: true, status: 'warning', auth: 'unknown', limits: {
         windows: [], needsUsageAccess: false, unavailable: 'probeFailed' } },
@@ -1343,130 +1294,6 @@ describe('stored maintenance choices from earlier builds', () => {
     expect(upgradeStoredMaintenance({ rulesOnly: false, providerInstanceId: 'slot', model: 'm', effort: null }))
       .toEqual({ providerInstanceId: 'slot', model: 'm', effort: null });
     expect(upgradeStoredMaintenance(null)).toBeNull();
-  });
-});
-
-/** Reads a version 1 to 6 symbol back: format bits, codewords, Reed-Solomon check and the byte payload. */
-function decodeSmallQr(m: QrMatrix): string {
-  const { size, version, modules } = m;
-  const dark = (x: number, y: number) => modules[y][x];
-  // Format bits around the top-left finder, least significant first, then the BCH check.
-  const formatBit = (i: number) =>
-    i <= 5 ? dark(8, i) : i === 6 ? dark(8, 7) : i === 7 ? dark(8, 8) : i === 8 ? dark(7, 8) : dark(14 - i, 8);
-  let format = 0;
-  for (let i = 0; i < 15; i++) if (formatBit(i)) format |= 1 << i;
-  const raw = format ^ 0x5412;
-  let rem = raw >> 10;
-  for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >> 9) * 0x537);
-  expect(((raw >> 10) << 10) | (rem & 0x3ff)).toBe(raw);
-  const eccBits = raw >> 13;
-  const mask = (raw >> 10) & 7;
-  expect(mask).toBe(m.mask);
-  expect({ 1: 'L', 0: 'M', 3: 'Q', 2: 'H' }[eccBits]).toBe(m.errorCorrection);
-
-  const align = version === 1 ? [] : [6, 4 * version + 10];
-  const isFunction = (x: number, y: number) => {
-    if (x === 6 || y === 6) return true;
-    if ((x < 9 && y < 9) || (x >= size - 8 && y < 9) || (x < 9 && y >= size - 8)) return true;
-    for (const ay of align)
-      for (const ax of align) {
-        if ((ax === 6 && ay === 6) || (ax === 6 && ay === size - 7) || (ax === size - 7 && ay === 6)) continue;
-        if (Math.abs(x - ax) <= 2 && Math.abs(y - ay) <= 2) return true;
-      }
-    return false;
-  };
-  const masks = [
-    (x: number, y: number) => (x + y) % 2 === 0,
-    (_x: number, y: number) => y % 2 === 0,
-    (x: number) => x % 3 === 0,
-    (x: number, y: number) => (x + y) % 3 === 0,
-    (x: number, y: number) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0,
-    (x: number, y: number) => ((x * y) % 2) + ((x * y) % 3) === 0,
-    (x: number, y: number) => (((x * y) % 2) + ((x * y) % 3)) % 2 === 0,
-    (x: number, y: number) => (((x + y) % 2) + ((x * y) % 3)) % 2 === 0,
-  ];
-  const bits: number[] = [];
-  let upward = true;
-  for (let right = size - 1; right >= 1; right -= 2) {
-    if (right === 6) right = 5;
-    for (let v = 0; v < size; v++) {
-      const y = upward ? size - 1 - v : v;
-      for (let j = 0; j < 2; j++) {
-        const x = right - j;
-        if (isFunction(x, y)) continue;
-        bits.push(Number(dark(x, y) !== masks[mask](x, y)));
-      }
-    }
-    upward = !upward;
-  }
-  const codewords: number[] = [];
-  for (let i = 0; i + 8 <= bits.length; i += 8) codewords.push(parseInt(bits.slice(i, i + 8).join(''), 2));
-
-  // Block layout for the sizes the tests use: [total codewords, blocks, ECC per block].
-  const layout: Record<string, [number, number, number]> = {
-    '1M': [26, 1, 10],
-    '1H': [26, 1, 17],
-    '6M': [172, 4, 16],
-  };
-  const [total, blocks, eccLen] = layout[`${version}${m.errorCorrection}`];
-  const dataLen = total / blocks - eccLen;
-  const dataBlocks = Array.from({ length: blocks }, (_, b) => Array.from({ length: dataLen }, (_, i) => codewords[i * blocks + b]));
-  const eccBlocks = Array.from({ length: blocks }, (_, b) =>
-    Array.from({ length: eccLen }, (_, i) => codewords[dataLen * blocks + i * blocks + b])
-  );
-  const exp: number[] = [];
-  const log: number[] = new Array(256).fill(0);
-  for (let i = 0, x = 1; i < 255; i++, x = x & 0x80 ? ((x << 1) ^ 0x11d) & 0xff : x << 1) {
-    exp[i] = x;
-    log[x] = i;
-  }
-  const mul = (a: number, b: number) => (a && b ? exp[(log[a] + log[b]) % 255] : 0);
-  for (let b = 0; b < blocks; b++) {
-    const word = [...dataBlocks[b], ...eccBlocks[b]];
-    for (let i = 0; i < eccLen; i++) {
-      let syndrome = 0;
-      for (const c of word) syndrome = mul(syndrome, exp[i]) ^ c;
-      expect(syndrome).toBe(0);
-    }
-  }
-  const data = dataBlocks.flat();
-  const stream = data.flatMap((byte) => Array.from({ length: 8 }, (_, i) => (byte >> (7 - i)) & 1));
-  const read = (from: number, len: number) => parseInt(stream.slice(from, from + len).join(''), 2);
-  expect(read(0, 4)).toBe(0b0100);
-  const count = read(4, 8);
-  const bytes = Uint8Array.from({ length: count }, (_, i) => read(12 + i * 8, 8));
-  return new TextDecoder().decode(bytes);
-}
-
-describe('QR encoder', () => {
-  it('produces standard symbols that decode back to the text', () => {
-    for (const [text, ecc] of [
-      ['A', 'M'],
-      ['Dusk', 'H'],
-      ['AAAAAAAAAAAAAA', 'M'],
-    ] as const) {
-      const matrix = encodeQr(text, { errorCorrection: ecc });
-      expect(matrix.version).toBe(1);
-      expect(decodeSmallQr(matrix)).toBe(text);
-    }
-    const payload = buildPairPayload('http://127.0.0.1:8470', 'A'.repeat(43));
-    const pairing = encodeQr(payload, { errorCorrection: 'M' });
-    expect(pairing).toMatchObject({ version: 6, size: 41 });
-    expect(decodeSmallQr(pairing)).toBe(payload);
-    // Every forced mask still decodes.
-    for (let mask = 0; mask < 8; mask++) expect(decodeSmallQr(encodeQr('Dusk', { errorCorrection: 'H', mask }))).toBe('Dusk');
-  });
-
-  it('draws the finder patterns and grows with the payload', () => {
-    const rows = qrRows(encodeQr('x'.repeat(300), { errorCorrection: 'M' }));
-    const size = rows.length;
-    const finder = ['1111111', '1000001', '1011101', '1011101', '1011101', '1000001', '1111111'];
-    for (let i = 0; i < 7; i++) {
-      expect(rows[i].slice(0, 7)).toBe(finder[i]);
-      expect(rows[i].slice(size - 7)).toBe(finder[i]);
-      expect(rows[size - 7 + i].slice(0, 7)).toBe(finder[i]);
-    }
-    expect(() => encodeQr('x'.repeat(3000))).toThrow(RangeError);
   });
 });
 
@@ -1634,95 +1461,6 @@ esac
 `, { mode: 0o700 });
     const { preview } = (await inject('POST', '/api/onboarding/scan-preview', { refresh: true })).json();
     expect(preview).toMatchObject({ source: 'live', t3Connected: true, totals: { userThreads: 0 } });
-  });
-
-  it('issues short-lived pairing codes with a scannable QR, rate limited', async () => {
-    server = await start();
-    const res = await inject('POST', '/api/onboarding/mobile-pair-code', {});
-    expect(res.statusCode).toBe(200);
-    expect(res.headers['cache-control']).toContain('no-store');
-    const { session } = res.json();
-    expect(session.shortCode).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
-    expect(session.ttlSeconds).toBe(600);
-    expect(Date.parse(session.expiresAt) - Date.now()).toBeGreaterThan(590_000);
-    expect(session.payload).toMatch(/^dusk:\/\/pair\?v=1&host=https%3A%2F%2Fbox\.example\.ts\.net&code=[A-Za-z0-9_-]{43}$/);
-    expect(session.qr.modules).toHaveLength(session.qr.size);
-    expect(session.qr.size).toBe(17 + 4 * session.qr.version);
-    expect(session.qr.svgDataUri).toMatch(/^data:image\/svg\+xml;base64,/);
-    expect(Buffer.from(session.qr.svgDataUri.split(',')[1], 'base64').toString()).toContain('<svg');
-    expect(session.install).toEqual({ appStore: null, testFlight: null, android: null });
-    for (let i = 0; i < 5; i++) expect((await inject('POST', '/api/onboarding/mobile-pair-code', {})).statusCode).toBe(200);
-    expect((await inject('POST', '/api/onboarding/mobile-pair-code', {})).statusCode).toBe(429);
-  });
-
-  it('pairs a phone once by code without a session, and refuses replayed, replaced and expired codes', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(NOW);
-    const token = 'operator-api-token-for-tests';
-    server = await start({ apiToken: token });
-    const authed = (method: 'GET' | 'POST', url: string, payload?: Record<string, unknown>) =>
-      server!.app.inject({ method, url, headers: { authorization: `Bearer ${token}` }, ...(payload ? { payload } : {}) });
-    const redeem = (code: unknown) => inject('POST', '/api/onboarding/mobile-pair-redeem', { code });
-    const issue = async () => (await authed('POST', '/api/onboarding/mobile-pair-code', {})).json().session;
-    const secretOf = (payload: string) => new URL(payload).searchParams.get('code')!;
-
-    // Issuing a code and reading state still need the session; only the redeem is open.
-    expect((await inject('POST', '/api/onboarding/mobile-pair-code', {})).statusCode).toBe(401);
-    expect((await inject('GET', '/api/onboarding/state')).statusCode).toBe(401);
-    expect((await inject('GET', '/api/onboarding/mobile-pair-redeem')).statusCode).toBe(401);
-    const before = (await authed('GET', '/api/onboarding/state')).json().state;
-    expect(before.mobile.paired).toBe(false);
-
-    const first = await issue();
-    const paired = await redeem(first.shortCode.toLowerCase());
-    expect(paired.statusCode).toBe(200);
-    expect(paired.headers['cache-control']).toContain('no-store');
-    expect(paired.json()).toEqual({ ok: true, paired: true });
-    expect(paired.body).not.toContain(token);
-    const after = (await authed('GET', '/api/onboarding/state')).json().state;
-    expect(after.mobile.paired).toBe(true);
-    expect(after.version).toBe(before.version);
-
-    // Replay: the same code, typed or scanned, works once.
-    expect((await redeem(first.shortCode)).statusCode).toBe(400);
-    expect((await redeem(secretOf(first.payload))).statusCode).toBe(400);
-
-    // Replacement: a newer code retires the older one.
-    const older = await issue();
-    const newer = await issue();
-    const refused = await redeem(secretOf(older.payload));
-    expect(refused.statusCode).toBe(400);
-    expect(refused.json()).toMatchObject({ ok: false, error: expect.stringMatching(/new code/) });
-    expect((await redeem(secretOf(newer.payload))).statusCode).toBe(200);
-
-    // Expiry: ten minutes and the code is gone.
-    const late = await issue();
-    vi.setSystemTime(new Date(NOW.getTime() + 601_000));
-    expect((await redeem(secretOf(late.payload))).statusCode).toBe(400);
-
-    // Bad bodies never reach the store.
-    expect((await inject('POST', '/api/onboarding/mobile-pair-redeem', {})).statusCode).toBe(400);
-    expect((await redeem('   ')).statusCode).toBe(400);
-    expect((await redeem('x'.repeat(129))).statusCode).toBe(400);
-    expect((await inject('POST', '/api/onboarding/mobile-pair-redeem', { code: 'ABCD-EFGH', token })).statusCode).toBe(400);
-  });
-
-  it('allows ten redeem attempts a minute across the host', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(NOW);
-    server = await start();
-    const { session } = (await inject('POST', '/api/onboarding/mobile-pair-code', {})).json();
-    for (let i = 0; i < 10; i++) {
-      expect((await inject('POST', '/api/onboarding/mobile-pair-redeem', { code: `WRONG-${i}` })).statusCode).toBe(400);
-    }
-    // The eleventh is refused before the store sees it, so even the right code waits.
-    const limited = await inject('POST', '/api/onboarding/mobile-pair-redeem', { code: session.shortCode });
-    expect(limited.statusCode).toBe(429);
-    expect(limited.json().error).toMatch(/Wait a minute/);
-    expect((await inject('GET', '/api/onboarding/state')).json().state.mobile.paired).toBe(false);
-
-    vi.setSystemTime(new Date(NOW.getTime() + 61_000));
-    expect((await inject('POST', '/api/onboarding/mobile-pair-redeem', { code: session.shortCode })).statusCode).toBe(200);
   });
 
   it('dismisses the mobile pill without touching the flow', async () => {

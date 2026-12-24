@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { sha256Hex } from '@dusk/shared/decisions';
 import { isStateChanges, stateName, withChanges } from '@dusk/shared/state-changes';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SIGNED_OUT } from '../access/asker.js';
+import { SignIns } from '../access/sign-ins.js';
+import type { Asked } from '../access/where-from.js';
 import { extractValidAnsweredDecisions } from '../services/decisions.js';
 import { T3HostAdapter } from '../t3-host/adapter.js';
 import { closedIn, emptyEvidence, inOrder, noteHuman, noteWindow, OUT_OF_SIGHT, type Aside } from '../t3-host/asks.js';
@@ -832,6 +835,31 @@ describe('A read of a thread that does not hold the ask', () => {
 
   it('was taken out of the thread when the newest messages span its time', () => {
     expect(closedIn({ kind: 'closing', askId: 'ask', askAt: at(31) }, [...newest, begin])).toBe('superseded_in_t3');
+  });
+});
+
+describe('An answer from a browser that was signed out meanwhile', () => {
+  it.each<['reply' | 'decide' | 'take-default', object]>([
+    ['reply', { message: 'Use blue', clientRequestId: 'one' }],
+    ['decide', { decisions: [{ index: 0, choice: 'default' }], clientRequestId: 'one' }],
+    ['take-default', {}],
+  ])('does not go to the other machine, and the same one from another browser does: %s', async (route, body) => {
+    const { t3, inbox } = await studio({}, THREE);
+    const signIns = new SignIns(inbox.store, '');
+    const asked = { headers: {}, socket: {} } as Asked;
+    const { id, secret } = signIns.make(asked, { device: 'iphone', browser: 'safari', tailscaleDevice: null });
+    const note = inbox.store.recordDispatchedReply.bind(inbox.store);
+    vi.spyOn(inbox.store, 'recordDispatchedReply').mockImplementationOnce((...sent) => { signIns.end(id); return note(...sent); });
+    const card = cardOf(t3, inbox);
+    const res = await inbox.app.inject({
+      method: 'POST', url: `/api/cards/${encodeURIComponent(card.id)}/${route}`, payload: { expectedAskMessageId: card.askMessageId, ...body },
+      headers: { cookie: signIns.cookie(secret, asked) },
+    });
+    expect({ status: res.statusCode, ...res.json() }).toEqual({ status: 409, error: SIGNED_OUT, dispatchFailedBeforeDelivery: true });
+    expect(t3.answers()).toEqual([]);
+    expect(cardOf(t3, inbox).status).toBe('open');
+    expect(await send(inbox, card, route, body)).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toHaveLength(1);
   });
 });
 
