@@ -95,16 +95,16 @@ export type ModelSelection = z.infer<typeof modelSelection>;
 const newThreadChoices = z.object({
   defaultModelSelection: modelSelection.nullish().catch(undefined),
   fallbackModelSelection: modelSelection.nullish().catch(undefined),
-  /** How much an agent may do without asking, such as `full-access`. */
-  defaultRuntimeMode: z.string().min(1).max(80).optional().catch(undefined),
+  /** How much an agent may do without asking, such as `full-access`. Empty when it cannot be read: what is set for all may be more, so nothing stands in for it. */
+  defaultRuntimeMode: z.string().min(1).max(80).nullish().catch(''),
   /** `worktree`, or `local` for the project's folder. */
   defaultThreadEnvMode: z.string().max(80).nullish().catch(undefined),
   newWorktreesStartFromOrigin: z.boolean().optional().catch(undefined),
 });
 export type NewThreadChoices = z.infer<typeof newThreadChoices>;
-/** The part of T3's settings that a new thread takes, with what is set for single projects, by their ID. */
+/** The part of T3's settings that a new thread takes, with what is set for single projects, by their ID. When that cannot be read, none of it counts. */
 export const newThreadSettings = newThreadChoices.extend({
-  projectSettingsOverrides: z.record(z.string(), newThreadChoices.catch({})).optional().catch(undefined),
+  projectSettingsOverrides: z.record(z.string(), newThreadChoices.catch({})).nullish(),
   /** The projects' own rows say nothing more: T3 has moved what they said into the settings above. */
   projectSettingsFolded: z.boolean().optional().catch(undefined),
 });

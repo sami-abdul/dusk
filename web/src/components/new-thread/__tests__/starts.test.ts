@@ -84,6 +84,15 @@ describe('what a failure says', () => {
     expect(readFailure(error)).toMatchObject({ refused, twice });
     expect(readFailure(error).why).toMatch(/^[A-Z].*\.$/);
   });
+
+  it.each<[string, unknown, boolean]>([
+    ['the browser was signed out', refusal(401, 'Sign in again.'), false],
+    ['the disk is full', refusal(503, 'Local storage could not save the request reservation.', true), false],
+    ['something in between said no', refusal(403, 'Forbidden.'), false],
+    ['T3 made no thread', refusal(502, 'T3 has no branch “release”.', true), true],
+  ])('of a try after one that may have worked, when %s', (_name, error, refused) => {
+    expect(readFailure(error, true)).toMatchObject({ refused, twice: false });
+  });
 });
 
 describe('the text of a start', () => {
@@ -115,6 +124,10 @@ describe('the text of a start', () => {
   it('survives in the shape an older version kept it', () => {
     writeDraft('work', { projectId: 'p-app', title: 'Winter sale', message: 'Build it.', selectedSub: 'codex_studio', model: 'gpt-6', branchName: 'feat/sale' } as unknown as ThreadForm);
     expect(readDraft('work')).toMatchObject({ projectId: 'p-app', title: 'Winter sale', message: 'Build it.', branchName: 'feat/sale', plan: null, useWorktree: null });
+    writeDraft('work', { projectId: 'p-app', title: '', message: 'Build it.', useWorktree: false } as unknown as ThreadForm);
+    expect(readDraft('work')?.useWorktree).toBeNull();
+    writeDraft('work', form({ useWorktree: false }));
+    expect(readDraft('work')?.useWorktree).toBe(false);
   });
 });
 
@@ -164,6 +177,17 @@ describe('a start whose window is closed', () => {
     forgetRunningForTest();
     expect(pendingStart()).toMatchObject({ id: 'ws-1', running: false });
     expect(pendingStart()?.why).toBeUndefined();
+  });
+
+  it('stays open when a further try never got as far as T3', async () => {
+    request.mockRejectedValue(refusal(401, 'Sign in again.'));
+    await send(start(), () => {}, true);
+    expect(pendingStart()).toMatchObject({ id: 'ws-1', running: false });
+    await send(start({ further: true }), () => {});
+    expect(pendingStart()).toMatchObject({ id: 'ws-1', running: false });
+    // Through the `t3` command the person has looked in T3 before the further try.
+    await send(start({ environmentId: undefined, machine: null }), () => {}, true);
+    expect(pendingStart()).toBeNull();
   });
 
   it('tells an open window in place of a notice', async () => {

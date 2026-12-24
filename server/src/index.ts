@@ -3,7 +3,7 @@ import { T3_ASKS } from './t3-host/adapter.js';
 import { REWORDED } from './t3-host/asks.js';
 import { scoped, whyClosed } from './t3-host/linked-cards.js';
 import { closedByThread, linkedSource, type LinkedSource } from './t3-host/linked-source.js';
-import { refusalOf, type NewThread } from './t3-host/new-thread.js';
+import { refusalOf, withoutFolders, type NewThread } from './t3-host/new-thread.js';
 import { replyIds, startIds, type ReplyIds } from './t3-host/reply-ids.js';
 import { HostError, UnknownOutcome } from './t3-host/types.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
@@ -4030,7 +4030,8 @@ export async function createApp(opts?: {
       return reply
         .code(res.timedOut ? 504 : 502)
         .send({
-          error: refusal ?? (res.stderr || 'T3 did not say which thread it started.'),
+          // What this app says itself before a start may name the command that is missing.
+          error: refusal ?? ((res.failedBeforeDelivery ? res.stderr : withoutFolders(res.stderr)) || 'T3 did not say which thread it started.'),
           ...(preDelivery ? { dispatchFailedBeforeDelivery: true } : {}),
         });
     }

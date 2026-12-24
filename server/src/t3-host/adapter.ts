@@ -24,7 +24,7 @@ import { WorkList } from './work-list.js';
 import { BRAND } from '@dusk/shared/brand';
 import type { EnvironmentView, LinkedEnvironmentStatus } from '@dusk/shared/types';
 import { environmentNameSchema } from '@dusk/shared/schemas';
-import { BASE_SCOPES, HostError, dispatchPayload, environmentId, pairingCredential, routeOrder,
+import { BASE_SCOPES, HostError, UnknownOutcome, dispatchPayload, environmentId, pairingCredential, routeOrder,
   type AuthSession, type Descriptor, type Dispatch, type Environment, type HostStatus, type Patch, type Project, type Projection,
   type Route, type RouteKind, type ShellThread, type StreamEvent } from './types.js';
 
@@ -754,7 +754,11 @@ export class T3HostAdapter {
     if (!this.canReply) throw new HostError(`${name} can be read, but no thread can start there. Open Settings, Connections to allow it.`, 403);
     const client = this.client;
     if (!client?.ready || !this.connected) throw offline();
-    const now = await client.newThreadConfig();
+    // A T3 that refuses to say so has said nothing of the start, which an earlier try may have made. So it counts as not known.
+    const now = await client.newThreadConfig().catch((error: unknown) => {
+      if (error instanceof HostError && error.status === 502) return null;
+      throw error;
+    });
     const machine = now && setupOf(now.settings, now.providers, [...this.held().values()].map(({ row }) => row));
     if (now && asked.plan && !offers(now.providers)) throw new HostError(`${name} no longer has the plan or the model you picked. Pick another one.`, 400);
     const plan = asked.plan ? pickedPlan(asked.plan) : machine && planFor(machine, project, Date.now());
@@ -769,7 +773,10 @@ export class T3HostAdapter {
       return await client.launch(command);
     } catch (error) {
       if (!(error instanceof HostError) || error.status !== 502) throw error;
-      throw new HostError(whyNotStarted(error.said, start, project.title, name), 502);
+      const why = whyNotStarted(error.said, start, project.title, name);
+      if (why) throw new HostError(why, 502);
+      // T3 may have made the thread and failed on its first message. Then the same start goes on where that one stopped.
+      throw new UnknownOutcome(`T3 on ${name} stopped before the thread was ready, and gave no reason.`, 502);
     }
   }
 

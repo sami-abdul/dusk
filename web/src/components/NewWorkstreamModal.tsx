@@ -114,8 +114,11 @@ export function NewWorkstreamModal({
   useFocusTrap(open, dialogRef, { autoFocus: false });
 
   const listed = useRef<StartPlace[]>([]);
-  const { projects, t3 } = snapshot;
-  const places = useMemo(() => (listed.current = startPlaces({ projects, t3 }, listed.current)), [projects, t3]);
+  const { projects, t3, contextVisibility } = snapshot;
+  const places = useMemo(
+    () => (listed.current = startPlaces({ projects, t3, contextVisibility }, listed.current)),
+    [projects, t3, contextVisibility]
+  );
   const target = shownTarget(places, form, scope, locked || hasText(form));
   const { place: found, project } = findTarget(places, target);
   const place = found ?? places.find(({ closed }) => !closed) ?? places[0] ?? null;
@@ -135,7 +138,8 @@ export function NewWorkstreamModal({
   const change = (part: Partial<ThreadForm>) => {
     const { scope, form } = now.current;
     // The project on the screen stays with the words typed for it, whatever T3 lists later.
-    const next: ThreadForm = { ...form, ...shownTarget(places, form, scope, hasText(form)), ...part, startId: undefined };
+    const next: ThreadForm = { ...form, ...shownTarget(places, form, scope, hasText(form)), ...part,
+      startId: Object.keys(part).length ? undefined : form.startId };
     writeDraft(scope, next);
     show({ ...now.current, form: next, refusal: null });
   };
@@ -230,7 +234,7 @@ export function NewWorkstreamModal({
     if (!canStart || !place || !project || now.current.pending) return;
     const { startId, ...asked } = form;
     const sent: PendingStart = {
-      id: startId ?? newStartId(), scope, environmentId: project.environmentId, running: true,
+      id: startId ?? newStartId(), scope, environmentId: project.environmentId, running: true, further: startId !== undefined,
       project: project.title, machine: place.id === HERE ? null : place.name,
       form: {
         ...asked, machineId: place.id, projectId: project.id, title: form.title.trim(), message: form.message.trim(), plan: picked,

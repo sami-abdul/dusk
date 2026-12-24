@@ -8,10 +8,11 @@ import { SIGNED_OUT } from '../access/asker.js';
 import { SignIns } from '../access/sign-ins.js';
 import type { Asked } from '../access/where-from.js';
 import { createApp } from '../index.js';
-import { freedomFor, launchOf, listedProject, planFor, setupOf, whyNotStarted, type NewThread } from '../t3-host/new-thread.js';
+import { freedomFor, launchOf, listedProject, planFor, setupOf, whyNotStarted, withoutFolders, type NewThread } from '../t3-host/new-thread.js';
 import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
 import { startIds } from '../t3-host/reply-ids.js';
-import type { NewThreadSettings, Project, ShellThread } from '../t3-host/types.js';
+import { RpcClient } from '../t3-host/rpc-client.js';
+import { HostError, newThreadSettings, type NewThreadSettings, type Project, type ShellThread } from '../t3-host/types.js';
 import { catalog, date, networks, row, standInT3, WORKING_READER, type StandIn } from './stand-in-t3.js';
 import { FOLDER, LAUNCH, SETTINGS, SHELL } from './t3-contract.js';
 
@@ -135,9 +136,24 @@ describe('What goes to T3', () => {
       'Git cannot give Garden shop on Studio a worktree. Start the thread in the project\'s folder.',
       'Git cannot give Garden shop on Studio a worktree. Start the thread in the project\'s folder.',
       'That plan is turned off for Garden shop on Studio. Pick another one.',
-      'T3 on Studio could not start the thread. Try again, or start it in T3.',
-      'T3 on Studio could not start the thread. Try again, or start it in T3.',
+      // T3 may have made the thread before it says these, so they are no refusal.
+      null, null,
     ]);
+  });
+
+  it('is nothing when the freedom set for that project cannot be read, whatever is set for all', () => {
+    const said = (projectSettingsOverrides: unknown) => newThreadSettings.safeParse({ defaultRuntimeMode: 'full-access', projectSettingsOverrides }).data;
+    expect(launch(said({ shop: { defaultRuntimeMode: { mode: 'approval-required' } } })!)).toBeNull();
+    expect(launch(said({ shop: { defaultRuntimeMode: null } })!)?.runtimeMode).toBe('full-access');
+    expect(said('all')).toBeUndefined();
+  });
+
+  it.each([
+    ['Could not open /home/dana/code/garden-shop.', 'Could not open ….'],
+    ['No commit in project "Garden shop" (/home/dana/my code/shop). Pass another.', 'No commit in project "Garden shop". Pass another.'],
+    ['Bad folder: C:\\Users\\dana\\shop', 'Bad folder: …'], ['See https://example.com/help or start and/or stop.', 'See https://example.com/help or start and/or stop.'],
+  ])('leaves the folders out of what the t3 command says: %s', (said, shown) => {
+    expect(withoutFolders(said)).toBe(shown);
   });
 });
 
@@ -432,6 +448,32 @@ describe('One press starts one thread', () => {
     expect(words(studio)).toBe('Build the winter sale page.');
     expect(launches(studio)).toBe(2);
     expect(inbox.audits()).toHaveLength(1);
+  });
+
+  it('when T3 made the thread and says only that something failed', async () => {
+    const studio = await machine('studio');
+    const inbox = await dusk([studio]);
+    const press = randomUUID();
+    studio.state.loses = 'reason';
+    const lost = await inbox.start({}, press);
+    expect(lost).toEqual({ status: 502, error: 'T3 on Studio stopped before the thread was ready, and gave no reason.', mayHaveArrived: true });
+    expect(await inbox.start({}, press)).toMatchObject({ status: 200, threadId: studio.state.started[0].threadId });
+    expect(studio.state.started).toHaveLength(1);
+  });
+
+  it('when the answer gets lost and T3 then refuses to say how it is set', async () => {
+    const studio = await machine('studio');
+    const inbox = await dusk([studio]);
+    const press = randomUUID();
+    studio.state.loses = 'answer';
+    await inbox.start({}, press);
+    await inbox.online(studio);
+    vi.spyOn(RpcClient.prototype, 'newThreadConfig').mockRejectedValueOnce(new HostError('T3 refused the request.', 502));
+    const again = await inbox.start({}, press);
+    expect(again).toMatchObject({ status: 409, mayHaveArrived: true });
+    expect(again.dispatchFailedBeforeDelivery).toBeUndefined();
+    expect((await inbox.start({}, press)).status).toBe(200);
+    expect(studio.state.started).toHaveLength(1);
   });
 
   it('also when Dusk was restarted in between', async () => {

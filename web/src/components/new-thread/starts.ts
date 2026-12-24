@@ -46,6 +46,8 @@ export interface PendingStart {
   project: string;
   machine: string | null;
   running: boolean;
+  /** One with this ID went out before, and may have worked. */
+  further?: boolean;
   /** Why the outcome is not known. Missing when the page was loaded again since. */
   why?: string;
   /** The `t3` command was called for it before, and the server does not call it a second time. */
@@ -76,6 +78,8 @@ function read<T>(key: string): Partial<T> | null {
 export function readDraft(scope: string): ThreadForm | null {
   const kept = read<ThreadForm>(draftKey(scope));
   const form = kept && { ...EMPTY_FORM, ...kept };
+  // The window from before this one kept an unticked box that nobody had touched. It knew no machines.
+  if (form && kept?.machineId === undefined) form.useWorktree ||= null;
   return form && hasText(form) ? form : null;
 }
 
@@ -150,11 +154,16 @@ export function startRequest({ id, environmentId, form }: PendingStart, again = 
   };
 }
 
-/** What a failed start says: that no thread came of it, or that nobody knows. */
-export function readFailure(err: unknown): { refused: boolean; twice: boolean; why: string } {
+/**
+ * What a failed start says: that no thread came of it, or that nobody knows. After an earlier try that may have
+ * worked, a `further` one only settles it when the server got as far as T3. A browser that was signed out meanwhile,
+ * or a full disk, says nothing of that first try.
+ */
+export function readFailure(err: unknown, further = false): { refused: boolean; twice: boolean; why: string } {
   const why = failureText(err);
   if (!(err instanceof ApiError)) return { refused: false, twice: false, why };
   const { status, dispatchFailedBeforeDelivery, outcome, isServerJsonError } = err;
+  if (further && (!dispatchFailedBeforeDelivery || status === 503)) return { refused: false, twice: false, why };
   if (dispatchFailedBeforeDelivery) return { refused: true, twice: false, why };
   if (outcome?.mayHaveArrived) return { refused: false, twice: false, why };
   const said = (status >= 400 && status < 500) || (status === 200 && isServerJsonError);
@@ -203,7 +212,7 @@ export async function send(start: PendingStart, onSnapshot: (state: DashboardSna
     return;
   }
 
-  const { refused, twice, why } = readFailure(error);
+  const { refused, twice, why } = readFailure(error, Boolean(start.environmentId && (again || start.further)));
   if (refused) {
     if (!tell({ kind: 'refused', why, form: takeBack(start, false) })) {
       toast.error('The thread did not start', { description: `${why} Your text is kept.` });

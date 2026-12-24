@@ -63,6 +63,13 @@ describe('where a thread can start', () => {
     expect(startPlaces({ projects, t3: t3(machine('env-studio', more)) })[0].closed).toEqual({ state, line });
   });
 
+  it('does not say that a machine has no project while a workspace is hidden', () => {
+    const state = { projects: [], t3: t3(machine('env-studio')), contextVisibility: { contexts: [], hiddenContextIds: ['home'], hiddenWorkspaceIds: ['home'] } };
+    expect(startPlaces(state)[0].closed).toEqual({
+      state: 'No project to show', line: 'T3 on Studio has no project in the workspaces you show. Show a hidden one in Settings, or add a project there.',
+    });
+  });
+
   it('says so of this computer in its own words', () => {
     const silent = machine('env-laptop', { state: 'asleep', silent: true });
     expect(startPlaces({ projects: [], t3: t3(silent) })[0].closed?.line).toBe('T3 does not answer on Laptop. Open it there.');
@@ -88,6 +95,10 @@ describe('the project the window shows', () => {
     expect(findTarget(places, { machineId: HERE, projectId: 'p-site' })).toEqual({ place: places[0], project: site });
     expect(findTarget(places, { machineId: 'env-studio', projectId: 'p-site' })).toEqual({ place: places[1], project: null });
     expect(findTarget(places, { machineId: '', projectId: '' })).toEqual({ place: null, project: null });
+    const here = place(HERE, [site]);
+    expect(findTarget([here, places[1]], { machineId: 'env-laptop', projectId: 'p-site' })).toEqual({ place: here, project: site });
+    // A copy of the project on another machine is another project.
+    expect(findTarget(places, { machineId: 'env-attic', projectId: 'p-site' })).toEqual({ place: null, project: null });
   });
 
   it('is the only one there is, or that of the last start, and otherwise none', () => {

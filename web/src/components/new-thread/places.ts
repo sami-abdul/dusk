@@ -27,12 +27,15 @@ export interface Target {
   projectId: string;
 }
 
-function closedWords(machine: MachineHealth, projects: readonly T3Project[], otherProfile: boolean): StartPlace['closed'] {
+function closedWords(machine: MachineHealth, projects: readonly T3Project[], otherProfile: boolean, hides: boolean): StartPlace['closed'] {
   const { name, state, reason, silent, thisDevice } = machine;
   // On this computer a thread also starts through the `t3` command, for which no connection is needed.
   if (thisDevice && projects.some(({ environmentId }) => !environmentId)) return null;
   if (state === 'connected') {
-    return projects.length ? null : { state: 'No project yet', line: `T3 on ${name} has no project yet. Add one there, and it shows here.` };
+    if (projects.length) return null;
+    // The page never hears of projects in a hidden workspace, so it cannot say that there are none.
+    if (hides) return { state: 'No project to show', line: `T3 on ${name} has no project in the workspaces you show. Show a hidden one in Settings, or add a project there.` };
+    return { state: 'No project yet', line: `T3 on ${name} has no project yet. Add one there, and it shows here.` };
   }
   const line = () => {
     if (state === 'read_only') return `${BRAND.name} can read ${name}, but not start threads there. Allow replies for it in Settings, Connections.`;
@@ -50,7 +53,11 @@ function closedWords(machine: MachineHealth, projects: readonly T3Project[], oth
  * Every machine with its projects, this computer first. `before` is what was listed until now: a machine
  * that does not answer names no project after the server itself has started again, and keeps the ones it had.
  */
-export function startPlaces({ projects = [], t3 }: Pick<DashboardSnapshot, 'projects' | 't3'>, before: readonly StartPlace[] = []): StartPlace[] {
+export function startPlaces(
+  { projects = [], t3, contextVisibility }: Pick<DashboardSnapshot, 'projects' | 't3' | 'contextVisibility'>,
+  before: readonly StartPlace[] = [],
+): StartPlace[] {
+  const hides = Boolean(contextVisibility?.hiddenWorkspaceIds.length);
   const machines = t3?.machines ?? [];
   const here = machines.find(({ thisDevice }) => thisDevice)?.id ?? HERE;
   const on = (id: string) => {
@@ -60,17 +67,21 @@ export function startPlaces({ projects = [], t3 }: Pick<DashboardSnapshot, 'proj
   };
   const places = machines.map((machine): StartPlace => {
     const own = on(machine.id);
-    return { id: machine.id, name: machine.name, projects: own, closed: closedWords(machine, own, t3?.otherProfile ?? false) };
+    return { id: machine.id, name: machine.name, projects: own, closed: closedWords(machine, own, t3?.otherProfile ?? false, hides) };
   });
   const own = here === HERE ? on(HERE) : [];
   const name = onDuskComputer() ? 'This computer' : `The computer ${BRAND.name} runs on`;
   return own.length ? [{ id: HERE, name, projects: own, closed: null }, ...places] : places;
 }
 
-/** A picked machine and project as they are listed now. A computer gets its ID when it is put in Connections, so the project alone finds it too. */
+/**
+ * A picked machine and project as they are listed now. A computer gets its ID when it is put in Connections and loses it
+ * when it is taken out, so there the project alone finds it too. No other machine stands in for one that is gone.
+ */
 export function findTarget(places: readonly StartPlace[], { machineId, projectId }: Target): { place: StartPlace | null; project: T3Project | null } {
   const find = (place: StartPlace) => place.projects.find(({ id }) => id === projectId) ?? null;
-  const place = places.find(({ id }) => id === machineId) ?? places.find(find) ?? null;
+  const place = places.find(({ id }) => id === machineId)
+    ?? places.find((one) => (!machineId || machineId === HERE || one.id === HERE) && find(one)) ?? null;
   return { place, project: place && find(place) };
 }
 

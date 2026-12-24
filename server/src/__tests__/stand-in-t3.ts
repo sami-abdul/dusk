@@ -220,8 +220,11 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     pings: 0, answerHeartbeat: true, sent: [] as Record<string, unknown>[],
     /** Every start that made a thread. */
     started: [] as Fields[],
-    /** What gets lost of the next message or start: T3's answer to it, or the command before T3 has it. The connection breaks with it. */
-    loses: null as 'answer' | 'command' | null,
+    /**
+     * What gets lost of the next message or start: T3's answer to it, or the command before T3 has it. The connection breaks with
+     * it. Or the reason: T3 made the thread, and says only that something failed.
+     */
+    loses: null as 'answer' | 'command' | 'reason' | null,
     /** The branches of its projects. The first is checked out. Without any there is no commit yet, and T3 checks no base then. */
     branches: ['main', 'spring-sale'],
     /** What a new thread starts with. A new T3 is set like this. */
@@ -771,6 +774,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
         const { loses } = state;
         state.loses = null;
         const answer = loses !== 'command' && (tag === LAUNCH ? launch(payload) : take(payload));
+        if (loses === 'reason') return exit(fail('OrchestrationV2ThreadLaunchError', { message: 'Failed to launch thread' }));
         return answer && !loses ? exit(answer) : client.terminate();
       }
       const { threadId } = payload;

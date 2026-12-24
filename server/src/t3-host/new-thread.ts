@@ -172,6 +172,11 @@ export function refusalOf(said: string, { worktree, branch }: Pick<NewThread, 'w
   return null;
 }
 
-/** Why T3 on a machine did not start the thread. */
-export const whyNotStarted = (said: string | undefined, asked: NewThread, project: string, machine: string): string =>
-  refusalOf(said ?? '', asked, `${project} on ${machine}`) ?? `T3 on ${machine} could not start the thread. Try again, or start it in T3.`;
+/** Why T3 on a machine made no thread, or null when it gave no reason that is known here. Then it may have made one. */
+export const whyNotStarted = (said: string | undefined, asked: NewThread, project: string, machine: string): string | null =>
+  refusalOf(said ?? '', asked, `${project} on ${machine}`);
+
+/** What the `t3` command said, without the folders it names, which hold the person's name. */
+export const withoutFolders = (said: string): string => said
+  .replace(/ ?\((?:~|[A-Za-z]:)?[\\/][^)]*\)/g, '')
+  .replace(/(^|[\s("'`=:])(?:~|[A-Za-z]:)?[\\/](?![\s/])[^\s"'`)]*[^\s"'`).,;:]/g, '$1…');
