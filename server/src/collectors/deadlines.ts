@@ -94,7 +94,7 @@ const ZONE = [
 const CLOCK = String.raw`(\d{1,2})(?::(\d{2})(?::\d{2}(?:\.\d+)?)?|(?=\s*[AaPp][Mm]\b))(?:\s*([AaPp][Mm]))?`;
 /** "18:00", "5 pm ET", or a span with its end, "09:00-11:00 UTC". */
 const CLOCK_TOKEN = new RegExp(
-  String.raw`(?:\b|(?<=\dT))${CLOCK}(?:(?!${ZONE})-${CLOCK})?(?:[*_\x60]*\s*[*_\x60(\[]*(${ZONE}))?\b`,
+  String.raw`(?:\b|(?<=\dT))${CLOCK}(?:(?!${ZONE})-${CLOCK})?(?:[*_\x60]*(?:(?:\s+|[(\[])[*_\x60(\[]*)?(${ZONE}))?\b`,
   'g'
 );
 const HAS_CLOCK = /\d(?::\d|\s*[ap]\.?m\b)/i;

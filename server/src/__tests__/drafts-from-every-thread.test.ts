@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { READER_BOUNDS } from '../adapters/t3-history.js';
 import { extractDraftBlocks } from '../collectors/t3.js';
-import { asksAbout, draftNames } from '../collectors/thread-drafts.js';
+import { asksAbout, draftNames, holdsDraft } from '../collectors/thread-drafts.js';
 import { Store } from '../db.js';
 import { emptyEvidence, noteMessage } from '../t3-host/asks.js';
 import { LinkedDrafts } from '../t3-host/linked-drafts.js';
@@ -650,6 +650,22 @@ describe('A thread that is hard to read', () => {
     // Only the work of the processor counts, not what else the computer does meanwhile.
     const before = process.cpuUsage();
     read();
+    const { user, system } = process.cpuUsage(before);
+    expect((user + system) / 1000).toBeLessThan(1_500);
+  });
+
+  /** What a message can be made of. One character can stand thousands of times before, in and after each part. */
+  const PARTS = ['**Draft for ', 'Dana Reyes', ',', ' WhatsApp', '**\n\n', 'Hi Dana', '\nUsed:', ' a note', '\n\nNEEDS YOU\n',
+    'Needs operator:', ' Send it', ' by 5', ' pm', ' or choose', ' the draft', '\nDefault:', ' wait', '\n'];
+
+  it.each([' ', '\t', '\n', '*', '-', 'a', '1'].map((one) => [JSON.stringify(one), one]))('reads a message of any length soon, with %s in every place', (_, one) => {
+    const texts = PARTS.flatMap((_part, i) => {
+      const start = PARTS.slice(0, i).join('') + one.repeat(100_000);
+      return [start, start + PARTS.slice(i).join('')];
+    });
+    const before = process.cpuUsage();
+    for (let i = 0; i < texts.length; i += 12) link().says(...texts.slice(i, i + 12).map((text): Says => ['assistant', text]), ['user', texts[i]]);
+    for (const text of texts) holdsDraft(text, { contact: 'Dana Reyes', channel: 'WhatsApp', fullText: 'Hi Dana' });
     const { user, system } = process.cpuUsage(before);
     expect((user + system) / 1000).toBeLessThan(1_500);
   });

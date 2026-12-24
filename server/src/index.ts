@@ -57,6 +57,7 @@ import { t3InstallState, t3StartLine } from './adapters/t3-install.js';
 import { sameWords } from './collectors/masked-words.js';
 import {
   DISPATCH_MATCH_MS,
+  DRAFT_BLOCK,
   checkLiveT3ThreadAskState,
   checkThreadExclusionStatus,
   forgetKeptThreads,
@@ -64,6 +65,7 @@ import {
   type DispatchedReplyRecord,
   extractDraftBlocks,
   findOwnT3Message,
+  forQuestions,
   getT3DbChangeSignature,
   getThreadSingleMessage,
   getThreadTimelineMessages,
@@ -76,6 +78,7 @@ import {
   latestAssistantAt,
   lookupActiveT3Project,
   markOperatorMessages,
+  messageOf,
   parseClosingBlock,
   runT3Sql,
 } from './collectors/t3.js';
@@ -1205,7 +1208,7 @@ export async function createApp(opts?: {
         ? normalizeCommsChannel(draft.channel).toLowerCase()
         : '';
       if (expectedDraftBody) {
-        const liveDrafts = extractDraftBlocks(live.ask.bodyText);
+        const liveDrafts = extractDraftBlocks(messageOf(live.ask));
         const matchingDraft = liveDrafts.find(
           (d) =>
             [d.body, d.raw].some((words) => sameWords(words, expectedDraftBody)) &&
@@ -2056,7 +2059,7 @@ export async function createApp(opts?: {
             text
           );
         }
-        const plain = text.replace(/[*_>#`]/g, '');
+        const plain = forQuestions(text.replace(/[*_>#`]/g, ''));
         return (
           /^---\s*draft\b/im.test(text) ||
           /^\s*draft(?:\s+(?:for|to|message|email|reply|whatsapp))?\s*[:,-]/im.test(plain) ||
@@ -2069,10 +2072,7 @@ export async function createApp(opts?: {
         const contacts: string[] = [];
         let remaining = '';
         let lastIdx = 0;
-        const structuredRe =
-          /\*\*Draft for ([^,\n*]+),\s*([^*\n]+)\*\*\s*\n+([\s\S]*?)(?=\n(?:Used:|Assumed:|(?:\*\*)?(?:NEEDS YOU|DONE)|\*\*Draft for)|$)/g;
-        let m: RegExpExecArray | null;
-        while ((m = structuredRe.exec(text)) !== null) {
+        for (const m of text.matchAll(DRAFT_BLOCK)) {
           const body = m[3].trim();
           if (body.length > 5) {
             const c = m[1].trim().toLowerCase();

@@ -2280,6 +2280,7 @@ export function parseClosingBlock(
   fallbackGrantContext?: string
 ): ParsedClosingBlock | null {
   if (!text || !/(?:NEEDS YOU|DONE|RUNNING|FAILED)/.test(text)) return null;
+  text = forQuestions(text);
   const cleaned = stripFencedCodeBlocks(text);
   const tailOffset = Math.max(0, cleaned.length - 3500);
   const tail = cleaned.slice(tailOffset);
@@ -2461,17 +2462,18 @@ export interface DraftBlock {
   raw: string;
 }
 
+/** The person, the channel and the words of a draft. The channel starts at its first letter, so a space has one place only. */
+export const DRAFT_BLOCK =
+  /\*\*Draft for ([^,\n*]+),\s*([^*\s][^*\n]*)?\*\*\s*\n+([\s\S]*?)(?=\n(?:Used:|Assumed:|(?:\*\*)?(?:NEEDS YOU|DONE)|\*\*Draft for)|$)/g;
+
 export function extractDraftBlocks(text: string): DraftBlock[] {
   const results: DraftBlock[] = [];
-  const regex =
-    /\*\*Draft for ([^,\n*]+),\s*([^*\n]+)\*\*\s*\n+([\s\S]*?)(?=\n(?:Used:|Assumed:|(?:\*\*)?(?:NEEDS YOU|DONE)|\*\*Draft for)|$)/g;
-  let m: RegExpExecArray | null;
-  while ((m = regex.exec(text)) !== null) {
+  for (const m of text.matchAll(DRAFT_BLOCK)) {
     const body = withoutClosingLines(m[3], m.index + m[0].length === text.length);
     if (body.length > 5) {
       results.push({
         contact: m[1].trim(),
-        channel: m[2].trim(),
+        channel: (m[2] ?? '').trim(),
         body,
         raw: m[3].trim(),
       });
@@ -2755,6 +2757,15 @@ export function t3ChangeMarkSql(watched?: T3WatchedRows): string {
     length(payload_json) AS size FROM orchestration_v2_projection_messages
     WHERE message_id IN (${messages}) ORDER BY message_id))` : `''`} AS watched_messages`;
 }
+
+/**
+ * A message as its questions are looked for: a wide gap counts for what it is, a space, a line end or an
+ * empty line, and no other character stands more than 40 times in a row. The patterns that read questions
+ * take longer and longer with such a run. Words that someone could send never come from here.
+ */
+export const forQuestions = (text: string): string => text
+  .replace(/\s{40,}/g, (gap) => gap.replace(/[^\n]+/g, '').slice(0, 2) || ' ')
+  .replace(/(\S)\1{40,}/g, (run) => run.slice(0, 40));
 
 /** A message's text as the collector reads it: a very long one keeps its start and its end. */
 export function asCollectedText(text: string): string {
@@ -4079,6 +4090,8 @@ export interface ThreadEvalMessage {
   created_by: string | null;
   created_at: string;
   text: string | null;
+  /** All of the message, when `text` leaves something out. Its drafts are read from here. */
+  whole?: string | null;
 }
 
 export interface StoredCardForEval {
@@ -4105,6 +4118,8 @@ export interface EvaluatedThreadAsk {
   dedupKey: string;
   askText: string;
   bodyText: string;
+  /** All of its message, when `bodyText` leaves something out. */
+  whole?: string;
   block?: ParsedClosingBlock;
   cardId?: string;
   resolvedAt: string | null;
@@ -4669,17 +4684,21 @@ function extractGrantTimeTag(text: string): string | null {
 
 /** Keeps what was read in an ask and its message, because each new ask is compared with each open one of its thread. */
 function perAsk<T>(read: (ask: EvaluatedThreadAsk) => T): (ask: EvaluatedThreadAsk) => T {
-  const kept = new WeakMap<EvaluatedThreadAsk, { askText: string; bodyText: string; found: T }>();
+  const kept = new WeakMap<EvaluatedThreadAsk, { askText: string; message: string; found: T }>();
   return (ask) => {
+    const message = messageOf(ask);
     const known = kept.get(ask);
-    if (known && known.askText === ask.askText && known.bodyText === ask.bodyText) return known.found;
+    if (known && known.askText === ask.askText && known.message === message) return known.found;
     const found = read(ask);
-    kept.set(ask, { askText: ask.askText, bodyText: ask.bodyText, found });
+    kept.set(ask, { askText: ask.askText, message, found });
     return found;
   };
 }
 
-const draftsOf = perAsk((ask) => extractDraftBlocks(ask.bodyText));
+/** The message of an ask as it was written, for the drafts in it. */
+export const messageOf = (ask: Pick<EvaluatedThreadAsk, 'bodyText' | 'whole'>): string => ask.whole ?? ask.bodyText;
+
+const draftsOf = perAsk((ask) => extractDraftBlocks(messageOf(ask)));
 
 /** The draft that an ask is about, when it is about that one and nothing else. */
 const askedDraftOf = perAsk((ask) => {
@@ -4964,7 +4983,8 @@ interface EvaluateT3ThreadAsksArgs {
 }
 
 function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<void, ThreadAskEvalResult, void> {
-  const { threadId, messages, dispatches, storedCards, nameDraft = draftNames(args.threadId) } = args;
+  const { threadId, dispatches, storedCards, nameDraft = draftNames(args.threadId) } = args;
+  const messages = args.messages.map((m) => (m.text ? { ...m, text: forQuestions(m.text), whole: m.whole ?? m.text } : m));
   const threadTitle = args.threadTitle ?? threadId;
 
   const operatorTurn = (i: number) =>
@@ -5037,7 +5057,6 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   for (let i = messages.length - 1; i >= 0; i--) {
     if ((i & 15) === 0) yield;
     if (!operatorTurn(i) || dispatches.has(i)) continue;
-    const msgText = messages[i].text ?? '';
     if (lastAuthConfirmIdx === -1 && isMsgAuthCompletion(i)) {
       lastAuthConfirmIdx = i;
       latestAuthConfirmAt = messages[i].created_at;
@@ -5048,7 +5067,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       latestHumanMessage = {
         messageId: messages[i].message_id,
         createdAt: messages[i].created_at,
-        text: msgText,
+        text: args.messages[i].text ?? '',
       };
     }
     if (lastHumanIdx !== -1 && lastAuthConfirmIdx !== -1) break;
@@ -5103,6 +5122,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         dedupKey: classified.fingerprint,
         askText: classified.askText,
         bodyText: msg.text,
+        ...(msg.whole ? { whole: msg.whole } : {}),
         block: parsed,
         resolvedAt: null,
       };
@@ -5138,7 +5158,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       isAuthAsk: c.kind === 'auth_grant',
       dedupKey: c.fingerprint,
       askText: c.items.length > 0 ? c.items.map((it) => it.ask).join('\n') : c.summary,
-      bodyText: c.body,
+      bodyText: forQuestions(c.body),
+      whole: c.body,
       cardId: c.id,
       resolvedAt: null,
     });
@@ -5510,7 +5531,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     // standalone or accompanied by a new question on a different topic. A newer draft does the same to
     // the ask about the draft it takes back.
     const cancelsAll = openAsks.length > 0 && EXPLICIT_PREVIOUS_ASK_CANCEL_RE.test(msg.text);
-    const newer = newerDrafts(msg.text, openAsks.length > 0 ? extractDraftBlocks(msg.text) : []);
+    const newer = newerDrafts(msg.text, openAsks.length > 0 ? extractDraftBlocks(msg.whole ?? msg.text) : []);
     if (cancelsAll || newer.whom.size > 0) {
       for (const prev of [...openAsks]) {
         if (prev.msgIdx < i && (cancelsAll || endsWithDraft(prev, i, newer))) {
@@ -5690,6 +5711,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         existingOpen.block = newAsk.block;
         existingOpen.askText = newAsk.askText;
         existingOpen.bodyText = newAsk.bodyText;
+        existingOpen.whole = newAsk.whole;
         existingOpen.kind = newAsk.kind;
         existingOpen.priority = newAsk.priority;
         existingOpen.isAuthAsk = newAsk.isAuthAsk;
@@ -7516,7 +7538,7 @@ async function readT3History(
     const operatorTurn = (i: number) => threadMsgs[i].role === 'user' &&
       (threadMsgs[i].created_by === 'user' || dispatches.has(i));
     const operatorText = (i: number) =>
-      (threadMsgs[i].text ?? '').replace(/^(?:(?:min|max)\s+lane\s+)?\[Re:\s*[^\n\]]+\](?:\r?\n)+/i, '');
+      forQuestions(threadMsgs[i].text ?? '').replace(/^(?:(?:min|max)\s+lane\s+)?\[Re:\s*[^\n\]]+\](?:\r?\n)+/i, '');
 
     // Detect lane strictly from operator user directives (never assistant quotes of docs/rulebooks)
     let lane: Workstream['lane'] = 'unknown';
