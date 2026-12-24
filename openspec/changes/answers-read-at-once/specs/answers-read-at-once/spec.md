@@ -103,7 +103,7 @@ A card that the words closed SHALL stay in the window where the person is still 
 - **THEN** the card stays, says that the answer is being read, and the item that they ask about opens again on it
 
 ### Requirement: A Repeated Ask Stays Closed
-When the agent repeats a settled item in a message that it wrote before it had read the person's answer, that item SHALL stay closed. What it asks for the first time in that message SHALL be open, whatever the person had written before: words settle nothing that is newer than they are. Words that the person changes while they wait in T3's queue are from when they changed them.
+When the agent repeats a settled item in a message that it wrote before it had read the person's answer, that item SHALL stay closed. What it asks for the first time in that message SHALL be open, whatever the person had written before: words settle nothing that is newer than they are. An ask is there once its message is finished. Words that the person changes while they wait in T3's queue are from when they changed them.
 
 A settled item SHALL come back when the agent asks for it again after it had read the answer, and when the answer never reaches the agent, because it was taken out of T3's queue or failed there.
 
