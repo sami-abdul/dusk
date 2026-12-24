@@ -1,6 +1,7 @@
 import type { CommsAbout } from '@dusk/shared';
 import { useEffect, useMemo, useState } from 'react';
-import { aboutFromPage } from '@/lib/comms-about';
+import { aboutFromPage, withClosedDraft } from '@/lib/comms-about';
+import { isClosedDraft } from '@/lib/comms-people';
 import { useCommsAbout, type AboutRead } from './useCommsAbout';
 import type { OpenView } from './useOpenConversation';
 
@@ -8,8 +9,11 @@ import type { OpenView } from './useOpenConversation';
 const GRACE_MS = 400;
 
 /** Changes with everything that can change what is known about them. */
-const stampOf = ({ person }: OpenView, synced: string) =>
-  [synced, person.next, person.lastActivityAt, ...person.conversations.map(({ itemId, next }) => `${itemId}=${next}`)].join('|');
+const stampOf = ({ person, status }: OpenView, synced: string) =>
+  [
+    synced, status, person.next, person.lastActivityAt,
+    ...person.conversations.map((entry) => `${entry.itemId}=${isClosedDraft(entry) ? 'closed' : entry.next}`),
+  ].join('|');
 
 /**
  * What the panel shows of the open person: the server's answer, or what the page knows when that
@@ -26,5 +30,7 @@ export function useShownAbout(view: OpenView | null, synced: string): Omit<About
     return () => clearTimeout(timer);
   }, [waits, personId]);
   const own = useMemo(() => (view ? aboutFromPage(view.person, view.threads, view.status) : null), [view]);
-  return { about: about ?? (waits && late !== personId ? null : own), state, retry };
+  const known = about ?? (waits && late !== personId ? null : own);
+  const shown = useMemo(() => (known && view?.status === 'open' ? withClosedDraft(known, view.person) : known), [known, view]);
+  return { about: shown, state, retry };
 }

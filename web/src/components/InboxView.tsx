@@ -928,7 +928,7 @@ export function InboxView({
             </div>
           </div>
         ) : activeCard?.metadata?.environment ? (
-          <EnvironmentCard key={activeCard.id} card={activeCard} comms={snapshot.comms} stamp={snapshot.syncedAt}
+          <EnvironmentCard key={activeCard.id} card={activeCard} comms={snapshot.comms} people={snapshot.people} stamp={snapshot.syncedAt}
             onBack={() => setMobileDetailOpen(false)} onSnapshot={onSnapshot} />
         ) : activeCard ? (
           <CardDetail

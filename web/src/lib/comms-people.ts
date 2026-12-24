@@ -12,6 +12,7 @@ import {
 } from '@dusk/shared';
 import { isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import type { ChatMessage } from '@/components/chat/grouping';
+import { typedSlotOf } from './draft-store';
 import type { CommsItem, CommsMessage, DashboardSnapshot, InboxCard } from './types';
 
 /**
@@ -103,6 +104,73 @@ export function readDirectory(
   };
 }
 
+/**
+ * The same person in newer data. When the first thing the server had of them is gone they have another
+ * ID, and a conversation finds them.
+ */
+export const findAgain = (everyone: readonly CommsPerson[], person: CommsPerson): CommsPerson | undefined =>
+  everyone.find(({ id }) => id === person.id) ??
+  everyone.find(({ conversations }) => conversations.some(({ itemId }) => person.conversations.some((own) => own.itemId === itemId)));
+
+/** A draft that closed while the operator was in the middle of it. Nobody knows yet whether it was sent. */
+interface ClosedDraft extends CommsPersonConversation {
+  closed: true;
+}
+export const isClosedDraft = (conversation: CommsPersonConversation): boolean => 'closed' in conversation;
+
+/** A draft the operator is in the middle of, as it last looked in the composer, and whose it was. */
+export interface HeldDraft {
+  item: CommsItem;
+  person: CommsPerson;
+  /** A slide has no answer yet that says how it ended. */
+  unheard: boolean;
+}
+
+/**
+ * Keeps the drafts on the list that closed while the operator was in the middle of them, and their people
+ * with them. One that still waits is there anyway, and one that was sent is over.
+ */
+export function withHeldDrafts(directory: PeopleDirectory, held: readonly HeldDraft[], workspaceFilter: string): PeopleDirectory {
+  let all = directory;
+  for (const { item, person, unheard } of held) {
+    const { everyone, people, items } = all;
+    const whoHas = (fits: (entry: CommsPersonConversation) => boolean) => everyone.find(({ conversations }) => conversations.some(fits));
+    if (whoHas(({ itemId, next }) => itemId === item.id && next === 'draft')) continue;
+    if (!unheard && items.get(item.id)?.state === 'approved') continue;
+
+    const heir = whoHas(({ itemId, next }) => {
+      const other = next === 'draft' ? items.get(itemId) : undefined;
+      return other?.workspace === item.workspace && typedSlotOf(other) === typedSlotOf(item);
+    });
+    const home = heir ?? findAgain(everyone, person);
+    // A single name makes a person of every draft. While this one asks they stay who they were, or the open field would go
+    const id = home && (!heir || everyone.some((other) => other.id === person.id)) ? home.id : person.id;
+
+    const alone = groupCommsPeople([item])[0]!;
+    const closed: ClosedDraft = { ...alone.conversations[0]!, closed: true };
+    const joined = (other: CommsPerson): CommsPerson => ({
+      ...other,
+      id,
+      ...(other.next === 'you' ? {} : { next: 'draft' as const, waitingSince: null }),
+      // Where nothing was said yet the row shows a draft, and this is the one it asks about
+      lastLine: other.lastLine && !other.lastLine.unsent ? other.lastLine : alone.lastLine,
+      conversations: [closed, ...other.conversations.filter(({ itemId }) => itemId !== item.id)]
+        .sort((a, b) => timeOf(b.lastActivityAt) - timeOf(a.lastActivityAt)),
+    });
+    const whole = home ? joined(home) : { ...alone, id, kind: person.kind, name: person.name, conversations: [closed] };
+    const isListed = people.some((other) => other.id === home?.id);
+    all = {
+      ...all,
+      everyone: home ? everyone.map((other) => (other === home ? whole : other)) : [...everyone, whole],
+      people: isListed ? people.map((other) => (other.id === home?.id ? joined(other) : other))
+        : workspaceFilter === 'all' || whole.workspace === workspaceFilter ? [...people, whole]
+        : people,
+      items: new Map(items).set(item.id, item),
+    };
+  }
+  return all;
+}
+
 const onlyOn = <T extends { channelGroup: CommsChannelGroup }>(list: readonly T[], channel: ChannelFilter): readonly T[] =>
   channel === 'all' ? list : list.filter(({ channelGroup }) => channelGroup === channel);
 
@@ -114,9 +182,13 @@ export function inTab(person: CommsPerson, tab: PeopleTab, inNeedsYou: ReadonlyS
   return seen.some(({ archived }) => !archived);
 }
 
-/** The person's drafts that wait to be checked. */
-export const waitingDrafts = (person: CommsPerson): ReadonlySet<string> =>
+/** The person's drafts that stand in a field: those that wait to be checked, and those that closed and still ask. */
+export const standingDrafts = (person: CommsPerson): ReadonlySet<string> =>
   new Set(person.conversations.filter(({ next }) => next === 'draft').map(({ itemId }) => itemId));
+
+/** Of these the ones that wait to be checked. */
+export const waitingDrafts = (person: CommsPerson): ReadonlySet<string> =>
+  new Set(person.conversations.filter((entry) => entry.next === 'draft' && !isClosedDraft(entry)).map(({ itemId }) => itemId));
 
 /** People per tab. Search and the channel filter never change these: the badge counts the same people. */
 export function countTabs({ people, inNeedsYou }: PeopleDirectory): Record<PeopleTab, number> {
@@ -199,7 +271,7 @@ export const timeOf = (iso: string | null | undefined): number => {
 export function lastLineAt(person: CommsPerson): string | null {
   const { conversations } = person;
   const shown = person.next === 'draft'
-    ? conversations.find(({ next }) => next === 'draft')
+    ? conversations.find(isClosedDraft) ?? conversations.find(({ next }) => next === 'draft')
     : conversations.find(({ kind, next }) => kind !== 'call' && next !== 'draft') ?? conversations.find(({ kind }) => kind === 'call');
   return shown?.lastActivityAt ?? person.lastActivityAt;
 }
@@ -269,7 +341,7 @@ export interface CommsThread {
   subject: string | null;
   /** Conversations and calls, oldest first. Slack and linked mail file one conversation per message. */
   entries: ThreadEntry[];
-  /** Drafts that wait to be checked, newest first. */
+  /** Drafts that wait to be checked, newest first. Before them those that closed while the operator was in the middle of them. */
   drafts: ThreadEntry[];
   /** The last draft that was sent, when the conversation does not show it as a message yet. */
   sent: ThreadEntry | null;
@@ -301,7 +373,8 @@ const bySeen = (a: ThreadEntry, b: ThreadEntry) => timeOf(a.conversation.lastAct
  * The conversations of a person as the middle column shows them. A draft joins the conversation it
  * answers: the only one on its channel, or the one with the subject the draft names. Without such a
  * conversation it stands alone, because messages above it would read as its context. A draft of the
- * conversation that is `open` stays there, also when a mail with another subject arrives meanwhile.
+ * conversation that is `open` stays there, also when a mail with another subject arrives meanwhile. One
+ * that closed stands beside the one that took its place.
  */
 export function buildThreads(person: CommsPerson, items: ReadonlyMap<string, CommsItem>, open: CommsThread | null = null): CommsThread[] {
   const threads: CommsThread[] = [];
@@ -334,12 +407,15 @@ export function buildThreads(person: CommsPerson, items: ReadonlyMap<string, Com
   }
 
   const openDrafts = new Set([...(open?.drafts ?? []), ...(open?.sent ? [open.sent] : [])].map(({ conversation }) => conversation.itemId));
-  for (const entry of loose) {
+  const isClosed = ({ conversation }: ThreadEntry) => Number(isClosedDraft(conversation));
+  for (const entry of loose.sort((a, b) => isClosed(a) - isClosed(b))) {
     const { conversation, item } = entry;
     const held = openDrafts.has(conversation.itemId) ? threads.find((t) => t.key === open!.key) : undefined;
+    const slot = item && isClosed(entry) ? typedSlotOf(item) : null;
+    const newer = slot ? threads.find((t) => t.drafts.some((other) => other.item && typedSlotOf(other.item) === slot)) : undefined;
     const same = threads.filter((t) => t.entries.length > 0 && t.channelGroup !== 'Calls' && place(t.entries[0].conversation) === place(conversation));
     const named = same.length > 1 ? draftSubject(item) : null;
-    let target = held ?? (same.length === 1 ? same[0] : named ? same.find((t) => t.subject && subjectKey(t.subject) === named) : undefined);
+    let target = held ?? newer ?? (same.length === 1 ? same[0] : named ? same.find((t) => t.subject && subjectKey(t.subject) === named) : undefined);
     if (!target) {
       const key = `draft:${place(conversation)}:${person.id}`;
       target = threads.find((t) => t.key === key);
@@ -364,7 +440,7 @@ export function buildThreads(person: CommsPerson, items: ReadonlyMap<string, Com
 
   for (const thread of threads) {
     thread.entries.sort(bySeen);
-    thread.drafts.sort((a, b) => bySeen(b, a));
+    thread.drafts.sort((a, b) => isClosed(b) - isClosed(a) || bySeen(b, a));
     const all = [...thread.entries, ...thread.drafts, ...(thread.sent ? [thread.sent] : [])];
     const newest = [...thread.entries].reverse()[0] ?? thread.drafts[0] ?? thread.sent;
     thread.next = all.some(({ conversation }) => conversation.next === 'you') ? 'you'
@@ -378,6 +454,11 @@ export function buildThreads(person: CommsPerson, items: ReadonlyMap<string, Com
       timeOf(b.lastActivityAt) - timeOf(a.lastActivityAt)
   );
 }
+
+/** The drafts of a conversation that closed, and wait for the word whether they were sent. */
+export const closedDrafts = ({ drafts }: Pick<CommsThread, 'drafts'>): ReadonlySet<string> =>
+  new Set(drafts.flatMap(({ conversation }) => (isClosedDraft(conversation) ? [conversation.itemId] : [])));
+export const hasClosedDraft = (thread: Pick<CommsThread, 'drafts'>): boolean => closedDrafts(thread).size > 0;
 
 export const threadItemIds = (thread: CommsThread) =>
   [...thread.entries, ...thread.drafts, ...(thread.sent ? [thread.sent] : [])].map(({ conversation }) => conversation.itemId);
@@ -394,7 +475,7 @@ export function threadToOpen(everywhere: readonly CommsThread[], tab: PeopleTab,
   const threads = there.length > 0 ? there : everywhere;
   const newestOf = (list: readonly CommsThread[]) => [...list].sort((a, b) => timeOf(b.lastActivityAt) - timeOf(a.lastActivityAt))[0] ?? null;
   const waiting = newestOf(threads.filter((thread) => thread.next === 'you'));
-  const drafted = newestOf(threads.filter((thread) => thread.drafts.length > 0));
+  const drafted = newestOf(threads.filter(hasClosedDraft)) ?? newestOf(threads.filter((thread) => thread.drafts.length > 0));
   const first = tab === 'drafts' ? drafted ?? waiting : waiting ?? drafted;
   return first ?? newestOf(threads.filter((thread) => thread.channelGroup !== 'Calls')) ?? newestOf(threads);
 }
@@ -554,7 +635,8 @@ export function answeredFromHereAt(thread: CommsThread, replies: readonly SentRe
 
 /**
  * What Archive puts away: the open messages of a conversation, and the drafts that wait in it. What
- * was answered from here goes with the last one of its chat, so it is not named by itself.
+ * was answered from here goes with the last one of its chat, so it is not named by itself. While a closed
+ * draft stands before them, nobody has read the drafts that wait, so those stay.
  */
 export function itemsToArchive(thread: CommsThread): { messages: CommsItem[]; drafts: CommsItem[] } {
   const open = (entries: readonly ThreadEntry[]) =>
@@ -564,7 +646,7 @@ export function itemsToArchive(thread: CommsThread): { messages: CommsItem[]; dr
   const lastOf = new Map(messages.map((item) => [chatOf(item), item]));
   return {
     messages: messages.filter((item) => item.state !== 'archived' || lastOf.get(chatOf(item)) === item),
-    drafts: open(thread.drafts),
+    drafts: hasClosedDraft(thread) ? [] : open(thread.drafts),
   };
 }
 

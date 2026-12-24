@@ -1,5 +1,5 @@
 import { commsDisplayName, type CommsAbout, type CommsOpenPoint } from '@dusk/shared';
-import { buildCommsChat, CHANNEL_ORDER, draftArrived, isComment, timeOf, type CommsPerson, type CommsThread } from './comms-people';
+import { buildCommsChat, CHANNEL_ORDER, draftArrived, isClosedDraft, isComment, timeOf, type CommsPerson, type CommsThread } from './comms-people';
 import { plainLine } from './comms-words';
 import type { CommsItem, CommsMessage } from './types';
 
@@ -56,7 +56,7 @@ export function aboutFromPage(
     if (sent && words) waitingOnThem.push({ id: words.id, text: line(words.text), at: sent.updatedAt, itemId: sent.id, messageId: words.id });
   }
   const newestFirst = (a: { at: string | null }, b: { at: string | null }) => timeOf(b.at) - timeOf(a.at);
-  const drafts = threads.flatMap(({ drafts: list }) => list).flatMap(({ item }) => (item ? [item] : []))
+  const drafts = threads.flatMap(({ drafts: list }) => list).flatMap(({ conversation, item }) => (item && !isClosedDraft(conversation) ? [item] : []))
     .sort((a, b) => timeOf(b.updatedAt) - timeOf(a.updatedAt));
   const call = threads.find(({ channelGroup }) => channelGroup === 'Calls')?.entries.at(-1);
   const channels = CHANNEL_ORDER.filter((group) => group !== 'Calls' && person.conversations.some(({ channelGroup }) => channelGroup === group));
@@ -86,6 +86,15 @@ export function aboutFromPage(
     work: [...links].map(([link, item]) => ({ kind: 'thread' as const, title: item.subject || 'The thread with this draft', state: '', link, at: item.updatedAt })),
     summary: null,
   };
+}
+
+/**
+ * Only this page knows that a draft closed while the operator was in the middle of it. Until they say how
+ * that ended, "Nothing has been sent" and "Nobody waits" may both be wrong.
+ */
+export function withClosedDraft(about: CommsAbout, person: CommsPerson): CommsAbout {
+  if (person.next === 'you' || !person.conversations.some(isClosedDraft)) return about;
+  return { ...about, status: { line: 'A draft closed. Say in the conversation whether you sent it.', since: null, tone: 'attention' } };
 }
 
 /** Links the panel opens. Anything else stays text. */

@@ -1,8 +1,9 @@
 import type { DraftLaterActivity } from '@dusk/shared';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api, ApiError } from '@/lib/api';
 import { commsApi, type LaterCheck } from '@/lib/comms-api';
+import { endDraft, holdDraft, isSlideUnheard, keptDrafts, releaseDraft } from '@/lib/comms-held-drafts';
 import {
   clearCommsRequestId,
   clearUncertainCommsRevision,
@@ -21,7 +22,7 @@ import {
   typedForOlderDraft,
   writeDraftText,
 } from '@/lib/comms-typed';
-import { errorWords } from '@/lib/comms-words';
+import { errorWords, excerptOf } from '@/lib/comms-words';
 import { clearScopedDraft, readScopedDraft, sha256Hex, simpleTextHash, writeScopedDraft } from '@/lib/draft-store';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
 import { CopyHeld, copyAfter, copyDecision, useLaterCheck } from './useLaterCheck';
@@ -46,13 +47,6 @@ export type LaterAsk =
 /** Changes when the draft is another one: its ID, its person, its channel, its ask or its text. */
 export const draftConfirmKey = (item: CommsItem) =>
   `${item.id}:${item.contact}:${item.channel}:${item.sourceMessageId ?? ''}:${simpleTextHash(item.fullText ?? item.preview ?? '')}`;
-
-/** The first words of a text, for a note that has to say which draft it means. */
-export function excerptOf(text: string, max = 90): string {
-  const line = text.trim().replace(/\s+/g, ' ');
-  const chars = Array.from(line);
-  return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : line;
-}
 
 /** What the note says after a confirmation: the words the agent got, or else which draft it was. */
 export function sentNote(item: Pick<CommsItem, 'fullText' | 'threadId'>, dispatched: unknown): string {
@@ -84,13 +78,13 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
 
   // ---- Text and note ----
   const [draft, setDraft] = useState(() => readDraftText(item));
-  const [older, setOlder] = useState(() => typedForOlderDraft(item, waiting));
+  const [older, setOlder] = useState(() => typedForOlderDraft(item, keptDrafts(waiting)));
   // A draft that waited beside this one can go away while this one is open. Then its text is on offer
   const waits = [...waiting].sort().join('|');
   const [seenWaits, setSeenWaits] = useState(waits);
   if (seenWaits !== waits) {
     setSeenWaits(waits);
-    setOlder(typedForOlderDraft(item, waiting));
+    setOlder(typedForOlderDraft(item, keptDrafts(waiting)));
   }
   const [uncertainRevision, setUncertainRevision] = useState<UncertainCommsRevision | null>(() =>
     readUncertainCommsRevision(item.workspace, item.id, bodyHash, true)
@@ -125,7 +119,7 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
   /** Lets go of what was typed for the draft before this one, and keeps what was typed for this one. */
   const dropOlder = useCallback(() => {
     const [text, keptNote] = [draft.text, note];
-    forgetTyped(item, waiting);
+    forgetTyped(item, keptDrafts(waiting));
     if (text !== item.fullText) writeDraftText(item, text);
     if (keptNote.trim()) {
       writeScopedDraft(noteKey, keptNote, bodyHash, '');
@@ -147,6 +141,18 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
   const answered = useRef<string | null>(null);
   const later = useLaterCheck(item, stamp);
 
+  // ---- In the middle of it ----
+  // A copy or a slide holds the draft until its end is known, a request only while it runs or its question is open
+  /** False once the operator has walked on. A question that comes up then is said in a note. */
+  const looking = useRef(true);
+  useEffect(() => {
+    looking.current = true;
+    return () => {
+      looking.current = false;
+      releaseDraft(item.id);
+    };
+  }, [item.id]);
+
   // ---- Copy ----
   const [copying, setCopying] = useState(false);
   /** The words that were copied. Once the draft is changed, those are not the ones to send. */
@@ -155,6 +161,7 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
     async (anyway = false) => {
       if (copying) return;
       setCopying(true);
+      holdDraft(item.id);
       try {
         // A question the operator said yes to is not asked again
         const settled = (check: LaterCheck): LaterCheck =>
@@ -172,6 +179,7 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
         }
         setLaterAsk(null);
         setCopied(draft.text);
+        holdDraft(item.id, { mayBeOut: true });
         toast.success('Draft copied', {
           description: how === 'copy_unchecked'
             ? `T3 could not be read, so look into the thread before you send it in ${item.channel}.`
@@ -179,14 +187,23 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
         });
       } catch (error) {
         if (error instanceof CopyHeld) {
+          if (!looking.current) {
+            return void toast.warning('Not copied yet', { description: `There is a question about the draft for ${item.contact}. Open it and press Copy again.` });
+          }
           setLaterAsk({ mode: 'copy', check: error.check });
           if (error.check.state === 'later') void commsApi.laterAsked(item.id).catch(() => undefined);
-        } else toast.error('Could not copy', { description: 'Select the text of the draft and copy it by hand.' });
+        } else if (looking.current) {
+          // Now they do it by hand, which nobody hears about
+          holdDraft(item.id, { mayBeOut: true });
+          toast.error('Could not copy', { description: 'Select the text of the draft and copy it by hand.' });
+        } else {
+          toast.error('Could not copy', { description: `Open the draft for ${item.contact} and press Copy again.` });
+        }
       } finally {
         setCopying(false);
       }
     },
-    [copying, later, draft.text, item.id, item.channel]
+    [copying, later, draft.text, item]
   );
   const copyAnyway = useCallback(() => {
     if (laterAsk?.mode === 'copy' && laterAsk.check.state === 'later') answered.current = laterAsk.check.activity.messageId;
@@ -210,6 +227,8 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
       if (confirmingRef.current) return;
       confirmingRef.current = true;
       setConfirming(true);
+      const unheard = isSlideUnheard(item.id);
+      holdDraft(item.id, { mayBeOut: true, unheard: true });
       const storageKey = `ci.commsConfirm.${target.id}.${target.bodyHash}`;
       const clientRequestId = readOrCreateCommsRequestId(storageKey, 'comms-confirm');
       try {
@@ -224,10 +243,11 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
         });
         clearCommsRequestId(storageKey);
         clearUncertainCommsRevision(target.workspace, target.id);
-        forgetTyped(item, waiting);
+        forgetTyped(item, keptDrafts(waiting));
         setUncertainRevision(null);
         setUncertainConfirm(false);
         setLaterAsk(null);
+        endDraft(item.id);
         onSnapshot(res.snapshot);
         toast.success(`Marked sent for ${target.contact}`, {
           description: sentNote(item, (res as { dispatchedMessage?: unknown }).dispatchedMessage),
@@ -236,12 +256,12 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
       } catch (err) {
         if (err instanceof ApiError && err.laterActivity) setLaterAsk({ mode: 'send', activity: err.laterActivity, target });
         if (err instanceof ApiError && err.uncertainConfirmation) setUncertainConfirm(true);
-        if (
+        const refused =
           err instanceof ApiError &&
-          (err.dispatchFailedBeforeDelivery || (err.status >= 400 && err.status < 500 && err.status !== 409))
-        ) {
-          clearCommsRequestId(storageKey);
-        }
+          (err.dispatchFailedBeforeDelivery || (err.status >= 400 && err.status < 500 && err.status !== 409));
+        if (refused) clearCommsRequestId(storageKey);
+        // Nothing went out with this slide. One before it can still be without an answer
+        if (refused || (err instanceof ApiError && err.laterActivity)) holdDraft(item.id, { unheard });
         throw err;
       } finally {
         confirmingRef.current = false;
@@ -250,6 +270,15 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
     },
     [item, waiting, onSnapshot, onConfirmed]
   );
+  /** T3 says that a closed draft is over: the agent knows that it was sent, or T3 holds it no more. */
+  const settle = useCallback((state: 'sent' | 'gone') => {
+    if (state === 'sent' && isSlideUnheard(item.id)) {
+      // The answer that a slide from here never got. Without it the next draft would invite to slide again
+      forgetTyped(item, keptDrafts(waiting));
+      toast.success(`Marked sent for ${item.contact}`, { description: sentNote(item, null) });
+    }
+    endDraft(item.id);
+  }, [item, waiting]);
 
   /** What the slider runs. The request names exactly the draft that was on screen. */
   const confirm = useCallback(async () => {
@@ -272,13 +301,16 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
     );
   }, [item, bodyHash, confirmKey, confirmDraftSent]);
   const showConfirmError = useCallback((err: unknown) => {
-    // The question that came up stands above the draft
-    if (err instanceof ApiError && (err.laterActivity || err.uncertainConfirmation)) return;
+    if (err instanceof ApiError && (err.laterActivity || err.uncertainConfirmation)) {
+      // The question that came up stands above the draft
+      if (looking.current) return;
+      return void toast.warning(`Not confirmed yet for ${item.contact}`, { description: 'There is a question about that draft. Open it and slide again.' });
+    }
     // The draft keeps its request ID, and the server confirms each draft once
     toast.error(err instanceof TypeError ? 'Not sure that it was confirmed' : 'Not confirmed', {
       description: errorWords(err, 'Try again, it counts only once.'),
     });
-  }, []);
+  }, [item.contact]);
   const retryConfirm = useCallback(
     () => confirmDraftSent({
       id: item.id, contact: item.contact, channel: item.channel, workspace: item.workspace, bodyHash,
@@ -302,6 +334,7 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
       if (!words || revisingRef.current) return;
       revisingRef.current = true;
       setRevising(true);
+      holdDraft(item.id);
       try {
         const result = await executeCommsRevisionRequest({
           item,
@@ -312,7 +345,11 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
           overrideClientRequestId: opts?.overrideClientRequestId,
           sendAnyway: opts?.sendAnyway ?? answered.current ?? undefined,
         });
+        if (result.outcome !== 'asked') releaseDraft(item.id);
         if (result.outcome === 'asked' && result.laterActivity) {
+          if (!looking.current) {
+            toast.warning('Your note did not go out yet', { description: `There is a question about the draft for ${item.contact}. Open it and send the note again.` });
+          }
           setLaterAsk({
             mode: 'revise',
             activity: result.laterActivity,
@@ -332,6 +369,8 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
           setUncertainRevision(null);
           setNoteState('');
           rememberTyped(item, { note: '' });
+          // The agent changes it, so this version does not go out
+          endDraft(item.id);
           if (result.snapshot) onSnapshot(result.snapshot);
         } else if (result.outcome === 'failed') {
           setUncertainRevision(null);
@@ -375,6 +414,7 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
     copy: () => copy(),
     copying,
     copied: copied === draft.text,
+    copiedByHand: () => holdDraft(item.id, { mayBeOut: true }),
     confirm,
     confirming,
     showConfirmError,
@@ -385,8 +425,14 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
     uncertainRevision: uncertainRevision && uncertainRevision.note === note.trim() ? uncertainRevision : null,
     dismissUncertainRevision,
     laterAsk,
+    /** What T3 says about the draft now. */
+    look: later.answer,
+    settle,
     answerYes,
-    answerNo: () => setLaterAsk(null),
+    answerNo: () => {
+      setLaterAsk(null);
+      releaseDraft(item.id);
+    },
     /** "Yes" is off while the box for the change is empty. */
     yesDisabled: laterAsk?.mode === 'revise' && !laterRevisionRequest(laterAsk, note).note,
     unsaved: draft.text !== item.fullText || note.trim().length > 0 || uncertainRevision !== null,

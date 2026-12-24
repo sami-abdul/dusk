@@ -21,6 +21,8 @@ import type { MachineList, Machine, Source } from '@/lib/environments-api';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { unreachable } from '@/lib/reach';
 import type { CommsItem, DashboardSnapshot, InboxCard } from '@/lib/types';
+import { groupCommsPeople } from '../comms';
+import { endDraft, heldDrafts, holdDraft, readHolds } from '../comms-held-drafts';
 import { draft } from './comms-builders';
 
 const route = { health: 'healthy', mode: 'rpc', successes: 3, latencyMs: 12, checkedAt: null, lastSuccessAt: null } as const;
@@ -344,10 +346,16 @@ describe('a card from another machine', () => {
     expect(readOnly).not.toContain('<textarea');
   });
 
-  it('has for a draft what Comms has for it, beside the box for an answer', () => {
+  /** A draft in Comms, and the card that asks for it. */
+  const drafted = () => {
     const message = draft({ id: 'dana-draft', contact: 'Dana Reyes', threadId: '@workstation-alpha/shared', text: 'Hi Dana, the shop is ready.' });
     const { metadata } = askCard();
     const card = askCard({}, { kind: 'outbound_draft', threadId: '@workstation-alpha/shared', metadata: { ...metadata, draftId: 'dana-draft' } });
+    return { message, card };
+  };
+
+  it('has for a draft what Comms has for it, beside the box for an answer', () => {
+    const { message, card } = drafted();
     const detail = (comms: CommsItem[], shown = card) =>
       render(<EnvironmentCard onBack={() => {}} onSnapshot={() => {}} card={shown} comms={comms} stamp="2026-12-01T09:00:00.000Z" />);
     const html = detail([message]);
@@ -407,6 +415,17 @@ describe('a card from another machine', () => {
       }
       // What a person answered stays as they wrote it.
       expect(detail({}, { status: 'done', resolutionNote: 'Use snake_case, and keep max_items.' })).toContain('Done · Use snake_case, and keep max_items.');
+    });
+
+    it('leave a draft that was copied here to Comms, which asks whether it was sent once it closed', async () => {
+      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+      stubWindow();
+      const { message, card } = drafted();
+      await mount(() => EnvironmentCard({ card, comms: [message], people: groupCommsPeople([message]), onBack: () => {}, onSnapshot: () => {} }));
+      expect(heldDrafts(readHolds())).toEqual([]);
+      holdDraft(message.id, { mayBeOut: true });
+      expect(heldDrafts(readHolds())).toMatchObject([{ item: message, person: { name: 'Dana Reyes' } }]);
+      endDraft(message.id);
     });
 
     it('change the card by its own ID as it is shown, and Undo takes that back', async () => {
