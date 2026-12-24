@@ -8,11 +8,12 @@ One small pull request for each fault, worst first. Each has a test that fails w
 
 - **Access token.** The server decides which few routes are open from the route that will answer the request, and from nothing else. Every other route needs the token, whatever the request looks like.
 - **Private on a tailnet.** A copy without a token that Tailscale Serve publishes opens only on the devices of the person who owns the computer. Alerts follow the same rule.
+- **Only Dusk's own page.** No other site can show Dusk in a frame, and no page but Dusk's own gets an answer from the API, also when it comes from another port of the same computer or from another device of the tailnet.
 - **Tidying can only answer.** The model that sorts waiting conversations reads text written by other people. It gets no tools, tool servers, plugins, hooks or connectors of the person, works in an empty folder and keeps no copy of the text. The program starts from the same folder as in T3, so it finds the person's sign-in on a Mac too.
 
 ## Impact
 
-- `server/src/index.ts`: the check in front of the API.
+- `server/src/index.ts`: the check in front of the API, and what every answer tells a browser.
 - `server/src/own-devices.ts` and `server/src/adapters/tailscale.ts`: whose device a request came from.
 - `web/src/App.tsx`: what somebody sees who is not let in.
 - `server/src/services/push.ts` and `server/src/db.ts`: which browsers an alert goes to.

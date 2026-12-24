@@ -23,3 +23,9 @@
 - [x] 3.7 Failing tests: alerts for a browser from before, a person who is not let in any more, a phone that left, a changed token, the owner's own browsers and a browser that opens the page again
 - [x] 3.8 Ask the rule in front of the API again before every alert, and give the subscription again when the page is let in
 - [x] 3.9 Failing tests and fix: try again when the subscription could not be given, say so in Settings when that does not help, and replace a subscription made for an older key
+
+## 4. Only Dusk's own page
+
+- [x] 4.1 Failing tests: a frame on another site, and every API route asked by a page of another site, of another port of this computer and of no site at all
+- [x] 4.2 Tell the browser with every answer that no other site may show or load it, and refuse what a page of the same site sends as well
+- [ ] 4.3 Proof in Chrome: frames, forms, pictures, scripts, streams and windows, from another site and from another port

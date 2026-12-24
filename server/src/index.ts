@@ -1262,13 +1262,14 @@ export async function createApp(opts?: {
   });
   await app.register(multipart, { limits: { fileSize: 15 * 1024 * 1024 } });
 
-  // Prevent preview iframes (including srcdoc frames with Run scripts enabled) from navigating
+  // Pages of other sites show nothing of this one: in a frame, a press meant for them would be a press
+  // here. `frame-src` keeps previews (including srcdoc frames with Run scripts enabled) from navigating
   // to localhost, tailnet, or remote URLs.
-  app.addHook('onSend', async (req, reply, payload) => {
-    const ct = String(reply.getHeader('content-type') ?? '');
-    if (ct.includes('text/html') && !reply.getHeader('content-security-policy')) {
-      reply.header('Content-Security-Policy', "frame-src 'none'");
-    }
+  app.addHook('onSend', async (_req, reply, payload) => {
+    const policy = String(reply.getHeader('content-security-policy') ?? "frame-src 'none'");
+    if (!policy.includes('frame-ancestors')) reply.header('Content-Security-Policy', `${policy}; frame-ancestors 'none'`);
+    reply.header('X-Frame-Options', 'DENY');
+    reply.header('Cross-Origin-Resource-Policy', 'same-origin');
     return payload;
   });
   compressAnswers(app);
@@ -1307,7 +1308,8 @@ export async function createApp(opts?: {
     const isOAuthNavigateCallback =
       (oauthCallbackId !== null || (req.method === 'GET' && route === SIGN_IN_RETURN_ROUTE)) &&
       String(req.headers['sec-fetch-mode'] ?? '').toLowerCase() === 'navigate';
-    if (secFetchSite === 'cross-site' && !isOAuthNavigateCallback) {
+    // A page on another port of this computer, or on another device of the tailnet, is of the same site.
+    if (['cross-site', 'same-site'].includes(secFetchSite) && !isOAuthNavigateCallback) {
       return reply.code(403).send({ error: 'Cross-site API request rejected' });
     }
     const origin = req.headers.origin;
