@@ -14,7 +14,8 @@ import { isImplicitReferenceApproval, ownDefault, pointsToOtherDefaults, propose
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
-import { closingCard, doneByWords, readClosingAsk, type ClosingAsk } from './closing-card.js';
+import { closingCard, doneByWords, readClosingAsk, readPlainQuestion, type ClosingAsk } from './closing-card.js';
+import { readPlainAsk } from './plain-ask.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import {
   asksAbout, collected, DRAFT_START, draftFacts, draftNames, draftsIn, holdsDraft, judgeDraft, messageKey, newerDrafts, notedBefore, takesBack,
@@ -5249,7 +5250,43 @@ function normalizeScopedMatchText(text: string, preservePathCase: boolean): stri
   return collapsed.replace(/\S+/g, (tok) => (/[._/#]/.test(tok) ? tok : tok.toLowerCase()));
 }
 
-function doesScopedHeaderMatchAsk(headerText: string, ask: EvaluatedThreadAsk): boolean {
+const doesScopedHeaderMatchAsk = (headerText: string, ask: EvaluatedThreadAsk): boolean =>
+  doesHeaderName(headerText, [ask.askText, ...(ask.block?.items.map((it) => it.ask) ?? [])]);
+
+/** An ask of a thread, and when the agent had written it to its end. */
+export interface AskedAt {
+  at: number;
+  ask: OpenAsk;
+}
+
+/**
+ * A person's words with the ask that they had in front of them, when it is another one than the ask at hand. `others` are all other
+ * asks of the thread that are known. Words from a card are for its ask, `sentFor`. The inbox on another computer says in the line
+ * above the words which ask they are for. All others are for what the agent asked last by then: `to` from before the one at hand,
+ * `after` from after it.
+ */
+export function theirAsk(words: PersonsWords, { at, ask }: AskedAt, others: readonly AskedAt[], sentFor?: string | null): PersonsWords {
+  const writtenAt = Date.parse(words.at);
+  const known = others.filter((one) => one.at <= writtenAt).sort((a, b) => a.at - b.at);
+  const line = /^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?([^\n\]]+)\]\r?\n/i.exec(words.text)?.[1];
+  const asksFor = (one: OpenAsk) => [one.summary, ...one.items.map((item) => item.ask)];
+  const isNamed = (one: OpenAsk) => (sentFor ? one.askMessageId === sentFor : line !== undefined && doesHeaderName(line, asksFor(one)));
+  const named = known.filter((one) => isNamed(one.ask));
+  if (writtenAt < at) {
+    const before = (sentFor || named.length || isNamed(ask) ? named : known).at(-1);
+    return before ? { ...words, to: before.ask } : words;
+  }
+  if (isNamed(ask)) {
+    // An agent can ask the same once more. Of two asks that only begin alike, the later one is meant.
+    const later = named.filter((one) => one.at > at && asksFor(one.ask).join('\n') !== asksFor(ask).join('\n')).at(-1);
+    return later ? { ...words, after: later.ask } : { ...words, isForIt: true };
+  }
+  if (named.length) return { ...words, to: named.at(-1)!.ask, isElsewhere: true };
+  const last = known.filter((one) => one.at > at).at(-1);
+  return last ? { ...words, after: last.ask } : words;
+}
+
+function doesHeaderName(headerText: string, candidates: readonly string[]): boolean {
   const preservePathCase = /[._/#]/.test(headerText);
   const headerNorm = normalizeScopedMatchText(headerText, preservePathCase);
   if (!headerNorm) return false;
@@ -5258,10 +5295,6 @@ function doesScopedHeaderMatchAsk(headerText: string, ask: EvaluatedThreadAsk): 
     .split(/\s*(?:\.{3}|…)\s*/)
     .map((p) => p.trim())
     .filter(Boolean);
-  const candidates = [
-    ask.askText,
-    ...(ask.block?.items.map((it) => it.ask) ?? []),
-  ];
   for (const raw of candidates) {
     const norm = normalizeScopedMatchText(raw, preservePathCase);
     if (!norm) continue;
@@ -5760,23 +5793,43 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     return { messageId, text: text ?? '', at: sentMs < Date.parse(at) ? new Date(sentMs).toISOString() : at, t3At: created_at };
   };
   const finishedAt = (i: number): string => messages[i].msg_updated_at ?? messages[i].created_at;
-  /**
-   * These words together with what the agent had asked last by then, when that is another ask: `to` is one from before this ask, and
-   * `after` a later one. An answer that was sent from the card of this ask is for it, whatever came after. `sentFor` is the ask
-   * of the card that the words were sent from.
-   */
+  /** What a message asks in plain words. One that the agent went on after may be said to itself, so it has to be surely for the person. */
+  const plainAt = (i: number): ClosingAsk | null => {
+    const { role, text, drafts } = messages[i];
+    const plain = role === 'assistant' && text && !parsedByIdx.has(i) ? readPlainAsk(text) : null;
+    const isLast = messages.slice(i + 1).find((one) => one.role === 'user' || one.role === 'assistant')?.role !== 'assistant';
+    return plain && !plain.offer && (plain.sure || isLast) ? readPlainQuestion(threadId, threadTitle, text!, plain, drafts) : null;
+  };
+  const askedByIdx = new Map<number, AskedAt | null>();
+  /** What the agent asks in a message, with closing lines or without them. */
+  const askedIn = (i: number): AskedAt | null => {
+    if (!askedByIdx.has(i)) {
+      const said = saidByIdx.get(i) ?? plainAt(i);
+      const { message_id: messageId, created_at: createdAt, text } = messages[i];
+      askedByIdx.set(i, said && {
+        at: Date.parse(finishedAt(i)),
+        ask: { ...closingCard(said, { threadId, threadTitle, threadLink: null, workspace, text: text ?? '', messageId, createdAt, buriedTurns: 0 }), finishedAt: finishedAt(i) },
+      });
+    }
+    return askedByIdx.get(i)!;
+  };
+  /** These words with the ask that they are for, when it is another one than this. `sentFor` is the ask whose card they were sent from. */
   const withTheirAsk = (words: PersonsWords, ask: EvaluatedThreadAsk, sentFor?: string | null): PersonsWords => {
-    const finishedMs = (at: number) => Date.parse(finishedAt(at));
     const ms = Date.parse(words.at);
-    const askedMs = ask.msgIdx < 0 ? ask.createdAtMs : finishedMs(ask.msgIdx);
-    const isLater = ms >= askedMs;
-    if (isLater ? sentFor && ask.mergedMessageIds.has(sentFor) : ask.msgIdx < 0) return words;
-    const [i, said] = [...saidByIdx].filter(([at]) => at !== ask.msgIdx && finishedMs(at) <= ms && (!isLater || finishedMs(at) > askedMs))
-      .sort(([a], [b]) => finishedMs(a) - finishedMs(b)).at(-1) ?? [];
-    if (i === undefined || !said) return words;
-    const { message_id: messageId, created_at: createdAt, text } = messages[i];
-    const last = { ...closingCard(said, { threadId, threadTitle, threadLink: null, workspace, text: text ?? '', messageId, createdAt, buriedTurns: 0 }), finishedAt: finishedAt(i) };
-    return { ...words, [isLater ? 'after' : 'to']: last };
+    const at = ask.msgIdx < 0 ? ask.createdAtMs : Date.parse(finishedAt(ask.msgIdx));
+    if (ms >= at && sentFor && ask.mergedMessageIds.has(sentFor)) return { ...words, isForIt: true };
+    if (ms < at && ask.msgIdx < 0) return words;
+    // One that has waited for its day for long is from before all messages here.
+    const others = preWindowAsks.filter((one) => one !== ask).map((one): AskedAt => ({ at: one.createdAtMs, ask: asShown(one) }));
+    others.push(...[...saidByIdx.keys()].flatMap((i) => (i === ask.msgIdx ? [] : askedIn(i) ?? [])));
+    // What it asked in plain words counts when that was the last by then.
+    for (let i = messages.length - 1, plain: AskedAt | null = null; i >= 0 && !plain; i--) {
+      if (!(Date.parse(finishedAt(i)) <= ms)) continue;
+      if (i === ask.msgIdx || saidByIdx.has(i)) break;
+      plain = askedIn(i);
+      if (plain) others.push(plain);
+    }
+    return theirAsk(words, { at, ask: asShown(ask) }, others, sentFor);
   };
   /** Whether the person moved this ask, or an item of it, to another day. It waits for that day then, whatever the agent does until it asks anew. */
   const isPutOff = (ask: EvaluatedThreadAsk): boolean => answers?.isPutOff({ threadId, askMessageId: ask.messageId }) === true;
