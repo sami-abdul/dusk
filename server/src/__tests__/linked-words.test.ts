@@ -1,5 +1,6 @@
-import type { ClosedByWords, StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import type { ClosedByWords, StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AnswerReader } from '../answers/reader.js';
 import { Store } from '../db.js';
@@ -11,7 +12,7 @@ import { linkedSource } from '../t3-host/linked-source.js';
 import type { StreamEvent } from '../t3-host/types.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
 import { plan } from './fixtures/answers.js';
-import { at, cleanup, cleanUp, database, listed, said, type Said } from './fixtures/linked-machine.js';
+import { anotherMachine, at, cleanup, cleanUp, database, dusk as server, listed, said, type Said } from './fixtures/linked-machine.js';
 
 afterEach(cleanUp);
 
@@ -113,9 +114,7 @@ function dusk(t3: Thread, { withPlan = true, waitMs = 60_000, store = new Store(
   /** The card of an ask, whatever became of it. */
   const card = (askMessageId: string) => cards().find((one) => one.askMessageId === askMessageId);
   /** What is on the list: the message that asks, and the numbers of its items that are still open. */
-  const list = () => cards().filter(({ status }) => status === 'open')
-    .map((one) => [one.askMessageId, one.items.map((_, i) => i + 1).filter((n) => !folded(one)[n - 1])]);
-  const folded = (one: InboxCard) => (one.metadata.answeredDecisions as StoredAnsweredDecisionsState | undefined)?.items ?? {};
+  const list = () => cards().filter(({ status }) => status === 'open').map((one) => [one.askMessageId, openItems(one)]);
   const ask = (askId: string) => (store.db.prepare('SELECT coalesce(resolution_note, status) AS how FROM environment_asks WHERE ask_id = ?')
     .get(askId) as { how: string } | undefined)?.how;
   /** Moves a card as a person does by hand. */
@@ -140,6 +139,9 @@ const soon = (check: () => void) => vi.waitFor(check, { timeout: 3000 });
 /** Long enough for whatever a reading sets off. */
 const settled = () => new Promise((resolve) => setTimeout(resolve, 60));
 const closedBy = (card: InboxCard | undefined) => (card?.metadata.closedByWords as ClosedByWords | undefined)?.words;
+const folded = (card: InboxCard) => (card.metadata.answeredDecisions as StoredAnsweredDecisionsState | undefined)?.items ?? {};
+/** The numbers of the items of a card that are still open. */
+const openItems = (card: InboxCard) => card.items.map((_, i) => i + 1).filter((n) => !folded(card)[n - 1]);
 
 describe('Words typed in the T3 of another machine', () => {
   it('fold what they settle at once, and it stays so when the agent repeats the ask before it had them', async () => {
@@ -259,6 +261,21 @@ describe('Words typed in the T3 of another machine', () => {
       expect(d.list()).toEqual([]);
       expect(d.asked).toHaveLength(1);
     }
+  });
+
+  it('settle a question in plain words too, also when the agent asks it once more before it had them', async () => {
+    const { t3, d } = waiting(PLAIN);
+    t3.queues('words-1', 'publish it now', 5, 'run-3');
+    d.says({ 1: 'publish it now' });
+    await settled();
+    expect(d.list()).toEqual([]);
+    t3.ends('ask-2', PLAIN, 15);
+    t3.run({ id: 'run-3', status: 'running', startedAt: at(16) });
+    t3.ends('note', 'It is online now.', 20);
+    await settled();
+    expect(d.list()).toEqual([]);
+    expect(d.alerts).toEqual(['ask-1']);
+    expect(d.asked).toHaveLength(1);
   });
 
   it('are read anew when the person edits them while they wait', async () => {
@@ -446,5 +463,106 @@ describe('A start of Dusk in between', () => {
     const { length } = again.news;
     await settled();
     expect(again.news).toHaveLength(length);
+  });
+});
+
+describe('An answer that Dusk sends to another machine', () => {
+  const RUN = (n: number) => `run:shop:${n}`;
+  const TWO = ASKS('Accept A, B and C', 'Pick a colour');
+  /** The thread has asked, and its agent goes on by itself. Dusk has the card. */
+  async function studio(text: string) {
+    const t3 = await anotherMachine();
+    const reads = plan();
+    const messages: Said[] = [{ ...said('start', 'user', 'Please begin.', 0), runId: RUN(1) }, { ...said('ask-1', 'assistant', text, 1), runId: RUN(1) }];
+    const runs: Run[] = [{ id: RUN(1), status: 'completed', startedAt: at(0), completedAt: at(1), userMessageId: 'start' },
+      { id: RUN(2), status: 'running', startedAt: at(3), completedAt: null }];
+    const row = () => {
+      const [latest, active] = [runs.at(-1)!, runs.find(({ status }) => status === 'running')];
+      return listed('shop', 'New shop', { status: active ? 'running' : latest.status, activeRunId: active?.id ?? null, latestRunId: latest.id,
+        latestRunStartedAt: latest.startedAt, latestRunCompletedAt: latest.completedAt, updatedAt: messages.at(-1)!.updatedAt,
+        latestUserAuthoredMessageAt: messages.findLast((m) => m.role === 'user')!.createdAt });
+    };
+    const holds = () => { t3.hold(row(), messages); t3.state.runs.set('shop', runs); };
+    /** What happened in the thread, as T3 sends it to whoever follows it, and then on its list. */
+    const tells = (message: Said | null, ...changed: Run[]) => {
+      if (message) messages.push(message);
+      for (const run of changed) {
+        const known = runs.findIndex(({ id }) => id === run.id);
+        if (known < 0) runs.push(run);
+        else runs[known] = run;
+      }
+      holds();
+      if (message) t3.live('shop', 'message.updated', message);
+      for (const run of changed) t3.live('shop', 'run.updated', run);
+      t3.send(t3.updated(row()));
+    };
+    holds();
+    const dbPath = database();
+    const store = new Store(dbPath);
+    store.setMeta('answers_read_since', at(0));
+    store.close();
+    const d = await server(t3, dbPath, {}, undefined, reads.readAnswer);
+    const card = async () => (await d.board())['New shop'];
+    await vi.waitFor(async () => expect(await card()).toMatchObject({ status: 'open', askMessageId: 'ask-1' }), { timeout: 5000 });
+    await vi.waitFor(() => expect(t3.state.subscribed).toContain('shop'));
+    const reply = async (message: string, more: object = {}) => d.call('POST', `/cards/${encodeURIComponent((await card()).id)}/reply`,
+      { message, clientRequestId: randomUUID(), expectedAskMessageId: (await card()).askMessageId, markDone: false, ...more });
+    /** T3 has the last thing that Dusk sent, and holds it until the run under way is over. */
+    const queues = (minute: number, run: string) => {
+      const { messageId, text: words } = t3.state.commands.at(-1)!;
+      tells({ ...said(messageId, 'user', words, minute), runId: run }, { id: run, status: 'queued', startedAt: null, completedAt: null, userMessageId: messageId });
+    };
+    /** The agent ends its run with this. */
+    const ends = (id: string, words: string, minute: number, run: Run) => tells({ ...said(id, 'assistant', words, minute), runId: run.id },
+      { ...run, status: 'completed', completedAt: at(minute) });
+    const shows = (askMessageId: string, ...open: number[]) => vi.waitFor(async () => {
+      const now = await card();
+      expect([now.status, now.askMessageId, openItems(now)]).toEqual(['open', askMessageId, open]);
+    }, { timeout: 5000 });
+    return { t3, d, ...reads, runs, messages, holds, tells, card, reply, queues, ends, shows };
+  }
+
+  it('settles what it answers from then on, also when the agent ends its run with the same lines before it had it', async () => {
+    const s = await studio(ASKS(...FIVE));
+    expect(await s.reply('accept on all')).toMatchObject({ status: 200, body: { keptOpen: true } });
+    s.queues(5, RUN(3));
+    s.says({ 1: 'accept on all' });
+    await s.shows('ask-1', 2, 3, 4, 5);
+    s.ends('ask-2', ASKS(...FIVE), 15, s.runs[1]);
+    await s.shows('ask-2', 2, 3, 4, 5);
+    expect(s.d.alerts).toEqual(['@studio/shop/ask-1']);
+    s.tells(null, { ...s.runs[2], status: 'running', startedAt: at(16) });
+    s.ends('ask-3', ASKS(...FIVE.slice(1)), 24, s.runs[2]);
+    await s.shows('ask-3', 1, 2, 3, 4);
+    expect(s.asked).toHaveLength(1);
+  });
+
+  it('stays as it was pressed when the agent asks once more before it had that', async () => {
+    const s = await studio(TWO);
+    const { id, items } = await s.card();
+    expect(await s.d.call('POST', `/cards/${encodeURIComponent(id)}/decide`, { clientRequestId: randomUUID(), expectedAskMessageId: 'ask-1',
+      decisions: [{ index: 1, choice: 'override', expectedAsk: items[1].ask, overrideText: 'blue' }] })).toMatchObject({ status: 200 });
+    s.queues(5, RUN(3));
+    s.ends('ask-2', TWO, 15, s.runs[1]);
+    await s.shows('ask-2', 1);
+    expect(folded(await s.card())[1]).toMatchObject({ text: 'blue', choice: 'override' });
+    expect(s.asked).toEqual([]);
+  });
+
+  it('does not go out when it waited, and T3 has newer words that Dusk only sees right before', async () => {
+    const s = await studio(TWO);
+    /** The person typed this in T3, which has not told Dusk yet. */
+    const types = (id: string, words: string, minute: number) => { s.messages.push({ ...said(id, 'user', words, minute), runId: RUN(2) }); s.holds(); };
+    /** An answer from a phone that had no connection, written after so many minutes. */
+    const sentLate = (minute: number) => s.reply('wait with it', { waitedMs: (120 - minute) * 60_000 });
+    const over = (words: string) => ({ status: 409, body: { error: expect.stringContaining(`You wrote “${words}” meanwhile`) } });
+    types('typed-1', 'accept on all, and take blue', 110);
+    expect(await sentLate(108)).toMatchObject(over('accept on all, and take blue'));
+    // Those words close the card. An answer from after them still counts, up to what the person wrote next.
+    s.says({ 1: 'accept on all', 2: 'take blue' });
+    await vi.waitFor(async () => expect(await s.card()).toMatchObject({ status: 'done' }), { timeout: 5000 });
+    types('typed-2', 'but call me first', 114);
+    expect(await sentLate(112)).toMatchObject(over('but call me first'));
+    expect(s.t3.state.commands).toEqual([]);
   });
 });

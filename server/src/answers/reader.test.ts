@@ -115,6 +115,21 @@ it('reads a message anew that the person changed while it waited, and takes back
   expect(asked[1].question).toMatchObject({ words: 'only the first one, yes', before: [] });
 });
 
+it('takes no message for a changed one because a reader of T3 hides a code or a long name in it', async () => {
+  const { answers, asked, says, file, now } = reader();
+  const card = file('ask-1');
+  const typed = `all of it, the code is 48151623. The list is at https://docs.example.com/d/${'aB3xY9'.repeat(7)}/edit now`;
+  const hidden = 'all of it, the code is [masked:one-time-code]. The list is at https://docs.example.com/d/[masked:high-entropy]/edit now';
+  const words = wrote(typed);
+  answers.look(card, [words]);
+  says({ 1: 'all of it', 2: 'all of it', 3: 'all of it' });
+  await soon(() => expect(now(card).status).toBe('done'));
+  for (const text of [hidden, typed, hidden]) expect(how(answers, card, { ...words, text })).toEqual(['read']);
+  expect(now(card).status).toBe('done');
+  expect(asked).toHaveLength(1);
+  expect(how(answers, card, { ...words, text: hidden.replace('all of it', 'none of it') })).toEqual(['wait']);
+});
+
 it('takes back what a message settled that never got to the agent, and counts it again when T3 brings it after all', async () => {
   const { answers, asked, says, file, now, folded } = reader();
   const card = file('ask-1');
