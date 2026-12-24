@@ -13,6 +13,7 @@ Agents also write `Needs operator:` with nothing behind it and a list on the lin
 - The list below an empty `Needs operator:` is read, numbered, with bullets or as plain lines, and so is the one below `Default:`.
 - The page cuts the closing lines out of a message only when the card's decisions say all of them.
 - Words typed in T3 close such a question only when they fit it, because the agent did not stop for an answer.
+- A question in plain words gives way to a later report that asks something, and its card goes on when the report asks the same. A quiet wish never hides it.
 - All of this in the same way for the threads of this computer and of linked machines.
 
 ## Capabilities
@@ -22,6 +23,7 @@ Agents also write `Needs operator:` with nothing behind it and a list on the lin
 ### Modified Capabilities
 - `command-inbox`: which closing lines make a card, how reports follow each other, what alerts, and what the page leaves out of a message.
 - `t3-environments`: the same for the cards of linked machines.
+- `plain-questions`: what a report and a wish do to a question in plain words. That change is not archived, so its text is changed there.
 
 ## Impact
 
@@ -32,4 +34,5 @@ Agents also write `Needs operator:` with nothing behind it and a list on the lin
 - `server/src/t3-host/asks.ts`, `server/src/t3-host/aggregator.ts`, `server/src/t3-host/linked-cards.ts`: linked machines.
 - `server/src/t3-host/passing-asks.ts`: new, the reports and wishes of a linked thread.
 - `server/src/services/push.ts`, `server/src/services/decisions.ts`, `server/src/index.ts`, `packages/shared/src/reply-context.ts`: alerts, priority after a partial answer, the check before an answer goes out, and the question it quotes.
+- `docs/agents.md`: what a `Needs operator:` line does under each word.
 - `web/src/components/rich/`, `web/src/components/inbox/CardDetail.tsx`, `web/src/components/decision/DecisionRow.tsx`: the closing lines in the message.

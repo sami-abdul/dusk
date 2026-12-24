@@ -21,6 +21,8 @@
 - [x] 3.3 A card whose message is read in other words now stays the same card
 - [x] 3.4 A thread with an open report is not read further back than needed
 - [x] 3.5 The page leaves the closing lines out only when the card's decisions say all of them
+- [x] 3.6 A question in plain words and what the agent asks without stopping, on one thread
+- [x] 3.7 The alert of an agent that goes on names the sign-in it rings for
 
 ## 4. Proof
 

@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Tier-1 Filtered Web Push Notifications
-The system SHALL manage local VAPID Web Push subscriptions and send push notifications strictly for Tier-1 events (new unresolved human blockers, auth/grant requests, newly broken connectors/subscriptions, or urgent inbound items), never for routine agent turn completions. An ask under `RUNNING` SHALL alert only when it is a sign-in or a grant, and one under `DONE` SHALL never alert.
+The system SHALL manage local VAPID Web Push subscriptions and send push notifications strictly for Tier-1 events (new unresolved human blockers, auth/grant requests, newly broken connectors/subscriptions, or urgent inbound items), never for routine agent turn completions. An ask under `RUNNING` SHALL alert only when it is a sign-in or a grant, the alert SHALL name that one, and an ask under `DONE` SHALL never alert.
 
 #### Scenario: Routine turn completion emits no push notification
 - **WHEN** a T3 thread completes a run with status `DONE` or `RUNNING` and no unresolved human blocker
@@ -12,8 +12,8 @@ The system SHALL manage local VAPID Web Push subscriptions and send push notific
 - **THEN** its card shows with normal priority and nothing alerts
 
 #### Scenario: A sign-in while the agent goes on
-- **WHEN** an agent closes with `RUNNING` and asks the person to sign in somewhere
-- **THEN** the card alerts once, and the same request in the next report does not alert again
+- **WHEN** an agent closes with `RUNNING`, asks which of two names to take, and below that asks the person to sign in somewhere
+- **THEN** the card alerts once and the alert speaks of the sign-in, and the same request in the next report does not alert again
 
 #### Scenario: A question gets urgent
 - **WHEN** an agent asks something under `RUNNING` and later asks the same under `NEEDS YOU`

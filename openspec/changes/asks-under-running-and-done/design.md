@@ -13,7 +13,7 @@ In this text a report is a message that ends with `RUNNING` and a real `Needs op
 
 **Non-Goals**
 - A linked thread still keeps one open question of the `NEEDS YOU` kind, and any words a person types there still count as the answer to that one.
-- Questions in plain words without a closing block are another change.
+- Questions in plain words without a closing block are another change, `plain-questions`. Section 12 says how the two meet.
 
 ## Decisions
 
@@ -39,7 +39,7 @@ Decided once, when a report or a wish is first filed. A point is left out when a
 A card that the person closed on the card stays closed, with its answer, and the next report gets a new one. A card that its thread closed opens again, and so does one that words typed in T3 closed, because those are only taken for an answer.
 
 ### 6. Alerts
-A card under `RUNNING` alerts only for a sign-in or a grant, whatever priority a rule gives it, and only for asks from after the first start with this version. A new sign-in on a card that was already there alerts as well. A card under `DONE` never alerts. A `NEEDS YOU` that takes over a report's card alerts like any other.
+A card under `RUNNING` alerts only for a sign-in or a grant, whatever priority a rule gives it, and only for asks from after the first start with this version. A new sign-in on a card that was already there alerts as well. The alert names the sign-in, also when another point stands first, because the agent waits for nothing else. Rejected: the sign-in as the heading of the card, because an answer quotes that heading. A card under `DONE` never alerts. A `NEEDS YOU` that takes over a report's card alerts like any other.
 
 ### 7. The list below the line
 Lines below an empty `Needs operator:`, or below one that ends with a colon and is followed by a list, are read up to `Default:`, a state word or a rule. The first line decides: numbers, bullets or plain lines are one point each. Lines that are indented further belong to the point above. Defaults are matched by number, else by order, and a single one counts for all.
@@ -58,10 +58,16 @@ The page compares them with the card's decisions. It leaves them out only when e
 
 A list below `Default:` starts with its own numbers. Before, Markdown went on counting from the list above it.
 
+### 12. A question in plain words on the same thread
+Only the connection to T3 reads those. The agent stopped for such a question, so what it asks without stopping never stands in front of it, and both have a card. "Yes" typed in T3 is for the one it stopped for.
+
+A report that asks something takes the question's place, because it says what is open now. A `DONE` with a wish takes only the place of a question from its own run. Rejected: of any question, as a `NEEDS YOU` does, because a schedule or another agent can lead to that `DONE`. The question would be gone without an answer, and the quiet wish would be all that is left. When a report or a wish asks what the question asked, the question's card goes on with it. Rejected: a new card, because it would lose the snooze, and the link in the alert would lead to a closed card.
+
 ## Risks / Trade-offs
 
 - An agent that rewords a point beyond recognition brings back one that was marked done. That costs a press.
 - A "none" from a run that knew nothing of the report closes it. That is the decided rule for reports.
+- A question in plain words that asks a point of the report before it again has a card of its own, so the point shows twice until the next report.
 - The card of a thread with an hourly report keeps its first time, so it sorts as an old one.
 - Where the card words a question differently from the agent, the closing lines show twice, in the message and as decisions. Nothing is missing then.
 - A linked thread with more than ten open wishes closes the oldest without an answer. It stays in Closed.
