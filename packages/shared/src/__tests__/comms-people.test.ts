@@ -131,6 +131,7 @@ describe('who is one person', () => {
       ['Building Site - 12 via Support', 'Building Site - 14 via Support'], ['Building Site (call at 2) (12)', 'Building Site (call at 2) (14)'],
       ['Building Site 1', 'Building Site 2'], ['موقع بناء ١٢', 'موقع بناء ١٤'],
       ['Project North 2024-0012', 'Project North 2024-0014'], ['Project North 2024-0012-001', 'Project North 2024-0014-001'],
+      ['Project North 2024 0012 001', 'Project North 2024 0014 001'], ['TOWER WEST E (12)', 'TOWER WEST E (14)'],
       // A phone number or a day stands beside it.
       ['Building Site 12 0170 0000001', 'Building Site 14 0170 0000001'], ['Building Site 12 +49 170 0000001', 'Building Site 14 +49 170 0000001'],
       ['+49 170 0000001 - 12 Building Site', '+49 170 0000001 - 14 Building Site'], ['Building Site (0170) 0000001 (12)', 'Building Site (0170) 0000001 (14)'],
@@ -144,6 +145,10 @@ describe('who is one person', () => {
       item({ contact: 'Building Site 14', ...chat('491700000002@s.whatsapp.net') }), item({ contact: 'building site 12', ...draft }),
     ]);
     expect(people.map(({ name, next }) => [name, next]).sort()).toEqual([['Building Site 12', 'draft'], ['Building Site 14', 'none']]);
+    // The same number in the digits of another script, and one that begins like a time.
+    expect(commsFullName('موقع بناء ١٢')).toBe(commsFullName('موقع بناء 12'));
+    expect(['Building Site ۱۲', 'Building Site १२', 'Building Site 1:100'].map((contact) => commsFullName(contact)))
+      .toEqual(['building site 12', 'building site 12', 'building site 1 100']);
   });
 
   it('takes no number for a name', () => {
@@ -178,7 +183,7 @@ describe('who is one person', () => {
     for (const contact of [
       // A label with words says nothing, whatever number stands in it.
       'Dana Reyes (invoice 1042)', 'Dana Reyes - Unit 12', 'Dana Reyes via Studio 54', 'Dana Reyes at 2', 'Dana Reyes (call 14:30)', 'Dana Reyes - call 14:30', 'Dana Reyes (Ext: 12)',
-      'Dana Reyes (Northwind - 12)', '[Unit 12] Dana Reyes', 'Dana Reyes 14:30 CET', 'Dana Reyes (17.12.)',
+      'Dana Reyes (Northwind - 12)', '[Unit 12] Dana Reyes', 'Dana Reyes 14:30 CET', 'Dana Reyes (17.12.)', 'Dana Reyes (12/24)', 'Dana Reyes - 24 / 12', 'Dana Reyes @ 2',
     ]) expect(commsFullName(contact), contact).toBe('dana reyes');
     expect(commsFullName('(0170) 0000001 Dana Reyes (2)')).toBe('dana reyes 2');
     // Whoever wrote that name gave it to themselves, also when their phone number stands before it.
@@ -551,6 +556,10 @@ describe('a person', () => {
     expect(names(call('Weekly Sync 2026-12-17'), call('2026-12-24 Weekly Sync'), call('Weekly Sync (12/24)'), call('Weekly Sync - 24.12.'), call('Weekly Sync'))).toHaveLength(1);
     const dana = item({ contact: 'Dana Reyes', ...chat('491700000001@s.whatsapp.net') });
     expect(names(dana, call('Dana Reyes 1:1'), call('Dana Reyes 14:30'))).toEqual(['Dana Reyes']);
+    // A draft for a group makes nobody of its name, and neither does one that was dropped.
+    const crew = item({ contact: 'Sprint 12 Review', ...chat('1203630000@g.us') });
+    expect(names(crew, item({ contact: 'Sprint 12 Review', ...draft }), call('Sprint 12 Review'), call('Sprint 13 Review'))).toHaveLength(2);
+    expect(names(item({ contact: 'Sprint 12 Review', ...draft, state: 'archived' }), call('Sprint 12 Review'), call('Sprint 13 Review'))).toHaveLength(1);
     // Somebody who writes, or who gets a draft.
     for (const written of [chat('491700000002@s.whatsapp.net'), draft]) {
       const people = groupCommsPeople([

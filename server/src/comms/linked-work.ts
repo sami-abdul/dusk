@@ -82,7 +82,8 @@ export class LinkedWork {
     const full = new Set(named.map(({ row }) => row.fullName!));
     // The number in the title of a call can be the meeting's own, as in "Dana Reyes #3".
     if (named.every(({ row }) => row.kind === 'call')) for (const name of [...full]) full.add(withoutNumbers(name));
-    const mine = [...full].map((name) => ` ${name} `);
+    // A title can also hold the name as it is written there: "Building Site (North) (12): roof" and "Invoice Reyes, Dana".
+    const mine = [...[...full].map((name) => ` ${name} `), ...named.map(({ row }) => this.spell(row.name))];
     const longer = [...known].filter((name) => !full.has(name)).map((name) => ` ${name} `).filter((name) => mine.some((part) => name.includes(part)));
     return { full, isIn: (title) => mine.some((name) => title.includes(name)) && !longer.some((name) => title.includes(name)) };
   }

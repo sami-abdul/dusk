@@ -516,6 +516,10 @@ describe('facts, calls and work', () => {
     expect(both.map((item) => about(item).work.map(({ title }) => title))).toEqual([
       ['Building Site 12: roof'], ['Offer for Building Site (14)', 'ST-1 Windows for Building Site 14'],
     ]);
+    // A thread that is named exactly like the chat, with a label between the name and the number.
+    const north = [12, 14].map((number) => chat(`Harbour Hall (North) (${number})`, ['Hello?']));
+    store.replaceWorkstreams([thread('t4', 'Harbour Hall (North) (12): roof'), thread('t5', 'Harbour Hall 14: fence')]);
+    expect(north.map((item) => about(item).work.map(({ title }) => title))).toEqual([['Harbour Hall (North) (12): roof'], ['Harbour Hall 14: fence']]);
   });
 
   it('knows somebody apart who has only a draft so far', () => {
@@ -529,8 +533,10 @@ describe('facts, calls and work', () => {
     const dana = chat('Dana Reyes', ['Hello?']);
     chat('Dana Reyes Project', ['@Dana Reyes: Hello?', '@Ida Holm: Hi!'], { conversationKey: 'whatsapp-mac:120363000000000001@g.us' });
     draft('Dana Reyes Project', 'The plan is online.', 4);
-    store.replaceWorkstreams([thread('t3', 'Dana Reyes Project: plan')]);
-    expect(about(dana).work.map(({ title }) => title)).toEqual(['Dana Reyes Project: plan']);
+    // Neither does a draft that was dropped.
+    store.updateCommsState(draft('Dana Reyes Studio', 'The logo is done.', 5).id, 'archived');
+    store.replaceWorkstreams([thread('t3', 'Dana Reyes Project: plan'), thread('t4', 'Dana Reyes Studio: logo', { lastActivityAt: at(5) })]);
+    expect(about(dana).work.map(({ title }) => title)).toEqual(['Dana Reyes Studio: logo', 'Dana Reyes Project: plan']);
   });
 
   it('finds the work of somebody who is known only from a call with the number of the meeting in its title', () => {

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { mailSender } from '@dusk/shared/comms-people';
+import { labelTellsApart, mailSender } from '@dusk/shared/comms-people';
 import { hasWhatsAppMedia, isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
 import { markOwnMessages, namesOf, type Who } from '../comms/own-messages.js';
 import { classifyWorkspace } from '../config.js';
@@ -55,7 +55,7 @@ export function isOperatorSender(
   // matching a different person who shares only a first name or surname (e.g. "Jordan Kent"), or one
   // told apart by a number (e.g. "Operator (2)").
   const strippedRoleDisplay = normalize(normDisplay.replace(/\s*(?:\([^)]*\)|\[[^\]]*\])\s*$/g,
-    (label) => (/\p{N}/u.test(label) && !/\p{L}/u.test(label) ? label : '')));
+    (label) => (labelTellsApart(label) ? label : '')));
   return operatorNames.some((name) => {
     const normName = normalize(name);
     if (!normName) return false;

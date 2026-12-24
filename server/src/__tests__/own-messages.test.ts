@@ -64,8 +64,8 @@ describe('whose message it is', () => {
     expect(theirs([say('Robin Hale 2')])).toEqual([]);
     expect(theirs([say('Robin Hale 2'), say('Robin Hale Moreno')])).toEqual(['Robin Hale Moreno']);
     // So does the reader of a log, which knows a label by its brackets.
-    expect(['Robin Hale (Design)', 'Robin Hale [ext]', 'Robin Hale (2)', 'Robin Hale [2]'].filter((sender) => isOperatorSender(sender, ['Robin Hale'])))
-      .toEqual(['Robin Hale (Design)', 'Robin Hale [ext]']);
+    const labelled = ['Robin Hale (Design)', 'Robin Hale [ext]', 'Robin Hale (+49 170 0000001)', 'Robin Hale (14:30)', 'Robin Hale (17.12.)'];
+    expect([...labelled, 'Robin Hale (2)', 'Robin Hale [2]'].filter((sender) => isOperatorSender(sender, ['Robin Hale']))).toEqual(labelled);
   });
 
   it('takes a longer name for nobody on a mail, which has an address and comes alone', () => {

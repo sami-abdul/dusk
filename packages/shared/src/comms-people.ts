@@ -77,21 +77,24 @@ export const isRelayAddress = (address: string) => RELAY_ADDRESS_RE.test(address
 const DAY_RE =
   /(?<![\p{L}\p{N}]|\p{N}[.\/\p{Pd}])(?:\d{4}([\s.\/\p{Pd}])\d\d?\1\d\d?|\d\d?([.\/\p{Pd}])\d\d?\2(?:\d{4}|\d\d)|\d\d?\.\d\d?\.?)(?![\p{L}\p{N}]|[.\/\p{Pd}]\p{N})/gu;
 // "14:30", "2:30pm", "9-10:30", "14:30-15:00" and "1:1".
-const TIME_RE = /(?<![\p{L}\p{N}])(?:\d\d?\p{Pd})?\d\d?:\d\d?(?::\d\d)?(?:\p{Pd}\d\d?(?::\d\d)?)?(?:\s?(?:[ap]m|h|uhr)(?!\p{L}))?/giu;
+const TIME_RE = /(?<![\p{L}\p{N}])(?:\d\d?\p{Pd})?\d\d?:\d\d?(?::\d\d)?(?:\p{Pd}\d\d?(?::\d\d)?)?(?!\p{N})(?:\s?(?:[ap]m|h|uhr)(?!\p{L}))?/giu;
 // Nor is what can be a phone number: seven digits or more that stand together, unless they begin with a year as in
 // "2024-0012". Behind ten of them a bracket or a dash between blanks begins something new.
 const digitsAfter = (first: string, least: number) => new RegExp(
   String.raw`(?<![\p{L}\p{N}]|\p{N}[.\/\p{Pd}])${first}(?:[\s.\/()\p{Pd}]{0,3}\p{Nd}){${least},10}(?:[\s.\/\p{Pd}]{0,2}\p{Nd})*`, 'gu');
 // Those with a sure beginning go first, so "12 0170 0000001" keeps the 12.
-const PHONE_NUMBERS = [digitsAfter('[+0]', 8), digitsAfter(String.raw`(?!(?:19|20)\d\d(?!\d))\p{Nd}`, 6)];
+const YEAR = String.raw`(?:19|20)\d\d`;
+const PHONE_NUMBERS = [digitsAfter('[+0]', 8), digitsAfter(String.raw`(?<!(?<!\p{N})${YEAR}\s)(?!${YEAR}(?!\d))\p{Nd}`, 6)];
 // "Dana Reyes (Northwind)", "Dana via Support" and "Dana of Northwind" name Dana. The rest is a label.
 const LABEL_SIGNS = String.raw`[([{|@•·:]|\s[-–—]\s`;
 const LABEL_WORDS = String.raw`\s(?:via|from|at|of)\s`;
 const NAME_LABEL_RE = new RegExp(String.raw`^([^\p{L}]*\p{L}.*?)\s*((?:${LABEL_SIGNS}|${LABEL_WORDS}).*)$`, 'iu');
 const LABEL_PARTS_RE = new RegExp(String.raw`${LABEL_SIGNS}|[)\]}]`, 'u');
-// "(Unit 12)" and "at 12" in a label. Neither number is a part of the name.
+// "(Unit 12)", "at 12" and "@ 12" in a label. No such number is a part of the name.
 const WORDS_IN_BRACKETS_RE = /[([{][^)\]}]*\p{L}[^)\]}]*/gu;
-const BEHIND_A_WORD_RE = new RegExp(`${LABEL_WORDS}.*$`, 'iu');
+const BEHIND_A_WORD_RE = new RegExp(`(?:${LABEL_WORDS}|@).*$`, 'iu');
+/** "12/24" alone in a label is a day more often than two numbers. */
+const DAY_IN_LABEL_RE = /^\s*\d\d?\s?\/\s?\d\d?\s*$/;
 /** A name between the numbers and signs beside it: "12 - Building Site" and "Building Site #12". */
 const BESIDE_NAME_RE = /^((?:[^\p{L}\s]+\s+)*)(.*?)((?:\s+[^\p{L}\s]+)*)$/su;
 // "[External] Dana".
@@ -162,9 +165,17 @@ export function commsDisplayName(from: string): string {
 
 const FOLDED: Record<string, string> = { ß: 'ss', ø: 'o', ł: 'l', đ: 'd', æ: 'ae', œ: 'oe', ı: 'i', '’': "'" };
 
-/** One spelling with and without accents. The vowel signs of other scripts stay: they tell names apart. */
+/** "١٢" is 12. In every script the ten digits follow each other. */
+function digitOf(char: string): string {
+  const code = char.codePointAt(0)!;
+  let zero = code;
+  while (/\p{Nd}/u.test(String.fromCodePoint(zero - 1))) zero--;
+  return String(code - zero);
+}
+
+/** One spelling with and without accents, and of a number. The vowel signs of other scripts stay: they tell names apart. */
 const fold = (text: string) => text.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').normalize('NFKC').toLowerCase()
-  .replace(/[ßøłđæœı’]/g, (letter) => FOLDED[letter]);
+  .replace(/[ßøłđæœı’]/g, (letter) => FOLDED[letter]).replace(/(?!\d)\p{Nd}/gu, digitOf);
 
 const isNumber = (text: string) => /\p{N}/u.test(text) && !/\p{L}/u.test(text);
 
@@ -191,8 +202,11 @@ const withoutOtherNumbers = (name: string) => PHONE_NUMBERS.reduce(
 const numbersIn = (text: string) => (text.match(/\p{N}+/gu) ?? []).join(' ');
 
 /** The numbers that stand alone in a label, as in "Building Site (12)". They tell two names apart. */
-const labelNumbers = (label: string) =>
-  label.replace(WORDS_IN_BRACKETS_RE, ' (').replace(BEHIND_A_WORD_RE, '').split(LABEL_PARTS_RE).filter(isNumber).map(numbersIn).join(' ');
+const labelNumbers = (label: string) => label.replace(WORDS_IN_BRACKETS_RE, ' (').replace(BEHIND_A_WORD_RE, '').split(LABEL_PARTS_RE)
+  .filter((part) => isNumber(part) && !DAY_IN_LABEL_RE.test(part)).map(numbersIn).join(' ');
+
+/** Whether a label tells a name apart from the same one without it, as "(2)" does, and "(Design)" and "(14:30)" do not. */
+export const labelTellsApart = (label: string): boolean => labelNumbers(withoutOtherNumbers(label)) !== '';
 
 /** The name without its label, and what stands beside it without a letter, such as a number. All empty for an address. */
 function ownName(name: string): [before: string, own: string, behind: string] {
@@ -221,7 +235,7 @@ export function spokenName(name: string, channelGroup: CommsChannelGroup = 'Othe
   const turned = channelGroup === 'Email' || channelGroup === 'Missive' ? LAST_FIRST_RE.exec(own) : null;
   const said = turned ? `${turned[2]} ${turned[1]}` : own;
   const plain = flat(`${before} ${said} ${behind}`);
-  if (SEVERAL_NAMES_RE.test(plain) || SEVERAL_BY_ONE_LETTER_RE.test(plain) || ARTICLE_RE.test(said)) return null;
+  if (SEVERAL_NAMES_RE.test(plain) || SEVERAL_BY_ONE_LETTER_RE.test(said) || ARTICLE_RE.test(said)) return null;
   const parts = nameParts(plain);
   const names = parts.filter(isNameOfItsOwn).length;
   const isOneWord = parts.filter((part) => !part.every(isNumber)).length === 1;
@@ -479,13 +493,21 @@ function joinRows(rows: readonly CommsRow[]): number[] {
       namesAt.set(mailbox, names.set(name, row.nameWords));
       if (tellsTwoPeople([...names.values()])) shared.add(mailbox);
     }
-    if (row.kind !== 'call' && row.fullName && !row.group) contacts.add(keyOf(row.workspace, row.fullName));
     if (row.kind === 'chat') {
       const named = chatsNamed.get(chatName(row));
       if (named) named.add(row.group);
       else chatsNamed.set(chatName(row), new Set([row.group]));
       if (row.fullName && !row.group) people.add(keyOf(row.workspace, row.fullName));
     }
+  }
+
+  const groupFor = (row: CommsRow) => {
+    const isPerson = row.fullName !== null && people.has(keyOf(row.workspace, row.fullName));
+    const named = row.kind === 'draft' && !isPerson ? chatsNamed.get(chatName(row)) : undefined;
+    return (named?.size === 1 ? [...named][0] : null) ?? row.group;
+  };
+  for (const row of rows) {
+    if (row.kind !== 'call' && row.conversation && row.fullName && !groupFor(row)) contacts.add(keyOf(row.workspace, row.fullName));
   }
 
   const nameOf = ({ workspace, kind, fullName }: CommsRow) => {
@@ -503,9 +525,7 @@ function joinRows(rows: readonly CommsRow[]): number[] {
   };
 
   rows.forEach((row, index) => {
-    const isPerson = row.fullName !== null && people.has(keyOf(row.workspace, row.fullName));
-    const named = row.kind === 'draft' && !isPerson ? chatsNamed.get(chatName(row)) : undefined;
-    const group = (named?.size === 1 ? [...named][0] : null) ?? row.group;
+    const group = groupFor(row);
     if (group) return join(index, keyOf(row.workspace, 'group', group));
     const name = nameOf(row);
     if (name) join(index, keyOf(row.workspace, 'name', name));
