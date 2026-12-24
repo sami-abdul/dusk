@@ -2,7 +2,7 @@ import { apiFetch } from './api';
 import type { TrackerSnapshot, WorkstreamContext, WorkstreamContextUpdate } from './types';
 
 export type {
-  Tracker, TrackerSnapshot, TrackerWorkstream, TrackerIssue, TrackerPullRequest, ReviewPill, WorkstreamContext,
+  Tracker, TrackerSnapshot, TrackerWorkstream, TrackerIssue, TrackerPullRequest, ReviewPill, WorkstreamContext, WorkstreamSource,
 } from './types';
 
 const base = '/api/workstreams/tracker';

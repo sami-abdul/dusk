@@ -113,15 +113,12 @@ describe('a draft in the composer', () => {
     expect(toast.success).toHaveBeenCalledWith('Draft copied', { description: expect.stringContaining('T3 could not be read') });
   });
 
-  it('claims nothing with a server that has no such check', async () => {
-    // The second is what the server says when it serves no page, as in development
-    for (const message of ['Not found', 'Not Found']) {
-      check.mockRejectedValue(new ApiError(message, 404));
-      const { now } = await open();
-      await act(() => now().copy());
-      expect(toast.success).toHaveBeenLastCalledWith('Draft copied', { description: 'Paste it into WhatsApp and send it yourself.' });
-    }
-    expect(writeText).toHaveBeenCalledTimes(2);
+  it('asks the same about a draft that the server does not have any more', async () => {
+    check.mockRejectedValue(new ApiError('Comms item not found', 404));
+    const { now } = await open();
+    await act(() => now().copy());
+    expect(now().laterAsk).toEqual({ mode: 'copy', check: { state: 'gone' } });
+    expect(writeText).not.toHaveBeenCalled();
   });
 
   it('keeps the changes to a new draft when only the note for the one before is taken over', async () => {
@@ -216,8 +213,8 @@ describe('a draft in the composer', () => {
 
 describe('what Copy does with an answer', () => {
   it('copies, copies unchecked, or asks', () => {
-    expect([null, { state: 'clear' } as const, { state: 'unknown' } as const, later, { state: 'gone' } as const, { state: 'sent' } as const].map(copyDecision))
-      .toEqual(['copy', 'copy', 'copy_unchecked', 'ask', 'ask', 'ask']);
+    expect([{ state: 'clear' } as const, { state: 'unknown' } as const, later, { state: 'gone' } as const, { state: 'sent' } as const].map(copyDecision))
+      .toEqual(['copy', 'copy_unchecked', 'ask', 'ask', 'ask']);
   });
 
   it('puts nothing on the clipboard when it has to ask, also in a browser that takes a promise', async () => {

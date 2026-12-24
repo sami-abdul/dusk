@@ -22,3 +22,13 @@
 - [x] 4.1 Skeleton, shortcut guide, README, DESIGN, smoke test and capture script
 - [x] 4.2 Looked at in a browser at three sizes, light and dark, by keyboard and by touch
 - [x] 4.3 Draft confirm and revision against a real T3
+
+## 5. Polish after the first merge
+
+- [x] 5.1 Every target at least 44px high on a phone and on a tablet
+- [x] 5.2 Whoever was answered from here stays in All, with the next move on them, and can be put away
+- [x] 5.3 A changed draft or a begun note whose draft closed elsewhere stays in view, and its words can be used below
+- [x] 5.4 A phone on its side, and the same with its keyboard up
+- [x] 5.5 The logo of a tool beside its name in the channel tabs and the filter
+- [x] 5.6 The panel with a summary that background tidying wrote
+- [x] 5.7 Looked at again in a browser at every size, light and dark, by keyboard and by touch

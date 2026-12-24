@@ -1,13 +1,14 @@
 /**
- * The Workstreams tab: Plane and Linear issues with the GitHub reviews that match them. It carries no
- * T3 thread. Threads that wait on a person are in the inbox.
+ * The Workstreams tab: Plane and Linear issues with the GitHub reviews that match them, and the pull
+ * requests that wait on the person. It carries no T3 thread. Threads that wait on a person are in the inbox.
  */
 
 export type Tracker = 'plane' | 'linear';
+export type WorkstreamSource = Tracker | 'github';
 export type StateGroup = 'backlog' | 'unstarted' | 'started' | 'completed' | 'cancelled';
 
 export interface ReviewPill {
-  kind: 'review_by_you' | 'blocked_on_reviewer' | 'changes_requested' | 'checks_failing'
+  kind: 'review_by_you' | 'blocked_on_reviewer' | 'changes_requested' | 'checks_failing' | 'conflicts'
     | 'review_required' | 'approved' | 'draft' | 'ready_to_merge' | 'open';
   label: string;
 }
@@ -40,7 +41,7 @@ export interface TrackerWorkstream {
   id: string;
   title: string;
   parent: string | null;
-  tracker: Tracker | 'github';
+  tracker: WorkstreamSource;
   workspaceId: string;
   workspaceLabel: string;
   /** The context picked for this workstream, or else its workspace's. One from Settings either way. */
@@ -52,9 +53,10 @@ export interface TrackerWorkstream {
 
 /** `GET /api/workstreams/tracker` */
 export interface TrackerSnapshot {
-  configured: Tracker[];
+  /** What is connected. GitHub is here as an account of the person, not when it only adds reviews to issues. */
+  configured: WorkstreamSource[];
   syncedAt: string | null;
-  unavailable: (Tracker | 'github')[];
+  unavailable: WorkstreamSource[];
   /** Those of hidden contexts too. The tab leaves them out, so they are ready when shown again. */
   workstreams: TrackerWorkstream[];
 }
@@ -80,6 +82,6 @@ export interface WorkstreamsUpdatedEvent {
    * as it is when the tracker left and the one still shown could not be read.
    */
   reload?: boolean;
-  /** The trackers the person disconnected. Open windows take their rows off at once. */
-  disconnected?: Tracker[];
+  /** What the person disconnected. Open windows take its rows off at once. */
+  disconnected?: WorkstreamSource[];
 }
