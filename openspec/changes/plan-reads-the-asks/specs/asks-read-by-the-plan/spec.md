@@ -99,6 +99,10 @@ The last message of a run that ends in a thread of the person's own SHALL be rea
 - **WHEN** the reading takes longer than twenty seconds
 - **THEN** the buttons of the rules show, and nothing changes under the person's finger
 
+#### Scenario: The answer is there, and the program goes on
+- **WHEN** Claude Code took an answer that keeps the rules, and does something else before it ends
+- **THEN** the answer counts at once, and the program is asked to end
+
 #### Scenario: No plan
 - **WHEN** no plan is picked, tidying is off, or no plan has room
 - **THEN** the card is at once as the rules made it, and nothing waits

@@ -17,6 +17,7 @@ A card is made from the last message of a thread that asks for something. `parse
 11. **What was hidden before Dusk got it is not shown.** The reader of T3's history puts a mask over what looks like a key, also inside a link. Such a link or text is left out, and not called missing, because the thread holds it. Rejected: showing what is left of it, because a broken link leads to a wrong place.
 12. **An aside is a kind of its own that no card shows**, such as "If you also approve the other change, that one goes first." Without a place for it a plan takes it for an ask.
 13. **What is finished comes with the same answer.** A piece of work that the person ordered and can look at now has two lines and a link, so Workstreams needs no question of its own.
+14. **An answer counts as soon as the program took it.** Claude Code checks what its model hands over, and takes up to a second more to end. Its stream shows both steps, so nobody waits for that second, and the program is asked to end. This holds for every question to Claude Code, and the programs of other plans are read at their end. Rejected: taking the answer before that check, because a caller can read a part of a wrong answer, and killing the program at once, because it may be about to keep a renewed sign-in.
 
 ## Risks
 
