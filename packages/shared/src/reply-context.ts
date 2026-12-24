@@ -171,22 +171,27 @@ export function needsReplyContext(card: ReplyAsk, otherOpen: boolean, latestAssi
     Date.parse(latestAssistantAt ?? '') > Date.parse(card.askCreatedAt);
 }
 
+const askSummary = (card: ReplyAsk, siblingSummaries?: readonly string[]) =>
+  formatReplyContextSummary(card.summary.trim() || card.title.trim(), siblingSummaries);
+
+/** Whether words say themselves which ask they answer: they begin with a quote, or what the ask is about stands in them. */
+export function namesItsAsk(card: ReplyAsk, message: string, siblingSummaries?: readonly string[]): boolean {
+  if (/^(?:(?:min|max) lane\s+)?\[Re: [^\n]+\](?:\s|$)/i.test(message)) return true;
+  const concise = askSummary(card, siblingSummaries);
+  const body = message.replace(/\s+/g, ' ').trim().toLowerCase();
+  return concise !== '' && body.includes(concise.toLowerCase()) && (concise.length >= 12 || /^(?:>|["“'])/.test(body));
+}
+
 export function withReplyContext(
   card: ReplyAsk,
   message: string,
   needed: boolean,
   siblingSummaries?: readonly string[]
 ): string {
-  if (!needed || !message.trim() || /^(?:(?:min|max) lane\s+)?(?:Confirmed sent\.|(?:\[Re: [^\n]+\]))(?:\s|$)/i.test(message)) {
-    return message;
-  }
-  const concise = formatReplyContextSummary(card.summary.trim() || card.title.trim(), siblingSummaries);
-  if (!concise) return message;
-  const body = message.replace(/\s+/g, ' ').trim().toLowerCase();
-  if (body.includes(concise.toLowerCase()) && (concise.length >= 12 || /^(?:>|["“'])/.test(body))) {
-    return message;
-  }
-  return `[Re: ${concise}]\n\n${message}`;
+  if (!needed || !message.trim() || /^(?:(?:min|max) lane\s+)?Confirmed sent\.(?:\s|$)/i.test(message) ||
+    namesItsAsk(card, message, siblingSummaries)) return message;
+  const concise = askSummary(card, siblingSummaries);
+  return concise ? `[Re: ${concise}]\n\n${message}` : message;
 }
 
 /**

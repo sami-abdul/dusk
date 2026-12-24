@@ -998,12 +998,12 @@ export class Store {
     this.db.prepare('UPDATE dispatched_replies SET open_ask = ? WHERE id = ?').run(askId, id);
   }
 
-  /** The replies on a thread that left their ask open, by their ID in T3. */
-  repliesLeavingAskOpen(threadId: string): { id: string; writtenAt: string | null }[] {
+  /** The replies on a thread that left their ask open, by their ID in T3, each with that ask. */
+  repliesLeavingAskOpen(threadId: string): { id: string; askId: string; writtenAt: string | null }[] {
     return this.db.prepare(
-      `SELECT message_id AS id, written_at AS writtenAt FROM dispatched_replies
+      `SELECT message_id AS id, open_ask AS askId, written_at AS writtenAt FROM dispatched_replies
        WHERE thread_id = ? AND open_ask IS NOT NULL AND message_id IS NOT NULL`
-    ).all(threadId) as { id: string; writtenAt: string | null }[];
+    ).all(threadId) as { id: string; askId: string; writtenAt: string | null }[];
   }
 
   /** Notes when T3 wrote one of them. */

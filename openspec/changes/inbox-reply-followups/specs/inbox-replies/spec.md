@@ -65,6 +65,10 @@ A message SHALL carry the ask that was on the card when the person pressed Send,
 - **WHEN** a person read a question, and the agent changes the words or the proposed default of that same message before the answer goes out
 - **THEN** nothing is sent, the card shows the question as it is now, and the answer waits for another look
 
+#### Scenario: A page that missed the change
+- **WHEN** the agent changed the text around its question, Dusk knows it, and a page that still shows the old text sends an answer
+- **THEN** nothing is sent, however often that page tries, and the page shows the text as it is now with the answer still in the box
+
 #### Scenario: An answer is refused
 - **WHEN** an answer to one of several questions is refused, because the ask changed, the card closed or another window answered that question
 - **THEN** the typed words are in the box with the number of their question, also after a reload
@@ -97,7 +101,7 @@ A card of a linked machine SHALL have the same reply box, messages and lines as 
 
 #### Scenario: An ask that a long run followed
 - **WHEN** the agent wrote so much after an ask that T3 no longer returns the message with it, and nobody answered
-- **THEN** the card stays and takes an answer in the person's own words, and that answer goes out once with a quote of the ask
+- **THEN** the card stays and takes an answer in the person's own words, and that answer goes out once, with a quote of the ask unless the words name the ask themselves
 
 #### Scenario: An approval of an ask that T3 no longer returns
 - **WHEN** the agent wrote so much after an ask that T3 no longer returns the message with it, and a person approves it or takes its default
@@ -120,8 +124,8 @@ A card of a linked machine SHALL have the same reply box, messages and lines as 
 - **THEN** T3 has one message
 
 #### Scenario: The same question back in two windows
-- **WHEN** two windows send the same words to a card of a linked machine, and the agent has written nothing to the first one yet
-- **THEN** T3 has one message, and the same words sent later are another one
+- **WHEN** two windows send the same words for one ask of a linked machine, and the agent has written nothing to the first one yet, also when that one waits behind a run that goes on
+- **THEN** T3 has one message, and the same words sent later, or for the next ask, are another one
 
 #### Scenario: A draft confirmed in two windows
 - **WHEN** two windows confirm that the draft on a card of a linked machine was sent

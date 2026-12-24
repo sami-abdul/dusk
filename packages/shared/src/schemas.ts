@@ -492,6 +492,12 @@ const cardExpectations = z.object({
 });
 export type CardExpectations = z.output<typeof cardExpectations>;
 
+/**
+ * What an answer to a linked machine's card is for: the SHA-256 of the card's `body` as the person read it. The
+ * agent can change its question in place, under the same ask ID and with the same items.
+ */
+const expectedTextHash = z.string().length(64).optional();
+
 /** `POST /api/cards/:id/reply`. */
 export const cardReplyRequestSchema = z.object({
   message: z.string().max(REPLY_MAX_CHARS).trim().min(1),
@@ -503,6 +509,7 @@ export const cardReplyRequestSchema = z.object({
   sendAnyway: t3Id.min(1).optional(),
   lane: z.enum(['min', 'max']).nullable().optional(),
   expectedAskMessageId: askMessageId.optional(),
+  expectedTextHash,
   expectedQuestionsHash: z.string().min(1).max(128).nullable().optional(),
   expectedBodyHash: z.string().min(1).max(128).optional(),
   expectedDraftBody: z.string().max(50_000).optional(),
@@ -545,6 +552,7 @@ export const cardDecideRequestSchema = z.object({
   note: z.string().max(8000).optional(),
   lane: z.enum(['min', 'max']).nullable().optional(),
   expectedAskMessageId: askMessageId.optional(),
+  expectedTextHash,
   attachments: z
     .array(z.object({ path: z.string().min(1).max(512) }))
     .max(10)
@@ -560,6 +568,7 @@ export const takeDefaultRequestSchema = z.object({
   /** The person looked in the thread and did not find an earlier try. */
   confirmNotDelivered: z.boolean().optional(),
   expectedAskMessageId: askMessageId.optional(),
+  expectedTextHash,
   expectedItems: z
     .array(
       z.object({

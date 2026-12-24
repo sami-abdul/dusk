@@ -698,14 +698,26 @@ export class EnvironmentAggregator {
   }
 
   /** Our own messages on a thread that left their ask open. When T3 wrote one is kept as soon as T3 shows it. */
-  private asides(environmentId: string, threadId: string): Aside[] {
+  private asides(environmentId: string, threadId: string): (Aside & { askId: string })[] {
     const { marks } = this.lookup(environmentId, threadId)?.evidence ?? { marks: [] };
     const key = environmentId === this.config.t3EnvironmentId ? threadId : scoped(environmentId, threadId);
-    return this.store.repliesLeavingAskOpen(key).map(({ id, writtenAt }) => {
+    return this.store.repliesLeavingAskOpen(key).map(({ id, askId, writtenAt }) => {
       const shown = writtenAt ?? marks.find((mark) => mark.id === id)?.writtenAt;
       if (shown && !writtenAt) this.store.noteReplyWritten(id, shown);
-      return { id, at: shown ? time(shown) : null };
+      return { id, askId, at: shown ? time(shown) : null };
     });
+  }
+
+  /**
+   * What T3 calls the message another window sent on this ask in one of these wordings, as long as the agent has
+   * written nothing to it. That one can wait behind a run that goes on, with news of that run below it. The same
+   * words on the next ask are an answer of their own.
+   */
+  sentAlready({ environmentId, threadId, askId }: LinkedSource, { messages, runs }: Projection, wordings: readonly string[]): string | null {
+    const ours = new Set(this.asides(environmentId, threadId).filter((aside) => aside.askId === askId).map(({ id }) => id));
+    const unread = runs.filter(({ id, status, startedAt = null }) => (active.has(status) || status === 'queued') &&
+      !messages.some((m) => m.role === 'assistant' && onRun(markOf(m), { id, startedAt })));
+    return messages.find((m) => ours.has(m.id) && wordings.includes(m.text) && unread.some((run) => run.userMessageId === m.id))?.id ?? null;
   }
 
   /** Why the ask of a linked card takes no answer any more, as this inbox knows it, or null while it waits for one. */
