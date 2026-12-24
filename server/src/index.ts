@@ -58,7 +58,7 @@ import { CLOSE_LIMIT_MS, createRestarter, registerRestartRoutes, type RestartPro
 import { WhatsAppIntake } from './whatsapp/intake.js';
 import { registerWhatsAppRoutes } from './whatsapp/routes.js';
 import { localHistoryState, stopReaders, t3HistoryAvailable } from './adapters/t3-history.js';
-import { t3InstallState, t3StartLine } from './adapters/t3-install.js';
+import { t3InstallState, t3StartLine, withoutT3 } from './adapters/t3-install.js';
 import {
   DISPATCH_MATCH_MS,
   checkLiveT3ThreadAskState,
@@ -2224,6 +2224,7 @@ export async function createApp(opts?: {
     problem: (id) => tidyingProblem(config, id),
     look: (ids, fresh) => askVersions(config, ids, fresh),
     profileProblem: () => t3ProfileProblem(config),
+    withoutT3: () => withoutT3(config),
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
   sync.tidyingFault = (subscriptions) => maintenancePlanner.fault(automation, subscriptions);

@@ -1,3 +1,5 @@
+import type { T3InstallState } from './onboarding.js';
+
 /**
  * T3 environments and the routes that reach them. Phase 2 owns this file.
  *
@@ -351,4 +353,6 @@ export interface SetupMap {
   looking: boolean;
   /** Tailscale is on here, so a look through it can find more. */
   tailscale: boolean;
+  /** How far T3 is set up on the computer this app runs on, as of this answer. */
+  t3: T3InstallState;
 }

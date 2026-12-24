@@ -112,10 +112,11 @@ export interface FoundWorkstream {
 }
 
 /**
- * Why the plan did not sort the list on screen. `not_agreed`: one is picked, and the person has not said
- * yet that it may read the names. `off`: tidying is off or paused, so nothing goes to a plan.
+ * Why the plan did not sort the list on screen. `no_t3`: there is no T3 on this computer to have a plan, which no
+ * page speaks of. `not_agreed`: one is picked, and the person has not said yet that it may read the names. `off`:
+ * tidying is off or paused, so nothing goes to a plan.
  */
-export const WORKSTREAMS_WITHOUT_PLAN = ['no_plan', 'not_agreed', 'off', 'no_room', 'no_answer'] as const;
+export const WORKSTREAMS_WITHOUT_PLAN = ['no_t3', 'no_plan', 'not_agreed', 'off', 'no_room', 'no_answer'] as const;
 
 /**
  * Why the person took one out of the list. `out_of_date`: it is over, and comes back only when they write there again.

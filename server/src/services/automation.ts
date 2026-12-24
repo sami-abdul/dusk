@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
+import { withoutT3 } from '../adapters/t3-install.js';
 import { fallbackWorkspaceId, t3ProfileOnDisk, t3ProfileProblem } from '../config.js';
 import { classifyStoredCommsItem, countsAsUserAnswer, isOperatorSender } from '../collectors/comms.js';
 import type { Store } from '../db.js';
@@ -171,6 +172,7 @@ const WAITS = {
   off: 'Turn tidying on to get summaries.',
   pick: 'Pick a plan to get summaries.',
   room: 'None of your plans can write summaries right now.',
+  noT3: 'This starts once T3 is on this computer and you pick one of its plans.',
 };
 /** What earlier versions stored as the result of a run that had only waited. */
 const ONLY_WAITED: readonly unknown[] = [WAITS.pick, 'Tidying is off, so no summary was written.'];
@@ -387,7 +389,7 @@ export class AutomationService {
     const refused = t3ProfileProblem(this.config);
     if (refused) Object.assign(settings, { providerNote: PAUSED + refused, suggestedPlan: null });
     for (const task of settings.tasks) {
-      const waits = waitsFor(task.id, settings);
+      const waits = waitsFor(task.id, settings, this.config);
       if (waits) task.waitsFor = waits;
     }
     return settings;
@@ -675,7 +677,7 @@ export class AutomationService {
         basis = pick && { ...pick, profile: profileOnDisk(this.config) };
         plan = chosen ?? pick ?? NO_PLAN;
       }
-      const waits = waitsFor(task.id, { ...this.settings, ...plan });
+      const waits = waitsFor(task.id, { ...this.settings, ...plan }, this.config);
       // One that can do nothing is not run, so nothing says that it did. A press on it alone is told why.
       if (!waits) runs.push(await this.runOne(task, trigger, plan, basis));
       else if (taskId) runs.push(notRun(task, trigger, waits));
@@ -761,8 +763,9 @@ function notRun(task: AutomationTaskConfig, trigger: AutomationRunRecord['trigge
 }
 
 /** What has to happen before this part can do anything, or null when it can run now. */
-function waitsFor(taskId: string, { enabled, provider, model, providerNote }: AutomationSettingsState): string | null {
+function waitsFor(taskId: string, { enabled, provider, model, providerNote }: AutomationSettingsState, config: RuntimeConfig): string | null {
   if (taskId !== 'summarize_comms') return null;
+  if (withoutT3(config)) return WAITS.noT3;
   if (providerNote?.startsWith(PAUSED)) return WAITS.pause;
   if (!enabled) return WAITS.off;
   if (providerNote?.startsWith(NONE_CAN)) return WAITS.room;
