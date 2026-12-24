@@ -1,0 +1,16 @@
+/* Signing in to a tool on the company's own page, in its panel. */
+.sign-in { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; width: 100%; }
+.sign-in a.onb-btn { text-decoration: none; }
+.sign-in-lead { margin: 0; font-size: 11.5px; line-height: 16px; font-weight: 600; color: var(--ink); }
+.sign-in-steps { display: grid; gap: 3px; margin: 0; padding-left: 18px; list-style: decimal; font-size: 11.5px; line-height: 16px; color: var(--ink-secondary); }
+.sign-in-lines { display: grid; gap: 2px; }
+.sign-in-lines:empty { display: none; }
+.sign-in-paste { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; width: 100%; }
+.sign-in-paste > label { flex: 1 1 200px; }
+.sign-in-paste > p { flex: 1 1 100%; }
+/* The rows have these two of their own, and Settings does not load the styles of the rows. */
+.sign-in .onb-btn[aria-disabled="true"] { opacity: 0.55; cursor: default; transform: none; }
+@media (pointer: coarse) {
+  .sign-in .onb-btn { min-height: 44px; padding-inline: 13px; }
+  .sign-in-paste .onb-input, .onb-link:is([data-onb-no-return], [data-onb-use-key]) { min-height: 44px; }
+}

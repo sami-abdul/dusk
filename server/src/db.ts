@@ -12,6 +12,7 @@ import {
 } from './collectors/comms.js';
 import { classifyDefaultAction, fingerprintAsk, withoutClosingLines, type DispatchedReplyRecord } from './collectors/t3.js';
 import { trackerTriageContent } from './collectors/tracker-triage.js';
+import { stampOnlyReads } from './collectors/trackers.js';
 import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3-runtime-requests.js';
 import { classifyWorkspace } from './config.js';
 import { KeptRows, keepStatements } from './kept-rows.js';
@@ -23,6 +24,7 @@ import {
 import { evaluateCardWithRules } from './services/preferences.js';
 import { proposedDefaultAction } from './services/decision-policy.js';
 import { extractDecisionProgress, hashDecisionItem, remainingDecisionSummary } from './services/decisions.js';
+import type { LinkedSites } from './linked-accounts/types.js';
 import type {
   AuditEntry,
   CardStatus,
@@ -2650,7 +2652,7 @@ export class Store {
   resolveStaleLinkedItems(
     activeFingerprints: ReadonlySet<string>,
     connectorIds: ReadonlySet<string>,
-    scopes: ReadonlyMap<string, string> = new Map()
+    scopes: ReadonlyMap<string, string | LinkedSites> = new Map()
   ): number {
     const now = new Date().toISOString();
     const ofAccount = this.db.prepare(
@@ -2671,13 +2673,16 @@ export class Store {
     for (const row of rows) {
       if (activeFingerprints.has(row.fingerprint)) continue;
       const { connectorId } = row;
+      const scope = scopes.get(connectorId);
+      const sites = typeof scope === 'string' ? { whole: [scope], unread: [] } : scope;
+      const rest = row.fingerprint.slice(`linked:${connectorId}:`.length);
+      // An id from before ids named the site has no slash, and goes as before.
+      const site = rest.includes('/') ? rest.slice(0, rest.lastIndexOf('/') + 1) : null;
+      if (site && (sites?.unread.includes(site) || (sites?.more && !sites.whole.includes(site)))) continue;
       if (row.status === 'done') {
         // A read of one site says nothing about a closed card from another site of the same
-        // service, so switching sites and back leaves it closed. An id from before ids named the
-        // site has no slash, and goes as before.
-        const scope = scopes.get(connectorId);
-        const rest = row.fingerprint.slice(`linked:${connectorId}:`.length);
-        if (scope && rest.includes('/') && rest.slice(0, rest.lastIndexOf('/') + 1) !== scope) continue;
+        // service, so switching sites and back leaves it closed.
+        if (site && sites && !sites.whole.includes(site)) continue;
         if (row.resolution_note !== 'cleared_at_source') markCleared.run(row.id);
         continue;
       }
@@ -3863,6 +3868,7 @@ export class Store {
       url: r.url ? String(r.url) : null,
       projectName: r.project_name ? String(r.project_name) : null,
       updatedAt: String(r.updated_at),
+      ...(stampOnlyReads(r.read_account as string | null) ? { readOnly: true } : {}),
     };
   }
 

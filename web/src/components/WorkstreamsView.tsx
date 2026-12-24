@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronsDownUp, ChevronsUpDown, ListChecks, Plug, RefreshCw, Search, X } from 'lucide-react';
+import { BRAND } from '@dusk/shared';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { ViewSkeleton } from '@/components/LoadingSkeleton';
@@ -160,14 +161,17 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
   const rows = useMemo(() => filterWorkstreams(data?.workstreams ?? [], {
     workspaceFilter, contexts, query, tracker: tool, focus,
   }), [data, workspaceFilter, contexts, query, tool, focus]);
+  // Refreshing does nothing for these. The person has to connect them again.
+  const signedOut: string[] = data?.signedOut ?? [];
   const configured = !!data?.configured.length;
   // GitHub alone holds nothing but what waits on the person, so its rows start open.
   const onlyGitHub = configured && data.configured.every(source => source === 'github');
   const expanded = new Set(rows.map(row => row.id).filter(id => opened.get(id) ?? onlyGitHub));
   const allExpanded = rows.length > 0 && expanded.size === rows.length;
-  const unavailable = data?.unavailable.map(s => sourceNames[s]).join(', ');
+  const unavailable = data?.unavailable.filter(s => !signedOut.includes(s)).map(s => sourceNames[s]).join(', ');
   const filtered = !!query || tool !== 'all' || focus !== 'active';
   const error = failed || !!unavailable;
+  const notice = 'mt-5 rounded-xl bg-[var(--u-high-soft)] px-4 py-3 text-[var(--u-high-ink)]';
   return (
     <div className="ci-view-reveal h-full overflow-y-auto px-4 py-5 text-ink sm:px-8 sm:py-7">
       <div className="@container mx-auto max-w-5xl pb-8">
@@ -182,8 +186,14 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
             <Button type="button" size="compact" variant="tertiary" leadingIcon={RefreshCw} loading={busy} onClick={refresh}>Refresh</Button>
           </div>
         </div>
+        {data?.signedOut?.map(source => (
+          <p key={source} role="status" className={notice}>
+            {BRAND.name} can no longer read {sourceNames[source]}. Connect it again in Settings, Connectors.
+            {rows.some(row => row.tracker === source) && ' Its issues here may be out of date.'}
+          </p>
+        ))}
         {error && (
-          <p role="status" className="mt-5 rounded-xl bg-[var(--u-high-soft)] px-4 py-3 text-[var(--u-high-ink)]">
+          <p role="status" className={notice}>
             Could not refresh {failed ? 'workstreams' : unavailable}. {rows.length > 0 && 'Some results may be out of date. '}Try refreshing again.
           </p>
         )}
@@ -220,7 +230,7 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
         {rows.length ? (
           <WorkstreamList rows={rows} expanded={expanded} onToggle={id => setOpened(rows => new Map(rows).set(id, !expanded.has(id)))}
             contexts={contexts ?? []} onAssign={assign} />
-        ) : !error && (
+        ) : !error && (!signedOut.length || !!data?.workstreams.length) && (
           <div role="status" className="mt-6 rounded-2xl border border-hairline bg-surface-subtle px-5 py-12 text-center">
             <ListChecks className="mx-auto mb-3 size-6 text-brand" aria-hidden />
             <h2 className="text-title font-semibold">
