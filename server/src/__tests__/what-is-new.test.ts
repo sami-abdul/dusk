@@ -342,6 +342,65 @@ describe('what T3 wrote since the last look', () => {
     expect((await look()).whole).toEqual([much]);
   });
 
+  it('leaves no gap in a long thread of which T3 changed more than was read', async () => {
+    const [long] = waiting;
+    t3.exec('BEGIN');
+    // The question it has goes out of reach, so only the newest 60 messages are read.
+    for (let n = 0; n < 530; n++) {
+      if (n === 450) T3.run(long, { ...runOf(write(long, 'Only the front, please.').runId), status: 'completed', completedAt: later() });
+      say(long, 'I look at the next page.');
+    }
+    t3.exec('COMMIT');
+    await read(warm = server());
+    t3.exec('BEGIN');
+    for (const { id } of messagesOf(long).slice(0, 450)) T3.message(long, { ...messageOf(id), text: 'I looked at a page.' });
+    t3.exec('COMMIT');
+    expect((await look()).starts).toHaveLength(1);
+    // Now a person has it open, and what they wrote is among the newest 500 messages.
+    expect((await look([long])).whole).toEqual([long]);
+  });
+
+  it('comes alone again once T3 was asked for a run it does not have, and for the one of a message without any', async () => {
+    const [, id] = waiting;
+    say(id, 'I look at the next page.', { runId: 'run:unknown' });
+    T3.message(id, { id: idOf('message'), role: 'user', createdBy: 'agent', text: 'A helper is back.', createdAt: later() });
+    expect((await look()).starts).toHaveLength(2);
+    say(id, 'I look at the last page.');
+    expect((await look()).starts).toHaveLength(1);
+  });
+
+  it('decides between two steps, and between two runs, of one message as one that reads everything', async () => {
+    const [, first, second] = waiting;
+    const answer = (id: string) => ({ id: idOf('message'), role: 'user', createdBy: 'user', text: 'Take the second one.', createdAt: later() });
+    const isOpen = (id: string, { after }: Awaited<ReturnType<typeof look>>) => after.cards.some((card) => card.threadId === id);
+    const steps = answer(first);
+    T3.message(first, steps);
+    T3.run(first, { id: 'run:taken-back', status: 'rolled_back', requestedAt: later(), completedAt: later(0) });
+    T3.run(first, { id: 'run:done', status: 'completed', requestedAt: later(), completedAt: later(0) });
+    const older = { id: 'item:older', type: 'user_message', status: 'running', messageId: steps.id, runId: 'run:taken-back' };
+    T3.step(first, older);
+    T3.step(first, { id: 'item:newer', type: 'user_message', status: 'completed', messageId: steps.id, runId: 'run:done' });
+    await read(warm = server());
+    expect(isOpen(first, await look())).toBe(false);
+    T3.step(first, { ...older, status: 'completed' });
+    expect(isOpen(first, await look())).toBe(true);
+    // Two runs that began in the same moment, of which one still waits.
+    const runs = answer(second);
+    T3.message(second, runs);
+    T3.step(second, { id: `item:${runs.id}`, type: 'user_message', status: 'completed', messageId: runs.id });
+    const requestedAt = later();
+    T3.run(second, { id: 'run:z', status: 'completed', userMessageId: runs.id, requestedAt, completedAt: later(0) });
+    T3.run(second, { id: 'run:a', status: 'queued', userMessageId: runs.id, requestedAt, queuePosition: 1 });
+    expect(isOpen(second, await look())).toBe(false);
+  });
+
+  it('has its texts shortened like any other', async () => {
+    const [, id] = waiting;
+    say(id, `Two doors.${closing('NEEDS YOU', `Pick a door.${' '.repeat(5_000)}Or two.`)}`);
+    const { after } = await look();
+    expect(after.cards.find((card) => card.threadId === id)?.body.length).toBeLessThan(1_000);
+  });
+
   it('says when T3 begins to keep the steps of what agents say', async () => {
     const [, id] = waiting;
     t3.prepare("DELETE FROM orchestration_v2_projection_turn_items WHERE thread_id = ? AND type = 'assistant_message'").run(id);
@@ -354,6 +413,7 @@ describe('what T3 wrote since the last look', () => {
   it('is not asked for while an earlier answer stands for the list', async () => {
     const kept = new T3KeptReads();
     kept.start('now');
+    say(waiting[1], 'I look at the next page.');
     await withT3KeptReads(kept, () => read(warm));
     expect((await during(withT3KeptReads(kept, () => read(warm)))).starts).toEqual([]);
   });
@@ -461,29 +521,45 @@ describe('what T3 wrote since the last look', () => {
     });
   });
 
-  it('is asked from the first page of the list on, where a list has several', async () => {
-    const size = { ...SIZE, threads: 205, own: 205, unsettled: 205, asks: 0, running: 1, ownMessages: 2, subagentMessages: 0, steps: 0 };
-    const { threads } = makeThreads(now - 60 * 60_000, size);
-    const file = path.join(dir, 'statev2.sqlite');
-    t3.close();
-    fs.rmSync(file);
-    writeHistoryDatabase(file, { ...inbox, threads }, now - 60 * 60_000, size);
-    t3 = new DatabaseSync(file);
-    statements = new Map();
-    await read(warm = server());
-    const [{ id }] = threads;
-    const asks = ({ cards }: Awaited<ReturnType<typeof read>>) => cards.some((card) => card.threadId === id);
-    let happens = () => { T3.message(id, { ...messageOf(messagesOf(id).at(-1)!.id), text: `Two doors.${closing('NEEDS YOU', 'Pick a door.')}` }); };
-    beforeEachStart((query) => {
-      if (!query.includes('OFFSET 200')) return;
-      happens();
-      happens = () => {};
+  describe('where the list of threads has several pages', () => {
+    let threads: { id: string }[];
+    beforeEach(async () => {
+      const size = { ...SIZE, threads: 205, own: 205, unsettled: 205, asks: 0, running: 1, ownMessages: 2, subagentMessages: 0, steps: 0 };
+      ({ threads } = makeThreads(now - 60 * 60_000, size));
+      const file = path.join(dir, 'statev2.sqlite');
+      t3.close();
+      fs.rmSync(file);
+      writeHistoryDatabase(file, { ...inbox, threads }, now - 60 * 60_000, size);
+      t3 = new DatabaseSync(file);
+      statements = new Map();
+      // Pinned ones come after a question and before the rest, so these are the first page while nobody asks.
+      const pin = t3.prepare("UPDATE orchestration_v2_projection_threads SET updated_at = ?, payload_json = json_set(payload_json, '$.pinned', json('true')) WHERE thread_id = ?");
+      for (const { id } of threads.slice(0, 200)) pin.run(later(0), id);
     });
-    // T3 writes it between two pages, and the first one is the one that has this thread.
-    expect(asks(await read(warm))).toBe(false);
-    note(id, 'thread.visited', { id });
-    const { after, whole } = await look();
-    expect([asks(after), whole]).toEqual([true, []]);
+    const says = (id: string, text: string) => T3.message(id, { ...messageOf(messagesOf(id).at(-1)!.id), text });
+    /** Two looks at a thread that T3 writes to between the two pages of the first one: whether it has a card, and whether it was read whole. */
+    async function twoLooks(id: string, before: string, between: string): Promise<[boolean, boolean][]> {
+      says(id, before);
+      await read(warm = server());
+      let happens = () => { says(id, between); };
+      beforeEachStart((query) => {
+        if (!query.includes('OFFSET 200')) return;
+        happens();
+        happens = () => {};
+      });
+      const found = ({ after, starts }: { after: Awaited<ReturnType<typeof read>>; starts: string[] }): [boolean, boolean] =>
+        [after.cards.some((card) => card.threadId === id), starts.some((query) => query.includes('WITH ranked AS') && query.includes(`'${id}'`))];
+      return [found(await during(() => read(warm))), found(await look())];
+    }
+    const asks = `Two doors.${closing('NEEDS YOU', 'Pick a door.')}`;
+
+    it('is asked from the first page on', async () => {
+      expect(await twoLooks(threads[0].id, 'All is well.', asks)).toEqual([[false, false], [true, false]]);
+    });
+
+    it('is not enough for a thread that comes on two pages, and the second time with something newer', async () => {
+      expect(await twoLooks(threads[200].id, asks, 'All is well.')).toEqual([[false, true], [false, false]]);
+    });
   });
 
   it('is asked for again after a look in which a part of it could not be looked up', async () => {

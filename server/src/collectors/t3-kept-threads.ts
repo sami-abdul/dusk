@@ -296,8 +296,8 @@ export function broughtUpToDate({ listed, rows }: KeptThread, thread: ListedThre
   if (!news || !rows.hasSteps || !(Number(thread.last_event) > news.since && Number(thread.last_event) <= news.through)) return null;
   const messages = new Map([...rows.messages, ...news.messages].map((message) => [message.message_id, message]));
   if (!messages.has(String(thread.newest_message))) return null;
-  // Of a thread with more messages than were read, one older than those says nothing of what lies between.
-  const oldest = rows.messages.length >= THREAD_MSG_WINDOW_SIZE ? rows.messages[0] : null;
+  // One that is older than those that were read says nothing of what lies between.
+  const [oldest] = rows.messages;
   now.messages = sortCollectedMsgsAsc([...messages.values()]).filter((message) => !oldest || byAge(message, oldest) >= 0).slice(-THREAD_DEEP_MSG_CEILING);
   if (now.messages.length < Math.min(thread.msg_count, THREAD_MSG_WINDOW_SIZE)) return null;
   for (const step of news.steps) {
