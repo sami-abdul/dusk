@@ -162,6 +162,22 @@ describe('the page of the version that runs', () => {
     expect(reload).toHaveBeenCalledOnce();
   });
 
+  it('does not wait for a field that holds again what it held before', async () => {
+    await show();
+    given = 'new';
+    const name = Object.assign(new Element(), { value: 'Studio' });
+    const send = (event: string) => page.dispatchEvent(Object.defineProperty(new Event(event), 'target', { value: name }));
+    send('beforeinput');
+    name.value = 'Studio 2';
+    send('input');
+    await comesBack();
+    await pass(PAUSE_MS);
+    expect(reload).not.toHaveBeenCalled();
+    name.value = 'Studio';
+    await pass(1_000);
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
   it('comes once the reply is sent and nobody pressed anything for a while', async () => {
     await show();
     given = 'new';

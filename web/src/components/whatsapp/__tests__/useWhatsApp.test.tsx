@@ -201,6 +201,11 @@ describe('what the person did stays', () => {
     expect(wa.unsaved).toBe(true);
     await call(() => wa.save());
     expect(hasUnsentWork()).toBe(false);
+    // Picked and taken back.
+    await call(() => wa.pick({ allChats: false, chatIds: [dana.id, lee.id] }));
+    expect(hasUnsentWork()).toBe(true);
+    await call(() => wa.pick({ allChats: false, chatIds: [dana.id] }));
+    expect(hasUnsentWork()).toBe(false);
     await unmountAll();
     selection = { allChats: false, chatIds: [lee.id] };
     await show();
