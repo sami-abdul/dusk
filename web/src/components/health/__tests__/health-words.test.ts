@@ -109,7 +109,11 @@ describe('what needs a look', () => {
     const partial = 'Linear read partial: 12 open items synced, and some it sent incomplete';
     expect(of({ ...linear, summary: `${partial} keep their last good rows until Linear sends them whole` }))
       .toEqual(['Not everything in Linear could be read', `What could not be read shows as it was. ${BRAND.name} tries again by itself.`]);
-    expect(of({ ...linear, summary: `${partial} were left out` })[1]).toMatch(/^What could not be read is missing here\./);
+    for (const rest of ['', ', and the list it sent may lack some']) {
+      expect(of({ ...linear, summary: `${partial} were left out${rest}` })[1]).toMatch(/^What could not be read is missing here\./);
+    }
+    expect(of({ ...linear, summary: 'Linear read partial: 12 open items synced, and the list it sent may lack some' })[1])
+      .toMatch(/^What could not be read shows as it was\./);
     expect(of({ id: 'connector:plane', name: 'Plane Tracker', summary: 'Plane partial sync failed (Payments: HTTP 500)' })[1])
       .toMatch(/^What could not be read shows as it was\./);
     // One project that refuses says nothing about the key: the others were read.

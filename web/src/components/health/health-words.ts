@@ -87,7 +87,7 @@ function leftOut(summary: string): string | null {
   const named = /^\d+ items? needs? you\. (.+)$/.exec(summary);
   if (named) return named[1];
   if (!/\bpartial\b/i.test(summary)) return null;
-  return /left out$/.test(summary) ? 'What could not be read is missing here.' : 'What could not be read shows as it was.';
+  return /\bleft out\b/.test(summary) ? 'What could not be read is missing here.' : 'What could not be read shows as it was.';
 }
 
 function checkWords(check: HealthCheck): Words {
