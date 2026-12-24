@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { InboxCard } from '@/lib/types';
 import { card, installSessionStorage, loadPage, t3Id } from './card-harness';
 
 const askA = t3Id('ask-a');
@@ -13,10 +12,6 @@ type Page = Awaited<ReturnType<typeof loadPage>>;
 const act = (page: Page, fn: () => unknown) => page.React.act(async () => void (await fn()));
 const write = (page: Page, text: string) => act(page, () => page.seen.reply!.setNote(text));
 const send = (page: Page) => act(page, () => page.seen.reply!.submit());
-/** A card that shows a question T3 itself holds back the agent for. */
-const withQuestion = (shown: InboxCard, questionsHash: string): InboxCard =>
-  ({ ...shown, metadata: { t3RuntimeRequest: { kind: 'user_input_request', questionsHash } } }) as InboxCard;
-
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -104,23 +99,6 @@ describe('typed text survives a newer ask', () => {
     await page.close();
   });
 
-  it('sends a reply that was edited for the question T3 asks now, and not for the one before', async () => {
-    installSessionStorage();
-    const page = await loadPage();
-    await page.show(withQuestion(cardA(), 'questions-1'));
-    await write(page, 'Make the summary shorter.');
-    await send(page);
-    const hashes = () => page.outgoing().map(({ request }) => (request.to === 'reply' ? request.options.expectedQuestionsHash : null));
-    expect(hashes()).toEqual(['questions-1']);
-    await page.show(withQuestion(cardA(), 'questions-2'));
-    await act(page, () => page.seen.edit!(page.outgoing()[0].id));
-    expect([page.seen.reply!.note, page.seen.reply!.nativeQuestionChanged]).toEqual(['Make the summary shorter.', false]);
-    vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 1_600);
-    await send(page);
-    expect(hashes()).toEqual(['questions-2']);
-    await page.close();
-  });
-
   it('leaves another open copy and the stored draft alone when one copy sends', async () => {
     const entries = installSessionStorage();
     const first = await loadPage();
@@ -136,34 +114,6 @@ describe('typed text survives a newer ask', () => {
     expect(JSON.parse(entries.get('ci.draft.card-1')!).note).toBe('No, red after all.');
     await first.close();
     await second.close();
-  });
-
-  it('checks kept text against the question shown with the newer ask', async () => {
-    installSessionStorage();
-    const page = await loadPage();
-    await page.show(cardA());
-    await write(page, 'Blue, and make it bold.');
-    await page.show(withQuestion(cardB(), 'questions-1'));
-    expect(page.seen.reply!.askChangedLine).toBe('text');
-    expect(page.seen.reply!.nativeQuestionChanged).toBe(false);
-    await page.show(withQuestion(cardB(), 'questions-2'));
-    expect(page.seen.reply!.nativeQuestionChanged).toBe(true);
-    await page.close();
-  });
-
-  it('still blocks a question that arrived after the text was kept, when the card opens again', async () => {
-    installSessionStorage();
-    const page = await loadPage();
-    const asked = withQuestion(cardB(), 'questions-1');
-    await page.show(cardA());
-    await write(page, 'Blue, and make it bold.');
-    await page.show(cardB());
-    await page.show(asked);
-    expect(page.seen.reply!.nativeQuestionChanged).toBe(true);
-    await page.show(other());
-    await page.show(asked);
-    expect(page.seen.reply!.nativeQuestionChanged).toBe(true);
-    await page.close();
   });
 });
 
@@ -234,7 +184,7 @@ describe('the line that says the ask changed', () => {
 describe('dictated words that come after the person left the card or the agent asked again', () => {
   const arrive = async (page: Page, askMessageId: string, words: string, question?: string | null) => {
     const { appendVoiceTranscriptToStoredCardDraft } = await import('@/lib/draft-store');
-    await act(page, () => appendVoiceTranscriptToStoredCardDraft('card-1', askMessageId, words, undefined, question));
+    await act(page, () => appendVoiceTranscriptToStoredCardDraft('card-1', askMessageId, words, question));
   };
 
   it('join the text of the card that is open again, and the next letter does not write over them', async () => {
@@ -275,7 +225,7 @@ describe('dictated words that come after the person left the card or the agent a
   ])('are marked when a linked machine\'s ask has other words by then, with the card %s and %j in it', async (at, typed) => {
     installSessionStorage();
     const page = await loadPage();
-    const { questionOf } = await import('@/components/decision/useDecisionDraft');
+    const { wordsAsked } = await import('@/components/decision/useDecisionDraft');
     const linked = (body: string) => ({ ...cardA(), body, metadata: { environment: { environmentName: 'Studio' } } }) as ReturnType<typeof card>;
     const [before, now] = [linked('Red or blue?'), linked('Red, blue or green?')];
     await page.show(before);
@@ -285,7 +235,7 @@ describe('dictated words that come after the person left the card or the agent a
       await act(page, () => page.seen.reply!.setNote(typed));
       if (at === 'closed') await page.show(other());
     }
-    await arrive(page, askA, 'Blue.', questionOf(before));
+    await arrive(page, askA, 'Blue.', wordsAsked(before));
     if (at === 'closed') await page.show(now);
     expect(page.seen.reply!.note).toBe([typed, 'Blue.'].filter(Boolean).join(' '));
     expect(page.seen.reply!.askChangedLine).toBe('text');

@@ -169,7 +169,7 @@ describe('text that Go back put back', () => {
 
   it('text kept across a newer ask loses its answers and carries the mark until it is edited', () => {
     const before = { ...emptyDraft(askA), rows: { '0': { choice: 'approve' as const, text: '' } } };
-    const typed = withNote(before, 'Make it shorter.', undefined);
+    const typed = withNote(before, 'Make it shorter.');
     const underB = parseStoredDraft(stored(typed), askB);
     expect(underB.note).toBe('Make it shorter.');
     expect(underB.rows).toEqual({});
@@ -177,8 +177,8 @@ describe('text that Go back put back', () => {
     // The mark is stored, so it survives a reload under the same ask, and another newer ask.
     expect(parseStoredDraft(stored(underB), askB).askChanged).toBe('text');
     expect(parseStoredDraft(stored(underB), t3Id('ask-c', 163)).note).toBe('Make it shorter.');
-    expect(withNote(underB, 'Make it much shorter.', undefined).askChanged).toBeUndefined();
-    expect(withNote(underB, '', undefined, 'text').askChanged).toBeUndefined();
+    expect(withNote(underB, 'Make it much shorter.').askChanged).toBeUndefined();
+    expect(withNote(underB, '', 'text').askChanged).toBeUndefined();
     expect(parseStoredDraft(stored(emptyDraft(askA)), askB)).toEqual(emptyDraft(askB));
   });
 

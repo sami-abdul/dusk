@@ -14,7 +14,6 @@ import {
 import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
 import type { DecisionSelection, ExpectedReplyItem, ReplyAttachment } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
-import { getNativeUserInputQuestionsHash } from '@/lib/draft-store';
 import type { Source } from '@/lib/environments-api';
 import { askOf, outgoing, send as keepMessage, take, useOutgoing, type Outgoing } from '@/lib/outgoing';
 import { useCanReach } from '@/lib/reach';
@@ -89,13 +88,10 @@ export function withMessage(current: DecisionDraft, { ask, draft, request, mayHa
     submittedItems: questionsOf(JSON.parse(draft)),
     refreshedCard: withReopened(card, changing),
   });
-  const changed = { ...fitting, reopened: changing.filter((index) => fitting.rows[index]) };
-  // The person has the question of now before them, and the mark says when the message was for another one.
-  const questionsHash = getNativeUserInputQuestionsHash(card);
-  const next = questionsHash ? { ...changed, baseQuestionsHash: questionsHash } : changed;
+  const next = { ...fitting, reopened: changing.filter((index) => fitting.rows[index]) };
   // The line of one that was brought back before stays, also when that holds only a choice.
   if (!mayHaveArrived) return current.askChanged === 'again' ? { ...next, askChanged: 'again' } : next;
-  return sameAsk ? { ...next, askChanged: 'again' } : withNote(next, next.note, next.baseQuestionsHash, 'reply');
+  return sameAsk ? { ...next, askChanged: 'again' } : withNote(next, next.note, 'reply');
 }
 
 /** The card with the answers that are on their way to it, so nobody gives them a second time. */
@@ -164,7 +160,6 @@ export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'd
             message: text || FILES_ONLY_MESSAGE,
             options: {
               ...about,
-              expectedQuestionsHash: getNativeUserInputQuestionsHash(card),
               expectedItems: buildExpectedReplyItems(card),
               // The server finds a question back by itself, and leaves the card open for it.
               markDone: card.kind !== 'outbound_draft' && decision.pending.length < 2,

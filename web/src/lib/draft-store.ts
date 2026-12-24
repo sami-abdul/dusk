@@ -1,10 +1,9 @@
-import { computeNativeQuestionsHash } from '@dusk/shared';
 import type { CardQuestion } from '@dusk/shared/t3-asks';
 import { holdsUnstored } from './outgoing';
 import type { CommsItem, DashboardSnapshot, InboxCard } from './types';
 
 // The hashes have to equal the server's, so both sides use the shared ones.
-export { computeNativeQuestionsHash, sha256Hex, simpleTextHash } from '@dusk/shared';
+export { sha256Hex, simpleTextHash } from '@dusk/shared';
 
 /**
  * Scoped client-side draft & staged-attachment persistence.
@@ -28,38 +27,6 @@ export interface LoadedDraftResult {
 
 const DRAFT_PREFIX = 'ci.edit.';
 const memoryDrafts = new Map<string, StoredDraftRecord>();
-
-/**
- * Extracts or computes the canonical `questionsHash` for a native T3 `user_input_request` card,
- * or returns `null` for non-native / non-user-input cards.
- */
-export function getNativeUserInputQuestionsHash(
-  card: { metadata?: Record<string, unknown> | null } | null | undefined
-): string | null {
-  const raw = card?.metadata?.t3RuntimeRequest;
-  if (!raw || typeof raw !== 'object') return null;
-  const obj = raw as Record<string, unknown>;
-  const rawKind = (
-    typeof obj.kind === 'string'
-      ? obj.kind
-      : typeof obj.type === 'string'
-        ? obj.type
-        : ''
-  )
-    .trim()
-    .toLowerCase();
-  if (rawKind !== 'user_input_request' && rawKind !== 'user_input') return null;
-  if (typeof obj.questionsHash === 'string' && obj.questionsHash.trim()) {
-    return obj.questionsHash.trim();
-  }
-  if (obj.questions !== undefined) {
-    return computeNativeQuestionsHash(obj.questions);
-  }
-  if (typeof obj.question === 'string' || typeof obj.prompt === 'string') {
-    return computeNativeQuestionsHash([obj]);
-  }
-  return null;
-}
 
 export function scopedDraftKey(workspace: string, kind: string, recordId: string): string {
   return `${DRAFT_PREFIX}${workspace}::${kind}::${recordId}`;
@@ -393,7 +360,6 @@ export function appendVoiceTranscriptToStoredCardDraft(
   cardId: string,
   askMessageId: string | null,
   transcript: string,
-  questionsHash?: string | null,
   /** On a paired machine's card, the hash of the words it showed when they were spoken. */
   question?: string | null
 ): void {
@@ -407,7 +373,6 @@ export function appendVoiceTranscriptToStoredCardDraft(
       rows?: Record<string, unknown>;
       note?: string;
       reopened?: number[];
-      baseQuestionsHash?: string | null;
       question?: string;
       askChanged?: string;
     } = {
@@ -426,12 +391,6 @@ export function appendVoiceTranscriptToStoredCardDraft(
     const nextNote = currentNote
       ? `${currentNote}${/\s$/.test(currentNote) ? '' : ' '}${clean}`
       : clean;
-    const preservedHash =
-      parsed.baseQuestionsHash !== undefined
-        ? parsed.baseQuestionsHash
-        : questionsHash !== undefined && questionsHash !== null
-          ? questionsHash
-          : undefined;
     writeCardDraft(
       key,
       JSON.stringify({
@@ -440,7 +399,6 @@ export function appendVoiceTranscriptToStoredCardDraft(
         rows: parsed.rows ?? {},
         note: nextNote,
         reopened: Array.isArray(parsed.reopened) ? parsed.reopened : [],
-        ...(preservedHash !== undefined ? { baseQuestionsHash: preservedHash } : {}),
         ...(otherAsk ? { askChanged: parsed.askChanged ?? 'text' } : {}),
       })
     );

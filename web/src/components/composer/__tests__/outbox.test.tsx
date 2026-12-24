@@ -96,14 +96,13 @@ describe('Send', () => {
     expect(outgoing().map(({ text }) => text)).toEqual(['Red, and bold.', 'And in capitals.']);
   });
 
-  it('takes a card of this computer the same way, with its lane and the question T3 asks', async () => {
-    const asked = here({ metadata: { t3RuntimeRequest: { kind: 'user_input_request', questionsHash: 'questions-1' } } } as Partial<InboxCard>);
-    await show(asked);
+  it('takes a card of this computer the same way, with its lane', async () => {
+    await show(here());
     await on(() => pane.reply.setLane('max'));
     await write('Red');
     await press();
     expect(outgoing()).toMatchObject([{ machine: null, text: 'max lane\n\nRed', request: { to: 'reply', message: 'Red', options: {
-      expectedAskMessageId: 'ask-1', expectedQuestionsHash: 'questions-1', lane: 'max', markDone: true,
+      expectedAskMessageId: 'ask-1', lane: 'max', markDone: true,
     } } }]);
     expect([box(), pane.reply.lane]).toEqual([{ note: '', choices: [] }, null]);
     await edit(outgoing()[0]);

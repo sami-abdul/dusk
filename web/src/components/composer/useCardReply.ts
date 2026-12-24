@@ -102,7 +102,6 @@ export function useCardReply({
   lanes = false,
 }: UseCardReplyArgs) {
   const askId = card.askMessageId ?? null;
-  const nativeQuestionChanged = decision.nativeQuestionStale;
   const readStaged = useCallback(() => getStagedCardAttachments(card.id), [card.id]);
   // Uploads can finish while another card is open or after this one has remounted.
   const staged = useSyncExternalStore(subscribeStagedCards, readStaged, readStaged);
@@ -314,13 +313,6 @@ export function useCardReply({
       });
       return false;
     }
-    if (nativeQuestionChanged) {
-      cardToast.warning('The pending T3 question changed', {
-        ...toastLink,
-        description: 'Review your draft before sending.',
-      });
-      return false;
-    }
     if (decision.staleRows.length > 0) {
       const reasons = decision.staleRows.map((row) =>
         rowDraftStaleReason(
@@ -405,8 +397,6 @@ export function useCardReply({
     setNote: decision.setNote,
     hasNote,
     maxChars,
-    nativeQuestionChanged,
-    acknowledgeNativeQuestionChange: decision.acknowledgeNativeQuestion,
     files,
     setFiles,
     addFiles,

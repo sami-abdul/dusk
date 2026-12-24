@@ -4,14 +4,13 @@ import { Check, ChevronDown, Gauge, Loader2, Mic, Paperclip, RotateCw, X } from 
 import { BRAND } from '@dusk/shared/brand';
 import { AskChangedLine } from '@/components/composer/AskChangedLine';
 import { ComposerEdgeBanners } from '@/components/composer/ComposerEdgeBanners';
-import { questionOf } from '@/components/decision/useDecisionDraft';
+import { wordsAsked } from '@/components/decision/useDecisionDraft';
 import {
   buildFallbackProviderCatalog,
   ModelEffortPicker,
   resolveWorkstreamEffort,
 } from '@/components/composer/ModelEffortPicker';
 import { Menu, MenuContent } from '@/components/Menu';
-import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
 import { InputMessage } from '@/components/ui/input-message';
@@ -21,10 +20,7 @@ import { useFinger } from '@/hooks/useMediaQuery';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { noRecordingWords, whyNoRecording } from '@/lib/dictation';
-import {
-  appendVoiceTranscriptToStoredCardDraft,
-  getNativeUserInputQuestionsHash,
-} from '@/lib/draft-store';
+import { appendVoiceTranscriptToStoredCardDraft } from '@/lib/draft-store';
 import type { Source } from '@/lib/environments-api';
 import { isControlTarget, isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
@@ -222,18 +218,16 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
   const voiceCardSnapshotRef = useRef({
     cardId: card.id,
     askMessageId: card.askMessageId ?? null,
-    questionsHash: getNativeUserInputQuestionsHash(card),
     title: card.title,
     summary: card.summary,
   });
   voiceCardSnapshotRef.current = {
     cardId: card.id,
     askMessageId: card.askMessageId ?? null,
-    questionsHash: getNativeUserInputQuestionsHash(card),
     title: card.title,
     summary: card.summary,
   };
-  const voiceTargetKey = `${card.id}::${card.askMessageId ?? ''}::${questionOf(card) ?? ''}`;
+  const voiceTargetKey = `${card.id}::${card.askMessageId ?? ''}::${wordsAsked(card) ?? ''}`;
   const voice = useVoiceRecorder(insertTranscript, {
     place: card.id,
     targetKey: voiceTargetKey,
@@ -241,13 +235,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
       const snap = voiceCardSnapshotRef.current;
       const [capturedCardId, capturedAskRaw, capturedQuestion] = capturedTargetKey ? capturedTargetKey.split('::') : [snap.cardId, snap.askMessageId ?? ''];
       const capturedAsk = capturedAskRaw ? capturedAskRaw : null;
-      appendVoiceTranscriptToStoredCardDraft(
-        capturedCardId,
-        capturedAsk,
-        text,
-        capturedCardId === snap.cardId ? snap.questionsHash : undefined,
-        capturedQuestion
-      );
+      appendVoiceTranscriptToStoredCardDraft(capturedCardId, capturedAsk, text, capturedQuestion);
       cardToast.success('Voice note saved to draft', {
         cardId: capturedCardId,
         cardTitle: snap.title || snap.summary,
@@ -495,29 +483,6 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         onOpenHealth={onOpenHealth}
       />
       {reply.askChangedLine && reply.open && <AskChangedLine mark={reply.askChangedLine} />}
-      {reply.nativeQuestionChanged && reply.open && (
-        <Banner
-          role="alert"
-          status="warning"
-          size="compact"
-          className="mb-2"
-          data-native-question-changed
-        >
-          <BannerTitle>The pending T3 question changed. Review before sending.</BannerTitle>
-          <BannerDescription>
-            Edit your draft below or confirm you still want to send it against the updated question.
-          </BannerDescription>
-          <BannerActions>
-            <BannerAction
-              variant="primary"
-              data-review-keep-draft
-              onClick={reply.acknowledgeNativeQuestionChange}
-            >
-              Review &amp; keep draft
-            </BannerAction>
-          </BannerActions>
-        </Banner>
-      )}
       <AnimatePresence initial={false}>
         {(voice.recording || voice.transcribing) && (
           <VoiceBar
