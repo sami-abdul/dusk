@@ -37,6 +37,15 @@ export interface TrackerIssue {
   /** The day it is due, as `2026-12-24`, or null when it has none. */
   dueDate: string | null;
   pullRequests: TrackerPullRequest[];
+  /** The `id` of the task that this one is a step of. This and the next four are left out where nobody asked the tracker for them. */
+  parent?: string | null;
+  /** Linear's milestone or Plane's module that it is in. */
+  milestone?: { id: string; name: string } | null;
+  createdAt?: string | null;
+  /** When work on it began. Plane does not say it. */
+  startedAt?: string | null;
+  /** When it was done. Null for one that was cancelled. */
+  doneAt?: string | null;
 }
 
 export interface TrackerWorkstream {

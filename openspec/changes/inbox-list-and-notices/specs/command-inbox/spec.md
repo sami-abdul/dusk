@@ -46,3 +46,22 @@ Command Inbox SHALL show immediate loading spinners and completion badges on tra
 #### Scenario: Health badge reflects degraded connectors in amber and outages in crimson
 - **WHEN** three connectors are degraded or unchecked and zero connectors are broken or signed out
 - **THEN** the Health left-rail badge displays `3` in amber tone matching the Health banner, and escalates to crimson whenever any connector is broken or any subscription is signed out
+
+## REMOVED Requirements
+
+### Requirement: Preference and Priority Learning Loop
+**Reason**: Hide no longer asks for a reason and a rule before it hides a card.
+**Migration**: `Rules For Cards` keeps what a rule does. In `inbox-list`, `Hide offers a rule` says how one is made, and `A rule reads as a sentence` how Settings shows it.
+
+## ADDED Requirements
+
+### Requirement: Rules For Cards
+The system SHALL persist operator priority overrides, and what the operator chooses to always hide, as rules that adjust ranking and send matching cards to Closed on future syncs. A rule about a thread SHALL keep the thread's name. The same request sent twice SHALL make one rule.
+
+#### Scenario: Hiding a card and then its thread
+- **WHEN** the operator hides a card and takes the offer of its notice to always hide the thread
+- **THEN** the rule is stored, future cards of the thread go directly to Closed, and the operator can switch it off or delete it in Settings
+
+#### Scenario: Taking a rule away
+- **WHEN** the operator deletes a rule that hides cards
+- **THEN** the cards that the rule closed are back in Open, and a card that the operator hid by hand stays in Closed

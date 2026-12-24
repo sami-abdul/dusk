@@ -1224,6 +1224,7 @@ export function App() {
                   onJumpHandled={() => setJumpRequest(null)}
                   paletteOpen={paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen}
                   onSelectCard={setSelectedCardId}
+                  onJumpToCard={handleJumpToCard}
                   onSnapshot={setSnapshot}
                   onOpenHealth={() => setView('health')}
                   onOpenTidyingPlan={openTidyingPlan}
