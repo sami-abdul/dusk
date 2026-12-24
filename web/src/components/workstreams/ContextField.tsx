@@ -50,6 +50,8 @@ export function ContextField({ kind, id, name, value, about = null, asked, onAsk
   /** The caret goes into the field as soon as that is drawn. */
   const caret = useRef(false);
   const alive = useRef(true);
+  /** A text is on its way. What was typed since then goes out after it. */
+  const sending = useRef(false);
   useEffect(() => {
     alive.current = true;
     return () => { alive.current = false; };
@@ -100,28 +102,46 @@ export function ContextField({ kind, id, name, value, about = null, asked, onAsk
     onDone?.();
   };
   const save = async (seen = was) => {
-    const next = text.trim() || null;
-    if (next === seen) {
+    if (sending.current) return;
+    let before = seen;
+    let next = text.trim() || null;
+    if (next === before) {
       forgetTypedContext(kind, id);
       close();
       return;
     }
+    const inField = () => alive.current && document.activeElement === field.current;
+    sending.current = true;
     setState('saving');
-    const error = await onSave(next, seen);
+    let error = await onSave(next, before);
+    while (!error) {
+      const typed = typedContext(kind, id);
+      const newer = typed && (typed.text.trim() || null);
+      if (!typed || newer === next) {
+        forgetTypedContext(kind, id);
+        break;
+      }
+      // Somebody who went back into the field has typed something else by now, on top of what the server has just taken
+      keepTypedContext(kind, id, { text: typed.text, was: next });
+      if (inField()) break;
+      if (alive.current) setState('saving');
+      [before, next] = [next, newer];
+      error = await onSave(next, before);
+    }
+    sending.current = false;
     if (!error) {
-      // Somebody who went back into the field has typed something else by now
-      if ((typedContext(kind, id)?.text.trim() || null) === next) forgetTypedContext(kind, id);
       if (!alive.current) return;
       setWas(next);
       setSaved(true);
       setState('typing');
-      if (document.activeElement !== field.current) close();
+      if (!inField()) close();
       return;
     }
     if (!alive.current) {
       toast.error(`The context of “${name}” is not saved`, { description: 'Open it again. What you typed is still there.' });
       return;
     }
+    setWas(before);
     setWhy(errorWords(error));
     setState(error instanceof ApiError && error.status === 409 ? 'changed' : 'failed');
   };

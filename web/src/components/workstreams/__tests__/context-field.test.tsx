@@ -105,6 +105,27 @@ it('never writes over what another window saved meanwhile without asking', async
   expect([shown(), typedContext('work', 'shop'), onSave.mock.calls.length]).toEqual(['empty', null, 3]);
 });
 
+it('sends what was typed during a save after it, on top of what the server has by then', async () => {
+  const answers: ((error: unknown) => void)[] = [];
+  onSave.mockImplementation(() => new Promise((done) => { answers.push(done); }));
+  await view.again(field({ value: 'Old' }));
+  await press(button('Edit context'));
+  await type('First');
+  await act(async () => void (textarea()!.onBlur as () => void)());
+  await type('First and more');
+  await act(async () => void (textarea()!.onBlur as () => void)());
+  expect(onSave.mock.calls).toEqual([['First', 'Old']]);
+  await act(async () => answers[0](null));
+  expect(onSave.mock.calls.at(-1)).toEqual(['First and more', 'First']);
+  // Refused, it is still in sight and goes out on top of the first one
+  await act(async () => answers[1](new ApiError('The server does not answer.', 502)));
+  expect([shown(), textarea()?.value, typedContext('work', 'shop')]).toEqual(['writing', 'First and more', { text: 'First and more', was: 'First' }]);
+  onSave.mockResolvedValue(null);
+  await press(button('Save it'));
+  expect(onSave.mock.calls.at(-1)).toEqual(['First and more', 'First']);
+  expect([onSave.mock.calls.length, typedContext('work', 'shop'), onDone.mock.calls.length]).toEqual([3, null, 1]);
+});
+
 it('opens when the menu or a key asks for it, and saves when the window goes out of sight', async () => {
   await view.again(field({ asked: true }));
   expect([shown(), onAsked.mock.calls.length]).toEqual(['writing', 1]);

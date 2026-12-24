@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useRef, useState, type RefObject } from 'react';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { ApiError } from '@/lib/api';
 import { errorWords } from '@/lib/comms-words';
 import { undoWorkstreams } from '@/lib/found-workstreams-api';
 import type { WorkstreamsAnswer } from '@/lib/types';
@@ -15,14 +16,14 @@ export interface WorkNote {
   title: string;
   description?: string;
   refused: boolean;
-  /** Takes the change back. Missing when it cannot be. */
+  /** Takes the change back, or tries that again. Missing when it cannot be. */
   undo?: () => void;
 }
 
 function showNote(note: WorkNote | null): void {
   if (!note) return void toast.dismiss(NOTE);
   const { title, description, refused, undo } = note;
-  if (refused) toast.error(title, { id: NOTE, description, action: undefined });
+  if (refused) toast.error(title, { id: NOTE, description, action: undo && { label: 'Try again', onAction: undo } });
   else toast.success(title, { id: NOTE, duration: NOTE_MS, description, action: undo && { label: 'Undo', onAction: undo } });
 }
 
@@ -54,17 +55,25 @@ export function useWorkChanges(
   /** They go one after the other, because each answer is the whole list. */
   const line = useRef<Promise<unknown>>(Promise.resolve());
   const last = useRef<Done | null>(null);
+  /** The newest change, while the server has yet to answer it. */
+  const newest = useRef<Promise<unknown> | null>(null);
   const say = useRef(onNote);
   say.current = onNote;
   const answer = useMemo(() => pending.reduce((list, { edit }) => edit(list), known), [known, pending]);
 
-  const takeBack = useCallback(async ({ token, undone }: Done): Promise<void> => {
+  const takeBack = useCallback(async (done: Done): Promise<void> => {
+    const { token, undone } = done;
     if (last.current?.token === token) last.current = null;
+    const turn = line.current.then(() => post(() => undoWorkstreams(token), undone));
+    line.current = turn.catch(() => {});
     try {
-      await post(() => undoWorkstreams(token), undone);
+      await turn;
       say.current(null);
     } catch (error) {
-      say.current({ title: 'This could not be taken back', description: errorWords(error), refused: true });
+      // It may still work once the server answers again, unless another change came in between
+      const later = !(error instanceof ApiError && error.status === 404) && last.current === null;
+      if (later) last.current = done;
+      say.current({ title: 'This could not be taken back', description: errorWords(error), refused: true, undo: later ? () => void takeBack(done) : undefined });
       again();
     }
   }, [again, post]);
@@ -84,6 +93,7 @@ export function useWorkChanges(
       arrived?.(changed);
     }));
     line.current = turn.catch(() => {});
+    newest.current = turn;
     try {
       const { undo } = await turn;
       const done = undo ? { token: undo, undone } : null;
@@ -99,10 +109,17 @@ export function useWorkChanges(
       again();
       if (refused !== null) say.current({ title: refused, description: errorWords(error), refused: true });
       return error;
+    } finally {
+      if (newest.current === turn) newest.current = null;
     }
   }, [again, commit, post, takeBack]);
 
   const undo = useCallback(() => {
+    // The last change is still on its way. It is taken back once it is done, and one that is refused goes away by itself.
+    if (newest.current) {
+      newest.current.then(() => { if (last.current) void takeBack(last.current); }, () => {});
+      return true;
+    }
     if (!last.current) return false;
     void takeBack(last.current);
     return true;

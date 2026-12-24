@@ -101,6 +101,39 @@ it('sends one after the other, and the last one is what ⌘Z takes back', async 
   expect(notes.at(-1)).toEqual({ title: 'This could not be taken back', description: 'This can no longer be taken back.', refused: true });
 });
 
+it('takes back a change that is still on its way once it is done, and none in place of a refused one', async () => {
+  const waiting: { done: (changed: WorkstreamsChanged) => void; refuse: (error: unknown) => void }[] = [];
+  sent.mockImplementation(() => new Promise((done, refuse) => { waiting.push({ done, refuse }); }));
+  undone.mockResolvedValue(list);
+  await act(async () => void view.now().make(moveWork(shop, lumen)));
+  expect(view.now().undo()).toBe(true);
+  expect(undone).not.toHaveBeenCalled();
+  await act(async () => waiting[0].done({ ...inLumen, undo: 'first' }));
+  await settle();
+  expect([undone.mock.calls, groupOfShop()]).toEqual([[['first']], 'north']);
+
+  await act(async () => void view.now().make(moveWork(shop, lumen)));
+  await act(async () => waiting[1].done({ ...inLumen, undo: 'second' }));
+  await settle();
+  await act(async () => void view.now().make(pinWork(shop, 'Northwind')));
+  expect(view.now().undo()).toBe(true);
+  await act(async () => waiting[2].refuse(new ApiError('No.', 409)));
+  await settle();
+  expect(undone).toHaveBeenCalledTimes(1);
+});
+
+it('can take a change back later when the server did not answer the first time', async () => {
+  sent.mockResolvedValue({ ...inLumen, undo: 'token' });
+  await act(async () => void (await view.now().make(moveWork(shop, lumen))));
+  undone.mockRejectedValueOnce(new Error('Failed to fetch')).mockResolvedValue(list);
+  await act(async () => void view.now().undo());
+  await settle();
+  expect(notes.at(-1)).toMatchObject({ refused: true, undo: expect.any(Function) });
+  await act(async () => expect(view.now().undo()).toBe(true));
+  await settle();
+  expect(undone.mock.calls).toEqual([['token'], ['token']]);
+});
+
 it('leaves it to the field of a context to say how the saving went', async () => {
   sent.mockResolvedValueOnce({ ...list, undo: 'token' });
   await act(async () => expect(await view.now().make(describeWork('work', 'shop', 'Mine', null))).toBeNull());

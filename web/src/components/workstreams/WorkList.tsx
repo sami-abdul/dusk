@@ -4,6 +4,7 @@ import { ChevronRight, CircleDashed, NotebookPen } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useHold } from '@/hooks/useHold';
+import { NEW_GROUP } from '@/lib/workstreams-changes';
 import type { WorkHit, WorkSection } from '@/lib/workstreams-list';
 import { looseLine } from '@/lib/workstreams-words';
 import { NameField } from './NameField';
@@ -122,7 +123,8 @@ export function WorkList({
         const shown = unfolded.has(id);
         return (
           <section key={id} data-work-group={id} aria-label={name} className="pt-3.5 max-md:pt-3">
-            {pinned ? (
+            {/* A new group has no ID until the server answers, so nothing can be done with it yet */}
+            {pinned || id === NEW_GROUP ? (
               <div className="work-group">
                 <h2 className="work-group-name">{name}</h2>
                 <span className="work-group-count">{count}</span>

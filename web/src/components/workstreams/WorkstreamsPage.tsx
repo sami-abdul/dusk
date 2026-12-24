@@ -56,13 +56,13 @@ interface Left {
 const START: Left = { tab: 'all', chosen: null, open: null, quiet: new Set(), scroll: 0 };
 let left = START;
 
-export function forgetWorkPageForTest(): void {
-  left = START;
+export function forgetWorkPageForTest(tab: WorkTab = 'all'): void {
+  left = { ...START, tab };
 }
 
 const same = (a: Chosen | null, b: Chosen | null) => a?.kind === b?.kind && a?.id === b?.id;
 const LINES = '[data-work-row], [data-work-loose]';
-const UNDER_MOUSE = '[data-work-row]:hover, [data-work-loose]:hover, [data-work-foot]:hover';
+const UNDER_MOUSE = '[data-work-row]:hover, [data-work-group-line]:hover, [data-work-group-found]:hover, [data-work-loose]:hover, [data-work-foot]:hover';
 /** The mouse has to rest on a row before what it holds is read. Crossing the list reads nothing. */
 const REST_MS = 90;
 const lineOf = (list: HTMLElement | null, { kind, id }: Chosen) =>
@@ -419,8 +419,17 @@ export function WorkstreamsPage({
   const move = (own: FoundWorkstream, change: WorkChange) => (groupId === null ? void changes.make(change) : leave(own, change));
   const hide = (own: WorkGroup, hidden: boolean) => {
     const leaves = (one: Chosen | null) => hidden && one !== null && (one.kind === 'group' ? one.id : workOf(one.id)?.groupId) === own.id;
-    void changes.make({ ...hideGroup(own, hidden), ...goingTo(leaves(current) ? null : current, open && leaves({ kind: 'work', id: open }) ? null : open) });
-    if (hidden && groupId === own.id) onWorkspaceFilter?.('all');
+    const going = goingTo(leaves(current) ? null : current, open && leaves({ kind: 'work', id: open }) ? null : open);
+    const only = hidden && groupId === own.id;
+    void changes.make({
+      ...hideGroup(own, hidden),
+      ...going,
+      undone: () => {
+        going.undone?.();
+        if (only) onWorkspaceFilter?.(workspaceFilter);
+      },
+    });
+    if (only) onWorkspaceFilter?.('all');
   };
   const restore = (one: DismissedWorkstream) => {
     const into = groupOf(one.groupId);
@@ -451,6 +460,8 @@ export function WorkstreamsPage({
     } else if (what.do === 'merge') {
       const into = workOf(what.into);
       if (!into) return;
+      // Where the page shows one group, the other one may stand in none that is shown
+      if (!shown.rows.some((one) => one.id === into.id)) return leave(own, mergeWork(own, into));
       void changes.make({ ...mergeWork(own, into), ...goingTo({ kind: 'work', id: into.id }, phone ? null : into.id) });
       if (!phone) goTo(into.id);
     } else if (what.do === 'dismiss') {
@@ -547,6 +558,9 @@ export function WorkstreamsPage({
   const gone = groupId === null ? answer.dismissed : answer.dismissed.filter((one) => one.groupId === groupId);
   const everyGroup = onWorkspaceFilter && (() => onWorkspaceFilter('all'));
 
+  /** Nothing is listed in any tab, and the page says so with the way back at its foot. */
+  const allAway = counts.all === 0 && shown.groups.every(({ loose }) => loose.tasks + loose.pullRequests === 0);
+
   const empty = () => {
     if (searched) {
       return unread > 0 ? (
@@ -565,7 +579,7 @@ export function WorkstreamsPage({
       );
     }
     // The tabs leave out what belongs to no workstream, and that is no work that is hidden
-    if (tab !== 'all' && (counts.all > 0 || shown.groups.some(({ loose }) => loose.tasks + loose.pullRequests > 0))) {
+    if (tab !== 'all' && !allAway) {
       const [title, line] = tab === 'needs_you' ? ['Nothing needs you', 'Work that needs you comes up here on its own.']
         : tab === 'waiting' ? ['Nothing waits on others', 'Work that waits on somebody else comes up here.'] : ['Nothing moves right now', 'Work that goes on without you comes up here.'];
       return (
@@ -593,7 +607,7 @@ export function WorkstreamsPage({
     <WorkNotes answer={answer} failed={work.failed} listed={!nothing} onReadAgain={work.again} onSort={work.sort} onOpenPlan={onOpenPlan} onOpenConnectors={onOpenConnectors} />
   );
   const unsorted = looking || nothing ? 0 : answer.unsorted;
-  const foot = tab === 'all' && !searched && (unsorted > 0 || gone.length > 0 || hiddenGroups.length > 0) && (
+  const foot = (tab === 'all' || allAway) && !searched && (unsorted > 0 || gone.length > 0 || hiddenGroups.length > 0) && (
     <div data-work-foot className="mt-6 border-t border-[var(--hairline)] pt-1.5">
       {unsorted > 0 && (
         <p data-work-unsorted={unsorted} className="px-3 text-[12.5px] leading-8 text-[var(--ink-tertiary)]">

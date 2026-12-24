@@ -128,6 +128,10 @@ describe('what a person picks one from', () => {
     ];
     expect(otherWork(all[1], all, groups).map(({ row: { id }, groupName }) => [id, groupName])).toEqual([['like', 'Harbor Studio'], ['near', 'Northwind'], ['texts', 'Harbor Studio']]);
     expect(otherWork(all[1], all, groups, 'harbor te').map(({ row: { id } }) => id)).toEqual(['texts']);
+    // Enter takes the first one, so the one that is called just that stands before a longer name
+    const billing = [row('own', 'north', { name: 'Bill reader' }), row('long', 'north', { name: 'Billing app' }), row('exact', 'harbor', { name: 'Billing' })];
+    expect(otherWork(billing[0], billing, groups, 'billing').map(({ row: { id } }) => id)).toEqual(['exact', 'long']);
+    expect(groupsNamed([group('labs', 'Lumen Labs'), group('lumen', 'Lumen')], 'lumen').found.map(({ id }) => id)).toEqual(['lumen', 'labs']);
   });
 });
 
