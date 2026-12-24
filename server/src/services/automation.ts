@@ -500,8 +500,11 @@ export class AutomationService {
 
   private raisePlanCard(ranked: readonly MaintenanceModelCandidate[], saved: string) {
     const summary = `${NONE_CAN}: ${ranked.map((c) => `${c.displayName} ${planProblem(c, saved)}`).join('; ')}.`;
+    // Only the picked model is full, so a pick in Settings helps at once and nobody has to wait.
+    const other = ranked.find((c) => c.providerInstanceId === saved && c.models.some((m) => m.quota?.healthy));
     this.upsertHealthCard(PLAN_CARD_ID, 'health:maintenance-plan', 'maintenance-plan', 'Give tidying a plan', summary,
-      summary + `\n\n${PUT_RIGHT} Settings shows the plan ${BRAND.name} uses.`);
+      summary + `\n\n${other ? `Another model of ${other.displayName} has room. Open Settings, then ${SETTINGS_AUTOMATION_TAB}, to pick it.` : `${PUT_RIGHT} Settings shows the plan ${BRAND.name} uses.`}`,
+      other ? { settingsTarget: 'tidying-plan' } : {});
   }
 
   private upsertHealthCard(
@@ -983,6 +986,9 @@ export function resolveRecoveredHealth(store: Store): number {
   return count;
 }
 
+/** A check as a question to the model has it. When it was last looked at changes with every pass, also while nothing else does. */
+const asAsked = (check: HealthCheck | undefined) => JSON.stringify([check?.state, check?.name, check?.summary]);
+
 async function triageHealth({ store, config, settings, signal, permit }: TaskContext): Promise<TaskResult> {
   const recovered = resolveRecoveredHealth(store);
   const alerts = new Map<string, ReturnType<typeof healthCard>>();
@@ -1006,7 +1012,7 @@ async function triageHealth({ store, config, settings, signal, permit }: TaskCon
   if (configured(settings) && ambiguous.size) {
     const unchanged = () => {
       const now = new Map(store.listHealthChecks().map((c) => [c.id, c]));
-      return [...ambiguous].every(([id, check]) => JSON.stringify(now.get(id)) === JSON.stringify(check));
+      return [...ambiguous].every(([id, check]) => asAsked(now.get(id)) === asAsked(check));
     };
     const allow = () => permit() ?? (unchanged() ? null : STOPPED_GONE);
     const before = allow();
@@ -1025,7 +1031,7 @@ async function triageHealth({ store, config, settings, signal, permit }: TaskCon
     const current = new Map(store.listHealthChecks().map((c) => [c.id, c]));
     for (const { id, kind } of result.data.alerts) {
       const check = ambiguous.get(id)!;
-      if (JSON.stringify(current.get(id)) !== JSON.stringify(check)) continue;
+      if (asAsked(current.get(id)) !== asAsked(check)) continue;
       if (store.upsertCard(healthCard(config, id, check.name, check.summary, kind)).isNew) filed++;
     }
   }

@@ -218,13 +218,14 @@ describe('a plan with one model whose own week is full', () => {
   it('has room until that model is picked under Change model, and has it again with another one', async () => {
     const { screen, box } = await cards([plan, claude]);
     expect(screen.markup()).toContain('82% left');
+    expect(screen.markup()).toContain('Recommended');
     await click(card(screen, 'codex-main'));
     await click(byAttr(screen.view(), 'data-plan-change'));
     await type(byAttr(screen.view(), 'data-plan-model-select'), 'model-large');
     expect(box.pick).toMatchObject({ model: 'model-large' });
     expect(screen.markup()).toContain('This model is out of room');
     expect(screen.markup()).toContain('Until it has room, tidying uses another of your plans.');
-    expect(screen.markup()).not.toContain('82% left');
+    expect(screen.markup()).not.toMatch(/82% left|Recommended/);
     await type(byAttr(screen.view(), 'data-plan-model-select'), codexPick.model);
     expect(screen.markup()).toContain('82% left');
     expect(screen.markup()).not.toContain('out of room');

@@ -43,9 +43,11 @@ export interface PlanInputs {
   now?: number;
 }
 
-/** The version in a model's name, such as 5.6 in `claude-opus-5-6`. A date in it is none. */
-const version = (id: string) =>
-  (/\d+(?:[.-]\d+)*/.exec(id)?.[0] ?? '').split(/[.-]/).filter((part) => part.length < 4).join('.');
+/** The version in a model's name, such as 5.6 in `claude-opus-5-6`, and the name without it. A date in it is no version. */
+function versionOf(id: string): { version: string; name: string } {
+  const digits = /\d+(?:[.-]\d+)*/.exec(id)?.[0] ?? '';
+  return { version: digits.split(/[.-]/).filter((part) => part.length < 4).join('.'), name: id.replace(digits, '') };
+}
 
 /**
  * The models of a plan in the order tidying would take them: the one named above, the newest of its
@@ -54,10 +56,12 @@ const version = (id: string) =>
  */
 function inOrder(models: ProviderCatalogEntry['models'], driver: string): ProviderCatalogEntry['models'] {
   const first = FIRST_MODEL[driver];
-  // Of one version the shortest name is the model itself. The others are its kinds, such as a mini.
-  const family = models.filter((m) => first?.family.test(m.id)).sort((a, b) =>
-    Number(b.id === first!.id) - Number(a.id === first!.id) ||
-    version(b.id).localeCompare(version(a.id), 'en', { numeric: true }) || a.id.length - b.id.length);
+  // The shortest name is the family itself. The longer ones are kinds of it, such as a mini, and come after it.
+  const family = models.filter((m) => first?.family.test(m.id)).sort((a, b) => {
+    const [one, other] = [versionOf(a.id), versionOf(b.id)];
+    return Number(b.id === first!.id) - Number(a.id === first!.id) || one.name.length - other.name.length ||
+      other.version.localeCompare(one.version, 'en', { numeric: true });
+  });
   const start = family[0] ?? models.find((m) => m.isDefault) ?? models[0];
   const at = models.indexOf(start);
   return [...new Set([start, ...family, ...models.slice(at), ...models])];

@@ -14,7 +14,7 @@ Two things are wrong on the cards where a person picks the plan for tidying.
 - While that model has no room and another model of the plan does, the card offers the other one instead of a plan that is out of room.
 - "Change model" shows the room of the model picked there. A model without room says "This model is out of room", and when it has room again.
 - Health goes by the same limits, for the plan picked for tidying and for its list of plans.
-- An answer may take three minutes instead of 45 seconds, because a larger model thinks longer.
+- An answer may take three minutes instead of 45 seconds, because a larger model thinks longer. What it says of a health check counts as long as the check still says the same, also when the check was read again meanwhile.
 
 ## Capabilities
 
@@ -32,4 +32,4 @@ Two things are wrong on the cards where a person picks the plan for tidying.
 - `web/src/components/tidying/`: the card shows the room of the model on it.
 - `web/src/components/health/`: the words for a full model, and for a plan whose models do not all have the same room.
 - `web/src/components/composer/usePlanRooms.ts`: takes those last words from the same place.
-- Tests: `server/src/__tests__/maintenance-plans.test.ts`, `server/src/__tests__/onboarding.test.ts`, `server/src/__tests__/t3-own-plans.test.ts`.
+- Tests: `server/src/__tests__/maintenance-plans.test.ts`, `server/src/__tests__/onboarding.test.ts`, `server/src/__tests__/t3-own-plans.test.ts`, `server/src/__tests__/automation-and-qa-pr11.test.ts`.

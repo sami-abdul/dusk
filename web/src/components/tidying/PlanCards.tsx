@@ -126,7 +126,7 @@ export function PlanCards({
               <span className="plan-about">
                 <span className="plan-name">
                   <span className="plan-name-text" title={plan.displayName}>{plan.displayName}</span>
-                  {id === recommended && <span className="plan-tag" data-tone="brand">Recommended</span>}
+                  {id === recommended && plan.quota.healthy && <span className="plan-tag" data-tone="brand">Recommended</span>}
                   {now && <span className="plan-tag">In use now</span>}
                 </span>
                 <span className="plan-model" data-plan-model>{pickModelText(plan, mine)}</span>

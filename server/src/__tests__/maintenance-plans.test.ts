@@ -358,7 +358,7 @@ describe('the model a plan starts with', () => {
     ['GPT-6.3-Astra on Codex, though T3 marks another', 'codex', ['gpt-6.2-sol*', 'gpt-6.3-astra'], 'gpt-6.3-astra'],
     ['that very model, though a newer one of the family is there', 'claudeAgent', ['claude-opus-6-0*', 'claude-opus-5-6'], 'claude-opus-5-6'],
     ['the newest of the family without it', 'codex', ['gpt-6.2-sol*', 'gpt-6.2-astra', 'gpt-6.10-astra', 'gpt-6.9-astra'], 'gpt-6.10-astra'],
-    ['that one itself, not a kind of it', 'codex', ['gpt-6.2-astra-mini', 'gpt-6.2-astra', 'gpt-6.1-astra'], 'gpt-6.2-astra'],
+    ['the family itself, not a newer kind of it', 'codex', ['gpt-6.4-astra-mini', 'gpt-6.2-astra', 'gpt-6.2-astra-mini', 'gpt-6.1-astra'], 'gpt-6.2-astra'],
     ['the newest by its version, not by the date in a name', 'claudeAgent', ['claude-opus-4-20250514', 'claude-opus-4-5', 'claude-3-opus-20240229'], 'claude-opus-4-5'],
     ['the default of the plan without the family', 'codex', ['gpt-6-luna', 'gpt-6.2-sol*'], 'gpt-6.2-sol'],
     ['the first one listed where T3 marks none', 'claudeAgent', ['claude-sonnet-5-6', 'claude-haiku-5-5'], 'claude-sonnet-5-6'],
@@ -435,11 +435,16 @@ describe('the room of the model tidying would run', () => {
     codexAuth = 'unauthenticated';
     expect(await automation.choosePlan()).toMatchObject({ provider: '' });
     expect(store.getCardById(PLAN_CARD_ID)?.summary).toContain('Claude is out of room for the model you picked');
+    expect(store.getCardById(PLAN_CARD_ID)).toMatchObject({
+      body: expect.stringContaining('Another model of Claude has room. Open Settings, then '), metadata: { settingsTarget: 'tidying-plan' },
+    });
     // Nobody picked a model on a plan that tidying does not run on.
     automation.update({ provider: 'codex-main', model: 'gpt-6.3-astra' }, { profile: t3ProfileOnDisk(config()) });
     opus = 100;
     expect(await automation.choosePlan()).toMatchObject({ provider: '' });
     expect(store.getCardById(PLAN_CARD_ID)?.summary).toContain('Claude is out of room; Codex is signed out in T3.');
+    expect(store.getCardById(PLAN_CARD_ID)?.body).toContain('Fix one of them in T3, or wait until one has room again.');
+    expect(store.getCardById(PLAN_CARD_ID)?.metadata.settingsTarget).toBeUndefined();
     opus = 0;
     // The full week of a model that is not picked stops nothing.
     automation.update({ provider: 'claude-main', model: 'claude-opus-5-6' }, { profile: t3ProfileOnDisk(config()) });
