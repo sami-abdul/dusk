@@ -158,10 +158,10 @@ export class Scene {
   }
 
   /** Starts a thread whose agent does `steps`. What Dusk has to show of it is not said yet. */
-  async add(machine, title, steps, { alerts = 0, project = 'Docs' } = {}) {
+  async add(machine, title, steps, { alerts = 0, project = 'Docs', wait = true } = {}) {
     // The first one would be forgotten, and its alert would belong to nobody.
     if (this.threads.has(title)) throw new Error(`The check gave the name "${title}" to two threads.`);
-    const id = await this.rig.thread(machine, { title, project, steps });
+    const id = await this.rig.thread(machine, { title, project, steps, wait });
     this.threads.set(title, { machine, id, shows: null, alerts });
     return id;
   }

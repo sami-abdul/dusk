@@ -70,13 +70,12 @@ describe('An answer to another machine is one message in its T3', () => {
     expect(t3.answers()).toEqual(['Use blue', 'Large']);
   });
 
-  it('finds the answer by the run it started when the thread has gone on far past it', async () => {
+  it('finds the answer when the thread has gone on far past it', async () => {
     const { t3, inbox } = await studio();
     const requestId = randomUUID();
     t3.state.next = 'answer lost';
     await answer(t3, inbox, 'Use blue', requestId);
-    t3.state.window = 3;
-    t3.goesOn(5);
+    t3.goesOn();
     t3.otherAgent('A note from the agent of another thread.');
     await inbox.online();
     expect(await answer(t3, inbox, 'Use blue', requestId)).toMatchObject({ status: 200, ok: true });
@@ -335,15 +334,16 @@ describe('The card of a linked machine', () => {
     await vi.waitFor(() => expect(cardOf(t3, inbox).buriedTurns).toBe(1), { timeout: 5000 });
     await inbox.close();
     // So much follows that a read holds neither the ask nor the question back.
-    t3.state.window = 3;
-    t3.goesOn(4);
+    t3.goesOn();
+    t3.otherAgent('A note from the agent of another thread.');
+    t3.goesOn();
     const next = await startInbox(t3, { dbPath: inbox.dbPath });
     await later();
     expect(await next.linked()).toEqual(['Pick a colour']);
     expect(await answer(t3, next, 'Use blue')).toMatchObject({ status: 200, ok: true, keptOpen: false });
     await later();
     expect(cardOf(t3, next)).toMatchObject({ id: card.id, status: 'done' });
-    expect(t3.answers()).toHaveLength(2);
+    expect(t3.answers()).toHaveLength(3);
   });
 
   it('has one message for a question back that two windows send, until the agent has written something to it', async () => {
@@ -471,8 +471,7 @@ describe('The card of a linked machine', () => {
     await inbox.close();
     t3.person('Large.');
     t3.otherAgent('A note from the agent of another thread.');
-    t3.state.window = 3;
-    t3.goesOn(4);
+    t3.goesOn();
     const next = await startInbox(t3, { dbPath: inbox.dbPath });
     await next.shows();
     expect(cardOf(t3, next, size)).toMatchObject({ status: 'done', resolutionNote: 'answered_in_t3' });
@@ -604,21 +603,55 @@ describe('A page that was open before a card was answered', () => {
 describe('An answer to an ask that a long run followed', () => {
   const far = async (after: (t3: FakeT3) => void) => {
     const { t3, inbox } = await studio();
-    t3.state.window = 6;
     after(t3);
     await later();
     return { t3, inbox };
   };
 
   it('goes out while nobody answered it, and its card stays until then', async () => {
-    const { t3, inbox } = await far((one) => one.goesOn(20));
+    const { t3, inbox } = await far((one) => one.goesOn());
     expect(await inbox.linked()).toEqual(['Pick a colour']);
     expect(await answer(t3, inbox, 'Use blue')).toMatchObject({ status: 200, ok: true });
     expect(t3.answers()).toEqual([expect.stringContaining('Use blue')]);
   });
 
+  it('goes out when T3 left it out between messages that it did send, also after a restart', async () => {
+    const { t3, inbox } = await studio();
+    const waits = async (now: Inbox) => {
+      await later();
+      expect([await now.linked(), cardOf(t3, now).status]).toEqual([['Pick a colour'], 'open']);
+    };
+    // A read has what the run began with and the last thing the agent said in it.
+    t3.agent('I tidy the folder meanwhile.');
+    t3.usesTools();
+    await waits(inbox);
+    // Here it has those behind the next run.
+    t3.otherAgent('A note from another thread.');
+    t3.agent('Noted.');
+    await waits(inbox);
+    await inbox.close();
+    const next = await startInbox(t3, { dbPath: inbox.dbPath });
+    await waits(next);
+    expect(await answer(t3, next, 'Use blue')).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual(['A note from another thread.', expect.stringMatching(/Pick a colour[\s\S]*Use blue$/)]);
+  });
+
+  it('goes out while the agent still works on', async () => {
+    const { t3, inbox } = await far((one) => {
+      one.state.works = true;
+      one.otherAgent('The header is on the phone page too.');
+      one.state.busy = true;
+      // T3 finishes this word when the first tool begins, so a read has it as said.
+      one.agent('I look at that page meanwhile.');
+      one.usesTools();
+    });
+    expect(await inbox.linked()).toEqual(['Pick a colour']);
+    expect(await answer(t3, inbox, 'Use blue')).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers().at(-1)).toMatch(/Pick a colour[\s\S]*Use blue$/);
+  });
+
   it('goes out when only another agent wrote to the thread since', async () => {
-    const { t3, inbox } = await far((one) => { one.otherAgent('A note from another thread.'); one.goesOn(20); });
+    const { t3, inbox } = await far((one) => { one.otherAgent('A note from another thread.'); one.goesOn(); });
     expect(await inbox.linked()).toEqual(['Pick a colour']);
     expect(await answer(t3, inbox, 'Use blue')).toMatchObject({ status: 200, ok: true });
   });
@@ -626,7 +659,6 @@ describe('An answer to an ask that a long run followed', () => {
   it('goes out after two questions back and for one of three items after the other, whoever writes in between', async () => {
     const { t3, inbox } = await studio({}, THREE);
     const card = cardOf(t3, inbox);
-    t3.state.window = 6;
     const item = (index: number) => () => send(inbox, card, 'decide', { clientRequestId: randomUUID(),
       decisions: [{ index, choice: 'override', overrideText: 'Whatever you like best.', expectedAsk: card.items[index].ask }] });
     const ask = (text: string) => () => answer(t3, inbox, text);
@@ -635,7 +667,7 @@ describe('An answer to an ask that a long run followed', () => {
       expect(await say()).toMatchObject({ status: 200, ok: true });
       await seen(inbox);
       t3.otherAgent('A note from another thread.');
-      t3.goesOn(20);
+      t3.goesOn();
       await later();
     }
     expect(cardOf(t3, inbox).status).toBe('done');
@@ -643,12 +675,11 @@ describe('An answer to an ask that a long run followed', () => {
   });
 
   it.each<[string, (t3: FakeT3) => void]>([
-    ['a person answered it in T3', (t3) => { t3.person('Use green.'); t3.goesOn(20); }],
-    ['a person answered it in T3 and another agent wrote after that', (t3) => { t3.person('Use green.'); t3.otherAgent('A note.'); t3.goesOn(20); }],
+    ['a person answered it in T3', (t3) => { t3.person('Use green.'); t3.goesOn(); }],
+    ['a person answered it in T3 and another agent wrote after that', (t3) => { t3.person('Use green.'); t3.otherAgent('A note.'); t3.goesOn(); }],
   ])('does not go out when %s', async (_what, after) => {
     // The page still shows the card: its machine was away, and nothing of this has reached Dusk yet.
     const { t3, inbox } = await studio();
-    t3.state.window = 6;
     await t3.stop();
     after(t3);
     await t3.start();
@@ -662,11 +693,10 @@ describe('An answer to an ask that a long run followed', () => {
 
   it('does not go out when a person may have answered it, which only a row says that Dusk cannot read', async () => {
     const { t3, inbox } = await studio();
-    t3.state.window = 6;
     await t3.stop();
     t3.person('Use green.');
     t3.otherAgent('A note.');
-    t3.goesOn(20);
+    t3.goesOn();
     t3.state.unreadable = true;
     await t3.start();
     await inbox.online();
@@ -674,12 +704,19 @@ describe('An answer to an ask that a long run followed', () => {
     expect(t3.state.commands).toEqual([]);
   });
 
-  it('does not go out when T3 has taken the ask out of the thread', async () => {
+  it.each([1, 2])('does not go out when a person went back to before the ask, whose card then closes, with %i runs undone', async (count) => {
     const { t3, inbox } = await studio();
-    t3.agent('Something else.');
-    t3.drops(t3.askId);
+    // Nothing has told Dusk of it.
+    t3.state.silent = true;
+    if (count > 1) t3.otherAgent('A note.');
+    t3.goesBack(count);
     expect(await answer(t3, inbox, 'Use blue')).toMatchObject({ status: 409, error: 'The agent has moved on from this question.' });
-    expect(t3.answers()).toEqual([]);
+    expect(t3.state.commands).toEqual([]);
+    await inbox.shows();
+    t3.state.silent = false;
+    t3.person('Pick a font for the header');
+    t3.agent(NEEDS('Pick a font'));
+    await inbox.shows('Pick a font');
   });
 });
 
@@ -730,11 +767,10 @@ describe('An answer is for the ask that the person read', () => {
   it.each(ways)('and goes out for one that T3 no longer shows only in words that quote it: %s', async (_how, route, body) => {
     const { t3, inbox } = await studio({}, THREE);
     const card = cardOf(t3, inbox);
-    t3.state.window = 6;
     await t3.stop();
     // The agent went on by itself, asked something else and wrote on. Neither ask is in what T3 sends.
     t3.agent(NEEDS('Drop the old table'));
-    t3.goesOn(20);
+    t3.goesOn();
     await t3.start();
     await inbox.online();
     await vi.waitFor(() => expect(cardOf(t3, inbox).buriedTurns).toBeGreaterThan(0), { timeout: 5000 });
@@ -755,8 +791,7 @@ describe('An answer is for the ask that the person read', () => {
   ])('and goes out for one that T3 no longer shows when the words name it themselves, %s', async (_how, say) => {
     const { t3, inbox } = await studio();
     const card = cardOf(t3, inbox);
-    t3.state.window = 6;
-    t3.goesOn(20);
+    t3.goesOn();
     await vi.waitFor(() => expect(cardOf(t3, inbox).buriedTurns).toBeGreaterThan(0), { timeout: 5000 });
     const elsewhere = await say(inbox, card, '[Re: Pick a size] Large');
     expect(elsewhere).toMatchObject({ status: 409, error: expect.stringContaining('Look in T3, or answer in your own words.') });
@@ -767,9 +802,8 @@ describe('An answer is for the ask that the person read', () => {
 
   it('and waits for its quote when Dusk had not heard yet that the agent went on', async () => {
     const { t3, inbox } = await studio();
-    t3.state.window = 6;
     t3.state.silent = true;
-    t3.goesOn(20);
+    t3.goesOn();
     const requestId = randomUUID();
     expect(await answer(t3, inbox, 'Yes', requestId)).toMatchObject({ status: 409, error: expect.stringContaining('Look in T3') });
     expect(t3.answers()).toEqual([]);
@@ -792,17 +826,21 @@ describe('A read of a thread that does not hold the ask', () => {
     return evidence;
   };
 
-  it('puts the older message that T3 adds at the end where it was written', () => {
-    const ids = (...last: ReturnType<typeof said>[]) => {
-      const { messages, from } = inOrder([...newest, ...last]);
-      return [messages.map((m) => m.id).join(' '), from];
-    };
-    expect(ids(said('begin', 1, 'person'))).toEqual(['begin one two three', 1]);
-    expect(ids(said('note', 1, 'another agent'))).toEqual(['note one two three', 1]);
-    expect(ids(said('answer', 33, 'person'))).toEqual(['one two three answer', 0]);
-    expect(ids(said('same moment', 30, 'person'))).toEqual(['one two three same moment', 0]);
-    expect(ids()).toEqual(['one two three', 0]);
-    expect(inOrder([])).toEqual({ messages: [], from: 0 });
+  it('puts the older messages that T3 adds at the end where they were written', () => {
+    const runs = [{ id: 'run-1' }, { id: 'run-2' }];
+    const inRun = (runId: string, ...messages: ReturnType<typeof said>[]) => messages.map((message) => ({ ...message, runId }));
+    const ids = (...messages: ReturnType<typeof said>[]) => inOrder({ messages, runs }).map((message) => message.id).join(' ');
+    const [begin, steps] = [inRun('run-1', said('begin', 1, 'person')), inRun('run-1', ...newest)];
+    expect(ids(...steps, ...begin, ...inRun('run-1', said('word', 2)))).toBe('begin word one two three');
+    expect(ids(...steps, ...inRun('run-2', said('answer', 33, 'person')))).toBe('one two three answer');
+    expect(ids(...steps, ...inRun('run-1', said('same moment', 30, 'person')))).toBe('one two three same moment');
+    // Written at minute 3, it waited until the first run was over.
+    const next = inRun('run-2', said('next', 3, 'person'));
+    expect(ids(...steps, ...begin, ...next)).toBe('begin one two three next');
+    expect(ids(...next, ...inRun('run-2', said('reply', 40)), ...begin, ...inRun('run-1', said('last', 32)))).toBe('begin last next reply');
+    // Of a message without a run only the time is known.
+    expect(ids(...newest, said('begin', 1, 'person'))).toBe('begin one two three');
+    expect(ids()).toBe('');
   });
 
   const begin = said('begin', 1, 'person');
@@ -829,8 +867,25 @@ describe('A read of a thread that does not hold the ask', () => {
     expect(closedIn({ kind: 'closing', askId: 'ask', askAt: at(10) }, read, [], before, asides)).toBe(result);
   });
 
-  it('was taken out of the thread when the newest messages span its time', () => {
-    expect(closedIn({ kind: 'closing', askId: 'ask', askAt: at(31) }, [...newest, begin])).toBe('superseded_in_t3');
+  it('waits when the messages go on around it, and no longer once a person undid its run', () => {
+    const inRun = (status: string) => closedIn({ kind: 'closing', askId: 'ask', askAt: at(31) }, [...newest, begin],
+      [{ id: 'run', startedAt: at(1), completedAt: at(33), status }]);
+    expect([inRun('completed'), inRun('rolled_back')]).toEqual([null, 'superseded_in_t3']);
+  });
+
+  it('waits no longer when it was written between the last run that stands and the moment a person went back, whichever runs T3 names', () => {
+    const asked = (begun: number, done: number, end: string | null = at(6)) => closedIn({ kind: 'closing', askId: 'ask', askAt: at(done), content: { writtenAt: at(begun) } },
+      [said('before', 5), begin, note], [{ id: 'stands', startedAt: at(1), completedAt: end, status: 'completed' },
+        { id: 'last', startedAt: at(14), completedAt: at(20), status: 'rolled_back' }], held(1));
+    expect([asked(3, 4), asked(6, 7), asked(9, 10), asked(21, 22)]).toEqual([null, null, 'superseded_in_t3', null]);
+    // Of a run whose end T3 does not say, nothing is known.
+    expect(asked(9, 10, null)).toBeNull();
+  });
+
+  it('is not answered by what a person wrote in its own moment, which only that read tells of', () => {
+    const evidence = held(1, { messages: [said('ask', 10)] });
+    noteWindow(evidence, [said('same moment', 10, 'person'), ...newest]);
+    expect(evidence.marks.map((mark) => mark.id)).toEqual(['same moment', 'ask', 'one', 'two', 'three']);
   });
 });
 

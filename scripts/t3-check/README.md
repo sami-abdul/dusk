@@ -31,7 +31,7 @@ watches for ten minutes instead of four.
 | `connect` | Setup ends, and Dusk finds T3 and pairs by itself. The linked machine connects over each route alone, without the one it would take first, and when the one in use is cut. |
 | `drafts` | Agents on both computers write drafts for people. Each shows once in Comms under its person, and has a card when it asks something. Marked as sent or sent back for a change, its agent hears it once, in its own thread. |
 | `restarts` | Dusk and both T3 servers restart alone and in all six orders. The linked machine goes away and comes back with an ask that was made meanwhile. Every ask alerts once. |
-| `stay` | Dusk is looked at twice a second. Answers are typed on its page and have to arrive once, in the right thread. Runs fail, cards are snoozed, projects are added, and nothing else may change. |
+| `stay` | Dusk is looked at twice a second. Answers are typed on its page and have to arrive once, in the right thread, also long after the agent asked. Runs fail, cards are snoozed, projects are added, and nothing else may change. |
 | `update` | An older Dusk that alerted for its asks is updated to the commit. Threads and cards stay, a card that was done or snoozed stays away, and nothing alerts again. |
 | `contract` | Both T3 servers are asked for all that Dusk relies on in T3's own interface: who may do what, what is refused and in which words, and what comes in which order. The list is `server/src/__tests__/t3-contract.ts` of the commit. |
 
