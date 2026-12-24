@@ -139,9 +139,11 @@ export function listOf({ facts, work, sorted }: Sight, { kept, groups: stored, a
   const ids = new GroupIds(facts, sorted, stored);
   const matched = match(work, sorted.workstreams, kept, ({ group }) => ids.of.get(group));
   ids.fill(matched);
-  // As long as anything still calls it so, a workstream keeps the name that the person knows.
-  const known = [...matched].filter(([row, { name }]) => !asked && [row.name, ...row.others].some((one) => nameKey(one) === nameKey(name)));
-  const names = namesFor(sorted.workstreams, new Map(known.map(([row, { name }]) => [row, name])), ({ group }) => sorted.groups.find(({ key }) => key === group)!.name);
+  // As long as anything still calls it so, a workstream keeps the name that the person knows. The name that a plan gave wins over that, and stays by itself.
+  const isKnown = (row: SortedWorkstream, name: string) => !asked && row.namedBy !== 'plan' && [row.name, ...row.others].some((one) => nameKey(one) === nameKey(name));
+  const known = new Map(sorted.workstreams.filter(({ namedBy }) => namedBy === 'plan').map((row) => [row, row.name]));
+  for (const [row, { name }] of matched) if (isKnown(row, name)) known.set(row, name);
+  const names = namesFor(sorted.workstreams, known, ({ group }) => sorted.groups.find(({ key }) => key === group)!.name);
   const today = dayOf(facts.now);
   const holders = sorted.workstreams.map((row) => {
     const before = matched.get(row);

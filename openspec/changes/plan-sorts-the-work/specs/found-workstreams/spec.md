@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A Plan Sorts What The Rules Found
-Once the person has let a plan sort their work, that plan SHALL get the rules' list as a first guess and SHALL say which rows belong together, what each is called and which group each is in. No other plan SHALL be asked in its place. It SHALL be asked once for each look, and once more only when nothing in its answer could be read. It SHALL be able to merge, split, rename and move rows. A row whose name it gave SHALL say so. While it is asked, the server SHALL answer everything else as before, and the asking SHALL be stoppable at any moment. Two questions SHALL NOT be out at once.
+Once the person has let a plan sort their work, that plan SHALL get the rules' list as a first guess and SHALL say which rows belong together, what each is called and which group each is in. No other plan SHALL be asked in its place. Each question SHALL go out once, and once more only when nothing in its answer could be read. It SHALL be able to merge, split, rename and move rows. A row whose name it gave SHALL say so. While it is asked, the server SHALL answer everything else as before, and the asking SHALL be stoppable at any moment. Two questions SHALL NOT be out at once.
 
 #### Scenario: Two names for one thing
 - **WHEN** the rules list "Patient app" from a thread and "PX mobile" from a repository, and the plan says that both are one piece of work called "Patient app"

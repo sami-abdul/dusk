@@ -28,8 +28,8 @@ const VERSION_FILE = 'scripts/lib/version.txt';
 function readVersion(folder) {
   const file = path.join(folder, VERSION_FILE);
   const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-  const [commit, time, changed] = ['commit', 'time', 'changed'].map((name) => new RegExp(`^${name} (\\w+)$`, 'm').exec(text)?.[1]);
-  return commit ? { commit, time: Number(time), changed: changed === 'yes' } : null;
+  const [commit, time] = ['commit', 'time'].map((name) => new RegExp(`^${name} (\\w+)$`, 'm').exec(text)?.[1]);
+  return commit ? { commit, time: Number(time) } : null;
 }
 
 /** Whether git brings the versions here. It does not in an unpacked archive that a person keeps in a repository of their own. */
@@ -54,18 +54,23 @@ export async function versionOf(folder) {
 }
 
 /**
- * Whether a person changed one of these files. `git archive` gives every file the time of the commit, the
- * tools that unpack keep it, and each change sets another. Null when not one file has that time: some
- * ways to copy a folder lose it, and then nothing here can tell.
+ * Which of these files a person touched. `git archive` gives every file the time of the commit, the tools
+ * that unpack keep it, and each change sets another. Null when not one file has that time: some ways to
+ * copy a folder lose it, and then nothing here can tell. The version file does not count, an install writes it.
  */
-export async function isChanged(folder, files) {
-  if (isCheckout(folder)) return (await changedInCheckout(folder)).length > 0;
+export async function touchedFiles(folder, files) {
+  if (isCheckout(folder)) return changedInCheckout(folder);
   const version = readVersion(folder);
   if (!version) return null;
-  if (version.changed) return true;
-  const asTheyCame = files.filter((name) => fs.statSync(path.join(folder, name)).mtimeMs === version.time * 1000);
-  return asTheyCame.length ? asTheyCame.length < files.length : null;
+  const came = files.filter((name) => name !== VERSION_FILE);
+  const touched = came.filter((name) => fs.statSync(path.join(folder, name)).mtimeMs !== version.time * 1000);
+  return touched.length < came.length ? touched : null;
 }
+
+/** Files in a few words, at most three of them by their names. */
+export const someOf = (files) => inWords(files.length > 3 ? [...files.slice(0, 3), `${files.length - 3} more`] : files);
+/** What a version with changes says of them. */
+export const withChanges = (names) => names && `, with changes in ${names}`;
 
 const day = (time) => new Date(time * 1000).toISOString().slice(0, 10);
 export const describe = (version) => `${day(version.time)} (${version.commit.slice(0, 7)})`;
@@ -74,20 +79,32 @@ export const nameOf = (version) => `${day(version.time)}-${version.commit.slice(
 
 /** The version in a folder, the name its own folder gets, and how its files get there. */
 export async function versionIn(folder, only) {
+  const inGit = isCheckout(folder);
   const version = await versionOf(folder);
   const files = sourceFiles(folder, only);
-  const changed = await isChanged(folder, files);
-  if (changed === false) {
-    const put = isCheckout(folder) ? (into) => filesOfCommit(folder, version.commit, into) : (into) => copyFiles(folder, into, files);
-    return { version, files, name: nameOf(version), words: describe(version), put };
-  }
-  // Otherwise the files count as they are, under a name that only the same ones get.
+  const touched = await touchedFiles(folder, files);
+  // A file that was only saved again has another time too, and in some copies all have. Without the internet the time has to do.
+  const original = version && !inGit && touched?.length !== 0 ? await originalOf(folder, 10_000) : null;
+  const changed = original ? changedSince(original, folder) : touched;
+  const isPlain = changed?.length === 0 && (!original || files.every((name) => fs.existsSync(path.join(original, name))));
+  const asCommitted = isPlain && inGit;
+  const hash = asCommitted ? '' : hashOf(folder, files, changed);
   return {
-    version, files, name: `${version ? nameOf(version) : day(Date.now() / 1000)}-${hashOf(folder, files)}`,
-    words: !version ? 'as it is in this folder' : `${describe(version)}${changed ? ' with changes of your own' : ''}`,
+    version, files, changes: someOf(changed ?? []), words: version ? describe(version) : 'as it is in this folder',
+    // With changes the files count as they are, under a name that only the same ones get.
+    name: isPlain ? nameOf(version) : `${version ? nameOf(version) : day(Date.now() / 1000)}-${hash}`,
     put: (into) => {
-      copyFiles(folder, into, files);
-      if (version) fs.writeFileSync(path.join(into, VERSION_FILE), `commit ${version.commit}\ntime ${version.time}\n${changed ? 'changed yes\n' : ''}`);
+      if (asCommitted) return filesOfCommit(folder, version.commit, into);
+      const areThere = files.every((name) => fs.existsSync(path.join(folder, name)));
+      if (areThere) copyFiles(folder, into, files);
+      // The name and the words are those of the files as they were before the question.
+      if (!areThere || hashOf(into, files, changed) !== hash) {
+        throw new Stop(`Files in ${folder} were changed after this had looked at them, so it stopped. To take them as they are now, run it again:${again()}`);
+      }
+      // The time of the version says later that a file is as it came.
+      const asTheyCame = original ? files.filter((name) => !differs(path.join(into, name), path.join(original, name))) : [];
+      for (const name of asTheyCame) fs.utimesSync(path.join(into, name), version.time, version.time);
+      if (inGit) fs.writeFileSync(path.join(into, VERSION_FILE), `commit ${version.commit}\ntime ${version.time}\n`);
     },
   };
 }
@@ -131,9 +148,9 @@ export function sourceFiles(folder, only) {
   return files.sort();
 }
 
-/** A few letters that stand for these files with what is in them. */
-function hashOf(folder, files) {
-  const hash = createHash('sha256');
+/** A few letters that stand for these files with what is in them, and for which of them count as changed. */
+function hashOf(folder, files, changed) {
+  const hash = createHash('sha256').update(JSON.stringify(changed));
   for (const name of files.filter((one) => one !== VERSION_FILE)) {
     const body = fs.readFileSync(path.join(folder, name));
     hash.update(`${name}\0${body.length}\0`).update(body);
@@ -143,6 +160,10 @@ function hashOf(folder, files) {
 
 export const differs = (a, b) => !fs.existsSync(b) || !fs.readFileSync(a).equals(fs.readFileSync(b));
 
+/** The files that came with a version and are not as they came in this folder. One that is gone counts too, because an update brings it back. */
+const changedSince = (original, folder) =>
+  sourceFiles(original).filter((name) => name !== VERSION_FILE && differs(path.join(original, name), path.join(folder, name)));
+
 /**
  * The files an unpacked archive came with, and those that are not as they came. Null when nothing can
  * tell. `known` is the folder of the version it was installed from. Without one the original is fetched.
@@ -150,15 +171,13 @@ export const differs = (a, b) => !fs.existsSync(b) || !fs.readFileSync(a).equals
 export async function changedInArchive(folder, known) {
   const version = await versionOf(folder);
   if (!version) return null;
-  // What a person changed before the install is in that folder too, so one with changes cannot tell.
-  const tells = known && (await versionOf(known))?.commit === version.commit && (await isChanged(known, sourceFiles(known))) === false;
+  const untouched = async (at, files) => (await touchedFiles(at, files))?.length === 0;
+  // What a person changed before the install is in that folder too, so one with changes cannot tell. It has another name.
+  const tells = known && path.basename(known) === nameOf(version) && await untouched(known, sourceFiles(known));
   const files = sourceFiles(folder, PARTS);
-  if (!tells && (await isChanged(folder, files)) === false) return { came: files, changed: [] };
-  const original = tells ? known : await download(`${repositoryOf(folder)}/archive/${version.commit}.tar.gz`).catch(() => null);
-  if (!original) return null;
-  const came = sourceFiles(original);
-  // One that came with it and is gone was changed too: the update would bring it back.
-  return { came, changed: came.filter((name) => name !== VERSION_FILE && differs(path.join(original, name), path.join(folder, name))) };
+  if (!tells && await untouched(folder, files)) return { came: files, changed: [] };
+  const original = tells ? known : await originalOf(folder);
+  return original && { came: sourceFiles(original), changed: changedSince(original, folder) };
 }
 
 /** The files a checkout holds that its commit does not, without the ones git does not follow. */
@@ -221,9 +240,31 @@ export async function newestOf(folder) {
   return { version, inTheWay: added.filter((name) => fs.existsSync(path.join(folder, name))) };
 }
 
-/** What changed between two commits, in the words of their authors, or nothing when git does not know both. */
-export const newsBetween = (folder, from, to) =>
-  git(folder, 'log', '--no-merges', '--format=%s', `${from}..${to}`).then((out) => out.split('\n').filter(Boolean), () => []);
+/** How many changes an update names. The address of the whole list stands for the rest. */
+const NAMED = 4;
+
+/** The titles of the newest changes between two commits, one more than are named. */
+async function titlesBetween(folder, from, to) {
+  if (isCheckout(folder)) {
+    return (await git(folder, 'log', '--no-merges', `-${NAMED + 1}`, '--format=%s', `${from}..${to}`)).split('\n').filter(Boolean);
+  }
+  const { origin, pathname } = new URL(repositoryOf(folder));
+  const api = origin === 'https://github.com' ? 'https://api.github.com' : `${origin}/api/v3`;
+  const answer = await fetch(`${api}/repos${pathname}/commits?sha=${to}&per_page=${NAMED + 1}`, { signal: AbortSignal.any([stopped, AbortSignal.timeout(5_000)]) });
+  const commits = await answer.json();
+  const known = commits.findIndex(({ sha }) => sha === from);
+  return commits.slice(0, known < 0 ? undefined : known).map(({ commit }) => commit.message.split('\n')[0]);
+}
+
+/** What changed between two commits, the newest first and in the words of their authors, and where to read the rest. */
+export async function newsBetween(folder, from, to) {
+  if (from === to) return [];
+  const all = `${repositoryOf(folder)}/compare/${from.slice(0, 7)}...${to.slice(0, 7)}`;
+  const titles = await titlesBetween(folder, from, to).catch(nothing);
+  if (!titles) return [all];
+  const news = titles.slice(0, NAMED).map((title) => title.replace(/ \(#\d+\)$/, ''));
+  return titles.length > NAMED ? [...news, `More: ${all}`] : news;
+}
 
 /** Moves a checkout to a newer commit. Files of its own that are in the way were copied before this. */
 export async function moveOn(folder, commit, { changed = [], inTheWay = [] } = {}) {
@@ -247,21 +288,34 @@ function scratch() {
   return folder;
 }
 
-/** Fetches an archive from the public repository and gives back the folder it holds. */
-export async function download(address) {
-  const answer = await fetch(address, { signal: AbortSignal.any([stopped, AbortSignal.timeout(120_000)]) }).catch(() => null);
+/** For what a command can do without when nobody answers. Ctrl+C still ends it at once. */
+function nothing() {
   stopped.throwIfAborted();
-  if (!answer?.ok) {
-    throw new Stop(answer
+  return null;
+}
+
+/** Fetches an archive from the public repository and gives back the folder it holds. `patience` is the time for the first answer. */
+export async function download(address, patience = 120_000) {
+  const noAnswer = new AbortController();
+  const clock = setTimeout(() => noAnswer.abort(), patience);
+  const answer = await fetch(address, { signal: AbortSignal.any([stopped, noAnswer.signal, AbortSignal.timeout(120_000)]) }).catch(() => null);
+  clearTimeout(clock);
+  // It can break off after it began.
+  const body = answer?.ok ? await answer.arrayBuffer().catch(() => null) : null;
+  stopped.throwIfAborted();
+  if (!body) {
+    throw new Stop(answer && !answer.ok
       ? `${address} answered ${answer.status}. Nothing was changed. If you have a newer archive, name it: ${command(ROOT, 'update.sh <archive>')}`
       : `The new version could not be fetched from ${new URL(address).host}. Nothing was changed. Check the internet connection, then run this again:${again()}`);
   }
   const file = path.join(scratch(), 'new.tar.gz');
-  fs.writeFileSync(file, Buffer.from(await answer.arrayBuffer()));
+  fs.writeFileSync(file, Buffer.from(body));
   return unpack(file);
 }
 
 export const newestArchive = (folder) => download(`${repositoryOf(folder)}/archive/refs/heads/main.tar.gz`);
+/** The version in a folder as it came, or null when it cannot be fetched. */
+const originalOf = async (folder, patience) => download(`${repositoryOf(folder)}/archive/${(await versionOf(folder)).commit}.tar.gz`, patience).catch(nothing);
 
 /** The folder with a version in it: an archive is unpacked first, with or without a folder around its files. */
 export async function unpack(given) {
