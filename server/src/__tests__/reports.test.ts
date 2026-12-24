@@ -96,6 +96,19 @@ describe('one question in other words', () => {
     expect(repeats(item('Approve this:', { context: 'the letter to the members' }), one)).toBe(true);
     expect(repeats(item('Approve this:', { context: 'the text for the poster' }), one)).toBe(false);
   });
+
+  it('goes by the words of the agent also on a card that a plan has read', () => {
+    const [ask, context] = ['When do the guests from Northwind come?', 'Twelve people from Hill Street want to know.'];
+    const isRead = (one: NeedsOperatorItem): NeedsOperatorItem => ({ ...one, ask, context, reading: {
+      kind: 'ask', number: null, oneOfSeveral: false, about: context, quote: one.ask, open: false, answers: [], default: null, brings: [], missing: null,
+      priority: 'normal' } });
+    expect(repeats(item(DAY_AGAIN), isRead(item(DAY)))).toBe(true);
+    expect(repeats(item(ask, { context }), isRead(item(DAY)))).toBe(false);
+
+    const [first, next] = [found('m1', 'RUNNING', DAY, LIST), found('m2', 'RUNNING', DAY_AGAIN, LIST_AGAIN, LOGO)];
+    const putAway = done({ ...first, items: first.items.map(isRead) });
+    expect(asks(planAsk(next, [putAway], talk([agent(first), agent(next)])))).toEqual([LOGO]);
+  });
 });
 
 describe('the card of a report', () => {

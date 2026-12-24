@@ -156,7 +156,10 @@ const wordsOf = keeping((text): Words => {
 
 /** How many words say what it is about. */
 const countAbout = (words: Iterable<string>) => [...words].filter((word) => word !== '?').length;
-const inFull = (item: NeedsOperatorItem) => `${item.ask}\n${item.context ?? ''}`;
+/** A question in the words of its agent, and what it said below that. A plan that read the message has words of its own for both. */
+const askOf = ({ ask, reading }: NeedsOperatorItem) => reading?.quote ?? ask;
+const contextOf = ({ context, reading }: NeedsOperatorItem) => (reading ? '' : context ?? '');
+const inFull = (item: NeedsOperatorItem) => `${askOf(item)}\n${contextOf(item)}`;
 /** Says it also where the question does not count as one of signing in: "Signing in to Paper needs you." */
 const SAYS_SIGN_IN = /\b(?:sign(?:ing)?|log(?:ging)?)[- ]?[io]n(?:to)?\b|\bauth/i;
 
@@ -177,11 +180,13 @@ const read = new WeakMap<NeedsOperatorItem, Read>();
 function readOf(item: NeedsOperatorItem): Read {
   const known = read.get(item);
   if (known) return known;
-  const words = wordsOf(item.ask);
-  const subject = countAbout(words.all) >= 2 || !item.context ? words : wordsOf(inFull(item));
+  const ask = askOf(item);
+  const context = contextOf(item);
+  const words = wordsOf(ask);
+  const subject = countAbout(words.all) >= 2 || !context ? words : wordsOf(inFull(item));
   const found: Read = {
     written: inFull(item).replace(/[^\p{L}\p{N}]+/gu, ' ').trim().toLowerCase(), subject,
-    signIn: isSignIn(item) ? 'asked' : SAYS_SIGN_IN.test(item.ask) ? 'named' : null,
+    signIn: isSignIn({ ...item, ask, context }) ? 'asked' : SAYS_SIGN_IN.test(ask) ? 'named' : null,
     place: [...subject.all].filter((word) => word !== '?' && !signingIn.has(word)).sort().join('\n'),
   };
   read.set(item, found);
@@ -229,7 +234,7 @@ function bringsNews(newer: NeedsOperatorItem, older: NeedsOperatorItem): boolean
   }
   // A count in there moves on with every report. A name does not.
   const isOther = (names: string[]) => names.some((name) => !/^[\d.,:%]+$/.test(name));
-  return isOther(lacks(older, wordsOf(newer.context ?? ''))) && isOther(lacks(newer, wordsOf(older.context ?? '')));
+  return isOther(lacks(older, wordsOf(contextOf(newer)))) && isOther(lacks(newer, wordsOf(contextOf(older))));
 }
 
 /** When and why something is asked. Those words change from report to report. */
@@ -244,7 +249,7 @@ const BETWEEN_THINGS = new RegExp(`[.,;:?!]+(?=\\s|$)|[()\\n]|\\b(?:${[...FILLER
 function namesMore(newer: NeedsOperatorItem, older: NeedsOperatorItem): boolean {
   if (signInAtOnePlace(readOf(newer), readOf(older))) return false;
   const known = wordsOf(`${inFull(older)}\n${older.defaultAction}`).all;
-  const things = newer.ask.replace(DEADLINE, ' ').replace(WHEN_AND_WHY, ' ').split(BETWEEN_THINGS);
+  const things = askOf(newer).replace(DEADLINE, ' ').replace(WHEN_AND_WHY, ' ').split(BETWEEN_THINGS);
   return things.some((thing) => [...wordsOf(thing.trim().split(/\s+/).at(-1)!).all].some((word) => word !== '?' && !known.has(word)));
 }
 

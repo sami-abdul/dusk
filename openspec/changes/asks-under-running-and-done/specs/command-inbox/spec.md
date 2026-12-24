@@ -128,7 +128,7 @@ A real `Needs operator:` line SHALL make a card whatever state word stands above
 - **THEN** its card stays open
 
 ### Requirement: Reports Follow Each Other On One Card
-A thread SHALL have at most one card for what its messages under `RUNNING` and `DONE` ask. The next message with a `Needs operator:` line SHALL replace what the one before asked. A point it asks again SHALL keep the card, with its ID, its snooze and the words typed there, also when it is worded differently. A point it leaves out SHALL close. When it asks only something else, the card before it SHALL close as asked again later, and the newer question SHALL have a card of its own.
+A thread SHALL have at most one card for what its messages under `RUNNING` and `DONE` ask. The next message with a `Needs operator:` line SHALL replace what the one before asked. A point it asks again SHALL keep the card, with its ID, its snooze and the words typed there, also when it is worded differently. A point it leaves out SHALL close. When it asks only something else, the card before it SHALL close as asked again later, and the newer question SHALL have a card of its own. "none" SHALL close what was asked under `RUNNING`. It SHALL close what was asked under `DONE` only as the `DONE` of the same run.
 
 #### Scenario: A report every hour
 - **WHEN** an agent writes the same four questions every hour for a day, each time in slightly other words
@@ -141,6 +141,10 @@ A thread SHALL have at most one card for what its messages under `RUNNING` and `
 #### Scenario: Nothing is left
 - **WHEN** the next report says `Needs operator: none`
 - **THEN** the card closes
+
+#### Scenario: A schedule with nothing to ask
+- **WHEN** a wish under `DONE` waits, and a scheduled run in the same thread ends with `Needs operator: none`
+- **THEN** the wish is still on the list
 
 #### Scenario: Something else at the end
 - **WHEN** an agent asks something under `RUNNING`, and ends its work with `DONE` and another question

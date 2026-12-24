@@ -32,7 +32,7 @@ All that a thread asks in passing has one fixed fingerprint, so every step that 
 
 Otherwise the older card closes and the newer question has a card of its own. The reason is "asked again later", at the time of the newer question. The card keeps its message and its points, so that whoever weighs the words of a thread later finds them. Recent activity has one line for each thread and each read, with Undo, and nothing rings. A newer message can show nothing, because the person dealt with all of it already. Then the older card closes with "the agent went on", and there is no line.
 
-"none" closes what was asked in passing. When it only answers a question back from the person, it closes nothing. A state word alone, without the line, says nothing about the points.
+"none" closes a report, because each report says all that is open. When it only answers a question back from the person, it closes nothing. A wish stays until a `DONE` of its own run leaves it out, because a schedule in the same thread ends with "none" every hour. A state word alone, without the line, says nothing about the points.
 
 Rejected: one card for each point, because words change with every report, and then an hourly report leaves a card behind whenever two wordings are not recognised as one question. Rejected: a fingerprint made of the words, because the card would ring again with each new wording.
 
