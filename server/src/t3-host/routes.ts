@@ -106,7 +106,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const profile = sessions.profile();
   if (profile) config.t3BoundEnvironmentId = config.t3EnvironmentId = profile;
   const hosts = new Map<string, T3HostAdapter>();
-  const oldUntil = { asks: oldAsksUntil(deps.store), reports: oldAsksUntil(deps.store, 'reports') };
+  const oldUntil = { asks: oldAsksUntil(deps.store), reports: oldAsksUntil(deps.store, 'reports'), plain: oldAsksUntil(deps.store, 'plain') };
   const asks = new EnvironmentAskStore(deps.store.db);
   const aggregate = new EnvironmentAggregator(config, asks, deps.store);
   aggregate.oldUntil = oldUntil;

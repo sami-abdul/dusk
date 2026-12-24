@@ -1,5 +1,5 @@
 import { READER_BOUNDS, localHistoryState, type LocalHistoryState } from '../adapters/t3-history.js';
-import { closingCard, draftLines, readClosingAsk, type ClosingAsk } from '../collectors/closing-card.js';
+import { closingCard, draftLines, readClosingAsk, readPlainQuestion, type ClosingAsk } from '../collectors/closing-card.js';
 import { asCollectedText, parseClosingBlock } from '../collectors/t3.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
@@ -7,7 +7,7 @@ import { personTimeZone } from '../person-time.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { askPushAlias, pushKey, runKey } from '../services/push.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
-import { isPlaceholder, onOneRun, sameFailure, tellsOfFailure, time, LEFT_LIST, MAYBE_ASKED_SINCE, NOT_PENDING, OUT_OF_SIGHT, RECOVERED,
+import { isPlaceholder, onOneRun, sameFailure, tellsOfFailure, time, AT_WORK, LEFT_LIST, MAYBE_ASKED_SINCE, NOT_PENDING, OUT_OF_SIGHT, RECOVERED,
   REWORDED, type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
 import { closedByThread, linkedSource, type LinkedSource } from './linked-source.js';
 import type { Environment } from './types.js';
@@ -39,6 +39,7 @@ export function whyClosed(note: string | null, machine: string): string {
     case LEFT_LIST: return 'This thread was archived, settled or deleted in T3.';
     case NOT_PENDING: return 'T3 no longer waits for this.';
     case RECOVERED: return 'The agent has gone on since this run failed.';
+    case AT_WORK: return 'The agent is at work in this thread again. This comes back if it stops here once more.';
     case OUT_OF_SIGHT: return 'So much happened in this thread since that nothing shows whether somebody answered. Look in T3, and answer there.';
     case MAYBE_ASKED_SINCE:
       return 'So much happened in this thread since that the agent may wait for something else by now. Look in T3, or answer in your own words.';
@@ -66,8 +67,8 @@ export interface Filed {
  * card. Both name the thread by T3's own ID, so an ask stays one card in both directions.
  */
 export class LinkedCards {
-  /** Until when an ask is an old one, which never alerts, in milliseconds. A report that says FAILED has its own. */
-  oldUntil = { asks: -Infinity, reports: -Infinity };
+  /** Until when an ask is an old one, which never alerts, in milliseconds. A report that says FAILED has its own, and so has a question in plain words. */
+  oldUntil = { asks: -Infinity, reports: -Infinity, plain: -Infinity };
   /**
    * What a card says besides its ask: this computer's T3 ID and the contexts decide its thread and its
    * context, and the person's zone when it is due.
@@ -207,7 +208,8 @@ export class LinkedCards {
     this.asks.filed(ask.id, filed.card.id);
     // An earlier version named the card by its ask. An ask that alerted then, or before this inbox kept
     // every ask, is no news, nor is a card that was worded anew.
-    const until = ask.kind === 'closing' && tellsOfFailure(ask) ? this.oldUntil.reports : this.oldUntil.asks;
+    const until = ask.kind === 'plain' ? this.oldUntil.plain
+      : ask.kind === 'closing' && tellsOfFailure(ask) ? this.oldUntil.reports : this.oldUntil.asks;
     const old = time(ask.askAt) <= until || this.store.hasPushBeenSent(ask.id + ':' + ask.askAt);
     if (old || alerted) this.store.markPushSent(pushKey(filed.card), filed.card.id);
     // Nor is what waited on another machine before the person connected that, where dozens can wait at
@@ -361,10 +363,11 @@ export class LinkedCards {
     const text = content.untiedReport && !report ? FAILED_RUN : asCollectedText(content.body);
     const messageId = ask.kind === 'request' ? null : isPlaceholder(ask) ? report : ask.askId;
     const writtenAt = content.writtenAt ?? ask.askAt;
-    const block = messageId ? parseClosingBlock(text, writtenAt) : null;
+    const block = messageId && ask.kind !== 'plain' ? parseClosingBlock(text, writtenAt) : null;
     const said = block?.state === 'NEEDS YOU' || block?.state === 'FAILED'
       ? readClosingAsk(threadId, content.threadTitle, text, block)
-      : unread(ask, text === FAILED_RUN ? FAILED_RUN : content.summary);
+      : ask.kind === 'plain' ? readPlainQuestion(threadId, content.threadTitle, text, { ask: content.summary, offer: Boolean(content.offer) })
+        : unread(ask, text === FAILED_RUN ? FAILED_RUN : content.summary);
     return {
       ...closingCard(said, {
         threadId, threadTitle: content.threadTitle, threadLink: 't3-thread://v2/' + ask.environmentId + '/' + ask.nativeThreadId,

@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { readPlainAsk, type PlainAsk } from '../collectors/plain-ask.js';
 import { parseClosingBlock } from '../collectors/t3.js';
 import type { Store } from '../db.js';
 import type { NeedsOperatorItem } from '../types.js';
@@ -10,9 +11,12 @@ import type { Message } from './types.js';
  * thread after it, a later closing block replaced it, T3 finished the request, the run recovered, or
  * the thread left T3's list. An agent's progress message is not evidence, so it never closes one.
  * Leaving the list says nothing of the ask itself, so such an ask opens again with its thread.
+ *
+ * A question in plain words is an ask only as long as the thread stops at it. The agent never said that it
+ * waits, so its next message closes the question.
  */
 
-export type AskKind = 'closing' | 'request' | 'failed';
+export type AskKind = 'closing' | 'plain' | 'request' | 'failed';
 
 /** What the card shows. Stored with the ask, so the card survives the message leaving T3's window. */
 export interface AskContent {
@@ -43,6 +47,8 @@ export interface AskContent {
   buriedTurns?: number;
   /** For a closing block: the run that ended with it failed, so this one card says both. */
   runFailed?: boolean;
+  /** For a question in plain words: the agent is done and only offers more, so its card is quiet. */
+  offer?: boolean;
 }
 
 /**
@@ -108,12 +114,14 @@ export const LEFT_LIST = 'archived_or_deleted';
 export const RECOVERED = 'run_recovered';
 /** How a question or an approval closes when T3 no longer says that it waits. */
 export const NOT_PENDING = 't3_request_completed';
+/** How a question in plain words closes while its agent works, or while its thread waits for something else. */
+export const AT_WORK = 'working_in_t3';
 /**
  * Closures drawn only from what T3 said at that moment. T3 can try the same run again, and an earlier
  * version closed asks this way over a list row older than the thread's own messages. So such an ask opens
- * again as soon as T3 names it once more.
+ * again as soon as T3 names it once more, and a question in plain words once its thread stops at it again.
  */
-const UNTIL_NAMED = new Set([LEFT_LIST, RECOVERED, NOT_PENDING]);
+const UNTIL_NAMED = new Set([LEFT_LIST, RECOVERED, NOT_PENDING, AT_WORK]);
 
 function readClosure(value: unknown): Closure | null {
   if (typeof value !== 'string') return null;
@@ -529,6 +537,8 @@ const NEW_RULES = {
   asks: 'machine_asks_quiet_before',
   /** The version before left out a report that says FAILED unless T3 called its run failed too. */
   reports: 'machine_reports_quiet_before',
+  /** The version before left out every question without closing lines. */
+  plain: 'plain_questions_quiet_before',
 };
 
 /**
@@ -561,9 +571,13 @@ export interface MessageMark {
   human: boolean;
   /** The thread's agent wrote it. */
   agent: boolean;
+  /** It was sent to the agent, by a person, another agent or the system. */
+  sent: boolean;
   streaming: boolean;
   closing: ReturnType<typeof parseClosingBlock>;
-  /** The text of a message with a closing block, which a card shows. */
+  /** What a message without a closing block asks at its end. */
+  plain: PlainAsk | null;
+  /** The text of a message that asks for something, which a card shows. */
   text: string | null;
   /** The run that wrote it, when T3 says. */
   runId: string | null;
@@ -628,11 +642,13 @@ export function markOf(message: Message): MessageMark {
   const finished = message.role === 'assistant' && !message.streaming;
   const writtenAt = message.createdAt ?? message.updatedAt;
   const closing = finished ? parseClosingBlock(message.text, writtenAt) : null;
+  // The closing lines decide alone where a message has them.
+  const plain = finished && !closing ? readPlainAsk(message.text) : null;
   // A person's message counts from when it was written; an ask from when it was finished.
   return {
     id: message.id, updatedAt: message.updatedAt, writtenAt, at: time(human ? writtenAt : message.updatedAt),
-    human, agent: message.role === 'assistant', streaming: Boolean(message.streaming), closing, text: closing ? message.text : null,
-    runId: message.runId ?? null,
+    human, agent: message.role === 'assistant', sent: message.role === 'user', streaming: Boolean(message.streaming), closing, plain,
+    text: closing || plain ? message.text : null, runId: message.runId ?? null,
   };
 }
 
@@ -763,6 +779,25 @@ export function openClosingAsk(evidence: ThreadEvidence): MessageMark | null {
     if (mark.streaming || !mark.closing) continue;
     if (!asksForSomething(mark.closing) || (wroteAt(evidence) ?? -Infinity) > mark.at) return null;
     return mark;
+  }
+  return null;
+}
+
+/**
+ * The question in plain words that the thread stopped at, or null. Its newest message asks it, by when each was
+ * begun: T3 can touch an old message again. Our own message that left the ask open, such as a question back,
+ * changes nothing, and neither does what the agent answered to that.
+ */
+export function openPlainAsk(evidence: ThreadEvidence): MessageMark | null {
+  const asides = new Set(evidence.asides?.map((aside) => aside.id));
+  const written = evidence.marks.filter((m) => !m.streaming).map((mark, index) => ({ mark, index }))
+    .sort((a, b) => time(b.mark.writtenAt) - time(a.mark.writtenAt) || b.index - a.index);
+  let wentOn = false;
+  for (const { mark } of written) {
+    if (asides.has(mark.id)) wentOn = false;
+    else if (mark.sent || mark.closing) return null;
+    else if (mark.plain && !wentOn) return (wroteAt(evidence) ?? -Infinity) > mark.at ? null : mark;
+    else wentOn ||= mark.agent;
   }
   return null;
 }
@@ -908,10 +943,10 @@ function reportOnRun(evidence: ThreadEvidence, run: RunRef): number {
 
 /** Why an ask closed, with how, as far as the messages show. */
 export type Closed = Closure & { note: string };
-type Closable = Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { kind: 'closing' | 'failed'; content?: RunOf; closure?: Closure | null };
+type Closable = Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { kind: 'closing' | 'plain' | 'failed'; content?: RunOf; closure?: Closure | null };
 
 /**
- * Why a stored closing-block or failed-run ask is closed, and how, or null while nothing shows that it
+ * Why a stored ask that is no request of T3's own is closed, and how, or null while nothing shows that it
  * was dealt with. `stillFailed` is what T3 last reported for a failed run, and `runs` T3's run list,
  * which says when a run an ask names only by its ID started, or which run started when it says.
  * A run's placeholder that closed already passes its closure: a read holding a copy of the report its
@@ -960,6 +995,17 @@ export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed =
     if (after || humanAt > report.at) return answered(after, report.at, report.id, report.updatedAt);
     return null;
   }
+  if (ask.kind === 'plain') {
+    const answer = marks.find(answers);
+    if (answer) return answered(answer, askAt, null);
+    if (humanAt > askAt) return answered(null, askAt, null);
+    if (index >= 0) return marks[index].streaming || openPlainAsk(evidence)?.id === ask.askId ? null : { note: 'superseded_in_t3' };
+    // As for closing lines below: a full window that spans its time and does not hold it.
+    const { windowStart, windowEnd, asides = [] } = evidence;
+    const removed = windowStart !== null && windowEnd !== null && askAt >= windowStart && askAt <= windowEnd;
+    const later = marks.some((m) => !m.streaming && time(m.writtenAt) > askAt);
+    return removed || (later && !asides.length) ? { note: 'superseded_in_t3' } : null;
+  }
   if (index >= 0) {
     const own = marks[index];
     // The ask message itself was edited into something else.
@@ -982,7 +1028,7 @@ export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed =
   return humanAt > askAt ? answered(null, askAt, null) : null;
 }
 
-/** Why a stored closing-block or failed-run ask is closed, or null while nothing shows that it was dealt with. */
+/** Why a stored ask that is no request of T3's own is closed, or null while nothing shows that it was dealt with. */
 export function closedBy(ask: Closable, evidence: ThreadEvidence, stillFailed = true): string | null {
   return closureOf(ask, evidence, stillFailed)?.note ?? null;
 }

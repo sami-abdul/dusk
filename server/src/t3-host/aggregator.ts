@@ -1,3 +1,4 @@
+import { isDirectory } from '../adapters/files.js';
 import { classifyWorkspace } from '../config.js';
 import { filterCardsForView, filterItemsByVisibleWorkspaces, isHostAlert, isWorkspaceHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
@@ -6,8 +7,8 @@ import type { T3HostAdapter } from './adapter.js';
 import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shared/types';
 import {
   anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, inOrder, isPlaceholder, latestClosing, laterHuman, markOf, newestOf,
-  notAnswers, noteHuman, noteMessage, noteWindow, onRun, openClosingAsk, replyCovers, resolveRun, runMovedOn, sameFailure,
-  sameMomentBefore, stands, tellsOfFailure, time, withAsides, LEFT_LIST, NOT_PENDING, RECOVERED,
+  notAnswers, noteHuman, noteMessage, noteWindow, onRun, openClosingAsk, openPlainAsk, replyCovers, resolveRun, runMovedOn, sameFailure,
+  sameMomentBefore, stands, tellsOfFailure, time, withAsides, AT_WORK, LEFT_LIST, NOT_PENDING, RECOVERED,
   type AskContent, type AskInput, type Aside, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
   type StoredAsk, type ThreadEvidence,
 } from './asks.js';
@@ -72,6 +73,8 @@ function latestRun(state: Thread): RunRef {
   const { row } = state;
   return resolveRun({ id: row.latestRunId || null, startedAt: row.latestRunStartedAt || null }, runList(state));
 }
+/** Whether the agent works in a thread, or will as soon as it gets to a message that waits. */
+const atWork = ({ row, queue }: Thread) => active.has(row.status) || row.status === 'queued' || queue.size > 0;
 /** What a thread shows as. It waits on the person while a card of it is on the list. A failure that is snoozed in T3 does not count. */
 function statusOf({ row, queue }: Thread, waits: boolean): Workstream['status'] {
   if (waits) return 'needs_you';
@@ -107,6 +110,10 @@ export interface MachineThreadList {
   /** This device's own T3, whose threads the history reader also reads. */
   thisDevice?: boolean;
   threads: { id: string; title: string }[];
+  /** How many cards of this machine are on the list now: what waits for the person there, by the rules of the Inbox. */
+  waiting: number;
+  /** How many of its threads have yet to be read. Until then more can wait than `waiting` says. */
+  unread: number;
 }
 const LIST_STATE: Record<HostStatus, ScanMachineState> = {
   online: 'read', connecting: 'sending', degraded: 'offline', compatibility: 'offline', sign_in: 'signed_out', disabled: 'off',
@@ -281,8 +288,19 @@ function leftToRun(state: Thread, report: MessageMark): boolean {
   return status === 'failed' || active.has(status ?? '');
 }
 
-/** The asks a thread waits on now, from what T3 has sent. */
-function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
+/** How a run ends that did not get through. The text it left behind is no question to the person. */
+const CUT_SHORT = new Set(['failed', 'interrupted', 'cancelled', 'rolled_back']);
+
+/** The question in plain words that a thread stopped at, asked at `since` or later, once its agent is through. */
+function plainAsk(state: Thread, since: number): MessageMark | null {
+  const mark = atWork(state) ? null : openPlainAsk(state.evidence);
+  if (!mark || time(mark.writtenAt) < since) return null;
+  const status = onRun(mark, latestRun(state)) ? state.row.status : state.runStates.get(runOfMark(state, mark).id ?? '');
+  return CUT_SHORT.has(status ?? '') ? null : mark;
+}
+
+/** The asks a thread waits on now, from what T3 has sent. `plainSince`: since when a question in plain words is one. */
+function liveAsks(adapter: T3HostAdapter, state: Thread, plainSince: number): AskInput[] {
   const { row } = state;
   const environmentId = adapter.host.id;
   const make = (kind: AskInput['kind'], askId: string, askAt: string, content: Omit<AskContent, 'threadTitle' | 'title'>) => ({
@@ -347,9 +365,20 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
         priority: 'urgent', runId: own.id, runStartedAt: own.startedAt, ...(untied ? { untiedReport: untied } : {}),
         ...(words ? wrote(words) : {}),
       }));
+  } else {
+    const mark = closing ? null : plainAsk(state, plainSince);
+    if (mark?.plain) {
+      const { ask: summary, offer } = mark.plain;
+      asks.push(make('plain', mark.id, mark.updatedAt, {
+        cardKind: 'decision', summary, body: mark.text || summary, items: [], priority: 'high', ...wrote(mark), ...(offer ? { offer } : {}),
+      }));
+    }
   }
   return asks;
 }
+
+/** How old a question in plain words may be when Dusk first reads its machine. Older ones have waited too long to be news. */
+const PLAIN_MS = 3 * 86_400_000;
 
 /**
  * How long a machine must have refused its pairing before that alerts. Sooner, another address of it may still be
@@ -406,6 +435,16 @@ export class EnvironmentAggregator {
 
   /** Until when an ask is an old one, which `oldAsksUntil` reads: it never alerts when it is first seen or opens again. */
   set oldUntil(until: LinkedCards['oldUntil']) { this.cards.oldUntil = until; }
+
+  /**
+   * Since when a question in plain words is an ask on a machine, in milliseconds: some days before the machine
+   * was connected, or before the first start that knew such questions. Never where the kit is installed, whose
+   * agents write closing lines when they wait.
+   */
+  private plainSince({ adapter }: Host): number {
+    if (isDirectory(this.config.wattsonDir)) return Infinity;
+    return Math.max(this.cards.oldUntil.plain, time(adapter.host.addedAt)) - PLAIN_MS;
+  }
 
   attach(adapter: T3HostAdapter) {
     const prior = this.hosts.get(adapter.host.id);
@@ -519,6 +558,7 @@ export class EnvironmentAggregator {
   private settle(host: Host, ids: readonly string[], listed: ReadonlySet<string> | null, fresh = false,
     read: readonly MessageMark[] | null = null) {
     const environmentId = host.adapter.host.id;
+    const plainSince = this.plainSince(host);
     for (const threadId of new Set(ids)) {
       const held = host.threads.get(threadId);
       if (!held) {
@@ -557,7 +597,7 @@ export class EnvironmentAggregator {
       // filed later is the newer one when both were written the same moment.
       const newest = this.asks.newestReport(environmentId, threadId);
       const latest = latestRun(state);
-      const found = liveAsks(host.adapter, state).flatMap((ask): AskInput[] => {
+      const found = liveAsks(host.adapter, state, plainSince).flatMap((ask): AskInput[] => {
         // T3 called this report's run failed and no longer does, so the failure it told of is over.
         if (ask.kind === 'closing' && tellsOfFailure(ask) && this.asks.get(ask.id)?.kind === 'failed') return [];
         if (ask.kind !== 'failed') return [ask];
@@ -635,7 +675,7 @@ export class EnvironmentAggregator {
         // placeholder, once its report replaced it, never opens again. An ask a person answered opens
         // again only when all the answer was is a message of the ask's own moment that reached this
         // inbox after the ask, and the read lists that very message before it.
-        const reopen = fresh && (ask.kind === 'closing' || (ask.kind === 'failed' && !isPlaceholder(ask)));
+        const reopen = fresh && (ask.kind === 'closing' || ask.kind === 'plain' || (ask.kind === 'failed' && !isPlaceholder(ask)));
         this.asks.record(ask, reopen, first(ask.askId));
       }
       const current = new Set(live.map((ask) => ask.id));
@@ -662,6 +702,8 @@ export class EnvironmentAggregator {
           const kind = tellsOfFailure(ask) && state.runStates.get(ask.content.runId ?? '') === 'failed' ? 'failed' : ask.kind;
           const closed = closureOf({ ...ask, kind }, state.evidence, stillFailed, runs);
           if (closed) this.asks.resolve(ask.id, closed.note, closed);
+          // Nothing says yet that the question is dealt with, but the thread does not wait for it now.
+          else if (ask.kind === 'plain' && ask.status === 'open' && (atWork(state) || live.length)) this.asks.resolve(ask.id, AT_WORK);
           // A closing block that closed with its thread, and a full read shows nothing that dealt with
           // it. It stands, as it would had the thread stayed, unless a later one stored here replaced it.
           else if (fresh && ask.kind === 'closing' && ask.status === 'done') {
@@ -810,12 +852,16 @@ export class EnvironmentAggregator {
    * Connections is listed with none, so setup can say it is off.
    */
   threadLists(): MachineThreadList[] {
+    const waiting = this.store.listCards('open').filter((card) => this.shows(card))
+      .map((card) => (linkedSource(card) ?? this.overTheLink(card))?.environmentId);
     return [...this.hosts.values()].map(({ adapter, threads }) => ({
       environmentId: adapter.host.id,
       ...(adapter.host.id === this.config.t3EnvironmentId ? { thisDevice: true } : {}),
       label: adapter.host.name,
       state: listState(adapter),
       threads: adapter.host.enabled ? [...threads.values()].map(({ row }) => ({ id: row.id, title: row.title })) : [],
+      waiting: waiting.filter((id) => id === adapter.host.id).length,
+      unread: adapter.host.enabled ? [...threads.values()].filter(({ row, evidence }) => row.latestRunId && !evidence.marks.length).length : 0,
     }));
   }
 
