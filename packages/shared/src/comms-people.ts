@@ -2,8 +2,9 @@
  * Who is who in Comms: groups stored conversations into people, over all channels.
  *
  * Inside one workspace, two conversations are one person on hard evidence only: the same email
- * address, the same phone number, or the same full name of two words or more. A first name is no
- * evidence, and a group chat is never a person. When the evidence does not decide, there are two rows.
+ * address, the same phone number, or the same full name of two words or more, with its numbers. A first
+ * name is no evidence, and a group chat is never a person. When the evidence does not decide, there are
+ * two rows.
  */
 
 import type {
@@ -70,10 +71,14 @@ const RELAY_ADDRESS_RE =
 /** Whether an address belongs to a machine that writes for many people. */
 export const isRelayAddress = (address: string) => RELAY_ADDRESS_RE.test(address);
 
-// "Dana Reyes (Northwind)", "Dana via Support" and "Dana of Northwind" name Dana. The rest is a label.
-const NAME_LABEL_RE = /^(\S.*?)\s*(?:[([{|@•·:]|\s[-–—]\s|\s(?:via|from|at|of)\s).*$/iu;
+// "Dana Reyes 0170 1234567" and "Dana Reyes (555) 010-0001". It is an address, and no part of the name. The 12 in
+// "Site 12 0170 1234567" is.
+const PHONE_NUMBER_RE = /(?:\+|(?<!\d)(?![1-9]\d?[\s)]))\d(?:[\s().\/-]*\d){6,}/g;
+// "Dana Reyes (Northwind)", "Dana via Support" and "Dana of Northwind" name Dana. The rest is a label, unless it is
+// a number alone: "Building Site (12)" and "Building Site - 14" are two.
+const NAME_LABEL_RE = /^(\S.*?)\s*(?:[([{|@•·:]|\s[-–—]\s|\s(?:via|from|at|of)\s)(?![^\p{L}\p{N}]*\p{N}+[^\p{L}\p{N}]*$).*$/iu;
 // "[External] Dana".
-const LEADING_LABEL_RE = /^[([{][^)\]}]*[)\]}]\s*/;
+const LEADING_LABEL_RE = /^[([{](?!\s*\p{N}+\s*[)\]}])[^)\]}]*[)\]}]\s*/u;
 // Mail directories write "Reyes, Dana" and "de Vries, Anna". Elsewhere a comma starts a label or the next name.
 const LAST_FIRST_RE = /^((?:\p{Ll}+\s+)*[^\s,]+),\s*([^\s,]+(?:\s+[^\s,]+)?)$/u;
 // "Dana & Lee", "Dana UND Lee" and "Dana/Northwind". In "Maria E Lopez" the letter is an initial, in capitals nobody knows.
@@ -144,22 +149,27 @@ const FOLDED: Record<string, string> = { ß: 'ss', ø: 'o', ł: 'l', đ: 'd', æ
 const fold = (text: string) => text.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').normalize('NFKC').toLowerCase()
   .replace(/[ßøłđæœı’]/g, (letter) => FOLDED[letter]);
 
-/** The words of a text already folded. An initial says little. One character of a script without capitals can be a name. */
-const wordsIn = (folded: string) => folded.split(/[^\p{L}\p{M}\p{N}']+/u)
-  .filter((word) => /\p{Lo}/u.test(word) || (/\p{L}/u.test(word) && Array.from(word).length > 1));
+const isNumber = (word: string) => !/\p{L}/u.test(word);
 
-/** The names in a name, without a title, each in its words: "Jean-Pierre Dupont" has two, the first of two words. */
+/** The words and numbers of a text already folded. An initial says little. One character of a script without capitals can be a name. */
+const wordsIn = (folded: string) => folded.split(/[^\p{L}\p{M}\p{N}']+/u)
+  .filter((word) => /[\p{Lo}\p{N}]/u.test(word) || (/\p{L}/u.test(word) && Array.from(word).length > 1));
+
+/**
+ * The names in a name, without a title, each in its words: "Jean-Pierre Dupont" has two, the first of two words.
+ * A number next to them is one more. Alone it names nobody.
+ */
 function nameParts(name: string): string[][] {
   const named = fold(name).split(/\s+/).map(wordsIn).filter((part) => part.length > 0);
   const first = named.findIndex((part) => !part.every((word) => TITLES.has(word)));
-  return first < 0 ? [] : named.slice(first);
+  return first < 0 || named.flat().every(isNumber) ? [] : named.slice(first);
 }
 
 const nameWords = (name: string) => nameParts(name).flat();
 
-/** The name without its label. Empty for an address. */
+/** The name without its label and without a phone number. Empty for an address. */
 const ownName = (name: string) =>
-  (emailAddressIn(name) ? '' : name.trim().replace(LEADING_LABEL_RE, '').replace(NAME_LABEL_RE, '$1'));
+  (emailAddressIn(name) ? '' : name.replace(PHONE_NUMBER_RE, ' ').trim().replace(LEADING_LABEL_RE, '').replace(NAME_LABEL_RE, '$1'));
 
 /** The name in one spelling, or null when it is not one person's full name: two words or more. */
 export function commsFullName(name: string, channelGroup: CommsChannelGroup = 'Other'): string | null {
@@ -170,7 +180,7 @@ export function commsFullName(name: string, channelGroup: CommsChannelGroup = 'O
   const plain = turned ? `${turned[2]} ${turned[1]}` : own;
   if (SEVERAL_NAMES_RE.test(plain) || SEVERAL_BY_ONE_LETTER_RE.test(plain) || ARTICLE_RE.test(plain)) return null;
   const parts = nameParts(plain);
-  const names = parts.filter((part) => !part.every((word) => NO_NAME_OF_ITS_OWN.has(word)));
+  const names = parts.filter((part) => !part.every((word) => isNumber(word) || NO_NAME_OF_ITS_OWN.has(word)));
   const all = parts.flat();
   return names.length > 1 && !all.some((word) => NOT_A_NAME.has(word)) ? all.join(' ') : null;
 }
