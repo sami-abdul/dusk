@@ -217,6 +217,8 @@ The root scripts build `packages/shared` first. After editing it, run `pnpm buil
 
 Each push runs `pnpm typecheck`, `pnpm build`, `pnpm start`, every test and `pnpm test:ui` on GitHub's machines and answers in about three minutes, as the commit status `dusk/tests`. The run's page lists the failing tests by name, and its files hold a picture of the screen where `pnpm test:ui` failed. A test file that fails runs once more, alone, before it counts as failed, and so does `pnpm test:ui`. A fork's pull request starts nothing.
 
+A push that would only repeat tests runs nothing. `main` takes its answer from the commit that has passed with the same files, and names it. While the repository variable `MERGE_LINE` is `true`, a push that only merges `main` into a branch that has passed answers `Not run`. Set it only when something tests every branch together with `main` before it lands: `gh variable set MERGE_LINE --body true`. `gh run rerun <run>` runs everything all the same.
+
 A run with a failing test still ends as successful, because GitHub mails the owner about every failed run and work in progress fails often. For a normal failed run, set `gh variable set FAILED_TESTS_FAIL_THE_RUN --body true`.
 
 A push that changes the install or update commands also tries them all on a clean machine, next to a real login service. The answer is the commit status `dusk/commands`, in about five minutes. When the last push did not change them, `gh workflow run commands.yml --ref <branch>` asks for it.

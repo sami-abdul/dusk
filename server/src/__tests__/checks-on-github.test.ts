@@ -199,6 +199,7 @@ const workflowFolder = path.join(root, '.github/workflows');
 describe.skipIf(!fs.existsSync(workflowFolder))('the workflows of a public repository', () => {
   const names = fs.existsSync(workflowFolder) ? fs.readdirSync(workflowFolder) : [];
   const workflows = names.map((name) => [name, fs.readFileSync(path.join(workflowFolder, name), 'utf8').replace(/(^|\s)#.*$/gm, '')]);
+  const jobsOf = (text: string) => text.slice(text.search(/^jobs:$/m)).split(/^ {2}(?=[\w-]+:$)/m).slice(1);
 
   it.each(workflows)('%s uses only GitHub\'s own actions, each at a full commit hash', (_name, text) => {
     const uses = [...text.matchAll(/^[ -]*uses:\s*(\S+)/gm)].map((match) => match[1]);
@@ -212,15 +213,30 @@ describe.skipIf(!fs.existsSync(workflowFolder))('the workflows of a public repos
 
   it.each(workflows)('%s starts from no permissions and gives every job a time limit', (_name, text) => {
     expect(text).toMatch(/^permissions: \{\}$/m);
-    const jobs = text.slice(text.search(/^jobs:$/m)).split(/^ {2}(?=[\w-]+:$)/m).slice(1);
-    expect(jobs.length).toBeGreaterThan(0);
-    for (const job of jobs) {
+    expect(jobsOf(text).length).toBeGreaterThan(0);
+    for (const job of jobsOf(text)) {
       expect(job).toMatch(/^ {4}timeout-minutes: \d+$/m);
       const granted = job.match(/^ {4}permissions:\n((?: {6}.*\n)*)/m)?.[1].trim().split(/\s*\n\s*/) ?? [];
-      expect(['contents: read', 'statuses: read', 'statuses: write', 'actions: write']).toEqual(expect.arrayContaining(granted));
+      expect(['actions: read', 'contents: read', 'statuses: read', 'statuses: write', 'actions: write']).toEqual(expect.arrayContaining(granted));
       expect(job).not.toMatch(/permissions: \S/);
       // Only a job that installs nothing may write.
-      if (granted.some((right) => right.endsWith(': write'))) expect(job).not.toMatch(/pnpm|npm install/);
+      if (granted.some((right) => right.endsWith(': write'))) expect(job).not.toMatch(/\b(?:pnpm|npm|npx) [a-z-]/);
+    }
+  });
+
+  it.each(workflows.filter(([name]) => ['tests.yml', 'commands.yml'].includes(name)))('%s runs everything unless its look says that nothing is needed', (name, text) => {
+    const [look, ...others] = jobsOf(text);
+    // It never looks at a run that somebody starts again, and on a branch only at a merge that the merge line did not push.
+    const when = look.replace(/\s+/g, ' ');
+    expect(when).toMatch(/^look: if: /);
+    expect(when).toContain(
+      "github.run_attempt == 1 && (github.ref == 'refs/heads/main' || vars.MERGE_LINE == 'true' && startsWith(github.event.head_commit.message, 'Merge ') && !contains(github.event.head_commit.message, 'for the merge line'))",
+    );
+    if (name === 'commands.yml') expect(when).toContain("github.event_name == 'push' && ");
+    expect(others.length).toBeGreaterThan(1);
+    for (const job of others) {
+      expect(job).toMatch(/^ {4}needs: (?:look|\[look, \w+\])$/m);
+      expect(job).toMatch(/^ {4}if: \$\{\{ !cancelled\(\) && needs\.look\.outputs\.needed != 'no' && /m);
     }
   });
 });
