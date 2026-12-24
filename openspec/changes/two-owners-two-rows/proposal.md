@@ -20,6 +20,6 @@ Every client has a website, an API and agents. Without a settings file, the find
 
 ## Impact
 
-- `server/src/workstreams/found/owners.ts`: whose something is, for the rules and for what a plan answers.
+- `server/src/workstreams/found/owners.ts`: whose something is, for the rules. What a plan answers is asked the same in a change of its own.
 - `server/src/workstreams/found/rules.ts`: every join by a name asks for the owner first.
 - Lists that were sorted before come apart at the next look. Nothing that the person changed themself is undone.
