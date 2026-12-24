@@ -1,4 +1,4 @@
-import { useRef, type ComponentProps } from 'react';
+import { useEffect, useRef, type ComponentProps } from 'react';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
 import { fieldTouchClass } from '@/lib/type-scale';
 import { cn } from '@/lib/utils';
@@ -19,6 +19,11 @@ export function GrowingInput({
 }) {
   const local = useRef<HTMLTextAreaElement | null>(null);
   useAutoHeight(local, value, max);
+  // A field that takes the keyboard as it opens goes on where its words end.
+  useEffect(() => {
+    if (props.autoFocus) local.current?.setSelectionRange(value.length, value.length);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <textarea

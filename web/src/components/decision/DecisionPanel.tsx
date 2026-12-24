@@ -229,6 +229,7 @@ export function DecisionPanel({
     if (input) {
       focusInputFor.current = null;
       input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
     }
   });
 
