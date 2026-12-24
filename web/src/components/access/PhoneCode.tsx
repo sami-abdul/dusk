@@ -37,7 +37,9 @@ export function PhoneCode() {
             {signInName(shown.usedBy)} is signed in.
           </p>
         )}
-        {shown.is === 'over' && <p>This code does not work any more. Each one works once, and for ten minutes.</p>}
+        {shown.is === 'over' && (
+          <p>This code does not work any more. Each one works once and for ten minutes, and signing a phone out ends it too.</p>
+        )}
         {shown.is === 'failed' && <p>{shown.message}</p>}
         {shown.is === 'missing' && <Missing {...shown.missing} />}
       </div>
@@ -124,8 +126,7 @@ const MISSING: Record<PhoneAddressProblem, ReactNode> = {
   forward: <p>Tailscale is ready. Run this command on the computer that runs {BRAND.name}, and it leads your phone here:</p>,
   private: (
     <p>
-      Tailscale opens this {BRAND.name} to the whole internet. Run this command on the computer that runs {BRAND.name}, and only
-      your own devices reach it:
+      Tailscale opens this {BRAND.name} to the whole internet. Run this command on the computer that runs {BRAND.name} to end that:
     </p>
   ),
 };

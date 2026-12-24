@@ -80,6 +80,7 @@ describe('Phones and browsers in Settings', () => {
     const screen = await open();
     await press(screen, 'phone', 'Sign out');
     expect(reads(screen)).toContain('It gets no more alerts.');
+    expect(reads(screen)).not.toContain('Tailscale');
     await press(screen, 'phone', 'Keep it');
     expect(calls()).toEqual(['GET /api/access']);
     await press(screen, 'phone', 'Sign out');
@@ -87,6 +88,13 @@ describe('Phones and browsers in Settings', () => {
     expect(calls()).toEqual(['GET /api/access', 'DELETE /api/access/sign-ins/phone']);
     expect(reads(screen)).not.toContain('iPhone');
     expect(reads(screen)).toContain('Mac, Safari');
+  });
+
+  it('says where a lost phone still gets in, where Tailscale lets it in', async () => {
+    state.tailscaleOpens = true;
+    const screen = await open();
+    await press(screen, 'phone', 'Sign out');
+    expect(reads(screen)).toContain('asks for a code. If it is lost, remove it in Tailscale too.');
   });
 
   it('asks the server what it means here after this browser signed itself out', async () => {

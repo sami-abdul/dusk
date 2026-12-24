@@ -62,8 +62,11 @@ export function parseServed(status: unknown, serve: unknown, port: number, tool 
   found.sort((a, b) => a.port - b.port);
   const own = found.filter(({ open }) => !open);
   if (own.length) return { state: 'served', addresses: own.map((one) => `https://${name}${one.port === 443 ? '' : `:${one.port}`}`) };
+  const [first] = found;
+  // Something else is open to the internet at the same port and stays so. Only this copy's place on it goes.
+  if (first && taken.has(first.port)) return { state: 'public', command: `${tool} funnel --https=${first.port} --set-path=/ off` };
   // Never a port where something else answers, because the command would take its place or close it.
-  let free = found[0]?.port ?? 443;
+  let free = first?.port ?? 443;
   while (taken.has(free)) free = Math.max(8443, free + 1);
   const command = `${tool} serve --bg ${free === 443 ? '' : `--https=${free} `}${port}`;
   return { state: found.length ? 'public' : 'nowhere', command };

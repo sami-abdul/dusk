@@ -53,6 +53,11 @@ export class PhoneCode {
     this.used.set(code.id, { device, browser });
   }
 
+  /** Ends a code that nobody used yet, since whoever was just signed out may have seen it. */
+  drop(): void {
+    if (!this.code?.usedBy) this.code = null;
+  }
+
   fate(id: string): PhoneCodeFate {
     const code = this.newest;
     return { works: code?.id === id && !code.usedBy, usedBy: this.used.get(id) ?? null };

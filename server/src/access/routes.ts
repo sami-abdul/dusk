@@ -5,19 +5,20 @@ import { tailscaleBin } from '../adapters/tailscale.js';
 import type { Store } from '../db.js';
 import type { LivePages } from '../live-pages.js';
 import type { OnboardingStore } from '../onboarding/index.js';
+import type { LetInAs } from '../own-devices.js';
 import type { SyncEngine } from '../sync.js';
 import type { OwnAddress } from './own-address.js';
 import { PhoneCode, sameText } from './phone-code.js';
 import { encodeQr, qrRows } from './qr.js';
 import type { SignIns } from './sign-ins.js';
-import { schemeOf, WrongTries } from './wrong-tries.js';
+import { WrongTries } from './wrong-tries.js';
 
 export interface AccessRouteDeps {
   signIns: SignIns;
   address: OwnAddress;
   apiToken: string | null;
-  /** Keeps with a sign-in which Tailscale device uses it. */
-  noteDevice: (req: FastifyRequest, signIn: string) => Promise<void>;
+  /** Whom a request would be let in as without a sign-in, on a copy that has no access token. */
+  withoutSignIn: (req: FastifyRequest) => Promise<LetInAs | null>;
   store: Pick<Store, 'recordAudit'>;
   onboarding: Pick<OnboardingStore, 'phoneSignedIn'>;
   pages: Pick<LivePages, 'letGo'>;
@@ -26,12 +27,12 @@ export interface AccessRouteDeps {
 
 /** How a phone or another browser signs in, and the list of those that did. */
 export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps): void {
-  const { signIns, address, apiToken, noteDevice, store, onboarding, pages, sync } = deps;
+  const { signIns, address, apiToken, withoutSignIn, store, onboarding, pages, sync } = deps;
   const code = new PhoneCode();
   const wrong = new WrongTries(true);
 
   const state = (req: FastifyRequest): AccessState => ({
-    signIns: signIns.list(signIns.accepts(req.headers.cookie)),
+    signIns: signIns.list(signIns.accepts(req)),
     tailscaleOpens: !apiToken && tailscaleBin() !== null,
   });
 
@@ -40,6 +41,9 @@ export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps
     const sent = (req.body ?? {}) as Record<string, unknown>;
     // A page from before the update calls the access token `token`.
     const body = signInRequestSchema.parse(typeof sent.token === 'string' ? { typed: sent.token } : sent);
+    // This can take seconds. From here to the answer everything happens at once, so that no other
+    // request comes between the count, the code and the sign-in.
+    const as = await withoutSignIn(req);
     // Nobody can guess the link's code, so it is never closed and never counted.
     if (body.typed !== undefined && wrong.closed(req)) {
       reply.header('Retry-After', '60');
@@ -56,10 +60,11 @@ export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps
           : `That does not work. Check the code${apiToken ? ' or the access token' : ''}, then try again.`,
       });
     }
+    // This computer gets in without one, so signing it out would change nothing.
+    if (as?.kind === 'computer') return { ok: true };
     const { device = 'other', browser = 'other' } = body;
-    const made = signIns.make({ device, browser, tryId: body.tryId, instead: signIns.accepts(req.headers.cookie) });
+    const made = signIns.make(req, { device, browser, tryId: body.tryId, tailscaleDevice: as?.value ?? null });
     if (usable) code.use(usable, { id: made.id, device, browser });
-    await noteDevice(req, made.id);
     if (usable && isPhone(device)) onboarding.phoneSignedIn();
     if (made.isNew) {
       store.recordAudit({
@@ -68,11 +73,8 @@ export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps
       });
       sync.announce();
     }
-    // Other tabs of a browser that signed in again hold the sign-in it had before.
-    pages.letGo();
     reply.header('Set-Cookie', [
-      ...signIns.drop(req.headers.cookie),
-      signIns.cookie(made.secret, schemeOf(req)),
+      signIns.cookie(made.secret, req),
       // The cookie from before the update opens nothing any more.
       'command_inbox_session=; HttpOnly; SameSite=Strict; Path=/api; Max-Age=0',
     ]);
@@ -102,6 +104,7 @@ export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps
     const { id } = req.params as { id: string };
     const ended = signIns.end(id);
     if (ended) {
+      code.drop();
       // Alerts ask the same rule before each one, so there is nothing to clear for them.
       pages.letGo();
       store.recordAudit({ action: 'signed_out', targetType: 'sign_in', targetId: id, summary: `${signInName(ended)} signed out`, detail: null });

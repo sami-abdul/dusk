@@ -104,8 +104,9 @@ import {
 import { OwnAddress } from './access/own-address.js';
 import { sameText } from './access/phone-code.js';
 import { registerAccessRoutes } from './access/routes.js';
-import { parseCookieHeader, SignIns } from './access/sign-ins.js';
-import { isHere, schemeOf, WrongTries } from './access/wrong-tries.js';
+import { SignIns } from './access/sign-ins.js';
+import { isHere } from './access/where-from.js';
+import { WrongTries } from './access/wrong-tries.js';
 import { OwnDevices, type LetInAs } from './own-devices.js';
 import { needsReplyContext, withReplyContext } from './services/reply-context.js';
 import { ruleMatchesCard, ruleTargets } from './services/preferences.js';
@@ -371,6 +372,19 @@ function extractHostnameFromHostHeader(hostHeader: string | undefined): string |
   }
   const colonIdx = trimmed.indexOf(':');
   return colonIdx >= 0 ? trimmed.slice(0, colonIdx) : trimmed;
+}
+
+function parseCookieHeader(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    out[key] = val;
+  }
+  return out;
 }
 
 /**
@@ -1008,10 +1022,11 @@ export async function createApp(opts?: {
     const asked = extractHostnameFromHostHeader(req.headers.host);
     return ownDevices.visitor(req.headers, asked !== null && isLoopbackHost(asked));
   };
+  /** Whom a request would be let in as without a sign-in, on a copy that has no access token. */
+  const withoutSignIn = async (req: FastifyRequest): Promise<LetInAs | null> => (config.apiToken ? null : (await visitor(req)).as);
   /** Signing a phone out keeps its Tailscale device out too, so the server has to know which one it is. */
   const noteDevice = async (req: FastifyRequest, signIn: string): Promise<void> => {
-    if (config.apiToken) return;
-    const { as } = await visitor(req);
+    const as = await withoutSignIn(req);
     if (as?.kind === 'tailscale') signIns.usedFrom(signIn, as.value);
   };
   const wrongTokens = new WrongTries(false);
@@ -1020,11 +1035,11 @@ export async function createApp(opts?: {
    * whoever brings it, and without one this computer and the owner's own devices.
    */
   const letInAs = async (req: FastifyRequest): Promise<LetInAs | null> => {
-    const signIn = signIns.accepts(req.headers.cookie);
+    const signIn = signIns.accepts(req);
     if (signIn) return { kind: 'session', value: signIn };
     if (!config.apiToken) {
-      const { as } = await visitor(req);
-      return as?.kind === 'tailscale' && signIns.keepsOut(as.value, req.headers.cookie) ? null : as;
+      const as = await withoutSignIn(req);
+      return as?.kind === 'tailscale' && signIns.keepsOut(as.value, req) ? null : as;
     }
     const authHeader = req.headers.authorization ?? '';
     const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
@@ -1035,11 +1050,11 @@ export async function createApp(opts?: {
   };
   /**
    * What a refusal says besides. Most tell the page to drop what it holds. It keeps typed text when
-   * nobody signed it out: Tailscale does not answer now, the browser was signed in before there were
-   * sign-ins, or it is on this computer and got in without one until an access token was set.
+   * nobody signed it out and it is no stranger: Tailscale does not answer now, the browser was signed
+   * in before there were sign-ins, or it is on this computer and another access token was set.
    */
   const refusalHeader = async (req: FastifyRequest): Promise<[name: string, value: string] | null> => {
-    if (!signIns.brought(req.headers.cookie)) {
+    if (!signIns.wasSignedOut(req)) {
       if (config.apiToken) {
         if (isHere(req) || bringsOldCookie(req.headers.cookie, config.apiToken)) return null;
       } else if ((await visitor(req)).unsure) return ['Retry-After', '5'];
@@ -1123,8 +1138,7 @@ export async function createApp(opts?: {
       if (route === '/api/events') return;
       // Who got in without a sign-in may still bring the cookie of one that has ended. It would make a
       // refusal later look like a signing out.
-      const cookies = kind !== 'session' ? signIns.drop(req.headers.cookie)
-        : signIns.isDue(value) ? signIns.renew(value, req.headers.cookie, schemeOf(req)) : [];
+      const cookies = kind !== 'session' ? signIns.drop(req) : signIns.isDue(value) ? signIns.renew(value, req) : [];
       if (cookies.length) reply.header('Set-Cookie', cookies);
       return;
     }
@@ -1842,7 +1856,7 @@ export async function createApp(opts?: {
 
   registerRestartRoutes(app, createRestarter({ close: () => app.close(), root: REPO_ROOT, ...opts?.restart }));
 
-  registerAccessRoutes(app, { signIns, address: ownAddress, apiToken: config.apiToken, noteDevice, store, onboarding, pages, sync });
+  registerAccessRoutes(app, { signIns, address: ownAddress, apiToken: config.apiToken, withoutSignIn, store, onboarding, pages, sync });
 
   const trackerWorkstreams = registerTrackerWorkstreamsRoutes(app, {
     config, contexts, workspaceForRepo: repo => matchWorkspace(config, repo),

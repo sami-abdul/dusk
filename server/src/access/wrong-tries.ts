@@ -1,17 +1,10 @@
 import { isIP } from 'node:net';
-import type { FastifyRequest } from 'fastify';
-import { proxyHeaders } from '../own-devices.js';
 import { hash } from './sign-ins.js';
+import { isHere, loopback, type Asked } from './where-from.js';
 
 const MINUTE_MS = 60_000;
 const FROM_ONE = 10;
 const FROM_ALL = 100;
-
-type Asked = Pick<FastifyRequest, 'headers' | 'socket'>;
-const loopback = (address = '') => /^(?:::ffff:)?127(?:\.\d{1,3}){3}$|^::1$/.test(address);
-
-/** Whether somebody at the computer itself asks: over a direct connection from it, not one that a proxy on it passes on. */
-export const isHere = (req: Asked): boolean => loopback(req.socket.remoteAddress) && !proxyHeaders(req.headers).length;
 
 /** Whom a wrong try counts for, and how many a minute each of them has. */
 function countsFor(req: Asked): [who: string, most: number][] {
@@ -24,12 +17,6 @@ function countsFor(req: Asked): [who: string, most: number][] {
   // A proxy on another computer cannot be told from a visitor who writes such a name himself. So the
   // people behind it are told apart, and all the names from one address have a limit together.
   return named ? [[`${named} through ${connected}`, FROM_ONE], [`anybody through ${connected}`, FROM_ALL]] : [[connected, FROM_ONE]];
-}
-
-/** Whether the browser came over https. This server speaks http, so only the proxy in front of it can say. */
-export function schemeOf(req: Asked): { https: boolean; claimsHttps: boolean } {
-  const claimsHttps = req.headers['x-forwarded-proto'] === 'https';
-  return { claimsHttps, https: claimsHttps && loopback(req.socket.remoteAddress) };
 }
 
 /**

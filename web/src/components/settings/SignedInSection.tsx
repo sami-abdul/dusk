@@ -126,7 +126,8 @@ export function SignedInSection() {
                     {mine
                       ? row.current
                         ? 'You sign out the browser you are using now. It may need a new code to get back in.'
-                        : `It gets no more alerts. As soon as it reaches ${BRAND.name} again, it drops everything it holds and asks for a code.`
+                        : `It gets no more alerts. As soon as it reaches ${BRAND.name} again, it drops everything it holds and asks for a code.${
+                            state.tailscaleOpens ? ' If it is lost, remove it in Tailscale too.' : ''}`
                       : `Signed in ${formatLocalTime(row.signedInAt)}. Last used ${lastUsed(row.usedAt)}.`}
                   </p>
                   {mine?.failed && <p role="alert" className="mt-1 text-[var(--u-urgent-ink)]">{mine.failed}</p>}

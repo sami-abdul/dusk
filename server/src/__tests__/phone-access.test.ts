@@ -232,13 +232,29 @@ describe('A code signs in once', () => {
     expect((await signIn({ typed: 'another-token' })).statusCode).toBe(401);
   });
 
-  it('keeps one row for a browser that signs in again', async () => {
+  it('keeps a browser that signs in again the same sign-in, so its other pages go on', async () => {
     await start({ apiToken: TOKEN });
     const phone = await phoneIn(COLLEAGUES_PHONE, {}, withToken);
-    const res = await signIn({ typed: TOKEN, device: 'iphone', browser: 'safari' }, phone);
+    const other = await listen('/api/events', phone);
+    now += DAY;
+    const res = await signIn({ typed: TOKEN, tryId: 'a-random-name-of-this-page', device: 'iphone', browser: 'home' }, phone);
     expect(res.statusCode).toBe(200);
-    expect((await state(withToken)).signIns).toHaveLength(1);
-    expect(await opens(phone)).toBe(401);
+    expect(kept(res).cookie).toBe(phone.cookie);
+    expect((await state(withToken)).signIns).toMatchObject([{ browser: 'home', signedInAt: new Date(now).toISOString() }]);
+    expect(await opens(phone)).toBe(200);
+    expect(other.ended()).toBe(false);
+    await other.end();
+  });
+
+  it('makes no sign-in on this computer where it gets in without one, and leaves the code to the phone', async () => {
+    await start();
+    const link = await linkOf();
+    const res = await signIn({ link }, HERE);
+    expect(res.statusCode).toBe(200);
+    expect(res.headers).not.toHaveProperty('set-cookie');
+    expect((await state()).signIns).toEqual([]);
+    expect((await signIn({ link: 'wrong' }, HERE)).statusCode).toBe(401);
+    expect((await signIn({ link })).statusCode).toBe(200);
   });
 
   it('refuses a body it does not know, and any word for a device that is not on the list', async () => {
@@ -276,6 +292,25 @@ describe('The cookie', () => {
     expect(cookie).not.toContain('__Host-');
     expect(rules).not.toContain('Secure');
     expect(await opens({ ...HERE, cookie })).toBe(200);
+  });
+
+  it('counts over https only under the name that no other computer of the network can set', async () => {
+    await start();
+    const guest = await phoneIn();
+    const planted = guest.cookie.replace('__Host-', '');
+    expect(await opens({ ...COLLEAGUES_PHONE, cookie: planted })).toBe(401);
+    await signOut();
+    // So nobody who was signed out can make a phone of the owner's look like theirs.
+    const own = { ...OWNERS_PHONE, cookie: planted };
+    expect(await opens(own)).toBe(200);
+    expect(await opens(OWNERS_PHONE)).toBe(200);
+  });
+
+  it('is found over plain http beside another one of the same name', async () => {
+    await start({ apiToken: TOKEN });
+    const { cookie } = kept(await signIn({ typed: TOKEN }, HERE));
+    const another = cookie.replace(/=.*/, '=somebody-else-set-this');
+    for (const both of [`${cookie}; ${another}`, `${another}; ${cookie}`]) expect(await opens({ ...HERE, cookie: both })).toBe(200);
   });
 
   it('believes the scheme only on a connection from this computer', async () => {
@@ -427,6 +462,17 @@ describe('Signing out', () => {
     expect(refused.headers).toHaveProperty(KEEP_NOTHING_HEADER);
   });
 
+  it('ends a code that nobody used yet, because the phone may have seen it', async () => {
+    await start({ apiToken: TOKEN });
+    const phone = await phoneIn(COLLEAGUES_PHONE, {}, withToken);
+    const link = await linkOf(phone);
+    const { id, typed } = (await code(phone)).code!;
+    await signOut(withToken);
+    expect(await fate(id, withToken)).toEqual({ works: false, usedBy: null });
+    for (const body of [{ link }, { typed }]) expect((await signIn(body, phone)).statusCode).toBe(401);
+    await phoneIn(COLLEAGUES_PHONE, {}, withToken);
+  });
+
   it('ends the live updates of that phone and of no other', async () => {
     await start({ apiToken: TOKEN });
     const lost = await phoneIn(COLLEAGUES_PHONE, {}, withToken);
@@ -530,6 +576,9 @@ describe('Signing out', () => {
     await app().inject({ method: 'DELETE', url: `/api/access/sign-ins/${signIns.find((row) => row.browser === 'home')!.id}`, headers: HERE });
     expect(await opens(found)).toBe(200);
     expect(await opens(ownersPhone)).toBe(401);
+    // Also when the new code is for the one that is still signed in.
+    await phoneIn(found);
+    expect(await opens(ownersPhone)).toBe(200);
   });
 
   it('ends a page that this phone opened without its sign-in too', async () => {
@@ -568,6 +617,11 @@ describe('Who is refused and keeps what was typed', () => {
     const phone = await phoneIn(OWNERS_PHONE);
     await signOut();
     expect(await told(phone)).toBe('to keep nothing');
+    // One whose sign-in ended with the access token was not.
+    await start({ tailscaleUrl, apiToken: TOKEN });
+    const other = await phoneIn(OWNERS_PHONE, {}, withToken);
+    await start({ tailscaleUrl });
+    expect(await told(other)).toBe('to ask again');
   });
 
   it('is not a stranger behind another proxy on a computer without Tailscale, who is no riddle', async () => {
@@ -576,15 +630,21 @@ describe('Who is refused and keeps what was typed', () => {
     expect(await told(via('203.0.113.9', 'dusk.example.test'))).toBe('to keep nothing');
   });
 
-  it('is a browser on this computer that got in without a sign-in until an access token was set', async () => {
+  it('is a browser on this computer when the access token was set or changed, and no phone', async () => {
     await start();
     expect(await opens(HERE)).toBe(200);
-    await start({ apiToken: TOKEN });
+    await start({ apiToken: 'the-first-token' });
     expect(await told(HERE)).toBe('to sign in');
     expect(await told({ ...HERE, 'x-forwarded-for': '127.0.0.1' })).toBe('to keep nothing');
-    const cookie = kept(await signIn({ typed: TOKEN }, HERE)).cookie;
+    const here = async (typed: string) => ({ ...HERE, cookie: kept(await signIn({ typed }, HERE)).cookie });
+    const before = await here('the-first-token');
+    const phone = await phoneIn(COLLEAGUES_PHONE, {}, before);
+    await start({ apiToken: TOKEN });
+    expect(await told(before)).toBe('to sign in');
+    expect(await told(phone)).toBe('to keep nothing');
+    const after = await here(TOKEN);
     await signOut(withToken);
-    expect(await told({ ...HERE, cookie })).toBe('to keep nothing');
+    expect(await told(after)).toBe('to keep nothing');
   });
 
   it('is a browser whose sign-in ended, once it got in another way', async () => {
@@ -762,6 +822,10 @@ describe('The address a phone can open', () => {
       { problem: 'forward', command: 'tailscale serve --bg 8471' }],
     ['it opens this copy to the internet', () => tailnet({ serve: { ...leadsTo(PORT), AllowFunnel: { [`${NAME}:443`]: true } } }),
       { problem: 'private', command: 'tailscale serve --bg 8471' }],
+    ['it opens this copy and another program to the internet at one port', () => tailnet({ serve: {
+      TCP: { 443: { HTTPS: true } }, AllowFunnel: { [`${NAME}:443`]: true },
+      Web: { [`${NAME}:443`]: { Handlers: { '/': { Proxy: `http://127.0.0.1:${PORT}` }, '/other': { Proxy: 'http://127.0.0.1:3000' } } } } } }),
+      { problem: 'private', command: 'tailscale funnel --https=443 --set-path=/ off' }],
   ])('says what is missing when %s, and makes no code', async (_what, set, missing) => {
     set();
     await start();
