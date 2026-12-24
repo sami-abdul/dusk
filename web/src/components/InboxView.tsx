@@ -851,7 +851,7 @@ export function InboxView({
       : snapshot.cards.filter((c) => c.status === 'open' && workspaceFilter !== 'all' && c.workspace !== workspaceFilter);
     const { line, ...words }: EmptyInboxWords = others.length > 0 ? {
       kind: 'clear', title: 'Nothing waits here',
-      line: `${others.length === 1 ? 'One card waits' : `${others.length} cards wait`} in other ${threadFilter ? 'threads' : 'workspaces'}.`,
+      line: `${others.length === 1 ? 'One card waits' : `${others.length} cards wait`} outside this view.`,
     } : coverageIncomplete ? {
       kind: 'partial', title: `Nothing waits in what ${BRAND.name} read`,
       line: 'An older question may still wait in T3. The line above says what was left out.',

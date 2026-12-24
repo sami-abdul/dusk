@@ -38,7 +38,7 @@ Where only the list shows, such as on a phone, an empty list SHALL say the same 
 
 #### Scenario: Cards in another workspace
 - **WHEN** a workspace without open cards is picked and cards wait in another one
-- **THEN** the empty Inbox does not say that the person is caught up, but how many cards wait in other workspaces
+- **THEN** the empty Inbox does not say that the person is caught up, but how many cards wait outside this view
 
 #### Scenario: T3 is closed here while another machine answers
 - **WHEN** T3 on this computer has not answered for a minute, its history cannot be read, and another machine is connected

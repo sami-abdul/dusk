@@ -128,8 +128,8 @@ describe('an Inbox without open cards', () => {
     const open = (id: string, workspace: string) => ({ ...CLOSED_CARD, id, workspace, status: 'open' }) as InboxCard;
     const cards = [CLOSED_CARD, open('b', 'home'), open('c', 'home')];
     const connected = t3('connected', [LAPTOP]);
-    expect(says(connected, { cards, workspace: 'work' })).toEqual(['clear', 'Nothing waits here', '2 cards wait in other workspaces.', null]);
-    expect(says(connected, { cards: cards.slice(0, 2), workspace: 'work' })[2]).toBe('One card waits in other workspaces.');
+    expect(says(connected, { cards, workspace: 'work' })).toEqual(['clear', 'Nothing waits here', '2 cards wait outside this view.', null]);
+    expect(says(connected, { cards: cards.slice(0, 2), workspace: 'work' })[2]).toBe('One card waits outside this view.');
     expect(says(connected, { workspace: 'work' })).toEqual(CAUGHT_UP);
     expect(says(t3('missing'), { cards, workspace: 'work' })).toEqual(NOT_CONNECTED);
   });
