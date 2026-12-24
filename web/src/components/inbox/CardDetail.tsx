@@ -1508,10 +1508,15 @@ export function CardDetail({
           <OutgoingRows
             card={card}
             shown={timeline.messages}
-            onEdit={(id) => {
-              outbox.edit(id, reply.addFiles);
-              composerRef.current?.focus();
-            }}
+            // Words that come back bring the box of a card that shows none without them. A question of T3 has no box at all.
+            onEdit={
+              open && !answeredElsewhere(card, true)
+                ? (id) => {
+                    outbox.edit(id, reply.addFiles);
+                    composerRef.current?.focus();
+                  }
+                : undefined
+            }
           />
           <OptimisticChatRows
             items={messageQueue.items}

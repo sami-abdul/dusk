@@ -120,6 +120,13 @@ export function withNote(
   return next;
 }
 
+/** The draft once the person changes an answer in it: a message taken back is no longer the one that may have arrived. */
+export function withoutAgain(draft: DecisionDraft): DecisionDraft {
+  if (draft.askChanged !== 'again') return draft;
+  const { askChanged: _, ...rest } = draft;
+  return rest;
+}
+
 /** Whether an answer in the person's own words is being written for an item, and no other choice took its place. */
 const isWritten = (row: RowDraft) => (row.choice === 'override' || row.choice === null) && row.text.trim() !== '';
 

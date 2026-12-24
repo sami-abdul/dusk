@@ -120,8 +120,8 @@ export interface OutgoingRowsProps {
   card: InboxCard;
   /** What the conversation shows by itself. */
   shown: readonly Pick<ThreadMessageItem, 'id' | 'dispatchedRequestId'>[];
-  /** Puts a message back into the reply box. */
-  onEdit: (id: string) => void;
+  /** Puts a message back into the reply box. A card without a box has none, and its messages can be copied. */
+  onEdit?: (id: string) => void;
 }
 
 /**
@@ -134,7 +134,7 @@ export function OutgoingRows({ card, shown, onEdit }: OutgoingRowsProps) {
   const online = useCanReach();
   const { scrollToEnd } = useMessageScroller();
   const there = useMemo(() => new Set(shown.flatMap(({ id, dispatchedRequestId }) => [id, dispatchedRequestId ?? id])), [shown]);
-  useEffect(() => noteShown(there), [there, through]);
+  useEffect(() => noteShown(there), [there, through, messages]);
 
   const mine = messages.filter(({ cardId, id }) => cardId === card.id && !there.has(id));
   const sent = through.filter(({ cardId, id, messageId }) => cardId === card.id && !there.has(id) && !there.has(messageId));
@@ -185,7 +185,7 @@ export function OutgoingRows({ card, shown, onEdit }: OutgoingRowsProps) {
                 Send again
               </Button>
             )}
-            {open ? (
+            {onEdit ? (
               <Button type="button" size="compact" variant="tertiary" leadingIcon={Pencil} disabled={off} data-edit-message={id} onClick={() => onEdit(id)}>
                 Edit
               </Button>

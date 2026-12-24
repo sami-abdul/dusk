@@ -515,6 +515,8 @@ describe('an answer to the card of a paired machine', () => {
     await act(async () => void box(page).reply.submit());
     await settle();
   };
+  /** Presses Edit at the first message on its way. */
+  const edit = (page: Page) => act(async () => (byType(page.view(), OutgoingRows) as unknown as OutgoingRowsProps).onEdit!(outgoing()[0].id));
   /** The messages on their way under the conversation, each with what became of it and what can be done. */
   const rows = (page: Page) => page.markup().split('data-outgoing-rows')[1].split('data-optimistic-id').slice(1)
     .map((row) => words(`<${row}`).replace(/ \d\d:\d\d /, ' ').replace(/(Sending|Sent|Remove) .*/, '$1').trim());
@@ -575,12 +577,29 @@ describe('an answer to the card of a paired machine', () => {
     await press(page);
     expect(rows(page)).toEqual([`The dark one. Waiting ${AWAY} It goes out by itself. Edit Remove`]);
     await write(page, 'By Friday.');
-    await act(async () => (byType(page.view(), OutgoingRows) as unknown as OutgoingRowsProps).onEdit(outgoing()[0].id));
+    await edit(page);
     expect([rows(page), box(page).reply.note]).toEqual([[], 'The dark one.\n\nBy Friday.']);
     answer = () => taken(plain({ status: 'done' }));
     await press(page);
     expect(sent.map(({ body }) => body.message)).toEqual(['The dark one.', 'The dark one.\n\nBy Friday.']);
     expect(sent[1].body.clientRequestId).not.toBe(sent[0].body.clientRequestId);
+  });
+
+  it('comes back into the box where the card has one, and can be copied elsewhere', async () => {
+    answer = () => refused(AWAY, true);
+    const page = await openPage(plain());
+    await write(page, 'The dark one.');
+    await press(page);
+    const says = `The dark one. Waiting ${AWAY} It goes out by itself.`;
+    for (const card of [plain({}, { request: true }), plain({ status: 'done' })]) {
+      await page.show(card);
+      expect(rows(page)).toEqual([`${says} Copy Remove`]);
+    }
+    // The box of a machine that may only be read is there as long as it holds words.
+    await page.show(plain({}, { readOnly: true }));
+    expect([rows(page), page.markup().includes('data-prompt-composer')]).toEqual([[`${says} Edit Remove`], false]);
+    await edit(page);
+    expect([rows(page), box(page).reply.note]).toEqual([[], 'The dark one.']);
   });
 
   it.each<[string, (about: string) => InboxCard]>([
@@ -597,7 +616,7 @@ describe('an answer to the card of a paired machine', () => {
     expect(shown).toHaveBeenCalledWith(snapshotOf([after]));
     await page.show(after);
     expect(rows(page)).toEqual([`The dark one. Not sent ${says} Edit Remove`]);
-    await act(async () => (byType(page.view(), OutgoingRows) as unknown as OutgoingRowsProps).onEdit(outgoing()[0].id));
+    await edit(page);
     expect(words(page.markup())).toContain('The ask changed. Check your text before you send it.');
     vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 60_000);
     answer = () => taken(plain({ status: 'done' }));

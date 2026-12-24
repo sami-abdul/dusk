@@ -37,7 +37,8 @@ export function withMessage(current: DecisionDraft, { ask, draft, request, mayHa
     submittedItems: questionsOf(JSON.parse(draft)),
     refreshedCard: card,
   });
-  if (!mayHaveArrived) return next;
+  // The line of one that was brought back before stays, also when that holds only a choice.
+  if (!mayHaveArrived) return current.askChanged === 'again' ? { ...next, askChanged: 'again' } : next;
   return sameAsk ? { ...next, askChanged: 'again' } : withNote(next, next.note, next.baseQuestionsHash, 'reply');
 }
 
