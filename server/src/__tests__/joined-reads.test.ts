@@ -113,24 +113,48 @@ describe('the reads of one moment', () => {
   it.each([
     ['one of them cannot be answered', ['SELECT n FROM nothing']],
     ['the reader answers something else', ["SELECT 1 AS n UNION ALL SELECT 2"]],
-  ])('go alone for an hour when %s, and take no others with them', async (what, [query]) => {
+  ])('go alone for a while when %s, longer each time, and take no others with them', async (what, [query]) => {
     const config = server();
     const other = async () => [{ ok: 1 }] as Row[];
-    const both = () => Promise.all([
-      readTogether(config, { query: 'SELECT 5 AS n', columns: ['n'], maxRows: 1 }, what.startsWith('the reader') ? other : ask),
-      readTogether(config, { query, columns: ['n'], maxRows: 2 }, ask),
-    ]);
-    const clock = vi.spyOn(performance, 'now').mockReturnValue(1_000_000);
+    const both = async () => {
+      const warnings = warned.mock.calls.length;
+      expect(await Promise.all([
+        readTogether(config, { query: 'SELECT 5 AS n', columns: ['n'], maxRows: 1 }, what.startsWith('the reader') ? other : ask),
+        readTogether(config, { query, columns: ['n'], maxRows: 2 }, ask),
+      ])).toEqual([null, null]);
+      return warned.mock.calls.length > warnings;
+    };
     const warned = vi.spyOn(console, 'warn').mockReturnValue();
-    expect(await both()).toEqual([null, null]);
-    expect(warned).toHaveBeenCalledTimes(1);
-    starts = [];
-    clock.mockReturnValue(1_000_000 + 59 * 60_000);
-    expect(await both()).toEqual([null, null]);
-    expect(starts).toEqual([]);
-    expect(await Promise.all([read(config, 'SELECT 5 AS n', ['n']), read(config, 'SELECT 6 AS m', ['m'])])).toEqual([[{ n: 5 }], [{ m: 6 }]]);
-    clock.mockReturnValue(1_000_000 + 61 * 60_000);
+    const clock = vi.spyOn(performance, 'now');
+    let minute = 100;
+    const after = (minutes: number) => clock.mockReturnValue((minute += minutes) * 60_000);
+    after(0);
+    expect(await both()).toBe(true);
+    for (const apart of [1, 10, 60, 60]) {
+      after(apart - 0.5);
+      expect(await both()).toBe(false);
+      expect(await Promise.all([read(config, 'SELECT 5 AS n', ['n']), read(config, 'SELECT 6 AS m', ['m'])])).toEqual([[{ n: 5 }], [{ m: 6 }]]);
+      after(1);
+      expect(await both()).toBe(true);
+    }
+    // Once they work in one start again, a new failure counts as the first one.
+    after(61);
     expect(await Promise.all([read(config, 'SELECT 5 AS n', ['n']), read(config, 'SELECT 6 AS n', ['n'])])).toEqual([[{ n: 5 }], [{ n: 6 }]]);
+    expect(await both()).toBe(true);
+    after(1);
+    expect(await both()).toBe(true);
+  });
+
+  it('say nothing of the reader when the server closes during their start', async () => {
+    const config = server();
+    const warned = vi.spyOn(console, 'warn').mockReturnValue();
+    const closes = async () => {
+      history.stopReaders(config);
+      return null;
+    };
+    const one = { query: 'SELECT 1 AS n', columns: ['n'], maxRows: 1 };
+    expect(await Promise.all([readTogether(config, one, closes), readTogether(config, one, closes)])).toEqual([null, null]);
+    expect(warned).not.toHaveBeenCalled();
   });
 });
 

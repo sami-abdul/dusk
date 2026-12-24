@@ -1,6 +1,7 @@
 import { ArrowLeft, CircleAlert, RefreshCw } from 'lucide-react';
 import { BRAND } from '@dusk/shared';
 import { Led } from './DuskDemoCard';
+import { WORK_STEP } from './flow-state';
 import { leftOutText, type ScanState } from './import-plan';
 import { MachineLines } from './MachineLines';
 import { StepLayout } from './StepLayout';
@@ -43,7 +44,7 @@ function wordsFor(scan: ScanState, live: boolean): Words {
   return some(`${what} Press Import to go on.`);
 }
 
-/** Screen 3: how many threads the read-only scan found, and which machine each came from. It asks for nothing. */
+/** How many threads the read-only scan found, and which machine each came from. It asks for nothing. */
 export function ImportPreviewStep({
   live,
   scan,
@@ -69,7 +70,7 @@ export function ImportPreviewStep({
 
   return (
     <StepLayout
-      step={3}
+      step={WORK_STEP}
       title={title}
       copy={copy}
       extra={

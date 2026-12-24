@@ -1,5 +1,6 @@
 /** What GitHub's machines do in one run: a job for each entry, all at the same time. */
 import { APP } from '../../lib/product.mjs';
+import { cutShort } from '../../mac-check/lib/results.mjs';
 
 /** The status a run gives its commit. */
 export const STATUS = `${APP.toLowerCase()}/t3`;
@@ -23,9 +24,10 @@ export const setupOf = (job) => /^(.+?), /.exec(job)?.[1];
 
 /**
  * Every point once, with its state in each setup. One that several jobs tried counts as failed when one
- * of them failed. A job that left nothing, or broke off, is a failed point of its own.
+ * of them failed. A job that left nothing, or broke off, is a failed point of its own, unless the run
+ * was `stopped`.
  */
-export function lines(results) {
+export function lines(results, stopped = false) {
   const points = new Map();
   const add = (title, setup, state) => {
     if (!points.has(title)) points.set(title, {});
@@ -33,16 +35,18 @@ export function lines(results) {
   };
   for (const [name, { points: tried, finished }] of results) {
     for (const { title, state } of tried) add(title, setupOf(name), state);
-    if (!finished) add(`"${name}" ran to its end`, setupOf(name), 'failed');
+    if (!finished) add(`"${name}" ran to its end`, setupOf(name), stopped ? 'not reached' : 'failed');
   }
   return points;
 }
 
 /** How many of those points hold, in one line. One that a setup could not try is not ok. */
-export function verdict(results) {
-  const states = [...lines(results).values()].map((one) => Object.values(one));
+export function verdict(results, stopped = false) {
+  const states = [...lines(results, stopped).values()].map((one) => Object.values(one));
   const failed = states.filter((one) => one.includes('failed')).length;
   const ok = states.filter((one) => one.every((state) => state === 'ok')).length;
+  const rest = [...results.values()].filter(({ finished }) => !finished).length;
+  if (stopped && rest) return cutShort(ok, failed, `${rest} of ${results.size} jobs`);
   if (failed) return `${failed} of ${states.length} points failed`;
   return ok < states.length ? `${ok} points are ok, ${states.length - ok} could not be tried` : `All ${ok} points are ok`;
 }

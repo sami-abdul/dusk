@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import {
-  INSTALL_KINDS, ONBOARDING_STATUSES, ONBOARDING_STEP_COUNT,
+  INSTALL_KINDS, LAST_SAVED_STEP, ONBOARDING_STATUSES,
   type AlertPreferences, type AlertSettingsPatch, type MaintenanceConsent, type MaintenanceModelConfig, type OnboardingCompleteInput,
   type OnboardingPreferences, type OnboardingPreferencesPatch, type OnboardingStatePatch, type QuietHoursConfig,
   type ScanPreviewRequest,
@@ -13,7 +13,7 @@ import { EFFORT_PATTERN } from '../services/automation-llm.js';
  * file holds the server's request validation, and `satisfies` keeps each schema equal to its type.
  */
 export {
-  ONBOARDING_STEP_COUNT, ONBOARDING_STEP_IDS, defaultOnboardingPreferences,
+  LAST_SAVED_STEP, defaultOnboardingPreferences, savedStep,
 } from '@dusk/shared/types';
 export type {
   AlertPreferences, AlertSettings, AlertSettingsPatch, InstallKind, MaintenanceModelCandidate, MaintenanceModelConfig,
@@ -143,7 +143,7 @@ export const onboardingPreferencesPatchSchema = z
 
 export const onboardingStatePatchSchema = onboardingPreferencesPatchSchema
   .extend({
-    currentStep: z.number().int().min(1).max(ONBOARDING_STEP_COUNT).optional(),
+    currentStep: z.number().int().min(1).max(LAST_SAVED_STEP).optional(),
     mobileNudgeDismissed: z.boolean().optional(),
     /** Optimistic concurrency: reject the write when another tab saved first. */
     expectedVersion: z.number().int().min(0).optional(),
