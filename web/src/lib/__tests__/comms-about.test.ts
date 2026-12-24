@@ -83,9 +83,9 @@ describe('what the page itself knows about a person', () => {
     expect(open).toBeNull();
   });
 
-  it('opens web, mail, phone and T3 links and nothing else', () => {
-    expect(['https://a.example/x', 'mailto:dana@northwind.example', 'tel:+15550100', 't3-thread://v2/env/thread'].map(safeAboutLink))
-      .toEqual(['https://a.example/x', 'mailto:dana@northwind.example', 'tel:+15550100', 't3-thread://v2/env/thread']);
-    expect(['javascript:alert(1)', 'file:///etc/hosts', 'data:text/html,x', 'not a link', '', null].map(safeAboutLink)).toEqual(Array(6).fill(null));
+  it('opens web, mail and phone links of a fact and nothing else', () => {
+    expect(['https://a.example/x', 'mailto:dana@northwind.example', 'tel:+15550100'].map(safeAboutLink))
+      .toEqual(['https://a.example/x', 'mailto:dana@northwind.example', 'tel:+15550100']);
+    expect(['javascript:alert(1)', 't3-thread://v2/env/thread', 'file:///etc/hosts', 'data:text/html,x', 'not a link', '', null].map(safeAboutLink)).toEqual(Array(7).fill(null));
   });
 });

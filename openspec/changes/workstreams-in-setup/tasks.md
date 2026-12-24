@@ -12,6 +12,7 @@
 - [x] 2.2 The agreement keeps that this was said, in setup and in Settings, and one function on the server says which plan may sort. Test: agreed in setup, before an update, in an old window, turned off, skipped, another T3 profile
 - [x] 2.3 Settings lets the plan in use sort too, with one press
 - [x] 2.4 The work is sorted from the moment such an agreement is saved
+- [x] 2.5 The plans can be read and picked on small screens, also beside the longer sentence. Browser: 280 to 390 pixels wide, and phones held sideways
 
 ## 3. The Workstreams step
 

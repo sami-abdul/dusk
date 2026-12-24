@@ -1,10 +1,10 @@
 ## ADDED Requirements
 
 ### Requirement: One List Of Workstreams
-`GET /api/workstreams` SHALL answer with the groups, the workstreams in them, and how far the finding is. A workstream SHALL be one thing the person works on, and a group the area it belongs to. No workstream SHALL stand for a machine or for threads without a project. The answer SHALL count a workstream's threads and open asks and SHALL NOT list its threads. It SHALL carry hidden groups too, marked as hidden, and beside the list the workstreams that the person dismissed. Before Dusk first looked, the list SHALL be empty and SHALL say that nothing was looked for yet. A machine whose threads have not arrived since the start SHALL be named as missing. The answer SHALL say which of GitHub, Linear and Plane are connected, which could not be read, which wait for a new sign-in, and how many tasks came incomplete.
+`GET /api/workstreams` SHALL answer with the groups, the workstreams in them, and how far the finding is. A workstream SHALL be one thing the person works on, and a group the area it belongs to. No workstream SHALL stand for a machine or for threads without a project. The answer SHALL count a workstream's threads and open asks and SHALL NOT list its threads. It SHALL carry hidden groups too, marked as hidden, and beside the list the workstreams that the person dismissed. Before a machine or a tool is connected, the list SHALL be empty and SHALL say that nothing was looked for yet, and while the first of them still answer, it SHALL say that Dusk reads. A machine whose threads have not arrived since the start SHALL be named as missing. The answer SHALL say which of GitHub, Linear and Plane are connected, which could not be read, which wait for a new sign-in, and how many tasks came incomplete.
 
 #### Scenario: Before the first look
-- **WHEN** Dusk has not looked for workstreams yet
+- **WHEN** no machine and no tool is connected
 - **THEN** the answer holds the groups of the settings file, no workstream, and the state "never"
 
 #### Scenario: A linked machine is offline
@@ -23,7 +23,7 @@ A repository SHALL be able to belong to several workstreams, and so SHALL a trac
 - **THEN** the group counts it, and neither workstream does
 
 ### Requirement: Calls That Change The List
-The person SHALL be able to rename, pin and dismiss a workstream, to move it to another group, to merge one into another, to move a repository or tracker project to another workstream or to one of its own, and to add, rename and hide groups. Each call SHALL answer with the whole list as it is afterwards, and the live stream SHALL say that the list changed. A call for something that is no longer in the list SHALL answer with status 404 and say so, except that dismissing one that is gone SHALL answer with the list. A name SHALL NOT be empty, longer than 60 characters, or hold characters that nobody can see. Hiding a group SHALL hide it in Settings and on every other screen too, and the other way round.
+The person SHALL be able to rename, pin and dismiss a workstream, to move it to another group, to merge one into another, to move a repository or tracker project to another workstream or to one of its own, and to add, rename and hide groups. Each call SHALL answer with the whole list as it is afterwards, and the live stream SHALL say that the list changed. A call for something that is no longer in the list SHALL answer with status 404 and say so, except that dismissing one that is gone SHALL answer with the list. A name SHALL NOT be empty, longer than 60 characters, or hold characters that nobody can see. No two workstreams of a group SHALL get the same name from the person, and no two groups. Hiding a group SHALL hide it in Settings and on every other screen too, and the other way round, and nothing SHALL move into a hidden one. A change that cannot be stored SHALL be answered with an error and SHALL NOT show.
 
 #### Scenario: Another window merged it away
 - **WHEN** the person renames a workstream that another window merged into another one
@@ -33,8 +33,30 @@ The person SHALL be able to rename, pin and dismiss a workstream, to move it to 
 - **WHEN** the person saves a name of spaces only
 - **THEN** the call is refused with a reason in words, and the old name stays
 
+#### Scenario: The disk is full
+- **WHEN** the person renames a workstream and Dusk cannot store it
+- **THEN** the call answers with an error, and the list has the old name now and later
+
+### Requirement: What The Person Changed Holds
+What the person changed SHALL hold at every later look, after a restart, while a machine or a tool is away, and when a plan sorts the work. A workstream that they changed SHALL stay one of its own as long as something in it is open, also when a look makes one row of it and another. One that they pinned, described, made or brought back SHALL stay in the list also when nothing in it is open. A repository or project that they moved SHALL belong to the one it went to and to nobody else. The threads there that name no work of their own SHALL go with it, and the others SHALL stay where they are. A plan SHALL get the list with the changes in it, and SHALL be told what of it the person settled and what they dismissed.
+
+#### Scenario: A later look sees one thing in two
+- **WHEN** the person renamed "Staff portal" to "Shifts", and a later look makes one row of its thread and the one of "Billing"
+- **THEN** "Shifts" and "Billing" both stand, each with its own thread
+
+#### Scenario: A repository with unrelated threads
+- **WHEN** the person moves the repository of "Shop" to "Lisbon trip", and the threads "Contoso / Shop" and "Why is the cart empty?" are in it
+- **THEN** the second thread goes along, and the first one stays in "Shop"
+
+### Requirement: Taking A Change Back
+The answer to a change SHALL carry a key that takes it back, in whichever window that is pressed, until the next change. The list SHALL be the one from before then, also when Dusk has looked again meanwhile, and what that look found new SHALL stay.
+
+#### Scenario: Dusk looked in between
+- **WHEN** the person merges two workstreams, Dusk looks again, and the person takes the merge back
+- **THEN** both stand again with their IDs, names, threads and places
+
 ### Requirement: The Person's Own Words
-The person SHALL be able to write a context for every workstream and every group, of up to 2,000 characters with its lines kept. When Dusk sorts, it SHALL count more than titles, repositories and projects, but not more than what the person moved by hand or the settings file names. A call that sends a context SHALL say which text was there before. When another window saved a different one since, the call SHALL be refused with status 409, and nothing of it SHALL be kept.
+The person SHALL be able to write a context for every workstream and every group, of up to 2,000 characters with its lines kept. When Dusk sorts, it SHALL count more than titles, repositories and projects, but not more than what the person moved by hand or the settings file names. Without a plan only what a text names word for word SHALL count: a repository, a project of a tracker, or the key of a task. A name of one plain word SHALL count only where its line speaks of repositories or projects or holds nothing else, and what a line says does not belong there SHALL NOT count. What the contexts of two workstreams both name SHALL stay as it is without them. Some seconds after the last changed context Dusk SHALL look again by itself. A call that sends a context SHALL say which text was there before. When another window saved a different one since, the call SHALL be refused with status 409, and nothing of it SHALL be kept.
 
 #### Scenario: Two windows write at once
 - **WHEN** a window sends a context and names the text it saw before, and another window has saved a different one since
@@ -44,15 +66,31 @@ The person SHALL be able to write a context for every workstream and every group
 - **WHEN** a window sends the same context a second time because the first answer never arrived
 - **THEN** the call is accepted
 
+#### Scenario: A context names a project
+- **WHEN** the context of "Website relaunch" says "The project Shop - Returns is part of it", and that project is in "Shop"
+- **THEN** its tasks are in "Website relaunch", and they are in "Shop" again once the person takes the text away
+
 ### Requirement: Dismissed Workstreams
-The person SHALL be able to take a workstream out of the list as out of date, as a duplicate of another one, or as wrong, and to bring it back later with the ID it had. The answer SHALL name the dismissed ones with their group, reason and day, and they SHALL count nowhere else. No later look, no plan and no restart SHALL bring one back or build it again under another name. One that is out of date SHALL come back by itself only when the person writes in one of its threads again or starts one there, and SHALL say so. All of a duplicate SHALL go into the other one. The parts of a wrong one SHALL be free again, and no later look SHALL put the same ones together. The asks of its threads SHALL stay open in the Inbox under the same group.
+The person SHALL be able to take a workstream out of the list as out of date, as a duplicate of another one, or as wrong, and to bring it back later with the ID it had. The answer SHALL name the dismissed ones with their group, reason and day, and they SHALL count nowhere else. No later look, no plan and no restart SHALL bring one back or build it again under another name. One that is out of date SHALL come back by itself only when the person writes in one of its threads again or starts one there, and SHALL say so. All of a duplicate SHALL go into the other one. The parts of a wrong one SHALL be free again, and no later look SHALL put the same ones together. The others in the list SHALL keep all that they have, also what they shared with the dismissed one, and also when both work in one repository or on tasks of one project. A thread that the person starts in a repository where others work too SHALL NOT bring a dismissed one back. A new thread whose title has the name of a wrong one SHALL be a workstream of its own, without the parts of the wrong one. One that comes back SHALL go by the name that Dusk found when the person has given its own to another one since. The asks of its threads SHALL stay open in the Inbox under the same group.
 
 #### Scenario: Two windows dismiss the same one
 - **WHEN** the person dismisses a workstream that another window dismissed a moment ago
 - **THEN** the call answers with the list and with no error
 
+#### Scenario: Agents go on in one that is out of date
+- **WHEN** an agent works in a thread of a dismissed workstream, opens a pull request there, and a tracker gets a new task of it
+- **THEN** it stays away
+
+#### Scenario: Another one has tasks of the same project
+- **WHEN** "Order desk" and "Staff rota" are at work in one repository, their threads name different tasks of one project, and the person calls "Order desk" wrong
+- **THEN** "Staff rota" stays with its thread and its tasks, at every later look and after a restart
+
+#### Scenario: The person writes there on another machine
+- **WHEN** "Patient app" is dismissed as out of date and the person writes in its thread on the linked machine "Laptop"
+- **THEN** it is in the list again with its ID and all that the person said of it, and says since when
+
 ### Requirement: Found Without A Model
-Dusk SHALL sort the threads of every connected T3, their projects and repositories, and the projects of Linear and Plane into workstreams and groups by rules alone, so that a list exists without any plan. The person's own open threads SHALL say first what a piece of work is called and where it belongs. A thread of an agent SHALL belong to the workstream of the thread, the task or the repository it works for. A thread that the clock starts again and again SHALL be no workstream, and neither SHALL a row that has nothing open in it. A tracker project with open tasks SHALL be a workstream of its own unless a thread of the person's has it. What nothing places for sure SHALL stand under its group, and no open thread of the person's SHALL be lost.
+Dusk SHALL sort the threads of every connected T3, their projects and repositories, and the projects of Linear and Plane into workstreams and groups by rules alone, so that a list exists without any plan. The person's own open threads SHALL say first what a piece of work is called and where it belongs. A thread of an agent SHALL belong to the workstream of the thread, the task or the repository it works for. A thread that the clock starts again and again SHALL be no workstream, and neither SHALL a row that has nothing open in it. A tracker project with open tasks SHALL be a workstream of its own unless a thread of the person's has it. What nothing places for sure SHALL stand under its group, and no open thread of the person's SHALL be lost. A thread that only its repository speaks for SHALL stand in the group that all work there is in, whoever owns the repository. As long as GitHub was never asked who the person is, the owner of a repository alone SHALL make no group, since it can be the person.
 
 #### Scenario: One folder with unrelated threads
 - **WHEN** one T3 project without a repository holds the threads "Lisbon trip" and "Taxes 2026"
@@ -81,7 +119,7 @@ A workstream SHALL be called what the person would call it: by their own thread'
 - **THEN** the workstream is called "Patient app"
 
 ### Requirement: The Same List At Every Look
-Dusk SHALL keep the list, and SHALL show it right after a start, before any machine or tool answered. A workstream that shares its threads and places with one of the last look SHALL be that one and SHALL keep its ID, and so SHALL a group. A workstream SHALL keep the name that the person knows as long as anything still calls it so, until the person looks again themself. No two workstreams SHALL have the same name. Dusk SHALL keep what each machine and each tool last said, and SHALL sort by that as long as one of them has sent nothing since the start, so the list is the same whichever of them is away. It SHALL NOT say of a machine that is away that an agent is at work there. Nothing SHALL be kept of a machine or a tool that is taken out of Dusk, nor the title of a thread that the settings file keeps out of it. What a tool said with another account SHALL end as soon as the new one was asked, whether it answered or not. A workstream that comes back within 90 days SHALL have its ID again. A group SHALL leave the list when nothing stands in it, unless the settings file names it or the person made, named, described or hid it, and so SHALL "Work" and "Personal" of a fresh copy once other groups were found. Work that nothing places SHALL NOT stand in a group that the person hid.
+Dusk SHALL keep the list, and SHALL show it right after a start, before any machine or tool answered. A workstream that shares its threads and places with one of the last look SHALL be that one and SHALL keep its ID, and so SHALL a group. Two that picked different tasks of one project SHALL share nothing by that. A workstream SHALL keep the name that the person knows as long as anything still calls it so, until the person looks again themself. No two workstreams SHALL have the same name. Dusk SHALL keep what each machine and each tool last said, and SHALL sort by that as long as one of them has sent nothing since the start, so the list is the same whichever of them is away. It SHALL NOT say of a machine that is away that an agent is at work there. Nothing SHALL be kept of a machine or a tool that is taken out of Dusk, nor the title of a thread that the settings file keeps out of it. What a tool said with another account SHALL end as soon as the new one was asked, whether it answered or not. A workstream that comes back within 90 days SHALL have its ID again. A group SHALL leave the list when nothing stands in it, unless the settings file names it or the person made, named, described or hid it, and so SHALL "Work" and "Personal" of a fresh copy once other groups were found. Work that nothing places SHALL NOT stand in a group that the person hid.
 
 #### Scenario: A restart while a machine is off
 - **WHEN** Dusk starts again and the machine "Studio" cannot be reached
@@ -104,7 +142,7 @@ Dusk SHALL keep the list, and SHALL show it right after a start, before any mach
 - **THEN** the workstream is called "Porto trip" and has the ID it had
 
 ### Requirement: How A Workstream Stands
-Each workstream SHALL say in one sentence how it stands, name one next step, and name by first name the people it waits on, from its tasks, its pull requests and the open asks of its threads, without a model. It SHALL need the person when an ask of its threads is open, a review waits for them, or a task of theirs is due or late. The next step SHALL be an ask first, then what waits for the person, then a pull request of theirs, then a task of theirs, one that they have begun before any other, and none of the backlog. Two people with the same first name SHALL be named in full. The order within a group SHALL be the ones that need the person first, then the ones that moved last.
+Each workstream SHALL say in one sentence how it stands, name one next step, and name by first name the people it waits on, from its tasks, its pull requests and the open asks of its threads, without a model. It SHALL need the person when an ask of its threads is open, a review waits for them, or a task of theirs is due or late. The next step SHALL be an ask first, then what waits for the person, then a pull request of theirs, then a task of theirs, one that they have begun before any other, and none of the backlog. It SHALL be in plain words, a link by its label, and SHALL be cut only after that. Two people with the same first name SHALL be named in full. The order within a group SHALL be the ones that need the person first, then the ones that moved last.
 
 #### Scenario: Something waits for the person
 - **WHEN** one thread of a workstream asks a question and one of its pull requests waits for the person's review
@@ -115,7 +153,7 @@ Each workstream SHALL say in one sentence how it stands, name one next step, and
 - **THEN** the workstream waits on "Theo"
 
 ### Requirement: When Dusk Looks
-Dusk SHALL look by itself once a machine or a tool is connected and everything that can answer did, or a minute after the start at the latest. When it has a list from before, it SHALL look right after the start. After that it SHALL look when something that it sorts by changed, once an hour anyway, and never again within 15 seconds. A look SHALL NOT hold up other answers of the server. When the person asks for a look, the tools SHALL be read first, and the answer SHALL come at once and say how far it is. When a look fails, the list of the look before SHALL stay, and Dusk SHALL say so in words.
+Dusk SHALL look by itself once a machine or a tool is connected and everything that can answer did, or a minute after the first of them is connected at the latest. When it has a list from before, it SHALL look right after the start. After that it SHALL look when something that it sorts by changed, once an hour anyway, and never again within 15 seconds. A look SHALL NOT hold up other answers of the server. When the person asks for a look, the tools SHALL be read first, and the answer SHALL come at once and say how far it is. When a look fails, the list of the look before SHALL stay, and Dusk SHALL say so in words.
 
 #### Scenario: Nothing is new
 - **WHEN** T3 sends a thread again and nothing in it changed that the list is made from

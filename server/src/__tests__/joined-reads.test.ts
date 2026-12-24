@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as history from '../adapters/t3-history.js';
 import { readTogether, type Row } from '../collectors/t3-joined-reads.js';
-import { collectFromT3, getThreadTimelineMessagesWithMeta } from '../collectors/t3.js';
+import { collectFromT3, getThreadTimelineMessagesWithMeta, readT3ChangeMark } from '../collectors/t3.js';
 import { collectT3RuntimeRequests } from '../collectors/t3-runtime-requests.js';
 import { loadConfig } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
@@ -108,6 +108,29 @@ describe('the reads of one moment', () => {
     starts = [];
     await Promise.all(Array.from({ length: 4 }, () => read(config, ones('x'.repeat(48_000)), ['n'])));
     expect(starts.map((query) => query.length < 110_000)).toEqual([true, true]);
+  });
+
+  it('answer what speaks of all of them only when one start answers them all', async () => {
+    const config = server();
+    const mark = () => readTogether(config, { query: 'SELECT 7 AS mark', columns: ['mark'], maxRows: 1, ofAll: true }, ask);
+    expect(await Promise.all([mark(), read(config, 'SELECT 1 AS n', ['n'])])).toEqual([[{ mark: 7 }], [{ n: 1 }]]);
+    // Two starts look at two moments.
+    const sizes = [600, 300, 600, 300];
+    expect(await Promise.all([mark(), ...sizes.map((maxRows) => read(config, 'SELECT 1 AS n', ['n'], maxRows))]))
+      .toEqual([null, ...sizes.map(() => [{ n: 1 }])]);
+    expect(starts).toHaveLength(3);
+    expect(await mark()).toBeNull();
+    vi.spyOn(console, 'warn').mockReturnValue();
+    expect(await Promise.all([mark(), read(config, 'SELECT n FROM nothing', ['n'])])).toEqual([null, null]);
+  });
+
+  it('bring the mark of what changed in T3 only when it is as old as all of them', async () => {
+    const config = server();
+    const others = (...sizes: number[]) => sizes.map((maxRows) => read(config, 'SELECT 1 AS n', ['n'], maxRows));
+    const alone = await readT3ChangeMark(config);
+    expect(alone).toMatch(/\w/);
+    expect((await Promise.all([readT3ChangeMark(config, undefined, true), ...others(900)]))[0]).toBe(alone);
+    expect((await Promise.all([readT3ChangeMark(config, undefined, true), ...others(900, 600, 300)]))[0]).toBeNull();
   });
 
   it.each([
